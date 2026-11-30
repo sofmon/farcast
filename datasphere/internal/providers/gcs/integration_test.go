@@ -64,6 +64,8 @@ func testConfig(t *testing.T) datasphere.Config {
 			t.Fatalf("read FARCAST_GCS_TEST_CREDENTIALS: %v", err)
 		}
 		cfg.Credentials = data
+	} else {
+		cfg.Ambient = true // the machine's Application Default Credentials (ADR 0024 M3b.4)
 	}
 	return cfg
 }

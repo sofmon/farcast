@@ -1,8 +1,12 @@
 package planck
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
+	"time"
 )
 
 // Provider manages the lifecycle of a managed Kubernetes cluster on one
@@ -44,6 +48,13 @@ type ClusterSpec struct {
 	Location string            // provider-specific (GKE region); default applied if empty
 	Version  string            // optional Kubernetes version; provider default if empty
 	Labels   map[string]string // optional cloud resource labels
+	// NodeServiceAccount is the email of the service account the cluster's
+	// nodes run as: the instance's dedicated node account (ADR 0024, D4). The
+	// provider refuses one that is not an account of the configured project,
+	// and a cluster, made or found, whose nodes read back as another. Empty
+	// keeps the provider's default node identity, the project's default
+	// compute account on GKE, until M3b.14 makes the dedicated one required.
+	NodeServiceAccount string
 }
 
 // ClusterRef identifies a cluster for status and delete operations.
@@ -92,21 +103,91 @@ const (
 	StatusUnknown      ClusterStatus = "unknown"
 )
 
-// Config carries credentials and account scoping for a provider. Fields are
-// interpreted per provider — see each adapter.
-type Config struct {
-	Credentials []byte            // raw credential material (e.g. GCP service-account key JSON); empty = ambient/default creds
-	Project     string            // GCP project ID / AWS account context
-	Location    string            // default region or zone
-	Extra       map[string]string // provider-specific options
+// TokenSource is a source of OAuth 2.0 access tokens, in neutral terms so
+// that planck imports no authentication library (ADR 0024, D6's wiring).
+// Token returns a token's value and its expiry on the wall clock. It never
+// returns an empty value or a zero expiry but with an error. It is safe for
+// concurrent use: a provider may call it from a background refresh, with a
+// context that carries no deadline, so it bounds its own calls.
+type TokenSource interface {
+	Token(ctx context.Context) (string, time.Time, error)
 }
 
-// String renders the config without leaking the credential material.
+// Config carries credentials and account scoping for a provider. Fields are
+// interpreted per provider — see each adapter.
+//
+// It names exactly one credential: a service-account key (Credentials), a
+// token source (Tokens), or, with Ambient, the provider library's own default
+// credentials. Check refuses any other combination, so a blank key fails
+// closed instead of reaching the machine's Application Default Credentials
+// (ADR 0024 M3b.4). farcast never sets Ambient (TestCLINeverSetsAmbient).
+type Config struct {
+	Credentials []byte      // a service-account key JSON
+	Tokens      TokenSource // a source of access tokens, such as a role's
+	// Ambient is the provider library's own default credentials: Application
+	// Default Credentials on GCP. Only a process meant to run as its
+	// environment's identity sets it, such as a harness given no key.
+	Ambient  bool
+	Project  string            // GCP project ID / AWS account context
+	Location string            // default region or zone
+	Extra    map[string]string // provider-specific options
+}
+
+// ErrConfigCredentials is a Config that names no credential, or more than
+// one. Check wraps it.
+var ErrConfigCredentials = errors.New("planck: the config's credentials")
+
+// Check refuses a Config that does not name exactly one credential: a key
+// and a token source both; Ambient beside either; neither without Ambient; a
+// key that is blank; or a token source that is a nil pointer, map, slice,
+// channel or function in its interface. It reads nothing and sends nothing.
+func (c Config) Check() error {
+	return checkCredentials(c.Credentials, c.Tokens, c.Ambient)
+}
+
+// checkCredentials is Check's rule, over the three fields alone.
+func checkCredentials(key []byte, tokens TokenSource, ambient bool) error {
+	hasKey := len(key) > 0
+	hasTokens := tokens != nil
+	switch {
+	case hasKey && len(bytes.TrimSpace(key)) == 0:
+		return fmt.Errorf("%w: the service-account key is blank", ErrConfigCredentials)
+	case hasTokens && nilInInterface(tokens):
+		return fmt.Errorf("%w: the token source is nil", ErrConfigCredentials)
+	case hasKey && hasTokens:
+		return fmt.Errorf("%w: both a service-account key and a token source are given; give one", ErrConfigCredentials)
+	case ambient && (hasKey || hasTokens):
+		return fmt.Errorf("%w: Ambient is set beside a credential; Ambient is for a process given none", ErrConfigCredentials)
+	case !hasKey && !hasTokens && !ambient:
+		return fmt.Errorf("%w: none is given; give a service-account key or a token source "+
+			"(the default credentials are used only under Ambient)", ErrConfigCredentials)
+	}
+	return nil
+}
+
+// nilInInterface reports whether v holds a nil pointer, map, slice, channel,
+// function or interface: a typed nil, which an interface's own nil check does
+// not see, and which would panic at its first Token.
+func nilInInterface(v any) bool {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// String renders the config without leaking the credential material: a key
+// by its length, a token source by its presence alone, never formatted.
 func (c Config) String() string {
 	cred := "<none>"
 	if len(c.Credentials) > 0 {
 		cred = fmt.Sprintf("<redacted %d bytes>", len(c.Credentials))
 	}
-	return fmt.Sprintf("Config{Project:%s Location:%s Credentials:%s Extra:%v}",
-		c.Project, c.Location, cred, c.Extra)
+	tokens := "<none>"
+	if c.Tokens != nil {
+		tokens = "<token source>"
+	}
+	return fmt.Sprintf("Config{Project:%s Location:%s Credentials:%s Tokens:%s Ambient:%t Extra:%v}",
+		c.Project, c.Location, cred, tokens, c.Ambient, c.Extra)
 }

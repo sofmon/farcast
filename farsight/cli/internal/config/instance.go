@@ -914,9 +914,11 @@ func (e *credentialsParseError) Unwrap() error { return e.err }
 
 // LoadInstanceCredentials reads credentials.yaml for an instance. A blank
 // key, or one of white space alone, is refused with ErrNoServiceAccountKey,
-// so no caller hands an adapter an empty credential that it would read as
-// "use the machine's Application Default Credentials". A file that does not
-// parse is refused in words that quote none of it (credentialsParseError).
+// so no caller hands an adapter an empty credential; the adapters refuse one
+// too since ADR 0024 M3b.4 (planck.Config.Check, datasphere.Config.Check),
+// where they once read it as "use the machine's Application Default
+// Credentials". A file that does not parse is refused in words that quote
+// none of it (credentialsParseError).
 func (d Dir) LoadInstanceCredentials(name string) (*InstanceCredentials, error) {
 	path := filepath.Join(d.instanceDir(name), credentialsFile)
 	data, err := readFile(path)

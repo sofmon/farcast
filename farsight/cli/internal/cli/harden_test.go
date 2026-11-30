@@ -26,13 +26,20 @@ import (
 // else runs: client certificates (a certificate provider) and executable
 // credential sources. ADR 0023 M2.3 (mutation 58): it also unsets the
 // variables that would make a Google library log a token, or replace the
-// roots a cluster endpoint is trusted on.
+// roots a cluster endpoint is trusted on. ADR 0024 M3b.4: and the one naming
+// the libraries' client certificate configuration, and the three that would
+// change who a cluster call runs as, where its TLS goes, or which project it
+// names for quota.
 func TestMainTurnsClientCertificatesAndExecutablesOff(t *testing.T) {
 	t.Setenv("GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "1")
 	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "true")
 	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
 	t.Setenv("SSL_CERT_FILE", filepath.Join(t.TempDir(), "roots.pem"))
 	t.Setenv("SSL_CERT_DIR", t.TempDir())
+	t.Setenv("GOOGLE_API_CERTIFICATE_CONFIG", filepath.Join(t.TempDir(), "certificate_config.json"))
+	t.Setenv("GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB", "true")
+	t.Setenv("EXPERIMENTAL_GOOGLE_API_USE_S2A", "true")
+	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "another-project")
 	// 'version' reads the config directory: a fresh one, never the operator's.
 	t.Setenv(config.EnvConfigHome, t.TempDir())
 
@@ -40,7 +47,8 @@ func TestMainTurnsClientCertificatesAndExecutablesOff(t *testing.T) {
 	if code := Main([]string{"farcast", "version"}, bytes.NewReader(nil), &out, &errb); code != 0 {
 		t.Fatalf("farcast version: exit %d, %s", code, errb.String())
 	}
-	for _, k := range []string{"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	for _, k := range []string{"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOOGLE_API_CERTIFICATE_CONFIG",
+		"GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB", "EXPERIMENTAL_GOOGLE_API_USE_S2A", "GOOGLE_CLOUD_QUOTA_PROJECT"} {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s is still set (%q); Main must unset it", k, v)
 		}

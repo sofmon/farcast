@@ -180,7 +180,7 @@ type Factory func(cfg Config) (Provider, error)
 // planck.Config (mirrored, not imported: the storage module must not couple
 // to the compute module). Credentials is sensitive; String() redacts it.
 type Config struct {
-	Credentials []byte            // raw credential material (e.g. GCP service-account key JSON)
+	Credentials []byte            // a service-account key JSON; beside it Tokens TokenSource and Ambient bool (ADR 0024 M3b.4): exactly one is given, which Check holds; only the datasphere command without --credentials sets Ambient (as datasphered, its workload identity; as the operator's harness, the machine's Application Default Credentials), and farcast never does
 	Project     string            // GCP project ID / AWS account context
 	Location    string            // default region
 	Extra       map[string]string // provider-specific options

@@ -374,10 +374,10 @@ const msgCredentialsRequired = "--credentials is required: since ADR 0023 M2.7 t
 
 // msgCredentialsEmpty is install's refusal of a --credentials file that holds
 // nothing: /dev/null, an empty process substitution, a key whose download
-// failed. Planck reads an empty key as "use Application Default Credentials"
-// (planck.Config), so such an install would create, and bill, a cluster as
-// whatever this machine's ADC is, and record an instance every writing
-// command then refuses.
+// failed. Before ADR 0024 M3b.4 Planck read an empty key as "use Application
+// Default Credentials", so such an install would have created, and billed, a
+// cluster as whatever this machine's ADC is; since then planck.Config.Check
+// refuses it too. This refusal comes first and says what to give instead.
 const msgCredentialsEmpty = "--credentials names an empty file: since ADR 0023 M2.7 the commands that write to an instance's cluster read and write it " +
 	"as the service account whose key --credentials names, never as Application Default Credentials"
 

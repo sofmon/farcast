@@ -48,12 +48,27 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // Then the two routes by which vendored Google code starts programs nobody
 // asked for (ADR 0023 decision 1). GOOGLE_API_USE_CLIENT_CERTIFICATE=false
 // keeps the Google client libraries from running a certificate provider to
-// present a client certificate. GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES
-// unset keeps an external-account credential file from naming an executable
-// to run for a token. The cost: an organization that enforces
-// certificate-based access refuses this CLI, and an operator whose machine
-// trusts a private root through SSL_CERT_FILE (a corporate proxy's) does not
-// reach Google through it.
+// present a client certificate; it is the control. GOOGLE_API_CERTIFICATE_CONFIG
+// unset (since ADR 0024 M3b.4) stops the libraries reading a certificate
+// configuration from a file the environment names, though they would still
+// read the default one under HOME were the control ever off.
+// GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES unset keeps an external-account
+// credential file from naming an executable to run for a token. The cost: an
+// organization that enforces certificate-based access refuses this CLI, and
+// an operator whose machine trusts a private root through SSL_CERT_FILE (a
+// corporate proxy's) does not reach Google through it.
+//
+// Last, since ADR 0024 M3b.4, three variables that would change who a Google
+// call runs as, where it goes, or whom it names:
+//   - GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB unset: true makes the
+//     cluster client dial the libraries' older path, which ignores a token
+//     source and runs as the machine's Application Default Credentials (the
+//     planck adapter refuses a token source under it too).
+//   - EXPERIMENTAL_GOOGLE_API_USE_S2A unset: true makes the cluster client ask
+//     a metadata server for an S2A address and hand its TLS to that.
+//   - GOOGLE_CLOUD_QUOTA_PROJECT unset: it names a project in an
+//     x-goog-user-project header on every cluster call, for its quota and
+//     billing, whatever credential the call carries.
 //
 // It runs here and not in a package init, so the unit tests, which call run,
 // keep their environment. The planck harness keeps its own copy
@@ -66,7 +81,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // printer exists and before anything is read (unsafeEnvironment, ADR 0023
 // M2.8's step 0); an error here is printed with no kind, before -o is parsed.
 func hardenEnvironment() error {
-	for _, k := range []string{"GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	for _, k := range []string{"GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOOGLE_API_CERTIFICATE_CONFIG",
+		"GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB", "EXPERIMENTAL_GOOGLE_API_USE_S2A", "GOOGLE_CLOUD_QUOTA_PROJECT"} {
 		if err := os.Unsetenv(k); err != nil {
 			return err
 		}

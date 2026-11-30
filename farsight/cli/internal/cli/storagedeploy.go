@@ -128,8 +128,9 @@ var ensureStorageDefault = mintStorage
 var openBucketGrantsDefault = openInstanceBucketGrants
 
 // openInstanceBucketGrants opens the instance's bucket IAM with the
-// installer's key (A33-14): loadInstallerKey, which refuses a blank key, so
-// Application Default Credentials are never reached, then
+// installer's key (A33-14): loadInstallerKey, which refuses a blank key (the
+// adapter would refuse it too since ADR 0024 M3b.4, and never reaches
+// Application Default Credentials but under Ambient), then
 // storage.OpenBucketGrants, which opens no keyring and mints nothing. It
 // sends nothing: the adapter resolves its credential on its first call.
 func openInstanceBucketGrants(_ context.Context, env *Env, meta *config.InstanceMetadata) (bucketGrants, error) {

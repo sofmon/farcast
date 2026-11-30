@@ -311,7 +311,10 @@ func object(ctx context.Context, cmd string, opt options, operands []string, out
 	return 0
 }
 
-// openProvider builds the configured provider.
+// openProvider builds the configured provider. Given no --credentials, it
+// runs as its environment's identity (datasphere.Config.Ambient): in the
+// cluster, as datasphered, that is its workload identity, and on a machine the
+// harness runs as that machine's Application Default Credentials.
 func openProvider(opt options, errw io.Writer) (datasphere.Provider, int) {
 	cfg := datasphere.Config{Project: opt.project, Location: opt.location}
 	if opt.creds != "" {
@@ -320,6 +323,8 @@ func openProvider(opt options, errw io.Writer) (datasphere.Provider, int) {
 			return nil, fail(errw, "datasphere: reading credentials: %v\n", err)
 		}
 		cfg.Credentials = data
+	} else {
+		cfg.Ambient = true
 	}
 	provider, err := datasphere.Open(opt.provider, cfg)
 	if err != nil {

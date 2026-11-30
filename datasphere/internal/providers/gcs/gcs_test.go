@@ -156,7 +156,7 @@ func newTestProviderFunc(t *testing.T, respond func(*http.Request) (*http.Respon
 	// again when the point is that a backoff was abandoned rather than waited.
 	retryBackoff = time.Microsecond
 
-	p, err := New(datasphere.Config{Project: testProject, Location: testLocation})
+	p, err := New(datasphere.Config{Project: testProject, Location: testLocation, Tokens: unusedTokens{}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestProviderRegistration(t *testing.T) {
 	if names := datasphere.Providers(); !slices.Contains(names, providerName) {
 		t.Fatalf("Providers() = %v, want it to contain %q", names, providerName)
 	}
-	p, err := datasphere.Open(providerName, datasphere.Config{Project: testProject, Location: testLocation})
+	p, err := datasphere.Open(providerName, datasphere.Config{Project: testProject, Location: testLocation, Tokens: unusedTokens{}})
 	if err != nil {
 		t.Fatalf("Open(%q): %v", providerName, err)
 	}

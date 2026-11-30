@@ -9,6 +9,7 @@ package gke
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -29,14 +30,20 @@ func init() {
 
 // New constructs the GKE provider. Config.Project (GCP project ID) is
 // required; Config.Location sets the default region when a ClusterSpec omits
-// one; Config.Credentials, when present, is a service-account key JSON.
+// one; the config names exactly one credential (planck.Config.Check): a
+// service-account key JSON, a token source, or, with Ambient alone, the
+// machine's Application Default Credentials.
 //
 // New does not contact GCP or resolve credentials — per the Provider contract
-// that is Validate's responsibility. The underlying client is built lazily on
-// first use (see client).
+// that is Validate's responsibility. It checks only which credential the
+// config names. The underlying client is built lazily on first use (see
+// client).
 func New(cfg planck.Config) (planck.Provider, error) {
 	if cfg.Project == "" {
 		return nil, fmt.Errorf("gke: Config.Project (GCP project ID) is required")
+	}
+	if err := cfg.Check(); err != nil {
+		return nil, err
 	}
 	loc := cfg.Location
 	if loc == "" {
@@ -109,7 +116,7 @@ func (p *provider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (
 			return nil, fmt.Errorf("gke: create cluster %q: %w", in.Name, err)
 		}
 	}
-	c, err := p.waitReady(ctx, api, ref)
+	c, err := p.waitReady(ctx, api, ref, in.NodeServiceAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +230,11 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 	if err := validateName(spec.Name); err != nil {
 		return createInput{}, err
 	}
+	if spec.NodeServiceAccount != "" {
+		if err := checkNodeServiceAccount("ClusterSpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
+			return createInput{}, err
+		}
+	}
 	loc := spec.Location
 	if loc == "" {
 		loc = p.defaultLocation
@@ -234,6 +246,7 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 		Labels:              spec.Labels,
 		Autopilot:           true,
 		PrivateControlPlane: true,
+		NodeServiceAccount:  spec.NodeServiceAccount,
 	}, nil
 }
 
@@ -247,7 +260,13 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 // is one FarCast lost track of, and it is not adopted as private on trust. A
 // cluster that fails the check is reported as an error and left for
 // 'farcast release'; FarCast does not reconfigure it.
-func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef) (*planck.Cluster, error) {
+//
+// When a node account was asked for, the nodes must read back as running as
+// it, by the same rule: a cluster found under the name whose nodes hold
+// another identity is not adopted (ADR 0024, D4). An empty nodeAccount asks
+// for the default compute account and checks nothing, until M3b.14 makes the
+// dedicated account required.
+func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string) (*planck.Cluster, error) {
 	for {
 		st, exists, err := api.get(ctx, ref)
 		if err != nil {
@@ -260,6 +279,11 @@ func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.Clu
 					return nil, fmt.Errorf("gke: cluster %q is running but its logging config reads back as %s, not system logs only: "+
 						"its applications' output would be sent to the provider's logging, which FarCast refuses (ADR 0019)",
 						ref.Name, st.Logging)
+				}
+				if nodeAccount != "" && st.NodeServiceAccount != nodeAccount {
+					return nil, fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
+						"FarCast refuses a cluster whose nodes hold another identity (ADR 0024, D4)",
+						ref.Name, describeNodeAccount(st.NodeServiceAccount))
 				}
 				return &planck.Cluster{
 					Ref:            ref,
@@ -292,6 +316,37 @@ func mapStatus(raw string) planck.ClusterStatus {
 		return planck.StatusError
 	default:
 		return planck.StatusUnknown
+	}
+}
+
+// accountIDShape is Google's service-account ID shape: 6 to 30 characters,
+// lowercase letters, digits and hyphens, starting with a letter and not
+// ending with a hyphen.
+var accountIDShape = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+// checkNodeServiceAccount refuses a node account that is not a service
+// account of project: an account ID in accountIDShape at
+// <project>.iam.gserviceaccount.com. It names the field and never the value,
+// which can come from a hand-edited record.
+func checkNodeServiceAccount(field, email, project string) error {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || !accountIDShape.MatchString(local) || domain != project+".iam.gserviceaccount.com" {
+		return fmt.Errorf("gke: %s is not a service account of project %q: an ID of 6 to 30 of a-z, 0-9 and -, "+
+			"starting with a letter and not ending with -, at %s.iam.gserviceaccount.com", field, project, project)
+	}
+	return nil
+}
+
+// describeNodeAccount words a node account read back from a cluster for an
+// error, never quoting it.
+func describeNodeAccount(account string) string {
+	switch account {
+	case "":
+		return "no account (the cluster reports none)"
+	case "default":
+		return "the project's default compute account"
+	default:
+		return "another account"
 	}
 }
 

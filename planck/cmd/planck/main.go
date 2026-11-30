@@ -5,7 +5,12 @@
 //
 // Usage:
 //
-//	planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json]
+//	planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL]
+//
+// Without --credentials the harness runs as the machine's Application Default
+// Credentials (planck.Config.Ambient), which farcast never does. With
+// --node-service-account, create names the account the cluster's nodes run
+// as (ADR 0024, D4).
 package main
 
 import (
@@ -40,12 +45,20 @@ func main() {
 // and SSL_CERT_FILE and SSL_CERT_DIR, which replace the system roots Google's
 // endpoints, and the key's tokens sent to them, are trusted on (always on
 // Linux; on macOS and Windows under GODEBUG=x509sslcertoverrideplatform=1).
-// The roots are loaded at their first use, after this.
+// The roots are loaded at their first use, after this. Since ADR 0024 M3b.4 it
+// also unsets, as farcast does, GOOGLE_API_CERTIFICATE_CONFIG (a certificate
+// configuration file the environment names; GOOGLE_API_USE_CLIENT_CERTIFICATE
+// =false is the control), GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB
+// (under which the cluster client ignores a token source for Application
+// Default Credentials), EXPERIMENTAL_GOOGLE_API_USE_S2A (a metadata server's
+// S2A address for the cluster client's TLS) and GOOGLE_CLOUD_QUOTA_PROJECT
+// (another project named on every cluster call).
 //
 // It is a copy of hardenEnvironment in farsight/cli/internal/cli/cli.go, its
 // twin: a few calls, which do not earn a package both could import.
 func hardenEnvironment() error {
-	for _, k := range []string{"GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	for _, k := range []string{"GOOGLE_SDK_GO_LOGGING_LEVEL", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOOGLE_API_CERTIFICATE_CONFIG",
+		"GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB", "EXPERIMENTAL_GOOGLE_API_USE_S2A", "GOOGLE_CLOUD_QUOTA_PROJECT"} {
 		if err := os.Unsetenv(k); err != nil {
 			return err
 		}
@@ -64,24 +77,21 @@ func run(args []string) int {
 	cmd := args[1]
 
 	fs := flag.NewFlagSet("planck "+cmd, flag.ContinueOnError)
-	var providerName, project, location, name, creds string
+	var providerName, project, location, name, creds, nodeAccount string
 	fs.StringVar(&providerName, "provider", "gke", "cloud provider")
 	fs.StringVar(&project, "project", "", "cloud project / account")
 	fs.StringVar(&location, "location", "", "region or zone")
 	fs.StringVar(&name, "name", "", "cluster name")
-	fs.StringVar(&creds, "credentials", "", "path to a credentials JSON file (optional)")
+	fs.StringVar(&creds, "credentials", "", "path to a service-account key JSON file (optional; without it, Application Default Credentials)")
+	fs.StringVar(&nodeAccount, "node-service-account", "", "email of the account the cluster's nodes run as (create; optional)")
 	if err := fs.Parse(args[2:]); err != nil {
 		return 2
 	}
 
-	cfg := planck.Config{Project: project, Location: location}
-	if creds != "" {
-		data, err := os.ReadFile(creds)
-		if err != nil {
-			fail("planck: reading credentials: %v\n", err)
-			return 1
-		}
-		cfg.Credentials = data
+	cfg, err := harnessConfig(project, location, creds)
+	if err != nil {
+		fail("%v\n", err)
+		return 1
 	}
 
 	p, err := planck.Open(providerName, cfg)
@@ -102,7 +112,7 @@ func run(args []string) int {
 		}
 		emit("credentials OK\n")
 	case "create":
-		c, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: name, Location: location})
+		c, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: name, Location: location, NodeServiceAccount: nodeAccount})
 		if err != nil {
 			fail("%v\n", err)
 			return 1
@@ -128,8 +138,26 @@ func run(args []string) int {
 	return 0
 }
 
+// harnessConfig is the harness's Config: the service-account key at creds
+// when it is given, and otherwise Ambient, the machine's Application Default
+// Credentials (ADR 0024 M3b.4), which the provider refuses to reach unless
+// told to.
+func harnessConfig(project, location, creds string) (planck.Config, error) {
+	cfg := planck.Config{Project: project, Location: location}
+	if creds == "" {
+		cfg.Ambient = true
+		return cfg, nil
+	}
+	data, err := os.ReadFile(creds)
+	if err != nil {
+		return planck.Config{}, fmt.Errorf("planck: reading credentials: %w", err)
+	}
+	cfg.Credentials = data
+	return cfg, nil
+}
+
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "usage: planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json]")
+	_, _ = fmt.Fprintln(os.Stderr, "usage: planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL]")
 }
 
 func emit(format string, a ...any) { _, _ = fmt.Fprintf(os.Stdout, format, a...) }

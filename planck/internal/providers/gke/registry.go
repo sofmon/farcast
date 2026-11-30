@@ -61,10 +61,12 @@ const (
 	pullRole = "roles/artifactregistry.reader"
 
 	// nodeServiceAccountFmt is the Compute Engine default service account, the
-	// identity GKE Autopilot nodes run as today. The cluster object reports its
-	// service account as the literal "default", so the email has to be rebuilt
-	// from the project *number* (see projectNumber). A dedicated per-instance
-	// node SA is recorded follow-up hardening in ADR 0007.
+	// identity GKE Autopilot nodes run as when no node account is named. The
+	// cluster object reports its service account as the literal "default", so
+	// the email has to be rebuilt from the project *number* (see
+	// projectNumber). A dedicated per-instance node account, named by
+	// RegistrySpec.NodeServiceAccount, replaces it (ADR 0007's recorded
+	// follow-up; ADR 0024, D4), and M3b.14 makes it required.
 	nodeServiceAccountFmt = "serviceAccount:%d-compute@developer.gserviceaccount.com"
 
 	// registryHostSuffix completes an Artifact Registry Docker host, e.g.
@@ -226,7 +228,7 @@ func (p *provider) EnsureRegistry(ctx context.Context, spec planck.RegistrySpec)
 	}
 
 	ref := planck.RegistryRef{Name: in.Name, Location: in.Location}
-	puller, err := p.grantPull(ctx, api, ref)
+	puller, err := p.grantPull(ctx, api, ref, spec.NodeServiceAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +281,8 @@ func (p *provider) DeleteRegistry(ctx context.Context, ref planck.RegistryRef) e
 }
 
 // RegistryToken mints a ~60-minute Google OAuth2 access token from the
-// configured service-account key. It never leaves the process except into the
+// configured credential: the service-account key, or the token source, whose
+// token it returns. It never leaves the process except into the
 // Authorization header of a registry request: no docker login, no credential
 // helper, no file on disk.
 func (p *provider) RegistryToken(ctx context.Context) (planck.RegistryToken, error) {
@@ -355,13 +358,19 @@ func grantState(held bool) planck.GrantState {
 }
 
 // planEnsureRegistry resolves a RegistrySpec into a defaults-filled
-// repositoryInput. spec.Cluster is not read here: today's node identity is the
-// project's default compute account, which the project number alone determines
-// (see grantPull). The field is what a dedicated per-instance node service
-// account will key on once that hardening lands.
+// repositoryInput, and refuses a node account that is not one of the
+// project's (checkNodeServiceAccount), before anything is sent. spec.Cluster
+// is not read here: the nodes' identity is spec.NodeServiceAccount when it is
+// given, and otherwise the project's default compute account, which the
+// project number alone determines (see grantPull).
 func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput, error) {
 	if spec.Name == "" {
 		return repositoryInput{}, fmt.Errorf("gke: registry name (the instance name) is required")
+	}
+	if spec.NodeServiceAccount != "" {
+		if err := checkNodeServiceAccount("RegistrySpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
+			return repositoryInput{}, err
+		}
 	}
 	name := repositoryName(spec.Name)
 	if err := validateRepositoryName(name); err != nil {
@@ -383,18 +392,24 @@ func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput
 
 // grantPull binds the pull role to the cluster's node service account on this
 // one repository, and returns the principal it granted so the caller can record
-// who can read the instance's images.
+// who can read the instance's images. nodeAccount is the dedicated node
+// account's email, which planEnsureRegistry has shape-checked; when it is
+// given the member is that account and no project number is looked up. Empty
+// keeps the project's default compute account, whose email needs the number.
 //
 // The write is skipped when the binding is already there. That keeps the
 // defensive ensure on every `connect` free of pointless policy churn, and — more
 // importantly — the read-modify-write preserves every other binding on the
 // repository instead of replacing the policy with our own.
-func (p *provider) grantPull(ctx context.Context, api registryAPI, ref planck.RegistryRef) (string, error) {
-	num, err := api.projectNumber(ctx)
-	if err != nil {
-		return "", fmt.Errorf("gke: look up the number of project %q: %w", p.cfg.Project, err)
+func (p *provider) grantPull(ctx context.Context, api registryAPI, ref planck.RegistryRef, nodeAccount string) (string, error) {
+	member := "serviceAccount:" + nodeAccount
+	if nodeAccount == "" {
+		num, err := api.projectNumber(ctx)
+		if err != nil {
+			return "", fmt.Errorf("gke: look up the number of project %q: %w", p.cfg.Project, err)
+		}
+		member = nodeServiceAccountMember(num)
 	}
-	member := nodeServiceAccountMember(num)
 
 	pol, err := api.getPolicy(ctx, ref)
 	if err != nil {
@@ -586,17 +601,28 @@ var newRegistryClient = func(cfg planck.Config) (registryAPI, error) {
 }
 
 // registryCredentials resolves the credential that authenticates the admin
-// calls and mints registry tokens. A configured key is loaded as a service
-// account *and nothing else* — the type-restricted loader refuses, say, an
-// external-account configuration that would redirect token minting at a URL of
-// the file author's choosing. An empty Config.Credentials falls back to
-// Application Default Credentials, matching the cluster client's behaviour.
+// calls and mints registry tokens, from the one credential cfg names. A token
+// source is wrapped as the vendored Credentials (tokenCredentials); its
+// tokens' scopes are the source's to choose, and registryScope does not apply
+// to them. A configured key is loaded as a service account *and nothing else*
+// — the type-restricted loader refuses, say, an external-account
+// configuration that would redirect token minting at a URL of the file
+// author's choosing. Only Ambient falls back to Application Default
+// Credentials, matching the cluster client's behaviour; cfg.Check refuses a
+// Config that names none, so a blank key never reaches them.
 func registryCredentials(cfg planck.Config) (*auth.Credentials, error) {
-	opts := &credentials.DetectOptions{Scopes: []string{registryScope}}
-	if len(cfg.Credentials) > 0 {
-		return credentials.NewCredentialsFromJSON(credentials.ServiceAccount, cfg.Credentials, opts)
+	if err := cfg.Check(); err != nil {
+		return nil, err
 	}
-	return credentials.DetectDefault(opts)
+	opts := &credentials.DetectOptions{Scopes: []string{registryScope}}
+	switch {
+	case cfg.Tokens != nil:
+		return tokenCredentials(cfg.Tokens), nil
+	case len(cfg.Credentials) > 0:
+		return credentials.NewCredentialsFromJSON(credentials.ServiceAccount, cfg.Credentials, opts)
+	default: // Ambient, which Check admits only alone
+		return credentials.DetectDefault(opts)
+	}
 }
 
 // locationPath is the "projects/P/locations/L" parent path.

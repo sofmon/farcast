@@ -2,7 +2,11 @@ package gke
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	container "cloud.google.com/go/container/apiv1"
@@ -49,6 +53,10 @@ type createInput struct {
 	// (ADR 0004): public IP endpoint off, internal endpoint on, IAM-gated DNS
 	// endpoint on. Always true for FarCast.
 	PrivateControlPlane bool
+	// NodeServiceAccount is the email of the account the nodes run as, shape
+	// checked by planCreate; empty keeps the project's default compute
+	// account.
+	NodeServiceAccount string
 }
 
 // clusterState is the neutral snapshot the seam returns for a cluster.
@@ -64,6 +72,10 @@ type clusterState struct {
 	// message or a walk record. They decide nothing.
 	Logging    string
 	Monitoring string
+	// NodeServiceAccount is the account the cluster's auto-provisioned nodes
+	// read back as running as, from its autoprovisioning defaults; empty when
+	// the cluster reports none. waitReady compares it with the one asked for.
+	NodeServiceAccount string
 }
 
 // gkeClient is the real clusterAPI, backed by the GKE cluster-management API.
@@ -76,28 +88,94 @@ type gkeClient struct {
 
 var _ clusterAPI = (*gkeClient)(nil)
 
-// newClient builds a GCP-backed clusterAPI from cfg. When cfg.Credentials is
-// set it is treated as a service-account key JSON; otherwise Application
-// Default Credentials are used. The gRPC connection lives for the life of the
-// process — FarCast's callers (the planck harness and `farcast install`) are
-// short-lived — so the client is not explicitly closed.
+// newClient builds a GCP-backed clusterAPI from cfg, authenticated by the one
+// credential cfg names (clusterCredentials). The gRPC connection lives for the
+// life of the process — FarCast's callers (the planck harness and `farcast
+// install`) are short-lived — so the client is not explicitly closed.
 //
 // It is a package variable so tests can substitute a fake and exercise the
 // provider's lazy-construction path without real credentials.
 var newClient = func(cfg planck.Config) (clusterAPI, error) {
-	var opts []option.ClientOption
-	if len(cfg.Credentials) > 0 {
-		// Restrict the accepted credential to a service-account key (FarCast's
-		// operator supplies an SA key JSON) rather than the deprecated
-		// WithCredentialsJSON, which loads any credential type — a security
-		// risk when the material may come from an untrusted source.
-		opts = append(opts, option.WithAuthCredentialsJSON(option.ServiceAccount, cfg.Credentials))
+	c, err := dialCluster(cfg)
+	if err != nil {
+		return nil, err // never a nil *gkeClient in the interface
 	}
-	svc, err := container.NewClusterManagerClient(context.Background(), opts...)
+	return c, nil
+}
+
+// dialCluster is newClient's body. extra is for the tests alone, which point
+// the client at a loopback server; farcast passes none.
+func dialCluster(cfg planck.Config, extra ...option.ClientOption) (*gkeClient, error) {
+	opts, err := clusterCredentials(cfg)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := container.NewClusterManagerClient(context.Background(), append(opts, extra...)...)
 	if err != nil {
 		return nil, fmt.Errorf("gke: build cluster-manager client: %w", err)
 	}
 	return &gkeClient{svc: svc, project: cfg.Project}, nil
+}
+
+// clusterCredentials is the client option that authenticates the cluster
+// client, from the one credential cfg names. Only Ambient leaves the client to
+// the library's Application Default Credentials, and cfg.Check refuses a
+// Config that names none, so a blank key never reaches them.
+//
+// A token source is wrapped as the vendored Credentials (tokenCredentials).
+// The library honours those only on its newer auth path: with
+// GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB true it dials the older one,
+// which ignores them and falls back to Application Default Credentials without
+// a word. So a token source is refused while that variable is true (farcast's
+// hardenEnvironment unsets it).
+//
+// A key must be a service-account key, checked here by its type field, which
+// the library reads the same way. option.WithAuthCredentialsJSON's
+// ServiceAccount restricts nothing on the gRPC path, whose dial drops the
+// type and loads any credential; an external-account file would otherwise
+// send a token exchange to a URL of its author's choosing.
+func clusterCredentials(cfg planck.Config) ([]option.ClientOption, error) {
+	if err := cfg.Check(); err != nil {
+		return nil, err
+	}
+	switch {
+	case cfg.Tokens != nil:
+		if newAuthDisabled() {
+			return nil, errNewAuthDisabled
+		}
+		return []option.ClientOption{option.WithAuthCredentials(tokenCredentials(cfg.Tokens))}, nil
+	case len(cfg.Credentials) > 0:
+		if !isServiceAccountKey(cfg.Credentials) {
+			return nil, fmt.Errorf("%w: the key is not a service-account key", planck.ErrConfigCredentials)
+		}
+		return []option.ClientOption{option.WithAuthCredentialsJSON(option.ServiceAccount, cfg.Credentials)}, nil
+	default: // Ambient, which Check admits only alone
+		return nil, nil
+	}
+}
+
+// newAuthLibDisabledEnv is the variable that turns the library's newer auth
+// path off (google.golang.org/api/internal's newAuthLibDisabledEnVar).
+const newAuthLibDisabledEnv = "GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB"
+
+// errNewAuthDisabled is clusterCredentials' refusal of a token source while
+// newAuthLibDisabledEnv is true.
+var errNewAuthDisabled = errors.New("gke: " + newAuthLibDisabledEnv + " is set, under which the cluster client would ignore " +
+	"the token source and run as the machine's Application Default Credentials; unset it")
+
+// newAuthDisabled reads newAuthLibDisabledEnv as the library does.
+func newAuthDisabled() bool {
+	b, err := strconv.ParseBool(os.Getenv(newAuthLibDisabledEnv))
+	return err == nil && b
+}
+
+// isServiceAccountKey reports whether key's type field is service_account,
+// read as the library's own file-type check reads it.
+func isServiceAccountKey(key []byte) bool {
+	var f struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(key, &f) == nil && f.Type == "service_account"
 }
 
 // locationPath is the GKE "projects/P/locations/L" parent path. Pass "-" as
@@ -133,11 +211,12 @@ func (c *gkeClient) get(ctx context.Context, ref planck.ClusterRef) (clusterStat
 	// FarCast clusters expose only the DNS endpoint to operators (ADR 0004); the
 	// public IP endpoint is disabled, so cl.GetEndpoint() is not used.
 	return clusterState{
-		RawStatus:      cl.GetStatus().String(),
-		Endpoint:       cl.GetControlPlaneEndpointsConfig().GetDnsEndpointConfig().GetEndpoint(),
-		SystemLogsOnly: systemLogsOnly(cl.GetLoggingConfig()),
-		Logging:        describeLogging(cl.GetLoggingConfig()),
-		Monitoring:     describeMonitoring(cl.GetMonitoringConfig()),
+		RawStatus:          cl.GetStatus().String(),
+		Endpoint:           cl.GetControlPlaneEndpointsConfig().GetDnsEndpointConfig().GetEndpoint(),
+		SystemLogsOnly:     systemLogsOnly(cl.GetLoggingConfig()),
+		Logging:            describeLogging(cl.GetLoggingConfig()),
+		Monitoring:         describeMonitoring(cl.GetMonitoringConfig()),
+		NodeServiceAccount: cl.GetAutoscaling().GetAutoprovisioningNodePoolDefaults().GetServiceAccount(),
 	}, true, nil
 }
 
@@ -170,7 +249,25 @@ func buildCluster(in createInput) *containerpb.Cluster {
 	if in.PrivateControlPlane {
 		cluster.ControlPlaneEndpointsConfig = privateControlPlaneConfig()
 	}
+	if in.NodeServiceAccount != "" {
+		cluster.Autoscaling = nodeAccountAutoscaling(in.NodeServiceAccount)
+	}
 	return cluster
+}
+
+// nodeAccountAutoscaling names the account Autopilot's auto-provisioned nodes
+// run as (ADR 0024, D4): the dedicated node account, which holds the node
+// role and the pull grant and nothing else, in place of the project's default
+// compute account. It sets the account alone. OauthScopes is left unset, so
+// the account's IAM roles, not an access scope, bound what the nodes can do;
+// that Autopilot takes the account at creation is [inf] until a walk shows it,
+// and get reads it back either way.
+func nodeAccountAutoscaling(account string) *containerpb.ClusterAutoscaling {
+	return &containerpb.ClusterAutoscaling{
+		AutoprovisioningNodePoolDefaults: &containerpb.AutoprovisioningNodePoolDefaults{
+			ServiceAccount: account,
+		},
+	}
 }
 
 // systemOnlyLogging keeps applications' stdout and stderr on the node (ADR

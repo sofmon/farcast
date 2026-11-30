@@ -105,17 +105,29 @@ var newHTTPClient = func(cfg datasphere.Config) (*http.Client, error) {
 	return hc, nil
 }
 
-// storageCredentials resolves the credential that authenticates every call. A
-// configured key is loaded as a service account and nothing else: the
-// type-restricted loader refuses, say, an external-account configuration that
-// would redirect token minting at a URL of the file author's choosing. An
-// empty Config.Credentials falls back to Application Default Credentials.
+// storageCredentials resolves the credential that authenticates every call,
+// from the one credential cfg names. A token source is wrapped as the vendored
+// Credentials (tokenCredentials); its tokens' scopes are the source's to
+// choose, and storageScope does not apply to them. A configured key is loaded
+// as a service account and nothing else: the type-restricted loader refuses,
+// say, an external-account configuration that would redirect token minting at
+// a URL of the file author's choosing. Only Ambient falls back to Application
+// Default Credentials, as the in-cluster datasphered does when it is given no
+// key; cfg.Check refuses a Config that names none, so a blank key never
+// reaches them.
 func storageCredentials(cfg datasphere.Config) (*auth.Credentials, error) {
-	opts := &credentials.DetectOptions{Scopes: []string{storageScope}}
-	if len(cfg.Credentials) > 0 {
-		return credentials.NewCredentialsFromJSON(credentials.ServiceAccount, cfg.Credentials, opts)
+	if err := cfg.Check(); err != nil {
+		return nil, err
 	}
-	return credentials.DetectDefault(opts)
+	opts := &credentials.DetectOptions{Scopes: []string{storageScope}}
+	switch {
+	case cfg.Tokens != nil:
+		return tokenCredentials(cfg.Tokens), nil
+	case len(cfg.Credentials) > 0:
+		return credentials.NewCredentialsFromJSON(credentials.ServiceAccount, cfg.Credentials, opts)
+	default: // Ambient, which Check admits only alone
+		return credentials.DetectDefault(opts)
+	}
 }
 
 // client lazily builds the authenticated HTTP client. Construction resolves

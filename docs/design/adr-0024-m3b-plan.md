@@ -152,7 +152,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 
 | After | Certificate-route record | Fallback-route record |
 |---|---|---|
-| M3b.1-M3b.6 | nothing reads `Identity` | As at 4bbbb5f. From M3b.4, a blank installer key fails closed in planck and datasphere instead of reaching ADC, and an empty node account keeps the default compute account (until M3b.14). *(2026-11-26, M3b.2: `release`, the commands that open storage (`storage ls`, `cp`, `rm`, `usage` and `key rekey`, and the `secret` commands) and `toolchain`'s registry ensure now refuse a blank installer key when they load it, as `credential_missing`, in words that do not end "nothing was sent". `loadInstallerKey`'s refusal still says "release it", which now names a command that refuses, until M3b.7's message replaces it.)* *(2026-11-27, M3b.3: two fixes of the cluster client's 2LO mint change what a command prints when its cluster client mints from a stored key: a token endpoint's answer Go cannot parse is "no readable answer", and a 3xx whose `Location` does not parse is `credential_refused` named by its status, where it was `cluster_unreachable` ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 7).)* *(2026-11-27, after M3b.3: a separate fix the same day changes what a command prints for its cluster API calls: an API server's answer Go cannot parse is "no readable answer"; a 3xx whose `Location` does not parse is `cluster_rejected` named by its status, where it was `cluster_unreachable`; a timeout with no context error, HTTP/2's response-header timeout and net/http's TLS handshake timeout among them, is `timeout`, where it was `cluster_unreachable`; and an exact echo of the bearer in a Status's or a Warning's words reads "(bearer withheld)" ([the design's §15](adr-0024-design.md#15-after-m3b3-the-cluster-apis-errors-2026-11-27)).)* |
+| M3b.1-M3b.6 | nothing reads `Identity` | As at 4bbbb5f. From M3b.4, a blank installer key fails closed in planck and datasphere instead of reaching ADC, and an empty node account keeps the default compute account (until M3b.14). *(2026-11-26, M3b.2: `release`, the commands that open storage (`storage ls`, `cp`, `rm`, `usage` and `key rekey`, and the `secret` commands) and `toolchain`'s registry ensure now refuse a blank installer key when they load it, as `credential_missing`, in words that do not end "nothing was sent". `loadInstallerKey`'s refusal still says "release it", which now names a command that refuses, until M3b.7's message replaces it.)* *(2026-11-27, M3b.3: two fixes of the cluster client's 2LO mint change what a command prints when its cluster client mints from a stored key: a token endpoint's answer Go cannot parse is "no readable answer", and a 3xx whose `Location` does not parse is `credential_refused` named by its status, where it was `cluster_unreachable` ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 7).)* *(2026-11-27, after M3b.3: a separate fix the same day changes what a command prints for its cluster API calls: an API server's answer Go cannot parse is "no readable answer"; a 3xx whose `Location` does not parse is `cluster_rejected` named by its status, where it was `cluster_unreachable`; a timeout with no context error, HTTP/2's response-header timeout and net/http's TLS handshake timeout among them, is `timeout`, where it was `cluster_unreachable`; and an exact echo of the bearer in a Status's or a Warning's words reads "(bearer withheld)" ([the design's §15](adr-0024-design.md#15-after-m3b3-the-cluster-apis-errors-2026-11-27)).)* *(2026-11-30, M3b.4: the adapters refuse a blank key, as pinned here, and an empty node account keeps the default compute account. farcast also removes three more variables than planned from its environment, and planck's cluster client refuses a stored key that is not a service-account key ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30)).)* |
 | M3b.7 | Cluster reads, and plans' cluster reads, run as the federated reader. The writer refuses: "instance %q's writer on the certificate route opens from M3b.8". Google API calls refuse: "… from M3b.9". | Every record names its routes. A record with no `Identity` is refused by every command: "instance %q's record names no identity route; a farcast before M3b wrote it, and that is not supported". The message names no command that would itself refuse (Plan A's "release it" did). The writer (`credentials.yaml`) and the reader (`reader.key`) open through the one opener. |
 | M3b.8 | Cluster writes run as the federated writer, after consent. | The cluster writer reads `credentials.yaml` only after consent. Only D5's installer-minted Google reads still mint from it before consent, as at 4bbbb5f, until M3b.11. Interactive plans run as N1 says. |
 | M3b.9 | planck and registry writes run as the writer after consent. The installer-minted registry reads in plans refuse: "… as the reader from M3b.11". Storage, secret and `release` refuse: "… from M3b.10". | planck and the registry run through role token sources. The installer-minted registry reads keep the writer route's token, as at 4bbbb5f, until M3b.11. |
@@ -349,9 +349,9 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 - **`planck/types.go`.**
   - `Config.Tokens`: a neutral interface `Token(ctx) (string, time.Time, error)`, so planck does not import auth.
   - `Config.Ambient bool`.
-  - Setting both credentials is refused, and so is neither without `Ambient`. `String()` redacts both.
+  - Setting both credentials is refused, and so is neither without `Ambient`. `String()` redacts both. *(2026-11-30, M3b.4: built, refusing also `Ambient` beside a credential, a blank key and a typed-nil source; `New` calls `Check` too ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30), departure 1).)*
 - **gke.**
-  - `newClient` (client.go:87-101) wraps the token source with `auth.NewCredentials{TokenProvider}` and passes `option.WithAuthCredentials`. *(2026-11-27, M3b.3: `RoleTokens` never returns a zero expiry, which the vendored cache would take as fresh forever, and is goroutine-safe; a small adapter from its `Token(ctx)` to the vendored `auth.TokenProvider` is needed ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)*
+  - `newClient` (client.go:87-101) wraps the token source with `auth.NewCredentials{TokenProvider}` and passes `option.WithAuthCredentials`. *(2026-11-27, M3b.3: `RoleTokens` never returns a zero expiry, which the vendored cache would take as fresh forever, and is goroutine-safe; a small adapter from its `Token(ctx)` to the vendored `auth.TokenProvider` is needed ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)* *(2026-11-30, M3b.4: built, as `tokenProvider` and `tokenCredentials` in gke and gcs; the cluster client also refuses a token source while `GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB` reads true, and a key that is not a service-account key ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30), departures 2 and 4).)*
   - `registryCredentials` (registry.go:594-600) feeds `httptransport.Options{Credentials}` and `RegistryToken`.
   - `DetectDefault` runs only under `Ambient`.
 - **datasphere.**
@@ -359,15 +359,15 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
   - `gcs/client.go` `storageCredentials` likewise.
   - `datasphere/cmd/datasphere/main.go` sets `Ambient` when it has no `--credentials`.
 - **The planck harness.** `Ambient` when it has no `--credentials`, and a new `--node-service-account`.
-- **Both `hardenEnvironment`s** (cli.go:68-78, planck/cmd/planck/main.go:47-57) unset `GOOGLE_API_CERTIFICATE_CONFIG`.
+- **Both `hardenEnvironment`s** (cli.go:68-78, planck/cmd/planck/main.go:47-57) unset `GOOGLE_API_CERTIFICATE_CONFIG`. *(2026-11-30, M3b.4: built, with `GOOGLE_API_GO_EXPERIMENTAL_DISABLE_NEW_AUTH_LIB`, `EXPERIMENTAL_GOOGLE_API_USE_S2A` and `GOOGLE_CLOUD_QUOTA_PROJECT` unset too, from the review ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30), departure 2).)*
 - **The node account.**
   - `ClusterSpec.NodeServiceAccount`, carried in `createInput`.
   - `planCreate` shape-checks a non-empty value: local part 6-30, domain `<project>.iam.gserviceaccount.com`. An empty value keeps the default compute account, pinned until M3b.14.
-  - `buildCluster` sets `Autoscaling.AutoprovisioningNodePoolDefaults.ServiceAccount`, and leaves `OauthScopes` unset [unverified].
-  - `get()` reads the account back, and `waitReady` refuses a RUNNING cluster whose account differs from the one asked for. That covers adopted clusters.
-  - `RegistrySpec.NodeServiceAccount`: when it is given, `grantPull` binds it with no `projects.get`.
+  - `buildCluster` sets `Autoscaling.AutoprovisioningNodePoolDefaults.ServiceAccount`, and leaves `OauthScopes` unset [unverified]. *(2026-11-30, M3b.4: built; still [unverified] until the walk.)*
+  - `get()` reads the account back, and `waitReady` refuses a RUNNING cluster whose account differs from the one asked for. That covers adopted clusters. *(2026-11-30, M3b.4: built; the refusal words what it read and never quotes it.)*
+  - `RegistrySpec.NodeServiceAccount`: when it is given, `grantPull` binds it with no `projects.get`. *(2026-11-30, M3b.4: built.)*
   - The integration test passes a node account.
-- **CLI scan `TestCLINeverSetsAmbient`.** No CLI file sets `Ambient`. So the CLI's blank-key paths (release.go:112, storage/storage.go:88, fatline.go:552) now fail closed in the adapters.
+- **CLI scan `TestCLINeverSetsAmbient`.** No CLI file sets `Ambient`. So the CLI's blank-key paths (release.go:112, storage/storage.go:88, fatline.go:552) now fail closed in the adapters. *(2026-11-30, M3b.4: built, over every shipped file of the module, not only the CLI's, with its detector and path rule tested ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30), departure 5).)*
 
 **Owns.**
 - R15: `TestBuildClusterNamesTheNodeAccount`. A mutant that drops the field fails.
@@ -381,7 +381,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 - The `waitReady` mismatch refusal.
 - `harden_test.go`.
 
-**Size.** About 400 product lines and 700 test lines.
+**Size.** About 400 product lines and 700 test lines. *(2026-11-30, M3b.4: about 610 and 1,810.)*
 
 **Risks.**
 - Autopilot honouring the account is [inf].
@@ -1131,7 +1131,7 @@ The further records, by step:
 | Step | Further records |
 |---|---|
 | M3b.3 | The design amendments for D5.2's scopes and the audience's narrowing; Q3's dated note on D6 *(2026-11-27, M3b.3: made, with the design's §14)* |
-| M3b.4 | planck/README.md:354; datasphere's README (`Ambient`) |
+| M3b.4 | planck/README.md:354; datasphere's README (`Ambient`) *(2026-11-30, M3b.4: made, with `farsight/cli/README.md`'s hardening paragraph)* |
 | M3b.7 | The README's per-read provider exposure (:1671) |
 | M3b.9, M3b.10 | ADR 0007 :32 and :38; the comments at registry.go:588-600; AGENTS.md's ADC and `credentials.yaml` sentences, rewritten in place |
 | M3b.11 | ADR 0019 :95; AGENTS.md's "Still minting the installer's" sentence |

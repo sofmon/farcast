@@ -18,11 +18,14 @@
 //	FARCAST_GKE_TEST_CREDENTIALS=/path/to/sa-key.json \
 //	FARCAST_GKE_TEST_LOCATION=us-central1 \
 //	FARCAST_GKE_TEST_CREATE=1 \
+//	FARCAST_GKE_TEST_NODE_SA=node-account@my-proj.iam.gserviceaccount.com \
 //	go test -tags integration -timeout 30m -run TestIntegrationClusterLifecycle ./planck/internal/providers/gke/
 //
 // With FARCAST_GKE_TEST_PROJECT unset the tests skip. When
 // FARCAST_GKE_TEST_CREDENTIALS is omitted, Application Default Credentials are
-// used.
+// used, through planck.Config.Ambient. The lifecycle names the node account
+// FARCAST_GKE_TEST_NODE_SA as the nodes' account (ADR 0024, D4), which the
+// project must already hold, and refuses to run without one.
 package gke
 
 import (
@@ -54,6 +57,8 @@ func testConfig(t *testing.T) planck.Config {
 			t.Fatalf("read FARCAST_GKE_TEST_CREDENTIALS: %v", err)
 		}
 		cfg.Credentials = data
+	} else {
+		cfg.Ambient = true
 	}
 	return cfg
 }
@@ -92,6 +97,10 @@ func TestIntegrationClusterLifecycle(t *testing.T) {
 	}
 	name := fmt.Sprintf("farcast-it-%d", time.Now().Unix())
 	ref := planck.ClusterRef{Name: name, Location: location}
+	nodeAccount := os.Getenv("FARCAST_GKE_TEST_NODE_SA")
+	if nodeAccount == "" {
+		t.Fatal("set FARCAST_GKE_TEST_NODE_SA to the email of the node account the cluster's nodes are to run as (ADR 0024, D4)")
+	}
 
 	// Register teardown before creating, so the cluster is removed even if an
 	// assertion below fails.
@@ -106,7 +115,7 @@ func TestIntegrationClusterLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	c, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: name, Location: location})
+	c, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: name, Location: location, NodeServiceAccount: nodeAccount})
 	if err != nil {
 		t.Fatalf("CreateCluster: %v", err)
 	}
@@ -129,6 +138,11 @@ func TestIntegrationClusterLifecycle(t *testing.T) {
 	} else {
 		t.Logf("logging read back: %s", raw.Logging)
 		t.Logf("monitoring read back: %s", raw.Monitoring)
+		// CreateCluster refuses nodes that read back as another account, so
+		// this restates what reaching here showed.
+		if raw.NodeServiceAccount != nodeAccount {
+			t.Error("the nodes' account did not read back as the node account asked for (ADR 0024, D4)")
+		}
 	}
 
 	st, err := p.ClusterStatus(ctx, ref)

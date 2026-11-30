@@ -444,7 +444,7 @@ func TestLazyRegistryClientWiring(t *testing.T) {
 		return fake, nil
 	}
 
-	p, err := New(planck.Config{Project: "proj"})
+	p, err := New(planck.Config{Project: "proj", Tokens: unusedTokens{}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1164,7 +1164,7 @@ func TestProviderProjectNumberIsExported(t *testing.T) {
 	fake := &fakeRegistryClient{number: 987654321098}
 	newRegistryClient = func(planck.Config) (registryAPI, error) { return fake, nil }
 
-	p, err := New(planck.Config{Project: "proj"})
+	p, err := New(planck.Config{Project: "proj", Tokens: unusedTokens{}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

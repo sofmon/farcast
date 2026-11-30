@@ -737,9 +737,9 @@ func TestInstallRefusesAMissingCredentials(t *testing.T) {
 
 	// A --credentials that names a file holding no key the writer could open
 	// (S-F1): empty, /dev/null, only white space, or not a service-account
-	// key farcast uses. Planck reads an empty key as Application Default
-	// Credentials, so without this an install would create a cluster as this
-	// machine's ADC and record an instance every writing command refuses.
+	// key farcast uses. Planck read an empty key as Application Default
+	// Credentials before ADR 0024 M3b.4, and refuses one since; without this
+	// an install would record an instance every writing command refuses.
 	// Each is a usage error before the provider is opened, with nothing
 	// recorded and no cluster created, and none echoes the file.
 	dir := t.TempDir()

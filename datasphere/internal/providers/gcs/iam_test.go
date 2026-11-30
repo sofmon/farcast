@@ -684,7 +684,7 @@ func TestBucketGrantReplayRefusedAfterItsWriteLandedIsUnconfirmed(t *testing.T) 
 			t.Cleanup(func() { newHTTPClient, retryBackoff = oldClient, oldBackoff })
 			newHTTPClient = func(datasphere.Config) (*http.Client, error) { return &http.Client{Transport: transport}, nil }
 			retryBackoff = time.Microsecond
-			pv, err := New(datasphere.Config{Project: testProject, Location: testLocation})
+			pv, err := New(datasphere.Config{Project: testProject, Location: testLocation, Tokens: unusedTokens{}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -69,6 +69,11 @@ type RegistrySpec struct {
 	Location string            // region; the provider default applies if empty
 	Cluster  ClusterRef        // the cluster whose nodes must be able to pull
 	Labels   map[string]string // optional cloud resource labels
+	// NodeServiceAccount is the email of the account the cluster's nodes run
+	// as, as ClusterSpec names it. When given, the pull grant names it, and
+	// the provider looks up nothing to find the nodes' identity. Empty keeps
+	// the provider's default node identity (ClusterSpec.NodeServiceAccount).
+	NodeServiceAccount string
 }
 
 // RegistryRef identifies a registry for teardown.

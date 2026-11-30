@@ -65,11 +65,16 @@ var _ datasphere.Provider = (*provider)(nil)
 
 // New builds the GCS adapter. Credential resolution is deferred to the first
 // operation, exactly as Planck's adapters defer theirs: constructing a
-// provider is not the moment to fail on the operator's machine, and a caller
-// that only wanted Providers() should not need credentials at all.
+// provider is not the moment to fail on the operator's machine. New checks
+// only which credential the config names (datasphere.Config.Check): a config
+// that names none, or more than one, is refused here, before anything is
+// read or sent.
 func New(cfg datasphere.Config) (datasphere.Provider, error) {
 	if cfg.Project == "" {
 		return nil, errors.New("gcs: a project is required")
+	}
+	if err := cfg.Check(); err != nil {
+		return nil, err
 	}
 	return &provider{cfg: cfg, base: jsonAPIBase, upload: uploadAPIBase}, nil
 }

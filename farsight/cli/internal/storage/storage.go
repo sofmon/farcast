@@ -218,9 +218,10 @@ type Grants struct {
 }
 
 // OpenBucketGrants opens meta's storage provider with serviceAccountKey for
-// its bucket IAM. A blank key is refused, so the adapter's fallback to
-// Application Default Credentials is never reached, and a provider without
-// datasphere.BucketGrants is ErrNoBucketGrants. It reads nothing and sends
+// its bucket IAM. A blank key is refused here, before the adapter, which
+// since ADR 0024 M3b.4 refuses one too and has no fallback to Application
+// Default Credentials but under Ambient, which farcast never sets; a provider
+// without datasphere.BucketGrants is ErrNoBucketGrants. It reads nothing and sends
 // nothing: the adapter resolves its credential on its first call.
 func OpenBucketGrants(meta *config.InstanceMetadata, serviceAccountKey string) (*Grants, error) {
 	if meta == nil {

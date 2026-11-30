@@ -442,7 +442,7 @@ func TestNewRequiresProject(t *testing.T) {
 	if _, err := New(planck.Config{}); err == nil {
 		t.Fatal("expected New to require a project")
 	}
-	if _, err := New(planck.Config{Project: "p"}); err != nil {
+	if _, err := New(planck.Config{Project: "p", Tokens: unusedTokens{}}); err != nil {
 		t.Fatalf("New with a project: %v", err)
 	}
 }
@@ -461,7 +461,7 @@ func TestLazyClientWiring(t *testing.T) {
 		return fake, nil
 	}
 
-	p, err := New(planck.Config{Project: "p"})
+	p, err := New(planck.Config{Project: "p", Tokens: unusedTokens{}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
