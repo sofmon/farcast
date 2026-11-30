@@ -185,7 +185,9 @@ func bearerFrom(ctx context.Context) *auth.Token {
 // endpoint's own host. A request built for any other host, or another scheme,
 // goes without one, whatever its caller set. It sets the header itself
 // rather than through httptransport, so Google's trust-boundary header never
-// reaches a cluster.
+// reaches a cluster. A redirect whose Location does not parse loses that
+// header (dropUnparsableLocation), so the client returns the 3xx, an
+// APIError named by its status, rather than an error quoting the header.
 type apiTransport struct {
 	inner http.RoundTripper
 	host  string
@@ -198,7 +200,11 @@ func (t *apiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if tok := bearerFrom(r.Context()); tok != nil && r.URL.Scheme == "https" && r.URL.Host == t.host {
 		r.Header.Set("Authorization", "Bearer "+tok.Value)
 	}
-	return t.inner.RoundTrip(r)
+	resp, err := t.inner.RoundTrip(r)
+	if err == nil && resp != nil {
+		dropUnparsableLocation(r.URL, resp)
+	}
+	return resp, err
 }
 
 // tokenTransport sets User-Agent: farcast and never an Authorization header.
@@ -275,19 +281,23 @@ func (c *Client) decode(ctx context.Context, cl call, v any) error {
 //     when it names none;
 //
 // and nothing else is retried. Every answer's Warning headers are kept.
+// Every bearer the call carried, the one a 401 dropped included, is
+// withheld from the words of every answer it gets (withheld).
 func (c *Client) open(ctx context.Context, cl call) (*http.Response, func(), error) {
 	reminted := false
 	attempt := 1
+	var sent []string
 	for {
 		tok, err := c.tokens.token(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
+		sent = append(sent, tok.Value)
 		resp, done, err := c.send(ctx, cl, tok)
 		if err != nil {
 			return nil, nil, err
 		}
-		c.noteWarnings(resp.Header)
+		c.noteWarnings(resp.Header, sent)
 		code := resp.StatusCode
 		switch {
 		case code >= 200 && code < 300:
@@ -308,7 +318,7 @@ func (c *Client) open(ctx context.Context, cl call) (*http.Response, func(), err
 			attempt++
 			continue
 		}
-		err = readAPIError(ctx, cl, resp)
+		err = readAPIError(ctx, cl, resp, sent)
 		done()
 		return nil, nil, err
 	}
@@ -382,8 +392,9 @@ func drain(r io.Reader) { _, _ = io.Copy(io.Discard, io.LimitReader(r, drainLimi
 // only for a Status object (kind "Status"); any other body, such as the JSON
 // error of the DNS endpoint's IAM check, keeps the code and, from a Google
 // error, its message. The answer's code is the HTTP status, whatever the body
-// says.
-func readAPIError(ctx context.Context, cl call, resp *http.Response) error {
+// says. Every bearer in sent is withheld from the words it keeps
+// (withholdStatus).
+func readAPIError(ctx context.Context, cl call, resp *http.Response, sent []string) error {
 	body, err := readCapped(ctx, resp.Body, cl)
 	if err != nil {
 		return err
@@ -404,8 +415,49 @@ func readAPIError(ctx context.Context, cl call, resp *http.Response) error {
 			e.Status.Message = g.Error.Message
 		}
 	}
+	withholdStatus(&e.Status, sent)
 	e.Status.Code = resp.StatusCode
 	return e
+}
+
+// msgBearerWithheld stands, in an answer's own words, for a bearer the call
+// carried.
+const msgBearerWithheld = "(bearer withheld)"
+
+// withheld is s with every non-empty bearer in sent replaced by
+// msgBearerWithheld. The API server's own words are kept (a Status's, a
+// Google error's message, a Warning's text), and a server, or a proxy before
+// it, that echoes the request's Authorization header into them would hand
+// the bearer back in an error or a warning. The words are compared after the
+// JSON string or quoted-string carrying them is decoded, so no escape hides
+// an exact echo. An echo the server altered is not found.
+func withheld(s string, sent []string) string {
+	for _, b := range sent {
+		if b != "" {
+			s = strings.ReplaceAll(s, b, msgBearerWithheld)
+		}
+	}
+	return s
+}
+
+// withholdStatus withholds every bearer in sent from each of st's words:
+// its status, message and reason, and its details' name, group, kind and
+// each cause's reason, message and field.
+func withholdStatus(st *Status, sent []string) {
+	for _, s := range []*string{&st.Status.Status, &st.Message, &st.Reason} {
+		*s = withheld(*s, sent)
+	}
+	if d := st.Details; d != nil {
+		for _, s := range []*string{&d.Name, &d.Group, &d.Kind} {
+			*s = withheld(*s, sent)
+		}
+		for i := range d.Causes {
+			c := &d.Causes[i]
+			for _, s := range []*string{&c.Type, &c.Message, &c.Field} {
+				*s = withheld(*s, sent)
+			}
+		}
+	}
 }
 
 // wireError is a failure on the wire: its text is its message, and it
@@ -417,31 +469,69 @@ type wireError struct {
 	cause    error
 }
 
-func (e *wireError) Error() string   { return e.msg }
-func (e *wireError) Unwrap() []error { return []error{e.sentinel, e.cause} }
+func (e *wireError) Error() string { return e.msg }
+
+// Unwrap is [sentinel], or [sentinel, cause] when there is a cause, so no
+// walker of the tree meets a nil.
+func (e *wireError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{e.sentinel}
+	}
+	return []error{e.sentinel, e.cause}
+}
 
 // unreachable classifies a failure to send a call or read its answer. The
 // caller's own context ending is that context's error. The attempt's deadline
-// passing (actx's, of within), or the transport failing, is ErrUnreachable,
-// with the transport's words: they name an address and never a header or a
-// body. A caller with no attempt deadline passes ctx as actx.
+// passing (actx's, of within) is ErrUnreachable, "no answer within <within>",
+// and unwraps to context.DeadlineExceeded. The transport failing is
+// ErrUnreachable with ownWords': only words Go's network stack wrote from
+// nothing the server sent (they name an address, never a header or a body),
+// or "no readable answer". An answer net/http could not parse (a malformed
+// status or header line, an HTTP/2 GOAWAY's debug data) is described in the
+// server's own bytes, which may echo the request and its bearer, so neither
+// those words nor the error carrying them is kept; nor is the *url.Error. A
+// timeout that carries no context error (HTTP/2's response-header timeout,
+// net/http's TLS handshake timeout), "timed out", unwraps to
+// context.DeadlineExceeded as HTTP/1.1's header timeout does, so cli's
+// clusterKind reads every timeout as one. A caller with no attempt deadline
+// passes ctx as actx.
 func unreachable(ctx, actx context.Context, within time.Duration, cl call, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("kube: %s %s: %w", cl.method, cl.path, ctx.Err())
 	}
-	why := err.Error()
+	inner := err
 	var ue *url.Error
-	if errors.As(err, &ue) {
-		why = ue.Err.Error()
+	if errors.As(err, &ue) && ue.Err != nil {
+		inner = ue.Err
+	}
+	why, cause := ownWords(inner)
+	if why == msgTimedOut && cause == nil {
+		cause = context.DeadlineExceeded
 	}
 	if errors.Is(actx.Err(), context.DeadlineExceeded) {
-		why = fmt.Sprintf("no answer within %s", within)
+		why, cause = fmt.Sprintf("no answer within %s", within), context.DeadlineExceeded
 	}
 	return &wireError{
 		msg:      fmt.Sprintf("kube: %s %s: the API server could not be reached: %s", cl.method, cl.path, why),
 		sentinel: ErrUnreachable,
-		cause:    err,
+		cause:    cause,
 	}
+}
+
+// ownWords is a transport failure's words and the cause kept with them, for
+// an error that may quote what a server sent: transportFailure's, Go's own
+// network words; else a server's TLS alert whose words fit the alert shape
+// (isAlertWords); else msgNoReadableAnswer with no cause. The cluster API's
+// unreachable and the 2LO mint's tokenError both word a failure with it.
+func ownWords(err error) (string, error) {
+	if words, cause := transportFailure(err); words != "" {
+		return words, cause
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "remote error" && opErr.Err != nil && isAlertWords(opErr.Err.Error()) {
+		return opErr.Error(), opErr
+	}
+	return msgNoReadableAnswer, nil
 }
 
 // retryAfter is the wait an answer asks for: its Retry-After in whole
@@ -476,8 +566,8 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 }
 
 // noteWarnings keeps each distinct text of an answer's Warning headers, in
-// the order first seen.
-func (c *Client) noteWarnings(h http.Header) {
+// the order first seen, with every bearer in sent withheld from it.
+func (c *Client) noteWarnings(h http.Header, sent []string) {
 	texts := parseWarnings(h.Values("Warning"))
 	if len(texts) == 0 {
 		return
@@ -485,6 +575,7 @@ func (c *Client) noteWarnings(h http.Header) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, t := range texts {
+		t = withheld(t, sent)
 		if c.seen == nil {
 			c.seen = map[string]bool{}
 		}

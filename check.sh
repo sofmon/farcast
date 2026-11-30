@@ -724,11 +724,39 @@ kit_test() {
 tests=$(exec 9>&-; kit_test test-macos -destination 'platform=macOS')
 ok "macOS: $tests tests"
 # All of xcodebuild's output is read (no early exit), so it is never cut off
-# mid-write; the first eligible iPhone wins.
-(cd "$KIT" && xcodebuild -showdestinations -scheme FarSightKit-Package >"$TMP/destinations.txt" 2>&1) 9>&- \
-  || { tail -n 20 "$TMP/destinations.txt" >&2; die "xcodebuild -showdestinations failed"; }
-SIM=$(awk -F'id:' '/Ineligible destinations/ { done = 1 } !done && !found && /platform:iOS Simulator/ && /name:iPhone/ && !/placeholder/ { split($2, a, ","); print a[1]; found = 1 }' "$TMP/destinations.txt")
-[ -n "$SIM" ] || die "no iPhone simulator that runs iOS 26 or later is installed to test on. Add one in Xcode (Settings › Components), then re-run."
+# mid-write; the first eligible iPhone wins. The eligible ones come first.
+# Xcode 27.2 heads the rest "Destinations incompatible", and each of them
+# names an error. This check was first written to stop at "Ineligible
+# destinations", which never matches on 27.2; it still ends the search, for an
+# Xcode that heads them so. No line after either heading, and no line with an
+# error:, is taken.
+# Twice on 2026-11-27, -showdestinations listed no iPhone simulator although
+# the iOS 26 ones were installed and the simulator service was running, and
+# once a fresh call 20 seconds later listed no iOS simulator but the
+# placeholder. Each time, the next call, straight after xcrun simctl had listed
+# the runtimes and the devices, listed the iOS 26 simulators again; both were
+# over within 29 seconds. Neither the cause nor whether simctl helps is known.
+# So each try runs both simctl listings first, and xcodebuild is asked up to
+# eight times, with a five-second pause between tries (about 50 seconds in
+# all), before no iPhone simulator is taken as the answer. A failing xcodebuild
+# is not asked again. Should the fault outlast that, the message below, right
+# for a Mac with none installed, is wrong: the notes and the listing printed
+# before it tell the two apart.
+tries=8
+for ((try = 1; try <= tries; try++)); do
+  (xcrun simctl list runtimes >/dev/null 2>&1; xcrun simctl list devices available >/dev/null 2>&1) 9>&- || true
+  (cd "$KIT" && xcodebuild -showdestinations -scheme FarSightKit-Package >"$TMP/destinations.txt" 2>&1) 9>&- \
+    || { tail -n 20 "$TMP/destinations.txt" >&2; die "xcodebuild -showdestinations failed"; }
+  SIM=$(awk -F'id:' '/Ineligible destinations|Destinations incompatible/ { done = 1 } !done && !found && /platform:iOS Simulator/ && /name:iPhone/ && !/placeholder/ && !/error:/ { split($2, a, ","); print a[1]; found = 1 }' "$TMP/destinations.txt")
+  if [ -n "$SIM" ] || [ "$try" -eq "$tries" ]; then break; fi
+  note "xcodebuild listed no eligible iPhone simulator (try $try of $tries); asking again"
+  sleep 5 9>&-
+done
+if [ -z "$SIM" ]; then
+  printf '\n  xcodebuild'"'"'s last listing, its iOS Simulator lines:\n' >&2
+  grep 'platform:iOS Simulator' "$TMP/destinations.txt" >&2 || true
+  die "no iPhone simulator that runs iOS 26 or later is installed to test on. Add one in Xcode (Settings › Components), then re-run."
+fi
 tests=$(exec 9>&-; kit_test test-ios -destination "id=$SIM")
 ok "iOS simulator $SIM: $tests tests"
 fixture_stop

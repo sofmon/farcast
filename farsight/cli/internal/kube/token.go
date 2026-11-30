@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -155,14 +154,7 @@ func tokenError(err error, domain string) error {
 	if !errors.As(err, &ue) || ue.Err == nil {
 		return refuse(ErrUnreadable, msgTokenUnreadable, domain)
 	}
-	words, cause := transportFailure(ue.Err)
-	if words == "" {
-		words = msgNoReadableAnswer
-		var opErr *net.OpError
-		if errors.As(ue.Err, &opErr) && opErr.Op == "remote error" && opErr.Err != nil && isAlertWords(opErr.Err.Error()) {
-			words, cause = opErr.Error(), opErr
-		}
-	}
+	words, cause := ownWords(ue.Err)
 	return &wireError{
 		msg:      fmt.Sprintf(msgTokenUnreachable, domain, words),
 		sentinel: ErrUnreachable,
