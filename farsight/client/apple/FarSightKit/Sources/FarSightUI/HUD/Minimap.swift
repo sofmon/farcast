@@ -6,8 +6,10 @@ import FarSightCore
 struct Minimap: View {
     let model: WorldModel
     let size: CGSize
+    @Environment(\.palette) private var palette
 
     var body: some View {
+        let palette = self.palette
         TimelineView(.animation(minimumInterval: nil, paused: model.flight == nil)) { timeline in
             let camera = model.camera(at: timeline.date)
             let fit = MinimapFit(bounds: model.geometry.bounds, size: size)
@@ -15,31 +17,31 @@ struct Minimap: View {
                 for territory in model.geometry.territories.values {
                     let rect = fit.map(territory.frame)
                     let wall = RoundedRectangle(cornerRadius: 3, style: .continuous).path(in: rect)
-                    context.fill(wall, with: .color(Theme.territory))
-                    context.stroke(wall, with: .color(Theme.wall), lineWidth: 1)
+                    context.fill(wall, with: .color(palette.territory))
+                    context.stroke(wall, with: .color(palette.wall), lineWidth: 1)
                 }
                 for (id, rect) in model.geometry.apps {
                     let app = model.index.apps[id]
                     let color: Color =
-                        if model.focus == id { Theme.focus }
-                        else if let alert = model.alert(for: id) { Theme.severity(alert.severity) }
-                        else if app?.isIllustrative ?? false { Theme.illustrative }
+                        if model.focus == id { palette.focus }
+                        else if let alert = model.alert(for: id) { palette.severity(alert.severity) }
+                        else if app?.isIllustrative ?? false { palette.illustrative }
                         else {
                             // Small, a running app is drawn quietly; any other
                             // state in its own colour, an unread one fainter.
                             switch app?.state ?? .unknown {
-                            case .running: Theme.secondaryText
-                            case .unknown: Theme.tertiaryText
-                            case .starting, .stopped, .notDeployed: Theme.state(app?.state ?? .unknown)
+                            case .running: palette.secondaryText
+                            case .unknown: palette.tertiaryText
+                            case .starting, .stopped, .notDeployed: palette.state(app?.state ?? .unknown)
                             }
                         }
                     context.fill(Path(fit.map(rect)), with: .color(color.opacity(0.85)))
                 }
                 for rect in model.geometry.hosts.values {
-                    context.fill(Path(fit.map(rect)), with: .color(Theme.observed.opacity(0.35)))
+                    context.fill(Path(fit.map(rect)), with: .color(palette.observed.opacity(0.35)))
                 }
                 for rect in model.geometry.devices.values {
-                    context.fill(Path(fit.map(rect)), with: .color(Theme.focus.opacity(0.35)))
+                    context.fill(Path(fit.map(rect)), with: .color(palette.focus.opacity(0.35)))
                 }
                 let view = fit.map(camera.visibleWorld(in: model.viewport)).intersection(CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1))
                 if !view.isNull {

@@ -213,7 +213,7 @@ struct LiveModelTests {
         #expect(Format.readState(deleting) == "release incomplete, may still be billing · not read yet · read timed out")
         #expect(Format.spending(deleting.spending) == "spending not read · recorded limit $50.00")
 
-        let renderer = ImageRenderer(content: WorldScreen(model: model, backdrop: nil).frame(width: viewport.width, height: viewport.height))
+        let renderer = ImageRenderer(content: WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)).frame(width: viewport.width, height: viewport.height))
         renderer.proposedSize = ProposedViewSize(viewport)
         #expect(renderer.cgImage != nil)
     }
@@ -235,8 +235,9 @@ struct LiveModelTests {
         stale.isCheckpointStale = true
         stale.limitCents = nil
         #expect(Format.spending(stale) == "$12.80 expected · no kernel limit · no confirmation yet · checkpoint stale")
-        #expect(Theme.level(.unknown) == Theme.secondaryText)
-        #expect(Theme.level(.warn90) == Theme.warning && Theme.level(.reached) == Theme.critical && Theme.level(.ok) == Theme.running)
+        let palette = Palette.standard
+        #expect(palette.level(.unknown) == palette.secondaryText)
+        #expect(palette.level(.warn90) == palette.warning && palette.level(.reached) == palette.critical && palette.level(.ok) == palette.running)
     }
 
     @Test("the day confirmed runs to is the UTC day, in any time zone")
@@ -361,7 +362,7 @@ struct LiveModelTests {
     @Test("states have labels, and only a running app is drawn in the running colour")
     func stateLabels() {
         #expect(AppState.allCases.map(\.label) == ["running", "stopped", "starting", "not deployed", "unknown"])
-        #expect(AppState.allCases.filter { Theme.state($0) == Theme.running } == [.running])
+        #expect(AppState.allCases.filter { Palette.standard.state($0) == Palette.standard.running } == [.running])
         #expect(AppState.allCases.filter { !Theme.stateDash($0).isEmpty } == [.unknown])
         #expect(AppState.allCases.filter(\.isDormant) == [.stopped, .notDeployed])
     }
@@ -370,7 +371,7 @@ struct LiveModelTests {
     func deniedDash() {
         for kind in Connection.Kind.allCases {
             for evidence in Connection.Evidence.allCases {
-                let style = EdgeStyle(Connection(id: "c", from: .app("a"), to: .app("b"), kind: kind, evidence: evidence, label: ""))
+                let style = EdgeStyle(Connection(id: "c", from: .app("a"), to: .app("b"), kind: kind, evidence: evidence, label: ""), palette: .standard)
                 #expect((style.dash == [2, 3]) == (evidence == .denied), "\(kind) \(evidence)")
             }
         }
@@ -380,11 +381,12 @@ struct LiveModelTests {
     @Test("a keeper not read is drawn as not read, not as unhealthy")
     func keeperNotRead() {
         let keeper = Connection(id: "k", from: .device("k"), to: .app("s"), kind: .keeper, evidence: .observed, label: "")
-        #expect(EdgeStyle(keeper, health: .unknown).color == Theme.secondaryText)
-        #expect(EdgeStyle(keeper, health: .expired).color == Theme.warning)
-        #expect(EdgeStyle(keeper, health: .healthy).color == Theme.keeper)
-        #expect(Theme.device(Device(id: "k", name: "k", role: .keeper, note: "", health: .unknown)) == Theme.secondaryText)
-        #expect(Theme.device(Device(id: "m", name: "m", role: .operator, note: "")) == Theme.focus)
+        let palette = Palette.standard
+        #expect(EdgeStyle(keeper, health: .unknown, palette: palette).color == palette.secondaryText)
+        #expect(EdgeStyle(keeper, health: .expired, palette: palette).color == palette.warning)
+        #expect(EdgeStyle(keeper, health: .healthy, palette: palette).color == palette.keeper)
+        #expect(palette.device(Device(id: "k", name: "k", role: .keeper, note: "", health: .unknown)) == palette.secondaryText)
+        #expect(palette.device(Device(id: "m", name: "m", role: .operator, note: "")) == palette.focus)
     }
 
     @Test("what an instance names is escaped where it is drawn, and its ids are not")

@@ -7,6 +7,7 @@ struct ConnectionLegend: View {
     @State private var expanded: Bool
     /// Narrow: the filter's segments get short titles.
     let compact: Bool
+    @Environment(\.palette) private var palette
 
     init(model: WorldModel, startsExpanded: Bool, compact: Bool = false) {
         self.model = model
@@ -58,7 +59,7 @@ struct ConnectionLegend: View {
                         HStack(spacing: 10) {
                             LineSwatch(style: EdgeStyle(Connection(
                                 id: title, from: .app(""), to: .app(""), kind: kind, evidence: evidence, label: ""
-                            )), refused: evidence == .denied)
+                            ), palette: palette), refused: evidence == .denied)
                             .frame(width: 34, height: 12)
                             Text(title)
                                 .font(.caption)
@@ -76,28 +77,41 @@ struct ConnectionLegend: View {
     }
 }
 
-/// A short sample of a line style.
+/// A short sample of a line style, cased as the map cases it: the casings
+/// first, then the line, then the refused cross.
 private struct LineSwatch: View {
     let style: EdgeStyle
     let refused: Bool
+    @Environment(\.palette) private var palette
 
     var body: some View {
+        let casing = palette.casing
         Canvas { context, size in
             var path = Path()
-            path.move(to: CGPoint(x: 1, y: size.height / 2))
-            path.addLine(to: CGPoint(x: size.width - (refused ? 6 : 1), y: size.height / 2))
+            path.move(to: CGPoint(x: 2.5, y: size.height / 2))
+            path.addLine(to: CGPoint(x: size.width - (refused ? 6 : 2.5), y: size.height / 2))
+            var cross = Path()
+            if refused {
+                let x = size.width - 4, y = size.height / 2
+                cross.move(to: CGPoint(x: x - 3.5, y: y - 3.5))
+                cross.addLine(to: CGPoint(x: x + 3.5, y: y + 3.5))
+                cross.move(to: CGPoint(x: x - 3.5, y: y + 3.5))
+                cross.addLine(to: CGPoint(x: x + 3.5, y: y - 3.5))
+            }
+            context.stroke(
+                path,
+                with: .color(casing),
+                style: StrokeStyle(lineWidth: style.width + ConnectionLayer.casingWidth, lineCap: .round)
+            )
+            if refused {
+                context.stroke(cross, with: .color(casing), style: StrokeStyle(lineWidth: 2 + ConnectionLayer.casingWidth, lineCap: .round))
+            }
             context.stroke(
                 path,
                 with: .color(style.color),
                 style: StrokeStyle(lineWidth: style.width, lineCap: style.cap, dash: style.dash)
             )
             if refused {
-                var cross = Path()
-                let x = size.width - 4, y = size.height / 2
-                cross.move(to: CGPoint(x: x - 3.5, y: y - 3.5))
-                cross.addLine(to: CGPoint(x: x + 3.5, y: y + 3.5))
-                cross.move(to: CGPoint(x: x - 3.5, y: y + 3.5))
-                cross.addLine(to: CGPoint(x: x + 3.5, y: y - 3.5))
                 context.stroke(cross, with: .color(style.color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
             }
         }

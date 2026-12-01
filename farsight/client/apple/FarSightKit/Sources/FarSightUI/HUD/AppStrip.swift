@@ -6,6 +6,7 @@ import FarSightCore
 struct AppStrip: View {
     let model: WorldModel
     @Namespace private var glass
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let instanceID = model.currentInstanceID
@@ -18,14 +19,14 @@ struct AppStrip: View {
                     ForEach(groups) { group in
                         // The repo's name has no glass of its own and floats
                         // over whatever the map shows under the strip — the
-                        // backdrop, or an app's light page — so it carries a
+                        // wallpaper, or an app's light page — so it carries a
                         // chip, as the map's labels do.
                         Text(group.isSystem ? "FarCast" : Display.name(group.namespace))
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(palette.text)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(Theme.chip, in: Capsule())
+                            .background(palette.chip, in: Capsule())
                             .padding(.leading, group.id == groups.first?.id ? 0 : 4)
                         ForEach(group.apps) { app in
                             chip(app)
@@ -44,8 +45,8 @@ struct AppStrip: View {
     private func chip(_ app: Application) -> some View {
         let focused = model.focus == app.id
         let alert = model.alert(for: app.id)
-        let dot: Color = alert.map { Theme.severity($0.severity) }
-            ?? (app.isIllustrative ? Theme.illustrative : Theme.state(app.state))
+        let dot: Color = alert.map { palette.severity($0.severity) }
+            ?? (app.isIllustrative ? palette.illustrative : palette.state(app.state))
         return Button {
             model.focus(on: app.id)
         } label: {
@@ -58,7 +59,7 @@ struct AppStrip: View {
             .padding(.vertical, 6)
         }
         .buttonStyle(.plain)
-        .hudGlass(tint: focused ? Theme.focus.opacity(0.55) : nil, interactive: true)
+        .hudGlass(tint: focused ? palette.focus.opacity(0.55) : nil, interactive: true)
         .hudGlassID(app.id, in: glass)
         .accessibilityLabel("\(Display.name(app.name)), \(app.isIllustrative ? "illustrative" : app.state.label)\(alert.map { ", \(Display.message($0.title))" } ?? "")")
     }

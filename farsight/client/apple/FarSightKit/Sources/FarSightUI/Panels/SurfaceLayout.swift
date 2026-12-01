@@ -110,13 +110,14 @@ struct SurfaceTop: View {
     /// What the read could not say, whole, under the figures; empty when
     /// it heads the notes instead.
     var problems: [String] = []
+    @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: style.gap) {
             Text(title.uppercased())
                 .font(style.font(style.title, .semibold))
                 .tracking(1.5 * style.unit)
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
             if let spending = summary.spending {
                 SpendingBar(spending: spending)
@@ -126,7 +127,7 @@ struct SurfaceTop: View {
             if !problems.isEmpty {
                 Text(problems.joined(separator: "\n"))
                     .font(style.font(style.note))
-                    .foregroundStyle(Theme.warning)
+                    .foregroundStyle(palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -141,6 +142,7 @@ struct FactGrid: View {
     let facts: [SystemSummary.Fact]
     let style: SurfaceStyle
     let columns: Int
+    @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: style.rowGap) {
@@ -168,7 +170,7 @@ struct FactGrid: View {
                 .minimumScaleFactor(0.5)
             Text(fact.label)
                 .font(style.font(style.label))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(palette.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -185,6 +187,7 @@ struct SurfaceNote: View {
     let problemsShown: Bool
     let style: SurfaceStyle
     @State private var showsAll = false
+    @Environment(\.palette) private var palette
 
     /// The least the notes take: a line, and the "more" button under it.
     static func least(_ style: SurfaceStyle) -> CGFloat {
@@ -212,7 +215,7 @@ struct SurfaceNote: View {
     }
 
     private var text: some View {
-        Text(Self.styled(summary, problems: !problemsShown))
+        Text(Self.styled(summary, problems: !problemsShown, palette: palette))
             .font(style.font(style.note))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -223,7 +226,7 @@ struct SurfaceNote: View {
         } label: {
             Label("more", systemImage: "ellipsis.circle")
                 .font(style.font(style.note, .semibold))
-                .foregroundStyle(Theme.focus)
+                .foregroundStyle(palette.focus)
                 .lineLimit(1)
         }
         .buttonStyle(.plain)
@@ -234,10 +237,10 @@ struct SurfaceNote: View {
     }
 
     /// The problems in the warning colour, then the notes in the secondary.
-    static func styled(_ summary: SystemSummary, problems: Bool = true) -> AttributedString {
+    static func styled(_ summary: SystemSummary, problems: Bool = true, palette: Palette) -> AttributedString {
         var text = AttributedString()
-        let parts = (problems ? summary.problems.map { ($0, Theme.warning) } : [])
-            + (summary.note.map { [($0, Theme.secondaryText)] } ?? [])
+        let parts = (problems ? summary.problems.map { ($0, palette.warning) } : [])
+            + (summary.note.map { [($0, palette.secondaryText)] } ?? [])
         for (i, (line, color)) in parts.enumerated() {
             var run = AttributedString(i == 0 ? line : "\n" + line)
             run.swiftUI.foregroundColor = color
@@ -253,6 +256,7 @@ struct SurfaceNote: View {
 struct SurfaceDetail: View {
     let title: String
     let summary: SystemSummary
+    @Environment(\.palette) private var palette
 
     var body: some View {
         ScrollView {
@@ -260,8 +264,8 @@ struct SurfaceDetail: View {
         }
         .frame(idealWidth: 420, maxWidth: 420)
         .frame(minHeight: 120, idealHeight: 420, maxHeight: 560)
-        .background(Theme.panel)
-        .presentationBackground(Theme.panel)
+        .background(palette.panel)
+        .presentationBackground(palette.panel)
         .environment(\.colorScheme, .dark)
     }
 }
@@ -269,12 +273,13 @@ struct SurfaceDetail: View {
 struct SurfaceDetailContent: View {
     let title: String
     let summary: SystemSummary
+    @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(palette.text)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                 ForEach(summary.facts.indices, id: \.self) { i in
                     GridRow {
@@ -282,7 +287,7 @@ struct SurfaceDetailContent: View {
                             .font(.body.weight(.semibold))
                             .foregroundStyle(summary.facts[i].tone)
                         Text(summary.facts[i].label)
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(palette.secondaryText)
                     }
                 }
             }
@@ -292,11 +297,11 @@ struct SurfaceDetailContent: View {
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill")
                 }
-                .foregroundStyle(Theme.warning)
+                .foregroundStyle(palette.warning)
             }
             ForEach(Array((summary.note ?? "").split(separator: "\n").enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(palette.text)
             }
         }
         .font(.callout)
@@ -304,6 +309,6 @@ struct SurfaceDetailContent: View {
         .textSelection(.enabled)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.panel)
+        .background(palette.panel)
     }
 }

@@ -75,6 +75,7 @@ private struct TopBar: View {
     let compact: Bool
     /// The alerts, as icons in the bar, when there is no room for their row.
     let alertsInline: Bool
+    @Environment(\.palette) private var palette
 
     var body: some View {
         HUDGlassGroup(spacing: 8) {
@@ -102,7 +103,7 @@ private struct TopBar: View {
                                     .padding(8)
                             }
                             .buttonStyle(.plain)
-                            .hudGlass(tint: Theme.severity(alert.severity).opacity(0.4), interactive: true)
+                            .hudGlass(tint: palette.severity(alert.severity).opacity(0.4), interactive: true)
                             .accessibilityLabel(Display.message(alert.title))
                         }
                     }
@@ -148,6 +149,7 @@ private struct TopBar: View {
 private struct InstanceChip: View {
     let instance: Instance
     let compact: Bool
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let spending = instance.spending
@@ -159,7 +161,7 @@ private struct InstanceChip: View {
             }
             Text(Format.share(spending))
                 .monospacedDigit()
-                .foregroundStyle(Theme.level(spending.level))
+                .foregroundStyle(palette.level(spending.level))
         }
         .help(spending.isRead ? "\(Format.spending(spending)): the total's share is what enforcement compares" : Format.spending(spending))
         .accessibilityElement(children: .ignore)
@@ -172,9 +174,10 @@ private struct InstanceChip: View {
 /// decision 4). Empty when nothing was read.
 struct SpendingBar: View {
     let spending: Spending
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        let color = Theme.level(spending.level)
+        let color = palette.level(spending.level)
         Canvas { context, size in
             let track = Capsule().path(in: CGRect(origin: .zero, size: size))
             context.fill(track, with: .color(.white.opacity(0.18)))
@@ -197,6 +200,7 @@ struct SpendingBar: View {
 struct AlertBar: View {
     let model: WorldModel
     let compact: Bool
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let alerts = model.alerts
@@ -223,7 +227,7 @@ struct AlertBar: View {
                             .padding(.vertical, 7)
                     }
                     .buttonStyle(.plain)
-                    .hudGlass(tint: Theme.severity(alert.severity).opacity(0.4), interactive: true)
+                    .hudGlass(tint: palette.severity(alert.severity).opacity(0.4), interactive: true)
                     .help(Display.message(alert.title))
                 }
             }
@@ -263,8 +267,9 @@ private struct AlertLabelStyle: LabelStyle {
     }
 }
 
-/// The keyboard: ⌘K jumps, Esc backs out, 0 shows the world, Space goes to
-/// the next alert.
+/// The keyboard: ⌘K jumps; Esc closes the palette, or goes out one level,
+/// from an app to its repo, its instance, then the whole world; 0 shows the
+/// world; Space goes to the next alert.
 private struct KeyboardShortcuts: View {
     let model: WorldModel
 

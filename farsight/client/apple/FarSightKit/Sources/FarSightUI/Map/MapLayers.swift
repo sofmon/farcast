@@ -1,53 +1,35 @@
 import SwiftUI
 import FarSightCore
 
-/// Instances' walls with their two gates, and the frames of the groups
-/// inside them.
+/// Instances' walls with their two gates' notches, and the frames of the
+/// groups inside them. The gates' labels are views of their own
+/// (`GateLabels`).
 struct TerritoryLayer: View {
     let geometry: WorldGeometry
     let index: WorldIndex
-    /// Instances the operator has a tunnel into; only their IN gate says so.
-    let tunnelled: Set<String>
     let camera: Camera
     let viewport: CGSize
+    @Environment(\.palette) private var palette
 
     var body: some View {
+        let palette = self.palette
         Canvas { context, size in
             let screen = CGRect(origin: .zero, size: size)
             let scale = camera.scale
 
-            for (instanceID, territory) in geometry.territories {
+            for territory in geometry.territories.values {
                 let rect = camera.screen(territory.frame, in: viewport)
                 guard rect.intersects(screen) else { continue }
                 let wall = Self.wall(rect, at: scale)
-                context.fill(wall, with: .color(Theme.territorySurface))
-                context.stroke(wall, with: .color(Theme.wall), lineWidth: min(max(10 * scale, 1.5), 4))
+                context.fill(wall, with: .color(palette.territorySurface))
+                context.stroke(wall, with: .color(palette.wall), lineWidth: min(max(10 * scale, 1.5), 4))
 
-                for (gate, label, anchor) in [
-                    (territory.inGate, tunnelled.contains(instanceID) ? "IN · your tunnel" : "IN", UnitPoint.trailing),
-                    (territory.outGate, "OUT · FatLine egress", UnitPoint.leading),
-                ] {
+                for gate in [territory.inGate, territory.outGate] {
                     let p = camera.screen(gate, in: viewport)
-                    let height = max(16, 150 * scale), width = min(max(36 * scale, 7), 14)
+                    let (height, width) = Self.notch(at: scale)
                     let notch = Capsule().path(in: CGRect(x: p.x - width / 2, y: p.y - height / 2, width: width, height: height))
-                    context.fill(notch, with: .color(Theme.ground))
-                    context.stroke(notch, with: .color(Theme.observed), lineWidth: 1.5)
-                    if scale > 0.025 {
-                        let text = context.resolve(
-                            Text(label)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.observed)
-                        )
-                        let offset: CGFloat = anchor == .trailing ? -(width + 6) : width + 6
-                        let at = CGPoint(x: p.x + offset, y: p.y - height / 2 - 8)
-                        // The label stands outside the wall, on the open
-                        // backdrop, so it gets a chip of its own.
-                        let size = text.measure(in: CGSize(width: 400, height: 40))
-                        let left = anchor == .trailing ? at.x - size.width : at.x
-                        let chip = CGRect(x: left - 7, y: at.y - size.height / 2 - 3, width: size.width + 14, height: size.height + 6)
-                        context.fill(Capsule().path(in: chip), with: .color(Theme.chip))
-                        context.draw(text, at: at, anchor: anchor)
-                    }
+                    context.fill(notch, with: .color(palette.ground))
+                    context.stroke(notch, with: .color(palette.observed), lineWidth: 1.5)
                 }
             }
 
@@ -56,12 +38,12 @@ struct TerritoryLayer: View {
                 guard rect.intersects(screen) else { continue }
                 let info = index.groups[id]
                 let frame = RoundedRectangle(cornerRadius: max(3, 44 * scale), style: .continuous).path(in: rect)
-                context.fill(frame, with: .color(Theme.groupSurface))
+                context.fill(frame, with: .color(palette.groupSurface))
                 let illustrative = info?.isIllustrative ?? false
                 let unread = info?.appsProblem != nil
-                let stroke = illustrative ? Theme.illustrative.opacity(0.7)
-                    : unread ? Theme.warning.opacity(0.6)
-                    : (info?.isSystem ?? false) ? Theme.systemGroupStroke : Theme.groupStroke
+                let stroke = illustrative ? palette.illustrative.opacity(0.7)
+                    : unread ? palette.warning.opacity(0.6)
+                    : (info?.isSystem ?? false) ? palette.systemGroupStroke : palette.groupStroke
                 context.stroke(frame, with: .color(stroke), style: StrokeStyle(lineWidth: 1.5, dash: illustrative || unread ? [7, 5] : []))
                 // A group whose applications were not read and that holds
                 // none a line names says so where its panels would be; one
@@ -72,7 +54,7 @@ struct TerritoryLayer: View {
                     let text = context.resolve(
                         Text(verbatim: said)
                             .font(.system(size: size, weight: .semibold))
-                            .foregroundStyle(Theme.warning)
+                            .foregroundStyle(palette.warning)
                     )
                     let measured = text.measure(in: CGSize(width: 2000, height: 200))
                     if measured.width + 24 < rect.width, top + measured.height < rect.maxY {
@@ -83,10 +65,108 @@ struct TerritoryLayer: View {
         }
     }
 
-    /// An instance's wall drawn at `rect`. The backdrop's frosted form is cut
-    /// to the same shape, and the ground's dots kept out of it.
+    /// One of an instance's gates: where it is on the map, what its label
+    /// says, and whether the label stands before it (the IN gate's, left of
+    /// the wall) or after it (the OUT gate's, right of it).
+    nonisolated struct Gate {
+        let point: CGPoint
+        let label: String
+        let before: Bool
+    }
+
+    /// An instance's two gates; only an instance the operator has a tunnel
+    /// into says so at its IN gate.
+    nonisolated static func gates(_ territory: WorldGeometry.Territory, tunnelled: Bool) -> [Gate] {
+        [
+            Gate(point: territory.inGate, label: tunnelled ? "IN · your tunnel" : "IN", before: true),
+            Gate(point: territory.outGate, label: "OUT · FatLine egress", before: false),
+        ]
+    }
+
+    /// A gate's notch in the wall at a scale: its height and width.
+    nonisolated static func notch(at scale: CGFloat) -> (height: CGFloat, width: CGFloat) {
+        (max(16, 150 * scale), min(max(36 * scale, 7), 14))
+    }
+
+    /// At this scale and below, the gates' labels are not drawn.
+    static let gateLabelScale: CGFloat = 0.025
+
+    /// Where a gate's label is written, `gate` on screen: the end of its
+    /// text before the gate, or its start after it, level with the text's
+    /// middle, above the notch.
+    nonisolated static func gateLabelPoint(_ gate: CGPoint, before: Bool, at scale: CGFloat) -> CGPoint {
+        let (height, width) = notch(at: scale)
+        return CGPoint(x: gate.x + (before ? -(width + 6) : width + 6), y: gate.y - height / 2 - 8)
+    }
+
+    /// An instance's wall drawn at `rect`. The wallpaper's frosted form is
+    /// cut to the same shape, and the ground's dots kept out of it.
     nonisolated static func wall(_ rect: CGRect, at scale: CGFloat) -> Path {
         RoundedRectangle(cornerRadius: max(4, 90 * scale), style: .continuous).path(in: rect)
+    }
+}
+
+/// The labels beside the instances' gates, where the map is drawn larger
+/// than `TerritoryLayer.gateLabelScale`, for each instance whose wall,
+/// widened across by as far as a label reaches, meets `screen`. They take no
+/// taps, and are hidden from accessibility.
+struct GateLabels: View {
+    let model: WorldModel
+    let camera: Camera
+    let viewport: CGSize
+    /// Where the map places views, in viewport points.
+    let screen: CGRect
+
+    /// How far past its wall a gate's label may reach, and more: the widest
+    /// chip, "OUT · FatLine egress" beside the widest notch, reaches about
+    /// 141 points.
+    static let reach: CGFloat = 160
+
+    var body: some View {
+        if camera.scale > TerritoryLayer.gateLabelScale {
+            ForEach(model.world.instances) { instance in
+                if let territory = model.geometry.territories[instance.id],
+                   camera.screen(territory.frame, in: viewport).insetBy(dx: -Self.reach, dy: 0).intersects(screen) {
+                    ForEach(TerritoryLayer.gates(territory, tunnelled: model.tunnelled.contains(instance.id)), id: \.before) { gate in
+                        GateLabel(gate: gate, point: camera.screen(gate.point, in: viewport), scale: camera.scale)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The label beside one of an instance's gates. It stands outside the wall,
+/// on the open wallpaper, so it gets a chip of its own; and it is one of the
+/// map's names, which the lines over the panels pass under. It lies under
+/// the hosts' and the devices' cards, where lines end, so it yields to a
+/// line's end: an arrowhead or a cross is drawn whole over it.
+struct GateLabel: View {
+    let gate: TerritoryLayer.Gate
+    /// The gate on screen.
+    let point: CGPoint
+    let scale: CGFloat
+    @Environment(\.palette) private var palette
+
+    /// The chip's room around its text, across and down.
+    static let padding = CGSize(width: 7, height: 3)
+
+    var body: some View {
+        let at = TerritoryLayer.gateLabelPoint(point, before: gate.before, at: scale)
+        Text(gate.label)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(palette.observed)
+            .fixedSize()
+            .padding(.horizontal, Self.padding.width)
+            .padding(.vertical, Self.padding.height)
+            .background(palette.chip, in: Capsule())
+            .mapNameYieldingToLineEnds()
+            // The text's end, or its start, at `at`: the chip's edge just
+            // beyond it.
+            .frame(width: 0, height: 0, alignment: gate.before ? .trailing : .leading)
+            .position(x: at.x + (gate.before ? Self.padding.width : -Self.padding.width), y: at.y)
     }
 }
 
@@ -95,8 +175,10 @@ struct OutsideLayer: View {
     let model: WorldModel
     let camera: Camera
     let viewport: CGSize
+    @Environment(\.palette) private var palette
 
     var body: some View {
+        let palette = self.palette
         Canvas { context, size in
             let screen = CGRect(origin: .zero, size: size)
             for host in model.world.hosts {
@@ -105,13 +187,13 @@ struct OutsideLayer: View {
                 guard rect.intersects(screen) else { continue }
                 let tone = model.hostTones[host.id] ?? .unconnected
                 let (color, dash): (Color, [CGFloat]) = switch tone {
-                case .used: (Theme.observed, [])
-                case .refused: (Theme.denied, [])
-                case .planned: (Theme.planned, [6, 4])
-                case .declared: (Theme.declared, [2, 4])
-                case .unconnected: (Theme.tertiaryText, [1, 5])
+                case .used: (palette.observed, [])
+                case .refused: (palette.denied, [])
+                case .planned: (palette.planned, [6, 4])
+                case .declared: (palette.declared, [2, 4])
+                case .unconnected: (palette.tertiaryText, [1, 5])
                 }
-                Self.card(context, rect, title: Display.name(host.name), note: Display.name(host.note), color: color, dash: dash, scale: camera.scale)
+                Self.card(context, rect, title: Display.name(host.name), note: Display.name(host.note), color: color, dash: dash, scale: camera.scale, palette: palette)
             }
             for device in model.world.devices {
                 guard let world = model.geometry.devices[device.id] else { continue }
@@ -121,10 +203,10 @@ struct OutsideLayer: View {
                 // panel does; otherwise its health's. One whose health was not
                 // read says so rather than passing for healthy or not.
                 let alert = model.alertByDevice[device.id]
-                let color = alert.map { Theme.severity($0.severity) } ?? Theme.device(device)
+                let color = alert.map { palette.severity($0.severity) } ?? palette.device(device)
                 let note = device.health == .unknown && device.role == .keeper
                     ? "\(Display.name(device.note)) · not read" : Display.name(device.note)
-                Self.card(context, rect, title: Display.name(device.name), note: note, color: color, dash: [], scale: camera.scale)
+                Self.card(context, rect, title: Display.name(device.name), note: note, color: color, dash: [], scale: camera.scale, palette: palette)
             }
         }
     }
@@ -136,10 +218,11 @@ struct OutsideLayer: View {
         note: String,
         color: Color,
         dash: [CGFloat],
-        scale: CGFloat
+        scale: CGFloat,
+        palette: Palette
     ) {
         let shape = RoundedRectangle(cornerRadius: max(3, 30 * scale), style: .continuous).path(in: rect)
-        context.fill(shape, with: .color(Theme.panel))
+        context.fill(shape, with: .color(palette.panel))
         context.stroke(shape, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: dash))
         guard rect.width > 70 else { return }
         var context = context
@@ -147,7 +230,7 @@ struct OutsideLayer: View {
         let size = min(max(44 * scale, 9), 16)
         let inset = min(max(30 * scale, 6), 16)
         context.draw(
-            Text(title).font(.system(size: size, weight: .semibold)).foregroundStyle(Theme.text),
+            Text(title).font(.system(size: size, weight: .semibold)).foregroundStyle(palette.text),
             at: CGPoint(x: rect.minX + inset, y: rect.minY + rect.height * 0.36),
             anchor: .leading
         )
@@ -184,6 +267,7 @@ struct TerritoryLabel: View {
     /// The part of the viewport the chip may stand in.
     var visible: CGRect = .infinite
     let action: () -> Void
+    @Environment(\.palette) private var palette
 
     /// One way of saying the chip: its spending and read state, either nil
     /// when left out, and whether its name is cut short to fit.
@@ -252,17 +336,17 @@ struct TerritoryLabel: View {
                 HStack(alignment: .firstTextBaseline, spacing: size * 0.5) {
                     Text(Display.name(instance.id))
                         .font(.system(size: size, weight: .bold))
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(palette.text)
                         .truncationMode(.tail)
                     if let text = variant.spending {
                         Text(text)
                             .font(.system(size: size * 0.62, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.level(spending.level))
+                            .foregroundStyle(palette.level(spending.level))
                     }
                     if let readState = variant.readState {
                         Text(readState)
                             .font(.system(size: size * 0.55, weight: .medium))
-                            .foregroundStyle(hasProblems ? Theme.warning : Theme.secondaryText)
+                            .foregroundStyle(hasProblems ? palette.warning : palette.secondaryText)
                     }
                 }
             }
@@ -279,16 +363,17 @@ struct TerritoryLabel: View {
         // Every variant but the last stands at its own width, for the
         // container to choose by; the last takes the band and cuts its name.
         .fixedSize(horizontal: !variant.truncates, vertical: true)
-        // Drawn small, the chip may stand partly on the open backdrop, so it
+        // Drawn small, the chip may stand partly on the open wallpaper, so it
         // carries its own ground.
         .padding(.horizontal, size * 0.45)
         .padding(.vertical, size * 0.16)
-        .background(Theme.chip, in: Capsule())
+        .background(palette.chip, in: Capsule())
         .overlay {
             if let alert {
-                Capsule().strokeBorder(Theme.severity(alert.severity), lineWidth: 2)
+                Capsule().strokeBorder(palette.severity(alert.severity), lineWidth: 2)
             }
         }
+        .mapName()
     }
 }
 
@@ -300,6 +385,7 @@ struct ReadDetailsButton: View {
     let instance: Instance
     let size: CGFloat
     @State private var isPresented = false
+    @Environment(\.palette) private var palette
 
     var body: some View {
         Button {
@@ -307,7 +393,7 @@ struct ReadDetailsButton: View {
         } label: {
             Image(systemName: "info.circle")
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(instance.problems.isEmpty ? Theme.secondaryText : Theme.warning)
+                .foregroundStyle(instance.problems.isEmpty ? palette.secondaryText : palette.warning)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -325,6 +411,7 @@ struct ReadDetailsButton: View {
 /// scrolls, being off the map.
 struct ReadDetails: View {
     let instance: Instance
+    @Environment(\.palette) private var palette
 
     var body: some View {
         ScrollView {
@@ -332,14 +419,15 @@ struct ReadDetails: View {
         }
         .frame(idealWidth: 460, maxWidth: 460)
         .frame(minHeight: 120, idealHeight: 380, maxHeight: 560)
-        .background(Theme.panel)
-        .presentationBackground(Theme.panel)
+        .background(palette.panel)
+        .presentationBackground(palette.panel)
         .environment(\.colorScheme, .dark)
     }
 }
 
 struct ReadDetailsContent: View {
     let instance: Instance
+    @Environment(\.palette) private var palette
 
     /// The problems by what farcast said, in the order it first said it:
     /// sections that failed for one reason — a refused token stops every
@@ -360,18 +448,18 @@ struct ReadDetailsContent: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: "\(Display.name(instance.id)): \(Format.readState(instance) ?? "")")
                 .font(.headline)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(palette.text)
             let groups = Self.groups(instance.problems)
             ForEach(groups.indices, id: \.self) { i in
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(groups[i].sentences.indices, id: \.self) { j in
                         Text(groups[i].sentences[j])
                             .font(.callout.weight(.semibold))
-                            .foregroundStyle(Theme.warning)
+                            .foregroundStyle(palette.warning)
                     }
                     Text(verbatim: Display.message(groups[i].message))
                         .font(.caption.monospaced())
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(palette.secondaryText)
                         .padding(.top, 2)
                 }
             }
@@ -379,11 +467,11 @@ struct ReadDetailsContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("What this read could not draw")
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(palette.text)
                     ForEach(instance.caveats.indices, id: \.self) { i in
                         Text(verbatim: Display.message(instance.caveats[i]))
                             .font(.callout)
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(palette.secondaryText)
                     }
                 }
             }
@@ -392,7 +480,7 @@ struct ReadDetailsContent: View {
         .textSelection(.enabled)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.panel)
+        .background(palette.panel)
     }
 }
 
@@ -406,6 +494,7 @@ struct GroupHeader: View {
     let frame: CGRect
     let scale: CGFloat
     let model: WorldModel
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let size = min(max(54 * scale, 11), 22)
@@ -413,31 +502,34 @@ struct GroupHeader: View {
         HStack(spacing: size * 0.6) {
             Image(systemName: group.isSystem ? "gearshape.2.fill" : "shippingbox")
                 .font(.system(size: size * 0.8))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(palette.secondaryText)
             Text(group.isSystem ? "FarCast" : Display.name(group.namespace))
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(palette.text)
             if let said = Self.notRead(group) {
                 Text(verbatim: said)
                     .font(.system(size: size * 0.72, weight: .semibold))
-                    .foregroundStyle(Theme.warning)
+                    .foregroundStyle(palette.warning)
             }
             if rect.width > 300 {
                 Text(group.isSystem ? "the OS itself, shown as apps" : Display.name(group.source))
                     .font(.system(size: size * 0.72))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(palette.secondaryText)
             }
             if group.isIllustrative, rect.width > 200 {
                 Text("illustrative")
                     .font(.system(size: size * 0.66, weight: .semibold))
-                    .foregroundStyle(Theme.illustrative)
+                    .foregroundStyle(palette.illustrative)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .overlay(Capsule().strokeBorder(Theme.illustrative.opacity(0.7)))
+                    .overlay(Capsule().strokeBorder(palette.illustrative.opacity(0.7)))
             }
-            Spacer(minLength: 0)
         }
         .lineLimit(1)
+        // As wide as what is written, which the frame below puts at the
+        // band's leading edge: a line passes under the name, and across the
+        // rest of the band.
+        .mapName()
         .padding(.horizontal, min(max(60 * scale, 6), 24))
         .frame(width: max(rect.width, 1), height: height, alignment: .leading)
         .contentShape(Rectangle())

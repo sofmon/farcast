@@ -6,14 +6,16 @@ import FarSightCore
 struct PageSketch: View {
     let seed: String
     let illustrative: Bool
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let layout = Self.stableHash(seed) % 3
+        let palette = self.palette
         Canvas { context, size in
             let unit = size.width / Metrics.panel.width
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.page))
-            let ink = GraphicsContext.Shading.color(illustrative ? Theme.illustrative.opacity(0.25) : Theme.pageInk)
-            let strong = GraphicsContext.Shading.color(illustrative ? Theme.illustrative.opacity(0.4) : Theme.pageInkStrong)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.page))
+            let ink = GraphicsContext.Shading.color(illustrative ? palette.illustrative.opacity(0.25) : palette.pageInk)
+            let strong = GraphicsContext.Shading.color(illustrative ? palette.illustrative.opacity(0.4) : palette.pageInkStrong)
             let pad = 40 * unit
             context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 64 * unit)), with: ink)
             context.fill(
@@ -98,9 +100,10 @@ struct SystemSurface: View {
     let model: WorldModel
     /// Points per world unit, so the surface scales with its panel.
     let unit: CGFloat
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        let summary = SystemSummary(app: app, model: model)
+        let summary = SystemSummary(app: app, model: model, palette: palette)
         let style = SurfaceStyle(unit: unit)
         let arrangements = [(style, 2), (style.compact, 2), (style.compact, 3), (style.tight, 3)]
         // The first arrangement whose figures fit whole, with the least the
@@ -122,7 +125,7 @@ struct SystemSurface: View {
         }
         .padding(style.padding)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.panel)
+        .background(palette.panel)
     }
 
     private func arrangement(_ summary: SystemSummary, _ style: SurfaceStyle, columns: Int, problemsOnTop: Bool) -> some View {
@@ -174,7 +177,8 @@ struct SystemSummary {
         (facts.map { "\($0.value) \($0.label)" } + lines).joined(separator: "\n")
     }
 
-    init(app: Application, model: WorldModel) {
+    /// `palette` colours the figures; what they say does not depend on it.
+    init(app: Application, model: WorldModel, palette: Palette = .standard) {
         let index = model.index
         guard let instanceID = index.instanceID(ofApp: app.id), let instance = index.instances[instanceID] else { return }
         let lines = model.world.connections.filter { index.instanceID(of: $0) == instanceID }
@@ -214,7 +218,7 @@ struct SystemSummary {
             notRead(section) || instance.problem(in: .read) != nil
         }
         func unreadFact(_ label: String) -> Fact {
-            Fact(value: "not read", label: label, tone: Theme.secondaryText)
+            Fact(value: "not read", label: label, tone: palette.secondaryText)
         }
         // What the read could not say about this component's part, said
         // instead of left out: one sentence a section, in the order the
@@ -248,9 +252,9 @@ struct SystemSummary {
             let spending = instance.spending
             self.spending = spending
             let limit: Fact = if let cents = spending.limitCents {
-                Fact(value: Format.dollars(cents), label: "the kernel's cost limit", tone: Theme.text)
+                Fact(value: Format.dollars(cents), label: "the kernel's cost limit", tone: palette.text)
             } else if let cents = spending.recordedLimitCents {
-                Fact(value: Format.dollars(cents), label: "recorded limit; the kernel's not read", tone: Theme.secondaryText)
+                Fact(value: Format.dollars(cents), label: "recorded limit; the kernel's not read", tone: palette.secondaryText)
             } else {
                 unreadFact("cost limit")
             }
@@ -258,10 +262,10 @@ struct SystemSummary {
                 Fact(
                     value: Format.dollars(cents),
                     label: "confirmed\(spending.confirmedThrough.map { " through \(Format.day($0))" } ?? "")",
-                    tone: Theme.text
+                    tone: palette.text
                 )
             } else if spending.isRead {
-                Fact(value: "none yet", label: "no confirmation yet", tone: Theme.secondaryText)
+                Fact(value: "none yet", label: "no confirmation yet", tone: palette.secondaryText)
             } else {
                 unreadFact("confirmed")
             }
@@ -270,13 +274,13 @@ struct SystemSummary {
             let stoppedCount = applications.filter { $0.state == .stopped }.count
             let stopped: Fact = notRead(.apps) || applications.contains(where: { $0.state == .unknown })
                 ? unreadFact("apps stopped")
-                : Fact(value: "\(stoppedCount)", label: Plural.of(stoppedCount, "app stopped", "apps stopped"), tone: Theme.text)
+                : Fact(value: "\(stoppedCount)", label: Plural.of(stoppedCount, "app stopped", "apps stopped"), tone: palette.text)
             facts = [
                 confirmed,
                 Fact(
                     value: spending.expectedCents.map(Format.dollars) ?? "not read",
                     label: "expected, the open window",
-                    tone: Theme.level(spending.level)
+                    tone: palette.level(spending.level)
                 ),
                 limit,
                 // The total's share is what enforcement compares; the
@@ -284,7 +288,7 @@ struct SystemSummary {
                 Fact(
                     value: spending.level.label,
                     label: spending.fraction.map { "level · total \(Format.percent($0)) of the limit" } ?? "level",
-                    tone: Theme.level(spending.level)
+                    tone: palette.level(spending.level)
                 ),
                 stopped,
             ]
@@ -295,12 +299,12 @@ struct SystemSummary {
                 facts.append(Fact(
                     value: floor.stillBurningMonthCents.map { "\(Format.dollars($0))/mo" } ?? "at the floor",
                     label: "still burning, every app stopped",
-                    tone: Theme.critical
+                    tone: palette.critical
                 ))
             } else if spending.isRead {
                 facts.append(spending.atFloor == false
-                    ? Fact(value: "no", label: "at the instance floor", tone: Theme.text)
-                    : Fact(value: "not recorded", label: "at the instance floor", tone: Theme.secondaryText))
+                    ? Fact(value: "no", label: "at the instance floor", tone: palette.text)
+                    : Fact(value: "not recorded", label: "at the instance floor", tone: palette.secondaryText))
             }
             // What the kernel says now first, then what the meter does not
             // see (ADR 0009), then what TechnoCore does at the limit.
@@ -335,16 +339,16 @@ struct SystemSummary {
             facts = [
                 notRead(.network)
                     ? unreadFact("lines out, counted")
-                    : Fact(value: "\(counted)", label: Plural.of(counted, "line out, counted", "lines out, counted"), tone: Theme.observed),
+                    : Fact(value: "\(counted)", label: Plural.of(counted, "line out, counted", "lines out, counted"), tone: palette.observed),
                 notRead(.network)
                     ? unreadFact("refused at the wall")
-                    : Fact(value: "\(refused.count)", label: "refused at the wall", tone: refused.isEmpty ? Theme.text : Theme.denied),
+                    : Fact(value: "\(refused.count)", label: "refused at the wall", tone: refused.isEmpty ? palette.text : palette.denied),
                 notRead(.policy)
                     ? unreadFact(declaredLabel)
-                    : Fact(value: "\(declared)", label: declaredLabel, tone: Theme.declared),
+                    : Fact(value: "\(declared)", label: declaredLabel, tone: palette.declared),
                 notReadNow(.network)
                     ? unreadFact("devices coming in")
-                    : Fact(value: "\(coming)", label: Plural.of(coming, "device coming in", "devices coming in"), tone: Theme.text),
+                    : Fact(value: "\(coming)", label: Plural.of(coming, "device coming in", "devices coming in"), tone: palette.text),
             ]
             // What the read saw and could not draw, after the reading it
             // belongs to.
@@ -375,15 +379,15 @@ struct SystemSummary {
                     facts = [unreadFact("Shrike's watch on FatLine")]
                     problems = unread([.apps])
                 } else {
-                    facts = [Fact(value: "not watching", label: "no current watch on FatLine in the snapshot", tone: Theme.secondaryText)]
+                    facts = [Fact(value: "not watching", label: "no current watch on FatLine in the snapshot", tone: palette.secondaryText)]
                 }
                 note = countedBy.isEmpty ? nil : countedBy.joined(separator: "\n")
                 break
             }
             let watched = observed.filter { $0.kind == .egress }.count
             facts = [
-                Fact(value: "\(watched)", label: Plural.of(watched, "line watched", "lines watched"), tone: Theme.observed),
-                Fact(value: "\(refused.count)", label: Plural.of(refused.count, "refusal seen", "refusals seen"), tone: refused.isEmpty ? Theme.text : Theme.denied),
+                Fact(value: "\(watched)", label: Plural.of(watched, "line watched", "lines watched"), tone: palette.observed),
+                Fact(value: "\(refused.count)", label: Plural.of(refused.count, "refusal seen", "refusals seen"), tone: refused.isEmpty ? palette.text : palette.denied),
             ]
             note = (countedBy + [refused.isEmpty ? "Nothing refused." : refused.map { line in
                 let from: String = switch line.from {
@@ -427,7 +431,7 @@ struct SystemSummary {
                     value: "\(needing)",
                     label: Plural.of(needing, "keeper needing attention", "keepers needing attention")
                         + (unreadKeepers > 0 ? ", of those read" : ""),
-                    tone: needing > 0 ? Theme.warning : Theme.text
+                    tone: needing > 0 ? palette.warning : palette.text
                 )
             }
             // A storage line is counted only where the keyholder counted it;
@@ -443,24 +447,24 @@ struct SystemSummary {
                 notRead(.apps)
                     ? unreadFact("apps storing here")
                     : wired == storing
-                        ? Fact(value: "\(storing.count)", label: Plural.of(storing.count, "app storing here", "apps storing here"), tone: Theme.storage)
+                        ? Fact(value: "\(storing.count)", label: Plural.of(storing.count, "app storing here", "apps storing here"), tone: palette.storage)
                         : Fact(
                             value: "\(wired.count)",
                             label: Plural.of(wired.count, "app wired to storage, not counted", "apps wired to storage, not counted"),
-                            tone: Theme.storage
+                            tone: palette.storage
                         ),
                 wasRead
-                    ? Fact(value: "\(keepers.count)", label: Plural.of(keepers.count, "keeper", "keepers"), tone: Theme.text)
+                    ? Fact(value: "\(keepers.count)", label: Plural.of(keepers.count, "keeper", "keepers"), tone: palette.text)
                     : unreadFact("keepers"),
                 needingFact,
                 sealed
-                    ? Fact(value: "sealed", label: "storage", tone: Theme.critical)
+                    ? Fact(value: "sealed", label: "storage", tone: palette.critical)
                     : notReadNow(.seal)
-                        ? Fact(value: "unknown", label: "seal not read", tone: Theme.secondaryText)
-                        : Fact(value: "not sealed", label: "storage", tone: Theme.text),
+                        ? Fact(value: "unknown", label: "seal not read", tone: palette.secondaryText)
+                        : Fact(value: "not sealed", label: "storage", tone: palette.text),
             ]
             if unreadKeepers > 0 {
-                facts.append(Fact(value: "\(unreadKeepers)", label: Plural.of(unreadKeepers, "keeper not read", "keepers not read"), tone: Theme.secondaryText))
+                facts.append(Fact(value: "\(unreadKeepers)", label: Plural.of(unreadKeepers, "keeper not read", "keepers not read"), tone: palette.secondaryText))
             }
             problems = unread([.seal, .apps, .read])
             note = "The provider holds encrypted blobs under opaque names. It still sees how many there are, how large each one is, the shape of the tree, and when each is read and written. DataSphere's README lists the rest."

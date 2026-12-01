@@ -254,7 +254,8 @@ struct PanelWordingTests {
         let area = CGSize(width: 900, height: 400)
         let camera = Camera.fitting(frame.frame, in: area)
         let layer = ImageRenderer(content: ZStack(alignment: .topLeading) {
-            TerritoryLayer(geometry: model.geometry, index: model.index, tunnelled: [], camera: camera, viewport: area)
+            TerritoryLayer(geometry: model.geometry, index: model.index, camera: camera, viewport: area)
+            GateLabels(model: model, camera: camera, viewport: area, screen: CGRect(origin: .zero, size: area))
             GroupHeader(
                 group: lab, rect: camera.screen(frame.header, in: area), frame: camera.screen(frame.frame, in: area),
                 scale: camera.scale, model: model

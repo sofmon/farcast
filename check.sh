@@ -33,7 +33,7 @@
 #      tagged files included
 #   6  go test -race, with a 30-minute timeout per test binary
 #   7  the Apple client: the source gate (only allowed file types and the
-#      one backdrop image, no links; the CLI's vectors and FatLine's PKI
+#      one wallpaper image, no links; the CLI's vectors and FatLine's PKI
 #      vectors copied byte for byte; no unsafe, unsafeFlags or attribute
 #      outside an allowed set, outside the reviewed allowlist; a static
 #      manifest with no third-party package and each target's settings and
@@ -42,8 +42,9 @@
 #      and one action-free scheme; the guardrails in effect for every
 #      configuration and SDK), swift build and swift test, the app built for
 #      macOS, the iOS simulator and the visionOS simulator, and xcodebuild
-#      test on macOS and an iOS simulator (minutes, the first time). Each of
-#      the three test runs includes ADR 0020's Apple regression: mutual TLS
+#      test on macOS and an iOS simulator (minutes, the first time), each
+#      test run ended after 15 minutes against a hang. Each of the three
+#      test runs includes ADR 0020's Apple regression: mutual TLS
 #      from URLSession and NWConnection to Go servers built from the PKI
 #      vectors and FatLine's ServerTLSConfig, on 127.0.0.1, whose live tests
 #      must all pass by name
@@ -153,7 +154,7 @@ done
 # The Swift guardrails are as mandatory as the Go ones (ADR 0021 decision 4):
 # a machine that cannot run them cannot pass the check.
 [ "$(uname -s)" = Darwin ] || die "the Apple client's guardrails need macOS with Xcode (ADR 0021 decision 4); this is $(uname -s)"
-for tool in swift xcodebuild xcrun; do
+for tool in swift xcodebuild xcrun perl; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH. The Apple client's guardrails need Xcode (ADR 0021 decision 4); install it and run xcode-select."
 done
 # First lines are read with awk, which drains its input: under pipefail, a
@@ -362,16 +363,17 @@ step "7a — Swift source gate"
 # Objective-C, assembly, an .xcconfig or a build script would each compile or
 # configure something outside the Swift guardrails; a new type is added here
 # in a reviewed commit. One image is allowed by its path, not its type: the
-# backdrop, which the app decodes and never runs, painted by the test
-# target's BackdropPainter and checked by BackdropTests against it and
-# against the readability cap.
-BACKDROP=$KIT/Sources/FarSightUI/Backdrop/backdrop.heic
+# built-in wallpaper, the operator's own image, which the app decodes and
+# never runs. Every wallpaper, this one included, is held under the
+# readability cap by the curve the app applies when it prepares one, and
+# WallpaperTests checks this one, prepared, against the cap.
+WALLPAPER=$KIT/Sources/FarSightUI/Wallpaper/default.heic
 links=$(apple_files -type l | tr '\0' '\n')
 [ -z "$links" ] || { printf '%s\n' "$links" >&2; die "symbolic links in the Apple client (above) could bring in sources no check sees"; }
-strays=$(apple_files -type f ! -name .DS_Store | tr '\0' '\n' | awk -F/ -v backdrop="$BACKDROP" '{ n = split($NF, part, "."); ext = (n > 1 ? part[n] : "") }
-  $0 != backdrop && ext !~ /^(swift|json|md|txt|pbxproj|xcscheme|xcworkspacedata|plist)$/ { print }')
+strays=$(apple_files -type f ! -name .DS_Store | tr '\0' '\n' | awk -F/ -v wallpaper="$WALLPAPER" '{ n = split($NF, part, "."); ext = (n > 1 ? part[n] : "") }
+  $0 != wallpaper && ext !~ /^(swift|json|md|txt|pbxproj|xcscheme|xcworkspacedata|plist)$/ { print }')
 [ -z "$strays" ] || { printf '%s\n' "$strays" >&2; die "files of a type the Apple client does not allow (above); a new type is a reviewed change to this step"; }
-ok "only Swift sources and their manifests, project, data and the backdrop; no links"
+ok "only Swift sources and their manifests, project, data and the built-in wallpaper; no links"
 
 # Go's golden vectors, which FarSightKit's tests decode from copies: the
 # CLI's (ADR 0021 decision 7, Verification 4), which Go's tests hold to what
@@ -452,7 +454,7 @@ ALLOWED_SETTINGS="$GUARDRAILS
 {\"kind\":{\"defaultIsolation\":{\"_0\":\"MainActor\"}},\"tool\":\"swift\"}"
 # Resources, by target, exact path and rule: data a target ships or a test
 # reads. A 'process' rule runs a build tool over the file.
-RESOURCES='FarSightUI|Backdrop/backdrop.heic|{"copy":{}}
+RESOURCES='FarSightUI|Wallpaper/default.heic|{"copy":{}}
 FarSightFixtures|world.json|{"copy":{}}
 FarSightCoreTests|Vectors|{"copy":{}}
 FarSightTLSTests|Vectors|{"copy":{}}'
@@ -674,12 +676,27 @@ fixture_addr() { local a; a=$(plutil -extract "$1" raw -o - "$TMP/applefixture.j
 TLS_P256=$(fixture_addr p256) && TLS_FOREIGN=$(fixture_addr foreign) && TLS_ED25519=$(fixture_addr ed25519) \
   || die "the Apple regression's Go server wrote unexpected addresses"
 ok "the Apple regression's Go servers listen on 127.0.0.1 (P-256, another CA, Ed25519)"
+# Every Swift test run is ended after TEST_LIMIT seconds, against a hung run
+# as step 6's timeout is, not as a speed budget. The limit is the process's,
+# not the tests': a deadlock that holds every thread of Swift's shared pool
+# (image decodes did, on the iOS simulator) leaves no thread to run a timer
+# of the tests' own. perl's alarm outlives its exec, so the test command
+# runs in the foreground as before, and SIGALRM ends it with exit 142.
+TEST_LIMIT=900
+limited() { perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$TEST_LIMIT" "$@"; }
+# Says why a test run failed: ended at the limit, or failed.
+test_failed() {
+  [ "$1" -ne 142 ] || die "$2 did not finish in $((TEST_LIMIT / 60)) minutes and was ended: a test hangs (log above, abridged)"
+  die "$2 failed (log above, abridged)"
+}
 # The addresses reach the test commands only.
-if ! (cd "$KIT" && FARSIGHT_TLS_P256="$TLS_P256" FARSIGHT_TLS_FOREIGN="$TLS_FOREIGN" FARSIGHT_TLS_ED25519="$TLS_ED25519" \
-  swift test >"$TMP/swift-test.log" 2>&1) 9>&-; then
+rc=0
+(cd "$KIT" && limited env FARSIGHT_TLS_P256="$TLS_P256" FARSIGHT_TLS_FOREIGN="$TLS_FOREIGN" FARSIGHT_TLS_ED25519="$TLS_ED25519" \
+  swift test >"$TMP/swift-test.log" 2>&1) 9>&- || rc=$?
+if [ "$rc" -ne 0 ]; then
   { grep -E 'error|✘|failed' "$TMP/swift-test.log" | head -n 40 || tail -n 40 "$TMP/swift-test.log"; } >&2 || true
   tail -n 20 "$TMP/applefixture.log" >&2 || true
-  die "swift test failed"
+  test_failed "$rc" "swift test"
 fi
 tests=$(counted "$TMP/swift-test.log")
 [ "$tests" -gt 0 ] || die "swift test ran no tests"
@@ -701,14 +718,15 @@ step "7d — xcodebuild test, on macOS and an iOS simulator"
 # line. So the package's own scheme runs them, under xcodebuild, on each
 # runtime — what swift test cannot do for iOS.
 kit_test() {
-  local log=$1; shift
+  local log=$1 rc=0; shift
   # xcodebuild hands TEST_RUNNER_ variables to the test runner, prefix stripped.
-  if ! (cd "$KIT" && env TEST_RUNNER_FARSIGHT_TLS_P256="$TLS_P256" TEST_RUNNER_FARSIGHT_TLS_FOREIGN="$TLS_FOREIGN" \
+  (cd "$KIT" && limited env TEST_RUNNER_FARSIGHT_TLS_P256="$TLS_P256" TEST_RUNNER_FARSIGHT_TLS_FOREIGN="$TLS_FOREIGN" \
     TEST_RUNNER_FARSIGHT_TLS_ED25519="$TLS_ED25519" \
-    xcodebuild test -scheme FarSightKit-Package -derivedDataPath "$ROOT/$DERIVED" "$@") >"$TMP/$log.log" 2>&1; then
+    xcodebuild test -scheme FarSightKit-Package -derivedDataPath "$ROOT/$DERIVED" "$@") >"$TMP/$log.log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
     { grep -E 'error:|✘|failed|FAILED' "$TMP/$log.log" | grep -v linkd | sort -u | head -n 40 || tail -n 40 "$TMP/$log.log"; } >&2 || true
     tail -n 20 "$TMP/applefixture.log" >&2 || true
-    die "xcodebuild test $* failed (log above, abridged)"
+    test_failed "$rc" "xcodebuild test $*"
   fi
   local n
   n=$(counted "$TMP/$log.log")

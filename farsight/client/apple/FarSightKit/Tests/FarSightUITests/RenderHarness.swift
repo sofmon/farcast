@@ -100,7 +100,7 @@ struct RenderHarness {
         let size = CGSize(width: 640, height: 200)
         let camera = Camera.fitting(card, in: size, margin: 20)
         try Self.write(
-            OutsideLayer(model: down, camera: camera, viewport: size).frame(width: size.width, height: size.height).background(Theme.ground),
+            OutsideLayer(model: down, camera: camera, viewport: size).frame(width: size.width, height: size.height).background(Palette.standard.ground),
             to: out, "tunnel-down-host-card.png"
         )
         // (6) A group the reader may not read, beside one it read: the
@@ -113,7 +113,8 @@ struct RenderHarness {
         let view = Camera.fitting(both, in: area, margin: 24)
         try Self.write(
             ZStack(alignment: .topLeading) {
-                TerritoryLayer(geometry: unread.geometry, index: unread.index, tunnelled: [], camera: view, viewport: area)
+                TerritoryLayer(geometry: unread.geometry, index: unread.index, camera: view, viewport: area)
+                GateLabels(model: unread, camera: view, viewport: area, screen: CGRect(origin: .zero, size: area))
                 ForEach(unread.groupOrder.filter { !$0.isSystem }) { group in
                     if let frame = unread.geometry.groups[group.id] {
                         GroupHeader(
@@ -124,7 +125,7 @@ struct RenderHarness {
                 }
             }
             .frame(width: area.width, height: area.height)
-            .background(Theme.ground),
+            .background(Palette.standard.ground),
             to: out, "namespace-unread-groups.png"
         )
 
@@ -201,7 +202,7 @@ struct RenderHarness {
         }
         .frame(width: size.width, height: size.height)
         .padding(12)
-        .background(Theme.ground)
+        .background(Palette.standard.ground)
     }
 
     /// An instance's chip in a band `width` wide, at the scale the system
@@ -215,8 +216,8 @@ struct RenderHarness {
             showsReadState: true, visible: band.insetBy(dx: 8, dy: 0)
         ) {}
             .frame(width: width, height: band.height)
-            .background(Theme.territorySurface)
-            .background(Theme.ground)
+            .background(Palette.standard.territorySurface)
+            .background(Palette.standard.ground)
     }
 
     @MainActor

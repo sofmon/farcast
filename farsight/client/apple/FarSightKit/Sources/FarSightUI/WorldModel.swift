@@ -33,7 +33,7 @@ public final class WorldModel {
     private(set) var tunnelled: Set<String> = []
 
     /// Where the camera rests — or will rest, once a flight lands. Only
-    /// `place(_:)` sets it.
+    /// `place(_:)` sets it, always inside `bounds`.
     public private(set) var camera = Camera(center: .zero, scale: 0.05)
     /// The instance the camera is over, or nearest to. Stored, and changed
     /// only when that changes, so the HUD does not redraw on every frame of a
@@ -79,6 +79,10 @@ public final class WorldModel {
     /// conflict before it began, so a drop is refused only for one it causes.
     @ObservationIgnored private var activeMove: (item: Movable, start: CGPoint, grab: CGSize, hadConflicts: Bool)?
     @ObservationIgnored private var flights = 0
+    /// The level the camera was last sent to by name (`fly(to:)`, `show(_:)`)
+    /// and where that left it. While the camera is still there, Esc counts
+    /// it as at that level, though the level's own view has moved since.
+    @ObservationIgnored private var sent: (level: Target, camera: Camera)?
     @ObservationIgnored private var hasFramed = false
     /// The alert last opened, by id, so a reordering does not move Space
     /// on to the wrong one.
@@ -132,7 +136,9 @@ public final class WorldModel {
     /// source's own, never the old one's completed into it. Focus on an app
     /// that is gone is dropped, and a drag on something that is gone is put
     /// back. The camera stays, except that the first world with anything in
-    /// it is framed, and a change of source flies to the whole world.
+    /// it is framed, a change of source flies to the whole world, and a
+    /// camera the new world's bounds leave outside is brought inside; while
+    /// something is being dragged, only once it is dropped.
     public func update(world new: World) {
         let sourceChanged = new.source != world.source
         let newIndex = WorldIndex(new)
@@ -165,6 +171,8 @@ public final class WorldModel {
             show(.world)
         } else if sourceChanged {
             fly(to: .world)
+        } else if activeMove == nil {
+            keepInBounds()
         }
     }
 
@@ -203,12 +211,39 @@ public final class WorldModel {
 
     // MARK: - The camera
 
-    /// Sets where the camera rests.
+    /// How far the camera may go on this screen: its zoom-out and pan
+    /// limits, from the world's bounds, the viewport and the HUD.
+    var bounds: CameraBounds {
+        CameraBounds(world: geometry.bounds, viewport: viewport, insets: hudInsets)
+    }
+
+    /// Sets where the camera rests, brought inside `bounds`: a pan or a
+    /// scroll past a limit stops at it.
     private func place(_ camera: Camera) {
+        let camera = bounds.clamped(camera)
         self.camera = camera
         cameraEpoch += 1
         let current = geometry.instance(nearest: camera.center)
         if current != currentInstanceID { currentInstanceID = current }
+    }
+
+    /// Brings the camera back inside `bounds` after they changed under it: a
+    /// new viewport, a new HUD, a new world or arrangement. A camera already
+    /// inside is left alone, so nothing moves and no gesture is cut into.
+    /// A flight under way is sent on, in its own style, from where it has
+    /// got to, to its goal brought inside, so it still lands where the
+    /// camera rests. Otherwise the camera is put there at once, or, when
+    /// `gliding`, glides there.
+    private func keepInBounds(gliding: Bool = false) {
+        let inside = bounds.clamped(camera)
+        guard inside != camera else { return }
+        if let flight {
+            fly(to: inside, style: flight.path.style)
+        } else if gliding {
+            fly(to: inside, style: .glide)
+        } else {
+            place(inside)
+        }
     }
 
     /// The camera at `date`: during a flight, wherever the flight has got to.
@@ -219,19 +254,24 @@ public final class WorldModel {
     }
 
     /// The viewport's size, whenever it changes. The first time, the camera
-    /// frames the whole world.
+    /// frames the whole world; after that, it is kept inside the bounds the
+    /// new size gives.
     public func viewportChanged(to size: CGSize) {
         guard size.width > 0, size.height > 0, size != viewport else { return }
         viewport = size
         if !hasFramed, let whole = fitted(.world) {
             hasFramed = true
             place(whole)
+        } else {
+            keepInBounds()
         }
     }
 
-    /// The HUD takes more of a narrow screen, and less of a short one.
+    /// The HUD takes more of a narrow screen, and less of a short one. The
+    /// camera is kept inside the bounds the new HUD gives.
     func layoutChanged(compact: Bool, short: Bool = false) {
         hudInsets = short ? Self.shortInsets : compact ? Self.compactInsets : Self.regularInsets
+        keepInBounds()
     }
 
     static let shortInsets = ViewportInsets(top: 52, leading: 16, bottom: 104, trailing: 16)
@@ -266,22 +306,24 @@ public final class WorldModel {
         }
     }
 
+    /// The camera that shows `target`: an app as large as the screen
+    /// allows, up to its own size; anything else the way the whole world is
+    /// shown (`CameraBounds.fitting`). On any screen with room for the fit's
+    /// margin each one is inside `bounds`: what it shows lies inside the
+    /// world, drawn at least as large as the whole world is.
     func fitted(_ target: Target) -> Camera? {
         guard let rect = frame(of: target), viewport.width > 0, viewport.height > 0 else { return nil }
-        let isApp = if case .app = target { true } else { false }
-        return Camera.fitting(
-            rect,
-            in: viewport,
-            insets: hudInsets,
-            margin: isApp ? 12 : 40,
-            maxScale: isApp ? 1 : 0.6
-        )
+        if case .app = target {
+            return Camera.fitting(rect, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
+        }
+        return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
     }
 
     /// Flies the camera to `target`.
     public func fly(to target: Target) {
         guard let goal = fitted(target) else { return }
         fly(to: goal, style: .arc)
+        sent = (target, camera)
     }
 
     /// Puts the camera on `target` at once, without flying.
@@ -289,12 +331,17 @@ public final class WorldModel {
         guard let goal = fitted(target) else { return }
         flight = nil
         place(goal)
+        sent = (target, camera)
     }
 
+    /// Flies to `goal` brought inside `bounds`, so a flight lands where the
+    /// camera rests. Its frames on the way are not held to the bounds: an
+    /// arc may zoom out past the limit for a moment.
     private func fly(to goal: Camera, style: CameraFlight.Style) {
         // A flight ends a drag where it stands: the map is about to move out
         // from under a pointer that is holding still.
         if let active = activeMove { endMove(active.item) }
+        let goal = bounds.clamped(goal)
         let now = Date()
         let path = CameraFlight(from: camera(at: now), to: goal, viewport: viewport, style: style)
         place(goal)
@@ -340,6 +387,9 @@ public final class WorldModel {
             panAnchor = (camera, panInterrupted ? translation : .zero, cameraEpoch)
             panInterrupted = false
         }
+        // Past a limit the camera stops there. The anchor stays where the pan
+        // began, so the map follows the fingers again once they come back
+        // to where it stopped.
         if let anchor = panAnchor {
             place(anchor.camera.panned(by: translation - anchor.base))
             panAnchor?.epoch = cameraEpoch
@@ -381,7 +431,7 @@ public final class WorldModel {
             zoomAnchor = (camera, point, cameraEpoch)
         }
         if let anchor = zoomAnchor {
-            place(anchor.camera.zoomed(by: magnification, keeping: anchor.point, in: viewport))
+            place(bounds.zoomed(anchor.camera, by: magnification, keeping: anchor.point))
             zoomAnchor?.epoch = cameraEpoch
         }
     }
@@ -402,7 +452,7 @@ public final class WorldModel {
         if momentum, flight != nil { return true }
         land()
         if zoom || !precise {
-            place(camera.zoomed(by: pow(precise ? 1.006 : 1.1, delta.height), keeping: point, in: viewport))
+            place(bounds.zoomed(camera, by: pow(precise ? 1.006 : 1.1, delta.height), keeping: point))
         } else {
             place(camera.panned(by: delta))
         }
@@ -411,7 +461,7 @@ public final class WorldModel {
 
     /// One step in or out, animated, about `point`.
     func zoomStep(_ factor: CGFloat, at point: CGPoint) {
-        fly(to: camera(at: Date()).zoomed(by: factor, keeping: point, in: viewport), style: .glide)
+        fly(to: bounds.zoomed(camera(at: Date()), by: factor, keeping: point), style: .glide)
     }
 
     /// Centres the camera on a world point: what the minimap does.
@@ -454,15 +504,112 @@ public final class WorldModel {
         focus = nil
     }
 
-    /// Esc: closes the palette, or backs out from an app to its instance.
+    /// Esc: with the palette open, closes it and does nothing else. Otherwise
+    /// it goes out one level, and nothing stays focused: from an app to its
+    /// repo, then to its instance, then to the whole world, skipping a level
+    /// the screen already shows whole. A drag under way ends first, where it
+    /// stands, so the level is judged on the map as it stays. It flies to
+    /// `escapeLevel()`, so no press zooms in, except to frame the whole
+    /// world. Where the camera rests is a flight's goal, so presses quicker
+    /// than the flights go on from where the last one is going.
     func escape() {
         if isPalettePresented {
             isPalettePresented = false
             return
         }
-        let instance = focus.flatMap(index.instanceID(ofApp:)) ?? currentInstanceID
+        if let active = activeMove { endMove(active.item) }
+        let level = escapeLevel()
         focus = nil
-        fly(to: instance.map(Target.instance) ?? .world)
+        fly(to: level)
+    }
+
+    /// Where Esc goes. The levels form a ladder: the focused app, if there
+    /// is one, then `outerLevels()`, the whole world last. Two scales are the
+    /// same here to a part in a billion (`sameScale`).
+    ///
+    /// The camera is at a level where it rests at the level's own view
+    /// (`view(of:)`), and where it rests where it was sent to the level
+    /// (`fly(to:)`, `show(_:)`) though the level's view has moved since: a
+    /// live read, a drop, a new HUD or window. Of two such levels, the
+    /// outermost counts. From there Esc goes to the first level after it
+    /// that the camera does not show whole and whose view is drawn no closer
+    /// than the camera draws. Two levels' views can be drawn at the same
+    /// scale: a repo's and its instance's, both held at the closest a fit
+    /// draws (`CameraBounds.fitMaxScale`) on a large screen; an instance's
+    /// and the whole world's, both at the farthest the camera goes
+    /// (`Camera.scales`) on a small one. Esc still goes from the one to the
+    /// other. Nothing comes after the whole world.
+    ///
+    /// Where the camera is at no level, moved by hand or with the focused
+    /// app left behind, Esc goes to the first of `outerLevels()` that the
+    /// camera does not show whole and whose view is drawn farther out than
+    /// the camera draws.
+    ///
+    /// When there is none, the whole world. Framed already, nothing moves.
+    /// Otherwise it is framed: the camera already shows it whole from a
+    /// level, or the operator zoomed out past it or panned away from it, or
+    /// it changed under a still camera.
+    func escapeLevel() -> Target {
+        let outer = outerLevels()
+        var ladder = outer
+        if let focus, index.apps[focus] != nil { ladder.insert(.app(focus), at: 0) }
+        let views = ladder.map(view(of:))
+        var at = views.lastIndex { $0.map(rests(at:)) ?? false }
+        if let sent, rests(at: sent.camera), let i = ladder.firstIndex(of: sent.level) { at = max(at ?? i, i) }
+        let same = camera.scale * Self.sameScale
+        if let at {
+            return ladder.indices.dropFirst(at + 1).first { i in
+                guard !showsWhole(ladder[i]), let goal = views[i] else { return false }
+                return goal.scale <= camera.scale + same
+            }.map { ladder[$0] } ?? .world
+        }
+        return outer.first { level in
+            guard !showsWhole(level), let goal = view(of: level) else { return false }
+            return goal.scale < camera.scale - same
+        } ?? .world
+    }
+
+    /// Where flying to `target` lands: its fitted view, brought inside
+    /// `bounds`, which leaves it as it is on any screen with room for the
+    /// fit's margin.
+    func view(of target: Target) -> Camera? {
+        fitted(target).map(bounds.clamped)
+    }
+
+    /// Whether the camera rests at `view`: the same scale, to a part in a
+    /// billion, and the same centre, to a hundredth of a point on screen.
+    func rests(at view: Camera) -> Bool {
+        abs(view.scale - camera.scale) <= camera.scale * Self.sameScale
+            && hypot(view.center.x - camera.center.x, view.center.y - camera.center.y) * camera.scale <= 0.01
+    }
+
+    /// How far apart two scales may be, as a share of the camera's, and
+    /// still be the same to Esc: a part in a billion, far more than a wheel
+    /// notch in and back out leaves.
+    static let sameScale = 1e-9
+
+    /// What Esc goes out to, nearest first: the focused app's repo and
+    /// instance; with no app focused, the repo under the free centre, if
+    /// any, and the instance there or nearest to it; then the whole world.
+    func outerLevels() -> [Target] {
+        let group: String?, instance: String?
+        if let focus, index.apps[focus] != nil {
+            group = index.groupOfApp[focus]
+            instance = index.instanceID(ofApp: focus)
+        } else {
+            let centre = camera.world(bounds.freeCentre, in: viewport)
+            group = groupOrder.first { geometry.groups[$0.id]?.frame.contains(centre) ?? false }?.id
+            instance = geometry.instance(nearest: centre)
+        }
+        return [group.map(Target.group), instance.map(Target.instance), .world].compactMap { $0 }
+    }
+
+    /// Whether the camera, where it rests, shows all of `target`: drawn
+    /// inside the part of the viewport the HUD leaves free, give or take 2
+    /// points.
+    func showsWhole(_ target: Target) -> Bool {
+        guard let frame = frame(of: target) else { return true }
+        return bounds.free.insetBy(dx: -2, dy: -2).contains(camera.screen(frame, in: viewport))
     }
 
     /// Opens what an alert is about: an app is focused; an instance or a
@@ -532,6 +679,11 @@ public final class WorldModel {
     /// put two panels, two groups or two instances' rows on top of each other
     /// is refused: the item goes back where it was. A conflict that was there
     /// before the drag does not refuse it.
+    ///
+    /// The camera is held to the world's bounds only once the drag ends: the
+    /// world grows and shrinks under a drag, and a camera that followed it
+    /// would carry the item under the pointer with it. A drop that leaves the
+    /// camera outside glides it back inside.
     func endMove(_ item: Movable) {
         guard let active = activeMove, active.item == item else { return }
         activeMove = nil
@@ -564,6 +716,7 @@ public final class WorldModel {
             }
             store.save(saved.hasConflicts(for: world) ? arrangement : saved)
         }
+        keepInBounds(gliding: true)
     }
 
     /// Puts a move back where it started, without saving.
@@ -572,6 +725,7 @@ public final class WorldModel {
         activeMove = nil
         set(active.item, active.start)
         rebuild()
+        keepInBounds()
     }
 
     /// Where `item`'s arranged position puts it in the world: a group's origin
@@ -591,6 +745,7 @@ public final class WorldModel {
     public func resetArrangement() {
         arrangement = .standard(for: world)
         rebuild()
+        keepInBounds()
         store?.clear()
     }
 
@@ -601,6 +756,9 @@ public final class WorldModel {
         }
     }
 
+    /// Where everything is drawn, again. It leaves the camera where it is:
+    /// each caller keeps the camera inside the new bounds, except a drag's
+    /// moves, which leave that to the drop (`endMove`).
     private func rebuild() {
         geometry = WorldGeometry(world: world, index: index, arrangement: arrangement)
         routes = Router.routes(world: world, index: index, geometry: geometry)

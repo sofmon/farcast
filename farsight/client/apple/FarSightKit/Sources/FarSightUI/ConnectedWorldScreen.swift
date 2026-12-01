@@ -13,7 +13,11 @@ import FarSightCore
 public struct ConnectedWorldScreen: View {
     private let feed: WorldFeed
     private let store: ArrangementStore
+    /// The process's wallpapers: its palette colours the controls over the
+    /// map too, and the ground before there is a map.
+    private let library = WallpaperLibrary.shared
     @State private var model: WorldModel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `store` gives the defaults arrangements are kept in; the feed's
     /// source picks the key.
@@ -39,9 +43,11 @@ public struct ConnectedWorldScreen: View {
                         }
                     }
             } else {
-                Theme.ground.ignoresSafeArea()
+                GroundFill().ignoresSafeArea()
             }
         }
+        .modifier(PaletteEnvironment(palette: library.palette))
+        .animation(WorldScreen.changeAnimation(reduceMotion: reduceMotion), value: library.shown?.source)
         .onChange(of: feed.world, initial: true) {
             if let model {
                 model.update(world: feed.world)
@@ -57,6 +63,7 @@ public struct ConnectedWorldScreen: View {
 private struct FeedControls: View {
     let feed: WorldFeed
     let model: WorldModel
+    @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -84,7 +91,7 @@ private struct FeedControls: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .frame(maxWidth: 420, alignment: .trailing)
-                .hudGlass(tint: Theme.warning.opacity(0.4), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .hudGlass(tint: palette.warning.opacity(0.4), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .hudRegion(model, "listing problem")
             }
         }

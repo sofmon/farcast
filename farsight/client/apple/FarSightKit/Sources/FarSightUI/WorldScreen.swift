@@ -3,22 +3,35 @@ import FarSightCore
 
 /// FarSight's one screen: the app world map, with the HUD floating over it.
 /// There is no other place an app can be; to use one, the camera goes there.
+///
+/// Under the map lies the wallpaper the library shows, the same in every
+/// window, and its palette is in the environment of everything drawn here.
+/// The wallpaper moves a little as the camera does: a parallax within a
+/// reserve of 3% a side, set by where the camera is within its pan and zoom
+/// limits, and none under Reduce Motion (`WallpaperParallax`). A change of
+/// wallpaper crossfades the image and the palette together, or swaps both at
+/// once under Reduce Motion.
 public struct WorldScreen: View {
     @State private var model: WorldModel
-    @State private var backdrop: Backdrop?
+    private let library: WallpaperLibrary
+    /// This window, for the library's count of what each window needs.
+    @State private var window = UUID()
+    @State private var viewport = CGSize.zero
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
     public init(model: WorldModel) {
-        _model = State(initialValue: model)
+        self.init(model: model, library: .shared)
     }
 
-    /// With the backdrop already read, as the snapshot tests draw it.
-    init(model: WorldModel, backdrop: Backdrop?) {
+    /// With a library of its own, as the tests draw it.
+    init(model: WorldModel, library: WallpaperLibrary) {
         _model = State(initialValue: model)
-        _backdrop = State(initialValue: backdrop)
+        self.library = library
     }
 
     public init(world: World, store: ArrangementStore? = nil) {
@@ -31,25 +44,59 @@ public struct WorldScreen: View {
     /// surfaces whole.
     public static let minimumWindow = CGSize(width: 667, height: 460)
 
+    /// How a change of wallpaper is drawn: 1.2 seconds, eased in and out.
+    static let crossfade = Animation.easeInOut(duration: 1.2)
+
+    /// The animation a change of wallpaper and palette is drawn in: the
+    /// crossfade, or, with Reduce Motion on, none, so both are swapped at
+    /// once.
+    static func changeAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : crossfade
+    }
+
     public var body: some View {
         ZStack {
-            WorldViewport(model: model, backdrop: backdrop)
+            WorldViewport(model: model, wallpapers: library.layers, reduceMotion: reduceMotion)
                 .ignoresSafeArea()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    viewport = size
+                    need()
+                }
             HUD(model: model)
         }
-        .task {
-            guard backdrop == nil else { return }
-            let loaded = await Backdrop.bundled()
-            withAnimation(.easeOut(duration: 0.6)) { backdrop = loaded }
-        }
+        .task { library.start() }
+        .onChange(of: displayScale) { need() }
+        .onDisappear { library.release(window) }
         #if os(iOS)
         .onChange(of: [sizeClass, verticalSizeClass], initial: true) {
             model.layoutChanged(compact: sizeClass == .compact, short: verticalSizeClass == .compact)
         }
         #endif
-        // Until the backdrop is read, and wherever it is not drawn.
-        .background(Theme.ground)
+        // Until the wallpaper is ready, and wherever it is not drawn: to the
+        // window's edges, as the map is, under a hidden title bar too.
+        .background { GroundFill().ignoresSafeArea() }
+        .modifier(PaletteEnvironment(palette: library.palette))
+        .animation(Self.changeAnimation(reduceMotion: reduceMotion), value: library.shown?.source)
         .preferredColorScheme(.dark)
+    }
+
+    /// Tells the library how many pixels wide and high the wallpaper covers
+    /// in this window.
+    private func need() {
+        guard let pixels = Self.wallpaperPixels(viewport, displayScale: displayScale) else { return }
+        library.need(pixels, for: window)
+    }
+
+    /// How many pixels wide and high the wallpaper covers in a window of
+    /// `viewport` points, at most: the window, grown by the reserve the
+    /// wallpaper moves in and by its growth at the closest zoom
+    /// (`WallpaperParallax.largest`), so it is prepared at the largest size
+    /// it is drawn and stays sharp. Nil for a window with no size.
+    nonisolated static func wallpaperPixels(_ viewport: CGSize, displayScale: CGFloat) -> CGSize? {
+        let grown = displayScale * WallpaperParallax.largest
+        let width = viewport.width * grown, height = viewport.height * grown
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1 else { return nil }
+        return CGSize(width: width, height: height)
     }
 }
 

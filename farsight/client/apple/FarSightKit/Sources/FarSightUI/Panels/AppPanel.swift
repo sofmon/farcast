@@ -16,6 +16,7 @@ struct AppPanel: View {
     /// Narrower than this on screen, the panel shows a glance, not its app.
     let fullWidth: CGFloat
     let model: WorldModel
+    @Environment(\.palette) private var palette
 
     static let titleBarHeight: CGFloat = 32
 
@@ -59,8 +60,10 @@ struct AppPanel: View {
                 if rect.width >= 30 {
                     Text(Display.name(app.name))
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(palette.text)
                         .fixedSize()
+                        // Before the offset, so the frame moves with the name.
+                        .mapName()
                         .offset(y: 14)
                 }
             }
@@ -73,10 +76,16 @@ struct AppPanel: View {
             // The name band is the handle that moves the app; the rest of the
             // card pans the map like empty space does.
             HStack(spacing: 6) {
-                Circle().fill(stateColor).frame(width: 7, height: 7)
-                Text(Display.name(app.name))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                // The dot and the name, not the band they stand on, which
+                // has no ground of its own: a line passes under the name and
+                // across the rest of the card.
+                HStack(spacing: 6) {
+                    Circle().fill(stateColor).frame(width: 7, height: 7)
+                    Text(Display.name(app.name))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.text)
+                }
+                .mapName()
                 Spacer(minLength: 0)
             }
             .frame(height: 20)
@@ -89,12 +98,12 @@ struct AppPanel: View {
             Spacer(minLength: 0)
             Text(Format.cost(of: app))
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Theme.money)
+                .foregroundStyle(palette.money)
         }
         .lineLimit(1)
         .padding(10)
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
-        .background(Theme.panel, in: shape)
+        .background(palette.panel, in: shape)
         .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)))
         .opacity(app.state.isDormant ? 0.75 : 1)
         .contentShape(shape)
@@ -106,7 +115,7 @@ struct AppPanel: View {
             titleBar
             surface
         }
-        .background(Theme.panel)
+        .background(palette.panel)
         .clipShape(shape)
         .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)))
         .shadow(color: .black.opacity(isFocused ? 0.5 : 0.3), radius: isFocused ? 24 : 10, y: 6)
@@ -119,20 +128,21 @@ struct AppPanel: View {
             Circle().fill(stateColor).frame(width: 8, height: 8)
             Text(Display.name(app.name))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(palette.text)
             Text(group.isSystem ? "FarCast" : Display.name(group.namespace))
                 .font(.system(size: 11))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(palette.secondaryText)
             Spacer(minLength: 4)
             badge
             Text(Format.cost(of: app))
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Theme.money)
+                .foregroundStyle(palette.money)
         }
         .lineLimit(1)
         .padding(.horizontal, 12)
         .frame(height: Self.titleBarHeight)
-        .background(Theme.panelBar)
+        .background(palette.panelBar)
+        .mapName()
         .contentShape(Rectangle())
         .moveHandle(model, .app(app.id))
         .onTapGesture { model.focus(on: app.id) }
@@ -145,18 +155,18 @@ struct AppPanel: View {
     @ViewBuilder
     private var badge: some View {
         if app.state != .running {
-            Pill(text: app.state.label, color: Theme.state(app.state))
+            Pill(text: app.state.label, color: palette.state(app.state))
         } else if group.isSystem {
             EmptyView()
         } else if app.isIllustrative {
             // A sketch of decided behaviour: no deployment, no UI, nothing
             // to budget.
-            Pill(text: "illustrative", color: Theme.illustrative)
+            Pill(text: "illustrative", color: palette.illustrative)
         } else if isLive {
-            Pill(text: "would be live", color: Theme.focus)
+            Pill(text: "would be live", color: palette.focus)
                 .help("Tiles are not built yet. Close up like this, the app's own UI would run here.")
         } else {
-            Pill(text: "would be frozen", color: Theme.secondaryText)
+            Pill(text: "would be frozen", color: palette.secondaryText)
                 .help("Tiles are not built yet. Outside the live budget, this would show the app's last frame.")
         }
     }
@@ -171,10 +181,10 @@ struct AppPanel: View {
             }
             switch app.state {
             case .stopped, .notDeployed:
-                Theme.ground.opacity(0.55)
+                palette.ground.opacity(0.55)
                 Label(statusLine, systemImage: app.state == .stopped ? "pause.circle" : "circle.dashed")
                     .font(.system(size: min(max(30 * scale, 12), 20), weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(palette.text)
             case .running, .starting, .unknown:
                 EmptyView()
             }
@@ -187,7 +197,7 @@ struct AppPanel: View {
                     ? "illustrative · not a deployment, and it has no UI"
                     : "placeholder · \(Display.name(app.name))'s own web UI is drawn here once tiles exist")
                     .font(.system(size: 10))
-                    .foregroundStyle(Theme.tertiaryText)
+                    .foregroundStyle(palette.tertiaryText)
                     .padding(8)
             }
         }
@@ -203,14 +213,14 @@ struct AppPanel: View {
     }
 
     private var stateColor: Color {
-        app.isIllustrative ? Theme.illustrative : Theme.state(app.state)
+        app.isIllustrative ? palette.illustrative : palette.state(app.state)
     }
 
     private var borderColor: Color {
-        if isFocused { return Theme.focus }
-        if let alert { return Theme.severity(alert.severity) }
-        if app.isIllustrative { return Theme.illustrative }
-        return Theme.panelStroke
+        if isFocused { return palette.focus }
+        if let alert { return palette.severity(alert.severity) }
+        if app.isIllustrative { return palette.illustrative }
+        return palette.panelStroke
     }
 
     private var borderWidth: CGFloat {
@@ -239,15 +249,15 @@ struct AppPanel: View {
     }
 
     private var statusColor: Color {
-        if let alert { return Theme.severity(alert.severity).opacity(0.9) }
+        if let alert { return palette.severity(alert.severity).opacity(0.9) }
         switch app.state {
-        case .stopped: return Theme.critical.opacity(0.9)
-        case .starting: return Theme.warning
-        case .notDeployed, .unknown: return Theme.secondaryText
+        case .stopped: return palette.critical.opacity(0.9)
+        case .starting: return palette.warning
+        case .notDeployed, .unknown: return palette.secondaryText
         case .running: break
         }
-        if app.isIllustrative { return Theme.illustrative }
-        return Theme.secondaryText
+        if app.isIllustrative { return palette.illustrative }
+        return palette.secondaryText
     }
 
     /// What a FarCast component's surface says, every figure and every word

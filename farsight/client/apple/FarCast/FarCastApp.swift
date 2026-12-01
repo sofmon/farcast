@@ -6,20 +6,26 @@ import FarSightUI
 /// The "farcast" app. On macOS one window draws the Connected view: what the
 /// operator's own `farcast` reads from their instances when they press
 /// Refresh (ADR 0021 decision 9, amended 2026-11-12). Settings records and
-/// confirms the tools it runs, and a second window shows the illustrative
-/// world. On iPhone, iPad and Vision Pro it draws the illustrative fixture,
-/// until those devices have a device leaf and the read route.
+/// confirms the tools it runs and where the map's wallpapers come from, and
+/// a second window shows the illustrative world. On iPhone, iPad and Vision
+/// Pro it draws the illustrative fixture over FarCast's own wallpaper, until
+/// those devices have a device leaf and the read route.
 @main
 struct FarCastApp: App {
     #if os(macOS)
     @State private var connected = ConnectedApp()
     #endif
 
+    // Both map windows are principal windows whose full-screen behaviour is
+    // enabled, so the green button enters full screen, and Option-click on
+    // it still zooms, as macOS does. A single Window scene is not a
+    // principal window by default, and its green button would only zoom.
     var body: some Scene {
         WindowGroup("FarCast") {
             #if os(macOS)
             ConnectedRoot(app: connected)
                 .frame(minWidth: WorldScreen.minimumWindow.width, minHeight: WorldScreen.minimumWindow.height)
+                .windowFullScreenBehavior(.enabled)
             #else
             FixtureRoot()
             #endif
@@ -28,18 +34,30 @@ struct FarCastApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
+        .windowManagerRole(.principal)
         #endif
         #if os(macOS)
         // No smaller than a focused app can be drawn whole in.
         Window("Illustrative world", id: "illustrative") {
             FixtureRoot(marked: true)
                 .frame(minWidth: WorldScreen.minimumWindow.width, minHeight: WorldScreen.minimumWindow.height)
+                .windowFullScreenBehavior(.enabled)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
+        .windowManagerRole(.principal)
+        // Two tabs: the paths farcast runs with, and the wallpapers, the one
+        // thing the operator customises on the map.
         Settings {
-            CLISettingsView(app: connected)
+            TabView {
+                Tab("Command line", systemImage: "terminal") {
+                    CLISettingsView(app: connected)
+                }
+                Tab("Wallpapers", systemImage: "photo.on.rectangle") {
+                    WallpaperSettingsView(library: .shared)
+                }
+            }
         }
         #endif
     }

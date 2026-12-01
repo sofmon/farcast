@@ -6,13 +6,25 @@ import FarSightCore
 /// any zoom, and a panel always knows how large it is drawn.
 struct WorldViewport: View {
     let model: WorldModel
-    /// Drawn under everything once it is ready; until then, the plain ground.
-    let backdrop: Backdrop?
+    /// Drawn under everything, bottom first: the wallpaper going, while it
+    /// crossfades, and the one shown. Empty until the first is ready, and the
+    /// palette's ground shows.
+    let wallpapers: [PreparedWallpaper]
+    /// Whether Reduce Motion is on, which keeps the wallpaper still.
+    /// WorldScreen passes the setting it reads; off unless given, as the
+    /// setting is until the operator turns it on.
+    var reduceMotion = false
 
     var body: some View {
         GeometryReader { proxy in
             TimelineView(.animation(minimumInterval: nil, paused: model.flight == nil)) { timeline in
-                MapContent(model: model, backdrop: backdrop, camera: model.camera(at: timeline.date), viewport: proxy.size)
+                MapContent(
+                    model: model,
+                    wallpapers: wallpapers,
+                    camera: model.camera(at: timeline.date),
+                    viewport: proxy.size,
+                    reduceMotion: reduceMotion
+                )
             }
             .onAppear { model.viewportChanged(to: proxy.size) }
             .onChange(of: proxy.size) { _, size in model.viewportChanged(to: size) }
@@ -32,9 +44,10 @@ struct WorldViewport: View {
 
 private struct MapContent: View {
     let model: WorldModel
-    let backdrop: Backdrop?
+    let wallpapers: [PreparedWallpaper]
     let camera: Camera
     let viewport: CGSize
+    let reduceMotion: Bool
 
     var body: some View {
         let geometry = model.geometry
@@ -45,17 +58,33 @@ private struct MapContent: View {
         let walls = geometry.territories.values.map { camera.screen($0.frame, in: viewport) }
 
         ZStack(alignment: .topLeading) {
-            if let backdrop {
-                BackdropLayers(backdrop: backdrop, camera: camera, viewport: viewport, walls: walls)
-                    .transition(OpacityTransition())
+            if !wallpapers.isEmpty {
+                // It moves a little with this frame's camera, through
+                // flights, pans and pinches.
+                let bounds = model.bounds
+                WallpaperLayers(
+                    wallpapers: wallpapers,
+                    viewport: viewport,
+                    walls: walls,
+                    scale: camera.scale,
+                    parallax: bounds.parallax(for: camera),
+                    depth: bounds.depth(for: camera),
+                    reduceMotion: reduceMotion
+                )
             }
 
             Ground(camera: camera, viewport: viewport, walls: walls)
                 .onTapGesture(count: 2) { point in model.zoomStep(2, at: point) }
                 .onTapGesture { model.clearFocus() }
 
-            TerritoryLayer(geometry: geometry, index: index, tunnelled: model.tunnelled, camera: camera, viewport: viewport)
+            TerritoryLayer(geometry: geometry, index: index, camera: camera, viewport: viewport)
                 .allowsHitTesting(false)
+
+            // The gates' labels, beside the notches the walls draw, as views
+            // of their own: names the lines over the panels pass under, but
+            // that yield to a line's end. They lie under the hosts' and the
+            // devices' cards, where lines end.
+            GateLabels(model: model, camera: camera, viewport: viewport, screen: screen)
 
             ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .under)
                 .allowsHitTesting(false)
@@ -111,8 +140,14 @@ private struct MapContent: View {
                     }
                 }
             }
-
-            ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over)
+        }
+        // Over everything, the lines that cross a wall and the focused app's.
+        // They pass under the names the stack holds: the apps', the groups',
+        // the instances' and the gates'. A gate's label yields to a line's
+        // end, which is drawn whole over it: it lies under the hosts' and the
+        // devices' cards, where lines end. No other name does.
+        .overMapNames { names in
+            ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: names.hard, yielding: names.yielding)
                 .allowsHitTesting(false)
         }
         .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
@@ -120,17 +155,20 @@ private struct MapContent: View {
     }
 }
 
-/// The ground over the backdrop: a dot grid that pans and zooms with the map,
-/// so motion reads even over empty space, at the map's own pace where the
-/// backdrop lags it. The dots stay outside the walls, as they did when the
-/// walls were opaque. It is also what a drag on empty space grabs.
+/// The ground over the wallpaper: a dot grid that pans and zooms with the
+/// map, so motion reads even over empty space, where the wallpaper moves only
+/// a little (`WallpaperParallax`). The dots stay outside the walls, as they
+/// did when the walls were opaque. It is also what a drag on empty space
+/// grabs.
 private struct Ground: View {
     let camera: Camera
     let viewport: CGSize
     /// The instances' walls, in viewport points.
     let walls: [CGRect]
+    @Environment(\.palette) private var palette
 
     var body: some View {
+        let dot = palette.gridDot
         Canvas { context, size in
             // Everything outside every wall, overlapping walls included: the
             // same nonzero inside that the frosted form is cut to, inverted.
@@ -151,7 +189,7 @@ private struct Ground: View {
                 }
                 x += spacing
             }
-            context.fill(dots, with: .color(Theme.gridDot))
+            context.fill(dots, with: .color(dot))
         }
         .contentShape(Rectangle())
     }

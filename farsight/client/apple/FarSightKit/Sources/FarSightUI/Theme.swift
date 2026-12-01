@@ -1,119 +1,20 @@
 import SwiftUI
 import FarSightCore
 
-/// The map's colours. A first pass, to be tuned once the scaffold runs.
+/// What the map draws that is not a colour. The colours are the palette's
+/// (`Palette`), which the wallpaper sets.
 enum Theme {
-    // The ground and what is built on it.
-    static let ground = Color(rgb: 0x0B0F14)
-    static let gridDot = Color.white.opacity(0.06)
-    static let territory = Color(rgb: 0x111821)
-    static let wall = Color(rgb: 0x3E5A78)
-    static let groupFill = Color(rgb: 0x0F151C)
-    static let groupStroke = Color(rgb: 0x2A3949)
-    static let systemGroupStroke = Color(rgb: 0x3B5068)
-
-    // Surfaces over the backdrop. Each lets some of the backdrop through and
-    // covers the rest with its own colour, enough that the connection lines,
-    // labels and text BackdropTests lists keep WCAG contrast on it over any
-    // backdrop no brighter than Backdrop.luminanceCap. Outlines and faded
-    // lines are not held to that; BackdropTests names them.
-    /// The inside of an instance's wall, over the backdrop's frosted form.
-    static let territorySurface = territory.opacity(0.55)
-    /// A group's frame, over its instance's surface.
-    static let groupSurface = groupFill.opacity(0.6)
-    /// Behind a label: a connection's, a gate's, an instance's, and a repo's
-    /// name in the app strip. Nearly opaque, because a label may stand on the
-    /// open backdrop or, in the strip, on an app's light page.
-    static let chip = ground.opacity(0.94)
-
-    // Panels.
-    static let panel = Color(rgb: 0x141B23)
-    static let panelStroke = Color(rgb: 0x2F4052)
-    static let panelBar = Color(rgb: 0x1A232D)
-    static let page = Color(rgb: 0xF3F1EC)
-    static let pageInk = Color(rgb: 0xD9D4CA)
-    static let pageInkStrong = Color(rgb: 0xBEB6A8)
-
-    // Text.
-    static let text = Color(rgb: 0xE6EDF3)
-    static let secondaryText = Color(rgb: 0x8FA3B6)
-    static let tertiaryText = Color(rgb: 0x5F7387)
-
-    // States.
-    static let running = Color(rgb: 0x4FD1B5)
-    static let stopped = Color(rgb: 0x7E8E9E)
-    static let focus = Color(rgb: 0x6FB6FF)
-    static let warning = Color(rgb: 0xF2B24C)
-    static let critical = Color(rgb: 0xFF6B57)
-    static let illustrative = Color(rgb: 0xB48CFF)
-    static let money = Color(rgb: 0xF2B24C)
-
-    // Connections, by what is known about them.
-    static let observed = Color(rgb: 0x6FB6FF)
-    static let declared = Color(rgb: 0x8FA3B6)
-    static let denied = Color(rgb: 0xFF6B57)
-    static let storage = Color(rgb: 0x4FD1B5)
-    static let keeper = Color(rgb: 0xA9B7C4)
-    static let planned = Color(rgb: 0xB48CFF)
-    static let watch = Color(rgb: 0x6E8296)
-
-    /// Spending by the kernel's own level, never by a share worked out here:
-    /// calm, then a warning, then critical where TechnoCore acts. A level not
-    /// read is said in plain text, never in the calm colour.
-    static func level(_ level: Spending.Level) -> Color {
-        switch level {
-        case .ok, .warn50: running
-        case .warn75, .warn90: warning
-        case .reached: critical
-        case .unknown: secondaryText
-        }
-    }
-
     /// The part of the spending bar that is `expected`, lighter than the
     /// confirmed part beside it.
     static let expectedShare = 0.45
 
-    /// An app's state. Only a running app is drawn in the running colour; one
-    /// not read is drawn in the secondary text colour, with a dashed outline
-    /// (`stateDash`), so it never passes for running.
-    static func state(_ state: AppState) -> Color {
-        switch state {
-        case .running: running
-        case .starting: warning
-        case .stopped, .notDeployed: stopped
-        case .unknown: secondaryText
-        }
-    }
-
-    /// The outline an app's state adds to its panel, if any.
+    /// The outline an app's state adds to its panel, if any: one not read
+    /// is dashed, so it never passes for running.
     static func stateDash(_ state: AppState) -> [CGFloat] {
         switch state {
         case .unknown: [2, 4]
         case .running, .starting, .stopped, .notDeployed: []
         }
-    }
-
-    /// A device by its health. One not read is not called unhealthy.
-    static func device(_ device: Device) -> Color {
-        switch device.health {
-        case .healthy: device.role == .operator ? focus : keeper
-        case .expired, .revoked, .unseen: warning
-        case .unknown: secondaryText
-        }
-    }
-
-    static func severity(_ severity: WorldAlert.Severity) -> Color {
-        severity == .critical ? critical : warning
-    }
-}
-
-extension Color {
-    init(rgb: UInt32) {
-        self.init(
-            red: Double((rgb >> 16) & 0xFF) / 255,
-            green: Double((rgb >> 8) & 0xFF) / 255,
-            blue: Double(rgb & 0xFF) / 255
-        )
     }
 }
 

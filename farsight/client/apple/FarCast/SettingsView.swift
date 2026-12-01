@@ -4,8 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 import FarSightCore
 
-/// Settings: the paths the Connected view runs `farcast` with, confirmed
-/// once (ADR 0021 decision 9, amended 2026-11-12).
+/// Settings' Command line tab: the paths the Connected view runs `farcast`
+/// with, confirmed once (ADR 0021 decision 9, amended 2026-11-12). The
+/// Wallpapers tab is `WallpaperSettingsView`.
 ///
 /// The form starts from the confirmed paths, or from a blank farcast path and
 /// the configuration directory at its standard place: farcast's path is

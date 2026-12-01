@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 import FarSightCore
 import FarSightFixtures
 
-/// Renders the screen at a few camera positions, over the bundled backdrop.
+/// Renders the screen at a few camera positions, over FarCast's own
+/// wallpaper, prepared by a library of the test's own.
 /// Always a smoke test: the whole view tree builds and draws. With
 /// FARSIGHT_SNAPSHOTS set to a directory, the frames are also written there as
 /// PNGs to look at.
@@ -24,7 +25,12 @@ struct SnapshotTests {
 
     @Test("the screen draws", arguments: Shot.allCases)
     func draws(_ shot: Shot) async throws {
-        let backdrop = try #require(await Backdrop.bundled())
+        let library = WallpaperLibrary(seed: 1, allowsFolders: false, hold: .zero)
+        library.start()
+        await library.settled()
+        defer { library.stop() }
+        #expect(library.shown?.source == .builtIn)
+        #expect(library.palette == .standard)
         let model = WorldModel(world: try Fixtures.world())
         model.viewportChanged(to: Self.viewport)
         switch shot {
@@ -38,7 +44,7 @@ struct SnapshotTests {
             model.show(.group("borealis/farcast-system"))
         }
 
-        let renderer = ImageRenderer(content: WorldScreen(model: model, backdrop: backdrop).frame(width: Self.viewport.width, height: Self.viewport.height))
+        let renderer = ImageRenderer(content: WorldScreen(model: model, library: library).frame(width: Self.viewport.width, height: Self.viewport.height))
         renderer.proposedSize = ProposedViewSize(Self.viewport)
         renderer.scale = 2
         let image = try #require(renderer.cgImage)
