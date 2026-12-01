@@ -3,11 +3,18 @@ package cli
 import (
 	"os"
 	"testing"
+
+	"github.com/sofmon/farcast/farsight/cli/internal/setupblock/gcloudtest"
 )
 
 func TestMain(m *testing.M) {
+	// A block a test runs under the fake gcloud (m3b6paste_test.go) starts
+	// this binary as gcloud: it answers that one invocation and exits,
+	// before anything else here runs.
+	gcloudtest.IfInvoked()
 	// TestCertFileVariablesCannotAddARoot's children (harden_test.go) run
-	// before anything else, so their first load of the system roots is theirs.
+	// before anything else but that check, which reads one variable alone, so
+	// their first load of the system roots is theirs.
 	if mode := os.Getenv(certChildEnv); mode != "" {
 		os.Exit(certChildMain(mode))
 	}

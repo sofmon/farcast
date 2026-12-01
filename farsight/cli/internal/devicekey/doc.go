@@ -11,7 +11,10 @@
 // consented write, renewal, enrolment) holds the custody rules in one place.
 //
 // No command uses the package until M3b. In M3a only its own tests and the
-// walk probe (a test file) import it, so farcast does not link it.
+// walk probe (a test file) imported it. From M3b.6 farcast links it, through
+// cli's enrolment verification (cli/enrolverify.go), which opens no key and
+// which no command calls yet; setupblock's input.go (M3b.5) imports it too,
+// and nothing shipped imports setupblock yet.
 //
 // Its custody checks read mode bits only. An access control list can let
 // another account read a 0600 key, and the package does not read ACLs: the
@@ -23,7 +26,9 @@
 //     github.com/goccy/go-yaml (the root package only, to parse the trust
 //     store document), which is already vendored and linked into farcast by
 //     kube;
-//   - nothing outside tests imports devicekey.
+//   - nothing outside tests imports devicekey but the files custodyImporters
+//     lists (custody_scan_test.go), each reviewed under ADR 0024's custody
+//     rules.
 //
 // TestDevicekeyImportsOnlyTheStandardLibrary holds the first two, and
 // TestNothingShippedImportsDevicekey the third.

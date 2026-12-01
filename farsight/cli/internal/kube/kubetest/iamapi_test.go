@@ -755,3 +755,189 @@ func TestFakesRefuseAnExpiredServiceAccountToken(t *testing.T) {
 		})
 	}
 }
+
+// fedJSONKeys is a JSON object's keys, in the order written.
+func fedJSONKeys(t *testing.T, raw []byte) []string {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("not a JSON object: %v", err)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		k, ok := tok.(string)
+		if err != nil || !ok {
+			t.Fatalf("a key does not read: %v", err)
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// fedQuote is s as a JSON string.
+func fedQuote(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// fedPEM is der as one PEM certificate.
+func fedPEM(der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// TestFakeIAMAPIServesSetProvidersShape (M3b.6): AddProvider's provider is
+// answered byte for byte as before SetProvider existed, by a get and in a
+// list, and so is a provider SetProvider stored in D3's shape, but for its
+// name; displayName, description and intermediateCas are served only when
+// set, each where the fake puts it (after name; after trustAnchors), with
+// every anchor and intermediate in the order stored and the mapping and
+// condition as given; and a list serves each provider exactly as a get does.
+func TestFakeIAMAPIServesSetProvidersShape(t *testing.T) {
+	x := newIAMAPIFixture(t)
+	tok := fedSAToken(t, x.fake, x.r, x.aud, fedSA, kube.ScopesCluster)
+	get := func(provider string) []byte {
+		t.Helper()
+		code, body := fedGet(t, x.c, providersURL(x.fake, fedPool, provider, ""), tok)
+		if code != http.StatusOK {
+			t.Fatalf("the get of %s answered %d", provider, code)
+		}
+		return body
+	}
+	nameOf := func(provider string) string {
+		return "projects/" + fedProject + "/locations/global/workloadIdentityPools/" + fedPool + "/providers/" + provider
+	}
+	d3 := func(provider string) string {
+		return `{"name":` + fedQuote(t, nameOf(provider)) + `,"state":"ACTIVE","attributeMapping":{"google.subject":"assertion.issuer.dn.cn"},` +
+			`"attributeCondition":` + fedQuote(t, fedCondition(x.r.id)) + `,"x509":{"trustStore":{"trustAnchors":[{"pemCertificate":` +
+			fedQuote(t, fedPEM(x.r.anchorDER)) + `}]}}}`
+	}
+	if got := string(get("provreader1")); got != d3("provreader1") {
+		t.Errorf("AddProvider's get is not the %d bytes it was before SetProvider (%d bytes)", len(d3("provreader1")), len(got))
+	}
+	if code, body := fedGet(t, x.c, providersURL(x.fake, fedPool, "", ""), tok); code != http.StatusOK || string(body) != `{"workloadIdentityPoolProviders":[`+d3("provreader1")+`]}` {
+		t.Errorf("AddProvider's list: %d, %d bytes; not the bytes it was before SetProvider", code, len(body))
+	}
+	x.fake.SetProvider(fedProject, fedPool, "provsame1", kubetest.ProviderSpec{
+		Anchors: [][]byte{x.r.anchorDER}, Mapping: fedD3Mapping(), Condition: fedCondition(x.r.id),
+	})
+	if got := string(get("provsame1")); got != d3("provsame1") {
+		t.Errorf("SetProvider's D3 shape is not AddProvider's bytes but for its name (%d bytes, want %d)", len(got), len(d3("provsame1")))
+	}
+
+	second, inter1, inter2 := newFedRole(t), newFedRole(t), newFedRole(t)
+	mapping := map[string]string{"google.subject": "assertion.subject.dn.cn", "attribute.role": "assertion.issuer.dn.cn"}
+	const condition = "assertion.subject.dn.cn.startsWith('a') || true"
+	for _, c := range []struct {
+		provider      string
+		spec          kubetest.ProviderSpec
+		keys, ts      []string
+		intermediates [][]byte
+	}{
+		{"provname1", kubetest.ProviderSpec{DisplayName: "Shown name"},
+			[]string{"name", "displayName", "state", "attributeMapping", "attributeCondition", "x509"}, []string{"trustAnchors"}, nil},
+		{"provdesc1", kubetest.ProviderSpec{Description: "A description"},
+			[]string{"name", "description", "state", "attributeMapping", "attributeCondition", "x509"}, []string{"trustAnchors"}, nil},
+		{"provinter1", kubetest.ProviderSpec{Intermediates: [][]byte{inter1.anchorDER}},
+			[]string{"name", "state", "attributeMapping", "attributeCondition", "x509"}, []string{"trustAnchors", "intermediateCas"}, [][]byte{inter1.anchorDER}},
+		{"provfull1", kubetest.ProviderSpec{DisplayName: "Shown name", Description: "A description", Intermediates: [][]byte{inter2.anchorDER, inter1.anchorDER}},
+			[]string{"name", "displayName", "description", "state", "attributeMapping", "attributeCondition", "x509"}, []string{"trustAnchors", "intermediateCas"},
+			[][]byte{inter2.anchorDER, inter1.anchorDER}},
+	} {
+		spec := c.spec
+		spec.Anchors = [][]byte{second.anchorDER, x.r.anchorDER}
+		spec.Mapping = mapping
+		spec.Condition = condition
+		x.fake.SetProvider(fedProject, fedPool, c.provider, spec)
+		mapping["google.subject"] = "edited after SetProvider" // SetProvider keeps its own copy
+		raw := get(c.provider)
+		mapping["google.subject"] = "assertion.subject.dn.cn"
+		if got := fedJSONKeys(t, raw); !slices.Equal(got, c.keys) {
+			t.Errorf("%s: keys %q, want %q", c.provider, got, c.keys)
+		}
+		var a struct {
+			Name               string            `json:"name"`
+			DisplayName        *string           `json:"displayName"`
+			Description        *string           `json:"description"`
+			State              string            `json:"state"`
+			AttributeMapping   map[string]string `json:"attributeMapping"`
+			AttributeCondition string            `json:"attributeCondition"`
+			X509               struct {
+				TrustStore json.RawMessage `json:"trustStore"`
+			} `json:"x509"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			t.Fatal(err)
+		}
+		if got := fedJSONKeys(t, a.X509.TrustStore); !slices.Equal(got, c.ts) {
+			t.Errorf("%s: trust store keys %q, want %q", c.provider, got, c.ts)
+		}
+		var ts struct {
+			TrustAnchors []struct {
+				PEMCertificate string `json:"pemCertificate"`
+			} `json:"trustAnchors"`
+			IntermediateCas []struct {
+				PEMCertificate string `json:"pemCertificate"`
+			} `json:"intermediateCas"`
+		}
+		if err := json.Unmarshal(a.X509.TrustStore, &ts); err != nil {
+			t.Fatal(err)
+		}
+		var anchors, intermediates []string
+		for _, e := range ts.TrustAnchors {
+			anchors = append(anchors, e.PEMCertificate)
+		}
+		for _, e := range ts.IntermediateCas {
+			intermediates = append(intermediates, e.PEMCertificate)
+		}
+		var wantIntermediates []string
+		for _, der := range c.intermediates {
+			wantIntermediates = append(wantIntermediates, fedPEM(der))
+		}
+		if !slices.Equal(anchors, []string{fedPEM(second.anchorDER), fedPEM(x.r.anchorDER)}) || !slices.Equal(intermediates, wantIntermediates) {
+			t.Errorf("%s: %d anchors and %d intermediates, not the ones stored, in order", c.provider, len(anchors), len(intermediates))
+		}
+		if a.Name != nameOf(c.provider) || a.State != "ACTIVE" || a.AttributeCondition != condition ||
+			!reflect.DeepEqual(a.AttributeMapping, map[string]string{"google.subject": "assertion.subject.dn.cn", "attribute.role": "assertion.issuer.dn.cn"}) {
+			t.Errorf("%s: the name, state, mapping or condition is not what was stored", c.provider)
+		}
+		if (a.DisplayName != nil && *a.DisplayName != c.spec.DisplayName) || (a.Description != nil && *a.Description != c.spec.Description) {
+			t.Errorf("%s: the display name or description is not what was stored", c.provider)
+		}
+	}
+
+	// A list serves each provider exactly as a get does.
+	code, body := fedGet(t, x.c, providersURL(x.fake, fedPool, "", ""), tok)
+	var page struct {
+		Providers []json.RawMessage `json:"workloadIdentityPoolProviders"`
+	}
+	if err := json.Unmarshal(body, &page); code != http.StatusOK || err != nil {
+		t.Fatalf("the list: %d, %v", code, err)
+	}
+	listed := map[string]string{}
+	for _, raw := range page.Providers {
+		var n struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &n); err != nil {
+			t.Fatal(err)
+		}
+		listed[n.Name[strings.LastIndex(n.Name, "/")+1:]] = string(raw)
+	}
+	for _, p := range []string{"provreader1", "provsame1", "provname1", "provdesc1", "provinter1", "provfull1"} {
+		if listed[p] != string(get(p)) {
+			t.Errorf("the list's %s is not the get's", p)
+		}
+	}
+	if len(listed) != 6 {
+		t.Errorf("the list holds %d providers, want 6", len(listed))
+	}
+}

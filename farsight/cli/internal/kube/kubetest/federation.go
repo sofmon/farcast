@@ -30,12 +30,16 @@ import (
 // workload identity providers. All three serve one leaf for 127.0.0.1,
 // issued by one P-256 CA (Roots), and make no outbound connection.
 //
-// Its providers are kept as Google keeps them (AddProvider): a name, the
-// trust store's anchor as PEM, D3's attribute mapping
-// {"google.subject":"assertion.issuer.dn.cn"} and condition
+// Its providers are kept as Google keeps them: a name, the trust store's
+// anchors and intermediate CAs as PEM, an attribute mapping and condition, a
+// display name and a description, a state (ACTIVE, or DELETED after
+// RemoveProvider, with an expireTime) and a disabled flag (DisableProvider).
+// AddProvider stores D3's shape: one anchor, no intermediate, the mapping
+// {"google.subject":"assertion.issuer.dn.cn"} and the condition
 // assertion.issuer.dn.cn == '<role ID>' && assertion.subject.dn.cn == '<role ID>',
-// a state (ACTIVE, or DELETED after RemoveProvider, with an expireTime) and
-// a disabled flag (DisableProvider).
+// and no display name or description. SetProvider (M3b.6) stores any other,
+// a ProviderSpec, so a test can serve the read-back a provider this device
+// did not make.
 //
 // The STS fake is an http.Server of its own on a listener that does each TLS
 // handshake itself. It speaks TLS 1.2 to 1.3 (1.2 alone under
@@ -54,22 +58,26 @@ import (
 //  2. grant_type, requested_token_type and subject_token_type are exact
 //     (invalid_request), and scope is a space-separated set of known scopes
 //     containing cloud-platform (invalid_scope);
-//  3. audience names a provider AddProvider added, ACTIVE and not disabled
-//     (invalid_target; what Google answers for a deleted or a disabled
-//     provider is [unverified]);
+//  3. audience names a provider AddProvider or SetProvider stored, ACTIVE
+//     and not disabled (invalid_target; what Google answers for a deleted or
+//     a disabled provider is [unverified]);
 //  4. the connection presented a certificate (invalid_request);
 //  5. subject_token is a JSON array of at least one standard-base64 DER,
 //     whose first item byte-equals the handshake's leaf (invalid_grant);
 //  6. the leaf verifies for client authentication against the provider's
-//     trust store, its stored anchors, with the handshake's and the subject
-//     token's other certificates as intermediates (invalid_grant);
-//  7. the provider's stored condition holds (unauthorized_client). Only D3's
-//     exact form is evaluated, with the role ID parsed out of it, and read as
-//     the verified chain's second element's CN and the leaf's CN; any other
+//     trust store, its stored anchors as the roots, with its stored
+//     intermediate CAs and the handshake's and the subject token's other
+//     certificates as intermediates (invalid_grant);
+//  7. the provider's condition holds for the chain (unauthorized_client):
+//     the verified chain's second element's CN and the leaf's CN both equal
+//     the role ID it holds for. That ID is SetProvider's HoldsFor when one
+//     is given, which stands for a condition Google would evaluate true for
+//     that ID, whatever its text; otherwise the condition is read in D3's
+//     exact form alone, with the role ID parsed out of it, and any other
 //     condition holds for nothing;
-//  8. the answer is 200 with a federated token for the principal the
-//     provider's mapping names: D3's google.subject, the issuer's CN, which
-//     is the role ID.
+//  8. the answer is 200 with a federated token for the principal D3's
+//     mapping names: google.subject, the issuer's CN, which is the role ID.
+//     The stored mapping is served at IAM's API and never applied.
 //
 // The IAM Credentials fake answers
 // POST /v1/projects/-/serviceAccounts/{email}:generateAccessToken, with
@@ -162,9 +170,10 @@ type federationAnswer struct {
 }
 
 // federationProvider is one provider, as Google keeps it: its name's parts,
-// its trust store (the anchors' PEM as given, and the pool parsed from it),
-// its attribute mapping and condition, its state and disabled flag, and when
-// a DELETED one is purged.
+// its trust store (the anchors' PEM as given, and the pool parsed from it,
+// and its intermediate CAs), its attribute mapping and condition, the role ID
+// that condition holds for when SetProvider names one, its display name and
+// description, its state and disabled flag, and when a DELETED one is purged.
 type federationProvider struct {
 	project, pool, id string
 	anchorsPEM        []string
@@ -174,6 +183,12 @@ type federationProvider struct {
 	state             string
 	disabled          bool
 	expireTime        time.Time
+
+	// What SetProvider alone stores; AddProvider leaves each zero.
+	intermediatesPEM         []string            // the trust store's intermediate CAs, as PEM, in the order given
+	intermediates            []*x509.Certificate // the same, parsed: STS's verify adds them as intermediates
+	holdsFor                 string              // the role ID the condition holds for at STS; "" reads it from condition, in D3's form alone
+	displayName, description string              // served when not ""
 }
 
 // name is the provider's resource name, with its project's number.
@@ -195,6 +210,10 @@ const (
 	// serviceAccountTokenLifetime is the IAM fake's tokens' lifetime, unless
 	// WithServiceAccountTokenLifetime sets another.
 	serviceAccountTokenLifetime = time.Hour
+
+	// maxProviderAnchors is the most trust anchors a trust store holds
+	// [doc: X509], as gcloudtest's readTrustStore takes them.
+	maxProviderAnchors = 3
 
 	// The provider states, as Google names them [PROV].
 	providerActive  = "ACTIVE"
@@ -465,10 +484,90 @@ func (f *Federation) AddProvider(projectNumber, pool, provider string, anchorDER
 	f.providers[aud] = p
 }
 
+// ProviderSpec is a provider in any shape Google would keep, for
+// SetProvider. Each field is the caller's copy: SetProvider keeps its own.
+type ProviderSpec struct {
+	// Anchors are the trust store's trust anchors, DER: one to three, each
+	// a CA certificate, served and used in this order.
+	Anchors [][]byte
+	// Intermediates are the trust store's intermediate CAs, DER, each a
+	// certificate, in this order. They are served as intermediateCas, and
+	// STS's verify takes them as intermediates; none is checked to be a CA,
+	// as gcloudtest checks none.
+	Intermediates [][]byte
+	// Mapping is the attribute mapping, served as given ({} for nil); STS
+	// never applies it (its principal is always the issuer's CN).
+	Mapping map[string]string
+	// Condition is the attribute condition's text, served verbatim.
+	Condition string
+	// HoldsFor is the role ID, 32 lowercase hex, that the condition holds
+	// for at STS: an exchange is accepted only for a chain whose issuer's CN
+	// and leaf's CN both equal it, whatever Condition's text. "" reads it
+	// from Condition, in D3's exact form alone, as AddProvider's provider
+	// is read; any other text then holds for nothing.
+	HoldsFor string
+	// DisplayName and Description are served when not "".
+	DisplayName, Description string
+}
+
+// SetProvider stores a provider of the shape p gives, ACTIVE and enabled, in
+// place of any at its audience, kube.Audience(projectNumber, pool, provider);
+// AddProvider stores D3's shape alone. It panics on an audience kube.Audience
+// refuses, on no anchor or more than three, on an anchor that is not a CA
+// certificate, on an intermediate that is not a certificate, and on a
+// HoldsFor that is neither "" nor 32 lowercase hex, as AddProvider panics on
+// its own bad input.
+func (f *Federation) SetProvider(projectNumber, pool, provider string, p ProviderSpec) {
+	aud, err := kube.Audience(projectNumber, pool, provider)
+	if err != nil {
+		panic("kubetest: SetProvider: the audience's parts are not Google's shape")
+	}
+	if len(p.Anchors) < 1 || len(p.Anchors) > maxProviderAnchors {
+		panic("kubetest: SetProvider: a trust store holds one to three anchors")
+	}
+	if p.HoldsFor != "" && !isRoleID(p.HoldsFor) {
+		panic("kubetest: SetProvider: HoldsFor is not 32 lowercase hex")
+	}
+	fp := federationProvider{
+		project:     projectNumber,
+		pool:        pool,
+		id:          provider,
+		anchors:     x509.NewCertPool(),
+		mapping:     map[string]string{},
+		condition:   p.Condition,
+		state:       providerActive,
+		holdsFor:    p.HoldsFor,
+		displayName: p.DisplayName,
+		description: p.Description,
+	}
+	for _, der := range p.Anchors {
+		anchor, err := x509.ParseCertificate(bytes.Clone(der))
+		if err != nil || !anchor.BasicConstraintsValid || !anchor.IsCA {
+			panic("kubetest: SetProvider: an anchor is not a CA certificate")
+		}
+		fp.anchors.AddCert(anchor)
+		fp.anchorsPEM = append(fp.anchorsPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: anchor.Raw})))
+	}
+	for _, der := range p.Intermediates {
+		c, err := x509.ParseCertificate(bytes.Clone(der))
+		if err != nil {
+			panic("kubetest: SetProvider: an intermediate is not a certificate")
+		}
+		fp.intermediates = append(fp.intermediates, c)
+		fp.intermediatesPEM = append(fp.intermediatesPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})))
+	}
+	for k, v := range p.Mapping {
+		fp.mapping[k] = v
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.providers[aud] = fp
+}
+
 // RemoveProvider deletes a provider as Google does: it is kept, DELETED, with
 // an expireTime 30 days on [PROV; inf]. A get still answers it, with its
 // state; a list shows it only under showDeleted=true; STS refuses it. It
-// panics on a provider AddProvider never added.
+// panics on a provider AddProvider or SetProvider never stored.
 func (f *Federation) RemoveProvider(projectNumber, pool, provider string) {
 	f.editProvider("RemoveProvider", projectNumber, pool, provider, func(p *federationProvider) {
 		p.state = providerDeleted
@@ -477,7 +576,8 @@ func (f *Federation) RemoveProvider(projectNumber, pool, provider string) {
 }
 
 // DisableProvider disables a provider: STS refuses it, and a get or a list
-// shows "disabled": true. It panics on a provider AddProvider never added.
+// shows "disabled": true. It panics on a provider AddProvider or SetProvider
+// never stored.
 func (f *Federation) DisableProvider(projectNumber, pool, provider string) {
 	f.editProvider("DisableProvider", projectNumber, pool, provider, func(p *federationProvider) { p.disabled = true })
 }
@@ -760,6 +860,9 @@ func (f *Federation) serveSTS(w http.ResponseWriter, r *http.Request) {
 	for _, c := range subject[1:] {
 		intermediates.AddCert(c)
 	}
+	for _, c := range p.intermediates {
+		intermediates.AddCert(c)
+	}
 	chains, err := subject[0].Verify(x509.VerifyOptions{
 		Roots:         p.anchors,
 		Intermediates: intermediates,
@@ -770,13 +873,17 @@ func (f *Federation) serveSTS(w http.ResponseWriter, r *http.Request) {
 		refuse("invalid_grant", "the leaf does not verify against the provider's trust store")
 		return
 	}
-	// 7. The condition.
+	// 7. The condition: the role ID it holds for, as SetProvider's
+	// HoldsFor names it, or else as D3's exact form reads.
 	chain := chains[0]
 	issuerCN := chain[0].Issuer.CommonName
 	if len(chain) > 1 {
 		issuerCN = chain[1].Subject.CommonName
 	}
-	roleID, ok := conditionRoleID(p.condition)
+	roleID, ok := p.holdsFor, p.holdsFor != ""
+	if !ok {
+		roleID, ok = conditionRoleID(p.condition)
+	}
 	if !ok || issuerCN != roleID || chain[0].Subject.CommonName != roleID {
 		writeJSON(w, http.StatusBadRequest, oauthError{Error: "unauthorized_client", Description: "the provider's condition does not hold"})
 		return

@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
@@ -118,6 +120,17 @@ func classified(err error) error {
 // before anything was sent comes before anything the server said; and a
 // kind a command named itself comes after every sentinel, so a cluster
 // failure is never read as a kind that means something else.
+//
+// IAM's API refusing a read of the instance's providers (kube.ErrIAMRefused,
+// ADR 0024 M3b.6) is mapped as the cluster API's answers are, row by row: a
+// refusal whose *kube.FederationError carries 401 is unauthorized, in
+// tkube.ErrUnauthorized's row, and one that carries 403 forbidden, in
+// tkube.ErrForbidden's, wherever they stand in the chain; any other is
+// cluster_rejected, in *kube.APIError's row. So a chain that holds an IAM
+// refusal and an error of another row has the kind it would have with a
+// cluster API answer of the same status in the refusal's place. It comes
+// after kube.ErrUnreachable, so an IAM read that got no answer stays
+// cluster_unreachable.
 func clusterKind(err error) string {
 	var ae *kube.APIError
 	var k output.Kinded
@@ -134,9 +147,9 @@ func clusterKind(err error) string {
 		return kindCredentialRefused
 	case errors.Is(err, kube.ErrUnreachable):
 		return kindClusterUnreachable
-	case errors.Is(err, tkube.ErrUnauthorized):
+	case errors.Is(err, tkube.ErrUnauthorized), iamRefusedWith(err, http.StatusUnauthorized):
 		return kindUnauthorized
-	case errors.Is(err, tkube.ErrForbidden):
+	case errors.Is(err, tkube.ErrForbidden), iamRefusedWith(err, http.StatusForbidden):
 		return kindForbidden
 	case errors.Is(err, kube.ErrUnreadable):
 		return kindDocumentUnreadable
@@ -146,12 +159,40 @@ func clusterKind(err error) string {
 		// A document farcast rendered and its own checks refused: a bug in
 		// farcast, not a cluster's answer.
 		return kindInternal
-	case errors.As(err, &ae):
+	case errors.As(err, &ae), errors.Is(err, kube.ErrIAMRefused):
+		// Any other IAM refusal, and one that carries no status, is a
+		// rejection, as a cluster API answer of another status is.
 		return kindClusterRejected
 	case errors.As(err, &k):
 		return k.ErrorKind()
 	}
 	return ""
+}
+
+// iamRefusedWith reports whether err's chain, joined errors included, holds
+// a *kube.FederationError that wraps kube.ErrIAMRefused and carries status.
+func iamRefusedWith(err error, status int) bool {
+	return slices.Contains(iamRefusedStatuses(err, nil), status)
+}
+
+// iamRefusedStatuses appends to into the status of every
+// *kube.FederationError in err's chain, joined errors included, that wraps
+// kube.ErrIAMRefused.
+func iamRefusedStatuses(err error, into []int) []int {
+	if fe, ok := err.(*kube.FederationError); ok && errors.Is(fe, kube.ErrIAMRefused) {
+		into = append(into, fe.Status)
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		if next := u.Unwrap(); next != nil {
+			into = iamRefusedStatuses(next, into)
+		}
+	case interface{ Unwrap() []error }:
+		for _, next := range u.Unwrap() {
+			into = iamRefusedStatuses(next, into)
+		}
+	}
+	return into
 }
 
 // tunnelKind is the kind of a failed read through the FatLine tunnel.

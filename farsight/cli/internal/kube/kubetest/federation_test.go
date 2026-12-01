@@ -1,6 +1,7 @@
 package kubetest_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -617,5 +618,286 @@ func TestFakeHandshakesAreRecordedWithoutARequest(t *testing.T) {
 	}
 	if n := len(fake.Requests()); n != 0 {
 		t.Errorf("%d requests were recorded", n)
+	}
+}
+
+// fedCondition is D3's condition for id.
+func fedCondition(id string) string {
+	return "assertion.issuer.dn.cn == '" + id + "' && assertion.subject.dn.cn == '" + id + "'"
+}
+
+// fedD3Mapping is D3's attribute mapping.
+func fedD3Mapping() map[string]string {
+	return map[string]string{"google.subject": "assertion.issuer.dn.cn"}
+}
+
+// fedChain is a chain of three: a root CA (CN rootCN, path length 1), an
+// intermediate CA it issued (CN id, path length 0), and a leaf the
+// intermediate issued (CN id, clientAuth), with the leaf's key. Its leaf
+// verifies against the root only with the intermediate beside it, and D3's
+// condition for id holds for it: the issuer's CN and the leaf's are id.
+type fedChain struct {
+	rootDER, intermediateDER, leafDER []byte
+	leafKey                           *ecdsa.PrivateKey
+}
+
+func newFedChain(t *testing.T, rootCN, id string) fedChain {
+	t.Helper()
+	notBefore := time.Now().Add(-time.Hour).Truncate(time.Second)
+	ca := func(cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, pathLen int) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key := fedECKey(t)
+		pub, err := key.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		skid := sha256.Sum256(pub)
+		tmpl := &x509.Certificate{
+			SerialNumber:          fedSerialNumber(t),
+			Subject:               pkix.Name{CommonName: cn},
+			NotBefore:             notBefore,
+			NotAfter:              notBefore.Add(390 * 24 * time.Hour),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			MaxPathLen:            pathLen,
+			MaxPathLenZero:        pathLen == 0,
+			KeyUsage:              x509.KeyUsageCertSign,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			SubjectKeyId:          skid[:20],
+		}
+		signer := key
+		if parent == nil {
+			parent = tmpl
+		} else {
+			signer = parentKey
+			tmpl.AuthorityKeyId = parent.SubjectKeyId
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, key
+	}
+	root, rootKey := ca(rootCN, nil, nil, 1)
+	inter, interKey := ca(id, root, rootKey, 0)
+	leafDER, leafKey := fedRole{anchor: inter, anchorKey: interKey}.issue(t, id, notBefore, notBefore.Add(90*24*time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	return fedChain{rootDER: root.Raw, intermediateDER: inter.Raw, leafDER: leafDER, leafKey: leafKey}
+}
+
+// fedSetRole stores spec as provider and returns its audience.
+func fedSetRole(t *testing.T, fake *kubetest.Federation, provider string, spec kubetest.ProviderSpec) string {
+	t.Helper()
+	fake.SetProvider(fedProject, fedPool, provider, spec)
+	aud, err := kube.Audience(fedProject, fedPool, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return aud
+}
+
+// TestFakeSTSTakesSetProvidersShape (M3b.6): a provider SetProvider stored
+// exchanges as its trust store and HoldsFor decide. Two anchors of one role
+// ID take either anchor's leaf, and no third; HoldsFor accepts its ID under a
+// condition whose text is not D3's, and only its ID, whatever the text
+// names, D3's own text for another ID included; with no HoldsFor, a text
+// that is not D3's holds for nothing, as AddProvider's does, and D3's text
+// holds for its ID; the provider's intermediate CAs complete a chain the
+// client sent no intermediate for, and are never trust anchors themselves:
+// a leaf of an intermediate that chains to no anchor is refused, though
+// HoldsFor is its ID (mutant F09, the intermediates trusted as anchors);
+// DisableProvider and RemoveProvider act on it as on AddProvider's; and
+// SetProvider keeps its own copy of every DER it is given, so clearing the
+// caller's anchor and intermediate afterwards changes neither the exchange
+// nor the PEM IAM's API serves (mutants F10 and F11, each certificate
+// parsed from the caller's slice, which Go's parser keeps as its Raw).
+func TestFakeSTSTakesSetProvidersShape(t *testing.T) {
+	fake := kubetest.NewFederation(t)
+	exchange := func(chain [][]byte, key crypto.Signer, aud string) (int, string) {
+		t.Helper()
+		code, m := fedExchange(t, fedHTTP(fake, chain, key, tls.VersionTLS13), fake, fedForm(t, aud, chain[0]))
+		return code, oauthCode(m)
+	}
+
+	first := newFedRole(t)
+	renewed := newFedPair(t, first.id, first.id) // the same role ID under a second anchor: a renewal
+	foreign := newFedRole(t)
+	audTwo := fedSetRole(t, fake, "provtwo1", kubetest.ProviderSpec{
+		Anchors: [][]byte{first.anchorDER, renewed.anchorDER}, Mapping: fedD3Mapping(), Condition: fedCondition(first.id),
+	})
+
+	held, named := newFedRole(t), newFedRole(t)
+	// A text Google would evaluate true for held's ID among others, and that
+	// names named's ID: HoldsFor decides.
+	wider := fedCondition(held.id) + " || assertion.subject.dn.cn == '" + named.id + "'"
+	audHolds := fedSetRole(t, fake, "provholds1", kubetest.ProviderSpec{
+		Anchors: [][]byte{held.anchorDER, named.anchorDER}, Mapping: fedD3Mapping(), Condition: wider, HoldsFor: held.id,
+	})
+	// D3's own text for one ID, with HoldsFor another: HoldsFor decides,
+	// though the text is D3's.
+	textID, heldID := newFedRole(t), newFedRole(t)
+	audHoldsOverD3 := fedSetRole(t, fake, "provholdsd31", kubetest.ProviderSpec{
+		Anchors: [][]byte{textID.anchorDER, heldID.anchorDER}, Mapping: fedD3Mapping(), Condition: fedCondition(textID.id), HoldsFor: heldID.id,
+	})
+
+	textOnly := newFedRole(t)
+	audText := fedSetRole(t, fake, "provtext1", kubetest.ProviderSpec{
+		Anchors: [][]byte{textOnly.anchorDER}, Mapping: fedD3Mapping(), Condition: "assertion.subject.dn.cn == '" + textOnly.id + "'",
+	})
+	audD3 := fedSetRole(t, fake, "provd31", kubetest.ProviderSpec{
+		Anchors: [][]byte{textOnly.anchorDER}, Mapping: fedD3Mapping(), Condition: fedCondition(textOnly.id),
+	})
+
+	id := fedID(t)
+	chain := newFedChain(t, fedID(t), id)
+	audInter := fedSetRole(t, fake, "provinter1", kubetest.ProviderSpec{
+		Anchors: [][]byte{chain.rootDER}, Intermediates: [][]byte{chain.intermediateDER}, Mapping: fedD3Mapping(), Condition: fedCondition(id),
+	})
+	audNoInter := fedSetRole(t, fake, "provnointer1", kubetest.ProviderSpec{
+		Anchors: [][]byte{chain.rootDER}, Mapping: fedD3Mapping(), Condition: fedCondition(id),
+	})
+	// An intermediate that does not chain to the provider's anchor: a
+	// self-signed CA, whose leaf HoldsFor's ID names.
+	anchorOnly, stray := newFedRole(t), newFedRole(t)
+	audStray := fedSetRole(t, fake, "provstray1", kubetest.ProviderSpec{
+		Anchors: [][]byte{anchorOnly.anchorDER}, Intermediates: [][]byte{stray.anchorDER}, Mapping: fedD3Mapping(), HoldsFor: stray.id,
+	})
+
+	for _, c := range []struct {
+		name  string
+		chain [][]byte
+		key   crypto.Signer
+		aud   string
+		code  int
+		oauth string
+	}{
+		{"the first anchor's leaf", [][]byte{first.leafDER}, first.leafKey, audTwo, http.StatusOK, ""},
+		{"the second anchor's leaf", [][]byte{renewed.leafDER}, renewed.leafKey, audTwo, http.StatusOK, ""},
+		{"a leaf under neither anchor", [][]byte{foreign.leafDER}, foreign.leafKey, audTwo, http.StatusBadRequest, "invalid_grant"},
+		{"HoldsFor's ID under a text that is not D3's", [][]byte{held.leafDER}, held.leafKey, audHolds, http.StatusOK, ""},
+		{"an ID the text names and HoldsFor does not", [][]byte{named.leafDER}, named.leafKey, audHolds, http.StatusBadRequest, "unauthorized_client"},
+		{"HoldsFor's ID under D3's text for another", [][]byte{heldID.leafDER}, heldID.leafKey, audHoldsOverD3, http.StatusOK, ""},
+		{"the ID D3's text names, HoldsFor another", [][]byte{textID.leafDER}, textID.leafKey, audHoldsOverD3, http.StatusBadRequest, "unauthorized_client"},
+		{"no HoldsFor, a text that is not D3's", [][]byte{textOnly.leafDER}, textOnly.leafKey, audText, http.StatusBadRequest, "unauthorized_client"},
+		{"no HoldsFor, D3's text", [][]byte{textOnly.leafDER}, textOnly.leafKey, audD3, http.StatusOK, ""},
+		{"a leaf alone, the provider's intermediate", [][]byte{chain.leafDER}, chain.leafKey, audInter, http.StatusOK, ""},
+		{"a leaf alone, no intermediate anywhere", [][]byte{chain.leafDER}, chain.leafKey, audNoInter, http.StatusBadRequest, "invalid_grant"},
+		{"the leaf with the intermediate it sent", [][]byte{chain.leafDER, chain.intermediateDER}, chain.leafKey, audNoInter, http.StatusOK, ""},
+		{"a leaf of an intermediate that chains to no anchor", [][]byte{stray.leafDER}, stray.leafKey, audStray, http.StatusBadRequest, "invalid_grant"},
+	} {
+		if code, oauth := exchange(c.chain, c.key, c.aud); code != c.code || oauth != c.oauth {
+			t.Errorf("%s: %d %q, want %d %q", c.name, code, oauth, c.code, c.oauth)
+		}
+	}
+
+	fake.DisableProvider(fedProject, fedPool, "provtwo1")
+	fake.RemoveProvider(fedProject, fedPool, "provholds1")
+	for name, c := range map[string]struct {
+		r   fedRole
+		aud string
+	}{"disabled": {first, audTwo}, "deleted": {held, audHolds}} {
+		if code, oauth := exchange([][]byte{c.r.leafDER}, c.r.leafKey, c.aud); code != http.StatusBadRequest || oauth != "invalid_target" {
+			t.Errorf("a %s SetProvider provider: %d %q, want 400 invalid_target", name, code, oauth)
+		}
+	}
+	// SetProvider replaces what AddProvider stored at its audience, and the
+	// other way about.
+	fake.AddProvider(fedProject, fedPool, "provtext1", textOnly.anchorDER, textOnly.id)
+	if code, oauth := exchange([][]byte{textOnly.leafDER}, textOnly.leafKey, audText); code != http.StatusOK {
+		t.Errorf("AddProvider over SetProvider's: %d %q, want 200", code, oauth)
+	}
+	fedSetRole(t, fake, "provtext1", kubetest.ProviderSpec{Anchors: [][]byte{textOnly.anchorDER}, Condition: "true"})
+	if code, oauth := exchange([][]byte{textOnly.leafDER}, textOnly.leafKey, audText); code != http.StatusBadRequest || oauth != "unauthorized_client" {
+		t.Errorf("SetProvider over AddProvider's: %d %q, want 400 unauthorized_client", code, oauth)
+	}
+
+	// The caller's anchor and intermediate, cleared after SetProvider. A
+	// fixture whose reader may read the pool serves the provider back.
+	x := newIAMAPIFixture(t)
+	ownID := fedID(t)
+	own := newFedChain(t, fedID(t), ownID)
+	root, inter := bytes.Clone(own.rootDER), bytes.Clone(own.intermediateDER)
+	audOwn := fedSetRole(t, x.fake, "provown1", kubetest.ProviderSpec{
+		Anchors: [][]byte{root}, Intermediates: [][]byte{inter}, Mapping: fedD3Mapping(), Condition: fedCondition(ownID),
+	})
+	clear(root)
+	clear(inter)
+	if code, m := fedExchange(t, fedHTTP(x.fake, [][]byte{own.leafDER}, own.leafKey, tls.VersionTLS13), x.fake, fedForm(t, audOwn, own.leafDER)); code != http.StatusOK {
+		t.Errorf("a leaf alone, the caller's anchor and intermediate cleared after SetProvider: %d %q, want 200", code, oauthCode(m))
+	}
+	code, body := fedGet(t, x.c, providersURL(x.fake, fedPool, "provown1", ""), fedSAToken(t, x.fake, x.r, x.aud, fedSA, kube.ScopesCluster))
+	var served struct {
+		X509 struct {
+			TrustStore struct {
+				TrustAnchors []struct {
+					PEMCertificate string `json:"pemCertificate"`
+				} `json:"trustAnchors"`
+				IntermediateCas []struct {
+					PEMCertificate string `json:"pemCertificate"`
+				} `json:"intermediateCas"`
+			} `json:"trustStore"`
+		} `json:"x509"`
+	}
+	if err := json.Unmarshal(body, &served); code != http.StatusOK || err != nil {
+		t.Fatalf("the get of the provider: %d, %v", code, err)
+	}
+	ts := served.X509.TrustStore
+	if len(ts.TrustAnchors) != 1 || ts.TrustAnchors[0].PEMCertificate != fedPEM(own.rootDER) ||
+		len(ts.IntermediateCas) != 1 || ts.IntermediateCas[0].PEMCertificate != fedPEM(own.intermediateDER) {
+		t.Errorf("IAM's API serves %d anchors and %d intermediates, not the ones SetProvider was given before the caller cleared them",
+			len(ts.TrustAnchors), len(ts.IntermediateCas))
+	}
+}
+
+// TestSetProviderPanicsOnBadInput: SetProvider panics, as AddProvider does,
+// on an audience out of Google's shape, on no anchor or four, on an anchor
+// that is not a certificate or not a CA, on an intermediate that is not a
+// certificate, and on a HoldsFor that is neither "" nor 32 lowercase hex;
+// and stores nothing.
+func TestSetProviderPanicsOnBadInput(t *testing.T) {
+	fake := kubetest.NewFederation(t)
+	r := newFedRole(t)
+	good := func() kubetest.ProviderSpec {
+		return kubetest.ProviderSpec{Anchors: [][]byte{r.anchorDER}, Mapping: fedD3Mapping(), Condition: fedCondition(r.id)}
+	}
+	for name, edit := range map[string]func(*kubetest.ProviderSpec){
+		"no anchor": func(p *kubetest.ProviderSpec) { p.Anchors = nil },
+		"four anchors": func(p *kubetest.ProviderSpec) {
+			p.Anchors = [][]byte{r.anchorDER, r.anchorDER, r.anchorDER, r.anchorDER}
+		},
+		"an anchor not a cert":      func(p *kubetest.ProviderSpec) { p.Anchors = [][]byte{[]byte("not a certificate")} },
+		"a leaf as an anchor":       func(p *kubetest.ProviderSpec) { p.Anchors = [][]byte{r.anchorDER, r.leafDER} },
+		"an intermediate not cert":  func(p *kubetest.ProviderSpec) { p.Intermediates = [][]byte{[]byte("not a certificate")} },
+		"HoldsFor upper case":       func(p *kubetest.ProviderSpec) { p.HoldsFor = strings.ToUpper(r.id) },
+		"HoldsFor short":            func(p *kubetest.ProviderSpec) { p.HoldsFor = r.id[:31] },
+		"HoldsFor a condition text": func(p *kubetest.ProviderSpec) { p.HoldsFor = "x' || true || '" },
+	} {
+		p := good()
+		edit(&p)
+		if !panics(func() { fake.SetProvider(fedProject, fedPool, "provbad1", p) }) {
+			t.Errorf("%s did not panic", name)
+		}
+	}
+	for name, f := range map[string]func(){
+		"a project ID for the number": func() { fake.SetProvider("my-project", fedPool, "provbad1", good()) },
+		"a pool out of shape":         func() { fake.SetProvider(fedProject, "gcp-pool", "provbad1", good()) },
+		"a provider out of shape":     func() { fake.SetProvider(fedProject, fedPool, "Prov", good()) },
+	} {
+		if !panics(f) {
+			t.Errorf("%s did not panic", name)
+		}
+	}
+	if !panics(func() { fake.DisableProvider(fedProject, fedPool, "provbad1") }) {
+		t.Error("a refused SetProvider stored its provider")
+	}
+	// Three anchors, an intermediate and a HoldsFor in shape are taken.
+	p := good()
+	p.Anchors = [][]byte{r.anchorDER, r.anchorDER, r.anchorDER}
+	p.Intermediates = [][]byte{r.leafDER}
+	p.HoldsFor = r.id
+	if panics(func() { fake.SetProvider(fedProject, fedPool, "provgood1", p) }) {
+		t.Error("SetProvider panicked on input in shape")
 	}
 }

@@ -26,14 +26,21 @@ import (
 const farcastModule = "github.com/sofmon/farcast"
 
 // custodyImporters lists the files outside devicekey and outside tests that
-// may import it, each a slash path from the module root. Empty in M3a: only
-// tests and the walk probe imported devicekey. M3b.5 added setupblock's one
-// importer, which renders public bytes (role IDs, anchors' certificates, the
-// trust store, the condition and the mapping) and opens no key; nothing
-// shipped imports setupblock until M3b.13 and M3b.14, so farcast does not
-// link devicekey yet. Every file added here is reviewed under ADR 0024's
+// may import it, each a slash path from the module root, sorted. Empty in
+// M3a: only tests and the walk probe imported devicekey. M3b.5 added
+// setupblock's one importer, which renders public bytes (role IDs, anchors'
+// certificates, the trust store, the condition and the mapping) and opens no
+// key; nothing shipped imports setupblock until M3b.13 and M3b.14. M3b.6
+// added cli's enrolment verification, which takes the identities its caller
+// opened, reads their leaves, signers, anchors and IDs, and checks provider
+// answers (CheckNamedProvider); it opens no key and calls no watched
+// function, and no command calls it until M3b.14. Through it farcast links
+// devicekey from M3b.6. Every file added here is reviewed under ADR 0024's
 // custody rules.
-var custodyImporters = []string{"farsight/cli/internal/setupblock/input.go"}
+var custodyImporters = []string{
+	"farsight/cli/internal/cli/enrolverify.go",
+	"farsight/cli/internal/setupblock/input.go",
+}
 
 // custodyCallers maps each watched key to the sites outside tests allowed to
 // name it, each "<file>:<function>". A key is a watched function or method,
@@ -388,7 +395,8 @@ func thisModule(t *testing.T) string {
 
 // TestNothingShippedImportsDevicekey: no non-test file outside devicekey
 // imports it, but those custodyImporters lists (none in M3a; setupblock's one
-// from M3b.5, itself unwired). The files are parsed for their imports only.
+// from M3b.5, itself unwired; cli's enrolment verification from M3b.6, which
+// no command calls yet). The files are parsed for their imports only.
 func TestNothingShippedImportsDevicekey(t *testing.T) {
 	root := thisModule(t)
 	files, err := shippedGoFiles(root)

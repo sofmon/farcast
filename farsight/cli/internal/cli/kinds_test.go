@@ -2,20 +2,25 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	tkube "github.com/sofmon/farcast/technocore/kube"
@@ -206,6 +211,8 @@ func TestClusterKindIsFoundByErrorsIs(t *testing.T) {
 		{"a document that does not read", fmt.Errorf("x: %w", kube.ErrUnreadable), kindDocumentUnreadable},
 		{"a stalled rollout", fmt.Errorf("x: %w", kube.ErrRolloutStalled), kindRolloutStalled},
 		{"a document farcast refused", fmt.Errorf("x: %w", kube.ErrRefusedDocument), kindInternal},
+		// ADR 0024 M3b.6: an IAM refusal with no status is no 401 or 403.
+		{"an IAM refusal that carries no status", fmt.Errorf("x: %w", kube.ErrIAMRefused), kindClusterRejected},
 		{"a 500", apiError(http.StatusInternalServerError, true), kindClusterRejected},
 		{"a 404", apiError(http.StatusNotFound, true), kindClusterRejected},
 		{"a 409", apiError(http.StatusConflict, true), kindClusterRejected},
@@ -281,6 +288,149 @@ func TestClusterKindIsFoundByErrorsIs(t *testing.T) {
 			}
 		})
 	}
+
+	// ADR 0024 M3b.6: and what kube's IAM reader returns, reading a provider
+	// as the reader against kubetest's IAM API fake. IAM's refusals
+	// (kube.ErrIAMRefused) are kinded by their status, as the cluster API's
+	// are; an IAM API that does not answer is cluster_unreachable.
+	iamErrs := map[string]error{}
+	for _, row := range []struct {
+		name     string
+		opts     []kubetest.FederationOption
+		viewer   bool
+		provider string
+		dead     bool
+		status   int
+		want     string
+	}{
+		{"403, no pool viewer grant", nil, false, "provreader1", false, http.StatusForbidden, kindForbidden},
+		{"401 after a fresh token", []kubetest.FederationOption{kubetest.WithIAMAPIAnswer(http.StatusUnauthorized, `{"error":{"code":401,"status":"UNAUTHENTICATED"}}`)},
+			true, "provreader1", false, http.StatusUnauthorized, kindUnauthorized},
+		{"404, no such provider", nil, true, "provabsent1", false, http.StatusNotFound, kindClusterRejected},
+		{"500", []kubetest.FederationOption{kubetest.WithIAMAPIAnswer(http.StatusInternalServerError, `{"error":{"code":500,"status":"INTERNAL"}}`)},
+			true, "provreader1", false, http.StatusInternalServerError, kindClusterRejected},
+		{"no answer", nil, true, "provreader1", true, 0, kindClusterUnreachable},
+	} {
+		t.Run("iam/"+row.name, func(t *testing.T) {
+			err := iamProviderRead(t, row.viewer, row.provider, row.dead, row.opts...)
+			var fe *kube.FederationError
+			if !errors.As(err, &fe) || fe.Step != kube.StepProviderGet || fe.Status != row.status || errors.Is(err, kube.ErrIAMRefused) == row.dead {
+				t.Fatalf("the read's error is not IAM's answer the row names: %v", err)
+			}
+			iamErrs[row.name] = err
+			if got := clusterKind(err); got != row.want {
+				t.Errorf("clusterKind(%v) = %q, want %q", err, got, row.want)
+			}
+			if got := kindOf(classified(err)); got != row.want {
+				t.Errorf("classified's kind = %q, want %q", got, row.want)
+			}
+			if classified(err).Error() != err.Error() {
+				t.Error("classifying changed the error's text")
+			}
+		})
+	}
+	// IAM's refusals joined or wrapped: a 401 is unauthorized and a 403
+	// forbidden wherever they stand, as §8.1 orders the cluster API's. Joined
+	// with an error of another row, an IAM refusal takes the row a cluster
+	// API answer of its status would: a 404 is no 401 or 403, so a cluster
+	// API 401 or 403 beside it decides, and so does a document that does not
+	// read, a stalled rollout or one farcast refused; an IAM 403 beside a
+	// cluster API 401 is unauthorized, as two cluster API answers are
+	// (mutation O11). The rows before kube.ErrUnreachable's, and the named
+	// kind's row after the rejection's, hold their place against IAM's
+	// refusals as against a cluster API answer: an IAM 401 beside no answer
+	// is cluster_unreachable (mutant K03, an IAM 401 row moved before
+	// kube.ErrUnreachable's), an IAM 404 beside a refused mint is
+	// credential_refused, and an IAM 404 beside a kind a command named is
+	// cluster_rejected (mutant K05b, IAM's rejection moved after the named
+	// kind's row).
+	forbidden, unauthorized, absent := iamErrs["403, no pool viewer grant"], iamErrs["401 after a fresh token"], iamErrs["404, no such provider"]
+	if forbidden == nil || unauthorized == nil || absent == nil {
+		t.Fatal("an IAM row gave no error to join")
+	}
+	for _, row := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a 403, wrapped", fmt.Errorf("read the reader's provider: %w", forbidden), kindForbidden},
+		{"a 403 joined before a 401", errors.Join(forbidden, unauthorized), kindUnauthorized},
+		{"a 404 joined before a 403", errors.Join(absent, forbidden), kindForbidden},
+		{"a 404 joined before a 401, wrapped", fmt.Errorf("x: %w", errors.Join(absent, fmt.Errorf("y: %w", unauthorized))), kindUnauthorized},
+		{"a 404 joined before a cluster API 401", errors.Join(absent, apiError(http.StatusUnauthorized, true)), kindUnauthorized},
+		{"a 403 joined before a cluster API 401", errors.Join(forbidden, apiError(http.StatusUnauthorized, true)), kindUnauthorized},
+		{"a 404 joined before a cluster API 403", errors.Join(absent, apiError(http.StatusForbidden, true)), kindForbidden},
+		{"a 404 joined before a document farcast refused", errors.Join(absent, fmt.Errorf("x: %w", kube.ErrRefusedDocument)), kindInternal},
+		{"a 404 joined before a document that does not read", errors.Join(absent, fmt.Errorf("x: %w", kube.ErrUnreadable)), kindDocumentUnreadable},
+		{"a 404 joined before a stalled rollout", errors.Join(absent, fmt.Errorf("x: %w", kube.ErrRolloutStalled)), kindRolloutStalled},
+		{"a 401 joined before no answer", errors.Join(unauthorized, fmt.Errorf("x: %w", kube.ErrUnreachable)), kindClusterUnreachable},
+		{"a 404 joined before a mint refused", errors.Join(absent, fmt.Errorf("x: %w", kube.ErrTokenRefused)), kindCredentialRefused},
+		{"a 404 joined before a kind a command named", errors.Join(absent, withKind(kindVersionSkew, errors.New("y"))), kindClusterRejected},
+	} {
+		t.Run("iam/"+row.name, func(t *testing.T) {
+			if got := clusterKind(row.err); got != row.want {
+				t.Errorf("clusterKind = %q, want %q", got, row.want)
+			}
+			var k interface{ ErrorKind() string }
+			if errors.As(row.err, &k) {
+				return // classified honours a kind a command named
+			}
+			if got := kindOf(classified(row.err)); got != row.want {
+				t.Errorf("classified's kind = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// iamProviderRead reads provider as a reader enrolled by devicekey, through
+// kube's IAM reader, against a kubetest federation started with opts, whose
+// reader provider, provreader1, is added for the reader and bound to its
+// account, which the pool viewer role is granted when viewer. With dead, the
+// IAM API's address is one nothing listens on. It returns the read's error.
+func iamProviderRead(t *testing.T, viewer bool, provider string, dead bool, opts ...kubetest.FederationOption) error {
+	t.Helper()
+	const number, pool = "123456789012", "pool1234"
+	const account = "farcast-reader-0a1b2c3d@proj-0001.iam.gserviceaccount.com"
+	_, ids, err := devicekey.Enrol(rand.Reader, filepath.Join(t.TempDir(), "identity"), []devicekey.Role{devicekey.Reader}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := ids[0]
+	fake := kubetest.NewFederation(t, opts...)
+	fake.AddProvider(number, pool, "provreader1", reader.AnchorDER(), reader.ID().Hex())
+	fake.Bind(reader.ID().Hex(), account)
+	if viewer {
+		fake.GrantPoolViewer(account)
+	}
+	iamAPI := fake.IAMAPIAddr()
+	if dead {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		iamAPI = l.Addr().String()
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fed, err := kube.NewLoopbackFederation(fake.STSAddr(), fake.IAMAddr(), iamAPI, fake.Roots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud, err := kube.Audience(number, pool, "provreader1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := kube.NewFederatedCredential(fed, aud, kube.NewClientIdentity([][]byte{reader.LeafDER()}, reader.Signer()), account, kube.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := kube.NewIAMReader(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ir.GetProvider(t.Context(), number, pool, provider)
+	return err
 }
 
 // Design §3.5 and §8.1, mutation 63: no endpoint recorded is endpoint_refused,

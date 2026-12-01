@@ -33,9 +33,25 @@
 //     make the writer's key, which the block never makes;
 //   - ConsoleGuide, the console route beside Setup, as structured steps.
 //
+// The three lines (lines.go, M3b.6) are the non-secret values a human
+// carries back by hand, each a neutral, versioned tag, then fields
+// separated by single spaces: the setup line the creating blocks print
+// (SetupLineTag); the device-coordinates line (DeviceCoordinatesTag), which
+// ends with the region and the cluster's name, so a new machine finds its
+// cluster from the line alone, whatever it names the instance; and the
+// device line (DeviceLineTag). Each kind has a parser, which refuses a
+// control byte or a second line, a separator other than one space, another
+// tag, another count of fields, a field out of its shape or absent where
+// the line needs it, and an ID named twice, each as a *LineError (ErrLine)
+// that names the field and never quotes the line; and a renderer, whose line
+// its parser reads back to the same values. CheckSetupLine also holds each
+// field of a setup line but the number to the values drawn, and
+// CheckDeviceLine a device line's pool to the instance's, refusing another
+// instance's line.
+//
 // The role table (roles.go) is the one source of the grants for the blocks,
 // the guide and the tests. The package opens no key and makes no call: it
 // imports the standard library and devicekey alone, and no file I/O, exec or
-// network package. Nothing outside it and its tests calls it until M3b.13
-// and M3b.14 wire it.
+// network package. Nothing outside it but tests calls it until M3b.13 and
+// M3b.14 wire it: imports_test.go lists those tests.
 package setupblock

@@ -2,10 +2,11 @@ package kubetest
 
 import "testing"
 
-// TestConditionRoleIDReadsD3sFormAlone: the STS fake evaluates a provider's
-// stored condition only in D3's exact form, one role ID in both places, and
-// holds any other text for nothing. AddProvider writes only that form, so
-// the rule is held here, where the stored text can be another.
+// TestConditionRoleIDReadsD3sFormAlone: the STS fake reads a provider's
+// stored condition, when SetProvider named no HoldsFor, only in D3's exact
+// form, one role ID in both places, and holds any other text for nothing.
+// The rule is held here on texts near D3's form; the wire tests hold it
+// for AddProvider's form and for a text of SetProvider's.
 func TestConditionRoleIDReadsD3sFormAlone(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	const other = "fedcba9876543210fedcba9876543210"

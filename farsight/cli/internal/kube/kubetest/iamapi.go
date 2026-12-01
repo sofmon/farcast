@@ -36,19 +36,27 @@ import (
 //     pageSize that is not an integer from 0, a showDeleted that is not true
 //     or false, or a pageToken this list did not give: stricter than Google
 //     [inf], so a client that sends more than it means to is caught;
-//  7. a get: 404 NOT_FOUND for a provider AddProvider never added, else 200
-//     with the provider, a DELETED one with its state and expireTime;
+//  7. a get: 404 NOT_FOUND for a provider AddProvider or SetProvider never
+//     stored, else 200 with the provider, a DELETED one with its state and
+//     expireTime;
 //  8. a list: 200 with the pool's providers in ID order, the DELETED ones
 //     only under showDeleted=true, pageSize a page (0 or absent is 50, more
 //     than 100 is 100), and a nextPageToken on every page but the last.
 //
 // A provider is
-// {"name","state","disabled" (only when true),"attributeMapping",
+// {"name","displayName" and "description" (each only when SetProvider set
+// it),"state","disabled" (only when true),"attributeMapping",
 // "attributeCondition","expireTime" (only when DELETED),"x509":{"trustStore":
-// {"trustAnchors":[{"pemCertificate"}]}}}, with no displayName and no
-// description, and a list is {"workloadIdentityPoolProviders":[…],
-// "nextPageToken":…}, each key left out when empty, as Google leaves out an
-// empty field [inf].
+// {"trustAnchors":[{"pemCertificate"}…],"intermediateCas":[{"pemCertificate"}…]
+// (only when SetProvider gave any)}}}, every anchor in trustAnchors and every
+// intermediate in intermediateCas in the order stored; and a list is
+// {"workloadIdentityPoolProviders":[…],"nextPageToken":…}, each key left out
+// when empty, as Google leaves out an empty field [inf]. A provider
+// AddProvider stored has no displayName, description or intermediateCas, so
+// its answer is what it was before SetProvider existed. Where displayName,
+// description and intermediateCas fall is the fake's choice: after name, and
+// after trustAnchors, as Google's reference lists the fields [inf]; no answer
+// of Google's holding them has been read.
 
 const (
 	// The providers' collection path's fixed parts.
@@ -73,9 +81,12 @@ const (
 )
 
 // providerAnswer is one provider as the IAM API answers it, in Google's
-// field order.
+// field order; displayName's and description's places are the fake's choice
+// (above).
 type providerAnswer struct {
 	Name               string            `json:"name"`
+	DisplayName        string            `json:"displayName,omitempty"`
+	Description        string            `json:"description,omitempty"`
 	State              string            `json:"state"`
 	Disabled           bool              `json:"disabled,omitempty"`
 	AttributeMapping   map[string]string `json:"attributeMapping"`
@@ -89,9 +100,12 @@ type providerX509 struct {
 }
 
 type providerTrustStore struct {
-	TrustAnchors []providerAnchor `json:"trustAnchors"`
+	TrustAnchors    []providerAnchor `json:"trustAnchors"`
+	IntermediateCas []providerAnchor `json:"intermediateCas,omitempty"`
 }
 
+// providerAnchor is one entry of a trust store's trustAnchors or
+// intermediateCas: a certificate, as PEM.
 type providerAnchor struct {
 	PEMCertificate string `json:"pemCertificate"`
 }
@@ -106,6 +120,8 @@ type providersPage struct {
 func (p federationProvider) answer() providerAnswer {
 	a := providerAnswer{
 		Name:               p.name(),
+		DisplayName:        p.displayName,
+		Description:        p.description,
 		State:              p.state,
 		Disabled:           p.disabled,
 		AttributeMapping:   map[string]string{},
@@ -119,6 +135,9 @@ func (p federationProvider) answer() providerAnswer {
 	}
 	for _, pemText := range p.anchorsPEM {
 		a.X509.TrustStore.TrustAnchors = append(a.X509.TrustStore.TrustAnchors, providerAnchor{PEMCertificate: pemText})
+	}
+	for _, pemText := range p.intermediatesPEM {
+		a.X509.TrustStore.IntermediateCas = append(a.X509.TrustStore.IntermediateCas, providerAnchor{PEMCertificate: pemText})
 	}
 	return a
 }

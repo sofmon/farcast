@@ -153,12 +153,22 @@ func modulePath(p string) string {
 }
 
 // allowedTestImporters are the test files outside this package's subtree
-// that may import it: the cli test that holds the bucket prefix FarCast
-// passes to the one it mints.
-var allowedTestImporters = []string{"farsight/cli/internal/cli/m3b5setupblock_test.go"}
+// that may import it, sorted: the cli test that holds the bucket prefix
+// FarCast passes to the one it mints (M3b.5); the cli test that writes the
+// three lines' Go vectors for the Swift copy (M3b.6); the cli test that runs
+// the setup block under gcloudtest and verifies the enrolment it made
+// (M3b.6); and cli's TestMain, which answers as gcloudtest's gcloud when that
+// test's blocks start the cli test binary as gcloud (M3b.6).
+var allowedTestImporters = []string{
+	"farsight/cli/internal/cli/m3b5setupblock_test.go",
+	"farsight/cli/internal/cli/m3b6lines_test.go",
+	"farsight/cli/internal/cli/m3b6paste_test.go",
+	"farsight/cli/internal/cli/main_test.go",
+}
 
 // Unwired until M3b.13 and M3b.14: no file of the module outside this
-// package's subtree imports it, but the cli test allowedTestImporters names.
+// package's subtree imports it, but the cli tests allowedTestImporters
+// names.
 // It skips vendor/, sdk/ (its own module), testdata, and directories whose
 // name starts with a dot or that hold a go.mod of their own.
 func TestNothingOutsideItCallsIt(t *testing.T) {
@@ -208,7 +218,10 @@ func TestNothingOutsideItCallsIt(t *testing.T) {
 	if parsed < 500 {
 		t.Fatalf("parsed %d files under the module; the walk is skipping the tree", parsed)
 	}
+	// A file that imports the package and gcloudtest (m3b6paste_test.go) is
+	// one importer.
 	slices.Sort(importers)
+	importers = slices.Compact(importers)
 	if !slices.Equal(importers, allowedTestImporters) {
 		t.Errorf("the files outside the package that import it are %v, want %v: it is unwired until M3b.13 and M3b.14", importers, allowedTestImporters)
 	}

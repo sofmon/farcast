@@ -37,6 +37,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		"kinds/kinds.json":             true, // TestKindsVector
 		"world/error_not_found.json":   true, // TestWorldErrorVectors
 		"plan/error_plan_changed.json": true, // TestPlanErrorVectors
+		"coordinates/lines.json":       true, // TestM3b6LineVectors
 	}
 	for _, v := range worldVectors() { // TestWorldVectors
 		produced["world/"+v.name+".json"] = true
@@ -45,7 +46,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		produced["plan/"+v.name+".json"] = true
 	}
 	found := map[string]bool{}
-	for _, dir := range []string{"world", "instances", "version", "kinds", "plan"} {
+	for _, dir := range []string{"world", "instances", "version", "kinds", "plan", "coordinates"} {
 		entries, err := os.ReadDir(filepath.Join("testdata", dir))
 		if err != nil {
 			t.Fatal(err)

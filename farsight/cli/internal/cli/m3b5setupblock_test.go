@@ -4,7 +4,8 @@ package cli
 // setup block's storage condition (setupblock.Instance.BucketPrefix, which
 // M3b.14 wires as datasphere.BucketNamePrefix) is the prefix of every bucket
 // FarCast mints and acts on. No product file of this package calls
-// setupblock yet; this test is its one importer outside it.
+// setupblock yet; only tests import it (setupblock/imports_test.go,
+// allowedTestImporters).
 
 import (
 	"crypto/rand"
