@@ -129,6 +129,7 @@ const componentsPath = "github.com/sofmon/farcast/farsight/cli/internal/componen
 var fakeTrees = []string{
 	"github.com/sofmon/farcast/farsight/cli/internal/rehearsal",
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest",
+	"github.com/sofmon/farcast/farsight/cli/internal/setupblock/gcloudtest",
 }
 
 // cliTree is what technocore must never link: every package of farsight/.

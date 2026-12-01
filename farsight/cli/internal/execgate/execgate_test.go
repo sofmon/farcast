@@ -228,9 +228,10 @@ func TestListingRefusesAnyOtherPackageError(t *testing.T) {
 	}
 }
 
-// farcast never links a test fake: the rehearsal or kubetest, or a package
-// under either, on any of its platforms, untagged or tagged (ADR 0023 M2,
-// D15). The real client, kube, and a package whose name only begins like a
+// farcast never links a test fake: the rehearsal, kubetest or setupblock's
+// fake gcloud (ADR 0024 M3b.5), or a package under one, on any of its
+// platforms, untagged or tagged (ADR 0023 M2, D15). The real client, kube, the
+// real renderer, setupblock, and a package whose name only begins like a
 // fake's, are not fakes.
 func TestListingRefusesALinkedFake(t *testing.T) {
 	const fake = "; it must never be in the product binary"
@@ -240,10 +241,13 @@ func TestListingRefusesALinkedFake(t *testing.T) {
 		"farsight/cli/internal/rehearsal/rehearsal.go":           "package rehearsal\n",
 		"farsight/cli/internal/rehearsal/scenario/scenario.go":   "package scenario\n",
 		"farsight/cli/internal/rehearsalnotes/rehearsalnotes.go": "package rehearsalnotes\n",
-		"farsight/cli/cmd/farcast/main.go":                       "package main\n\nimport (\n\t_ \"github.com/sofmon/farcast/farsight/cli/internal/kube\"\n\t_ \"github.com/sofmon/farcast/farsight/cli/internal/rehearsalnotes\"\n)\n\nfunc main() {}\n",
+		"farsight/cli/internal/setupblock/setupblock.go":         "package setupblock\n",
+		"farsight/cli/internal/setupblock/gcloudtest/fake.go":    "package gcloudtest\n",
+		"farsight/cli/cmd/farcast/main.go":                       "package main\n\nimport (\n\t_ \"github.com/sofmon/farcast/farsight/cli/internal/kube\"\n\t_ \"github.com/sofmon/farcast/farsight/cli/internal/rehearsalnotes\"\n\t_ \"github.com/sofmon/farcast/farsight/cli/internal/setupblock\"\n)\n\nfunc main() {}\n",
 		// Each fake is linked on one platform or in one configuration only.
 		"farsight/cli/cmd/farcast/fake_windows.go":      "package main\n\nimport _ \"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest\"\n",
 		"farsight/cli/cmd/farcast/fake_darwin_arm64.go": "package main\n\nimport _ \"github.com/sofmon/farcast/farsight/cli/internal/rehearsal\"\n",
+		"farsight/cli/cmd/farcast/fake_linux_arm64.go":  "package main\n\nimport _ \"github.com/sofmon/farcast/farsight/cli/internal/setupblock/gcloudtest\"\n",
 		"farsight/cli/cmd/farcast/fake_tagged.go":       "//go:build farcast_embedded\n\npackage main\n\nimport _ \"github.com/sofmon/farcast/farsight/cli/internal/rehearsal/scenario\"\n",
 	})
 	farcast := func(tagged bool, platforms ...string) target {
@@ -257,7 +261,8 @@ func TestListingRefusesALinkedFake(t *testing.T) {
 		{"linux/amd64, untagged: kube and a look-alike only", farcast(false, "linux/amd64"), ""},
 		{"the five platforms, untagged", farcast(false, "darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64", "windows/amd64"),
 			"farcast links the test fake github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest" + fake + "\n" +
-				"farcast links the test fake github.com/sofmon/farcast/farsight/cli/internal/rehearsal" + fake},
+				"farcast links the test fake github.com/sofmon/farcast/farsight/cli/internal/rehearsal" + fake + "\n" +
+				"farcast links the test fake github.com/sofmon/farcast/farsight/cli/internal/setupblock/gcloudtest" + fake},
 		{"linux/amd64, tagged", farcast(true, "linux/amd64"),
 			"farcast links the test fake github.com/sofmon/farcast/farsight/cli/internal/rehearsal/scenario" + fake},
 	} {

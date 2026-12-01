@@ -95,7 +95,7 @@ The gaps neither plan closed are listed in §11.
 | M3b.2 | config: `Identity` with per-role routes, pending store, `AdoptPending`, path helpers, shape checks; X2 spike | M3b.1 | **X2** (placement) | S-M, 1.5 d |
 | M3b.3 | kube: federated `Credential` and mint, pairing by mode, loopback federation, `RoleTokens` with per-consumer scopes, IAM read client, kubetest links and providers fake | — | **Q3** | M-L, 2.5 d |
 | M3b.4 | planck and datasphere: neutral token source, `Ambient`, node-account plumbing, `GOOGLE_API_CERTIFICATE_CONFIG` | — | — | S-M, 1.5 d |
-| M3b.5 | `setupblock`: every block, the role table, the console guide, the Go fake gcloud | M3b.1 | Q13 shapes it | L, 2.5 d |
+| M3b.5 | `setupblock`: every block, the role table, the console guide, the Go fake gcloud | M3b.1 | Q13 shapes it *(2026-12-01, M3b.5: built 2026-11-30 to 2026-12-01 with Q13 still open: the renderer takes the bucket prefix as input, so Q13's answer changes the value it is given, not `setupblock`)* | L, 2.5 d |
 | M3b.6 | The three lines, the settle rule, `verifyEnrolment`, paste-to-verify | M3b.3, M3b.5 | — | M, 1.5 d |
 | M3b.7 | The cli role opener; every record names its routes; the reader on the certificate route | M3b.1-M3b.3 | N10 | M, 2 d |
 | M3b.8 | Consent, then the writer, for cluster writes; `identity_route` plan fact | M3b.7 | **N1** | L, 2 d |
@@ -152,7 +152,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 
 | After | Certificate-route record | Fallback-route record |
 |---|---|---|
-| M3b.1-M3b.6 | nothing reads `Identity` | As at 4bbbb5f. From M3b.4, a blank installer key fails closed in planck and datasphere instead of reaching ADC, and an empty node account keeps the default compute account (until M3b.14). *(2026-11-26, M3b.2: `release`, the commands that open storage (`storage ls`, `cp`, `rm`, `usage` and `key rekey`, and the `secret` commands) and `toolchain`'s registry ensure now refuse a blank installer key when they load it, as `credential_missing`, in words that do not end "nothing was sent". `loadInstallerKey`'s refusal still says "release it", which now names a command that refuses, until M3b.7's message replaces it.)* *(2026-11-27, M3b.3: two fixes of the cluster client's 2LO mint change what a command prints when its cluster client mints from a stored key: a token endpoint's answer Go cannot parse is "no readable answer", and a 3xx whose `Location` does not parse is `credential_refused` named by its status, where it was `cluster_unreachable` ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 7).)* *(2026-11-27, after M3b.3: a separate fix the same day changes what a command prints for its cluster API calls: an API server's answer Go cannot parse is "no readable answer"; a 3xx whose `Location` does not parse is `cluster_rejected` named by its status, where it was `cluster_unreachable`; a timeout with no context error, HTTP/2's response-header timeout and net/http's TLS handshake timeout among them, is `timeout`, where it was `cluster_unreachable`; and an exact echo of the bearer in a Status's or a Warning's words reads "(bearer withheld)" ([the design's §15](adr-0024-design.md#15-after-m3b3-the-cluster-apis-errors-2026-11-27)).)* *(2026-11-30, M3b.4: the adapters refuse a blank key, as pinned here, and an empty node account keeps the default compute account. farcast also removes three more variables than planned from its environment, and planck's cluster client refuses a stored key that is not a service-account key ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30)).)* |
+| M3b.1-M3b.6 | nothing reads `Identity` | As at 4bbbb5f. From M3b.4, a blank installer key fails closed in planck and datasphere instead of reaching ADC, and an empty node account keeps the default compute account (until M3b.14). *(2026-11-26, M3b.2: `release`, the commands that open storage (`storage ls`, `cp`, `rm`, `usage` and `key rekey`, and the `secret` commands) and `toolchain`'s registry ensure now refuse a blank installer key when they load it, as `credential_missing`, in words that do not end "nothing was sent". `loadInstallerKey`'s refusal still says "release it", which now names a command that refuses, until M3b.7's message replaces it.)* *(2026-11-27, M3b.3: two fixes of the cluster client's 2LO mint change what a command prints when its cluster client mints from a stored key: a token endpoint's answer Go cannot parse is "no readable answer", and a 3xx whose `Location` does not parse is `credential_refused` named by its status, where it was `cluster_unreachable` ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 7).)* *(2026-11-27, after M3b.3: a separate fix the same day changes what a command prints for its cluster API calls: an API server's answer Go cannot parse is "no readable answer"; a 3xx whose `Location` does not parse is `cluster_rejected` named by its status, where it was `cluster_unreachable`; a timeout with no context error, HTTP/2's response-header timeout and net/http's TLS handshake timeout among them, is `timeout`, where it was `cluster_unreachable`; and an exact echo of the bearer in a Status's or a Warning's words reads "(bearer withheld)" ([the design's §15](adr-0024-design.md#15-after-m3b3-the-cluster-apis-errors-2026-11-27)).)* *(2026-11-30, M3b.4: the adapters refuse a blank key, as pinned here, and an empty node account keeps the default compute account. farcast also removes three more variables than planned from its environment, and planck's cluster client refuses a stored key that is not a service-account key ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30)).)* *(2026-12-01, M3b.5: it changes nothing here: it is wired into no command.)* |
 | M3b.7 | Cluster reads, and plans' cluster reads, run as the federated reader. The writer refuses: "instance %q's writer on the certificate route opens from M3b.8". Google API calls refuse: "… from M3b.9". | Every record names its routes. A record with no `Identity` is refused by every command: "instance %q's record names no identity route; a farcast before M3b wrote it, and that is not supported". The message names no command that would itself refuse (Plan A's "release it" did). The writer (`credentials.yaml`) and the reader (`reader.key`) open through the one opener. |
 | M3b.8 | Cluster writes run as the federated writer, after consent. | The cluster writer reads `credentials.yaml` only after consent. Only D5's installer-minted Google reads still mint from it before consent, as at 4bbbb5f, until M3b.11. Interactive plans run as N1 says. |
 | M3b.9 | planck and registry writes run as the writer after consent. The installer-minted registry reads in plans refuse: "… as the reader from M3b.11". Storage, secret and `release` refuse: "… from M3b.10". | planck and the registry run through role token sources. The installer-minted registry reads keep the writer route's token, as at 4bbbb5f, until M3b.11. |
@@ -394,58 +394,58 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 
 **Changes.**
 - **A new package, `farsight/cli/internal/setupblock`.**
-  - Its import rule test allows the standard library and devicekey (go-yaml in tests): no os/exec, no net, no file I/O.
-  - It is listed in `custodyImporters`. It renders public bytes and opens no key.
+  - Its import rule test allows the standard library and devicekey (go-yaml in tests): no os/exec, no net, no file I/O. *(2026-12-01, M3b.5: built stricter, as `TestImportRule`: it also refuses `time`, `crypto/rand`, `math/rand`, `log`, `log/slog` and `embed`, and any printing, and only `input.go` imports devicekey ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 20).)*
+  - It is listed in `custodyImporters`. It renders public bytes and opens no key. *(2026-12-01, M3b.5: as its one importing file, `setupblock/input.go`: the list names files, not packages.)*
 - **Inputs:**
   - `Instance{Project, Pool, ReaderAccount, WriterAccount, NodeAccount, ConditionTitle, BucketPrefix}`;
-  - `Device{Roles []Anchor{Role, Provider, RoleID, AnchorDER}}`.
+  - `Device{Roles []Anchor{Role, Provider, RoleID, AnchorDER}}`. *(2026-12-01, M3b.5: built so, with no instance name and the accounts as IDs, not emails. Beyond these two, `DeviceRm` takes `Provider{ID, RoleID}` values, `Release` a list of provider IDs and `AddWriterRole` one `Anchor`. Each renderer requires only the fields it needs and refuses any it is given outside its shape, and a refusal wraps `ErrInput`, names the field and never quotes the value ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 5).)*
 - **Renderers**, each returning `Block{Text, SHA256}` with the full hex digest (ADR 0023:219):
   - `Setup`;
   - the shared `InstancePart`: APIs, number, counts, SAs and grants, used by every route;
-  - `AddDevice`, `AddWriterRole`;
-  - `Renew`: update-x509, one anchor per provider;
-  - `DeviceRm`;
-  - `Abandon`: reads NUMBER itself, and deletes the pool only if no other non-`DELETED` provider is in it;
-  - `AbandonDeviceAdd`: this device's providers and bindings only (§11, gap 7);
-  - `Release`: route-aware, the node SA last;
-  - `GoogleMadeKey`, fallback 3: `InstancePart`, then console steps that make the writer's key and download it to the Mac. The block never makes a key, so no secret sits in Cloud Shell's home;
-  - `ConsoleGuide` (Q7: beside the block).
+  - `AddDevice`, `AddWriterRole`; *(2026-12-01, M3b.5: each reads the project's number, stops, having changed nothing, where the list of enabled APIs is read and lacks the IAM API, and reads the pool with three answers (`requirePool`): absent or DELETED stops it, and any other failed read is refused and stops it, never called absent ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 15 and 16).)*
+  - `Renew`: update-x509, one anchor per provider; *(2026-12-01, M3b.5: it reads no number; it first reads the enabled APIs and stops, having changed nothing, where the IAM API is not among them. Its refusals name a limit, or a validity or lifetime, as M3a's did ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 15 and 18).)*
+  - `DeviceRm`; *(2026-12-01, M3b.5: from `Provider{ID, RoleID}` values: it removes every binding of their principals on the reader's and the writer's accounts, whatever the role (`--all`), then deletes the providers ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 5 and 8).)*
+  - `Abandon`: reads NUMBER itself, and deletes the pool only if no other non-`DELETED` provider is in it; *(2026-12-01, M3b.5: built so, and only once the pool's providers were listed. It also takes an empty `Pool` with an empty `Device`, a pending install on a route with no pool, and deletes the accounts only when nothing above was incomplete ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 6 and 13).)*
+  - `AbandonDeviceAdd`: this device's providers and bindings only (§11, gap 7); *(2026-12-01, M3b.5: built; it also takes a writer alone, for an unfinished `AddWriterRole`.)*
+  - `Release`: route-aware, the node SA last; *(2026-12-01, M3b.5: with an empty `Pool` it renders no pool lines. With one, it removes every binding of the pool's principals on the three accounts, then the grants; deletes the providers the record names, then every provider still listed that is not DELETED, then the pool; and deletes the accounts only when nothing above was incomplete ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 6, 7 and 13).)*
+  - `GoogleMadeKey`, fallback 3: `InstancePart`, then console steps that make the writer's key and download it to the Mac. The block never makes a key, so no secret sits in Cloud Shell's home; *(2026-12-01, M3b.5: built; after its done line, and only when nothing was refused, the block prints the setup line with no pool and no provider, then the console steps itself, since console prose after the end tag would run as shell ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 3 and 4).)*
+  - `ConsoleGuide` (Q7: beside the block). *(2026-12-01, M3b.5: it returns `Guide{Steps, Block}`, structured steps of public values for the FarSight wizard later, with the `Block` rendered from them, and covers Setup's route only. Its principals carry `ProjectNumberPlaceholder` for the number, its last step asks for the project's number, not the setup line, and it tells the human to leave every display name empty ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 1 and 2).)*
 
   Fallbacks 2 and 1 come in M3b.17 and M3b.18.
 - **One Go role table,** the single source for the block, the guide and the tests:
   - writer, project: `container.admin` and `artifactregistry.admin`, with `--condition=None`;
-  - writer: conditional `storage.admin`, with the random title, no description, and a prefix built from `datasphere.BucketNamePrefix`;
+  - writer: conditional `storage.admin`, with the random title, no description, and a prefix built from `datasphere.BucketNamePrefix`; *(2026-12-01, M3b.5: under phase 3's walked expression. Whether that admits storage resources that are neither a bucket nor an object, such as managed folders, in every bucket of the project is [inf], left for M3b's walk.)*
   - writer: `iam.serviceAccountUser` on `NODE_SA` only;
   - reader, project: `container.clusterViewer` and `iam.workloadIdentityPoolViewer`;
   - node, project: `container.defaultNodeServiceAccount`.
-- **The shell** (D7:428):
+- **The shell** (D7:428): *(2026-12-01, M3b.5: built so. A teardown's read gives three answers: found; absent, a state read exactly DELETED or gcloud's `NOT_FOUND` line at the start of a line of its error [inf: that line's form]; and not read, which keeps the object and marks the block incomplete. A read is never retried. Every create block ends with the INCOMPLETE check, and a teardown tries every line, then exits 1 if anything was refused or not read ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 11 and 12).)*
   - `sh -s` with neutral here-document tags and `set -eu`;
   - a y/N on the project from `</dev/tty`;
   - every gcloud line `--quiet </dev/null`;
-  - `retry` and `retry_slow`;
+  - `retry` and `retry_slow`; *(2026-12-01, M3b.5: `retry` makes 5 tries, waiting 5, 10, 15 and 20 s; `retry_slow`, for a grant or binding naming an account the block may have just created, makes 7, waiting 10 to 60 s.)*
   - trust stores from `devicekey.TrustStoreYAML` into `mktemp` files under their own neutral tags;
   - the condition through a here-document file and `--condition-from-file`. `m3aQuote`'s alphabet cannot carry `"()!|`.
 - **The setup block,** in order:
-  1. enable the APIs;
+  1. enable the APIs; *(2026-12-01, M3b.5: seven: D7's four, Kubernetes Engine and Artifact Registry (phase 1), and Cloud Storage, the IAM API first. Setup has no stop for the IAM API, nor have `InstancePart` and `GoogleMadeKey`: each enables it before its first iam call ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 10).)*
   2. read NUMBER;
-  3. print the two Workload Identity counts, counts only. They use gcloud `--flatten`/`--format` with grep and awk, and cache each role's describe. A custom role the Owner cannot read counts as unknown and asks. A count other than 0 asks y/N, and a no stops before any create;
+  3. print the two Workload Identity counts, counts only. They use gcloud `--flatten`/`--format` with grep and awk, and cache each role's describe. A custom role the Owner cannot read counts as unknown and asks. A count other than 0 asks y/N, and a no stops before any create; *(2026-12-01, M3b.5: the y/N is also asked when the project's or an account's policy cannot be read. The second count takes a role as acting as an account if it holds `getAccessToken`, `actAs`, `serviceAccountKeys.create`, `signJwt` or `signBlob` (the last two [inf]), wider than D4's two ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 9 and 14).)*
   4. create the pool if absent; a `DELETED` pool stops with a clear line;
-  5. one provider per role;
+  5. one provider per role; *(2026-12-01, M3b.5: a DELETED provider of the same ID stops the block too.)*
   6. the three SAs, with no display name;
   7. the grants, marking the block INCOMPLETE on a refusal;
   8. the bindings;
-  9. `complete()` prints the setup line only if nothing was refused.
+  9. `complete()` prints the setup line only if nothing was refused. *(2026-12-01, M3b.5: the tag `s1`, then the project's ID, its number, the pool's ID, the reader's and the writer's provider IDs (`-` on a reader-only setup) and the three account IDs: nine fields (`SetupLineTag`, `AbsentField`). It is the only line a block prints for the installer. `InstancePart` and `GoogleMadeKey`, which have no pool, print it too, with `-` for the pool and both providers. M3b.6 owns its parser ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 4).)*
 
-  A refusal names the policy that refused (fallback 4).
-- **Ported from `walkm3ablocks_test.go`:** `m3aRetry`, `hereDoc`, `providerExists`, `createX509`, `createSA`, `grantProject`, `bind`, `unbind`, `ungrantProject`, `poolPresent`, `deleteProvider`, `deletePool`, `deleteSA` and `updateTrust`. The probe file stays as walked.
-- **The fake gcloud,** in a test-support package `setupblock/gcloudtest`. A scan checks that only `_test` files import it.
-  - It is the test binary re-executed as `gcloud` through a wrapper on `PATH` in `t.TempDir()`, with its state in a JSON file.
-  - It models:
+  A refusal names the policy that refused (fallback 4). *(2026-12-01, M3b.5: built; it prints policy names and fixed words only, never Google's message.)*
+- **Ported from `walkm3ablocks_test.go`:** `m3aRetry`, `hereDoc`, `providerExists`, `createX509`, `createSA`, `grantProject`, `bind`, `unbind`, `ungrantProject`, `poolPresent`, `deleteProvider`, `deletePool`, `deleteSA` and `updateTrust`. The probe file stays as walked. *(2026-12-01, M3b.5: ported under new names: `m3aRetry` as `retryFuncs`, `grantProject` and `ungrantProject` as `addGrant` and `removeGrant`, and M3a's `m3aScript`, `m3aQuote` and `yn` as `script`, `quote` and `refused`. `requirePool` and `iamEnabled` are new, not ports. M3a's API record in `$HOME` and its `disableAPIs` are not ported: no block writes outside `mktemp`, and none disables an API ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 19).)*
+- **The fake gcloud,** in a test-support package `setupblock/gcloudtest`. A scan checks that only `_test` files import it. *(2026-12-01, M3b.5: built; execgate's `fakeTrees` also lists it, so `./check.sh` step 1b refuses it in farcast, as it does kubetest.)*
+  - It is the test binary re-executed as `gcloud` through a wrapper on `PATH` in `t.TempDir()`, with its state in a JSON file. *(2026-12-01, M3b.5: built so, with a `mktemp` wrapper on `PATH` too, since macOS's ignores `TMPDIR`. It accepts only the invocations the blocks make and fails the test on any other; every prefix is taken from snapshots of the project, not by interrupting the shell; and a block that prints a line of the fake's standard error fails its test ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 21).)*
+  - It models: *(2026-12-01, M3b.5: also IAM refusing a missing account and a principal with another project's number, Google rewriting a deleted account's members to their `deleted:` form [inf], and, with `IAMNeedsItsAPI`, Google refusing the project's iam calls while the IAM API is not enabled [inf] ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 15 and 21).)*
     - the project number and the APIs;
     - pools and providers, `ACTIVE` or `DELETED`, with 30-day ID reservation;
     - SAs;
     - project and SA policies with conditional bindings;
-    - `roles describe` for basic and custom roles;
+    - `roles describe` for basic and custom roles; *(2026-12-01, M3b.5: and predefined roles, and custom roles in a project or an organization, any of them possibly unreadable. A describe that names nothing of the project's is not refused while its IAM API is off [inf] ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 21).)*
     - describe of a soft-deleted object, both as `DELETED` and as `NOT_FOUND`;
     - refusal injection per verb.
   - `/dev/tty` is substituted in the harness copy only. A separate test pins the product text to `/dev/tty`.
@@ -454,28 +454,28 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 **Owns rows.**
 - R12: two anchors in one provider, or two IDs in one condition.
 - R13: the trust-store YAML, with one anchor whose `pemCertificate` is the DER byte for byte.
-- R14: each member form, basic and custom roles, bindings on an SA or the project, and a no that stops before any create.
-- R16: `Abandon`'s, `Release`'s and `DeviceRm`'s blocks against every prefix of the setup, then every prefix of themselves, with `DELETED` left.
+- R14: each member form, basic and custom roles, bindings on an SA or the project, and a no that stops before any create. *(2026-12-01, M3b.5: tested by `TestCountsCountWhatD4Counts` and `TestCountsReadWhatD4Counts`. A policy that cannot be read asks too, and the second count is wider than D4's words ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 9 and 14).)*
+- R16: `Abandon`'s, `Release`'s and `DeviceRm`'s blocks against every prefix of the setup, then every prefix of themselves, with `DELETED` left. *(2026-12-01, M3b.5: tested by `TestTeardownsCompleteAfterEveryPrefix` in both describe modes, `AbandonDeviceAdd` included. Once its question is answered y, a teardown has four endings: complete, not complete, the project number's stop and the IAM API's stop. At the setup's zero prefix, where the IAM API was never enabled, it ends on its IAM stop line, exit 1 with nothing changed, and completes only once that API is enabled ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 15).)*
 - R20: `farcast` outside the condition prefix, or the instance's name.
 
 **Delivers.** §7's generator bullet, the console guide included (S6), and "each role its own provider" (S3a).
 
-**Tests.**
+**Tests.** *(2026-12-01, M3b.5: 69 top-level tests. Beyond those below, the blocks run under the fake: Setup end to end and resumed after every prefix, Setup and the teardowns under refusals, and the teardowns and the change blocks with the IAM API off and with the API list unread.)*
 - The writer allowlist:
   - `workloadIdentityPoolAdmin`, `serviceAccountAdmin`, `projectIamAdmin` and `serviceAccountTokenCreator` never appear;
   - `iam.serviceAccountUser` never appears in a `projects add-iam-policy-binding`, and appears exactly once, on `$NODE_SA`, for `$WRITER_SA`.
 - M3a's ten offline block tests, ported.
 - `BlocksAreReproducibleFromState`: the same digest across processes.
-- A cli test that `BucketPrefix` equals `datasphere.BucketNamePrefix`, gcs.go:28 and storagedeploy.go:1349.
+- A cli test that `BucketPrefix` equals `datasphere.BucketNamePrefix`, gcs.go:28 and storagedeploy.go:1349. *(2026-12-01, M3b.5: built as `TestM3b5BucketPrefixIsTheOneFarCastMints`, which reads gcs.go's `bucketNamePrefix` from source and checks storagedeploy.go's `bucketNameShape`.)*
 
-**Unwired** until M3b.13 and M3b.14.
+**Unwired** until M3b.13 and M3b.14. *(2026-12-01, M3b.5: nothing outside the package imports it but its own tests and one cli test, and only `_test` files import `gcloudtest`. It changes nothing any command does, and nothing ran against Google for it.)*
 
-**Size.** About 1,000 product lines and 1,800 test lines (the fake about 500).
+**Size.** About 1,000 product lines and 1,800 test lines (the fake about 500). *(2026-12-01, M3b.5: about 2,220 and 5,080, the fake about 1,610 and 700.)*
 
 **Risks.**
-- gcloud behaviour that is [unverified]: `--condition-from-file`, removing a conditional binding (`--all`), describe of soft-deleted objects.
-- The counts are fragile and slow in large projects.
-- The APIs are enabled before the counts, so "nothing created" holds but "nothing changed" does not (stated in the guide).
+- gcloud behaviour that is [unverified]: `--condition-from-file`, removing a conditional binding (`--all`), describe of soft-deleted objects. *(2026-12-01, M3b.5: still so. The blocks ran only against the fake, under macOS's `/bin/sh` and `/bin/dash` (the whole suite passes under each) with BWK awk and BSD grep, sort and mktemp, never in Cloud Shell or under gawk or mawk; the [inf] items the build added are listed at §9's Settles.)*
+- The counts are fragile and slow in large projects. *(2026-12-01, M3b.5: they ran only against the fake, whose permission catalog is abbreviated to the permissions they look for and a few others [inf].)*
+- The APIs are enabled before the counts, so "nothing created" holds but "nothing changed" does not (stated in the guide). *(2026-12-01, M3b.5: stated so in the guide's first step and the counts' stop line. A teardown has the reverse: where the IAM API is not enabled it stops, having changed nothing, and completes only after the operator enables that API, even in a project where nothing was created ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 15).)*
 
 ### M3b.6: the three lines, the settle rule and enrolment verification (unwired)
 
@@ -483,14 +483,14 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 
 **Changes.**
 - **`setupblock/lines.go`: three line kinds,** each with a neutral versioned tag, a fixed field count, control characters refused and each field checked against its alphabet:
-  - **The setup line** (`install`'s line back). Eight values: project, number, pool, reader provider, writer provider (absent on a reader-only setup), reader SA, writer SA, node SA (DES:1196). The project must equal `--project`, and every ID the drawn one. Plan A's six-field line dropped the provider IDs.
+  - **The setup line** (`install`'s line back). Eight values: project, number, pool, reader provider, writer provider (absent on a reader-only setup), reader SA, writer SA, node SA (DES:1196). The project must equal `--project`, and every ID the drawn one. Plan A's six-field line dropped the provider IDs. *(2026-12-01, M3b.5: rendered behind the tag `s1`, nine fields, `-` for an absent writer provider (`SetupLineTag`, `AbsentField`), and `-` for the pool and both providers on the routes with no pool (`InstancePart`, `GoogleMadeKey`); this parser reads it as rendered, or the format changes in both places ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 4).)*
   - **The device-coordinates line** (`device coordinates`, for a new machine). Project, number, pool, the three SA IDs and the region. The region is a dated amendment (N7), so a new machine finds its cluster with no project-wide list.
   - **The device line** (`device add`'s output, for `device known`). Provider IDs and their roles.
 - **Go vectors** in `cli/testdata/coordinates/`. The Swift copy follows at M3b.12.
 - **`cli/settle.go`** ports `m3aWait`, `m3aNextTry` and `m3aPositive`: a 10-minute bound, waits of 5, 10, 20, 40 and 60 s, and a clock seam.
 - **`cli/enrolverify.go`: `verifyEnrolment(ctx, deps, ids, coords, clock)`.**
   - Per role, exchange and impersonate under the settle rule.
-  - Then read this device's providers back as the reader: `GetProvider`, then `CheckProvider`. *(2026-11-27, M3b.3: `GetProvider` returns the answer's bytes, and its refusals wrap `ErrIAMRefused`, which no cli kind maps yet; this step maps it ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)*
+  - Then read this device's providers back as the reader: `GetProvider`, then `CheckProvider`. *(2026-11-27, M3b.3: `GetProvider` returns the answer's bytes, and its refusals wrap `ErrIAMRefused`, which no cli kind maps yet; this step maps it ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)* *(2026-12-01, M3b.5: the console guide tells the human to leave every display name empty, and to use the Cloud Shell block where a form will not save without one; whether the console requires a name is [unverified]. Open, for the operator: whether this read-back should accept a display name equal to the provider's ID, if it does ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 2).)*
   - The alerts `handshake_failure` and `decrypt_error` are retried within the bound, then reported.
   - Errors name the field, never a body.
   - The writer's identity is passed in, from `Enrol` or `OpenForEnrolment` at the caller.
@@ -791,7 +791,7 @@ The tests:
 ### M3b.13: `release`'s teardown block
 
 **Changes (release.go).**
-- **Before the confirmation:** `setupblock.Release` is rendered from `CheckedIdentity`, and is route-aware. On fallback-3 records made before M3b.14, no IAM teardown is printed, as at 4bbbb5f.
+- **Before the confirmation:** `setupblock.Release` is rendered from `CheckedIdentity`, and is route-aware. On fallback-3 records made before M3b.14, no IAM teardown is printed, as at 4bbbb5f. *(2026-12-01, M3b.5: `Release` takes the record's provider IDs beside the `Instance`, and with an empty `Pool` renders no pool lines ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 5 and 6).)*
 - **The gate line** says the writer keeps its project roles, and its provider stays trusted, until the block is pasted.
 - **The block** is printed after `DeleteCluster`, with the node SA after the cluster. JSON gains `teardown {block, sha256}`.
 - **The keys:** `identity/` is erased with `Store.Erase` before `RemoveInstance`.
@@ -805,7 +805,7 @@ The tests:
 - `TestReleaseRendersBeforeRemove`.
 - `TestReleaseWriterAfterRetype`.
 - `TestReleaseProvisioningWithoutCluster`.
-- R16's `Release` shape, wired: the printed block equals the generator's.
+- R16's `Release` shape, wired: the printed block equals the generator's. *(2026-12-01, M3b.5: the block, once its question is answered y, has four endings: complete, not complete, the project number's stop and the IAM API's stop. `release` reads none of them back, so which it was is the human's to see ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 15).)*
 
 **Size.** About 300 product lines and 600 test lines.
 
@@ -825,8 +825,8 @@ The tests:
   1. `validateInstanceName`, then refuse a name already recorded (`InstanceExists`) or pending (`PendingExists`, naming `--coordinates` and `--abandon`). Both are local reads, made before any key. :115-121 moves ahead of :100-112.
   2. Draw the pool, the two provider IDs, the three SA IDs and the condition title. Persist `pending.yaml` (kind `install`, state `keys_made`) before showing anything.
   3. `devicekey.Enrol(rand.Reader, PendingIdentityDir, [Reader, Writer], now)`.
-  4. Show the anchor PEMs, `setupblock.Setup` and its SHA-256, and the console guide. Mark `setup_shown`. `--setup-only` exits here. In JSON mode it prints `{anchors, block, sha256, guide}`.
-  5. Take the setup line at the prompt, or through `--coordinates`, which is the only way in JSON mode. Mark `coordinates_received`.
+  4. Show the anchor PEMs, `setupblock.Setup` and its SHA-256, and the console guide. Mark `setup_shown`. `--setup-only` exits here. In JSON mode it prints `{anchors, block, sha256, guide}`. *(2026-12-01, M3b.5: `ConsoleGuide` returns `Guide{Steps, Block}`, not a bare `Block` ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 1).)*
+  5. Take the setup line at the prompt, or through `--coordinates`, which is the only way in JSON mode. Mark `coordinates_received`. *(2026-12-01, M3b.5: the console guide's last step asks the human for the project's number, not the setup line (D7's console route); this step names only the line ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 2).)*
   6. `verifyEnrolment` for both roles, with the in-memory identities, or `OpenForEnrolment` when resumed. *(2026-11-26, M3b.1: the pending state records "verified" before `EnrolmentVerified`, and a resume that meets `ErrNotEnrolling` has nothing left to verify.)*
   7. `planck.Open` with the reader's tokens, then `Validate`, as the reader [inf: `clusterViewer` carries `container.clusters.list`].
   8. `warnIfBelowFloor`, then consent by y/N (`ConsentAnswered`) or `--yes` (`ConsentYes`).
@@ -834,13 +834,13 @@ The tests:
   10. `planck.Open` with the writer's tokens, then `CreateCluster` with `NodeServiceAccount`, the registry with the node account as puller, and the health check.
 - **`--abandon`.**
   - It acts on a pending entry of kind `install` only, and refuses when a record exists.
-  - It prints `setupblock.Abandon` from `pending.yaml`'s IDs, with its SHA-256, and JSON `teardown`.
+  - It prints `setupblock.Abandon` from `pending.yaml`'s IDs, with its SHA-256, and JSON `teardown`. *(2026-12-01, M3b.5: `Abandon` takes an empty `Pool` with an empty `Device` for a route with no pool, and has, once its question is answered y, the four endings, which this step meets as M3b.13 does for `release`: where the project's list of enabled APIs is read and lacks the IAM API, as where the setup never ran in a project that had not enabled it, or stopped at that first API, it ends on the IAM API's stop line and completes only once that API is enabled ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 6 and 15).)*
   - It erases the pending keys (`Store.Erase`), then the entry. *(2026-11-26, M3b.2: first `PendingOnly`, then the erasure, then `RemovePending`, which also removes an instance directory that a stopped hand-off left with no record.)*
 - **Fallback 3, `--google-made-key <file>`** (Q16's specifics):
   - the `GoogleMadeKey` block and console steps;
   - a terminal question only, "Google made this key; it does not expire". It is never under `--yes`, and refused when not interactive;
   - the key's `client_email` must equal the drawn writer SA (§11, gap 8);
-  - the number comes from the line, and is checked by one `projects.get` as the writer after the question (D2's install read);
+  - the number comes from the line, and is checked by one `projects.get` as the writer after the question (D2's install read); *(2026-12-01, M3b.5: the `GoogleMadeKey` block prints the setup line with `-` for the pool and both providers, after its done line and before its console steps, and only when nothing was refused; the number comes from that line ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 3 and 4).)*
   - the routes: writer `google_made_key`; reader `none` until `reader init` (N14).
 - **Removed:** `--credentials`, `readCredentials`, `msgCredentialsRequired` and `msgCredentialsEmpty`.
 - **`installResult`** gains `identity_route` and `roles`.
@@ -887,7 +887,7 @@ The tests:
 - **`known <instance> <line>`** runs `ParseDeviceLine`, then `UpdateInstanceMetadata`, merged per key.
 - **`rm <instance> <provider>…`, or `--role writer`:**
   - The role ID comes from this machine's anchor for its own providers, or from `RoleIDFromCondition` on a reader read for others. *(2026-11-26, M3b.1: from `ParseProvider`'s `RoleID`, which reads the mapping and the condition, never from `RoleIDFromCondition` alone.)*
-  - It prints `setupblock.DeviceRm` with its digest.
+  - It prints `setupblock.DeviceRm` with its digest. *(2026-12-01, M3b.5: `DeviceRm` takes `Provider{ID, RoleID}` values, and its block, once its question is answered y, has the four endings; `device rm` reads none back, so a revocation's `Teardown complete.` is the human's to see ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 5 and 15).)*
   - After a y/N or `--yes`, it erases only this machine's own roles (`RemoveRole`; the reader is refused while the writer stays). *(2026-11-26, M3b.1: `RemoveRole` runs under one per-instance lock, which M3b.16's `AddRole(Writer)` takes too: without it, a `RemoveRole(Reader)` racing another process's `AddRole(Writer)` can leave a writer alone, and M3b.2's config has no such lock.)*
   - It warns before revoking the last writer-capable device this machine knows of.
 
@@ -907,7 +907,7 @@ The tests:
 
 **Changes.**
 - **`device add <instance> --role reader|writer`** (reader by default, Q8).
-  - **On a device holding the reader:** `AddRole(Writer)`, then `AddWriterRole`'s block, then Enter, then `verifyEnrolment` for the writer. That includes the writer provider's read-back. *(2026-11-26, M3b.1: `AddRole(Writer)` runs under `rm`'s per-instance lock (M3b.15), and the verification is followed by `EnrolmentVerified(Writer)`.)*
+  - **On a device holding the reader:** `AddRole(Writer)`, then `AddWriterRole`'s block, then Enter, then `verifyEnrolment` for the writer. That includes the writer provider's read-back. *(2026-11-26, M3b.1: `AddRole(Writer)` runs under `rm`'s per-instance lock (M3b.15), and the verification is followed by `EnrolmentVerified(Writer)`.)* *(2026-12-01, M3b.5: `AddWriterRole`'s block, like `AddDevice`'s, stops, having changed nothing, where the IAM API is not enabled, or the pool is absent, DELETED or not read ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 15 and 16).)*
   - **On a new machine (N7):**
     1. Take the device-coordinates line.
     2. Make a pending entry of kind `device_add`, then `Enrol` into it.
@@ -917,7 +917,7 @@ The tests:
        - the endpoint from `planck.Open` as the reader;
        - the cost limit from the kernel's in-cluster record, read as the reader, or "unknown";
        - no FatLine PKI and no keyring are transferred, and the command says so.
-  - **`device add <instance> --abandon`** prints `AbandonDeviceAdd`, this device's providers only, never the pool or the SAs, and erases the pending keys (§11, gap 7). `install --abandon` refuses a `device_add` entry.
+  - **`device add <instance> --abandon`** prints `AbandonDeviceAdd`, this device's providers only, never the pool or the SAs, and erases the pending keys (§11, gap 7). `install --abandon` refuses a `device_add` entry. *(2026-12-01, M3b.5: after an addition that stopped on the IAM API's line, `AbandonDeviceAdd` stops on its own line, `iamOffDevice`, which says that addition changed nothing, and completes once that API is enabled ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 15).)*
   - It ends by printing the device line.
 - **`device renew`.**
   1. Per role: `RenewAnchor`, then `Renew`'s block, then Enter.
@@ -953,7 +953,7 @@ The tests:
 - **`install --uploaded-key`** (Q16):
   - RSA-2048 per role (`kube.NewReaderKey`);
   - `setupblock`'s upload variant: `InstancePart` plus the two uploads, with no pool and no providers;
-  - the line back carries the number and the two key IDs;
+  - the line back carries the number and the two key IDs; *(2026-12-01, M3b.5: `InstancePart` is built as a block of its own that ends on its done line and, only when nothing was refused, the setup line, `s1` with `-` for the pool and both providers and no key ID; this variant either composes the part's lines and prints its own line, or the setup line's format changes in `setupblock` and M3b.6's parser both ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 4).)*
   - the number is checked by one `projects.get` as the writer, after install's question.
 - **`reader init` and `reader record`** become fallback 2:
   - they adopt D3's random names, with no display name;
@@ -1006,7 +1006,7 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | S2a Pending installs listed by `instances` with state and age | M3b.12 | M3b.2 | M3b.14 |
 | S2b A warning from every command after 7 days | M3b.12 | M3b.2 | — |
 | S2c `install --abandon` | M3b.14 | M3b.5 (block) | — |
-| S3a Two roles per device, each with its own provider | M3b.5 | M3b.1 | M3b.14, M3b.16 |
+| S3a Two roles per device, each with its own provider | M3b.5 | M3b.1 | M3b.14, M3b.16 *(2026-12-01, M3b.5: delivered offline: each role's provider holds its one anchor, and one provider or one role ID for two roles is refused before anything is rendered)* |
 | S3b D2's custody rules in `devicekey` (enrolment purpose, `--yes` kind, `RemoveRole` guard) | M3b.1 | M3a | — |
 | S3c Custody kept at every command site | M3b.8 | M3b.7 | M3b.14, M3b.16 |
 | S4a `device coordinates`, `ls`, `rm`, `known`; removing the writer role | M3b.15 | M3b.3, M3b.5 | — |
@@ -1015,7 +1015,7 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | S4d `world` marks unknown providers | M3b.12 | M3b.3 | — |
 | S5a Random IDs, a pool and three SAs per instance | M3b.14 | M3b.1, M3b.5 | — |
 | S5b `release`'s teardown block | M3b.13 | M3b.5 | — |
-| S6 The setup-block generator (digest, readerinit-style shell, neutral tags, random condition title, one provider per role, YAML trust stores, node account, two WI counts, writer allowlist with the actAs rule) and the console guide | M3b.5 | M3b.1 | M3b.17, M3b.18 (variants) |
+| S6 The setup-block generator (digest, readerinit-style shell, neutral tags, random condition title, one provider per role, YAML trust stores, node account, two WI counts, writer allowlist with the actAs rule) and the console guide | M3b.5 | M3b.1 | M3b.17, M3b.18 (variants) *(2026-12-01, M3b.5: delivered offline and wired into no command; the console guide covers Setup's route only, and the guides D4 names beside `AddDevice`, `Renew` and `DeviceRm` are not built ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 1))* |
 | S7a The node account in planck: `buildCluster` names it, and a test checks the create request | M3b.4 | — | M3b.14 |
 | S7b `grantPull` and the instance's metadata name it in place of `nodeServiceAccountFmt` | M3b.14 | M3b.4 | — |
 | S8a D6: the federated `kube.Credential` | M3b.3 | — | — |
@@ -1046,17 +1046,17 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | R9 An installer-minted read presenting a writer token (:1090) | M3b.11 | — |
 | R10 A response body in an error (:1091) | M3b.3 | M3b.18 |
 | R11 A provider accepted by the read-back with another trust anchor or another ID (:1092) | M3b.6 | M3b.14, M3b.16 |
-| R12 Two anchors in one provider, or two IDs in one condition (:1093) | M3b.5 | — |
-| R13 A trust-store file that is not Google's YAML with exactly one anchor, its `pemCertificate` the anchor's DER (:1094) | M3b.5 | M3b.17 |
-| R14 A WI count missing a member form, a basic or custom role, or a binding on an SA or the project; or a nonzero count not stopping before any create (:1095) | M3b.5 | — |
+| R12 Two anchors in one provider, or two IDs in one condition (:1093) | M3b.5 | — *(2026-12-01, M3b.5: tested by `TestTwoAnchorsInOneProviderOrTwoIDsInOneConditionAreRefused`)* |
+| R13 A trust-store file that is not Google's YAML with exactly one anchor, its `pemCertificate` the anchor's DER (:1094) | M3b.5 | M3b.17 *(2026-12-01, M3b.5: tested by `TestTrustStoresInBlocksParse`)* |
+| R14 A WI count missing a member form, a basic or custom role, or a binding on an SA or the project; or a nonzero count not stopping before any create (:1095) | M3b.5 | — *(2026-12-01, M3b.5: tested by `TestCountsCountWhatD4Counts`; the second count is wider than D4's words, and a policy that cannot be read asks too ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 9 and 14))* |
 | R15 A cluster create request that does not name the node account (:1096) | M3b.4 | M3b.14 (empty refused) |
-| R16 A teardown block (abandon's, release's, `device rm`'s) stopping at an absent object, after every prefix, with `DELETED` left (:1097) | M3b.5 | M3b.13, M3b.14, M3b.15, M3b.16 (wired) |
+| R16 A teardown block (abandon's, release's, `device rm`'s) stopping at an absent object, after every prefix, with `DELETED` left (:1097) | M3b.5 | M3b.13, M3b.14, M3b.15, M3b.16 (wired) *(2026-12-01, M3b.5: tested offline; each wired step meets the four endings of a block whose question is answered y: complete, not complete, the project number's stop and the IAM API's stop ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 15))* |
 | R17 `device rm`: a binding removal not taken from the foreign provider's condition, or erasing keys for a provider it did not make (:1098) | M3b.15 | — |
 | R18a A pending install not listed, or listed without state or age (:1099) | M3b.12 | M3b.14 |
 | R18b A warning before 7 days, or none after (:1099) | M3b.12 | — |
 | R18c `install --abandon` printing other than the exact teardown, leaving a pending key, refusing a pending install, or acting on a record (:1099) | M3b.14 | — |
 | R19 An `install` that makes a key or shows a block for a recorded or pending name; or calls `CreateCluster` before the record holds the keys and coordinates (:1100) | M3b.14 | — |
-| R20 A setup block containing `farcast` outside the condition prefix, or the instance's name (:1101) | M3b.5 | M3b.17, M3b.18 |
+| R20 A setup block containing `farcast` outside the condition prefix, or the instance's name (:1101) | M3b.5 | M3b.17, M3b.18 *(2026-12-01, M3b.5: tested by `TestBlocksNameNoProductOrInstance`, the console guide included)* |
 
 §7's walk items are in §9.
 
@@ -1100,7 +1100,7 @@ Each of these has a default this plan would build, but either the default is ris
 | N12 The rehearsal | On the certificate route | before M3b.12 |
 | Q16's specifics | `--google-made-key <file>` and `--uploaded-key`; fallback 3 lands with `install` | before M3b.14 |
 | N14 A reader under fallback 3 | None unless fallback 2 is open (`reader init`) | before M3b.14 |
-| Q13 Neutralising the marks | Opened as its own item; the generator takes the bucket prefix as input. A random bucket prefix would be a planck and datasphere naming step, landed before M3b.14 | before the walk |
+| Q13 Neutralising the marks | Opened as its own item; the generator takes the bucket prefix as input. A random bucket prefix would be a planck and datasphere naming step, landed before M3b.14 | before the walk *(2026-12-01, M3b.5: still open; `setupblock` takes the prefix as `Instance.BucketPrefix`, so Q13's answer changes the value it is given, not `setupblock`)* |
 | N7 `device add` on a new machine | Records from the line (with the region) and from reader reads; no PKI, no keyring | before M3b.16 |
 | §9.4's reading | Renewal means an anchor's paste; leaves renew on the device | before M3b.16 |
 | Fallback 1 in M3b | Yes, since §7's condition is met | before M3b.18 |
@@ -1108,7 +1108,7 @@ Each of these has a default this plan would build, but either the default is ris
 | Q4, Q6, Q7, Q8, Q11, Q14 | TLS 1.3 for the exchange and 1.2 elsewhere; 390 days; Cloud Shell first, console beside it; added device is a reader; pending listed and warned, never erased by age; `kube.UserAgent` | stay |
 | Q12 / V8 | Per-device subject | at the walk |
 | Q1, Q2 | Probe-only; no M3b code | — |
-| Small build defaults | `--condition-from-file`; the storage API in the enabled set; condition title 30 characters `[a-z][a-z0-9]`; an eight-value setup line; the release block carried in output only | at the walk |
+| Small build defaults | `--condition-from-file`; the storage API in the enabled set; condition title 30 characters `[a-z][a-z0-9]`; an eight-value setup line; the release block carried in output only | at the walk *(2026-12-01, M3b.5: built so, with the setup line's eight values behind the tag `s1`, and seven APIs in the enabled set ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 4 and 10))* |
 | The walk's G0 approval | Billable, with a USD 5 cap like M2's | after M3b.19 |
 
 ---
@@ -1186,7 +1186,7 @@ Commit only when the operator asks.
 10. A second pending install, abandoned, with its block run against a partial setup (free IAM objects).
 11. `release`, then the teardown block pasted, then the counts back to the baseline.
 
-**Settles:**
+**Settles:** *(2026-12-01, M3b.5: and M3b.5's [inf] and [unverified] items: gcloud's `NOT_FOUND` line form; Google's words refusing an iam call while the IAM API is off, and which project's enablement a roles describe naming no project needs; that gcloud with `--quiet` refuses, rather than offering to enable, a disabled API; `--condition-from-file` reading single-quoted YAML scalars with no description; `--all` for a conditional binding; describe of a soft-deleted pool or provider, and whether a providers list names DELETED providers, each handled both ways; a pool's providers going with the pool; `signJwt` and `signBlob` acting as the account; the console labels the guide uses, and whether a display name is required; the storage condition's reach beyond buckets and objects; the flattened-policy format and an empty policy's line; and the blocks under Cloud Shell's shells and awk ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01)).)*
 - Autopilot and the node account, and its scopes;
 - `--condition-from-file`, and removing a conditional binding;
 - describe of soft-deleted objects;

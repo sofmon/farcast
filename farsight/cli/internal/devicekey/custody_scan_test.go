@@ -27,9 +27,13 @@ const farcastModule = "github.com/sofmon/farcast"
 
 // custodyImporters lists the files outside devicekey and outside tests that
 // may import it, each a slash path from the module root. Empty in M3a: only
-// tests and the walk probe import devicekey, so farcast does not link it.
-// Every file added here is reviewed under ADR 0024's custody rules.
-var custodyImporters = []string{}
+// tests and the walk probe imported devicekey. M3b.5 added setupblock's one
+// importer, which renders public bytes (role IDs, anchors' certificates, the
+// trust store, the condition and the mapping) and opens no key; nothing
+// shipped imports setupblock until M3b.13 and M3b.14, so farcast does not
+// link devicekey yet. Every file added here is reviewed under ADR 0024's
+// custody rules.
+var custodyImporters = []string{"farsight/cli/internal/setupblock/input.go"}
 
 // custodyCallers maps each watched key to the sites outside tests allowed to
 // name it, each "<file>:<function>". A key is a watched function or method,
@@ -383,8 +387,8 @@ func thisModule(t *testing.T) string {
 }
 
 // TestNothingShippedImportsDevicekey: no non-test file outside devicekey
-// imports it, but those custodyImporters lists (none in M3a), so farcast does
-// not link it. The files are parsed for their imports only.
+// imports it, but those custodyImporters lists (none in M3a; setupblock's one
+// from M3b.5, itself unwired). The files are parsed for their imports only.
 func TestNothingShippedImportsDevicekey(t *testing.T) {
 	root := thisModule(t)
 	files, err := shippedGoFiles(root)
