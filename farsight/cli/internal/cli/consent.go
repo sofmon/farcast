@@ -42,7 +42,7 @@ const consentSuffix = ", or --plan and then --confirm <digest>"
 
 // The help of the two flags.
 const (
-	planUsage    = "print the plan of what this would do, and change nothing"
+	planUsage    = "print the plan of what this would do, and change nothing in the cloud or the cluster (on the certificate route the reader's leaf may be renewed on this machine)"
 	confirmUsage = "do exactly what the plan with this digest said, refusing if it has changed"
 )
 
@@ -136,8 +136,14 @@ func (f *consentFlags) mode(yes bool) (consentMode, string, error) {
 // the instance has no reader 'reader grant' has verified (design §7.3, as
 // A23-21 words it): the command, the answer (--plan or --confirm), the
 // instance, the reader's state as 'instances' prints it, and what to do
-// from that state (readerRemedy).
-const msgPlanNeedsReader = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s, or run the command in a terminal"
+// from that state (readerRemedy). Where this machine does not open the
+// writer (ADR 0024 M3b.7, writerOpensHere: every writer route but the
+// Google-made-key route) it is msgPlanNeedsReaderOnly, which offers no run
+// in a terminal: that run opens the writer, which refuses.
+const (
+	msgPlanNeedsReader     = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s, or run the command in a terminal"
+	msgPlanNeedsReaderOnly = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s"
+)
 
 // requireGrantedReader refuses a plan that reads the cluster as the
 // instance's reader when that reader is not one 'reader grant' has verified
@@ -149,10 +155,15 @@ const msgPlanNeedsReader = "'farcast %s %s' reads the cluster as instance %q's r
 // opened, and needs no reader: m consentNone is never refused.
 //
 // The reader's state is told from the record and the presence of reader.key
-// (readerStateOf), never by opening the key; an error telling it is returned
-// as it is. A granted reader passes, and openCluster's own refusals stand for
-// it: a record that names another reader than the derived one, an unsafe
-// record, a reader.key that cannot be read.
+// (readerStateOf), never by opening the key; on the certificate route (ADR
+// 0024 M3b.7) from the record and the identity store's open and the reader
+// role's RoleState, which stat, and never OpenForRead
+// (certificateReaderState). An error telling it is returned as it is: among
+// them, for a reader on a route openRole refuses other than none (the
+// public-key route), openRole's own refusal, which names no 'reader grant'
+// or 'reader init'. A granted reader passes, and openCluster's own refusals
+// stand for it: a record that names another reader than the derived one, an
+// unsafe record, a reader.key that cannot be read.
 func requireGrantedReader(dir config.Dir, meta *config.InstanceMetadata, command string, m consentMode) error {
 	if m == consentNone {
 		return nil
@@ -166,13 +177,20 @@ func requireGrantedReader(dir config.Dir, meta *config.InstanceMetadata, command
 	if m == consentConfirm {
 		answer = "--confirm"
 	}
-	return refuse(errCredentialMissing, msgPlanNeedsReader, command, answer, name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, name))
+	msg := msgPlanNeedsReaderOnly
+	if writerOpensHere(meta) {
+		msg = msgPlanNeedsReader
+	}
+	return refuse(errCredentialMissing, msg, command, answer, name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta))
 }
 
 // ungrantedReader is the state of the instance's reader when it is not one
 // 'reader grant' has verified, as readerStateOf tells it from the record and
-// the presence of reader.key, never by opening the key; "" when it is one.
-// An error telling it is returned as it is.
+// the presence of reader.key, never by opening the key, or on the
+// certificate route from the record and the identity store's open and the
+// reader role's RoleState, stat-only, never OpenForRead
+// (certificateReaderState); "" when it is one. An error telling it is
+// returned as it is.
 func ungrantedReader(dir config.Dir, meta *config.InstanceMetadata) (string, error) {
 	state, err := readerStateOf(dir, meta.Name, meta)
 	if err != nil || state == readerGranted {
@@ -182,19 +200,40 @@ func ungrantedReader(dir config.Dir, meta *config.InstanceMetadata) (string, err
 }
 
 // readerRemedy is what the operator does about a reader in state, for the
-// instance name: the steps of 'farcast reader' that remain from there
+// instance meta records: the steps of 'farcast reader' that remain from there
 // (A23-21). A state that is not one of the four (granted needs none) is
 // given the last step's.
-func readerRemedy(state, name string) string {
-	switch state {
-	case readerNone:
-		return fmt.Sprintf("run 'farcast reader init %s', the printed Cloud Shell script, 'farcast reader record' and 'farcast reader grant'", name)
-	case readerKeyMissing:
-		return fmt.Sprintf("copy reader.key from the machine that made it, or run 'farcast reader init %s --rotate'", name)
-	case readerNotUploaded:
-		return fmt.Sprintf("run the printed Cloud Shell script, then 'farcast reader record %s --key-id <id>' and 'farcast reader grant %s'", name, name)
+//
+// On the certificate route (ADR 0024 M3b.7) key_missing names no command:
+// 'reader init', 'reader record' and --rotate each refuse that route. A
+// record that holds no reader is recorded by this machine's enrolment, from
+// M3b.14, whatever keys the store holds; otherwise the reader's keys are
+// made when this machine is enrolled, from M3b.14 and M3b.16. And where this
+// machine does not open the writer (writerOpensHere), the last step, 'reader
+// grant', which opens the writer first, is not named as a step to run: the
+// remedy says when it verifies the reader (grantRemedy).
+func readerRemedy(state string, meta *config.InstanceMetadata) string {
+	name := meta.Name
+	if state == readerKeyMissing && routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		if meta.Reader == nil {
+			return "its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14"
+		}
+		return "this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16"
 	}
-	return fmt.Sprintf("run 'farcast reader grant %s'", name)
+	opens := writerOpensHere(meta)
+	switch {
+	case state == readerNone && opens:
+		return fmt.Sprintf("run 'farcast reader init %s', the printed Cloud Shell script, 'farcast reader record' and 'farcast reader grant'", name)
+	case state == readerNone:
+		return fmt.Sprintf("run 'farcast reader init %s', the printed Cloud Shell script and 'farcast reader record'; ", name) + grantRemedy(meta)
+	case state == readerKeyMissing:
+		return fmt.Sprintf("copy reader.key from the machine that made it, or run 'farcast reader init %s --rotate'", name)
+	case state == readerNotUploaded && opens:
+		return fmt.Sprintf("run the printed Cloud Shell script, then 'farcast reader record %s --key-id <id>' and 'farcast reader grant %s'", name, name)
+	case state == readerNotUploaded:
+		return fmt.Sprintf("run the printed Cloud Shell script, then 'farcast reader record %s --key-id <id>'; ", name) + grantRemedy(meta)
+	}
+	return grantRemedy(meta)
 }
 
 // planStamp is the farcast a plan binds (design §9.3): a bundled and a

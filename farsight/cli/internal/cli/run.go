@@ -146,10 +146,18 @@ push grant, the egress credentials, storage scopes and identities it would
 mint, every document it would write, what it resets of what runs now, and
 whether the instance's spending is at its limit. Nothing but the read is
 written. Before the read is applied, the reader reads the builder's
-ServiceAccount, which the deploy plan needs. The deploy plan also reads the
-project number and the repository's IAM policy with the installer's key, in
-every mode; under --confirm with the fetch plan's digest those reads come
-after the read, which has billed, so a failure there prints no deploy plan.
+ServiceAccount, which the deploy plan needs. On the Google-made-key route
+the deploy plan also reads the project number and the repository's IAM
+policy with the installer's key, in every mode; under --confirm with the
+fetch plan's digest those reads come after the read, which has billed, so a
+failure there prints no deploy plan. With the reader on the certificate
+route (ADR 0024), its token is an mTLS exchange at Google's STS presenting
+the reader's leaf certificate, then IAM Credentials' generateAccessToken,
+before the API server; opening the reader's keys may renew its leaf in this
+machine's identity store, which changes nothing in the cloud or the cluster.
+Unless the writer is on the Google-made-key route, the deploy plan's reads
+with the installer's key are refused, having read the cluster; with the
+writer on the certificate route, until M3b.11, where the reader makes them.
 --confirm with the deploy plan's digest computes that plan again and deploys
 exactly it, asking nothing; it refuses, having written nothing, if anything
 the plan binds has changed, and, once the builds are written, if the ledger,
@@ -284,9 +292,16 @@ const msgRunYes = "running a repository builds and deploys code this machine has
 // A23-21): the instance, the reader's state as 'instances' prints it, and
 // what to do from that state (readerRemedy). The deploy plan is computed as
 // the reader, so --confirm needs one whichever digest it is given; --plan,
-// which prints the fetch plan and reads no cluster, does not.
-const msgRunNeedsReader = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s, " +
-	"or run 'farcast run' in a terminal. Nothing was written."
+// which prints the fetch plan and reads no cluster, does not. Where this
+// machine does not open the writer (ADR 0024 M3b.7, writerOpensHere: every
+// writer route but the Google-made-key route) it is msgRunNeedsReaderOnly,
+// which offers no run in a terminal: that run opens the writer, which
+// refuses.
+const (
+	msgRunNeedsReader = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s, " +
+		"or run 'farcast run' in a terminal. Nothing was written."
+	msgRunNeedsReaderOnly = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s. Nothing was written."
+)
 
 // msgFetchJobGone is --confirm's refusal of a deploy digest when the fetch
 // Job its plan read is not there (A23-47): the fetch plan is now another,
@@ -423,7 +438,6 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 // writer opened only after the comparison and its cluster checked to be the
 // one the plan read.
 func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, fb plan.Bound, given string) error {
-	name := meta.Name
 	reader := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
 	if given == pf.digest {
 		if err := confirmPlan(fb, given); err != nil {
@@ -439,7 +453,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		// The deploy plan reads the builder's ServiceAccount as the
 		// reader; a reader that may not is refused now, before the fetch
 		// Job bills, not after it (design §33, A33-22, OQ-C).
-		if _, err := readServiceAccountUID(ctx, rd, consentConfirm, name, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
+		if _, err := readServiceAccountUID(ctx, rd, consentConfirm, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
 			return fmt.Errorf("%w Nothing was written.", err)
 		}
 		cl, err := openConfirmed(ctx, env, meta, fb, c.newCluster)
@@ -451,7 +465,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		}
 		read, err := readFetch(ctx, env, rd, pf.cfg)
 		if err != nil {
-			return planRead(consentConfirm, err, name)
+			return planRead(consentConfirm, err, meta)
 		}
 		// The deploy plan is what --confirm <fetch digest> prints. Its
 		// notices are facts in it, printed by nothing else (A28-8).
@@ -476,13 +490,13 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	}
 	job := pf.cfg.Job()
 	if _, found, err := rd.JobState(ctx, pfetch.Namespace, job); err != nil {
-		return planRead(consentConfirm, fmt.Errorf("read the fetch Job %s/%s: %w", pfetch.Namespace, job, err), name)
+		return planRead(consentConfirm, fmt.Errorf("read the fetch Job %s/%s: %w", pfetch.Namespace, job, err), meta)
 	} else if !found {
 		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgFetchJobGone, pfetch.TTLSeconds/60))
 	}
 	read, err := readFetch(ctx, env, rd, pf.cfg)
 	if err != nil {
-		return planRead(consentConfirm, err, name)
+		return planRead(consentConfirm, err, meta)
 	}
 	p, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, consentConfirm, "")
 	if err != nil {
@@ -506,13 +520,20 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 // requireRunReader is run's check, under --confirm, that the instance has a
 // reader 'reader grant' has verified (A23-21): its deploy plan is computed as
 // the reader, with no fallback to the writer. It reads the record and the
-// presence of reader.key, never the key, and opens nothing.
+// presence of reader.key, never the key, and opens nothing; on the
+// certificate route (ADR 0024 M3b.7) it reads the record and the identity
+// store's open and the reader role's RoleState, stat-only, and never
+// OpenForRead (certificateReaderState), so it opens no key.
 func requireRunReader(dir config.Dir, meta *config.InstanceMetadata) error {
 	state, err := ungrantedReader(dir, meta)
 	if err != nil || state == "" {
 		return err
 	}
-	return refuse(errCredentialMissing, msgRunNeedsReader, meta.Name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta.Name))
+	msg := msgRunNeedsReaderOnly
+	if writerOpensHere(meta) {
+		msg = msgRunNeedsReader
+	}
+	return refuse(errCredentialMissing, msg, meta.Name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta))
 }
 
 // options are run's behaviour flags as both its plans bind them (A23-28,
@@ -640,8 +661,15 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 
 // msgUnmeteredNamespace is the deploy plan's block of a target namespace
 // that exists and is not metered (design §5.4, P3): the reader is bound
-// only where the kernel meters, so it could read nothing there.
-const msgUnmeteredNamespace = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
+// only where the kernel meters, so it could read nothing there. 'kernel
+// meter' opens the writer, so where this machine does not open it
+// (writerOpensHere, ADR 0024 M3b.7) the block is msgUnmeteredNamespaceOnly,
+// which says what it does and when (writerStep) instead of naming it as a
+// step to run.
+const (
+	msgUnmeteredNamespace     = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
+	msgUnmeteredNamespaceOnly = "namespace %q exists and is not metered, so its reader cannot read it; 'farcast kernel meter %s %s' meters it%s"
+)
 
 // msgRunHandOver is the notice of a deploy plan that hands new scopes to the
 // keyholder (design §9.4).
@@ -797,7 +825,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	if m != consentNone {
 		var err error
 		if uid, err = rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace); err != nil {
-			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), name)
+			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 		}
 	}
 	b := newBound("run", meta, "reader", uid)
@@ -844,16 +872,19 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	// What this deploy resets of what runs now, and whether the instance's
 	// spending is at its limit (ADR 0023 Choices 6, P1; A28-1).
 	p.live.Limit = readLimit(ctx, rd, c.now())
-	if p.live.NamespaceExists, err = namespaceExists(ctx, rd, ns, m, name); err != nil {
+	if p.live.NamespaceExists, err = namespaceExists(ctx, rd, ns, m, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.live.NamespaceExists && m != consentNone && !meteredNamespace(meta, ns) {
+		if !writerOpensHere(meta) {
+			return blocked(withKind(kindForbidden, fmt.Errorf(msgUnmeteredNamespaceOnly, ns, name, ns, writerStep(meta))))
+		}
 		return blocked(withKind(kindForbidden, fmt.Errorf(msgUnmeteredNamespace, ns, name, ns)))
 	}
-	if p.live.Apps, err = liveApps(ctx, rd, ns, p.m, p.live.Limit, p.live.NamespaceExists, m, name); err != nil {
+	if p.live.Apps, err = liveApps(ctx, rd, ns, p.m, p.live.Limit, p.live.NamespaceExists, m, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, m, name)
+	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, m, meta)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -863,7 +894,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	// document carries and its write binds (A30-40).
 	existing, rv, err := readEgressPolicyAt(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, name)
+		return p, plan.Bound{}, planRead(m, err, meta)
 	}
 	p.policyRV = rv
 	doc, credentials, err := egressPolicy(existing, ns, p.m, placeholderCredential)
@@ -929,7 +960,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		if m != consentNone && len(p.newScopes) > 0 {
 			cur, present, pinRV, invalid, err := readPin(ctx, rd)
 			if err != nil {
-				return p, plan.Bound{}, planRead(m, err, name)
+				return p, plan.Bound{}, planRead(m, err, meta)
 			}
 			p.pin = runPinPlan{cur: cur, present: present, invalid: invalid}
 			dec, err := decidePin(cur, present, pinRV, invalid, lists, false, false)
@@ -989,7 +1020,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 
 	// The push grant, after every block (A33-22): the builder's uid, then
 	// the installer key's reads.
-	builderUID, err := readServiceAccountUID(ctx, rd, m, name, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+	builderUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -1125,14 +1156,14 @@ func meteredNamespace(meta *config.InstanceMetadata, ns string) bool {
 // StatefulSets, each as <kind>/<name>, sorted. In a namespace that does not
 // exist it reads nothing, and there are none (§5.4). A failed list is an
 // error, never "none" (A28-6).
-func otherWorkloads(ctx context.Context, rd lister, ns string, m parser.Manifest, exists bool, mode consentMode, name string) ([]string, error) {
+func otherWorkloads(ctx context.Context, rd lister, ns string, m parser.Manifest, exists bool, mode consentMode, meta *config.InstanceMetadata) ([]string, error) {
 	out := []string{}
 	if !exists {
 		return out, nil
 	}
 	listed, err := rd.Workloads(ctx, ns)
 	if err != nil {
-		return nil, planRead(mode, fmt.Errorf("list the workloads in %q: %w", ns, err), name)
+		return nil, planRead(mode, fmt.Errorf("list the workloads in %q: %w", ns, err), meta)
 	}
 	declared := make(map[string]bool, len(m.Apps))
 	for _, a := range m.Apps {
@@ -1201,7 +1232,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 		if err := c.recheckPlanned(ctx, env, cl, meta, p); err != nil {
 			return err
 		}
-	} else if ok, err := c.recheck(ctx, env, cl, p.review(meta)); err != nil || !ok {
+	} else if ok, err := c.recheck(ctx, env, cl, meta, p.review(meta)); err != nil || !ok {
 		if err == nil {
 			fprintln(env.Err, "Aborted. "+msgBuildsWritten)
 		}
@@ -1329,7 +1360,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 // resourceVersion the plan read. Otherwise it refuses, plan_changed, with
 // only the builds written.
 func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster, meta *config.InstanceMetadata, p preparedDeploy) error {
-	now, err := readLive(ctx, cl, p.namespace, p.m, c.now(), consentNone, meta.Name)
+	now, err := readLive(ctx, cl, p.namespace, p.m, c.now(), consentNone, meta)
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}
@@ -2010,8 +2041,8 @@ func (c *runCommand) confirm(env *Env, rev review) (bool, error) {
 // asked again when the limit was not reached at the review and is now, or
 // when an application it may restart was not one at the review: it is told
 // which, and false is a decline. Otherwise nothing is asked again.
-func (c *runCommand) recheck(ctx context.Context, env *Env, cl liveReader, rev review) (bool, error) {
-	now, err := readLive(ctx, cl, rev.Namespace, rev.Manifest, c.now(), consentNone, rev.Instance)
+func (c *runCommand) recheck(ctx context.Context, env *Env, cl liveReader, meta *config.InstanceMetadata, rev review) (bool, error) {
+	now, err := readLive(ctx, cl, rev.Namespace, rev.Manifest, c.now(), consentNone, meta)
 	if err != nil {
 		return false, fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}

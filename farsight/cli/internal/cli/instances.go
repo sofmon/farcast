@@ -37,7 +37,9 @@ were deployed, how many keepers are enrolled, whether a reader identity is
 recorded and how far it is set up ('farcast reader'). It opens no credential,
 no kubeconfig, no CA key, no reader key and no keyring, and touches no network:
 whether the reader's key is on this machine is told from the file's presence
-alone.`)
+alone, or, for a reader on the certificate route, from the identity store's
+directories, by a stat. A record that names no identity route, which a
+farcast before M3b.7 wrote, is listed with its error.`)
 }
 
 // msgPinGCloudRetired is what 'instances pin-gcloud' says since ADR 0023 M2
@@ -85,6 +87,14 @@ func instanceEntryOf(dir config.Dir, name string) instanceEntry {
 	if err != nil {
 		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: recordError(name, err).Error()}}
 	}
+	// A record farcast does not read (ADR 0024 M3b.7): one that names no
+	// identity route, which a farcast before M3b.7 wrote, or whose identity
+	// config refuses. It is shown as an unreadable one is, with its kind,
+	// under the listing's name: the record's own name field is not checked
+	// here, and may name another instance.
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindCredentialMissing, Message: err.Error()}}
+	}
 	reader, err := readerStateOf(dir, name, meta)
 	if err != nil {
 		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: err.Error()}}
@@ -124,7 +134,24 @@ const (
 // and whether reader.key exists, which is told by a stat and never by opening
 // the file. A key file whose presence cannot be told is an error naming it
 // relative to the config directory, as an unreadable record is.
+//
+// On the certificate route (ADR 0024 M3b.7) it is certificateReaderState's:
+// told from the record and the identity store's open and the reader role's
+// RoleState, which stat, never by opening a key; there, key_missing means
+// the record holds no reader, or this machine holds no reader keys for the
+// instance. A reader on any other route openRole refuses, but none (the
+// public-key route, or the Google-made-key route, which is the writer's), is
+// no uploaded-key reader and has no state: the error is openRole's own
+// refusal of it (readerRouteRefused), which matches errCredentialMissing and
+// names no command, since 'reader init', 'reader record' and 'reader grant'
+// each refuse it too.
 func readerStateOf(dir config.Dir, name string, meta *config.InstanceMetadata) (string, error) {
+	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		return certificateReaderState(dir, name, meta)
+	}
+	if err := readerRouteRefused(name, meta); err != nil {
+		return "", err
+	}
 	if meta.Reader == nil {
 		return readerNone, nil
 	}

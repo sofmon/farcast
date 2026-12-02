@@ -316,9 +316,22 @@ var (
 	configMapsPath = "/api/v1/namespaces/" + dsdeploy.DefaultNamespace + "/configmaps"
 )
 
-// msgADCRefused is the start of openCluster's refusal of an instance
-// installed with Application Default Credentials.
-const msgADCRefused = `instance "atlas" was installed without a service-account key (Application Default Credentials)`
+// msgADCRefused is openCluster's refusal of an instance installed with
+// Application Default Credentials, its whole text (since ADR 0024 M3b.7,
+// msgInstallerKeyNone, which names no command and says nothing of what was
+// sent: a plan reaches it after the reader's reads).
+const msgADCRefused = `instance "atlas"'s record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), which farcast does not use`
+
+// refusedAsADC reports whether err's text ends with msgADCRefused whole: the
+// refusal alone, or closing the sentence that carries it (the key pin's
+// "could not be reached: ..."), so nothing may follow it.
+func refusedAsADC(err error) bool {
+	if err == nil {
+		return false
+	}
+	got := err.Error()
+	return got == msgADCRefused || strings.HasSuffix(got, ": "+msgADCRefused)
+}
 
 // The writer's sentence for a 403 (A20-9), by the 403's shape.
 const (
@@ -374,7 +387,7 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 					}
 					return
 				}
-				if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) {
+				if !errors.Is(err, errCredentialMissing) || !refusedAsADC(err) {
 					t.Fatalf("%s = %v; want openCluster's refusal of an ADC install", wc.name, err)
 				}
 				if kind := kindOf(classified(err)); kind != kindCredentialMissing {
@@ -830,7 +843,7 @@ func TestKernelMeterAndConfirmRefuseAnADCInstanceBeforeTheyRecord(t *testing.T) 
 				t.Fatal(err)
 			}
 			_, _, err = runWrite(t, dir, writeCommandNamed(t, name))
-			if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) {
+			if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused {
 				t.Fatalf("%s = %v; want the ADC install refused", name, err)
 			}
 			after, err := os.ReadFile(record)
@@ -895,7 +908,7 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 			before := treeFiles(t, string(dir))
 			env, _, errb := testEnvBoth(dir, output.ModeHuman)
 			err := cmd(env)
-			if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) {
+			if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused {
 				t.Fatalf("%s = %v; want the ADC install refused at the writer's open", name, err)
 			}
 			if opened != 0 || len(fp.ensured) != 0 {
@@ -941,7 +954,7 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 			cmd := realWriter(t, withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", digest)...))
 			env, out, errb := testEnvBoth(dir, output.ModeJSON)
 			err := cmd.Run(t.Context(), env, row.args)
-			if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) || kindOf(classified(err)) != kindCredentialMissing {
+			if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
 				t.Fatalf("%s --confirm on an ADC instance = %v; want the installer key refused, credential_missing", row, err)
 			}
 			if row.fakes.opened != opened || len(row.fakes.builder.resolved) != resolved {
@@ -972,7 +985,7 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 		cmd := realWriter(t, withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", doc.Digest)...))
 		env, out, errb := testEnvBoth(dir, output.ModeJSON)
 		err := cmd.Run(t.Context(), env, row.args)
-		if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) || kindOf(classified(err)) != kindCredentialMissing {
+		if !errors.Is(err, errCredentialMissing) || !refusedAsADC(err) || kindOf(classified(err)) != kindCredentialMissing {
 			t.Fatalf("%s --confirm on an ADC instance = %v; want the installer key refused at the writer's open, credential_missing", row, err)
 		}
 		if out.Len()+errb.Len() != 0 || row.fakes.keyholders != 0 {
@@ -1326,7 +1339,8 @@ func TestKeyPinWritesThroughTheRealPinOpener(t *testing.T) {
 	})
 	// The resourceVersion the pin is at, read as the writer before the
 	// command runs.
-	c, err := openCluster(clusterRef{Dir: dir, Meta: &config.InstanceMetadata{Name: writeName, Provider: "gke", Project: "proj-test1", Region: "us-central1", Endpoint: s.Endpoint()},
+	c, err := openCluster(clusterRef{Dir: dir, Meta: &config.InstanceMetadata{Name: writeName, Provider: "gke", Project: "proj-test1", Region: "us-central1", Endpoint: s.Endpoint(),
+		Identity: fallbackIdentity()},
 		Identity: kube.Writer, Warn: &bytes.Buffer{}})
 	if err != nil {
 		t.Fatal(err)
@@ -2753,7 +2767,7 @@ func TestPlansStillReadTheInstallerKeyForGoogle(t *testing.T) {
 				cmd := withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--plan")...)
 				env, out, _ := testEnvBoth(dir, output.ModeJSON)
 				err := cmd.Run(t.Context(), env, row.args)
-				if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) || kindOf(classified(err)) != kindCredentialMissing {
+				if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
 					t.Errorf("%s --plan on an ADC install = %v; want the installer key refused, credential_missing", row, err)
 				}
 				if row.fakes.opened != opened || out.Len() != 0 {
@@ -2783,7 +2797,7 @@ func TestPlansStillReadTheInstallerKeyForGoogle(t *testing.T) {
 				cmd := withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", zeroDigest)...)
 				env, out, errb := testEnvBoth(dir, output.ModeJSON)
 				err := cmd.Run(t.Context(), env, row.args)
-				if !errors.Is(err, errCredentialMissing) || !strings.Contains(err.Error(), msgADCRefused) || kindOf(classified(err)) != kindCredentialMissing {
+				if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
 					t.Errorf("%s on an ADC install = %v; want the installer key refused, credential_missing", row, err)
 				}
 				if row.fakes.opened != opened || out.Len()+errb.Len() != 0 {
@@ -4569,7 +4583,7 @@ func TestConfirmChecksTheWriterBeforeAnythingIrreversible(t *testing.T) {
 			realPinOpener(t)
 			r.realWriter = true
 		}, func(err error) bool {
-			return errors.Is(err, errCredentialMissing) && strings.Contains(err.Error(), msgADCRefused) && kindOf(classified(err)) == kindCredentialMissing
+			return errors.Is(err, errCredentialMissing) && refusedAsADC(err) && kindOf(classified(err)) == kindCredentialMissing
 		}},
 		{"storage key rotate/the writer's preflight refused", func(_ *testing.T, r *rotateRig) { r.writerUIDErr = errRBAC },
 			func(err error) bool {

@@ -10,11 +10,14 @@
 // crypto.Signer, and one opening function per role and purpose (read,
 // consented write, renewal, enrolment) holds the custody rules in one place.
 //
-// No command uses the package until M3b. In M3a only its own tests and the
+// No command used the package until M3b. In M3a only its own tests and the
 // walk probe (a test file) imported it. From M3b.6 farcast links it, through
 // cli's enrolment verification (cli/enrolverify.go), which opens no key and
 // which no command calls yet; setupblock's input.go (M3b.5) imports it too,
-// and nothing shipped imports setupblock yet.
+// and nothing shipped imports setupblock yet. From M3b.7 cli's role opener
+// (cli/identity.go) imports it: every read command and every plan opens the
+// reader on the certificate route through it, with Open, RoleState (the
+// reader's, a stat) and OpenForRead alone.
 //
 // Its custody checks read mode bits only. An access control list can let
 // another account read a 0600 key, and the package does not read ACLs: the

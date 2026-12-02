@@ -236,6 +236,9 @@ func (c *keeperEnrollCommand) Run(_ context.Context, env *Env, args []string) er
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
+	}
 	if meta.Carrier == nil || meta.Carrier.Endpoint == "" {
 		return fmt.Errorf("instance %q has no tunnel, so a keeper would have nothing to dial; run 'farcast connect %s'", name, name)
 	}
@@ -465,6 +468,11 @@ func keeperRecords(env *Env) (map[string][]config.Keeper, error) {
 		m, err := env.ConfigDir.LoadInstanceMetadata(in)
 		if errors.Is(err, config.ErrNoInstanceRecord) {
 			continue
+		}
+		if err == nil {
+			// A record farcast does not read (ADR 0024 M3b.7) is one that
+			// will not load.
+			err = checkRecordIdentity(in, m)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot check the key against %s's records (%v); nothing was issued", in, err)
@@ -1269,7 +1277,9 @@ func (*keeperStatusCommand) Run(_ context.Context, env *Env, args []string) erro
 	fleet := map[string][]config.Keeper{}
 	if instances, err := env.ConfigDir.ListInstances(); err == nil {
 		for _, in := range instances {
-			if meta, err := env.ConfigDir.LoadInstanceMetadata(in); err == nil && len(meta.Keepers) > 0 {
+			// A record that will not load, or that farcast does not read
+			// (ADR 0024 M3b.7), adds no rows.
+			if meta, err := env.ConfigDir.LoadInstanceMetadata(in); err == nil && checkRecordIdentity(in, meta) == nil && len(meta.Keepers) > 0 {
 				fleet[in] = meta.Keepers
 			}
 		}
@@ -1598,6 +1608,9 @@ func (c *keeperRevokeCommand) Run(_ context.Context, env *Env, args []string) er
 	meta, err := env.ConfigDir.LoadInstanceMetadata(name)
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
+	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
 	}
 	var found *config.Keeper
 	for i := range meta.Keepers {

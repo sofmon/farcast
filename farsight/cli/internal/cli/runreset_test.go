@@ -839,7 +839,7 @@ func TestAnAppsFailedReadIsUnknownExceptAPlansRefusal(t *testing.T) {
 	deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128)})
 	f.deployErrs = map[string]error{"my-platform/web": refused}
 
-	apps, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, consentNone, "p43")
+	apps, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, consentNone, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,7 +847,7 @@ func TestAnAppsFailedReadIsUnknownExceptAPlansRefusal(t *testing.T) {
 		t.Errorf("states %q (%v) and %q (%v), want no reset and unknown (forbidden)", apps[0].state(), apps[0].Err, apps[1].state(), apps[1].Err)
 	}
 	for _, mode := range []consentMode{consentPlan, consentConfirm} {
-		_, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, mode, "p43")
+		_, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, mode, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
 		var reader *readerPhaseError
 		if !errors.As(err, &reader) || !errors.Is(err, tkube.ErrForbidden) ||
 			strings.Count(err.Error(), "run 'farcast reader grant p43'") != 1 {

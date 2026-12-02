@@ -37,6 +37,11 @@ type clusterRef struct {
 	// Only readerGrantCommand.newReader's default sets it, for reader grant's
 	// own verifying read and reviews (§7.2).
 	Verifying bool
+	// Purpose is what a reader is opened for, when it is neither a read
+	// command's read nor reader grant's verification: openReader sets
+	// purposePlan. It is recorded by the identity seam's log in tests and
+	// decides nothing else (ADR 0024 M3b.7, purposeOf).
+	Purpose rolePurpose
 }
 
 // refusal is an error whose text is exactly its message and which matches
@@ -58,11 +63,111 @@ func refuse(sentinel error, format string, a ...any) error {
 // given (ADR 0023 M2.4, A18-8). Every file a command touches is under the name
 // given, and openCluster builds its paths and its messages from the recorded
 // one, so the two must be the same before either is used.
+//
+// Since ADR 0024 M3b.7 it is also where a loaded record's identity is
+// gated (checkRecordIdentity): a record that names no identity route, or
+// whose identity config refuses, is refused before the command uses it.
 func recordNamed(meta *config.InstanceMetadata, name string) error {
 	if meta.Name != name {
 		return refuse(errCredentialMissing, "instance %q's record names the instance %q; farcast renders nothing from it", name, meta.Name)
 	}
+	return checkRecordIdentity(name, meta)
+}
+
+// The refusals of a record's identity and of the installer's key for
+// Google (ADR 0024 M3b.7). None names a command: an instance an earlier
+// farcast wrote is not supported, and no command would make its record one
+// farcast reads. The refusals of the installer's key say nothing of what was
+// sent, only that the key was not read or not used: they are reached after
+// a plan's reads as the reader and after reconnect's read through the
+// tunnel, as well as before anything is sent (release, the storage commands,
+// toolchain). msgInstallerKeyNone is reached only with the writer on the
+// Google-made-key route: googleAPIRefused refuses every other first.
+const (
+	msgNoIdentityRoute  = "instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent"
+	msgIdentityRefused  = "instance %q's record of its identity is refused (%v); nothing was sent"
+	msgGoogleFromM3b9   = "instance %q's Google API calls on the certificate route are not made before M3b.9; the installer's key was not read"
+	msgInstallerKeyNone = "instance %q's record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), " +
+		"which farcast does not use"
+	msgGoogleUploadedKey  = "instance %q's Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read"
+	msgGooglePublicKey    = "instance %q's Google API calls on the public-key route are not made before M3b.18; the installer's key was not read"
+	msgGoogleNoWriter     = "instance %q's record names no writer on this machine, so its Google API calls are not made with the installer's key; the installer's key was not read"
+	msgGoogleRouteNotMade = "instance %q's Google API calls on the %s route are not ones farcast makes; the installer's key was not read"
+)
+
+// checkRecordIdentity refuses a loaded record whose identity farcast does
+// not read (ADR 0024 M3b.7): one that names no identity route, which a
+// farcast before M3b.7 wrote, and one config.CheckedIdentity refuses, in its
+// words, which name the field and never the value. Both are
+// errCredentialMissing, and both quote name, the instance the operator
+// gave, never the record's own name field, which is not checked here and
+// may name another instance. Every command that loads a record calls it,
+// through recordNamed or beside it, and so do openCluster's step 1 and
+// openRole, which have no name but the recorded one; it is not in
+// config.LoadInstanceMetadata, which the record's own writers use.
+func checkRecordIdentity(name string, meta *config.InstanceMetadata) error {
+	if meta == nil {
+		return errors.New("cli: checkRecordIdentity needs the instance's record")
+	}
+	if _, err := config.CheckedIdentity(meta); err != nil {
+		return identityRecordRefused(name, err)
+	}
 	return nil
+}
+
+// identityRecordRefused is err, from config.CheckedIdentity or
+// config.ServiceAccountEmail, as the instance's refusal: msgNoIdentityRoute
+// for config.ErrNoIdentity, and otherwise msgIdentityRefused with config's
+// words, which name the field or the shape and never a value.
+func identityRecordRefused(name string, err error) error {
+	if errors.Is(err, config.ErrNoIdentity) {
+		return refuse(errCredentialMissing, msgNoIdentityRoute, name)
+	}
+	return refuse(errCredentialMissing, msgIdentityRefused, name, err)
+}
+
+// googleAPIRefused refuses a call to Google's APIs the installer's key
+// would make (ADR 0024 M3b.7) unless the record names this machine's writer
+// on the Google-made-key route, the one writer route M3b.7 opens; every
+// other is refused, kind credential_missing, before credentials.yaml is
+// read:
+//   - the certificate route (msgGoogleFromM3b9): the registry's and
+//     planck's writes are made as the writer from M3b.9, storage's,
+//     secrets' and release's from M3b.10, and the plans' Google reads and
+//     storage's reads as the reader from M3b.11 (design D5);
+//   - the uploaded-key route, which opens from M3b.17, and the public-key
+//     route, from M3b.18;
+//   - none, or no writer entry: this machine's record names no writer;
+//   - any other route, which CheckedIdentity leaves no record naming.
+//
+// Every path that loads the installer's key for Google calls it first
+// (loadGoogleKey, release, toolchain's registry, the storage commands).
+func googleAPIRefused(name string, meta *config.InstanceMetadata) error {
+	switch route := routeOf(meta, config.RoleWriter); route {
+	case config.RouteGoogleMadeKey:
+		return nil
+	case config.RouteCertificate:
+		return refuse(errCredentialMissing, msgGoogleFromM3b9, name)
+	case config.RouteUploadedKey:
+		return refuse(errCredentialMissing, msgGoogleUploadedKey, name)
+	case config.RoutePublicKey:
+		return refuse(errCredentialMissing, msgGooglePublicKey, name)
+	case config.RouteNone:
+		return refuse(errCredentialMissing, msgGoogleNoWriter, name)
+	default:
+		return refuse(errCredentialMissing, msgGoogleRouteNotMade, name, route)
+	}
+}
+
+// loadGoogleKey is loadInstallerKey for a call to Google's APIs, the
+// registry's, the project number's and the IAM policies' reads: refused
+// first unless the writer is on the Google-made-key route
+// (googleAPIRefused), before credentials.yaml is read.
+func loadGoogleKey(dir config.Dir, name string, meta *config.InstanceMetadata) (*config.InstanceCredentials, error) {
+	if err := googleAPIRefused(name, meta); err != nil {
+		return nil, err
+	}
+	return loadInstallerKey(dir, name)
 }
 
 // openCluster is the one place an instance's cluster client is built (ADR
@@ -71,22 +176,31 @@ func recordNamed(meta *config.InstanceMetadata, name string) error {
 //  1. the record must name an endpoint; for the reader, the record's values
 //     must then pass checkedReader, and for the writer its name must pass
 //     validateInstanceName, before any path is built from them or any of
-//     them is printed (A18-8, A20-8);
+//     them is printed (A18-8, A20-8); and the record must name its identity
+//     routes, in a shape config accepts (checkRecordIdentity, ADR 0024
+//     M3b.7);
 //  2. cluster-ca.crt is read, if it exists; one that exists and cannot be
 //     read is refused as the endpoint;
 //  3. the endpoint is classified against the region and that CA
 //     (kube.ParseEndpoint), refusing anything the endpoint rule does not
 //     accept;
-//  4. the identity's credential is loaded: for the reader, only once the
-//     record names the reader farcast derives for this instance, its key is
-//     uploaded, and 'reader grant' has verified it read-only (unless
-//     r.Verifying), and then reader.key; for the writer, the installer's
-//     service-account key in credentials.yaml (writerCredential);
+//  4. the identity's credential comes from openRole, on the route the
+//     record names for the role (ADR 0024 M3b.7): for the reader on the
+//     uploaded-key route, only once the record names the reader farcast
+//     derives for this instance, its key is uploaded, and 'reader grant'
+//     has verified it read-only (unless r.Verifying), and then reader.key;
+//     on the certificate route, once the record names the reader's account
+//     and 'reader grant' has verified it, this machine's reader keys, as a
+//     federated credential; for the writer on the Google-made-key route, the
+//     installer's service-account key in credentials.yaml, and on the
+//     certificate route a refusal until M3b.8;
 //  5. cluster.Open pairs the endpoint and the credential and builds the
 //     client. Nothing is sent before a method is called.
 //
 // Every refusal before step 5 sends nothing. Everything the writer does, its
-// Apply included, runs in-process as the installer's key.
+// Apply included, runs in-process as the installer's key. On the certificate
+// route the reader's first call exchanges its leaf at Google's STS, then
+// impersonates its account at IAM Credentials, before the API server.
 func openCluster(r clusterRef) (*cluster.Client, error) {
 	if r.Meta == nil {
 		return nil, errors.New("cli: openCluster needs the instance's record")
@@ -115,6 +229,9 @@ func openCluster(r clusterRef) (*cluster.Client, error) {
 			return nil, refuse(errCredentialMissing, msgUnsafeRecord, name, "name", name)
 		}
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return nil, err
+	}
 	// 2.
 	ca, ok, err := r.Dir.LoadClusterCA(name)
 	if err != nil {
@@ -129,38 +246,19 @@ func openCluster(r clusterRef) (*cluster.Client, error) {
 		return nil, err
 	}
 	// 4.
-	var cred kube.Credential
-	switch r.Identity {
-	case kube.Reader:
-		if cred, err = readerCredential(r, ep); err != nil {
-			return nil, err
-		}
-	case kube.Writer:
-		if cred, err = writerCredential(r); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("cli: %q is not one of an instance's identities", r.Identity)
+	cred, err := openRoleAt(r, ep.Mode, purposeOf(r))
+	if err != nil {
+		return nil, err
 	}
 	// 5.
 	return cluster.Open(kube.Config{Endpoint: ep, Credential: cred, Identity: r.Identity}, r.Warn)
 }
 
-// writerCredential is openCluster's step 4 for the writer: the installer's
-// service-account key from credentials.yaml (design §3.5, A20-8), read by
-// loadInstallerKey. A key that is not a service-account key keeps kube's
-// text, which names the field and never its value. Each refusal matches
-// errCredentialMissing and sends nothing.
+// writerCredential is the writer's credential, as openCluster's step 4
+// opens it: openRole for kube.Writer. The walk probes call it.
 func writerCredential(r clusterRef) (kube.Credential, error) {
-	creds, err := loadInstallerKey(r.Dir, r.Meta.Name)
-	if err != nil {
-		return kube.Credential{}, err
-	}
-	cred, err := kube.ParseServiceAccountJSON([]byte(creds.ServiceAccountKey))
-	if err != nil {
-		return kube.Credential{}, refuse(errCredentialMissing, "%s", err)
-	}
-	return cred, nil
+	r.Identity, r.Verifying = kube.Writer, false
+	return openRole(r, purposeWrite)
 }
 
 // loadInstallerKey reads the installer's service-account key from the
@@ -175,18 +273,16 @@ func writerCredential(r clusterRef) (kube.Credential, error) {
 // config.ErrNoServiceAccountKey), are each refused with
 // errCredentialMissing, before anything is opened with the key.
 //
-// The blank key's text is kept as it was at ADR 0024 M3b.2 (its decision
-// 3), though the 'farcast release' it names now refuses such an instance at
-// the same load; the M3b plan's M3b.7 replaces it with a refusal that names
-// no command that would itself refuse.
+// Since ADR 0024 M3b.7 the blank key's refusal names no command: the
+// 'farcast release' it named until then refuses such an instance at the
+// same load (msgInstallerKeyNone).
 func loadInstallerKey(dir config.Dir, name string) (*config.InstanceCredentials, error) {
 	creds, err := dir.LoadInstanceCredentials(name)
 	if err != nil {
 		var pe *fs.PathError
 		switch {
 		case errors.Is(err, config.ErrNoServiceAccountKey):
-			return nil, refuse(errCredentialMissing, "instance %q was installed without a service-account key (Application Default Credentials), "+
-				"which farcast no longer uses for its cluster (ADR 0023 M2); release it ('farcast release %s') and install a new instance with --credentials", name, name)
+			return nil, refuse(errCredentialMissing, msgInstallerKeyNone, name)
 		case errors.Is(err, fs.ErrNotExist):
 			return nil, refuse(errCredentialMissing, "instances/%s/credentials.yaml is missing; this machine holds no installer key for instance %q; nothing was sent", name, name)
 		case errors.As(err, &pe):
@@ -202,36 +298,12 @@ func loadInstallerKey(dir config.Dir, name string) (*config.InstanceCredentials,
 	return creds, nil
 }
 
-// readerCredential is openCluster's step 4 for the reader.
+// readerCredential is the reader's credential, as openCluster's step 4
+// opens it against ep: openRole for kube.Reader, on the route the record
+// names. The walk probes call it.
 func readerCredential(r clusterRef, ep kube.Endpoint) (kube.Credential, error) {
-	meta := r.Meta
-	name := meta.Name
-	if meta.Reader == nil {
-		return kube.Credential{}, refuse(errCredentialMissing, "instance %q has no reader identity; run 'farcast reader init %s'", name, name)
-	}
-	// A certificate uploaded to the installer's account, or a hand-edited
-	// email, never makes a "reader" read an admin read.
-	if derived, ok := derivedReader(meta.Reader.Email, name, meta.Project, ep.Mode); !ok {
-		return kube.Credential{}, refuse(errCredentialMissing, "instance %q records the reader %q, which is not the reader farcast derives for it (%s); nothing was sent", name, meta.Reader.Email, derived)
-	}
-	if meta.Reader.KeyID == "" {
-		return kube.Credential{}, refuse(errCredentialMissing, "instance %q's reader key is not yet uploaded; run the printed Cloud Shell script, then 'farcast reader record %s --key-id <id>'", name, name)
-	}
-	// A reader whose read-only check failed, or never ran, reads nothing: an
-	// IAM role stronger than clusterViewer, edited into the paste, would
-	// otherwise read with write rights. Only reader grant's own verifying
-	// read and reviews open it unverified.
-	if meta.Reader.GrantedAt.IsZero() && !r.Verifying {
-		return kube.Credential{}, refuse(errCredentialMissing, "instance %q's reader has not been verified read-only; run 'farcast reader grant %s'", name, name)
-	}
-	key, err := r.Dir.LoadReaderKey(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return kube.Credential{}, refuse(errCredentialMissing, "instances/%s/reader.key is missing; run 'farcast reader init %s --rotate'", name, name)
-	}
-	if err != nil {
-		return kube.Credential{}, err
-	}
-	return kube.Credential{Email: meta.Reader.Email, PrivateKeyID: meta.Reader.KeyID, PrivateKeyPEM: key}, nil
+	r.Identity = kube.Reader
+	return openRoleAt(r, ep.Mode, purposeOf(r))
 }
 
 // loopbackReaderDomain is the pattern of a loopback (test) reader's email
@@ -267,19 +339,26 @@ func derivedReader(email, name, project string, mode kube.Mode) (derived string,
 const msgReaderIAMRefused = "the cluster's endpoint refused the identity (IAM); if the reader was just set up, IAM changes can take 7 minutes or longer, otherwise check the Cloud Shell step"
 
 // readerRefused is err with one sentence appended when the cluster refused
-// the instance's reader (403, tkube.ErrForbidden; design §8.1, A18-10): an
-// RBAC refusal, a 403 whose body is a Kubernetes Status, says to run 'farcast
-// reader grant'; any other 403 is the endpoint's IAM. Every other error, nil
-// included, is returned as it is, and the result still matches everything err
-// did. Only the read commands and readerPhase, for a plan's reads, call it,
-// which read as the reader and know the instance's name; a writer's 403 is
-// writerRefused's.
-func readerRefused(err error, name string) error {
+// the reader of the instance meta records (403, tkube.ErrForbidden; design
+// §8.1, A18-10): an RBAC refusal, a 403 whose body is a Kubernetes Status,
+// says what 'farcast reader grant' does for it: run it, where this machine
+// opens the writer, which it opens first; otherwise that it binds the
+// reader again, and when (writerStep, ADR 0024 M3b.7). The reader that met
+// the 403 was verified already (openRole refuses one that was not), so it
+// is the reader's binding that reader grant applies again. Any other 403 is
+// the endpoint's IAM. Every other error, nil included, is returned as it
+// is, and the result still matches everything err did. Only the read
+// commands and readerPhase, for a plan's reads, call it, which read as the
+// reader and hold the instance's record; a writer's 403 is writerRefused's.
+func readerRefused(err error, meta *config.InstanceMetadata) error {
 	if !errors.Is(err, tkube.ErrForbidden) {
 		return err
 	}
 	if forbiddenByRBAC(err) {
-		return fmt.Errorf("%w; run 'farcast reader grant %s'", err, name)
+		if !writerOpensHere(meta) {
+			return fmt.Errorf("%w; 'farcast reader grant %s' binds the reader again%s", err, meta.Name, writerStep(meta))
+		}
+		return fmt.Errorf("%w; run 'farcast reader grant %s'", err, meta.Name)
 	}
 	return fmt.Errorf("%w; %s", err, msgReaderIAMRefused)
 }
@@ -294,28 +373,29 @@ type readerPhaseError struct{ err error }
 func (e *readerPhaseError) Error() string { return e.err.Error() }
 func (e *readerPhaseError) Unwrap() error { return e.err }
 
-// readerPhase is err, an error a plan's read as instance name's reader
-// returned, marked as the reader's (A23-22): readerRefused's sentence for a
-// 403, which names 'farcast reader grant' or the endpoint's IAM, and never
-// the installer's account, which writerRefused would otherwise append. nil
-// is returned as nil.
-func readerPhase(err error, name string) error {
+// readerPhase is err, an error a plan's read as the reader of the instance
+// meta records returned, marked as the reader's (A23-22): readerRefused's
+// sentence for a 403, which names 'farcast reader grant' or the endpoint's
+// IAM, and never the installer's account, which writerRefused would
+// otherwise append. nil is returned as nil.
+func readerPhase(err error, meta *config.InstanceMetadata) error {
 	if err == nil {
 		return nil
 	}
-	return &readerPhaseError{readerRefused(err, name)}
+	return &readerPhaseError{readerRefused(err, meta)}
 }
 
 // planRead is the error a plan read in mode m returned, as its command
 // reports it (A23-22): under --plan and --confirm the plan reads as the
-// reader, and the error is readerPhase's; an interactive or --yes run's plan
-// reads as the writer it opened, and the error is returned as it is, for
-// writerRefused to say whose it was.
-func planRead(m consentMode, err error, name string) error {
+// reader of the instance meta records, and the error is readerPhase's; an
+// interactive or --yes run's plan reads as the writer it opened, and the
+// error is returned as it is, for writerRefused to say whose it was. meta
+// is not used then, and a writer's best-effort read may pass nil.
+func planRead(m consentMode, err error, meta *config.InstanceMetadata) error {
 	if m == consentNone {
 		return err
 	}
-	return readerPhase(err, name)
+	return readerPhase(err, meta)
 }
 
 // writerRefused is err with one sentence appended when the cluster refused
@@ -349,16 +429,23 @@ func writerRefused(err error, meta *config.InstanceMetadata) error {
 // reader is bound in farcast-system and the namespaces this machine records
 // as metered only (P3), so for an RBAC 403 in any other namespace 'reader
 // grant' binds nothing; 'kernel meter', which meters it and binds the reader
-// beside the kernel once 'reader grant' recorded its scope, does. A recorded
-// namespace refused by RBAC lost or never got its binding, which 'reader
-// grant' applies again, and any other 403 is the endpoint's IAM, whatever
-// the namespace: both are readerRefused's.
+// beside the kernel once 'reader grant' recorded its scope, does. 'kernel
+// meter' opens the writer, so where this machine does not open it
+// (writerOpensHere, ADR 0024 M3b.7) the sentence says what it does and when
+// (writerStep) instead of naming it as a step to run. A recorded namespace
+// refused by RBAC lost or never got its binding, which 'reader grant'
+// applies again, and any other 403 is the endpoint's IAM, whatever the
+// namespace: both are readerRefused's.
 func namespaceRefused(err error, name, ns string, meta *config.InstanceMetadata) error {
 	if forbiddenByRBAC(err) && (meta.Kernel == nil || !slices.Contains(meta.Kernel.Namespaces, ns)) {
+		if !writerOpensHere(meta) {
+			return fmt.Errorf("%w; the reader may read only farcast-system and the namespaces this machine records as metered: "+
+				"'farcast kernel meter %s %s' meters %s and binds the reader there%s", err, name, ns, ns, writerStep(meta))
+		}
 		return fmt.Errorf("%w; the reader may read only farcast-system and the namespaces this machine records as metered: "+
 			"run 'farcast kernel meter %s %s', which meters %s and binds the reader there", err, name, ns, ns)
 	}
-	return readerRefused(err, name)
+	return readerRefused(err, meta)
 }
 
 // forbiddenByRBAC reports whether any error in err's tree is a 403 whose body

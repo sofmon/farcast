@@ -452,6 +452,11 @@ no fallback to the installer's account); without one it reads no cluster. A
 keyring that lacks a key the pin requires is a block: the plan says so, and
 its --confirm refuses it. Which keyholder replicas take the new keys is
 decided when the rotation runs, outside the plan.
+On the certificate route (ADR 0024) the reader's token is an mTLS
+exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having minted nothing, if anything it binds has changed since:
@@ -730,11 +735,11 @@ func (c *keyRotateCommand) plan(ctx context.Context, meta *config.InstanceMetada
 	if p.reads {
 		cur, present, read, invalid, err := readPin(ctx, rd)
 		if err != nil {
-			return p, plan.Bound{}, planRead(m, err, name)
+			return p, plan.Bound{}, planRead(m, err, meta)
 		}
 		uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 		if err != nil {
-			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), name)
+			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 		}
 		b = newBound("storage key rotate", meta, "reader", uid)
 		if present && invalid == nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/manifest/parser"
 	"github.com/sofmon/farcast/planck/translate"
@@ -268,12 +269,12 @@ type liveReader interface {
 // application unknown, with the failure's kind, so the gate fails closed on
 // it; the exception is a reader's 403 under --plan or --confirm, which is
 // the plan's read error (planRead) and refuses the plan.
-func readApps(ctx context.Context, rd liveReader, ns string, m parser.Manifest, lim limitState, mode consentMode, name string) ([]appState, error) {
+func readApps(ctx context.Context, rd liveReader, ns string, m parser.Manifest, lim limitState, mode consentMode, meta *config.InstanceMetadata) ([]appState, error) {
 	apps := make([]appState, 0, len(m.Apps))
 	for _, app := range m.Apps {
 		st, err := rd.DeploymentState(ctx, ns, app.Name)
 		if err != nil && mode != consentNone && errors.Is(err, tkube.ErrForbidden) {
-			return nil, planRead(mode, err, name)
+			return nil, planRead(mode, err, meta)
 		}
 		apps = append(apps, classifyApp(ns, app.Name, st, err, lim))
 	}
@@ -294,13 +295,13 @@ type runLive struct {
 // namespace exists, each application in it (A23-47's order). The deploy
 // plan reads the same three, in the same order, with its block between the
 // second and the third (A28-8).
-func readLive(ctx context.Context, rd liveReader, ns string, m parser.Manifest, now time.Time, mode consentMode, name string) (runLive, error) {
+func readLive(ctx context.Context, rd liveReader, ns string, m parser.Manifest, now time.Time, mode consentMode, meta *config.InstanceMetadata) (runLive, error) {
 	live := runLive{Limit: readLimit(ctx, rd, now)}
 	var err error
-	if live.NamespaceExists, err = namespaceExists(ctx, rd, ns, mode, name); err != nil {
+	if live.NamespaceExists, err = namespaceExists(ctx, rd, ns, mode, meta); err != nil {
 		return runLive{}, err
 	}
-	if live.Apps, err = liveApps(ctx, rd, ns, m, live.Limit, live.NamespaceExists, mode, name); err != nil {
+	if live.Apps, err = liveApps(ctx, rd, ns, m, live.Limit, live.NamespaceExists, mode, meta); err != nil {
 		return runLive{}, err
 	}
 	return live, nil
@@ -310,10 +311,10 @@ func readLive(ctx context.Context, rd liveReader, ns string, m parser.Manifest, 
 // cluster. A namespace list that fails is an error, never "the namespace is
 // absent": that would read every application as new and open the gate
 // (A28-6).
-func namespaceExists(ctx context.Context, rd liveReader, ns string, mode consentMode, name string) (bool, error) {
+func namespaceExists(ctx context.Context, rd liveReader, ns string, mode consentMode, meta *config.InstanceMetadata) (bool, error) {
 	all, err := rd.Namespaces(ctx)
 	if err != nil {
-		return false, planRead(mode, fmt.Errorf("list the cluster's namespaces: %w", err), name)
+		return false, planRead(mode, fmt.Errorf("list the cluster's namespaces: %w", err), meta)
 	}
 	return slices.Contains(all, ns), nil
 }
@@ -321,9 +322,9 @@ func namespaceExists(ctx context.Context, rd liveReader, ns string, mode consent
 // liveApps is each of the manifest's applications in namespace ns, in
 // manifest order: read when ns exists (readApps), and each absent, read
 // nowhere, when it does not (§5.4).
-func liveApps(ctx context.Context, rd liveReader, ns string, m parser.Manifest, lim limitState, exists bool, mode consentMode, name string) ([]appState, error) {
+func liveApps(ctx context.Context, rd liveReader, ns string, m parser.Manifest, lim limitState, exists bool, mode consentMode, meta *config.InstanceMetadata) ([]appState, error) {
 	if exists {
-		return readApps(ctx, rd, ns, m, lim, mode, name)
+		return readApps(ctx, rd, ns, m, lim, mode, meta)
 	}
 	apps := make([]appState, 0, len(m.Apps))
 	for _, app := range m.Apps {

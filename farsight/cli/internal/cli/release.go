@@ -109,6 +109,16 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
+	}
+	// ADR 0024 M3b.7: release reaches Google with the installer's key, only
+	// with the writer on the Google-made-key route (googleAPIRefused); on
+	// the certificate route release's calls are made as the writer from
+	// M3b.10.
+	if err := googleAPIRefused(name, meta); err != nil {
+		return err
+	}
 	creds, err := env.ConfigDir.LoadInstanceCredentials(name)
 	if err != nil {
 		return fmt.Errorf("load credentials for %q: %w", name, err)
@@ -259,15 +269,27 @@ type releaseReader struct {
 	// every value single-quoted.
 	CloudShell []string `json:"cloud_shell,omitempty"`
 	// Unprintable is said instead of Email and CloudShell when checkedReader
-	// refuses the record. release never refuses on it.
+	// refuses the record, or when the reader is on the certificate route
+	// (msgReaderOnCertificateRoute). release never refuses on it.
 	Unprintable string `json:"unprintable,omitempty"`
 
 	project string // for the human rendering of the binding command
 }
 
+// msgReaderOnCertificateRoute is what release says of a reader on the
+// certificate route (ADR 0024 M3b.7): its account, its pool and its
+// providers stay in Google, and the teardown that removes them is printed
+// from M3b.13. It names no drawn ID and no email.
+const msgReaderOnCertificateRoute = "instance %q's reader on the certificate route, with its account, its pool and its providers, stays in Google; release prints their teardown from M3b.13"
+
 // releaseReaderOf is what release says about the instance's reader, or nil
-// when none is recorded.
+// when none is recorded. A reader on the certificate route is said in
+// msgReaderOnCertificateRoute's words, never as M2's two Cloud Shell lines,
+// which would name its drawn account and leave its pool and providers.
 func releaseReaderOf(name string, meta *config.InstanceMetadata) *releaseReader {
+	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		return &releaseReader{Unprintable: fmt.Sprintf(msgReaderOnCertificateRoute, name)}
+	}
 	if meta.Reader == nil {
 		return nil
 	}

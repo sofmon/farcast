@@ -42,6 +42,7 @@ func recordInstance(t *testing.T, dir config.Dir, name, provider string) {
 			Location:   "us-central1",
 		},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatalf("SaveInstanceMetadata: %v", err)
 	}

@@ -140,6 +140,14 @@ func (c *readerInitCommand) Run(_ context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
+	// ADR 0024 M3b.7: a reader on the certificate route has its keys in the
+	// identity store, made when this machine was enrolled; an uploaded key
+	// is the fallback route, which this command makes, and it never replaces
+	// the certificate route's reader, or one on any other route but none
+	// (uploadedKeyReaderRefused).
+	if err := uploadedKeyReaderRefused(meta, name, "reader init makes an uploaded key"); err != nil {
+		return err
+	}
 	_, email, _, err := checkedReader(meta)
 	if err != nil {
 		return err
@@ -174,6 +182,9 @@ func (c *readerInitCommand) Run(_ context.Context, env *Env, args []string) erro
 			if m.Reader != nil {
 				return fmt.Errorf("instance %q's reader was recorded by another command while this one ran; run 'farcast reader init %s' again", name, name)
 			}
+			if err := setReaderUploadedKey(m); err != nil {
+				return err
+			}
 			m.Reader = &config.Reader{Email: email}
 			m.UpdatedAt = now().UTC()
 			return nil
@@ -202,6 +213,76 @@ func (c *readerInitCommand) Run(_ context.Context, env *Env, args []string) erro
 	return printReaderScript(env, name, meta, readerScriptInit)
 }
 
+// uploadedKeyReaderRefused is reader init's and reader record's refusal of
+// a record whose reader is on a route other than none and uploaded_key, the
+// fallback route each of them writes (ADR 0024 M3b.7), met right after the
+// record is loaded and before either writes anything, a key or the record:
+// the certificate route's reader has its keys in the identity store, and
+// one on the public-key route, or on the Google-made-key route, which is
+// the writer's, is no uploaded-key reader, and is never moved onto that
+// route. does is what the command does, which the refusal names after the
+// reader's route, in words (routeWords); it names no ID and no email. Each
+// is errCredentialMissing; the certificate route's keeps its words from
+// before (the fallback route, nothing was changed), and the others name the
+// uploaded-key route, since the public-key route is a fallback route too,
+// and say nothing was written.
+func uploadedKeyReaderRefused(meta *config.InstanceMetadata, name, does string) error {
+	switch route := routeOf(meta, config.RoleReader); route {
+	case config.RouteNone, config.RouteUploadedKey:
+		return nil
+	case config.RouteCertificate:
+		return refuse(errCredentialMissing, "instance %q's reader is on the certificate route; %s, the fallback route; nothing was changed", name, does)
+	default:
+		return refuse(errCredentialMissing, "instance %q's reader is on the %s route; %s, for the uploaded-key route; nothing was written", name, routeWords(route), does)
+	}
+}
+
+// routeWords is a route as a sentence names it before the word "route"
+// (public-key, Google-made-key); a route config does not know, which a
+// record config checked never holds, is quoted.
+func routeWords(route config.Route) string {
+	switch route {
+	case config.RouteCertificate:
+		return "certificate"
+	case config.RoutePublicKey:
+		return "public-key"
+	case config.RouteUploadedKey:
+		return "uploaded-key"
+	case config.RouteGoogleMadeKey:
+		return "Google-made-key"
+	case config.RouteNone:
+		return "none"
+	}
+	return fmt.Sprintf("%q", string(route))
+}
+
+// setReaderUploadedKey names the reader's route in m as fallback 2,
+// uploaded_key (ADR 0024 M3b.7), replacing the none 'farcast install'
+// recorded, and keeping every other role's route. A reader another command
+// put on any route but none and uploaded_key while this one ran is refused,
+// and never replaced, kind credential_missing on every route, as
+// uploadedKeyReaderRefused's refusal of the same reader met before the
+// write is: the certificate route in the words it had before, any other
+// naming the route (routeWords); reader init and reader record refused a
+// record that named one before they wrote anything
+// (uploadedKeyReaderRefused). A record whose identity is missing gains one
+// naming the reader alone; recordNamed refused such a record before any
+// command reached here.
+func setReaderUploadedKey(m *config.InstanceMetadata) error {
+	switch route := routeOf(m, config.RoleReader); route {
+	case config.RouteNone, config.RouteUploadedKey:
+	case config.RouteCertificate:
+		return refuse(errCredentialMissing, "instance %q's reader was put on the certificate route by another command while this one ran", m.Name)
+	default:
+		return refuse(errCredentialMissing, "instance %q's reader was put on the %s route by another command while this one ran", m.Name, routeWords(route))
+	}
+	if m.Identity == nil {
+		m.Identity = &config.Identity{}
+	}
+	m.Identity.SetRoute(config.RoleReader, config.RouteUploadedKey)
+	return nil
+}
+
 // newReaderKey makes a reader key whose certificate is valid from an hour
 // before now, so a clock a little behind Google's still uploads it, for days
 // days (design §7.2 step 4).
@@ -222,16 +303,20 @@ func makeReaderKey(dir config.Dir, name string, now time.Time, days int) error {
 // loadReaderRecord loads an instance's record for a reader command, and
 // refuses one whose recorded name is not the instance's: every file the
 // command touches is under the name given, and every line it prints is
-// rendered from the recorded one, which checkedReader checks.
+// rendered from the recorded one, which checkedReader checks. The name is
+// checked first (recordNamed, which also gates the record's identity), so a
+// record that names another instance is refused in recordNamed's words
+// before any of checkedReader's, and every refusal after it, which quotes
+// the recorded name, quotes the name given.
 func loadReaderRecord(dir config.Dir, name string) (*config.InstanceMetadata, error) {
 	meta, err := dir.LoadInstanceMetadata(name)
 	if err != nil {
 		return nil, fmt.Errorf("load instance %q: %w", name, err)
 	}
-	if _, _, _, err := checkedReader(meta); err != nil {
+	if err := recordNamed(meta, name); err != nil {
 		return nil, err
 	}
-	if err := recordNamed(meta, name); err != nil {
+	if _, _, _, err := checkedReader(meta); err != nil {
 		return nil, err
 	}
 	return meta, nil

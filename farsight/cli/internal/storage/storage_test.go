@@ -166,6 +166,13 @@ func registerFake(t *testing.T, f *fakeProvider) string {
 	return computeName
 }
 
+// installerWriter is the identity a record install writes names for its
+// writer: the Google-made-key route, the one route whose Google calls Open
+// makes with the installer's key (ADR 0024 M3b.7).
+func installerWriter() *config.Identity {
+	return &config.Identity{Roles: []config.DeviceRole{{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey}}}
+}
+
 // recordInstance writes an installed instance to local state, as install would.
 func recordInstance(t *testing.T, dir config.Dir, name, provider string, store *config.Storage) {
 	t.Helper()
@@ -180,6 +187,7 @@ func recordInstance(t *testing.T, dir config.Dir, name, provider string, store *
 		Cluster:  "farcast-" + name,
 		Status:   config.InstanceRunning,
 		Storage:  store,
+		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatalf("SaveInstanceMetadata: %v", err)
@@ -708,7 +716,8 @@ func TestAnEmptyBucketNameCountsAsNoStorage(t *testing.T) {
 
 	meta := &config.InstanceMetadata{
 		Name: name, Provider: "gke", Region: "us-central1", Status: "running",
-		Storage: &config.Storage{Provider: providerName, Location: "us-central1"},
+		Storage:  &config.Storage{Provider: providerName, Location: "us-central1"},
+		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
@@ -760,7 +769,8 @@ func TestTheApplicationScopeIsMintedWithTheKeyring(t *testing.T) {
 
 	meta := &config.InstanceMetadata{
 		Name: name, Provider: "gke", Region: "us-central1", Status: "running",
-		Storage: &config.Storage{Provider: providerName, Location: "us-central1"},
+		Storage:  &config.Storage{Provider: providerName, Location: "us-central1"},
+		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)

@@ -56,6 +56,12 @@ const msgUnsafeRecord = "instance %q's record holds a %s that is not one Google 
 // caller that must refuse a hand-edited email compares meta.Reader.Email
 // itself. keyID is "" when no reader or no key id is recorded.
 //
+// On the certificate route (ADR 0024 M3b.7) the email is the record's
+// reader account in its project (certificateReaderEmail), whatever the
+// endpoint's mode, and no key id is read or returned: nothing is uploaded on
+// that route. A record whose identity config refuses is refused as the
+// record's identity.
+//
 // Its refusals match errCredentialMissing, kind credential_missing (ADR 0023
 // M2.4, A18-8): a reader record whose values farcast does not accept is no
 // usable credential.
@@ -68,6 +74,13 @@ func checkedReader(meta *config.InstanceMetadata) (project, email, keyID string,
 	}
 	if !projectIDShape.MatchString(meta.Project) {
 		return "", "", "", refuse(errCredentialMissing, msgUnsafeRecord, meta.Name, "project ID", meta.Project)
+	}
+	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		email, err := certificateReaderEmail(meta)
+		if err != nil {
+			return "", "", "", err
+		}
+		return meta.Project, email, "", nil
 	}
 	if meta.Reader != nil && meta.Reader.KeyID != "" {
 		if !keyIDShape.MatchString(meta.Reader.KeyID) {

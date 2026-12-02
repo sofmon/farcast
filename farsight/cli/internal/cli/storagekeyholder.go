@@ -126,6 +126,9 @@ func (c *storageStateCommand) Run(ctx context.Context, env *Env, args []string) 
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
+	}
 	if meta.Keyholder == nil || !meta.Keyholder.Deployed {
 		return fmt.Errorf("instance %q has no keyholder deployed; run 'farcast storage deploy %s'", name, name)
 	}
@@ -453,6 +456,9 @@ func (c *storageSealCommand) Run(ctx context.Context, env *Env, args []string) e
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
+	}
 	client, done, err := keyholderClient(ctx, env, name)
 	if err != nil {
 		return err
@@ -583,6 +589,9 @@ func (c *storageUnsealCommand) Run(ctx context.Context, env *Env, args []string)
 	meta, err := env.ConfigDir.LoadInstanceMetadata(name)
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
+	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
 	}
 	if meta.Keyholder == nil || !meta.Keyholder.Deployed {
 		return fmt.Errorf(

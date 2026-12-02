@@ -52,7 +52,7 @@ Why this order:
 4. **A goroutine-safe `RoleTokens` with `Invalidate`.** httptransport refreshes in the background (M3b.3).
 5. **The pending-to-record hand-off as one config function.** It is `AdoptPending` and `ResumeAdoption` (M3b.2), so its crash windows are tested before `install` uses it.
 6. **`Identity.Known` and `Identity.Roles` merged per key,** as `SystemImages` is. A concurrent `device known` or `device renew` then loses no write (M3b.2).
-7. **Every record names its routes early.** From M3b.7, M2's `install` writes the writer's route and `reader init` the reader's. The test fixtures move to one helper early. The "no identity means M2's shapes" branch Plan A carried to its M3b.12 is never built, which is no compatibility work.
+7. **Every record names its routes early.** From M3b.7, M2's `install` writes the writer's route and `reader init` the reader's. The test fixtures move to one helper early. The "no identity means M2's shapes" branch Plan A carried to its M3b.12 is never built, which is no compatibility work. *(2026-12-02, M3b.7: built so: `install` writes the writer as `google_made_key` and the reader as `none`, and `reader init` and `reader record` set the reader to `uploaded_key`. The fixtures did not move to one helper: `setTestRoutes` sits beside the existing root fixtures, which gained routes ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)*
 8. **A fake gcloud written in Go** (the test binary re-executed as `gcloud`, with typed JSON state), not a sh stub. Plan A's stub would have had to model policies, conditional bindings and soft deletes in shell.
 9. **Splitting Plan A's large "Google tokens and ADC" step** into planck and registry (M3b.9) and storage, secrets and release (M3b.10).
 10. **Review rounds** after M3b.8, M3b.14 and M3b.16, with overlay mutants, as M3a had.
@@ -97,7 +97,7 @@ The gaps neither plan closed are listed in §11.
 | M3b.4 | planck and datasphere: neutral token source, `Ambient`, node-account plumbing, `GOOGLE_API_CERTIFICATE_CONFIG` | — | — | S-M, 1.5 d |
 | M3b.5 | `setupblock`: every block, the role table, the console guide, the Go fake gcloud | M3b.1 | Q13 shapes it *(2026-12-01, M3b.5: built 2026-11-30 to 2026-12-01 with Q13 still open: the renderer takes the bucket prefix as input, so Q13's answer changes the value it is given, not `setupblock`)* | L, 2.5 d |
 | M3b.6 | The three lines, the settle rule, `verifyEnrolment`, paste-to-verify | M3b.3, M3b.5 | — | M, 1.5 d *(2026-12-01, M3b.6: built 2026-12-01, offline and wired into no command, at about 1,000 new product lines and 3,100 new test lines against §5's 400 and 900 ([the design's §18](adr-0024-design.md#18-amendments-from-m3b6s-build-2026-12-01)))* |
-| M3b.7 | The cli role opener; every record names its routes; the reader on the certificate route | M3b.1-M3b.3 | N10 | M, 2 d |
+| M3b.7 | The cli role opener; every record names its routes; the reader on the certificate route | M3b.1-M3b.3 | N10 *(2026-12-02, M3b.7: taken at its default: opening the reader may renew its leaf on this machine, and `world`'s Usage says so)* | M, 2 d *(2026-12-02, M3b.7: built 2026-12-01 to 2026-12-02, the first step wired into commands, at about 1,660 product lines, 634 of them `identity.go`'s, and about 7,500 new test lines against §5's 600 and 1,300; nothing ran against Google, a cluster or Cloud Shell, and it is not walked ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)))* |
 | M3b.8 | Consent, then the writer, for cluster writes; `identity_route` plan fact | M3b.7 | **N1** | L, 2 d |
 | M3b.9 | planck and registry through role tokens; registry writes after consent | M3b.4, M3b.8 | N2 | M, 1.5 d |
 | M3b.10 | storage, secrets and `release` through role tokens | M3b.9 | N2 | M, 1.5 d |
@@ -146,18 +146,18 @@ all ─► M3b.19 records + runbook ─► the billable walk (approval at G0)
 
 ## 4. Transitional states, pinned
 
-These states are fixed. Each refusal has a fixed message and a test, and every one ends "nothing was sent". This follows M2's precedent (adr-0023-m2-design.md §0).
+These states are fixed. Each refusal has a fixed message and a test, and every one ends "nothing was sent". This follows M2's precedent (adr-0023-m2-design.md §0). *(2026-12-02, M3b.7: not all of M3b.7's do. The writer's refusals on the routes M3b.7 does not open, the refusals of the installer's key for Google, which end "the installer's key was not read", and the blank installer key's refusal say nothing of what was sent, since they can be reached after a plan's reads as the reader, the Google ones also after reconnect's read through the tunnel; and those of `reader init` and `reader record` made before they write end "nothing was changed" or "nothing was written". Others M3b.7 made or changed do not end so either, among them `reader grant`'s refusal with no terminal, the record update's refusal of a reader route another command changed while `reader init` or `reader record` ran, the unverified reader's refusal with its route-keyed remedy, and the plan gates' refusal of the reader's state where the writer does not open here.)*
 
-**Two kinds of record.** A certificate-route record exists only in test fixtures until M3b.14. A fallback-route record is what `install` and `reader init` make before M3b.14: the writer on `google_made_key`, the reader on `uploaded_key`.
+**Two kinds of record.** A certificate-route record exists only in test fixtures until M3b.14. A fallback-route record is what `install` and `reader init` make before M3b.14: the writer on `google_made_key`, the reader on `uploaded_key`. *(2026-12-02, M3b.7: from M3b.7 each names its routes: `install` writes the writer as `google_made_key` and the reader as `none`, `reader init` and `reader record` set the reader to `uploaded_key`, and the rehearsal's record names both fallback routes. Certificate-route records are made by test fixtures alone, `setTestRoutes` among them.)*
 
 | After | Certificate-route record | Fallback-route record |
 |---|---|---|
 | M3b.1-M3b.6 | nothing reads `Identity` | As at 4bbbb5f. From M3b.4, a blank installer key fails closed in planck and datasphere instead of reaching ADC, and an empty node account keeps the default compute account (until M3b.14). *(2026-11-26, M3b.2: `release`, the commands that open storage (`storage ls`, `cp`, `rm`, `usage` and `key rekey`, and the `secret` commands) and `toolchain`'s registry ensure now refuse a blank installer key when they load it, as `credential_missing`, in words that do not end "nothing was sent". `loadInstallerKey`'s refusal still says "release it", which now names a command that refuses, until M3b.7's message replaces it.)* *(2026-11-27, M3b.3: two fixes of the cluster client's 2LO mint change what a command prints when its cluster client mints from a stored key: a token endpoint's answer Go cannot parse is "no readable answer", and a 3xx whose `Location` does not parse is `credential_refused` named by its status, where it was `cluster_unreachable` ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 7).)* *(2026-11-27, after M3b.3: a separate fix the same day changes what a command prints for its cluster API calls: an API server's answer Go cannot parse is "no readable answer"; a 3xx whose `Location` does not parse is `cluster_rejected` named by its status, where it was `cluster_unreachable`; a timeout with no context error, HTTP/2's response-header timeout and net/http's TLS handshake timeout among them, is `timeout`, where it was `cluster_unreachable`; and an exact echo of the bearer in a Status's or a Warning's words reads "(bearer withheld)" ([the design's §15](adr-0024-design.md#15-after-m3b3-the-cluster-apis-errors-2026-11-27)).)* *(2026-11-30, M3b.4: the adapters refuse a blank key, as pinned here, and an empty node account keeps the default compute account. farcast also removes three more variables than planned from its environment, and planck's cluster client refuses a stored key that is not a service-account key ([the design's §16](adr-0024-design.md#16-amendments-from-m3b4s-build-2026-11-30)).)* *(2026-12-01, M3b.5: it changes nothing here: it is wired into no command.)* *(2026-12-01, M3b.6: it changes nothing here: it is wired into no command. Two things change in what farcast is, neither in what a command does: farcast now links devicekey, through `cli/enrolverify.go`, which opens no key; and `clusterKind` maps `kube.ErrIAMRefused`, which no command meets yet, as the cluster API's answers are, row by row: 401 `unauthorized`, 403 `forbidden`, any other status or none `cluster_rejected`, each row after `kube.ErrUnreachable`'s, so an IAM read with no answer stays `cluster_unreachable`; no kind is new ([the design's §18](adr-0024-design.md#18-amendments-from-m3b6s-build-2026-12-01)).)* |
-| M3b.7 | Cluster reads, and plans' cluster reads, run as the federated reader. The writer refuses: "instance %q's writer on the certificate route opens from M3b.8". Google API calls refuse: "… from M3b.9". | Every record names its routes. A record with no `Identity` is refused by every command: "instance %q's record names no identity route; a farcast before M3b wrote it, and that is not supported". The message names no command that would itself refuse (Plan A's "release it" did). The writer (`credentials.yaml`) and the reader (`reader.key`) open through the one opener. |
-| M3b.8 | Cluster writes run as the federated writer, after consent. | The cluster writer reads `credentials.yaml` only after consent. Only D5's installer-minted Google reads still mint from it before consent, as at 4bbbb5f, until M3b.11. Interactive plans run as N1 says. |
-| M3b.9 | planck and registry writes run as the writer after consent. The installer-minted registry reads in plans refuse: "… as the reader from M3b.11". Storage, secret and `release` refuse: "… from M3b.10". | planck and the registry run through role token sources. The installer-minted registry reads keep the writer route's token, as at 4bbbb5f, until M3b.11. |
-| M3b.10 | Storage and secret writes, and all of `release`, run as the writer after consent or the retype. Storage reads refuse: "… as the reader from M3b.11". | The same, through token sources. Storage reads keep the writer route until M3b.11. |
-| M3b.11 | Every D5 read runs as the reader. | D5's reads run as the `uploaded_key` reader where it is granted. With no reader route, a read command refuses `credential_missing`. A plan with no recorded number prints the existing `PROJNUM=` line (MS-6). |
+| M3b.7 | Cluster reads, and plans' cluster reads, run as the federated reader. The writer refuses: "instance %q's writer on the certificate route opens from M3b.8". Google API calls refuse: "… from M3b.9". *(2026-12-02, M3b.7: built so, against the fakes alone. On this route the reader opens from this machine's identity store and reads as the federated reader for `world`, `ps`, `costs`, `usage` and `logs`, and for the plans of kernel deploy, storage deploy, storage key pin, storage key rotate, build and run's deploy plan. The writer's refusal is these words exactly, without "nothing was sent", since `storage key pin --confirm`, `storage key rotate --confirm` and `run --confirm` of the fetch plan make the reader's reads first; `reader grant` also stops there. The Google API refusal is "instance %q's Google API calls on the certificate route are not made before M3b.9; the installer's key was not read", in cli and, word for word, from `storage.Open`, because "from M3b.9" is not true on every path: the registry's and planck's writes come as the writer at M3b.9, storage's, secrets' and `release`'s at M3b.10, and the plans' and storage's reads as the reader at M3b.11 (design D5). `reader init` and `reader record` refuse a reader on this route, and `release` reports one in a line of its own until M3b.13. Such a record is made only by test fixtures until M3b.14 ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)* | Every record names its routes. A record with no `Identity` is refused by every command: "instance %q's record names no identity route; a farcast before M3b wrote it, and that is not supported". The message names no command that would itself refuse (Plan A's "release it" did). The writer (`credentials.yaml`) and the reader (`reader.key`) open through the one opener. *(2026-12-02, M3b.7: built so. `install` writes the writer as `google_made_key` and the reader as `none`; `reader init` and `reader record` set the reader to `uploaded_key`; the rehearsal names both. The refusal reads "instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent": "before M3b.7", since a farcast from M3b.1 to M3b.6 writes such records too. A record whose identity `config.CheckedIdentity` refuses reads `instance %q's record of its identity is refused (%v); nothing was sent`, with config's words naming the field. Both are `credential_missing` and quote the name the operator gave; `instances` lists such a record by its entry's error, `world` refuses it in all five sections and dials nothing, and keeper's scans fail closed on it. The installer's key is read for a Google API call only when the writer is on `google_made_key`, at both layers (cli's `googleAPIRefused` and `storage.Open`), before `credentials.yaml` is read: not on the certificate route alone but on every other writer route, "… not made before M3b.17 …" on `uploaded_key`, "… not made before M3b.18 …" on `public_key`, and "instance %q's record names no writer on this machine, so its Google API calls are not made with the installer's key; the installer's key was not read" on none or with no writer entry, so this machine never acts as a writer its own record says it is not. Of a fallback record's texts, the blank installer key's refusal changed: "instance %q's record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), which farcast does not use", reached only on `google_made_key`, naming no command and claiming nothing of what was sent. Its other texts on a record whose writer is on `google_made_key` and whose reader is on `uploaded_key` or none were left unchanged by M3b.7's third and fourth fix rounds, by two probes of 218 and 185 texts, each comparing its round's texts before and after it, and the existing tests that pin them at M3b.6 pass [unverified beyond those pins] ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)* |
+| M3b.8 | Cluster writes run as the federated writer, after consent. *(2026-12-02, M3b.7: this replaces openRole's refusal "instance %q's writer on the certificate route opens from M3b.8", and the clause " from M3b.8, when the writer on the certificate route opens" that M3b.7's reader-flow remedies append where this machine does not open the writer (`writerStep`); `storage key pin`, `storage key rotate` and `run`'s fetch plan, under `--confirm`, read as the reader and then stop at that refusal; `reader grant`, under `--confirm` or in a terminal, opens the reader, sending nothing, and stops there too; with neither, it refuses before opening anything, with the `writerStep` clause above.)* | The cluster writer reads `credentials.yaml` only after consent. Only D5's installer-minted Google reads still mint from it before consent, as at 4bbbb5f, until M3b.11. Interactive plans run as N1 says. *(2026-12-02, M3b.7: at M3b.7 the cluster writer reads `credentials.yaml` when it is opened, as at 4bbbb5f, now through the one opener and only for a writer on `google_made_key`; D5's installer-minted Google reads mint from it only for such a writer, and are refused before the file is read on every other writer route.)* |
+| M3b.9 | planck and registry writes run as the writer after consent. The installer-minted registry reads in plans refuse: "… as the reader from M3b.11". Storage, secret and `release` refuse: "… from M3b.10". *(2026-12-02, M3b.7: these replace one text M3b.7 gives on every such path, "instance %q's Google API calls on the certificate route are not made before M3b.9; the installer's key was not read", from cli's `googleAPIRefused`, which `loadGoogleKey` (the plans' registry, project-number and IAM reads, the deployer's registry ensure, reconnect's among them, the push grant, the bucket grants), `release`, the package-level `ensureRegistry` (toolchain) and `storageRefused` (every storage and secret command) call before `credentials.yaml` is read, and from `storage.Open`'s `ErrCertificateRoute`, in the same words. Under `--plan` and `--confirm`, kernel deploy, storage deploy, build and run's deploy plan meet it after their cluster reads as the reader.)* | planck and the registry run through role token sources. The installer-minted registry reads keep the writer route's token, as at 4bbbb5f, until M3b.11. *(2026-12-02, M3b.7: at M3b.7 the installer's key serves those reads only for a writer on `google_made_key`; every other writer route is refused before `credentials.yaml` is read.)* |
+| M3b.10 | Storage and secret writes, and all of `release`, run as the writer after consent or the retype. Storage reads refuse: "… as the reader from M3b.11". *(2026-12-02, M3b.7: storage's refusal on this route is a sentinel of its own, `storage.ErrCertificateRoute`, whose words are cli's word for word and which cli kinds `credential_missing`; `storage.Open` reads `credentials.yaml` only for a writer on `google_made_key`, and refuses every other writer route, a record naming no writer and one with no identity with `storage.ErrWriterRoute`, also `credential_missing`. `release` refuses this route before `credentials.yaml` is read.)* | The same, through token sources. Storage reads keep the writer route until M3b.11. |
+| M3b.11 | Every D5 read runs as the reader. *(2026-12-02, M3b.7: until then, under `--plan` and `--confirm`, kernel deploy's, storage deploy's, build's and run's deploy plan read the cluster as the federated reader, then refuse their installer-key Google reads (the registry's, the project number's and the IAM policies') in M3b.7's words, having read the cluster; their help texts say so, and that the reader makes those reads from M3b.11.)* | D5's reads run as the `uploaded_key` reader where it is granted. With no reader route, a read command refuses `credential_missing`. A plan with no recorded number prints the existing `PROJNUM=` line (MS-6). *(2026-12-02, M3b.7: until then D5's reads mint from `credentials.yaml`, as at 4bbbb5f, and only for a writer on `google_made_key`. The cluster reads already refuse a reader on none, `credential_missing`, as before M3b.7: "instance %q has no reader identity; run 'farcast reader init %s'".)* |
 | M3b.12 | Documents and warnings carry the identity. | The same. |
 | M3b.13 | `release` prints the teardown block. | `release` as at 4bbbb5f, with the reader lines for an `uploaded_key` reader. |
 | M3b.14 | `install` makes the first real ones. | `install --google-made-key` records the drawn IDs and the number. M2-shape records are no longer made. |
@@ -214,7 +214,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
   - `CheckedIdentity(meta)` checks each present value against the alphabet it is later rendered into an Owner shell with:
     - the number `^[0-9]{1,20}$`;
     - pool and provider IDs 32 long, SA IDs 30 long, condition titles 30 long, all `[a-z][a-z0-9]*`.
-  - It also checks the fields each route requires. The M2-shape fallback routes from M3b.7 carry only the route. M3b.14 tightens fallback 3 to the drawn IDs.
+  - It also checks the fields each route requires. The M2-shape fallback routes from M3b.7 carry only the route. M3b.14 tightens fallback 3 to the drawn IDs. *(2026-12-02, M3b.7: built so: `SetRoute(role, route)` writes a role's entry with the route alone, dropping any provider and anchor, and `RouteOf(role)` reads it.)*
   - `ServiceAccountEmail(id, project)`.
   - config keeps its own regexps and does not import devicekey. `config_test.go` imports devicekey to check that every `NewObjectID` and `ConditionTitle` draw passes. *(2026-11-26, M3b.2: `identity_test.go` does.)*
 - **`config/instance.go`.**
@@ -246,7 +246,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 - The abandon precondition `PendingOnly(name)` refuses when a record exists.
 - `ObserveReads` sees `pending.yaml`.
 
-**Unwired** until M3b.7, where the opener reads the record, and M3b.14, where `install` writes it.
+**Unwired** until M3b.7, where the opener reads the record, and M3b.14, where `install` writes it. *(2026-12-02, M3b.7: wired from M3b.7: the opener reads the record's routes; every command that loads a record refuses one that names none, or whose identity `CheckedIdentity` refuses (`checkRecordIdentity`); and `install`, `reader init`, `reader record` and the rehearsal write the routes alone. The certificate route's record is written from M3b.14, and the pending store and `AdoptPending` stay unwired until then.)*
 
 **Size.** About 450 product lines and 700 test lines. *(2026-11-26, M3b.2: about 1,550 and 3,200.)*
 
@@ -282,7 +282,7 @@ These states are fixed. Each refusal has a fixed message and a test, and every o
 - **`kube/tokensource.go`** (new).
   - `RoleTokens` with `Token(ctx) (string, time.Time, error)`, the signature planck's and datasphere's neutral interfaces take, and `Invalidate(token)`.
   - It is goroutine-safe, because httptransport refreshes in the background (transport.go:90).
-  - It holds one federated token per role per process, and one impersonation per consumer. *(2026-11-27, M3b.3: built as one federated token per credential, which every copy of it and every consumer of it shares; one per role per process once M3b.7's opener builds one credential per role, since a second credential for the same role exchanges on its own ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)*
+  - It holds one federated token per role per process, and one impersonation per consumer. *(2026-11-27, M3b.3: built as one federated token per credential, which every copy of it and every consumer of it shares; one per role per process once M3b.7's opener builds one credential per role, since a second credential for the same role exchanges on its own ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)* *(2026-12-02, M3b.7: built so for the certificate route: `openRole` keeps one credential per role per identity store per process (`roleCredentials`, D5.1), under one mutex, its refusals not cached; the key routes still build one per client, as before M3b.7.)*
   - **N9: each consumer has its scopes from a closed list:**
     - `ScopesCluster` = `TokenScopes`, exactly D5.2's;
     - `ScopesStorage` = `devstorage.full_control`;
@@ -511,68 +511,68 @@ Also: the line vectors, and every line refused for a foreign project, foreign ID
 
 ### M3b.7: the cli role opener, every record naming its routes, and the reader on the certificate route
 
-**Goal.**
-- One route-aware place opens a role.
-- Cluster reads, and plans under `--plan` and `--confirm`, run as the federated reader.
-- Every record names its routes.
+**Goal.** *(2026-12-02, M3b.7: built 2026-12-01 to 2026-12-02 on M3b.6, the first M3b step wired into commands, and not walked: nothing ran against Google, a cluster or Cloud Shell, and every test is offline, against kubetest's loopback fakes under a network guard. Certificate-route records are made only by test fixtures until M3b.14, so for an operator three things change: records name their routes, a record an earlier farcast wrote is refused, and a blank installer key's refusal reads differently ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)*
+- One route-aware place opens a role. *(2026-12-02, M3b.7: `openRole`, in `cli/identity.go`: every cluster client takes its credential from it, on the route the instance's record names for the role.)*
+- Cluster reads, and plans under `--plan` and `--confirm`, run as the federated reader. *(2026-12-02, M3b.7: built against the fakes for `world`, `ps`, `costs`, `usage` and `logs`, and for the plans of kernel deploy, storage deploy, storage key pin, storage key rotate, build and run's deploy plan. Unless the writer is on `google_made_key`, the installer-key Google reads of kernel deploy's, storage deploy's, build's and run's deploy plan then refuse, and under `--confirm` storage key pin and rotate stop at the writer's M3b.8 refusal.)*
+- Every record names its routes. *(2026-12-02, M3b.7: built, and every command that loads a record refuses one that names none.)*
 
 **Changes.**
-- **New file `cli/identity.go`: `openRole(env, ref, role, consent, purpose)`.** It returns the `kube.Credential` and `*kube.RoleTokens`. Its seams:
-  - `identityOpener` over devicekey, which records each purpose asked for, because devicekey's reads bypass `ObserveReads`;
-  - `newFederation`;
-  - both refused in tests.
-- **The reader on the certificate route:**
+- **New file `cli/identity.go`: `openRole(env, ref, role, consent, purpose)`.** It returns the `kube.Credential` and `*kube.RoleTokens`. Its seams: *(2026-12-02, M3b.7: built as `openRole(r clusterRef, purpose)`, the role in `r.Identity`, with `openRoleAt(r, mode, purpose)` for openCluster's step 4, which has the endpoint's mode; it takes no consent, which is M3b.8's. It returns the `kube.Credential` alone: the `kube.RoleTokens` return comes with M3b.9, which first needs Google token sources (departure). It replaces `readerCredential` and `writerCredential` as openCluster's step 4, both kept as thin wrappers over it, which the walk-tagged files call. The purposes are read, plan, verify and write, and a fifth, state, for the stat-only gate (departure).)*
+  - `identityOpener` over devicekey, which records each purpose asked for, because devicekey's reads bypass `ObserveReads`; *(2026-12-02, M3b.7: `identityOpener(dir, role, purpose)` opens the instance's identity store; its default, `devicekey.Open`, stats only and ignores the role and the purpose, which a test's replacement logs. cli's store interface holds `RoleState` and `OpenForRead` alone, with no writer opener.)*
+  - `newFederation`; *(2026-12-02, M3b.7: its default is `kube.NewFederation`; only test code reaches `kube.NewLoopbackFederation`.)*
+  - both refused in tests. *(2026-12-02, M3b.7: both refused in `refusingdefaults_test.go`.)*
+- **The reader on the certificate route:** *(2026-12-02, M3b.7: built in this order: `config.CheckedIdentity`; a reader block recorded, which holds the grant; its email equal to `config.ServiceAccountEmail` of the reader account in the project; `GrantedAt`, or `Verifying` for reader grant's own check; `kube.Audience(number, pool, the reader's provider)`; the instance's identity directory; the cache; the federation; the store and `OpenForRead(crypto/rand, now)`, which may renew the reader's leaf in `identity/reader/` (N10); `kube.NewClientIdentity([leaf], signer)`; `kube.NewFederatedCredential(federation, audience, identity, email, kube.Reader)`. One credential per role per identity store per process (D5.1), for this route only, under one mutex; refusals are not cached, and the record's checks run before the cache is looked up.)*
   1. `CheckedIdentity`;
-  2. `devicekey.Open(InstanceIdentityDir).OpenForRead`;
+  2. `devicekey.Open(InstanceIdentityDir).OpenForRead`; *(2026-12-02, M3b.7: through the `identityOpener` seam. devicekey's and config's texts are never returned, since they carry absolute paths: `identityStoreRefused` refuses in fixed words naming the instance, the role and the step.)*
   3. `kube.NewClientIdentity([leaf], signer)` (S1);
   4. `NewFederatedCredential(Audience(number, pool, readerProvider), reader email)`.
-- **The fallback routes:** `reader.key` and `credentials.yaml`. The writer on the certificate route is the pinned refusal (§4).
-- **Every record names its routes from this step.**
-  - M2's `install` writes the writer as `google_made_key`.
-  - `reader init` and `reader record` write the reader as `uploaded_key`.
-  - The rehearsal's layout (rehearsal/layout.go:210-231) does the same.
-  - A record with no `Identity` is refused with §4's fixed message.
-  - The fixtures move to one helper, `writeTestInstance(t, routes)`.
+- **The fallback routes:** `reader.key` and `credentials.yaml`. The writer on the certificate route is the pinned refusal (§4). *(2026-12-02, M3b.7: built: the writer on `google_made_key` reads the installer's key from `credentials.yaml` (`installerKeyCredential`), as before, and the reader on `uploaded_key` reads `reader.key`, its texts byte-identical. The writer on the certificate route is refused in §4's words exactly, without "nothing was sent", since the reader's reads come first under `storage key pin --confirm`, `storage key rotate --confirm` and `run --confirm` of the fetch plan; on `uploaded_key` it opens from M3b.17, on `public_key` from M3b.18, on none or with no writer entry "instance %q's record names no writer on this machine", and on any other route it "is not one farcast opens". The reader on none keeps "instance %q has no reader identity; run 'farcast reader init %s'"; on `public_key` it opens from M3b.18, and any other route is not one farcast opens, each with "nothing was sent".)*
+- **Every record names its routes from this step.** *(2026-12-02, M3b.7: through config's new `RouteOf(role)` and `SetRoute(role, route)`, which upserts a role's route and drops its provider and anchor.)*
+  - M2's `install` writes the writer as `google_made_key`. *(2026-12-02, M3b.7: and the reader as `none`.)*
+  - `reader init` and `reader record` write the reader as `uploaded_key`. *(2026-12-02, M3b.7: built so. Both refuse, before they write anything, a reader on any route but none and `uploaded_key`, not the certificate route alone (departure): on the certificate route "instance %q's reader is on the certificate route; reader init makes an uploaded key, the fallback route; nothing was changed", and reader record's own; on any other in the route's words; all `credential_missing`. The same check inside the record's update refuses a route changed while the command ran.)*
+  - The rehearsal's layout (rehearsal/layout.go:210-231) does the same. *(2026-12-02, M3b.7: it writes the reader as `uploaded_key` and the writer as `google_made_key`, and refuses a rehearsal made before M3b.7: "this rehearsal was made before ADR 0024 M3b.7 named its record's identity routes; start a new one in a new directory". The routes are set in its record, at layout.go:264-267; the writer's key block that rehearsal/layout.go:210-231 named is now :214-235.)*
+  - A record with no `Identity` is refused with §4's fixed message. *(2026-12-02, M3b.7: by `checkRecordIdentity`, in `recordNamed` and beside it, in openCluster's step 1 and in `openRoleAt`, `credential_missing`, quoting the name the operator gave, never the record's own name field. The words are "instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent", "before M3b.7" where §4 had "before M3b", and, for an identity `config.CheckedIdentity` refuses, `instance %q's record of its identity is refused (%v); nothing was sent`, with config's words naming the field. `instances` lists such a record by its entry's error; `world` refuses it in all five sections, spend included, before its kernel check, and dials nothing; keeper's cross-instance scans fail closed on it; the reader commands check the name first. The check is not in `config.LoadInstanceMetadata`, which the record's own writers use (departures).)*
+  - The fixtures move to one helper, `writeTestInstance(t, routes)`. *(2026-12-02, M3b.7: built as `setTestRoutes`, in `m3b7fixture_test.go`, beside the existing root fixtures, which gained routes, not as one `writeTestInstance(t, routes)` replacing them (departure).)*
 - **`clusterref.go`.**
-  - `openCluster`: step 1 checks per route, and step 4 goes through `openRole`.
-  - `readerCredential` keeps `GrantedAt` and `Verifying` on every route.
+  - `openCluster`: step 1 checks per route, and step 4 goes through `openRole`. *(2026-12-02, M3b.7: step 1 keeps the reader's `checkedReader`, now route-aware, and the writer's name check, then `checkRecordIdentity`; step 4 is `openRoleAt`.)*
+  - `readerCredential` keeps `GrantedAt` and `Verifying` on every route. *(2026-12-02, M3b.7: kept on both routes the reader opens: the uploaded-key and the certificate route each refuse a reader with no `GrantedAt` unless `Verifying`, with `grantRemedy`'s remedy.)*
 - **The reader commands.**
-  - `readerSubjectShape` (readerrbac.go:79-80) accepts the recorded random reader email.
-  - `grantableReader` needs no `KeyID` on the certificate route.
-  - `derivedReader` and `checkedReader` become route-aware.
-  - `reader init` and `reader record` refuse a certificate-route reader.
-- **`instances` `readerStateOf`, on the certificate route,** is stat-only, through `Open` and `Roles`, and never calls `OpenForRead`.
-  - `key_missing` means this device holds no reader role.
+  - `readerSubjectShape` (readerrbac.go:79-80) accepts the recorded random reader email. *(2026-12-02, M3b.7: it accepts, in either mode, the drawn reader account, `[a-z]` and 29 of `[a-z0-9]`, at a project's service-account domain, which `readerSubject` holds equal to the account the record names.)*
+  - `grantableReader` needs no `KeyID` on the certificate route. *(2026-12-02, M3b.7: built so. `reader grant` refuses a reader on a route openRole refuses (public_key, google_made_key, any other) in openRole's words before anything is opened. On the certificate route its refusals, the read failure, the propagation timeout, not read-only and withdrawn, name "the reader account the record names", though the 401 or 403 the propagation timeout wraps keeps the API server's message, which for an RBAC 403 names the email (M3b.12), while the plan's reader fact, the prompt and the result keep the email on every route, because the RBAC binding the operator consents to names that account and the plan's digest covers it (decision); and there it stops at the writer's M3b.8 refusal.)*
+  - `derivedReader` and `checkedReader` become route-aware. *(2026-12-02, M3b.7: `checkedReader`, `recordedReaderIsDerived` and `readerSubject` became route-aware: on the certificate route the reader's email is the record's reader account in its project, in either mode, and no key id is read. `derivedReader` stays the uploaded-key route's rule, which only that route reaches.)*
+  - `reader init` and `reader record` refuse a certificate-route reader. *(2026-12-02, M3b.7: and a reader on any route but none and `uploaded_key`, above.)*
+- **`instances` `readerStateOf`, on the certificate route,** is stat-only, through `Open` and `Roles`, and never calls `OpenForRead`. *(2026-12-02, M3b.7: built through the store's `Open` and a new stat-only `Store.RoleState(r)` in devicekey (`certificateReaderState`), not `Roles`: it makes the reader-role check `OpenForRead` makes (`requireRole`), opens no key and reads no file, and the custody scan classifies it unwatched. The plan gates use it too, and it judges the reader role alone, so a writer's interrupted renewal blocks neither the gate nor openRole (departure).)*
+  - `key_missing` means this device holds no reader role. *(2026-12-02, M3b.7: also when the record holds no reader, or this machine holds no identity store for the instance.)*
   - `not_granted` and `granted` come from `GrantedAt`.
-  - `ErrUnsafeMode` becomes the entry's error.
-  - The words do not change, so Swift does not move here. `readerRemedy` becomes route-aware.
-- **`kinds.go` `clusterKind`** maps by `errors.Is` and prints no devicekey text, which carries absolute paths:
-  - `ErrNoRole`, `ErrUnsafeMode`, `ErrInconsistent` and `ErrRenewalInterrupted` map to `credential_missing`;
-  - `ErrAnchorExpired` maps to `credential_refused`, until M3b.12 gives it its own kind. Only fixtures reach it before then;
-  - `ErrNoConsent` maps to `internal`;
-  - `ErrTokenRefused` maps to `credential_refused`;
+  - `ErrUnsafeMode` becomes the entry's error. *(2026-12-02, M3b.7: in fixed words naming no path (`stateRefused`), `credential_missing`, as are the reader's own interrupted anchor renewal and a permission failure; `instances` shows any reader state it cannot tell as `record_unreadable`.)*
+  - The words do not change, so Swift does not move here. `readerRemedy` becomes route-aware. *(2026-12-02, M3b.7: the five words do not change, and Swift did not move. On the certificate route `key_missing`'s remedy names no command: "this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16", or, with no reader block, "its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14". The reader flow's remedies are also keyed on whether this machine opens the writer (`writerOpensHere`: the writer on `google_made_key`), and where it does not they say what the command does and when (`writerStep`): `grantRemedy`, `readerRemedy`'s last steps, the plan gates' and run's terminal clause, the RBAC 403's "'farcast reader grant %s' binds the reader again", the ServiceAccount read's "'farcast reader grant %s' adds that read", `kernel meter` for a namespace the reader cannot read, reader grant's own refusal with no terminal and `meteredReaderNote`'s warning. A reader on `public_key`, or on any route openRole refuses but none, is refused in openRole's words.)*
+- **`kinds.go` `clusterKind`** maps by `errors.Is` and prints no devicekey text, which carries absolute paths: *(2026-12-02, M3b.7: mapped in `identity.go` instead (`identityStoreRefused`), since the store's errors never reach `clusterKind`: fixed words naming the instance, the role and the step, wrapping one sentinel of cli's (departure). No kind is new; cli kinds `storage.ErrCertificateRoute` and `storage.ErrWriterRoute` `credential_missing`.)*
+  - `ErrNoRole`, `ErrUnsafeMode`, `ErrInconsistent` and `ErrRenewalInterrupted` map to `credential_missing`; *(2026-12-02, M3b.7: so, with a missing file, `fs.ErrPermission`, a failed renewal write's EACCES among it, and `config.ErrUnsafePath`.)*
+  - `ErrAnchorExpired` maps to `credential_refused`, until M3b.12 gives it its own kind. Only fixtures reach it before then; *(2026-12-02, M3b.7: through a new cli sentinel, `errCredentialRefused`, which `clusterKind` kinds `credential_refused`.)*
+  - `ErrNoConsent` maps to `internal`; *(2026-12-02, M3b.7: so, with anything else.)*
+  - `ErrTokenRefused` maps to `credential_refused`; *(2026-12-02, M3b.7: unchanged: this row and the next were `clusterKind`'s before M3b.7, and kube's refusals keep their words.)*
   - `ErrUnreachable` maps to `cluster_unreachable`, naming the step.
-- **`worlddoc.go` `scrubMessage`** also scrubs the federated reader email, the number, the pool, and the provider and role IDs.
-- **`world`'s Usage (world.go:103-116) and README :1671** state what each refresh now sends (STS, IAM Credentials). They also say the reader leaf may renew in local files (N10).
-- **Custody.** `custodyImporters` gains `cli/identity.go`, and `TestNothingShippedImportsDevicekey` changes: farcast now links devicekey. *(2026-12-01, M3b.6: farcast links devicekey already, from M3b.6's `cli/enrolverify.go`, which `custodyImporters`, and so `TestNothingShippedImportsDevicekey`, already admits; this step adds `cli/identity.go` beside it.)*
+- **`worlddoc.go` `scrubMessage`** also scrubs the federated reader email, the number, the pool, and the provider and role IDs. *(2026-12-02, M3b.7: it replaces the recorded reader's email in any case, and any account by its shape; the record's identity values (the pool, the three accounts, the condition's title and every provider); the project number where no digit stands beside it, a %XX escape's digit not counting; and a Workload Identity principal's subject, a role ID, which the record does not hold, by its place in the principal (departure), its separators literal, percent-encoded at any depth, JSON-escaped or in any case. Its limits: a composition of those forms, a JSON-escaped principal then percent-encoded, is not matched, and the identity values are replaced case-sensitively.)*
+- **`world`'s Usage (world.go:103-116) and README :1671** state what each refresh now sends (STS, IAM Credentials). They also say the reader leaf may renew in local files (N10). *(2026-12-02, M3b.7: `world`'s Usage says that on the certificate route a refresh makes an mTLS exchange at Google's STS presenting the reader's leaf, then asks IAM Credentials for the account's token with generateAccessToken, then reaches the API server; that opening the reader may renew its leaf in this machine's identity store, which changes nothing in the cloud or the cluster (N10); and that a record it refuses is refused in every section, the seal skipped where no keyholder is deployed, with nothing dialled. The help texts of planUsage, build, kernel deploy, storage deploy, run and instances changed too, and those of storage key pin and storage key rotate gained, after their `--plan` paragraph, the reader's mTLS exchange on the certificate route and the leaf's possible renewal.)*
+- **Custody.** `custodyImporters` gains `cli/identity.go`, and `TestNothingShippedImportsDevicekey` changes: farcast now links devicekey. *(2026-12-01, M3b.6: farcast links devicekey already, from M3b.6's `cli/enrolverify.go`, which `custodyImporters`, and so `TestNothingShippedImportsDevicekey`, already admits; this step adds `cli/identity.go` beside it.)* *(2026-12-02, M3b.7: `custodyImporters` lists `cli/identity.go` beside `cli/enrolverify.go`, and `RoleState` is classified unwatched (`custodyUnwatched`, with its reason). kube's identity-path files run nothing at package initialisation, so linking them leaves farcast's start-up unchanged.)*
 
-**Owns.** R5: a read command or a plan that opens a writer key, exchanges the writer leaf, or impersonates the writer.
-- `TestWorldNeverOpensAWriterCredential` gains:
-  - the purpose log, reader only;
-  - `Federation.Requests`, with no writer audience and no writer SA;
-  - a mode-000 `writer/`.
-- `TestReadCommandsPresentOnlyTheReaderToken` covers `world`, `ps`, `costs`, `usage` and `logs`.
-- New `TestPlansOpenOnlyTheReaderKeys`, under `--plan` and `--confirm`, covers kernel deploy, storage deploy, storage pin, storage key, build and run.
+**Owns.** R5: a read command or a plan that opens a writer key, exchanges the writer leaf, or impersonates the writer. *(2026-12-02, M3b.7: tested against the fakes by three new functions beside the existing ones (departure), below. Four read-only review rounds, each finding verified refute-first, and four fix rounds ran; over 400 overlay mutants and pre-fix overlays ran across the build and the reviews, every survivor that is not equivalent is killed by a test added after it, and no review found a security property broken.)*
+- `TestWorldNeverOpensAWriterCredential` gains: *(2026-12-02, M3b.7: built as a new function, `TestWorldNeverOpensAWriterCredentialOnTheCertificateRoute`.)*
+  - the purpose log, reader only; *(2026-12-02, M3b.7: the store seam's log holds only the reader's calls: its open and `OpenForRead`, and, for the plans and for the `instances` run the world test makes first, the open and `RoleState` that tell the reader's state.)*
+  - `Federation.Requests`, with no writer audience and no writer SA; *(2026-12-02, M3b.7: the fake federation saw no writer audience and no writer account.)*
+  - a mode-000 `writer/`. *(2026-12-02, M3b.7: `identity/writer/` at mode 000 is never read, and `credentials.yaml` is never read on the certificate route.)*
+- `TestReadCommandsPresentOnlyTheReaderToken` covers `world`, `ps`, `costs`, `usage` and `logs`. *(2026-12-02, M3b.7: built as a new function, `TestReadCommandsPresentOnlyTheReaderTokenOnTheCertificateRoute`, over the same five.)*
+- New `TestPlansOpenOnlyTheReaderKeys`, under `--plan` and `--confirm`, covers kernel deploy, storage deploy, storage pin, storage key, build and run. *(2026-12-02, M3b.7: built so, over kernel deploy, storage deploy, storage key pin, storage key rotate, build and run's deploy plan.)*
 
-**Size.** About 600 product lines and 1,300 test lines, with fixture churn.
+**Size.** About 600 product lines and 1,300 test lines, with fixture churn. *(2026-12-02, M3b.7: about 1,660 product lines, `identity.go`'s 634 new and about 1,030 added and 270 removed across 39 files (32 cli files, config, devicekey's `store.go`, with `RoleState`, and `doc.go`, `storage.Open`, the rehearsal's layout, and comments in kube's `doc.go` and `federated.go`); about 7,500 new test lines in 11 files, and about 330 changed in 22 tracked test files. No testdata vector and no Swift file changed. The gates passed: `go vet` with and without the integration, walk and realapi tags, golangci-lint with no issue, every affected package with `-race` under a network guard, and `./check.sh` on the dev Mac on 2026-12-02.)*
 
 **Risks.**
-- Concurrent silent reader-leaf renewal across processes. It self-heals (store.go:662-665) and is untested across processes.
-- Absolute paths reaching output.
+- Concurrent silent reader-leaf renewal across processes. It self-heals (store.go:662-665) and is untested across processes. *(2026-12-02, M3b.7: still untested across processes. Within one process `openRole` builds the reader's credential once per identity store, under one mutex, so the leaf is opened, and may be renewed, once per process when the open succeeds.)*
+- Absolute paths reaching output. *(2026-12-02, M3b.7: devicekey's and config's texts are never returned: `identityStoreRefused` and `stateRefused` refuse in fixed words naming no path.)*
 
 ### M3b.8: consent, then the writer (cluster)
 
-**Goal.** In every route and every command, the writer opens only after consent. On the certificate route, cluster writes run as the federated writer.
+**Goal.** In every route and every command, the writer opens only after consent. On the certificate route, cluster writes run as the federated writer. *(2026-12-02, M3b.7: what this step takes from M3b.7: the certificate route's writer refusal, which it replaces; `writerOpensHere` and `writerStep`, which key the reader flow's remedies on whether this machine opens the writer, and so change when the certificate route's writer opens; the writer workflows' remedies M3b.7 left (Texts, below); and reader grant's stop at the writer's refusal ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)*
 
 **Changes.**
 - **Consent.**
@@ -580,23 +580,23 @@ Also: the line vectors, and every line refused for a foreign project, foreign ID
   - One helper, `writerConsent(mode, answered)`, is the only `GiveConsent` site. It maps `--confirm` after the comparison to `ConsentConfirmed`, a terminal yes to `ConsentAnswered`, and `--yes` to `ConsentYes` (Q24).
 - **The writer.**
   - `clusterRef.Consent`; `openReady`, `openReadyAt` and `openConfirmed` (fatline.go:712-770) take it.
-  - `writerCredential`:
+  - `writerCredential`: *(2026-12-02, M3b.7: `writerCredential` is a thin wrapper over `openRole(r, purposeWrite)`, which the walk-tagged files call; the writer's routes are decided in `identity.go`'s `openRoleAt`: on `google_made_key`, `installerKeyCredential` over `loadInstallerKey`; on the certificate route, the refusal "instance %q's writer on the certificate route opens from M3b.8". cli's identity-store interface has no writer opener yet.)*
     - on the certificate route: `OpenForWrite(consent)`, then the federated writer. A zero consent gives `ErrNoConsent`, and nothing is opened;
     - on fallback 3: the cluster writer reads `credentials.yaml` only after consent. D5's installer-minted reads are the pinned exception until M3b.11 (§4).
-- **The twelve sites reorder** to the `openConfirmed` shape: the plan, then the question, then the writer and its uid comparison.
-  - connect.go:345, redeploy.go:217, build.go:369/373, run.go:364
-  - kernel.go:356/360, storagedeploy.go:407, storagepin.go:770, storagekey.go:565
-  - gitcredential.go:587, readergrant.go:305, kernelmeter.go:180, kernelconfirm.go:189
+- **The twelve sites reorder** to the `openConfirmed` shape: the plan, then the question, then the writer and its uid comparison. *(2026-12-02, M3b.7: on the certificate route `storage key pin --confirm`, `storage key rotate --confirm` and `run --confirm` of the fetch plan recompute the plan as the reader, an exchange at Google's STS and an IAM Credentials call among it, then stop at the writer's refusal, and `reader grant` stops there too; under `--plan` and `--confirm`, kernel deploy, storage deploy, build and run's deploy plan are refused at their installer-key Google reads, after their cluster reads as the reader (§4's M3b.9 row).)*
+  - connect.go:345, redeploy.go:217, build.go:369/373, run.go:364 *(2026-12-02, M3b.7: build.go's are now :377/:381 and run.go's :379; connect.go's and redeploy.go's did not move.)*
+  - kernel.go:356/360, storagedeploy.go:407, storagepin.go:770, storagekey.go:565 *(2026-12-02, M3b.7: these are now kernel.go:364/368, storagedeploy.go:416, storagepin.go:775 and storagekey.go:570.)*
+  - gitcredential.go:587, readergrant.go:305, kernelmeter.go:180, kernelconfirm.go:189 *(2026-12-02, M3b.7: readergrant.go's is now :318; the other three did not move.)*
 - **The interactive shape (N1's default).**
   - The plan is read as the granted reader.
-  - Where this device holds a reader role that is not yet granted, a plan that reads the cluster is refused, naming `reader grant`. connect's, redeploy's, `reader grant`'s and `git-credential`'s plans read no cluster and are unaffected.
+  - Where this device holds a reader role that is not yet granted, a plan that reads the cluster is refused, naming `reader grant`. connect's, redeploy's, `reader grant`'s and `git-credential`'s plans read no cluster and are unaffected. *(2026-12-02, M3b.7: built for `--plan` and `--confirm`: the gates (`requireGrantedReader`, `requireRunReader`) tell the reader's state by a stat, and their remedies name `reader grant` as a step to run only where this machine opens the writer (`writerOpensHere`, the writer on `google_made_key`); elsewhere they say "'farcast reader grant %s' verifies it" and when (`writerStep`: " from M3b.8, when the writer on the certificate route opens"), and drop the terminal clause. Both change when this step opens the certificate route's writer.)*
   - Where the instance has no reader route at all (fallback 3 without fallback 2), the command shows a summary from the record alone. The summary says its live reads were not made. Then it asks, and the writer reads and acts after the yes.
-  - `--yes` opens the writer at the start. `planRead` (clusterref.go:309-314) follows.
+  - `--yes` opens the writer at the start. `planRead` (clusterref.go:309-314) follows. *(2026-12-02, M3b.7: `planRead` is now clusterref.go:394-399, and takes the record in place of the instance's name.)*
 - **A new plan fact, `identity_route`,** in every cluster-writing plan, bound into the digest. Fallback 3's line says "Google made this key; it does not expire". The plan vectors are regenerated; they are not Swift-copied.
-- **Texts.**
+- **Texts.** *(2026-12-02, M3b.7: left by M3b.7, recorded and not changed, on a record whose writer this machine does not open: the writer workflows' remedies "run 'farcast kernel deploy'" (kernel meter, kernel confirm, build's and run's kernel check, and world's, costs' and usage's kernel_absent and their prose), "run 'farcast connect' first" (kernel deploy, storage deploy, redeploy, toolchain, connect --status, build, run, world's tunnel sections, usage's network half and the keyholder commands), the registry refusals' "run the command interactively or with --yes" and `msgNoRegistryRecorded`, connect's "run 'farcast redeploy'", "'farcast release' and reinstall", "run 'farcast storage deploy'" (storage state, unseal and key pin), the lost-keeper and rotation remedies naming storage key pin and rekey, and the pin notes. Such a record is made only by a fixture or a hand edit until M3b.14. M3b.8 to M3b.11 rewrite these paths as their commands come to work on the certificate route: this step for those that call the cluster alone, M3b.9 to M3b.11 for those that also call Google. Also left, and older than M3b.7: "instance %q records no cluster endpoint; 'farcast install' records one", though `install` refuses an existing name.)*
   - `writerRefused` names "the instance's writer service account".
-  - `loadInstallerKey`'s text (:193) is reworded for fallback 3.
-  - A device that holds no writer role gets `credential_missing` with the remedy `device add <instance> --role writer` (§11, gap 13).
+  - `loadInstallerKey`'s text (:193) is reworded for fallback 3. *(2026-12-02, M3b.7: reworded already, as "instance %q's record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), which farcast does not use", reached only with the writer on `google_made_key`; it names no command and claims nothing of what was sent, since it is reached after a plan's reads.)*
+  - A device that holds no writer role gets `credential_missing` with the remedy `device add <instance> --role writer` (§11, gap 13). *(2026-12-02, M3b.7: at M3b.7 a record that names no writer route is refused "instance %q's record names no writer on this machine", `credential_missing`, naming no command; the certificate route's writer is refused before any store is opened, so a device without the writer role is not met yet.)*
 - **Custody.** `custodyCallers` lists the `OpenForWrite` and `GiveConsent` sites.
 
 **Owns.**
@@ -604,11 +604,11 @@ Also: the line vectors, and every line refused for a foreign project, foreign ID
 - R6: a reader leaf renewed with the writer anchor key, or a writer leaf renewed outside a consented command.
 
 The tests:
-- `TestWriterNeverOpensBeforeConsent`: each of the 13 writing commands, interactive with a "no", leaves no writer purpose in the log and no writer exchange.
+- `TestWriterNeverOpensBeforeConsent`: each of the 13 writing commands, interactive with a "no", leaves no writer purpose in the log and no writer exchange. *(2026-12-02, M3b.7: the identity seam, `identityOpener(dir, role, purpose)`, is handed each store open's role and purpose (read, plan, verify, write or state), which a test's replacement logs with the store's calls; at M3b.7 only the reader's are asked for.)*
 - `TestYesIsWriterConsent`.
 - `TestConfirmOpensTheWriterAfterTheComparison`.
 - A writer leaf due for renewal renews only after consent.
-- The reader leaf's renewal never opens `writer/`.
+- The reader leaf's renewal never opens `writer/`. *(2026-12-02, M3b.7: R5's tests hold `identity/writer/` at mode 000 through every read command and plan on the certificate route, against the fakes.)*
 
 **Delivers.**
 - "Custody at every command" (S3c).
@@ -623,8 +623,8 @@ The tests:
 
 ### M3b.9: planck and the registry through role tokens; registry writes after consent
 
-**Changes.**
-- **New file `cli/googlecreds.go`: `roleTokens(dir, meta, role, consent, consumer)`,** for every route:
+**Changes.** *(2026-12-02, M3b.7: of the writer workflows' remedies M3b.7 left (M3b.8's Texts), M3b.9 to M3b.11 rewrite those of the commands that also call Google, as each comes to work on the certificate route.)*
+- **New file `cli/googlecreds.go`: `roleTokens(dir, meta, role, consent, consumer)`,** for every route: *(2026-12-02, M3b.7: `openRole` returns the `kube.Credential` alone, not the `kube.RoleTokens` the M3b.7 section named: that return comes with this step, which first needs Google token sources (departure). The certificate route's reader credential is built once per role per identity store per process (`roleCredentials`).)*
   - federated, on the certificate route;
   - kube's 2LO over `reader.key` or `credentials.yaml`, on the fallbacks. *(2026-11-27, M3b.3: `TokenSourceFor`'s key route takes only `GenerateAccessTokenPath`'s email shape; this step confirms it ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 5).)*
 
@@ -634,13 +634,13 @@ The tests:
   - toolchain's opener (toolchain_cmd.go:75-77) moves to the refusing seam.
   - Commands that plan and then realize open two providers, because of the lazy caches (gke.go:57-60).
 - **`registryAccess` splits.**
-  - `planRegistry` keeps the writer route's token on the fallback routes until M3b.11, and refuses on the certificate route (§4).
+  - `planRegistry` keeps the writer route's token on the fallback routes until M3b.11, and refuses on the certificate route (§4). *(2026-12-02, M3b.7: it refuses there already, through `loadGoogleKey`'s `googleAPIRefused`, before `credentials.yaml` is read: "instance %q's Google API calls on the certificate route are not made before M3b.9; the installer's key was not read", which this step replaces with §4's M3b.9 texts.)*
   - `realizeRegistry` runs as the writer, after consent.
 - **No Google write before consent.**
   - `registryForPlan` and `deployRegistry` (:642-646, :704-707) stop ensuring before the plan. The plan states `create_repository`, and the ensure runs after consent.
   - connect's reconnect ensure (connect.go:499-510) is skipped. A missing repository is reported, and the next deploy re-ensures it after consent.
   - `toolchain` gains a terminal question and `--yes` (N2).
-  - The package-level `ensureRegistry` (fatline.go:551-557) goes.
+  - The package-level `ensureRegistry` (fatline.go:551-557) goes. *(2026-12-02, M3b.7: M3b.7 gave it `googleAPIRefused`, so toolchain's registry ensure refuses every writer route but `google_made_key` before the key is read; reconnect's ensure is the deployer's, which refuses through `loadGoogleKey`.)*
 - **`fatline.go:168` moves.**
 
 **Delivers.** S8d (`fatline.go:168`).
@@ -656,22 +656,22 @@ The tests:
 
 ### M3b.10: storage, secrets and `release` through role tokens
 
-**Changes.**
+**Changes.** *(2026-12-02, M3b.7: with M3b.9 and M3b.11, this step rewrites the writer workflows' remedies M3b.7 left for the commands that also call Google (M3b.8's Texts).)*
 - **storage.**
   - `storage.Options` gains an explicit role.
-  - `storage.Open` (storage.go:83-134) stops reading `credentials.yaml`.
+  - `storage.Open` (storage.go:83-134) stops reading `credentials.yaml`. *(2026-12-02, M3b.7: since M3b.7 it reads it only for a writer on `google_made_key`: the certificate route is refused with `storage.ErrCertificateRoute`, whose words are cli's word for word, and every other writer route, a record naming no writer and one with no identity with `storage.ErrWriterRoute`, both `credential_missing` in cli; the cli refuses such a record first, in `storageRefused`, through `checkRecordIdentity` and `googleAPIRefused`.)*
   - `OpenBucketGrants` takes a token source, and `openBucketGrantsDefault` the role.
   - GCS gets `ScopesStorage`.
 - **Writes after consent.**
   - `storage cp`'s upload, after a question or `--yes` (N2).
   - `secret set`, after a question read from the controlling terminal, never stdin, or `--yes`, or `--from-file`.
   - `storage rm` and `secret rm` list first (pinned until M3b.11), then open the writer after their question: two sessions.
-- **`release`, whole.**
+- **`release`, whole.** *(2026-12-02, M3b.7: `release` refuses a record that names no identity route and a writer on any route but `google_made_key` before `credentials.yaml` is read, `checkRecordIdentity` then `googleAPIRefused`; on the certificate route its calls come as the writer from this step.)*
   - `LoadInstanceCredentials` goes.
   - The gate stays pinned until M3b.11.
   - planck and storage open as the writer after the retype (`ConsentAnswered`) or `--yes` (`ConsentYes`).
-  - `releaseReaderOf` stays, for an `uploaded_key` reader only.
-- **The call sites move:** `release.go:143`, `storage/storage.go:98`, and `storagedeploy.go:140` through `storage.go:238`.
+  - `releaseReaderOf` stays, for an `uploaded_key` reader only. *(2026-12-02, M3b.7: it already says a certificate-route reader in its own words, never as M2's two Cloud Shell lines, until M3b.13's block.)*
+- **The call sites move:** `release.go:143`, `storage/storage.go:98`, and `storagedeploy.go:140` through `storage.go:238`. *(2026-12-02, M3b.7: they are now at release.go:153, storage/storage.go:128, storagedeploy.go:141 and storage/storage.go:269.)*
 - **A scan:** only `roleTokens`' fallback-3 branch reads `credentials.yaml`.
 
 **Delivers.** S8e.
@@ -687,9 +687,9 @@ The tests:
 
 ### M3b.11: D5, the reader's resource-scoped reads (Q9)
 
-**Goal.** No plan or read command presents a writer token. The project number comes from the record.
+**Goal.** No plan or read command presents a writer token. The project number comes from the record. *(2026-12-02, M3b.7: until then, under `--plan` and `--confirm`, the plans read the cluster as the reader, on the certificate route the federated reader, and make their installer-key Google reads (the registry's, the project number's and the IAM policies') only for a writer on `google_made_key`; on every other writer route they refuse them, having read the cluster, and the help texts say so ([the design's §19](adr-0024-design.md#19-amendments-from-m3b7s-build-2026-12-01-to-2026-12-02)).)*
 
-**Changes.**
+**Changes.** *(2026-12-02, M3b.7: with M3b.9 and M3b.10, this step rewrites the writer workflows' remedies M3b.7 left for the commands that also call Google (M3b.8's Texts).)*
 - **The recorded number.**
   - `readPushGrant` (buildgrant.go:143-195) and `readBucketGrant` (storagedeploy.go:1140-1202) take `Identity.ProjectNumber`, parsed to an `int64` > 0.
   - `GrantReader.ProjectNumber` leaves the plans.
@@ -705,7 +705,7 @@ The tests:
   - `set_reader_bucket_grant`, in `storage deploy`, after `mintStorage`, in the same consented run.
 
   The first plan before its grant states its lookups as "not yet readable by the reader". They are then made after the grant, as the writer, under the same consent (DES:1198's default).
-- **Reads as the reader:**
+- **Reads as the reader:** *(2026-12-02, M3b.7: on the certificate route `storage ls`, `storage usage`, `storage cp` and `secret ls` refuse at M3b.7, before `credentials.yaml` is read, in cli's `storageRefused` or `storage.Open`'s `ErrCertificateRoute`.)*
   - `planRegistry`, `RegistryGrant`, and the bucket's `Validate` and `GrantState`;
   - `storage ls`, `storage usage` and `storage cp`'s downloads;
   - `secret ls`;
@@ -735,11 +735,11 @@ The tests:
 
 **Changes (Go).**
 - **`instances`.**
-  - Each entry gains `identity: {routes: {reader, writer}, roles, anchor: ok|expiring|expired}`, from the record's `AnchorNotAfter` and `Roles()`, which only stat. No ID, number, pool, provider or role ID appears in it. *(2026-11-26, M3b.1: `anchor` from `AnchorWarnsAt` and `AnchorExpiredAt` on the record's `AnchorNotAfter`.)*
+  - Each entry gains `identity: {routes: {reader, writer}, roles, anchor: ok|expiring|expired}`, from the record's `AnchorNotAfter` and `Roles()`, which only stat. No ID, number, pool, provider or role ID appears in it. *(2026-11-26, M3b.1: `anchor` from `AnchorWarnsAt` and `AnchorExpiredAt` on the record's `AnchorNotAfter`.)* *(2026-12-02, M3b.7: cli's identity-store interface holds `RoleState` and `OpenForRead` alone, so `Roles` joins it here; the reader's state already comes from the store's open and `RoleState`, stat-only.)*
   - A top-level `pending: [{name, kind, state, since, stale}]`, stale after 7 days by the `now` seam. An errored entry is reduced to its name and error.
   - The human table gains a pending section, and "No instances on this machine" (:203) is fixed.
   - The leak check (cmdvectors_test.go:88-92) covers the new pseudonyms.
-- **`world`.**
+- **`world`.** *(2026-12-02, M3b.7: carried here. `scrubMessage` replaces the identity values case-sensitively, and a composition of a principal's forms, a JSON-escaped principal then percent-encoded, keeps its subject. A Kubernetes RBAC 403 keeps the API server's own message, which names `User "<email>"`, so on the certificate route the reader account's email reaches the errors of `ps`, `logs`, `costs`, `usage` and `reader grant`; world's document scrubs it.)*
   - `worldInstance.identity`.
   - A sixth section, `identity` (N6), with its own kind and a deadline under the 60 s ceiling. It lists providers as the reader (`IAMReader`) and reports `{read, known, unknown}`.
   - New alerts: `anchor_expiring` (45 days), `anchor_expired`, `unknown_provider`, and one for the fallback route. Each takes subject `instance` or `operator`. An unknown provider is never a device.
@@ -748,10 +748,10 @@ The tests:
   - an anchor within 45 days of its end, or past it, from the records alone, never reading `writer/` files.
 
   A record that fails to load gives no warning.
-- **Kinds.** `credential_expired` (N4) replaces M3b.7's interim mapping. It moves `errorKinds` (kinds.go:47-54), the README kinds list and `testdata/kinds/kinds.json`. *(2026-12-01, M3b.6: this step also decides, in its Swift lockstep, whether a refused pasted line and a read-back that does not match what this device made get a kind of their own, or stay `internal`, as both are today, as is `verifyEnrolment`'s refusal of its own input; `internal` there is the kind for anything else, which need not be a farcast bug. M3b.6 added no kind: `kube.ErrIAMRefused` maps to existing ones row by row.)*
+- **Kinds.** `credential_expired` (N4) replaces M3b.7's interim mapping. It moves `errorKinds` (kinds.go:47-54), the README kinds list and `testdata/kinds/kinds.json`. *(2026-12-01, M3b.6: this step also decides, in its Swift lockstep, whether a refused pasted line and a read-back that does not match what this device made get a kind of their own, or stay `internal`, as both are today, as is `verifyEnrolment`'s refusal of its own input; `internal` there is the kind for anything else, which need not be a farcast bug. M3b.6 added no kind: `kube.ErrIAMRefused` maps to existing ones row by row.)* *(2026-12-02, M3b.7: that interim mapping is a cli sentinel, `errCredentialRefused`, which `identityStoreRefused` gives for `devicekey.ErrAnchorExpired` and `clusterKind` kinds `credential_refused`, in a row after the cluster's; `credential_expired` is its own kind from here. M3b.7 added no kind.)*
 - **Schema 3** (N5), in `worldSchema`.
 - **The line vectors.** `testdata/coordinates/` joins check.sh:397's list. *(2026-12-01, M3b.6: the directory holds one file, `lines.json`: the tags, the absent field, 120 parse entries and 16 check entries. `./check.sh` does not copy it yet; this step adds it to the copy.)*
-- **The rehearsal** moves to the certificate route (N12): `kubetest.Federation.Start`, the IAM API fake, an identity-store fixture and an `Identity` record. *(2026-11-27, M3b.3: built as `kubetest.StartFederation`, which has no address option and no recording-off mode, and whose leaf names the IPv4 loopback address alone; a restarted rehearsal and a long-lived log need both ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)*
+- **The rehearsal** moves to the certificate route (N12): `kubetest.Federation.Start`, the IAM API fake, an identity-store fixture and an `Identity` record. *(2026-11-27, M3b.3: built as `kubetest.StartFederation`, which has no address option and no recording-off mode, and whose leaf names the IPv4 loopback address alone; a restarted rehearsal and a long-lived log need both ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27)).)* *(2026-12-02, M3b.7: until then its record names the reader on `uploaded_key` and the writer on `google_made_key`, and a rehearsal made before M3b.7 is refused.)*
 - **README.** "What each read tells the provider" gains `world`'s identity section, and states that `instances` opens no key.
 
 **Changes (Swift, same step).**
@@ -761,7 +761,7 @@ The tests:
 - `WireInstance.identity`.
 - The sixth `Section` case, the `WireSections` field and the mapping list (CLIDocuments.swift:426-438).
 - `WorldAlert.Kind`, `alertKind`, and the kind table (:90-114).
-- `ProblemText.remedy` rewritten for `device add`, `device renew` and `reader grant`.
+- `ProblemText.remedy` rewritten for `device add`, `device renew` and `reader grant`. *(2026-12-02, M3b.7: Swift did not move at M3b.7. `ProblemText` offers the reader-setup steps for `credential_missing` on any section, and from M3b.7 that kind also comes on the network and seal sections and on the instance entry for a record whose identity is refused, where `reader init` and `reader record` refuse; this rewrite meets it. Settings' reader-state steps meet the same gap: for `key_missing` they name `farcast reader init --rotate`, which refuses a reader on the certificate route, and for `not_granted` `farcast reader grant`, which stops at the writer's M3b.8 refusal where the writer is on the certificate route too.)*
 - A minimal line parser and its test, over the copied coordinates vectors (N8). *(2026-12-01, M3b.6: the vectors give each refusal as the line, field and reason codes of `LineError`'s closed sets (three kinds of line, 13 fields, 7 reasons), never English, so the Swift parser mirrors those sets; every refusal a parser or a check gives is a vector, held so by the test, so a Swift parser that skips a check fails one. The 16 check entries are `CheckSetupLine`'s and `CheckDeviceLine`'s, with their `want`.)*
 - The vectors, copied byte for byte.
 
@@ -775,9 +775,9 @@ The tests:
 - S4d (`world` marks unknown providers).
 
 **Tests.**
-- `TestInstancesOpensNoKey`: the purpose log holds `Open` and `Roles` only, with a FIFO `leaf.key` (nosecrets_test.go:129/:173 technique).
+- `TestInstancesOpensNoKey`: the purpose log holds `Open` and `Roles` only, with a FIFO `leaf.key` (nosecrets_test.go:129/:173 technique). *(2026-12-02, M3b.7: `instances` already tells the reader's state by the store's open and `RoleState` alone, never `OpenForRead`, and M3b.7's tests hold it so through the identity seam's log.)*
 - `TestInstancesReadsOnlyTheRecords` allows `pending.yaml`.
-- R5's table gains `world`'s identity section.
+- R5's table gains `world`'s identity section. *(2026-12-02, M3b.7: R5's tests are three functions M3b.7 added beside the existing ones: `TestWorldNeverOpensAWriterCredentialOnTheCertificateRoute`, `TestReadCommandsPresentOnlyTheReaderTokenOnTheCertificateRoute` and `TestPlansOpenOnlyTheReaderKeys`.)*
 - New vectors:
   - `instances/pending.json`, `instances/certificate.json`;
   - `world/certificate_route.json`, `anchor_expiring.json`, `unknown_provider.json`, `fallback_route.json`, `identity_unreadable.json`.
@@ -791,7 +791,7 @@ The tests:
 ### M3b.13: `release`'s teardown block
 
 **Changes (release.go).**
-- **Before the confirmation:** `setupblock.Release` is rendered from `CheckedIdentity`, and is route-aware. On fallback-3 records made before M3b.14, no IAM teardown is printed, as at 4bbbb5f. *(2026-12-01, M3b.5: `Release` takes the record's provider IDs beside the `Instance`, and with an empty `Pool` renders no pool lines ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 5 and 6).)*
+- **Before the confirmation:** `setupblock.Release` is rendered from `CheckedIdentity`, and is route-aware. On fallback-3 records made before M3b.14, no IAM teardown is printed, as at 4bbbb5f. *(2026-12-01, M3b.5: `Release` takes the record's provider IDs beside the `Instance`, and with an empty `Pool` renders no pool lines ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 5 and 6).)* *(2026-12-02, M3b.7: until then `release` reports a reader on the certificate route, in human and JSON form, as "instance %q's reader on the certificate route, with its account, its pool and its providers, stays in Google; release prints their teardown from M3b.13", naming no ID and no email, which this block replaces. `release` refuses a writer on any route but `google_made_key` first, so the line is met only beside such a writer, on a record a fixture or a hand edit makes.)*
 - **The gate line** says the writer keeps its project roles, and its provider stays trusted, until the block is pasted.
 - **The block** is printed after `DeleteCluster`, with the node SA after the cluster. JSON gains `teardown {block, sha256}`.
 - **The keys:** `identity/` is erased with `Store.Erase` before `RemoveInstance`.
@@ -821,7 +821,7 @@ The tests:
   - The registry tests move: registry_test.go :137-185, :206-227, :490-495, :1161-1196 and :1198-1230; registry_integration_test.go:130-131.
   - The fixtures move: install_test.go:164, writecommands_test.go:3172, config/instance_test.go:89.
   - In cli, `registrySpec` and `recordRegistry` (connect.go:846-884) record `Puller` as the node account.
-- **`install`, in D7's order** (pitfall 10.1):
+- **`install`, in D7's order** (pitfall 10.1): *(2026-12-02, M3b.7: until this step `install` writes the writer as `google_made_key` and the reader as `none`, and certificate-route records are made only by test fixtures (`setTestRoutes`), against which M3b.7's opener, gates and remedies are tested. From here such records are made from the paste and become real, and the certificate route's refusals M3b.7 wrote naming this step, a reader "not recorded on this machine; this machine's enrolment records it (from M3b.14)" and key_missing's "from M3b.14 and M3b.16", are what its enrolment answers.)*
   1. `validateInstanceName`, then refuse a name already recorded (`InstanceExists`) or pending (`PendingExists`, naming `--coordinates` and `--abandon`). Both are local reads, made before any key. :115-121 moves ahead of :100-112.
   2. Draw the pool, the two provider IDs, the three SA IDs and the condition title. Persist `pending.yaml` (kind `install`, state `keys_made`) before showing anything.
   3. `devicekey.Enrol(rand.Reader, PendingIdentityDir, [Reader, Writer], now)`.
@@ -841,7 +841,7 @@ The tests:
   - a terminal question only, "Google made this key; it does not expire". It is never under `--yes`, and refused when not interactive;
   - the key's `client_email` must equal the drawn writer SA (§11, gap 8);
   - the number comes from the line, and is checked by one `projects.get` as the writer after the question (D2's install read); *(2026-12-01, M3b.5: the `GoogleMadeKey` block prints the setup line with `-` for the pool and both providers, after its done line and before its console steps, and only when nothing was refused; the number comes from that line ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departures 3 and 4).)* *(2026-12-01, M3b.6: that line is checked by `CheckSetupLine` against a `want` with the pool and both providers "", even where `install` drew a pool. It is not the last thing `GoogleMadeKey` prints: its console steps follow the line ([the design's §18](adr-0024-design.md#18-amendments-from-m3b6s-build-2026-12-01)).)*
-  - the routes: writer `google_made_key`; reader `none` until `reader init` (N14).
+  - the routes: writer `google_made_key`; reader `none` until `reader init` (N14). *(2026-12-02, M3b.7: M2's `install` writes these routes from M3b.7, and `reader init` and `reader record` set the reader to `uploaded_key`.)*
 - **Removed:** `--credentials`, `readCredentials`, `msgCredentialsRequired` and `msgCredentialsEmpty`.
 - **`installResult`** gains `identity_route` and `roles`.
 - **Custody:** `install.go`'s importer, and its `Enrol` and `OpenForEnrolment` sites, are listed.
@@ -950,14 +950,14 @@ The tests:
 ### M3b.17: fallback 2 for both roles
 
 **Changes.**
-- **`install --uploaded-key`** (Q16):
+- **`install --uploaded-key`** (Q16): *(2026-12-02, M3b.7: until this step a writer on `uploaded_key` is refused by `openRole`, "instance %q's writer on the uploaded-key route opens from M3b.17", its Google API calls by `googleAPIRefused`, "instance %q's Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read", and by `storage.Open`'s `ErrWriterRoute`, and the reader flow's remedies append " from M3b.17, when the writer on the uploaded-key route opens" (`writerStep`); this step replaces them.)*
   - RSA-2048 per role (`kube.NewReaderKey`);
   - `setupblock`'s upload variant: `InstancePart` plus the two uploads, with no pool and no providers;
   - the line back carries the number and the two key IDs; *(2026-12-01, M3b.5: `InstancePart` is built as a block of its own that ends on its done line and, only when nothing was refused, the setup line, `s1` with `-` for the pool and both providers and no key ID; this variant either composes the part's lines and prints its own line, or the setup line's format changes in `setupblock` and M3b.6's parser both ([the design's §17](adr-0024-design.md#17-amendments-from-m3b5s-build-2026-11-30-to-2026-12-01), departure 4).)* *(2026-12-01, M3b.6: the line formats now also live in `LineError`'s closed sets and in `cli/testdata/coordinates/lines.json`, which Swift copies at M3b.12; so a key-ID field or a new line kind in that file moves Swift a second time, and this variant either keeps the key IDs out of it or that is accepted here ([the design's §18](adr-0024-design.md#18-amendments-from-m3b6s-build-2026-12-01)).)*
   - the number is checked by one `projects.get` as the writer, after install's question.
-- **`reader init` and `reader record`** become fallback 2:
+- **`reader init` and `reader record`** become fallback 2: *(2026-12-02, M3b.7: they set the reader's route to `uploaded_key` already, and refuse, before they write anything, a reader on any route but none and `uploaded_key`, `credential_missing`. The two refusals of :404 and :409 are now at readerinit.go:489 and :494.)*
   - they adopt D3's random names, with no display name;
-  - readerinit.go:404 and :409 are reworded to name the policy and the routes still open.
+  - readerinit.go:404 and :409 are reworded to name the policy and the routes still open. *(2026-12-02, M3b.7: they are now readerinit.go:489 and :494.)*
 - Fallback 2's `device add` stays out of scope, and is stated.
 
 **Delivers.** S10b: fallback 2, `reader init` and `record`, and the reworded messages.
@@ -974,7 +974,7 @@ The tests:
 - **kube:** an `STSHost` constant (sts.googleapis.com), and an ES256 JWT subject-token exchange through the leaf's `crypto.Signer`. It sends no client certificate.
 - **devicekey:** a role key's JWKS. It is ported from `m3aES256JWT` and `m3aJWKS`, with V5's mapping and condition.
 - **`setupblock`:** the `createOIDC` variant, with the JWKS in a here-document. The console route takes the JWKS as a file the CLI writes.
-- **Routes:** `public_key`.
+- **Routes:** `public_key`. *(2026-12-02, M3b.7: until this step `openRole` refuses both roles on this route, "instance %q's writer on the public-key route opens from M3b.18" and "instance %q's reader on the public-key route opens from M3b.18; nothing was sent", which the reader's state, `reader grant` and `meteredReaderNote` also give; `googleAPIRefused` refuses its Google API calls, "instance %q's Google API calls on the public-key route are not made before M3b.18; the installer's key was not read"; and the reader flow's remedies append " from M3b.18, when the writer on the public-key route opens" (`writerStep`). This step replaces them.)*
 
 **Delivers.** S10c.
 
@@ -1008,7 +1008,7 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | S2c `install --abandon` | M3b.14 | M3b.5 (block) | — |
 | S3a Two roles per device, each with its own provider | M3b.5 | M3b.1 | M3b.14, M3b.16 *(2026-12-01, M3b.5: delivered offline: each role's provider holds its one anchor, and one provider or one role ID for two roles is refused before anything is rendered)* |
 | S3b D2's custody rules in `devicekey` (enrolment purpose, `--yes` kind, `RemoveRole` guard) | M3b.1 | M3a | — |
-| S3c Custody kept at every command site | M3b.8 | M3b.7 | M3b.14, M3b.16 |
+| S3c Custody kept at every command site | M3b.8 | M3b.7 | M3b.14, M3b.16 *(2026-12-02, M3b.7: built on: one opener for every cluster credential, whose store interface opens the reader's keys alone (`RoleState`, `OpenForRead`) and has no writer opener; `cli/identity.go` is in `custodyImporters` and names none of devicekey's watched functions)* |
 | S4a `device coordinates`, `ls`, `rm`, `known`; removing the writer role | M3b.15 | M3b.3, M3b.5 | — |
 | S4b `device add` (adding the writer role) and `device renew` | M3b.16 | M3b.6 | — *(2026-12-01, M3b.6: built offline what it rests on, `verifyEnrolment`, the settle rule and the `c1` and `d1` lines, wired into no command)* |
 | S4c The read-back in every enrolment | M3b.16 (the last enrolment path) | M3b.6 (`verifyEnrolment`); M3b.14 (install's) | — *(2026-12-01, M3b.6: the read-back built offline, `CheckNamedProvider` on each role's provider read as the reader, and shown end to end against the fakes; no enrolment path calls it yet)* |
@@ -1020,16 +1020,16 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | S7b `grantPull` and the instance's metadata name it in place of `nodeServiceAccountFmt` | M3b.14 | M3b.4 | — |
 | S8a D6: the federated `kube.Credential` | M3b.3 | — | — |
 | S8b D6: token providers for planck and datasphere | M3b.4 | — | — |
-| S8c `clusterref.go:159` with its check at `:193` | M3b.8 | M3b.7 | — |
+| S8c `clusterref.go:159` with its check at `:193` | M3b.8 | M3b.7 | — *(2026-12-02, M3b.7: the writer's key is now read by `identity.go`'s `installerKeyCredential`, which `openRole` reaches only for a writer on `google_made_key`, through `clusterref.go`'s `loadInstallerKey`, whose refusal of a blank key, config's `ErrNoServiceAccountKey`, now names no command)* |
 | S8d `fatline.go:168` | M3b.9 | M3b.4 | — |
-| S8e `release.go:143`, `storage/storage.go:98`, `storagedeploy.go:140` through `storage.go:238` | M3b.10 | M3b.4 | — |
+| S8e `release.go:143`, `storage/storage.go:98`, `storagedeploy.go:140` through `storage.go:238` | M3b.10 | M3b.4 | — *(2026-12-02, M3b.7: now release.go:153, storage/storage.go:128, storagedeploy.go:141 and storage/storage.go:269)* |
 | S9 The installer-minted reads (D5): reader's resource grants as consented acts; `projects.get` replaced by the recorded number | M3b.11 | M3b.9, M3b.10 | — |
 | S10a Fallback 3 behind its flag and question | M3b.14 | M3b.5 | — |
-| S10b Fallback 2; `reader init` and `record` as fallback 2; readerinit.go:404 and :409 reworded | M3b.17 | M3b.14 | — |
+| S10b Fallback 2; `reader init` and `record` as fallback 2; readerinit.go:404 and :409 reworded | M3b.17 | M3b.14 | — *(2026-12-02, M3b.7: readerinit.go:404 and :409 are now :489 and :494)* |
 | S10c Fallback 1, one provider per role | M3b.18 | M3b.14 | — |
 | S10d The fallbacks' plan fact `identity_route` | M3b.8 | M3b.2 | — |
 | S11 ADC out of the CLI; `GOOGLE_API_CERTIFICATE_CONFIG` unset | M3b.4 | — | M3b.9, M3b.10 |
-| S12 `instances` and `world` gain route, roles and pending; Swift in lockstep | M3b.12 | M3b.7 | — |
+| S12 `instances` and `world` gain route, roles and pending; Swift in lockstep | M3b.12 | M3b.7 | — *(2026-12-02, M3b.7: built on: every record names its routes, and `instances` and `world` refuse one that names none, as an entry's error and in all five sections; no vector and no Swift file changed)* |
 
 ### §7 mutation rows
 
@@ -1039,7 +1039,7 @@ Each item has exactly one owner, the step that delivers it. "Built on" and "kept
 | R2 The client certificate to a host other than STS's (:1083) | M3b.3 | M3b.18 |
 | R3 The environment proxy honoured (:1084) | M3b.3 | M3b.18 |
 | R4 A URL taken from input or a file (:1085) | M3b.3 | M3b.18 |
-| R5 A read command or plan opening a writer key, exchanging the writer leaf, or impersonating the writer (:1086) | M3b.7 | M3b.12 (`world`'s identity section) |
+| R5 A read command or plan opening a writer key, exchanging the writer leaf, or impersonating the writer (:1086) | M3b.7 | M3b.12 (`world`'s identity section) *(2026-12-02, M3b.7: tested against the fakes by `TestWorldNeverOpensAWriterCredentialOnTheCertificateRoute`, `TestReadCommandsPresentOnlyTheReaderTokenOnTheCertificateRoute` and `TestPlansOpenOnlyTheReaderKeys`, new functions beside the existing ones)* |
 | R6 A reader leaf renewed with the writer anchor key, or a writer leaf renewed outside a consented command or `device renew` (:1087) | M3b.8 | M3b.16 |
 | R7 A writer key opened under a purpose other than a consented write, a renewal or an enrolment (:1088) | M3b.8 | M3b.14, M3b.16 |
 | R8 A role ID derived from a key, name or counter, or changed by an anchor renewal (:1089) | M3b.16 | — |
@@ -1089,7 +1089,7 @@ Each of these has a default this plan would build, but either the default is ris
 | Question | Default | Settle by |
 |---|---|---|
 | N1 Interactive plans | As the granted reader. A reader role that is present but not granted refuses, naming `reader grant`. With no reader route at all (fallback 3 alone), a record-only summary that says its reads were not made. Alternatives: strict everywhere; summary everywhere (Plan A); fold the reader's RBAC into `connect`. | before M3b.8 |
-| N10 `world` may renew the reader leaf | Allowed, and Usage says so | before M3b.7 |
+| N10 `world` may renew the reader leaf | Allowed, and Usage says so | before M3b.7 *(2026-12-02, M3b.7: built at the default: opening the reader may renew its leaf in `identity/reader/` on this machine, which changes nothing in the cloud or the cluster, and `world`'s Usage says so)* |
 | N9 Per-consumer impersonation scopes (amends D5.2 for non-cluster consumers) | cluster `TokenScopes`; storage `devstorage.full_control`; registry `cloud-platform` | built at M3b.3; reversing it later is local *(2026-11-27, M3b.3: built, with a fourth set, unexported, for the reader's IAM read ([the design's §14](adr-0024-design.md#14-amendments-from-m3b3s-build-2026-11-27), departure 2))* |
 | N2 `storage cp` uploads, `secret set` and `toolchain` gain a question | A terminal question, never stdin, plus `--yes` | before M3b.9 |
 | Reconnect's registry ensure | Skipped; the next consented deploy repairs it | before M3b.9 |
@@ -1211,7 +1211,7 @@ Commit only when the operator asks.
   - `gcloudtest` is test-only, and a scan checks that no product package imports it.
 - **Standard library and hand-rolled code on the identity path.** That covers the exchange, impersonation and the IAM read client.
 - **No ADC in the CLI.** planck and datasphere refuse neither-credential without `Ambient`, and a scan checks that the CLI never sets it (M3b.4).
-- **No migration or compatibility work.** A record with no `Identity` is refused from M3b.7, as an unsupported older record, with no remedy that loops.
+- **No migration or compatibility work.** A record with no `Identity` is refused from M3b.7, as an unsupported older record, with no remedy that loops. *(2026-12-02, M3b.7: built so: the refusal names no command, and a rehearsal made before M3b.7 is refused too.)*
 - **Every cluster write keeps `--plan` and `--confirm`.** The new reader grants are plan facts never covered by `--yes`. `--yes` never selects fallback 3.
 - **Tests stay offline.** They use loopback fakes and a local fake gcloud, under the sandbox profile at review rounds.
 - **M4 parked.** Non-darwin builds only keep compiling; the walk's second device is on the Mac.
@@ -1229,7 +1229,7 @@ Commit only when the operator asks.
 2. **Plan B left pending installs unlisted and unwarned for three commits after `install` made them.** It also left the documents, and a mislabelled anchor-expired kind, reachable on real records. Here the documents, kinds and warnings land before `install`.
 3. **Plan B's release gate refused `release` without a reader bucket grant,** against the cost pillar. Plan A's N11 is used instead.
 4. **Plan B's shared token per role widened GCS from `devstorage.full_control` to `cloud-platform`.** Per-consumer scopes are used instead, as a dated amendment to D5.2.
-5. **Plan A's refusal of a record with no `Identity` told the operator to "release it",** which refused too. Here the message names the record as unsupported. The "no `Identity` means M2's shapes" branch is never built, because every record names its routes from M3b.7.
+5. **Plan A's refusal of a record with no `Identity` told the operator to "release it",** which refused too. Here the message names the record as unsupported. The "no `Identity` means M2's shapes" branch is never built, because every record names its routes from M3b.7. *(2026-12-02, M3b.7: built so: "a farcast before M3b.7 wrote it, and that is not supported; nothing was sent".)*
 6. **Neither plan ran the read-back after `device renew`.** Here renewal checks that the trust store holds the new anchor alone before committing.
 7. **Neither plan could abandon a pending `device add` on a new machine.** `install --abandon` would have printed the whole instance's teardown. Pending entries now carry a kind, and `device add --abandon` prints only that device's providers' teardown.
 8. **Fallback 3.**

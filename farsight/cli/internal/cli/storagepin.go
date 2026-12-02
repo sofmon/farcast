@@ -702,6 +702,11 @@ installer's account), and the keyring's key ids. A keyring behind the pin is
 a block without --replace: the plan says so, and its --confirm refuses it.
 Which replicas are handed the pin is decided when the command runs, outside
 the plan.
+On the certificate route (ADR 0024) the reader's token is an mTLS
+exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since:
@@ -940,11 +945,11 @@ func (c *keyPinCommand) plan(ctx context.Context, meta *config.InstanceMetadata,
 	var p preparedKeyPin
 	cur, present, rv, invalid, err := readPin(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, name)
+		return p, plan.Bound{}, planRead(m, err, meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), name)
+		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("storage key pin", meta, "reader", uid)
 	b.Options = []plan.Option{{Flag: "replace", Value: strconv.FormatBool(c.replace)}}

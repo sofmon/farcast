@@ -82,6 +82,10 @@ const (
 // made: fake tools and a gcloud directory, and no cluster CA.
 const errMadeBeforeM24 = "this rehearsal was made before ADR 0023 M2.4 moved its cluster into the harness; start a new one in a new directory"
 
+// errMadeBeforeM3b7 refuses a directory a harness from before ADR 0024 M3b.7
+// made: its record names no identity route, which every command refuses.
+const errMadeBeforeM3b7 = "this rehearsal was made before ADR 0024 M3b.7 named its record's identity routes; start a new one in a new directory"
+
 // material is what a running rig needs, and nothing more: never the CA's
 // private key, and never a private key of the reader or the writer.
 type material struct {
@@ -253,7 +257,14 @@ func makeLayout(root string, s Spec, tunnelAddr, clusterAddr string, now time.Ti
 		Endpoint: clusterAddr, Status: config.InstanceRunning,
 		CostLimit: config.CostLimit{Amount: limitUSD, Currency: "USD", Period: "monthly"},
 		CreatedAt: now, UpdatedAt: now,
-		Reader:       &config.Reader{Email: readerEmail(inst), KeyID: keyID, GrantedAt: now},
+		Reader: &config.Reader{Email: readerEmail(inst), KeyID: keyID, GrantedAt: now},
+		// ADR 0024 M3b.7: every record names its routes. The rehearsal's
+		// identities are 2LO keys: the reader's uploaded one (fallback 2) and
+		// the writer's Google-made one (fallback 3).
+		Identity: &config.Identity{Roles: []config.DeviceRole{
+			{Role: config.RoleReader, Route: config.RouteUploadedKey},
+			{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
+		}},
 		CloudLogging: config.CloudLoggingSystem, FatLineDeployed: true,
 		Carrier:  &config.Carrier{Type: "rehearsal", Endpoint: tunnelAddr, ServerName: identity.ServerName(inst)},
 		Registry: &config.Registry{Prefix: "registry.rehearsal.invalid/farcast", FatLineDigest: s.Images[nameFatLine]},
@@ -331,6 +342,12 @@ func loadLayout(s Spec) (m material, tunnelAddr, clusterAddr string, err error) 
 	meta, err := cfg.LoadInstanceMetadata(s.Instance)
 	if err != nil {
 		return material{}, "", "", fmt.Errorf("read the rehearsal instance's record: %w", err)
+	}
+	// A record made before ADR 0024 M3b.7 names no identity route. Its
+	// scratch data is what a fresh rehearsal recreates, so there is no
+	// migration: it is refused, and says so.
+	if _, err := config.CheckedIdentity(meta); errors.Is(err, config.ErrNoIdentity) {
+		return material{}, "", "", errors.New(errMadeBeforeM3b7)
 	}
 	if meta.Carrier == nil {
 		return material{}, "", "", errors.New("the rehearsal instance's record names no tunnel; start a new rehearsal in a new directory")

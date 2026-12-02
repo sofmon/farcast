@@ -1,9 +1,8 @@
 package cli
 
 // ADR 0024 M3b.3's chain, from package cli, where devicekey's and kube's
-// types meet: what M3b.7 wires as a read command's reader (openRole), run
-// here end to end over kubetest's fakes and nothing else. No product file of
-// this package calls it yet.
+// types meet: what M3b.7 wires as a read command's reader (openRole, in
+// identity.go), run here end to end over kubetest's fakes and nothing else.
 
 import (
 	"crypto/rand"

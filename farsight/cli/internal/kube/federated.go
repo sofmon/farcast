@@ -27,11 +27,13 @@ import (
 // This file is the identity path's wire code (ADR 0024 decision 8, design
 // D5 and D6): the mTLS token exchange at STS and generateAccessToken at IAM
 // Credentials. credential.go's federated credential, tokensource.go's
-// RoleTokens and iamread.go's IAMReader are built on it (M3b.3). No command
-// calls any of them until M3b's wiring, so the linker drops them, and they
-// hold no init-time state: no init function, no package-level variable
-// whose value is a call (a conversion included), and no regexp. Every shape
-// check is a byte loop. TestFederatedHasNoInitTimeState holds that.
+// RoleTokens and iamread.go's IAMReader are built on it (M3b.3). They hold
+// no init-time state: no init function, no package-level variable whose
+// value is a call (a conversion included), and no regexp. Every shape check
+// is a byte loop. So the identity path's product files run nothing at
+// package initialisation, and linking them, as cli/identity.go does from
+// M3b.7, leaves what farcast does at start-up unchanged.
+// TestFederatedHasNoInitTimeState holds that.
 
 // The identity path's fixed values (ADR 0024 decision 8, design D5 and D6).
 // Every URL is built from these constants, never read from a file, a flag or

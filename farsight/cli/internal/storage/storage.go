@@ -79,11 +79,41 @@ type Options struct {
 	Mint bool
 }
 
-// Open resolves an instance's storage.
+// ErrCertificateRoute is Open's refusal of an instance whose writer is on the
+// certificate route (ADR 0024 M3b.7): there storage's writes are made as the
+// writer from M3b.10 and its reads as the reader from M3b.11 (design D5),
+// and credentials.yaml is not read. Open returns it as "instance %q's " and
+// this text, which is the cli's own refusal of the same instance word for
+// word (its msgGoogleFromM3b9), so either layer refusing reads the same. The
+// cli kinds it credential_missing.
+var ErrCertificateRoute = errors.New("Google API calls on the certificate route are not made before M3b.9; the installer's key was not read")
+
+// ErrWriterRoute is Open's refusal of an instance whose writer is on any
+// route but the certificate route and the Google-made-key route, a record
+// that names no writer, or no identity at all, among them (ADR 0024 M3b.7):
+// the installer's key in credentials.yaml serves the writer on the
+// Google-made-key route alone, and is not read. Open returns it as
+// "instance %q's " and this text. The cli refuses such a record first, in
+// words naming the route (its googleAPIRefused), and kinds this
+// credential_missing.
+var ErrWriterRoute = errors.New("writer is not on the google_made_key route, so its Google API calls are not made with the installer's key; the installer's key was not read")
+
+// Open resolves an instance's storage. Only a record whose writer is on the
+// Google-made-key route reaches credentials.yaml: the certificate route is
+// refused with ErrCertificateRoute, and every other writer route, or none,
+// with ErrWriterRoute.
 func Open(ctx context.Context, opt Options) (*Session, error) {
 	meta, err := opt.Dir.LoadInstanceMetadata(opt.Instance)
 	if err != nil {
 		return nil, fmt.Errorf("load instance %q: %w", opt.Instance, err)
+	}
+	switch route, _ := meta.Identity.RouteOf(config.RoleWriter); route {
+	case config.RouteGoogleMadeKey:
+		// The one route the installer's key serves: go on to credentials.yaml.
+	case config.RouteCertificate:
+		return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrCertificateRoute)
+	default:
+		return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrWriterRoute)
 	}
 	creds, err := opt.Dir.LoadInstanceCredentials(opt.Instance)
 	if err != nil {

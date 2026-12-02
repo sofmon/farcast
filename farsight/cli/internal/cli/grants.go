@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
@@ -140,35 +141,48 @@ type serviceAccountReader interface {
 // msgReaderLacksServiceAccounts is a plan's refusal when the cluster's RBAC
 // refuses the instance's reader the read of a ServiceAccount a grant names
 // (A33-17): a reader granted before ADR 0023 M2.8, whose rule set lacks it.
-// The namespace, the account, "bucket" or "push", and the instance.
-const msgReaderLacksServiceAccounts = "the instance's reader may not read the ServiceAccount %s/%s, whose uid the %s grant names since ADR 0023 M2.8; " +
-	"run 'farcast reader grant %s' again, which adds that read, then plan again"
+// The namespace, the account, "bucket" or "push", and the instance. Where
+// this machine does not open the writer (writerOpensHere, ADR 0024 M3b.7),
+// which 'reader grant' opens after the reader, it is
+// msgReaderLacksServiceAccountsOnly, which says that 'reader grant' adds the
+// read, and when (writerStep), instead of naming it as a step to run.
+const (
+	msgReaderLacksServiceAccountsHead = "the instance's reader may not read the ServiceAccount %s/%s, whose uid the %s grant names since ADR 0023 M2.8; "
+	msgReaderLacksServiceAccounts     = msgReaderLacksServiceAccountsHead +
+		"run 'farcast reader grant %s' again, which adds that read, then plan again"
+	msgReaderLacksServiceAccountsOnly = msgReaderLacksServiceAccountsHead + "'farcast reader grant %s' adds that read%s"
+)
 
 // readServiceAccountUID is the uid of the ServiceAccount namespace/name, as
 // the plan in mode m reads it through rd (A33-18): the reader under --plan
 // and --confirm, the writer otherwise. grant is the grant that names it,
-// plan.GrantBucket or plan.GrantPush, and instance the instance's name.
+// plan.GrantBucket or plan.GrantPush, and meta the instance's record: under
+// consentNone, a writer's read, nothing of the reader is said, and a
+// best-effort read after an apply (grantText) passes nil.
 //
 // An account that does not exist is "", with no error: the plan then binds
 // the uid placeholder (A33-19). Under --plan and --confirm an RBAC 403 is a
 // reader granted before ADR 0023 M2.8, refused, kind forbidden, with
-// msgReaderLacksServiceAccounts, which names 'farcast reader grant' once and
-// wraps the sentinel, never the server's error, so the reader's email it
-// names is not echoed; it is marked as the reader's, so writerRefused adds
-// nothing. Any other error is the plan's read error (planRead). A uid that
+// msgReaderLacksServiceAccounts (msgReaderLacksServiceAccountsOnly where
+// this machine does not open the writer), which names 'farcast reader
+// grant' once and wraps the sentinel, never the server's error, so the
+// reader's email it names is not echoed; it is marked as the reader's, so
+// writerRefused adds nothing. Any other error is the plan's read error (planRead). A uid that
 // is not one the API server issues is document_unreadable: the only refusal
 // a uid the server sent meets, the principals' and the printers' checks
 // behind it being defence in depth.
-func readServiceAccountUID(ctx context.Context, rd serviceAccountReader, m consentMode, instance, namespace, name, grant string) (string, error) {
+func readServiceAccountUID(ctx context.Context, rd serviceAccountReader, m consentMode, meta *config.InstanceMetadata, namespace, name, grant string) (string, error) {
 	k, _ := kube.KindOf("v1", "ServiceAccount")
 	obj, err := rd.GetMeta(ctx, k, namespace, name)
 	switch {
 	case errors.Is(err, tkube.ErrNotFound):
 		return "", nil
+	case err != nil && m != consentNone && forbiddenByRBAC(err) && !writerOpensHere(meta):
+		return "", &readerPhaseError{fmt.Errorf(msgReaderLacksServiceAccountsOnly+" (%w)", namespace, name, grant, meta.Name, writerStep(meta), tkube.ErrForbidden)}
 	case err != nil && m != consentNone && forbiddenByRBAC(err):
-		return "", &readerPhaseError{fmt.Errorf(msgReaderLacksServiceAccounts+" (%w)", namespace, name, grant, instance, tkube.ErrForbidden)}
+		return "", &readerPhaseError{fmt.Errorf(msgReaderLacksServiceAccounts+" (%w)", namespace, name, grant, meta.Name, tkube.ErrForbidden)}
 	case err != nil:
-		return "", planRead(m, fmt.Errorf("read the ServiceAccount %s/%s: %w", namespace, name, err), instance)
+		return "", planRead(m, fmt.Errorf("read the ServiceAccount %s/%s: %w", namespace, name, err), meta)
 	}
 	uid := obj.Metadata.UID
 	if !serviceAccountUIDShape.MatchString(uid) {

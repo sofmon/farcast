@@ -152,7 +152,7 @@ func readPushGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata,
 			Roles: []string{pushRole}, State: plan.GrantUnknown, Shared: plan.GrantUnknown,
 		},
 	}
-	creds, err := loadInstallerKey(env.ConfigDir, meta.Name)
+	creds, err := loadGoogleKey(env.ConfigDir, meta.Name, meta)
 	if err != nil {
 		return pushGrant{}, plan.GrantFact{}, err
 	}
@@ -347,7 +347,7 @@ func writePushGrant(w io.Writer, g pushGrantLines) {
 // msgPushGrantUnread in place of the commands, never an error.
 func grantText(ctx context.Context, cl serviceAccountReader, g pushGrant, uid *string) string {
 	if *uid == "" {
-		read, err := readServiceAccountUID(ctx, cl, consentNone, g.instance, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+		read, err := readServiceAccountUID(ctx, cl, consentNone, nil, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 		if err == nil && read == "" {
 			err = errors.New("it was applied and is not found")
 		}

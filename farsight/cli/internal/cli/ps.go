@@ -99,7 +99,7 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 			// reason the kernel's own meter tolerates it — but the report has
 			// to say the picture is partial, because the namespace it could
 			// not read may hold the thing the operator is looking for.
-			err = readerRefused(fmt.Errorf("%s: %w", ns, err), name)
+			err = readerRefused(fmt.Errorf("%s: %w", ns, err), meta)
 			res.Unreadable = append(res.Unreadable, err.Error())
 			if first == nil {
 				first = err

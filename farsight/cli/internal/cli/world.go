@@ -101,7 +101,8 @@ applications grouped by namespace and labelled with the repository this
 machine deployed there, every host they reach or declare, the operator's and
 keepers' devices, its spending as the kernel reports it, and what needs
 attention. It is the document the FarCast app's map draws, and it changes
-nothing.
+nothing in the cloud or the cluster (on the certificate route it may renew
+the reader's leaf on this machine, below).
 
 It reads in five sections — spend, apps, policy, network, seal — each on its
 own. A section that cannot be read says why, with a kind, and the rest still
@@ -110,15 +111,26 @@ come back; what it would have told is marked unknown, never left out.
 The cluster reads run in-process as the instance's own read-only service
 account ('farcast reader'), and never without a reader that 'farcast reader
 grant' has verified read-only: without one, the cluster sections say why and
-nothing is sent. Each run mints a token for that account at
-oauth2.googleapis.com, which tells Google the account and the time. Each read
-then reaches the provider's API server, which may log who, when and from
-where (ADR 0019).
+nothing is sent. With the reader's uploaded key, each run mints a token for
+that account at oauth2.googleapis.com, which tells Google the account and
+the time. On the certificate route (ADR 0024) each run instead makes an
+mTLS exchange at Google's STS (sts.mtls.googleapis.com), presenting the
+reader's leaf certificate, then asks IAM Credentials
+(iamcredentials.googleapis.com) for the account's token with
+generateAccessToken, which tells Google the leaf, the account, the source
+address and the time; opening the reader's keys may renew its leaf in this
+machine's identity store (identity/reader/), which changes nothing in the
+cloud or the cluster. Each read then reaches the provider's API server,
+which may log who, when and from where (ADR 0019).
 
 The network and seal reads ride one FatLine tunnel. The provider sees its
 source address, timing, sizes and the server name that names the instance —
 and none of its content. Without a tunnel they are reported as not read; this
 never runs 'connect'.
+
+A record that names no identity route, or whose identity record farcast
+refuses, is refused in every section, the seal skipped where no keyholder is
+deployed, and nothing is dialled.
 
 It never opens the CA key or the storage keyring.`)
 }
@@ -174,12 +186,17 @@ func (c *worldCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	g := &gatherer{name: name, timeouts: c.timeouts, paths: localPaths(env.ConfigDir, c.environ())}
+	g := &gatherer{name: name, meta: meta, timeouts: c.timeouts, paths: localPaths(env.ConfigDir, c.environ())}
 	// The cluster is read as the instance's reader, and only as it (ADR 0023
 	// M2.4). A record that names another instance, or a reader that cannot
 	// read, is no refusal of the whole command: the cluster sections carry
 	// it, and the tunnel sections read on their own. openCluster builds
-	// paths from the recorded name, so it must be the name given first.
+	// paths from the recorded name, so it must be the name given first. A
+	// record whose identity is refused (ADR 0024 M3b.7), whatever name it
+	// records, is refused in the tunnel sections too, quoting the name
+	// given, and nothing is dialled (throughTunnel); its spend section
+	// carries the cluster sections' refusal before any word of the kernel
+	// (spend).
 	if err := recordNamed(meta, name); err != nil {
 		g.refused(err)
 	} else if cl, err := c.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}); err != nil {
@@ -312,8 +329,11 @@ func recordError(name string, err error) error {
 // not answer, the ceiling reached — is remembered, and the later reads report
 // it without asking again.
 type gatherer struct {
-	// name is the instance's, for the sentence a refused read appends.
+	// name is the instance's, for the sentence a refused read appends, and
+	// meta its record, whose writer's route that sentence follows
+	// (readerRefused).
 	name     string
+	meta     *config.InstanceMetadata
 	cl       worldCluster
 	timeouts worldTimeouts
 	// paths are this machine's directories and what a message says instead.
@@ -333,7 +353,15 @@ var worldFatal = map[string]bool{
 // refused is the cluster not opened at all: every cluster section carries
 // why, and nothing is sent.
 func (g *gatherer) refused(err error) {
-	g.fatal = &sectionProblem{Kind: kindOfCluster(err), Message: g.scrub(err.Error())}
+	g.fatal = refusalOf(err, g.paths)
+}
+
+// refusalOf is err as a section carries a refusal to read at all: its
+// cluster kind, and its message with this machine's paths replaced. The
+// cluster sections and, for a record whose identity is refused, the tunnel
+// sections carry it alike.
+func refusalOf(err error, paths []localPath) *sectionProblem {
+	return &sectionProblem{Kind: kindOfCluster(err), Message: scrubPaths(err.Error(), paths)}
 }
 
 // kindOfCluster is clusterKind, or internal for a failure it does not know:
@@ -346,8 +374,12 @@ func kindOfCluster(err error) string {
 }
 
 // scrub is a cluster message with this machine's paths replaced.
-func (g *gatherer) scrub(msg string) string {
-	for _, p := range g.paths {
+func (g *gatherer) scrub(msg string) string { return scrubPaths(msg, g.paths) }
+
+// scrubPaths is msg with each of paths replaced by what a message says in
+// its place.
+func scrubPaths(msg string, paths []localPath) string {
+	for _, p := range paths {
 		msg = p.dir.ReplaceAllString(msg, strings.ReplaceAll(p.say, "$", "$$")+"${1}")
 	}
 	return msg
@@ -356,7 +388,7 @@ func (g *gatherer) scrub(msg string) string {
 func (g *gatherer) problemOf(ctx context.Context, err error) *sectionProblem {
 	// A 403 says what the reader needs (A18-10); every other failure reads
 	// as it came.
-	err = readerRefused(err, g.name)
+	err = readerRefused(err, g.meta)
 	p := &sectionProblem{Kind: kindOfCluster(err), Message: g.scrub(err.Error())}
 	switch {
 	case worldFatal[p.Kind]:
@@ -498,8 +530,14 @@ func (g *gatherer) meter(ctx context.Context) meterInput {
 	return m
 }
 
-// spend is the kernel's checkpoint, as 'costs' reads it.
+// spend is the kernel's checkpoint, as 'costs' reads it. A record whose
+// identity farcast refuses (ADR 0024 M3b.7) carries the cluster sections'
+// refusal, before any word of the kernel: 'kernel deploy', which a record
+// with no kernel would be told to run, refuses that record too.
 func (g *gatherer) spend(ctx context.Context, name string, meta *config.InstanceMetadata) spendInput {
+	if _, err := config.CheckedIdentity(meta); err != nil && g.fatal != nil {
+		return spendInput{Problem: g.fatal}
+	}
 	if meta.Kernel == nil || !meta.Kernel.Deployed {
 		return spendInput{Problem: &sectionProblem{Kind: kindKernelAbsent, Message: fmt.Sprintf(
 			"instance %q has no kernel, so nothing is metering it; run 'farcast kernel deploy %s'", name, name)}}
@@ -535,7 +573,10 @@ func (g *gatherer) policy(ctx context.Context) policyInput {
 //
 // The tunnel is opened with the narrow identity — the CA certificate and the
 // operator's leaf — so the CA key is never read, and the seal read asks for
-// phase, generation and hold only, so the keyring is never read either.
+// phase, generation and hold only, so the keyring is never read either. A
+// record whose identity farcast refuses, whatever name it records, is
+// refused in both sections in the identity's words for the name given, and
+// nothing is dialled.
 func (c *worldCommand) throughTunnel(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (networkInput, sealInput) {
 	sealSkipped := meta.Keyholder == nil || !meta.Keyholder.Deployed
 	fail := func(p *sectionProblem) (networkInput, sealInput) {
@@ -543,6 +584,16 @@ func (c *worldCommand) throughTunnel(ctx context.Context, env *Env, name string,
 			return networkInput{Problem: p}, sealInput{Skipped: true}
 		}
 		return networkInput{Problem: p}, sealInput{Problem: p}
+	}
+	// A record whose identity farcast refuses (ADR 0024 M3b.7) is refused in
+	// these sections too, whatever name it records, and nothing is dialled:
+	// the operator's dial identity is not loaded and the carrier is not
+	// reached, as every other command that reads through the tunnel refuses
+	// the record outright. The refusal quotes the name given, never the
+	// recorded one, which may name another instance; for such a record the
+	// cluster sections carry the name's refusal instead (recordNamed).
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return fail(refusalOf(err, localPaths(env.ConfigDir, c.environ())))
 	}
 	if meta.Carrier == nil || meta.Carrier.Endpoint == "" {
 		return fail(&sectionProblem{Kind: kindNotConnected, Message: fmt.Sprintf(

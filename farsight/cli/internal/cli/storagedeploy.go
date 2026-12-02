@@ -134,7 +134,7 @@ var openBucketGrantsDefault = openInstanceBucketGrants
 // storage.OpenBucketGrants, which opens no keyring and mints nothing. It
 // sends nothing: the adapter resolves its credential on its first call.
 func openInstanceBucketGrants(_ context.Context, env *Env, meta *config.InstanceMetadata) (bucketGrants, error) {
-	creds, err := loadInstallerKey(env.ConfigDir, meta.Name)
+	creds, err := loadGoogleKey(env.ConfigDir, meta.Name, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +242,14 @@ bucket's labels and IAM policy with the installer's key; it opens no
 writer, and no private key. A keyring behind the pin is a block: the plan
 says so, and its --confirm refuses it. So is --grant-bucket where the
 stored credential may not read the bucket's IAM policy.
+With the reader on the certificate route (ADR 0024), its token is an mTLS
+exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster. Unless the writer is on the
+Google-made-key route, the plan's reads with the installer's key are
+refused, having read the cluster; with the writer on the certificate
+route, until M3b.11, where the reader makes them.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since.
@@ -556,7 +564,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 
 	// 2b. Its uid, as the writer: a plan that bound one requires it still,
 	// and one that bound the placeholder adopts it (A33-19).
-	uid, err := readServiceAccountUID(ctx, cl, consentNone, name, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
+	uid, err := readServiceAccountUID(ctx, cl, consentNone, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
 	switch {
 	case err != nil:
 		return refused(err)
@@ -958,11 +966,11 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	}
 	cur, present, rv, invalid, err := readPin(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("%w; nothing was deployed", err), name)
+		return p, plan.Bound{}, planRead(m, fmt.Errorf("%w; nothing was deployed", err), meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), name)
+		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("storage deploy", meta, "reader", uid)
 	b.Options = sortedOptions(append(c.deployer.imageOptions(), plan.Option{Flag: "grant-bucket", Value: strconv.FormatBool(c.grantBucket)}))
@@ -1018,7 +1026,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	}
 	// The keyholder's ServiceAccount, before any Google read (A33-25 step 1):
 	// its uid, which the grant names, or "" when this deploy creates it.
-	accountUID, err := readServiceAccountUID(ctx, rd, m, name, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
+	accountUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}

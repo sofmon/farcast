@@ -36,6 +36,7 @@ func keyholderInstance(t *testing.T, deployed bool) (config.Dir, *Env) {
 	if deployed {
 		meta.Keyholder = &config.Keyholder{Deployed: true, Replicas: 2}
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatalf("SaveInstanceMetadata: %v", err)
 	}
@@ -283,6 +284,7 @@ func TestDeployRefusesWithoutATunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := &config.InstanceMetadata{Name: "prod", Provider: "gke", Region: "us-central1", Status: "running"}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +363,7 @@ func TestDeployDoesNotMintOverAnExistingBucket(t *testing.T) {
 		FatLineDeployed: true,
 		Storage:         &config.Storage{Bucket: "farcast-prod-abc", Location: "us-central1"},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatal(err)
 	}
@@ -399,6 +402,7 @@ func TestDeployCreatesNothingWithoutConsent(t *testing.T) {
 		Name: "prod", Provider: "gke", Region: "us-central1", Status: "running",
 		FatLineDeployed: true,
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatal(err)
 	}

@@ -64,11 +64,13 @@ func readerKey(t *testing.T, s *kubetest.Server, id, email string) (keyPEM, cert
 // registered with s under id "reader". granted sets GrantedAt and Scope, as a
 // verified 'reader grant' does. A writer credentials.yaml registered under id
 // "writer" sits beside it, so a test can show the reader path never opens it.
+// Its routes are the fallbacks (setTestRoutes): the writer's Google-made key
+// and the reader's uploaded one.
 func readerInstance(t *testing.T, s *kubetest.Server, name string, granted bool) (config.Dir, *config.InstanceMetadata) {
 	t.Helper()
 	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
 	if err := dir.CreateInstance(name); err != nil {
-		t.Fatal(err)
+		stepFailed(t, "dir.CreateInstance", err)
 	}
 	email := readerName(name) + "@kubetest.invalid"
 	keyPEM, certPEM, keyID := readerKey(t, s, "reader", email)
@@ -80,31 +82,41 @@ func readerInstance(t *testing.T, s *kubetest.Server, name string, granted bool)
 	if granted {
 		meta.Reader.GrantedAt, meta.Reader.Scope = readerGrantedAt, "metered"
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
-		t.Fatal(err)
+		stepFailed(t, "dir.SaveInstanceMetadata", err)
 	}
 	if err := dir.SaveReaderKey(name, keyPEM, certPEM); err != nil {
-		t.Fatal(err)
+		stepFailed(t, "dir.SaveReaderKey", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir.InstancePath(name), "cluster-ca.crt"), s.CAPEM(), 0o600); err != nil {
-		t.Fatal(err)
+		stepFailed(t, "os.WriteFile", err)
 	}
+	saveWriterKey(t, dir, name, s)
+	loaded, err := dir.LoadInstanceMetadata(name)
+	if err != nil {
+		stepFailed(t, "dir.LoadInstanceMetadata", err)
+	}
+	return dir, loaded
+}
+
+// saveWriterKey writes the instance's credentials.yaml: s's credential
+// registered under id "writer", as a service-account key. A failure is
+// reported through stepFailed: config's error names the file's absolute
+// path, which no failure message of these tests quotes.
+func saveWriterKey(t *testing.T, dir config.Dir, name string, s *kubetest.Server) {
+	t.Helper()
 	writer := s.Credential("writer")
 	key, err := json.Marshal(map[string]string{
 		"type": "service_account", "client_email": writer.Email,
 		"private_key_id": writer.PrivateKeyID, "private_key": string(writer.PrivateKeyPEM),
 	})
 	if err != nil {
-		t.Fatal(err)
+		stepFailed(t, "json.Marshal", err)
 	}
 	if err := dir.SaveInstanceCredentials(name, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: string(key)}); err != nil {
-		t.Fatal(err)
+		stepFailed(t, "dir.SaveInstanceCredentials", err)
 	}
-	loaded, err := dir.LoadInstanceMetadata(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir, loaded
 }
 
 // observeConfigReads collects every file the config package reads until the
@@ -225,6 +237,7 @@ func TestOpenClusterRefusesInOrder(t *testing.T) {
 	if got := reads(); len(got) != 0 {
 		t.Errorf("step 1b read %v from records it refuses", got)
 	}
+	refusesNoIdentityFirst(t, s, kube.Reader)
 	if got := s.Requests(); len(got) != 0 {
 		t.Errorf("the refusals sent %d requests", len(got))
 	}
@@ -599,8 +612,8 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 			}},
 		{"4, a blank key (Application Default Credentials)", s.Endpoint(), savedCreds(""), errCredentialMissing,
 			func(config.Dir) string {
-				return `instance "atlas" was installed without a service-account key (Application Default Credentials), which farcast no longer uses for its cluster (ADR 0023 M2); ` +
-					`release it ('farcast release atlas') and install a new instance with --credentials`
+				return `instance "atlas"'s record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, ` +
+					`Application Default Credentials), which farcast does not use`
 			}},
 		{"4, a key that is not a service account's", s.Endpoint(), savedCreds(writerKeyJSON(t, writer, map[string]string{"type": "authorized_user"})), errCredentialMissing,
 			func(config.Dir) string {
@@ -670,8 +683,74 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 	if got := reads(); len(got) != 0 {
 		t.Errorf("the writer read %v from records whose name it refuses", got)
 	}
+	refusesNoIdentityFirst(t, s, kube.Writer)
 	if got := s.Requests(); len(got) != 0 {
 		t.Errorf("the refusals sent %d requests", len(got))
+	}
+}
+
+// refusesNoIdentityFirst is openCluster's step 1 for identity (ADR 0024
+// M3b.7): a record that names no identity route is refused there, as
+// msgNoIdentityRoute, kind credential_missing, before cluster-ca.crt is read
+// or the endpoint classified (steps 2 and 3), and before openRole repeats the
+// check at step 4. Each row's endpoint is one kube.ParseEndpoint refuses,
+// with a cluster-ca.crt and credentials.yaml beside it, so a step 1 that
+// skipped the check would read the CA and refuse the endpoint instead.
+func refusesNoIdentityFirst(t *testing.T, s *kubetest.Server, identity kube.Identity) {
+	t.Helper()
+	const name = "atlas"
+	for _, row := range []struct {
+		name     string
+		endpoint string
+		identity *config.Identity
+	}{
+		{"no identity, an IP literal", "10.0.0.5:443", nil},
+		{"no roles, an IP literal", "10.0.0.5:443", &config.Identity{}},
+		{"no identity, a Google endpoint with a cluster-ca.crt", "uid.us-central1.gke.goog", nil},
+	} {
+		t.Run(fmt.Sprintf("1, the %s, %s", identity, row.name), func(t *testing.T) {
+			if _, err := kube.ParseEndpoint(row.endpoint, "us-central1", s.CAPEM()); err == nil {
+				t.Fatal("kube.ParseEndpoint accepts the row's endpoint; the row tests nothing")
+			}
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			if err := dir.CreateInstance(name); err != nil {
+				stepFailed(t, "dir.CreateInstance", err)
+			}
+			ca := filepath.Join(dir.InstancePath(name), "cluster-ca.crt")
+			if err := os.WriteFile(ca, s.CAPEM(), 0o600); err != nil {
+				stepFailed(t, "os.WriteFile", err)
+			}
+			saveWriterKey(t, dir, name, s)
+			meta := &config.InstanceMetadata{Name: name, Provider: "gke", Project: "proj-test1", Region: "us-central1", Endpoint: row.endpoint, Identity: row.identity}
+			if _, err := config.CheckedIdentity(meta); !errors.Is(err, config.ErrNoIdentity) {
+				t.Fatal("config does not take the row's record for one naming no identity; the row tests nothing")
+			}
+			reads := observeConfigReads(t)
+			c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: identity, Warn: &bytes.Buffer{}})
+			if c != nil || err == nil {
+				t.Fatalf("openCluster built a client (%v); want a refusal", c != nil)
+			}
+			if want := fmt.Sprintf(msgNoIdentityRoute, name); err.Error() != want {
+				t.Errorf("refused\n got %q\nwant %q", printable(err.Error()), want)
+			}
+			if !errors.Is(err, errCredentialMissing) || errors.Is(err, kube.ErrEndpointRefused) || kindOf(classified(err)) != kindCredentialMissing {
+				t.Errorf("refused as kind %s; want credential_missing alone", kindOf(classified(err)))
+			}
+			got := reads()
+			if slices.Contains(got, ca) {
+				t.Error("cluster-ca.crt was read before the record's identity was refused")
+			}
+			for _, p := range got {
+				if p == ca {
+					continue
+				}
+				if rel, err := filepath.Rel(dir.Path(), p); err == nil {
+					t.Errorf("read %s before the record's identity was refused", rel)
+				} else {
+					t.Error("read a file before the record's identity was refused")
+				}
+			}
+		})
 	}
 }
 

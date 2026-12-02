@@ -209,6 +209,7 @@ func newStorageEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.
 			RecordedAt: stamp, CreatedAt: stamp.Add(time.Second),
 		},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatalf("SaveInstanceMetadata: %v", err)
 	}
@@ -241,18 +242,21 @@ func newSharedStreamEnv(t *testing.T) (*Env, *bytes.Buffer, config.Dir) {
 	return env, &buf, dir
 }
 
+// mintKeyring makes a keyring and stores it as instance's. A failure is
+// reported through stepFailed: config's error names the keyring's absolute
+// path, which no failure message of the tests that reach it quotes.
 func mintKeyring(t *testing.T, dir config.Dir, instance string) datasphere.Keyring {
 	t.Helper()
 	keyring, err := datasphere.NewKeyring()
 	if err != nil {
-		t.Fatalf("NewKeyring: %v", err)
+		stepFailed(t, "datasphere.NewKeyring", err)
 	}
 	data, err := keyring.Marshal()
 	if err != nil {
-		t.Fatalf("Marshal: %v", err)
+		stepFailed(t, "keyring.Marshal", err)
 	}
 	if err := dir.CreateInstanceKeyring(instance, data); err != nil {
-		t.Fatalf("CreateInstanceKeyring: %v", err)
+		stepFailed(t, "dir.CreateInstanceKeyring", err)
 	}
 	return keyring
 }

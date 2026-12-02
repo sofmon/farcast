@@ -458,6 +458,7 @@ func installedInstance(t *testing.T, dir config.Dir, name string) *config.Instan
 		Status:    config.InstanceRunning,
 		CostLimit: config.CostLimit{Amount: 50, Currency: "USD", Period: "monthly"},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -1869,14 +1870,17 @@ func TestReconnectConfirmFailsWhenItsEnsureFails(t *testing.T) {
 			t.Errorf("a reconnect's plan read the installer's key: %v", reads())
 		}
 		stdout, errb, err := r.run(t, output.ModeJSON, "--confirm", doc.Digest)
-		_, adc := loadInstallerKey(r.dir, prodName)
-		want := fmt.Errorf(msgReconnectEnsureFailed, adc).Error()
+		if _, adc := loadInstallerKey(r.dir, prodName); adc == nil || adc.Error() != msgProdADCRefused {
+			t.Fatalf("the fixture's key is refused as %v; want %q", adc, msgProdADCRefused)
+		}
+		want := "the registry ensure this plan bound did not succeed: " + msgProdADCRefused +
+			"; the connection status above was read, and nothing else was written"
 		if err == nil || err.Error() != want || exitCodeOf(err) != 1 ||
 			!errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing {
 			t.Errorf("--confirm on an ADC instance = %v (exit %d, kind %s); want exit 1, credential_missing, %q",
 				err, exitCodeOf(err), kindOf(classified(err)), want)
 		}
-		if !strings.Contains(errb, "Warning: "+adc.Error()+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
+		if !strings.Contains(errb, "Warning: "+msgProdADCRefused+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
 			t.Errorf("the reconnect did not warn with the installer key's refusal:\n%s", errb)
 		}
 		if r.dials != 1 || !strings.Contains(stdout, `"connected":true`) {
@@ -1887,6 +1891,13 @@ func TestReconnectConfirmFailsWhenItsEnsureFails(t *testing.T) {
 		}
 	})
 }
+
+// msgProdADCRefused is the installer key's refusal of an instance installed
+// with Application Default Credentials, its whole text (msgInstallerKeyNone,
+// since ADR 0024 M3b.7): it says nothing of what was sent, since a reconnect
+// meets it after its read through the tunnel.
+const msgProdADCRefused = `instance "prod"'s record names a Google-made key for its writer, and credentials.yaml holds none ` +
+	`(a blank key, Application Default Credentials), which farcast does not use`
 
 // installedWithADC is an instance installed with Application Default
 // Credentials: its credentials.yaml holds no service-account key.
@@ -1945,10 +1956,10 @@ func TestReconnectNeverEnsuresAsADC(t *testing.T) {
 				return
 			}
 			_, adc := loadInstallerKey(r.dir, prodName)
-			if !errors.Is(adc, errCredentialMissing) {
+			if !errors.Is(adc, errCredentialMissing) || adc.Error() != msgProdADCRefused {
 				t.Fatalf("the fixture's key is not refused as ADC: %v", adc)
 			}
-			if !strings.Contains(errb, "Warning: "+adc.Error()+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
+			if !strings.Contains(errb, "Warning: "+msgProdADCRefused+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
 				t.Errorf("the reconnect did not warn with the installer key's refusal:\n%s", errb)
 			}
 			if *opened != 0 || len(r.fp.ensured) != 0 {

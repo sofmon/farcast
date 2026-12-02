@@ -73,17 +73,25 @@ var readerServiceAccounts = []string{
 // readerSubjectShape is every email a reader's RBAC may name: the derived
 // account, farcast-reader- and 8 hex characters, at a project's
 // iam.gserviceaccount.com (Google mode) or at a test name under .invalid
-// (loopback mode, the domain derivedReader accepts). It holds only characters
-// a plain YAML scalar keeps as they are, so the email can never become more
-// than one scalar in the stream.
+// (loopback mode, the domain derivedReader accepts); or, on the certificate
+// route (ADR 0024 M3b.7), the drawn reader account, a letter and 29 of
+// [a-z0-9], at a project's iam.gserviceaccount.com in either mode, which
+// readerSubject holds equal to the account the record names. It holds only
+// characters a plain YAML scalar keeps as they are, so the email can never
+// become more than one scalar in the stream.
 var readerSubjectShape = regexp.MustCompile(
-	`^farcast-reader-[0-9a-f]{8}@(?:[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com|` + loopbackReaderDomain + `)$`)
+	`^(?:farcast-reader-[0-9a-f]{8}@(?:` + googleProjectDomain + `|` + loopbackReaderDomain + `)|[a-z][a-z0-9]{29}@` + googleProjectDomain + `)$`)
+
+// googleProjectDomain is a project's service-account domain: Google's
+// project-ID shape, then .iam.gserviceaccount.com.
+const googleProjectDomain = `[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com`
 
 // checkReaderSubject refuses an email the reader's RBAC may not name.
 func checkReaderSubject(email string) error {
 	if !readerSubjectShape.MatchString(email) {
 		return fmt.Errorf("the reader %q is not an account farcast derives for a reader (farcast-reader- and 8 hex characters, "+
-			"at a project's iam.gserviceaccount.com or at a test name under .invalid); no RBAC was rendered for it", email)
+			"at a project's iam.gserviceaccount.com or at a test name under .invalid, or a reader account of 30 letters and digits "+
+			"at a project's iam.gserviceaccount.com); no RBAC was rendered for it", email)
 	}
 	return nil
 }
@@ -276,19 +284,24 @@ const msgReaderBinding = "the reader %s may now read %s"
 // recorded one, once checkedReader accepts the record and the email is the
 // one farcast derives for the instance's mode, openCluster's own check (in
 // Google mode it is then byte-equal to readerEmail(name, project); in loopback
-// mode it is readerName(name) at a test name under .invalid). The renderers
-// check its shape again.
+// mode it is readerName(name) at a test name under .invalid; on the
+// certificate route, in either mode, it is the record's reader account's
+// email). The renderers check its shape again.
 func readerSubject(dir config.Dir, meta *config.InstanceMetadata) (string, error) {
 	if _, _, _, err := checkedReader(meta); err != nil {
 		return "", err
 	}
 	if meta.Reader == nil {
-		return "", refuse(errCredentialMissing, "instance %q has no reader identity; run 'farcast reader init %s'", meta.Name, meta.Name)
+		return "", noReaderRecorded(meta)
 	}
 	// "No RBAC was rendered for it" holds for 'reader grant' and for the
 	// three commands that bind the reader later, which print this inside a
 	// warning and then apply their own stream without it.
 	if derived, ok := recordedReaderIsDerived(dir, meta); !ok {
+		if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+			// The certificate route's account is printed in neither form.
+			return "", refuse(errCredentialMissing, "instance %q records a reader email that is not its reader account's on the certificate route; no RBAC was rendered for it", meta.Name)
+		}
 		return "", refuse(errCredentialMissing, "instance %q records the reader %q, which is not the reader farcast derives for it (%s); no RBAC was rendered for it",
 			meta.Name, meta.Reader.Email, derived)
 	}
@@ -312,12 +325,27 @@ var readerResources = []string{"deployments", "statefulsets", "pods", "pods/log"
 // the record cannot be rendered from, it is "" and no reader binding is
 // added. In the second case it also returns warning, the line its caller
 // prints (or, in a plan, carries as a notice; A23-26), since 'reader grant'
-// would otherwise lead the operator to expect a binding.
+// would otherwise lead the operator to expect a binding. 'reader grant'
+// opens the writer, so where this machine does not open it
+// (writerOpensHere, ADR 0024 M3b.7) the warning says when it binds the
+// reader (writerStep). A reader on a route openRole refuses other than none
+// (the public-key route, or any route but the certificate, uploaded-key and
+// none routes: readerRouteRefused) is bound by no command, and 'reader
+// grant' refuses it whatever the writer: no binding is added for it, and the
+// warning is openRole's refusal of the reader alone, naming no command,
+// without its "; nothing was sent": the commands that carry the warning
+// (kernel deploy, kernel meter, run) go on to write.
 func meteredReaderNote(env *Env, name string, meta *config.InstanceMetadata) (email, warning string) {
 	if meta.Reader == nil || meta.Reader.Scope != readerScopeMetered {
 		return "", ""
 	}
+	if err := readerRouteRefused(name, meta); err != nil {
+		return "", fmt.Sprintf("Warning: no reader binding is added: %s.", strings.TrimSuffix(err.Error(), "; nothing was sent"))
+	}
 	email, err := readerSubject(env.ConfigDir, meta)
+	if err != nil && !writerOpensHere(meta) {
+		return "", fmt.Sprintf("Warning: no reader binding is added: %v. Once the record is fixed, 'farcast reader grant %s' binds the reader in every metered namespace%s.", err, name, writerStep(meta))
+	}
 	if err != nil {
 		return "", fmt.Sprintf("Warning: no reader binding is added: %v. 'farcast reader grant %s' binds the reader in every metered namespace once the record is fixed.", err, name)
 	}

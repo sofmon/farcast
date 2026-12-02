@@ -88,6 +88,9 @@ func (c *toolchainCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return err
+	}
 	if c.builder == "" && c.fetcher == "" {
 		return env.Printer.Print(toolchainResult{Instance: name, Toolchain: meta.Toolchain})
 	}

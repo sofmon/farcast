@@ -186,6 +186,28 @@ func (s *Store) Roles() ([]Role, error) {
 	return roles, nil
 }
 
+// RoleState is role r's state, by stat only: it opens no key and reads no
+// file. It is the check OpenForRead's and OpenForWrite's open makes before
+// they read anything (requireRole), for r alone: nil when r's directory
+// exists; ErrRenewalInterrupted when it is missing while r's staged one,
+// <role>.next, exists; and ErrNoRole otherwise. The other role's
+// directories are not looked at, so its interrupted renewal, which Roles
+// reports, is not r's. The store's own refusals are as that open gives
+// them: a store directory, or one of r's three directories, that is not a
+// real 0700 directory is ErrUnsafeMode. A Role that is neither Reader nor
+// Writer is refused.
+func (s *Store) RoleState(r Role) error {
+	if !r.valid() {
+		return errNoSuchRole(r)
+	}
+	root, err := s.openRoot()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return s.requireRole(root, r)
+}
+
 // Certificates reads a role's two certificates, which are public material,
 // and the role's ID from the anchor's CN. It opens anchor.crt and leaf.crt
 // only, never a .key file, and checks them against each other: the anchor

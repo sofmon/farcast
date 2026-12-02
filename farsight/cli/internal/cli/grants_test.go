@@ -176,7 +176,7 @@ func (r *accountReader) GetMeta(_ context.Context, k kube.Kind, namespace, name 
 func TestReadServiceAccountUIDAnswers(t *testing.T) {
 	read := func(t *testing.T, r *accountReader, m consentMode) (string, error) {
 		t.Helper()
-		uid, err := readServiceAccountUID(t.Context(), r, m, "atlas", tcdeploy.DefaultNamespace, pbuild.ServiceAccount, "push")
+		uid, err := readServiceAccountUID(t.Context(), r, m, withFallbackRoutes(&config.InstanceMetadata{Name: "atlas"}), tcdeploy.DefaultNamespace, pbuild.ServiceAccount, "push")
 		if !slices.Equal(r.reads, []string{"ServiceAccount farcast-system/farcast-builder"}) {
 			t.Errorf("read %q; want the builder's ServiceAccount, once", r.reads)
 		}

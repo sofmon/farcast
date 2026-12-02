@@ -39,6 +39,9 @@ func instanceTunnel(ctx context.Context, env *Env, name string) (*tunnel.Conn, c
 	if err != nil {
 		return nil, mtls, fmt.Errorf("load instance %q: %w", name, err)
 	}
+	if err := checkRecordIdentity(name, meta); err != nil {
+		return nil, mtls, err
+	}
 	if meta.Carrier == nil || meta.Carrier.Endpoint == "" {
 		return nil, mtls, fmt.Errorf("instance %q has no tunnel; run 'farcast connect %s' first", name, name)
 	}

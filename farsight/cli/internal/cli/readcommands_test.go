@@ -110,9 +110,18 @@ func readCommands() []readCommand {
 func readCommandsInstance(t *testing.T, s *kubetest.Server, granted bool) (config.Dir, *config.InstanceMetadata) {
 	t.Helper()
 	dir, meta := readerInstance(t, s, readName, granted)
+	seedReadCommands(t, s, dir, meta)
+	return dir, meta
+}
+
+// seedReadCommands records a kernel metering farcast-system and
+// readNamespace in meta, and seeds s with what ps, costs, usage and logs
+// read: readCommandsInstance's, on any route.
+func seedReadCommands(t *testing.T, s *kubetest.Server, dir config.Dir, meta *config.InstanceMetadata) {
+	t.Helper()
 	meta.Kernel = &config.Kernel{Deployed: true, Applied: true, Namespaces: []string{tcdeploy.DefaultNamespace, readNamespace}}
 	meta.CostLimit = config.CostLimit{Amount: 100, Currency: "USD", Period: "monthly"}
-	if err := dir.SaveInstanceMetadata(readName, meta); err != nil {
+	if err := dir.SaveInstanceMetadata(meta.Name, meta); err != nil {
 		t.Fatal(err)
 	}
 
@@ -159,7 +168,6 @@ func readCommandsInstance(t *testing.T, s *kubetest.Server, granted bool) (confi
 		},
 		"spec": map[string]any{"containers": []any{map[string]any{"name": "app"}}},
 	})
-	return dir, meta
 }
 
 // runRead runs rc in JSON mode against dir, its flags at their defaults, as

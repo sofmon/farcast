@@ -103,7 +103,7 @@ func (c *costsCommand) Run(ctx context.Context, env *Env, args []string) error {
 	}
 	raw, found, err := cl.ConfigMapValue(ctx, deploy.DefaultNamespace, kernel.DefaultCheckpointName, kernel.CheckpointKey())
 	if err != nil {
-		return readerRefused(fmt.Errorf("read the kernel's ledger: %w", err), name)
+		return readerRefused(fmt.Errorf("read the kernel's ledger: %w", err), meta)
 	}
 	if !found {
 		return fmt.Errorf("the kernel in %q has not checkpointed yet; it writes one within a few minutes of starting", name)

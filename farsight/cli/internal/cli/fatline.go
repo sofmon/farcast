@@ -90,7 +90,7 @@ func openWriter(r clusterRef) (*cluster.Client, error) {
 // that can write to the cluster. An interactive or --yes run reads as the
 // writer it opened instead (design §7.3).
 func openReader(r clusterRef) (*cluster.Client, error) {
-	r.Identity, r.Verifying = kube.Reader, false
+	r.Identity, r.Verifying, r.Purpose = kube.Reader, false, purposePlan
 	return openCluster(r)
 }
 
@@ -513,7 +513,7 @@ func checkCarried(carried carriedComponents, build func() buildinfo.Info) error 
 // config.LoadInstanceCredentials, which refuses a blank key too (ADR 0024
 // M3b.2, config.ErrNoServiceAccountKey), in its own words.
 func (d *fatlineDeployer) ensureRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (*registryAccess, error) {
-	creds, err := loadInstallerKey(env.ConfigDir, name)
+	creds, err := loadGoogleKey(env.ConfigDir, name, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -550,6 +550,9 @@ func embeddedNeedsRegistry(err error) error {
 // needs to push into the instance's registry — mirroring a toolchain image,
 // say — does not have to construct a FatLine deployer to get at it.
 func ensureRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, open providerOpener) (*registryAccess, error) {
+	if err := googleAPIRefused(name, meta); err != nil {
+		return nil, err
+	}
 	creds, err := env.ConfigDir.LoadInstanceCredentials(name)
 	if err != nil {
 		return nil, fmt.Errorf("load credentials for %q: %w", name, err)
@@ -611,7 +614,7 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 	if prefix == "" {
 		return nil, fmt.Errorf(msgNoRegistryRecorded, name, name)
 	}
-	creds, err := loadInstallerKey(env.ConfigDir, name)
+	creds, err := loadGoogleKey(env.ConfigDir, name, meta)
 	if err != nil {
 		return nil, err
 	}

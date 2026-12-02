@@ -163,6 +163,14 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 		Version:   buildinfo.Get().Version,
 		CreatedAt: now,
 		UpdatedAt: now,
+		// ADR 0024 M3b.7: every record names its routes. The writer is the
+		// --credentials key, a Google-made one (fallback 3), and this
+		// machine has no reader until 'farcast reader init' makes one
+		// (fallback 2). Every later save keeps them.
+		Identity: &config.Identity{Roles: []config.DeviceRole{
+			{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
+			{Role: config.RoleReader, Route: config.RouteNone},
+		}},
 	}
 	if err := env.ConfigDir.SaveInstanceCredentials(c.name, &config.InstanceCredentials{
 		Provider:          c.provider,

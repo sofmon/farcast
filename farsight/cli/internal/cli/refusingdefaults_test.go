@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
@@ -14,7 +15,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// Ten seams refuse in the package's tests when a test leaves them unset (ADR
+// Twelve seams refuse in the package's tests when a test leaves them unset (ADR
 // 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
 // deployer, and, since M2.8, of build and run, which read the push grant
 // with it (design §33, A33-22); the image builder of the deployer commands,
@@ -32,14 +33,19 @@ import (
 // here opens the writer only for a record whose endpoint is a loopback test
 // server's, the cluster a test started, and refuses any other record before
 // it is opened. M2.7's eleventh, migrate's writer, went with migrate at ADR
-// 0023 M2.9a (design A37-10). Their defaults refuse here, as defaultPinStore's does
+// 0023 M2.9a (design A37-10). Since ADR 0024 M3b.7, the certificate route's
+// two (identity.go): the opener of an instance's identity store
+// (identityOpener), which devicekey's reads bypass ObserveReads for, and the
+// federation its credentials exchange through (newFederation), Google's
+// hosts by default; neither is reached on a fallback route. Their defaults refuse here, as defaultPinStore's does
 // (storagepin_test.go), so no test reaches a real provider, registry,
-// carrier, cluster, bucket, bucket policy or keyholder, runs this machine's Go, or binds
+// carrier, cluster, bucket, bucket policy, keyholder, identity store or
+// Google's STS, runs this machine's Go, or binds
 // the checkout it runs in, through these by forgetting a fake; a test that
 // drives a command past one sets the seam to a fake of its own, or, through
 // the router, takes fakeDeployDefaults. Other seams keep their real
 // defaults, and some commands open a provider, storage or a tunnel directly,
-// so this guard is no wider than the ten.
+// so this guard is no wider than the twelve.
 
 // errRefusingDefault is what a default seam answers in a test.
 var errRefusingDefault = errors.New("test: a seam was left at its default, which no test may reach; set it to a fake")
@@ -64,6 +70,8 @@ func init() {
 	openKeyholderDefault = func(context.Context, *Env, string) (sealStateClient, func(), error) {
 		return nil, nil, errRefusingDefault
 	}
+	identityOpener = func(string, kube.Identity, rolePurpose) (identityStore, error) { return nil, errRefusingDefault }
+	newFederation = func() (*kube.Federation, error) { return nil, errRefusingDefault }
 	gitCredentialWriterDefault = func(r clusterRef) (gitCredentialCluster, error) {
 		if r.Meta == nil || !loopbackEndpoint(r.Meta.Endpoint) {
 			return nil, errRefusingDefault
@@ -94,8 +102,9 @@ func (refusingBuilder) PushEmbedded(context.Context, image.EmbeddedOptions, stri
 
 // TestUnsetSeamsRefuseInTests: every command whose provider, builder, dial,
 // checkout, Go, plan reader, storage mint, bucket IAM or keyholder seam is left unset
-// gets the refusing default, never the real one; and git-credential's
-// writer, left unset, opens no cluster but a loopback test server's.
+// gets the refusing default, never the real one; git-credential's
+// writer, left unset, opens no cluster but a loopback test server's; and the
+// certificate route's identity store and federation (ADR 0024 M3b.7) refuse.
 func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	var d fatlineDeployer
 	d.ensureDefaults()
@@ -210,6 +219,18 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 		if _, _, err := open(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas"); !errors.Is(err, errRefusingDefault) {
 			t.Errorf("%s's default keyholder = %v, want the refusing default", name, err)
 		}
+	}
+
+	// The certificate route's seams (ADR 0024 M3b.7): the identity store's
+	// opener, asked for a directory that does not exist, so that even the
+	// real one would open nothing; and the federation, which even the real
+	// one builds without sending anything.
+	// Neither error is printed: devicekey's names an absolute path.
+	if st, err := identityOpener(filepath.Join(empty, "identity"), kube.Reader, purposeRead); !errors.Is(err, errRefusingDefault) || st != nil {
+		t.Errorf("the default identity store opener opened a store (%v) or refused otherwise (%v); want the refusing default", st != nil, err != nil)
+	}
+	if fed, err := newFederation(); !errors.Is(err, errRefusingDefault) || fed != nil {
+		t.Errorf("the default federation was built (%v) or refused otherwise (%v); want the refusing default", fed != nil, err != nil)
 	}
 
 	// git-credential's writer (ADR 0023 M2.8, design §33, A33-32), for both

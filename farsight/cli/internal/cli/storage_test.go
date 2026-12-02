@@ -237,6 +237,7 @@ func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buf
 			RecordedAt: stamp, CreatedAt: stamp.Add(time.Second),
 		},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
 		t.Fatalf("SaveInstanceMetadata: %v", err)
 	}

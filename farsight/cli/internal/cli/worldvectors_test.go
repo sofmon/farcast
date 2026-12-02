@@ -125,6 +125,8 @@ func vectorMeta() *config.InstanceMetadata {
 		// The reader 'world' reads as (ADR 0023 M2.4), granted.
 		Reader: &config.Reader{Email: readerEmail("atlas", "proj-atlas"), KeyID: strings.Repeat("c0", 20),
 			GrantedAt: time.Date(2026, 11, 14, 9, 30, 0, 0, time.UTC), Scope: "metered"},
+		// ADR 0024 M3b.7: the fallback routes, which no document renders.
+		Identity: fallbackIdentity(),
 		Carrier:  &config.Carrier{Type: "nlb", Endpoint: "203.0.113.7:443", ServerName: "fatline.atlas.farcast"},
 		Registry: &config.Registry{Prefix: vecRegistry, FatLineDigest: vecFatLineImage},
 		Storage:  &config.Storage{Bucket: "farcast-atlas-5f3a9c21"},

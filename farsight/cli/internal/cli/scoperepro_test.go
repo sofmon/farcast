@@ -135,6 +135,7 @@ func reproSession(t *testing.T) (*storage.Session, *reproProvider, config.Dir) {
 		},
 		Keyholder: &config.Keyholder{Deployed: true, Replicas: 2},
 	}
+	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
 	}

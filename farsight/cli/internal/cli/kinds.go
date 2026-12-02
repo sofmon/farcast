@@ -9,6 +9,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
@@ -99,10 +100,14 @@ func classified(err error) error {
 	if errors.Is(err, config.ErrNoInstanceRecord) {
 		return withKind(kindNotFound, err)
 	}
-	if errors.Is(err, config.ErrNoServiceAccountKey) {
+	if errors.Is(err, config.ErrNoServiceAccountKey) || errors.Is(err, storage.ErrCertificateRoute) || errors.Is(err, storage.ErrWriterRoute) {
 		// ADR 0024 M3b.2: release, the storage and secret commands and
 		// toolchain's registry ensure load the key themselves, under their own
 		// words; the kind is the one loadInstallerKey's refusal of it names.
+		// ADR 0024 M3b.7: storage.Open's refusal of a writer on any route but
+		// the Google-made-key route is the kind googleAPIRefused's names: on
+		// the certificate route storage's writes are made as the writer from
+		// M3b.10 and its reads as the reader from M3b.11 (design D5).
 		return withKind(kindCredentialMissing, err)
 	}
 	if kind := clusterKind(err); kind != "" {
@@ -163,6 +168,10 @@ func clusterKind(err error) string {
 		// Any other IAM refusal, and one that carries no status, is a
 		// rejection, as a cluster API answer of another status is.
 		return kindClusterRejected
+	case errors.Is(err, errCredentialRefused):
+		// ADR 0024 M3b.7: a role's anchor on this machine that has expired
+		// (openRole), until M3b.12 gives it a kind of its own.
+		return kindCredentialRefused
 	case errors.As(err, &k):
 		return k.ErrorKind()
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
+	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
@@ -101,6 +102,38 @@ func TestKindsAreFoundThroughWrapping(t *testing.T) {
 	named := withKind(kindRecordUnreadable, fmt.Errorf("x: %w", config.ErrNoInstanceRecord))
 	if kindOf(classified(named)) != kindRecordUnreadable {
 		t.Error("the router overrode a kind a command named")
+	}
+}
+
+// ADR 0024 M3b.2 and M3b.7: the refusals of the installer's key that a
+// command does not kind itself, because a package beneath the cli makes
+// them, are credential_missing, the kind the cli's own refusals of the key
+// name, wherever they are wrapped: config's refusal of a blank key, and
+// storage.Open's refusals of a writer on the certificate route
+// (storage.ErrCertificateRoute) and of a writer on any route but the
+// certificate route and the Google-made-key route, or of a record that names
+// none (storage.ErrWriterRoute). Kinding changes none's text.
+func TestTheInstallerKeysRefusalsBeneathTheCLIAreCredentialMissing(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		err  error
+	}{
+		{"a blank key", fmt.Errorf("load credentials for %q: %w", "atlas", config.ErrNoServiceAccountKey)},
+		{"storage.Open on the certificate route", fmt.Errorf("x: %w", storage.ErrCertificateRoute)},
+		{"storage.Open's own wrapping", fmt.Errorf("instance %q's %w", "atlas", storage.ErrCertificateRoute)},
+		{"storage.Open on another writer route", fmt.Errorf("x: %w", storage.ErrWriterRoute)},
+		{"storage.Open's own wrapping of another writer route", fmt.Errorf("instance %q's %w", "atlas", storage.ErrWriterRoute)},
+		{"storage.Open's refusal, wrapped twice", fmt.Errorf("storage: %w", fmt.Errorf("instance %q's %w", "atlas", storage.ErrWriterRoute))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := classified(row.err)
+			if kindOf(got) != kindCredentialMissing {
+				t.Errorf("classified's kind = %q, want %q", kindOf(got), kindCredentialMissing)
+			}
+			if got.Error() != row.err.Error() {
+				t.Error("classifying changed the error's text")
+			}
+		})
 	}
 }
 

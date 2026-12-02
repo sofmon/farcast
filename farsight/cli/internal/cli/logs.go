@@ -99,14 +99,14 @@ func (c *logsCommand) Run(ctx context.Context, env *Env, args []string) error {
 	// StatefulSet, and "deployment/datasphered" names nothing.
 	found, err := findApp(ctx, cl, (&psCommand{all: true}).namespacesOf(meta), app, c.namespace)
 	if err != nil {
-		return readerRefused(err, name)
+		return readerRefused(err, meta)
 	}
 	namespace, kind := found.Namespace, found.Kind
 
 	// Logs go to stdout unformatted, whatever --output says: they are the
 	// application's bytes, and wrapping them in this CLI's envelope would make
 	// them something else.
-	return readerRefused(cl.Logs(ctx, env.Out, namespace, strings.ToLower(kind)+"/"+app, c.lines, c.follow, c.previous), name)
+	return readerRefused(cl.Logs(ctx, env.Out, namespace, strings.ToLower(kind)+"/"+app, c.lines, c.follow, c.previous), meta)
 }
 
 // findApp locates a workload by name across the namespaces an instance meters,

@@ -131,7 +131,7 @@ func (c *usageCommand) Run(ctx context.Context, env *Env, args []string) error {
 	}
 	raw, found, err := cl.ConfigMapValue(ctx, deploy.DefaultNamespace, kernel.DefaultProfilesName, kernel.ProfilesKey())
 	if err != nil {
-		return readerRefused(fmt.Errorf("read the kernel's usage profiles: %w", err), name)
+		return readerRefused(fmt.Errorf("read the kernel's usage profiles: %w", err), meta)
 	}
 	if !found {
 		return fmt.Errorf("the kernel in %q has not written any usage profiles yet; it writes them on the same schedule as the ledger, within a few minutes of starting", name)

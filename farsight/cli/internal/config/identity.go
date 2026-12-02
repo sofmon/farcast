@@ -105,6 +105,41 @@ type KnownProvider struct {
 	Role     string `yaml:"role"` // RoleReader or RoleWriter
 }
 
+// RouteOf is the route id names for role, and true; or "" and false when id
+// is nil or names no such role. The role is matched exactly: RoleReader or
+// RoleWriter.
+func (id *Identity) RouteOf(role string) (Route, bool) {
+	if id == nil {
+		return "", false
+	}
+	for _, r := range id.Roles {
+		if r.Role == role {
+			return r.Route, true
+		}
+	}
+	return "", false
+}
+
+// SetRoute names route as role's route in id, replacing the role's entry in
+// place, or appending one when id names none, and keeping every other role
+// as it is. The entry holds the role and the route alone: no provider and no
+// anchor, as every route but the certificate route's (and fallback 1's
+// optional provider) has none, so SetRoute is for the fallback routes and
+// none. It does nothing on a nil id.
+func (id *Identity) SetRoute(role string, route Route) {
+	if id == nil {
+		return
+	}
+	entry := DeviceRole{Role: role, Route: route}
+	for i := range id.Roles {
+		if id.Roles[i].Role == role {
+			id.Roles[i] = entry
+			return
+		}
+	}
+	id.Roles = append(id.Roles, entry)
+}
+
 // ErrNoIdentity is a record that names no identity: no route for any role.
 var ErrNoIdentity = errors.New("the instance's record names no identity route")
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,9 +176,14 @@ func registerFake(t *testing.T, f *fakeProvider) string {
 	return registerProvider(t, f)
 }
 
+// providerSeq keeps every provider registerProvider registers unique:
+// planck.Register panics on a name it already holds, and a test run again in
+// one process (-count) registers again.
+var providerSeq atomic.Int64
+
 func registerProvider(t *testing.T, p planck.Provider) string {
 	t.Helper()
-	name := "fake-" + strings.ReplaceAll(t.Name(), "/", "-")
+	name := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
 	planck.Register(name, func(planck.Config) (planck.Provider, error) { return p, nil })
 	return name
 }

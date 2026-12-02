@@ -2553,7 +2553,7 @@ func TestEnrollRefusesAKeyCertifiedElsewhere(t *testing.T) {
 		if err := dir.CreateInstance("lab"); err != nil {
 			t.Fatal(err)
 		}
-		if err := dir.SaveInstanceMetadata("lab", &config.InstanceMetadata{Name: "lab",
+		if err := dir.SaveInstanceMetadata("lab", &config.InstanceMetadata{Name: "lab", Identity: fallbackIdentity(),
 			Keepers: []config.Keeper{{Device: "bench", KeySHA256: []string{fp}}}}); err != nil {
 			t.Fatal(err)
 		}

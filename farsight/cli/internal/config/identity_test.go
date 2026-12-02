@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -742,6 +743,71 @@ func TestCheckedIdentityRoutes(t *testing.T) {
 			t.Errorf("%s: CheckedIdentity = %v, %v; want ErrNoIdentity", what, got, err)
 		}
 	}
+}
+
+// ADR 0024 M3b.7: RouteOf reads one role's route, and SetRoute names one,
+// in place or appended, keeping every other role and carrying the route
+// alone; a nil identity names no route and takes none.
+func TestRouteOfAndSetRoute(t *testing.T) {
+	id := validIdentity()
+	for _, tc := range []struct {
+		role  string
+		route Route
+		ok    bool
+	}{
+		{RoleReader, RouteCertificate, true},
+		{RoleWriter, RouteCertificate, true},
+		{"node", "", false},
+		{"Reader", "", false},
+		{"", "", false},
+	} {
+		if got, ok := id.RouteOf(tc.role); got != tc.route || ok != tc.ok {
+			t.Errorf("RouteOf(%q) = %q, %v; want %q, %v", tc.role, got, ok, tc.route, tc.ok)
+		}
+	}
+	var none *Identity
+	if got, ok := none.RouteOf(RoleReader); got != "" || ok {
+		t.Errorf("a nil identity's RouteOf = %q, %v; want none", got, ok)
+	}
+	none.SetRoute(RoleReader, RouteUploadedKey) // no panic, nothing named
+	if got, ok := (&Identity{}).RouteOf(RoleWriter); ok || got != "" {
+		t.Errorf("an empty identity's RouteOf = %q, %v; want none", got, ok)
+	}
+
+	// In place: the reader's entry is replaced where it stands, its
+	// provider and anchor dropped; the writer's is kept as it was.
+	writer := id.Roles[1]
+	id.SetRoute(RoleReader, RouteUploadedKey)
+	want := []DeviceRole{{Role: RoleReader, Route: RouteUploadedKey}, writer}
+	if !reflect.DeepEqual(id.Roles, want) {
+		t.Errorf("after SetRoute(reader, uploaded_key): %s; want %s", routesOf(id.Roles), routesOf(want))
+	}
+	// Appended: a role the identity does not name.
+	fallback := &Identity{Roles: []DeviceRole{{Role: RoleWriter, Route: RouteGoogleMadeKey}}}
+	fallback.SetRoute(RoleReader, RouteNone)
+	fallback.SetRoute(RoleReader, RouteUploadedKey)
+	want = []DeviceRole{{Role: RoleWriter, Route: RouteGoogleMadeKey}, {Role: RoleReader, Route: RouteUploadedKey}}
+	if !reflect.DeepEqual(fallback.Roles, want) {
+		t.Errorf("after appending the reader: %s; want %s", routesOf(fallback.Roles), routesOf(want))
+	}
+	if got, ok := fallback.RouteOf(RoleReader); got != RouteUploadedKey || !ok {
+		t.Errorf("RouteOf(reader) after SetRoute = %q, %v", got, ok)
+	}
+	// What SetRoute writes for a fallback route is what CheckedIdentity
+	// accepts (plan :217).
+	if _, err := CheckedIdentity(&InstanceMetadata{Identity: fallback}); err != nil {
+		t.Errorf("SetRoute's fallback identity is refused: %v", err)
+	}
+}
+
+// routesOf is roles as a failure prints them: each role, its route, and
+// whether it names a provider and an anchor, never their values.
+func routesOf(roles []DeviceRole) string {
+	var b strings.Builder
+	for _, r := range roles {
+		fmt.Fprintf(&b, "[%s %s provider:%v anchor:%v]", r.Role, r.Route, r.Provider != "", !r.AnchorNotAfter.IsZero())
+	}
+	return b.String()
 }
 
 // cycleReader gives every byte value in turn, so a draw from it meets every

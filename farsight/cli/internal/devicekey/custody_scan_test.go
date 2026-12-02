@@ -35,10 +35,15 @@ const farcastModule = "github.com/sofmon/farcast"
 // opened, reads their leaves, signers, anchors and IDs, and checks provider
 // answers (CheckNamedProvider); it opens no key and calls no watched
 // function, and no command calls it until M3b.14. Through it farcast links
-// devicekey from M3b.6. Every file added here is reviewed under ADR 0024's
-// custody rules.
+// devicekey from M3b.6. M3b.7 added cli's role opener, cli/identity.go,
+// which every cluster read and plan read on the certificate route goes
+// through: it opens the identity store (Open), stats the reader's role
+// alone (RoleState(Reader)) and opens the reader's keys for a read
+// (OpenForRead), and names no watched function. Every file added here is reviewed under ADR 0024's custody
+// rules.
 var custodyImporters = []string{
 	"farsight/cli/internal/cli/enrolverify.go",
+	"farsight/cli/internal/cli/identity.go",
 	"farsight/cli/internal/setupblock/input.go",
 }
 
@@ -80,6 +85,7 @@ var custodyUnwatched = map[string]string{
 	"OpenForRead":         "opens the reader's keys only",
 	"RenewReaderLeaf":     "opens the reader's keys only",
 	"Roles":               "stats only",
+	"RoleState":           "stats one role's directories only; it opens no key and reads no file",
 	"Certificates":        "reads certificates, never a key",
 	"CurrentCertificates": "reads certificates, never a key",
 	"StagedCertificates":  "reads certificates, never a key",

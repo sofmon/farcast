@@ -204,6 +204,14 @@ the registry with the installer's key; it opens no writer. A namespace that
 does not exist is a block: the plan says so, and its --confirm refuses it.
 A limit below the floor is no block: the plan states it, and confirming the
 plan consents to it, as --yes does.
+With the reader on the certificate route (ADR 0024), its token is an mTLS
+exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster. Unless the writer is on the
+Google-made-key route, the plan's reads with the installer's key are
+refused, having read the cluster; with the writer on the certificate
+route, until M3b.11, where the reader makes them.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since.
@@ -606,11 +614,11 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	p := preparedKernelDeploy{knobs: knobs}
 	present, err := existingNamespaces(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, name)
+		return p, plan.Bound{}, planRead(m, err, meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), name)
+		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("kernel deploy", meta, "reader", uid)
 	b.Options = c.options()

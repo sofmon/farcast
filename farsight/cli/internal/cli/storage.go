@@ -242,12 +242,34 @@ func instanceLocator(dir config.Dir, verb, operand string) (locator, error) {
 
 // openSession resolves an instance's storage for a command.
 func openSession(ctx context.Context, env *Env, instance string, mint bool) (*storage.Session, error) {
+	if err := storageRefused(env.ConfigDir, instance); err != nil {
+		return nil, err
+	}
 	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: instance, Mint: mint})
 	if err != nil {
 		return nil, err
 	}
 	reportSession(env, session)
 	return session, nil
+}
+
+// storageRefused is what a storage command checks of the instance's record
+// before storage.Open (ADR 0024 M3b.7): a record that names no identity
+// route, or whose identity config refuses (checkRecordIdentity), and a
+// writer on any route but the Google-made-key route (googleAPIRefused: on
+// the certificate route storage's and secrets' writes are made as the
+// writer from M3b.10 and their reads as the reader from M3b.11), are
+// refused, and nothing is opened or sent. A record that does not load is
+// left to storage.Open, which says why in its own words.
+func storageRefused(dir config.Dir, instance string) error {
+	meta, err := dir.LoadInstanceMetadata(instance)
+	if err != nil {
+		return nil
+	}
+	if err := checkRecordIdentity(instance, meta); err != nil {
+		return err
+	}
+	return googleAPIRefused(instance, meta)
 }
 
 // warnKeyLoss prints the mandated key-loss sentence on a line of its own. The
@@ -466,6 +488,9 @@ func (*storageUsageCommand) Run(ctx context.Context, env *Env, args []string) er
 		// has lost theirs is that it still works. A silently ignored operand
 		// would be worse than either.
 		return usagef("storage usage reports the whole bucket; it cannot scope to a prefix, because that would need the keyring and usage deliberately runs without one")
+	}
+	if err := storageRefused(env.ConfigDir, loc.Instance); err != nil {
+		return err
 	}
 	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: loc.Instance, WithoutKeyring: true})
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
-	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 )
 
 // msgPreviousReaderKey is what `reader record` prints after a rotation: the
@@ -63,6 +62,13 @@ func (c *readerRecordCommand) Run(_ context.Context, env *Env, args []string) er
 	if err != nil {
 		return err
 	}
+	// ADR 0024 M3b.7: nothing is uploaded on the certificate route, so there
+	// is no key id to record; and a reader on any route but none and
+	// uploaded_key is no uploaded-key reader, and is never moved onto the
+	// uploaded-key route (uploadedKeyReaderRefused).
+	if err := uploadedKeyReaderRefused(meta, name, "reader record records an uploaded key's id"); err != nil {
+		return err
+	}
 	if meta.Reader == nil {
 		return fmt.Errorf("instance %q has no reader identity; run 'farcast reader init %s'", name, name)
 	}
@@ -101,6 +107,9 @@ func (c *readerRecordCommand) Run(_ context.Context, env *Env, args []string) er
 		if m.Reader == nil {
 			return fmt.Errorf("instance %q's reader was removed by another command while this one ran", name)
 		}
+		if err := setReaderUploadedKey(m); err != nil {
+			return err
+		}
 		m.Reader.KeyID = c.keyID
 		m.UpdatedAt = time.Now().UTC()
 		return nil
@@ -118,20 +127,17 @@ func (c *readerRecordCommand) Run(_ context.Context, env *Env, args []string) er
 // readerEmail(name, project), and in loopback mode readerName(name) at a name
 // under .invalid. The mode is loopback only for an endpoint kube.ParseEndpoint
 // accepts as loopback with its cluster CA; anything else is held to the
-// Google rule, the stricter one.
+// Google rule, the stricter one (recordedMode).
+//
+// On the certificate route (ADR 0024 M3b.7) it must be the record's reader
+// account's email in its project, in either mode (certificateReaderEmail),
+// and derived is a placeholder: that email is never printed.
 func recordedReaderIsDerived(dir config.Dir, meta *config.InstanceMetadata) (derived string, ok bool) {
-	mode := kube.ModeGoogle
-	if meta.Endpoint != "" {
-		if ca, present, err := dir.LoadClusterCA(meta.Name); err == nil {
-			if !present {
-				ca = nil
-			}
-			if ep, err := kube.ParseEndpoint(meta.Endpoint, meta.Region, ca); err == nil {
-				mode = ep.Mode
-			}
-		}
+	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		email, err := certificateReaderEmail(meta)
+		return "the reader account the record names", err == nil && meta.Reader.Email == email
 	}
-	return derivedReader(meta.Reader.Email, meta.Name, meta.Project, mode)
+	return derivedReader(meta.Reader.Email, meta.Name, meta.Project, recordedMode(dir, meta))
 }
 
 // readerRecordResult is what `reader record` recorded.

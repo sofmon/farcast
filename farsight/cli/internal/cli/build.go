@@ -119,12 +119,20 @@ ServiceAccount as the instance's reader, which 'farcast reader grant' must
 have verified read-only (there is no fallback to the installer's account),
 and the project number and the repository's IAM policy with the installer's
 key; it opens no writer. A builder given by tag is looked up anonymously, as
-without --plan, only to be refused with the digest to pin. --confirm
-<digest> does exactly the plan with that digest, asking nothing, and
-refuses, having written nothing, if anything it binds has changed since: a
-push grant applied after the plan was made is such a change. It recomputes
-the plan as the reader, and opens the writer only after the comparison,
-refusing if the writer reaches another cluster than the one the plan read.
+without --plan, only to be refused with the digest to pin.
+With the reader on the certificate route (ADR 0024), its token is an mTLS
+exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster. Unless the writer is on the
+Google-made-key route, the plan's reads with the installer's key are
+refused, having read the cluster; with the writer on the certificate
+route, until M3b.11, where the reader makes them. --confirm <digest> does exactly the plan with
+that digest, asking nothing, and refuses, having written nothing, if
+anything it binds has changed since: a push grant applied after the plan
+was made is such a change. It recomputes the plan as the reader, and opens
+the writer only after the comparison, refusing if the writer reaches
+another cluster than the one the plan read.
 
 'farcast run' reads a repository's manifest and builds every application in it;
 this builds one, with its Containerfile given explicitly.`)
@@ -226,7 +234,7 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 	if m != consentNone {
 		var err error
 		if uid, err = rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace); err != nil {
-			return preparedBuild{}, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta.Name)
+			return preparedBuild{}, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 		}
 	}
 	b := newBound("build", meta, "reader", uid)
@@ -273,7 +281,7 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 		return preparedBuild{}, plan.Bound{}, err
 	}
 	p.cost = buildCost(meta)
-	builderUID, err := readServiceAccountUID(ctx, rd, m, meta.Name, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+	builderUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 	if err != nil {
 		return preparedBuild{}, plan.Bound{}, err
 	}

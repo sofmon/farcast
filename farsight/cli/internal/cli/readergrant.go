@@ -59,9 +59,14 @@ const (
 	// is not one (A23-41).
 	msgReaderGrantYes      = "reader grant cannot be run with --yes: it gives a Google identity read access to the cluster; confirm it in a terminal, or review 'farcast reader grant %s --plan' and pass --confirm <digest>"
 	msgReaderGrantTerminal = "reader grant needs a terminal to confirm" + consentSuffix
+	// msgReaderGrantNoWriter is msgReaderGrantTerminal's place on a record
+	// whose writer this machine does not open: the instance, and when
+	// (writerStep).
+	msgReaderGrantNoWriter = "'farcast reader grant %s' verifies the reader%s"
 	msgReaderPropagating   = "IAM changes typically take 2 minutes, and can take 7 minutes or longer; checking again until %s"
 	// The second %s of these two is the review's why: "it is not read-only"
 	// for the four write and Secret reviews, which are design §7.2's text.
+	// The first names the reader after "the reader" (readerInRefusals).
 	msgReaderNotReadOnly = "the reader %s may %s; %s, so nothing was recorded; " +
 		"check the role the Cloud Shell script granted (roles/container.clusterViewer only)"
 	msgReaderWithdrawn = "the reader %s may %s; %s, so its earlier verification was withdrawn and reads refuse until a clean grant; " +
@@ -261,8 +266,9 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	c.ensureDefaults()
 
 	// 2. The record must be one farcast renders from before anything is
-	// rendered, asked or applied; a reader that is not recorded, not
-	// uploaded or not the one farcast derives is the plan's block.
+	// rendered, asked or applied; a reader on a route openRole refuses other
+	// than none, or that is not recorded, not uploaded or not the one
+	// farcast derives, is the plan's block.
 	meta, err := loadReaderRecord(env.ConfigDir, name)
 	if err != nil {
 		return err
@@ -283,8 +289,15 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		if p.refused != nil {
 			return p.refused
 		}
-		// 4. Consent, in a terminal only.
+		// 4. Consent, in a terminal only. Where this machine does not open
+		// the writer (writerOpensHere, ADR 0024 M3b.7), the terminal and
+		// --confirm msgReaderGrantTerminal offers would each refuse at the
+		// writer, so the refusal says what reader grant does and when
+		// (writerStep) instead.
 		if !c.interactive(env) {
+			if !writerOpensHere(meta) {
+				return refuse(errCredentialMissing, msgReaderGrantNoWriter, name, writerStep(meta))
+			}
 			return usagef(msgReaderGrantTerminal)
 		}
 	}
@@ -320,6 +333,9 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		}
 	}
 	email := p.email
+	// The verification's refusals name the reader as readerInRefusals says:
+	// on the certificate route, never by its email.
+	shown := readerInRefusals(meta, email)
 
 	// 5. The apply, in-process as the writer, the installer's key. A 403 it
 	// meets says whose it was (writerRefused); the verification's errors
@@ -329,10 +345,10 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	}
 
 	// 6. The verification, as the reader opened above.
-	if err := c.verifyRead(ctx, env, v, name, email); err != nil {
+	if err := c.verifyRead(ctx, env, v, name, shown); err != nil {
 		return err
 	}
-	if err := c.verifyReadOnly(ctx, env, v, name, email, meta.Reader); err != nil {
+	if err := c.verifyReadOnly(ctx, env, v, name, shown, meta.Reader); err != nil {
 		return err
 	}
 
@@ -372,9 +388,9 @@ type preparedReaderGrant struct {
 // then a write for each document of the RBAC: the cluster-wide namespaces
 // grant and its binding, the rule set, the ServiceAccounts' Role and its
 // RoleBinding in farcast-system (A33-16), and one binding per bound
-// namespace, 5 writes and 1 more per namespace. A reader that is not
-// recorded, not uploaded, or not the one farcast derives blocks it, with no
-// fact (A23-18).
+// namespace, 5 writes and 1 more per namespace. A reader on a route openRole
+// refuses other than none, or that is not recorded, not uploaded, or not the
+// one farcast derives, blocks it, with no fact (A23-18, grantableReader).
 func (c *readerGrantCommand) plan(_ context.Context, env *Env, meta *config.InstanceMetadata) (preparedReaderGrant, plan.Bound, error) {
 	b := newBound("reader grant", meta, "none", "")
 	var p preparedReaderGrant
@@ -415,23 +431,50 @@ func (c *readerGrantCommand) plan(_ context.Context, env *Env, meta *config.Inst
 
 // grantableReader is step 2 of 'reader grant': the record must hold a reader
 // with an uploaded key, whose email is the one farcast derives for the
-// instance. It returns the email the RBAC binds.
+// instance. It returns the email the RBAC binds. On the certificate route
+// (ADR 0024 M3b.7) nothing is uploaded, and no key id is required.
+//
+// A reader on a route openRole refuses other than none (the public-key
+// route, the Google-made-key route, which is the writer's, or any other) is
+// refused first, in openRole's own words (readerRouteRefused), whatever the
+// record holds: reader grant's verifying open would refuse it, and 'reader
+// init' and 'reader record' refuse it too, so neither is named. It is the
+// plan's block, so --plan, --confirm, a terminal run and a run with no
+// terminal each meet it before anything is asked, opened or sent.
 func grantableReader(dir config.Dir, meta *config.InstanceMetadata) (string, error) {
 	name := meta.Name
-	if meta.Reader == nil {
-		return "", refuse(errCredentialMissing, "instance %q has no reader identity; run 'farcast reader init %s'", name, name)
+	if err := readerRouteRefused(name, meta); err != nil {
+		return "", err
 	}
-	if meta.Reader.KeyID == "" {
+	if meta.Reader == nil {
+		return "", noReaderRecorded(meta)
+	}
+	if meta.Reader.KeyID == "" && routeOf(meta, config.RoleReader) != config.RouteCertificate {
 		return "", refuse(errCredentialMissing, "instance %q's reader key is not yet uploaded; run the printed Cloud Shell script, then 'farcast reader record %s --key-id <id>'", name, name)
 	}
 	return readerSubject(dir, meta)
 }
 
+// readerInRefusals is how reader grant's refusals name the reader, after
+// the words "the reader": by its email on every route but the certificate
+// route, and there (ADR 0024 M3b.7) as the "account the record names", since
+// no error quotes an email of the certificate route. The plan's reader
+// fact, the prompt and the result line keep the email on every route: the
+// RBAC binding the operator consents to names that account, and the plan's
+// digest covers it. Only the errors leave it out.
+func readerInRefusals(meta *config.InstanceMetadata, email string) string {
+	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
+		return "account the record names"
+	}
+	return email
+}
+
 // verifyRead is one read as the reader, retried on a 401 or a 403 while IAM
 // propagates: after 5, 10, 20 and 40 seconds, then every 60, until 8 minutes
 // have passed, the last wait cut short so the last attempt is at 8 minutes.
-// The first retry says why it waits. Any other failure is not retried.
-func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerVerifier, name, email string) error {
+// The first retry says why it waits. Any other failure is not retried. Its
+// refusals name the reader as reader, readerInRefusals' words.
+func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerVerifier, name, reader string) error {
 	deadline := c.now().Add(readerPropagation)
 	for attempt := 0; ; attempt++ {
 		_, err := v.NamespacesLabelled(ctx, readerGrantSelector)
@@ -439,14 +482,14 @@ func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerV
 			return nil
 		}
 		if !errors.Is(err, tkube.ErrUnauthorized) && !errors.Is(err, tkube.ErrForbidden) {
-			return fmt.Errorf("read instance %q's cluster as the reader %s: %w; nothing was recorded", name, email, err)
+			return fmt.Errorf("read instance %q's cluster as the reader %s: %w; nothing was recorded", name, reader, err)
 		}
 		now := c.now()
 		left := deadline.Sub(now)
 		if left <= 0 {
 			return fmt.Errorf("the reader %s still cannot read instance %q's cluster after %s: %w; its RBAC is applied and nothing was recorded. "+
 				"Check that the Cloud Shell script granted it roles/container.clusterViewer, then run 'farcast reader grant %s' again",
-				email, name, readerPropagation, err, name)
+				reader, name, readerPropagation, err, name)
 		}
 		if attempt == 0 {
 			fprintf(env.Err, msgReaderPropagating+"\n", deadline.Format(time.TimeOnly))
@@ -461,24 +504,25 @@ func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerV
 // allowed refuses the grant; on a reader verified before, it first withdraws
 // that verification, so reads refuse until a clean grant. A review that fails,
 // or whose "no" proves nothing (an evaluationError, kube.ErrUnreadable),
-// records nothing and leaves an earlier verification as it was.
-func (c *readerGrantCommand) verifyReadOnly(ctx context.Context, env *Env, v readerVerifier, name, email string, before *config.Reader) error {
+// records nothing and leaves an earlier verification as it was. Its
+// refusals name the reader as reader, readerInRefusals' words.
+func (c *readerGrantCommand) verifyReadOnly(ctx context.Context, env *Env, v readerVerifier, name, reader string, before *config.Reader) error {
 	for _, r := range readerReviews {
 		allowed, err := v.CanI(ctx, r.attrs)
 		if err != nil {
-			return fmt.Errorf("ask, as the reader %s, whether it may %s: %w; nothing was recorded", email, r.what, err)
+			return fmt.Errorf("ask, as the reader %s, whether it may %s: %w; nothing was recorded", reader, r.what, err)
 		}
 		if !allowed {
 			continue
 		}
 		if before == nil || (before.GrantedAt.IsZero() && before.Scope == "") {
-			return fmt.Errorf(msgReaderNotReadOnly, email, r.what, r.why)
+			return fmt.Errorf(msgReaderNotReadOnly, reader, r.what, r.why)
 		}
 		if err := withdrawReaderGrant(env.ConfigDir, name); err != nil {
 			return fmt.Errorf("the reader %s may %s; %s, and its earlier verification could not be withdrawn (%v), "+
-				"so reads may still open it: run 'farcast reader grant %s' again", email, r.what, r.why, err, name)
+				"so reads may still open it: run 'farcast reader grant %s' again", reader, r.what, r.why, err, name)
 		}
-		return fmt.Errorf(msgReaderWithdrawn, email, r.what, r.why)
+		return fmt.Errorf(msgReaderWithdrawn, reader, r.what, r.why)
 	}
 	return nil
 }

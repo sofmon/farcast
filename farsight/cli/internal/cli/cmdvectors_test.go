@@ -30,9 +30,11 @@ func vectorConfigDir(t *testing.T) config.Dir {
 	return dir
 }
 
-// writeRecord writes an instance's metadata.yaml and nothing else.
+// writeRecord writes an instance's metadata.yaml and nothing else. A record
+// that names no routes is given the fallbacks (withFallbackRoutes).
 func writeRecord(t *testing.T, dir config.Dir, meta *config.InstanceMetadata) {
 	t.Helper()
+	withFallbackRoutes(meta)
 	if err := dir.CreateInstance(meta.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,8 @@ func TestInstancesVectors(t *testing.T) {
 		}
 		plain := &config.InstanceMetadata{Name: "lab", Provider: "gke", Project: "proj-lab", Region: "us-central1",
 			Cluster: "farcast-lab", Status: config.InstanceProvisioning,
-			CostLimit: config.CostLimit{Amount: 12.5, Currency: "USD", Period: "monthly"}}
+			CostLimit: config.CostLimit{Amount: 12.5, Currency: "USD", Period: "monthly"},
+			Identity:  fallbackIdentity()}
 		writeRecord(t, dir, plain)
 		if err := dir.CreateInstance("broken"); err != nil {
 			t.Fatal(err)

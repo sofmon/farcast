@@ -619,10 +619,99 @@ func recordedReader(meta *config.InstanceMetadata) *regexp.Regexp {
 	return regexp.MustCompile("(?i)(?:" + forms + ")")
 }
 
+// principalSubject is a Workload Identity principal's subject (ADR 0024
+// M3b.7):
+// principal://iam.googleapis.com/projects/<n>/locations/global/workloadIdentityPools/<pool>/subject/<x>.
+// On the certificate route the subject is a role's ID, the anchor's subject
+// in this machine's identity store, which the record does not hold, so no
+// value of the record finds it: it is replaced by its place in the
+// principal. It is found after the pool's .../workloadIdentityPools/<pool>/subject/,
+// whose three separators are each matched in any of these forms: literal
+// (/); percent-encoded (%2F), at any depth of %25 (%252F, %25252F, and so
+// on); JSON-escaped with any number of backslashes before the / (\/, and
+// a JSON-in-JSON \\\/); and in any case (an upper-case PRINCIPAL:// or path, a
+// %2f). The pool's segment runs up to the next /, %, backslash, white
+// space, quote, < or >. A composition of the forms is not matched: a
+// JSON-escaped principal that is then percent-encoded (%5C%2F) keeps its
+// subject. The subject is taken only in the role ID's alphabet (a role ID is
+// 32 lowercase hex digits, devicekey's RoleID; letters, digits, _ and - are
+// taken, to cover an ID in any case or of another shape), so a ',', '.',
+// ')', '%', '?' or '/' that follows it is kept. The project's number and the
+// pool are left to their own replacements.
+var principalSubject = regexp.MustCompile(`(?i)(workloadIdentityPools(?:/|%(?:25)*2F|\\+/)[^/\s"'<>\\%]+(?:/|%(?:25)*2F|\\+/)subject(?:/|%(?:25)*2F|\\+/))[A-Za-z0-9_-]+`)
+
+// identityValues are the values of meta's identity (ADR 0024 M3b.7) a
+// message may carry, each with what it is: the pool's, the three accounts'
+// and every provider's ID, this device's and the others' it knows, and the
+// condition's title. The project's number is replaceNumber's.
+func identityValues(meta *config.InstanceMetadata) [][2]string {
+	id := meta.Identity
+	if id == nil {
+		return nil
+	}
+	out := [][2]string{
+		{id.Pool, "<pool>"},
+		{id.ReaderAccount, "<account>"}, {id.WriterAccount, "<account>"}, {id.NodeAccount, "<account>"},
+		{id.ConditionTitle, "<condition>"},
+	}
+	for _, r := range id.Roles {
+		out = append(out, [2]string{r.Provider, "<provider>"})
+	}
+	for _, k := range id.Known {
+		out = append(out, [2]string{k.Provider, "<provider>"})
+	}
+	return out
+}
+
+// replaceNumber replaces each number in msg that no digit stands beside, so a
+// status code, a count or a time that holds the same digits inside a longer
+// run is left as it is. number is not empty.
+//
+// A digit before the number that is the second hex digit of a URL's %XX
+// escape is no digit beside it: in projects%20<number> the 0 is the escape's
+// (a space), not the number's, so the number is replaced. Only one escape is
+// undone: in a twice-escaped projects%2520<number> the 0 is taken for a
+// digit beside the number, which is kept.
+func replaceNumber(msg, number, to string) string {
+	var b strings.Builder
+	last := 0
+	for from := 0; ; {
+		i := strings.Index(msg[from:], number)
+		if i < 0 {
+			break
+		}
+		i += from
+		end := i + len(number)
+		escape := i >= 3 && msg[i-3] == '%' && isHex(msg[i-2])
+		before := i > 0 && isDigit(msg[i-1]) && !escape
+		if before || (end < len(msg) && isDigit(msg[end])) {
+			from = i + 1
+			continue
+		}
+		b.WriteString(msg[last:i])
+		b.WriteString(to)
+		last, from = end, end
+	}
+	b.WriteString(msg[last:])
+	return b.String()
+}
+
+// isDigit reports whether c is an ASCII digit.
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// isHex reports whether c is an ASCII hex digit.
+func isHex(c byte) bool { return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
 func scrubMessage(msg string, meta *config.InstanceMetadata) string {
-	// Accounts first, before a project inside a service account's address
+	// A principal's subject first, while the principal around it is still
+	// whole: it is a role's ID, which no value of the record names.
+	msg = principalSubject.ReplaceAllString(msg, "${1}<subject>")
+	// Accounts next, before a project inside a service account's address
 	// is replaced and leaves the rest of the address behind. The recorded
-	// reader by name, then anything else shaped like an account.
+	// reader by name, then anything else shaped like an account. emailLike
+	// takes the certificate route's reader email by its shape: the account
+	// and the project config.ServiceAccountEmail builds it from are inside
+	// emailLike's classes, in either case.
 	if re := recordedReader(meta); re != nil {
 		msg = re.ReplaceAllLiteralString(msg, "<account>")
 	}
@@ -647,10 +736,18 @@ func scrubMessage(msg string, meta *config.InstanceMetadata) string {
 	}
 	add(meta.Cluster, "<cluster>")
 	add(meta.Project, "<project>")
+	for _, v := range identityValues(meta) {
+		add(v[0], v[1])
+	}
 	// Longest first, so a host:port is replaced whole before its host is.
 	sort.SliceStable(subs, func(i, j int) bool { return len(subs[i].from) > len(subs[j].from) })
 	for _, s := range subs {
 		msg = strings.ReplaceAll(msg, s.from, s.to)
+	}
+	// The project's number last, once every name that may hold its digits
+	// has been replaced whole (ADR 0024 M3b.7).
+	if meta.Identity != nil && meta.Identity.ProjectNumber != "" {
+		msg = replaceNumber(msg, meta.Identity.ProjectNumber, "<project number>")
 	}
 	return msg
 }

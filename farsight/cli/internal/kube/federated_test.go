@@ -2029,9 +2029,9 @@ func initTimeFaults(src string) ([]string, error) {
 }
 
 // TestFederatedHasNoInitTimeState: the identity path's product files
-// (fedProductFiles) run nothing at package initialisation, so while nothing
-// calls them the linker drops them and farcast starts exactly as before. The
-// scan itself is checked on planted sources.
+// (fedProductFiles) run nothing at package initialisation, so linking them,
+// as cli/identity.go does from M3b.7, leaves what farcast does at start-up
+// unchanged. The scan itself is checked on planted sources.
 func TestFederatedHasNoInitTimeState(t *testing.T) {
 	for _, name := range fedProductFiles {
 		src, err := os.ReadFile(name)
