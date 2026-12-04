@@ -28,52 +28,122 @@ struct ConnectionLegend: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(.smooth(duration: 0.25)) { expanded.toggle() }
-            } label: {
-                HStack {
-                    Text("Connections").font(.headline)
-                    Spacer()
-                    Image(systemName: "chevron.down")
-                        .rotationEffect(.degrees(expanded ? 0 : 180))
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+        #if os(macOS)
+        // As wide as the filter, which is never squeezed (`filter`).
+        LegendColumn(spacing: 10) { rows }
+            .padding(14)
+            .hudGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        #else
+        VStack(alignment: .leading, spacing: 10) { rows }
+            .padding(14)
+            // Up to 290 wide; narrower when the row beside it needs the room.
+            .frame(minWidth: 0, maxWidth: 290, alignment: .leading)
+            .hudGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        #endif
+    }
 
-            Picker("Connections", selection: $model.filter) {
-                Text("All").tag(ConnectionFilter.all)
-                Text(compact ? "Wall" : "Boundary").tag(ConnectionFilter.boundary)
-                    .accessibilityLabel("Boundary")
-                Text("Inside").tag(ConnectionFilter.inside)
-                Text("Off").tag(ConnectionFilter.off)
+    @ViewBuilder private var rows: some View {
+        Button {
+            withAnimation(.smooth(duration: 0.25)) { expanded.toggle() }
+        } label: {
+            HStack {
+                Text("Connections").font(.headline)
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .rotationEffect(.degrees(expanded ? 0 : 180))
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
 
-            if expanded {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Self.entries, id: \.0) { title, kind, evidence in
-                        HStack(spacing: 10) {
-                            LineSwatch(style: EdgeStyle(Connection(
-                                id: title, from: .app(""), to: .app(""), kind: kind, evidence: evidence, label: ""
-                            ), palette: palette), refused: evidence == .denied)
-                            .frame(width: 34, height: 12)
-                            Text(title)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+        filter
+
+        if expanded {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Self.entries, id: \.0) { title, kind, evidence in
+                    HStack(spacing: 10) {
+                        LineSwatch(style: EdgeStyle(Connection(
+                            id: title, from: .app(""), to: .app(""), kind: kind, evidence: evidence, label: ""
+                        ), palette: palette), refused: evidence == .denied)
+                        .frame(width: 34, height: 12)
+                        Text(title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .transition(OpacityTransition())
             }
+            .transition(OpacityTransition())
         }
-        .padding(14)
-        // Up to 290 wide; narrower when the row beside it needs the room.
-        .frame(minWidth: 0, maxWidth: 290, alignment: .leading)
-        .hudGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    /// Which lines are drawn. On the Mac it is laid out at its own width:
+    /// an NSSegmentedControl given less than that draws its segments at
+    /// their own width all the same once it is clicked, past its frame and
+    /// out of the legend. "Boundary" is "Wall" where the row leaves no
+    /// room for it.
+    @ViewBuilder private var filter: some View {
+        #if os(macOS)
+        ViewThatFits(in: .horizontal) {
+            picker(boundary: "Boundary").fixedSize(horizontal: true, vertical: false)
+            picker(boundary: "Wall").fixedSize(horizontal: true, vertical: false)
+        }
+        .layoutValue(key: SetsLegendWidth.self, value: true)
+        #else
+        picker(boundary: compact ? "Wall" : "Boundary")
+        #endif
+    }
+
+    private func picker(boundary: String) -> some View {
+        Picker("Connections", selection: $model.filter) {
+            Text("All").tag(ConnectionFilter.all)
+            Text(boundary).tag(ConnectionFilter.boundary)
+                .accessibilityLabel("Boundary")
+            Text("Inside").tag(ConnectionFilter.inside)
+            Text("Off").tag(ConnectionFilter.off)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+}
+
+/// Marks the row whose width the legend takes (`LegendColumn`).
+nonisolated struct SetsLegendWidth: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// The legend's rows, top to bottom, `spacing` apart, as wide as the row
+/// marked `SetsLegendWidth` is for what the legend is offered; every other
+/// row is offered that width, so the entries wrap to the filter. With no
+/// row marked, as wide as it is offered, or its widest row's own width.
+struct LegendColumn: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = width(proposal, subviews)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(subviews.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for subview in subviews {
+            let offer = ProposedViewSize(width: bounds.width, height: nil)
+            let height = subview.sizeThatFits(offer).height
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: height)
+            )
+            y += height + spacing
+        }
+    }
+
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        let offer = ProposedViewSize(width: proposal.width, height: nil)
+        if let sizing = subviews.first(where: { $0[SetsLegendWidth.self] }) {
+            return sizing.sizeThatFits(offer).width
+        }
+        return proposal.width ?? subviews.map { $0.sizeThatFits(offer).width }.max() ?? 0
     }
 }
 
