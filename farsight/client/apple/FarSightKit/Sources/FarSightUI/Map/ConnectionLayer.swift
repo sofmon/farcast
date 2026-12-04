@@ -4,7 +4,11 @@ import FarSightCore
 /// The connections, drawn twice: once under the panels, for lines that stay
 /// inside an instance, and once over them, for lines that cross a wall and
 /// for everything the focused app touches. Labels are always on top, except
-/// for lines dimmed by another app's focus, which have none.
+/// for lines dimmed by another app's focus, which have none. On the map the
+/// over tier also draws the gates' bands again over its lines, where they
+/// are, and under their ends (`drawBands`): the walls draw the bands under
+/// everything, so a band lies over the lines that cross it, reads whole
+/// along its wall, and the lines show through it.
 ///
 /// Every line is cased: under it runs an opaque stroke of the palette's
 /// ground, `casingWidth` wider than the line and solid where the line is
@@ -51,6 +55,10 @@ struct ConnectionLayer: View {
     /// drawn whole over one, and only the line and its casing pass under
     /// it. The map gives them to the over tier only.
     var yielding: [CGRect] = []
+    /// Where the gates' bands are, in this layer's coordinates, to be drawn
+    /// again over its lines and under their ends (`drawBands`). The map
+    /// gives them to the over tier only.
+    var bands: [CGRect] = []
     @Environment(\.palette) private var palette
 
     /// How much wider than its line a casing is, across both sides.
@@ -113,9 +121,17 @@ struct ConnectionLayer: View {
                 }
             }
 
-            // The lines, cut where they pass under a name; then their
-            // labels, over everything and never cut.
-            Self.drawLines(lines, outside: knockouts, yielding: yielding, casing: palette.casing, in: context)
+            // The lines, cut where they pass under a name; over them the
+            // gates' bands, under the lines' ends; then the lines' labels,
+            // over everything and never cut.
+            if bands.isEmpty {
+                Self.drawLines(lines, outside: knockouts, yielding: yielding, casing: palette.casing, in: context)
+            } else {
+                context.drawLayer { layer in
+                    let ends = Self.drawLines(lines, outside: knockouts, yielding: yielding, casing: palette.casing, in: layer)
+                    Self.drawBands(bands, under: ends, color: palette.observed, in: layer)
+                }
+            }
 
             // Stacks are counted from the labels actually drawn — a dimmed
             // or filtered line leaves its stack. A stack may take only its
@@ -191,7 +207,13 @@ struct ConnectionLayer: View {
     /// a layer of its own, faded as one, so the casing fades with it and
     /// never shows through the line; the layer is cut by `knockouts`, and
     /// the line inside it by `yielding`.
-    static func drawLines(_ lines: [Line], outside knockouts: [CGRect], yielding: [CGRect] = [], casing: Color, in context: GraphicsContext) {
+    ///
+    /// Returns what each end drawn covers, with its casing, where it was
+    /// drawn (`endCover`), so what is drawn over the lines can leave them
+    /// uncovered.
+    @discardableResult
+    static func drawLines(_ lines: [Line], outside knockouts: [CGRect], yielding: [CGRect] = [], casing: Color, in context: GraphicsContext) -> [Path] {
+        var covers: [Path] = []
         var context = context
         let pad = { (frames: [CGRect]) in frames.map { $0.insetBy(dx: -knockoutPadding, dy: -knockoutPadding) } }
         let names = pad(knockouts), yields = pad(yielding)
@@ -207,6 +229,7 @@ struct ConnectionLayer: View {
         let starts = names + yields
         for line in lines {
             let line = names.isEmpty ? line : placed(line, among: knockouts)
+            if let end = line.end { covers += endCover(end, width: line.width) }
             var context = context
             if !starts.isEmpty {
                 let caps = capsPast(line, atStart: starts, atEnd: names)
@@ -224,6 +247,42 @@ struct ConnectionLayer: View {
             } else {
                 draw(context)
             }
+        }
+        return covers
+    }
+
+    /// What an end covers as `drawCased` draws it: its arrowhead or cross,
+    /// and its casing round it.
+    static func endCover(_ end: LineEnd, width: CGFloat) -> [Path] {
+        switch endShape(end, width: width) {
+        case .arrow(let head, _):
+            [head, head.strokedPath(StrokeStyle(lineWidth: casingWidth, lineJoin: .round))]
+        case .cross(let cross):
+            [cross.strokedPath(StrokeStyle(lineWidth: crossWidth + casingWidth, lineCap: .round))]
+        }
+    }
+
+    /// The gates' bands, each a capsule in `bands`, drawn over `context`, a
+    /// layer of the lines alone, only where the lines are and as much as
+    /// they cover it (source-atop): filled with `color` at
+    /// `TerritoryLayer.bandOpacity` and stroked with it, as the walls draw
+    /// them under everything. Laid over the walls' bands, the layer comes
+    /// out as the lines with a band drawn once over them, so the lines show
+    /// through the band and its outline runs unbroken over them, and where
+    /// no line is the band is the walls' alone. A line's end is drawn over
+    /// a band: none is drawn again where an end covers (`ends`), as a
+    /// refusal's cross on the wall.
+    static func drawBands(_ bands: [CGRect], under ends: [Path], color: Color, in context: GraphicsContext) {
+        var context = context
+        context.blendMode = .sourceAtop
+        let reach = bands.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -2, dy: -2)
+        for cover in ends where cover.boundingRect.intersects(reach) {
+            context.clip(to: cover, options: .inverse)
+        }
+        for rect in bands {
+            let band = Capsule().path(in: rect)
+            context.fill(band, with: .color(color.opacity(TerritoryLayer.bandOpacity)))
+            context.stroke(band, with: .color(color), lineWidth: TerritoryLayer.bandStroke)
         }
     }
 

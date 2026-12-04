@@ -576,8 +576,8 @@ public enum AppState: String, Codable, Sendable, Equatable, CaseIterable, Unknow
     }
 }
 
-/// The FarCast component a system app is. The map anchors the instance's
-/// gates to the boundary: FatLine is where the wall opens.
+/// The FarCast component a system app is. FatLine, the boundary, is the
+/// app the operator's tunnel comes in to.
 public enum SystemRole: String, Codable, Sendable, Equatable, CaseIterable {
     case kernel     // TechnoCore
     case monitor    // Shrike

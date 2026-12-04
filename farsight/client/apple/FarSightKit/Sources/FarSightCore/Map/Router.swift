@@ -49,19 +49,59 @@ public struct Route: Sendable, Equatable {
 }
 
 /// Routes every connection the way the map's honesty needs: anything that
-/// crosses an instance's wall goes through that wall's gate, so no line ever
-/// suggests a path FatLine does not see.
+/// crosses an instance's wall crosses it inside that wall's gate, level, as
+/// `WorldGeometry` plans it, so no line ever suggests a path FatLine does
+/// not see. A line inside a wall runs between its panels' facing edges
+/// (`between`).
 public enum Router {
     public static func routes(world: World, index: WorldIndex, geometry: WorldGeometry) -> [String: Route] {
         var routes: [String: Route] = [:]
-        let spread = egressSpread(world, geometry)
-        for connection in world.connections {
-            if let route = route(connection, index, geometry, spread[connection.id] ?? 0) {
-                routes[connection.id] = route
+        var deviceLines: [(id: String, label: String, climb: Route.Segment, inside: [Route.Segment])] = []
+        for connection in world.connections.stablySorted(by: { LinePlanner.compare($0.id, $1.id) < 0 }) {
+            if let plan = geometry.plans[connection.id] {
+                let refused = connection.evidence == .denied
+                let toWall = path(plan)
+                if plan.isEgress {
+                    guard case .host(let hostID) = connection.to, let host = geometry.hosts[hostID] else { continue }
+                    let label = CGPoint(x: host.origin.x + host.size.width + 40, y: host.origin.y + host.size.height / 2)
+                    routes[connection.id] = Route(
+                        segments: refused ? toWall : toWall + [run(plan.crossing, plan.outside)],
+                        end: refused ? .wall : .arrow,
+                        labelPoint: label,
+                        labelPlacement: .leading
+                    )
+                } else {
+                    // From its device the line climbs across the corridor,
+                    // where no instance stands, to the height it crosses
+                    // at, and runs level into its wall; then, unless it was
+                    // refused there, on to its app.
+                    let climbed = CGPoint(x: geometry.corridorX, y: plan.crossing.y)
+                    let climb = run(plan.outside, climbed)
+                    let inside = refused ? [] : toWall.reversed().map(backward)
+                    routes[connection.id] = Route(
+                        segments: [climb, straight(climbed, plan.crossing)] + inside,
+                        end: refused ? .wall : .arrow,
+                        labelPoint: climb.point(at: 0.5),
+                        labelPlacement: .centered
+                    )
+                    deviceLines.append((connection.id, connection.label, climb, inside))
+                }
+            } else if !connection.crossesWall {
+                guard let from = connection.from.appID.flatMap({ geometry.apps[$0] }),
+                      let to = connection.to.appID.flatMap({ geometry.apps[$0] }) else { continue }
+                let segment = between(from, to)
+                routes[connection.id] = Route(
+                    segments: [segment],
+                    end: .arrow,
+                    labelPoint: segment.point(at: 0.5),
+                    labelPlacement: .centered
+                )
             }
         }
-        // Labels that would stand on one point — lines to one host, a device's
-        // lines to one gate — are stacked, in a stable order.
+        placeDeviceLabels(deviceLines, &routes)
+
+        // Labels that would stand on one point, as those of lines to one
+        // host do, are stacked, in a stable order.
         var byPoint: [String: [String]] = [:]
         for (id, route) in routes {
             byPoint["\(route.labelPoint.x),\(route.labelPoint.y)", default: []].append(id)
@@ -74,88 +114,134 @@ public enum Router {
         return routes
     }
 
-    private static func route(
-        _ connection: Connection,
-        _ index: WorldIndex,
-        _ geometry: WorldGeometry,
-        _ offset: CGFloat
-    ) -> Route? {
-        switch connection.kind {
-        case .egress:
-            guard let app = connection.from.appID, let panel = geometry.apps[app],
-                  case .host(let hostID) = connection.to, let host = geometry.hosts[hostID],
-                  let instance = index.instanceID(ofApp: app),
-                  let gate = geometry.territories[instance]?.outGate else { return nil }
-            let leave = Self.horizontal(CGPoint(x: panel.maxX, y: panel.midY + offset), gate)
-            let label = CGPoint(x: host.maxX + 40, y: host.midY)
-            if connection.evidence == .denied {
-                return Route(segments: [leave], end: .wall, labelPoint: label, labelPlacement: .leading)
+    /// A planned line from its app to its wall: level runs and bends, the
+    /// last reaching the height it crosses at, and level for at least
+    /// `Metrics.levelRun` before the wall. For a device's line, this is its
+    /// way in, backwards.
+    private static func path(_ plan: WorldGeometry.LinePlan) -> [Route.Segment] {
+        var path: [Route.Segment] = []
+        var p = plan.start
+        for bend in plan.bends {
+            let q = CGPoint(x: bend.endX, y: bend.to)
+            if bend.side != nil {
+                // It leaves its app's top or bottom edge with a quarter turn.
+                path.append(corner(CGPoint(x: bend.startX, y: bend.from), q))
+            } else {
+                if abs(bend.startX - p.x) > 1 {
+                    let level = CGPoint(x: bend.startX, y: p.y)
+                    path.append(straight(p, level))
+                    p = level
+                }
+                path.append(Self.bend(p, q))
             }
-            let arrive = Self.horizontal(gate, CGPoint(x: host.minX, y: host.midY))
-            return Route(segments: [leave, arrive], end: .arrow, labelPoint: label, labelPlacement: .leading)
+            p = q
+        }
+        let wall = plan.crossing
+        if abs(p.y - wall.y) < 1e-6 {
+            path.append(straight(p, wall))
+        } else {
+            let direction: CGFloat = plan.isEgress ? 1 : -1
+            let level = CGPoint(x: wall.x - direction * min(Metrics.levelRun, abs(wall.x - p.x) / 4), y: wall.y)
+            path.append(run(p, level))
+            path.append(straight(level, wall))
+        }
+        return path
+    }
 
-        case .tunnel, .keeper:
-            guard case .device(let deviceID) = connection.from, let device = geometry.devices[deviceID],
-                  let app = connection.to.appID, let panel = geometry.apps[app],
-                  let instance = index.instanceID(ofApp: app),
-                  let gate = geometry.territories[instance]?.inGate else { return nil }
-            // Devices stand in one column left of every wall, level with the
-            // average of their gates, which can be another instance's rows.
-            // So a device's line first finds its gate's height in the
-            // corridor between the devices and the walls, where no instance
-            // stands, then runs straight in.
-            let corridor = CGPoint(x: geometry.corridorX, y: gate.y)
-            let climb = Self.horizontal(CGPoint(x: device.maxX, y: device.midY), corridor)
-            let approach = Self.straight(corridor, gate)
-            if connection.evidence == .denied {
-                // Refused at the IN gate: the line stops at the wall.
-                return Route(segments: [climb, approach], end: .wall, labelPoint: climb.point(at: 0.5), labelPlacement: .centered)
+    /// A device's line's label stands at the middle of its climb across the
+    /// corridor. Where another line passes under it there, judged at
+    /// `Metrics.labelScale`, it slides along its own line, along the climb
+    /// or onto a level run inside the wall, to the nearest place none does,
+    /// or else where fewest do.
+    private static func placeDeviceLabels(
+        _ lines: [(id: String, label: String, climb: Route.Segment, inside: [Route.Segment])],
+        _ routes: inout [String: Route]
+    ) {
+        guard !lines.isEmpty else { return }
+        let ids = routes.keys.sorted()
+        // Each route's box, from its segments' control points, which hold
+        // its curve, a unit wider all round. A route whose box lies wholly
+        // off a label's has no point under it; the others are sampled when
+        // first needed.
+        let boxes = ids.map { id in
+            var box = (x0: CGFloat.infinity, y0: CGFloat.infinity, x1: -CGFloat.infinity, y1: -CGFloat.infinity)
+            for s in routes[id]?.segments ?? [] {
+                for p in [s.start, s.control1, s.control2, s.end] {
+                    box = (min(box.x0, p.x - 1), min(box.y0, p.y - 1), max(box.x1, p.x + 1), max(box.y1, p.y + 1))
+                }
             }
-            let arrive = Self.horizontal(gate, CGPoint(x: panel.minX, y: panel.midY))
-            return Route(
-                segments: [climb, approach, arrive],
-                end: .arrow,
-                labelPoint: climb.point(at: 0.5),
-                labelPlacement: .centered
-            )
-
-        case .storage, .appToApp, .watch:
-            guard let from = connection.from.appID.flatMap({ geometry.apps[$0] }),
-                  let to = connection.to.appID.flatMap({ geometry.apps[$0] }) else { return nil }
-            let segment = Self.between(from, to)
-            return Route(
-                segments: [segment],
-                end: .arrow,
-                labelPoint: segment.point(at: 0.5),
-                labelPlacement: .centered
-            )
+            return box
+        }
+        var drawn = [[CGPoint]?](repeating: nil, count: ids.count)
+        for line in lines {
+            // The label's half width and half height in world units: an
+            // estimate of its text at 11.5 points, with its chip's room.
+            let w = (CGFloat(line.label.utf16.count) * 11.5 * 0.56 + 10) / Metrics.labelScale / 2 + 20
+            let h = (11.5 + 7) / Metrics.labelScale / 2
+            var spots = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].map { line.climb.point(at: $0) }
+            for segment in line.inside where abs(segment.start.y - segment.end.y) < 1e-6 && abs(segment.end.x - segment.start.x) > 2 * w {
+                spots.append(CGPoint(x: (segment.start.x + segment.end.x) / 2, y: segment.start.y))
+            }
+            func hidden(_ p: CGPoint) -> Int {
+                var count = 0
+                for (k, id) in ids.enumerated() where id != line.id {
+                    let box = boxes[k]
+                    guard box.x1 - p.x > -w, box.x0 - p.x < w, box.y1 - p.y > -h, box.y0 - p.y < h else { continue }
+                    let points = drawn[k] ?? sampled(routes[id]?.segments ?? [], 64)
+                    drawn[k] = points
+                    if points.contains(where: { abs($0.x - p.x) < w && abs($0.y - p.y) < h }) { count += 1 }
+                }
+                return count
+            }
+            var best: (point: CGPoint, count: Int)?
+            for spot in spots {
+                let count = hidden(spot)
+                if best.map({ count < $0.count }) ?? true { best = (spot, count) }
+                if count == 0 { break }
+            }
+            if let best { routes[line.id]?.labelPoint = best.point }
         }
     }
 
-    /// Lines leaving one panel for several hosts leave it apart, in the order
-    /// their hosts stand, so they do not cross at the panel's edge.
-    private static func egressSpread(_ world: World, _ geometry: WorldGeometry) -> [String: CGFloat] {
-        var byApp: [String: [Connection]] = [:]
-        for connection in world.connections where connection.kind == .egress {
-            if let app = connection.from.appID { byApp[app, default: []].append(connection) }
+    /// The segments' points at `n` steps each, the first point once.
+    private static func sampled(_ segments: [Route.Segment], _ n: Int) -> [CGPoint] {
+        var points: [CGPoint] = []
+        for (k, segment) in segments.enumerated() {
+            for i in (k == 0 ? 0 : 1)...n { points.append(segment.point(at: CGFloat(i) / CGFloat(n))) }
         }
-        var spread: [String: CGFloat] = [:]
-        for (_, connections) in byApp {
-            func hostY(_ c: Connection) -> CGFloat {
-                if case .host(let id) = c.to, let rect = geometry.hosts[id] { return rect.midY }
-                return .infinity
-            }
-            let sorted = connections.sorted { (hostY($0), $0.id) < (hostY($1), $1.id) }
-            // Never wider than the panel's edge, however many lines leave it.
-            let room = Metrics.panel.height - 2 * Metrics.lineSpread
-            let step = sorted.count > 1 ? min(Metrics.lineSpread, room / CGFloat(sorted.count - 1)) : 0
-            for (i, connection) in sorted.enumerated() {
-                spread[connection.id] = (CGFloat(i) - CGFloat(sorted.count - 1) / 2) * step
-            }
-        }
-        return spread
+        return points
     }
 
+    /// The segment run the other way.
+    static func backward(_ s: Route.Segment) -> Route.Segment {
+        Route.Segment(start: s.end, control1: s.control2, control2: s.control1, end: s.start)
+    }
+
+    /// A bend confined to the span between its ends: it leaves and arrives
+    /// level and turns in the middle.
+    static func bend(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
+        let r = (b.x - a.x) / 2
+        return Route.Segment(start: a, control1: CGPoint(x: a.x + r, y: a.y), control2: CGPoint(x: b.x - r, y: b.y), end: b)
+    }
+
+    /// A quarter turn: it leaves vertically and arrives level.
+    static func corner(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
+        let k: CGFloat = 0.5523
+        return Route.Segment(
+            start: a,
+            control1: CGPoint(x: a.x, y: a.y + (b.y - a.y) * k),
+            control2: CGPoint(x: b.x - (b.x - a.x) * k, y: b.y),
+            end: b
+        )
+    }
+
+    /// From a to b: straight when level; otherwise a horizontal S, or a bend
+    /// where they are under 240 apart across, so close that the S's reach of
+    /// at least 120 a side would overshoot.
+    static func run(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
+        if abs(a.y - b.y) < 1e-6 { return straight(a, b) }
+        return abs(b.x - a.x) >= 240 ? horizontal(a, b) : bend(a, b)
+    }
 
     /// A straight segment.
     static func straight(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {

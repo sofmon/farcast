@@ -226,7 +226,7 @@ public struct Arrangement: Codable, Sendable, Equatable {
                 for b in frames[(i + 1)...] where a.intersects(b) { return true }
             }
         }
-        let bands = Array(bands(for: world).values)
+        let bands = Array(bands(for: world, geometry).values)
         for (i, a) in bands.enumerated() {
             for b in bands[(i + 1)...] where Self.near(a, b) { return true }
         }
@@ -235,7 +235,13 @@ public struct Arrangement: Codable, Sendable, Equatable {
 
     /// Each instance's rows: its wall and the hosts stacked beside it.
     func bands(for world: World) -> [String: ClosedRange<CGFloat>] {
-        let geometry = WorldGeometry(world: world, index: WorldIndex(world), arrangement: self)
+        bands(for: world, WorldGeometry(world: world, index: WorldIndex(world), arrangement: self))
+    }
+
+    /// Each instance's rows as `geometry`, this arrangement's, draws them.
+    /// Laying a world out plans its lines, so a caller that has the
+    /// geometry passes it rather than having it built again.
+    private func bands(for world: World, _ geometry: WorldGeometry) -> [String: ClosedRange<CGFloat>] {
         var bands: [String: ClosedRange<CGFloat>] = [:]
         for (id, territory) in geometry.territories {
             var extent = territory.frame

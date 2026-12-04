@@ -80,8 +80,8 @@ private struct MapContent: View {
             TerritoryLayer(geometry: geometry, index: index, camera: camera, viewport: viewport)
                 .allowsHitTesting(false)
 
-            // The gates' labels, beside the notches the walls draw, as views
-            // of their own: names the lines over the panels pass under, but
+            // The gates' labels, above the bands the walls draw, as views of
+            // their own: names the lines over the panels pass under, but
             // that yield to a line's end. They lie under the hosts' and the
             // devices' cards, where lines end.
             GateLabels(model: model, camera: camera, viewport: viewport, screen: screen)
@@ -141,14 +141,19 @@ private struct MapContent: View {
                 }
             }
         }
-        // Over everything, the lines that cross a wall and the focused app's.
-        // They pass under the names the stack holds: the apps', the groups',
-        // the instances' and the gates'. A gate's label yields to a line's
-        // end, which is drawn whole over it: it lies under the hosts' and the
+        // Over everything, the lines that cross a wall and the focused app's,
+        // and over them, where they are, the gates' bands again, under the
+        // lines' ends, so a band lies over the lines that cross it. They
+        // pass under the names the stack holds: the apps', the groups', the
+        // instances' and the gates'. A gate's label yields to a line's end,
+        // which is drawn whole over it: it lies under the hosts' and the
         // devices' cards, where lines end. No other name does.
         .overMapNames { names in
-            ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: names.hard, yielding: names.yielding)
-                .allowsHitTesting(false)
+            ConnectionLayer(
+                model: model, camera: camera, viewport: viewport, tier: .over, knockouts: names.hard, yielding: names.yielding,
+                bands: TerritoryLayer.bands(geometry, world: model.world, camera: camera, viewport: viewport)
+            )
+            .allowsHitTesting(false)
         }
         .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         .clipped()

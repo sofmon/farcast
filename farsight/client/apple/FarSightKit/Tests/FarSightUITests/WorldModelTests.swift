@@ -988,14 +988,23 @@ struct WorldModelTests {
         model.panChanged(CGSize(width: 40000, height: 0))
         let left = model.camera
         #expect(abs(bounds.parallax(for: left).dx + 1) < 1e-9)
+        // Dragged further, it stays there. The limit is reached from a
+        // camera about a million world units past it, whose last bit is
+        // 1.2e-10 (`CameraBounds.clamped` moves it by the difference), so
+        // from two such cameras it is reached to within a few of those
+        // bits, not always to the same bit.
+        let rounding = 4 * (CGFloat(90000) / left.scale).ulp
+        let atLeft = { (camera: Camera) in
+            camera.scale == left.scale && camera.center.y == left.center.y && abs(camera.center.x - left.center.x) <= rounding
+        }
         model.panChanged(CGSize(width: 90000, height: 0))
-        #expect(model.camera == left)
+        #expect(atLeft(model.camera), "\(model.camera), not \(left)")
         let drawn = left.screen(model.geometry.bounds, in: viewport)
         #expect(drawn.intersection(bounds.free).width >= min(drawn.width, bounds.free.width / 4) - 1e-6)
         // A fling on past it coasts nowhere.
         model.panEnded(CGSize(width: 90000, height: 0), predicted: CGSize(width: 95000, height: 0))
         #expect(model.flight == nil)
-        #expect(model.camera == left)
+        #expect(atLeft(model.camera), "\(model.camera), not \(left)")
 
         // Scrolled far the other way and down: the right and bottom limits.
         for _ in 0..<400 {

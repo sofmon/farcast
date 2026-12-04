@@ -31,8 +31,47 @@ public enum Metrics {
     public static let deviceOffset: CGFloat = 640
     public static let deviceGap: CGFloat = 120
 
-    /// How far apart two lines leave the same panel edge.
+    /// How far apart two lines leave the same panel edge, and cross one gate.
     public static let lineSpread: CGFloat = 70
+
+    // How a line that crosses a wall finds its way there (`LinePlanner`).
+    // Several are tuned to the panel and inset sizes above.
+
+    /// A line nearer a panel or a group's name than this is in its way.
+    public static let lineClearance: CGFloat = 40
+    /// The least height of a street, the gap between panels a line runs
+    /// along; panels closer than this stand together, as one.
+    public static let streetHeight: CGFloat = 100
+    /// How far a line keeps off a group's border it runs along.
+    public static let borderClearance: CGFloat = 60
+    /// How far into a street a line runs from the side of what it passes,
+    /// or along its middle when the street is narrower than twice this.
+    public static let lane: CGFloat = 100
+    /// The least room a bend takes along its line.
+    public static let leastBend: CGFloat = 40
+    /// The most room a bend takes along its line.
+    public static let widestBend: CGFloat = 480
+    /// A bend is meant to be at least a third as wide as it climbs (up to
+    /// `widestBend`); a steeper one costs three times what it lacks.
+    public static let bendSlope: CGFloat = 3
+    /// A gate's band ends this far above its wall's foot.
+    public static let gateFoot: CGFloat = 60
+    /// Every line runs level at least this far before it crosses a wall;
+    /// a device's line climbs to its crossing's height this far left of
+    /// the leftmost wall.
+    public static let levelRun: CGFloat = 40
+    /// A line that leaves an app's top or bottom edge, because the app
+    /// stands flush against what is in its way, leaves it this far in from
+    /// its corner.
+    public static let sideExit: CGFloat = 120
+    /// How many bends ahead a line weighs a street before taking it.
+    public static let lookAhead = 3
+    /// What a line that can only pass over a panel costs, in panel heights.
+    public static let overPanelCost: CGFloat = 4
+    /// The scale at which a line keeps clear of names and a device line's
+    /// label of other lines: the atlas view's. Names and labels are drawn at
+    /// a fixed size on screen, so their size in world units is judged there.
+    public static let labelScale: CGFloat = 0.214
 
     /// Dragged groups and apps land on this grid.
     public static let snap: CGFloat = 20

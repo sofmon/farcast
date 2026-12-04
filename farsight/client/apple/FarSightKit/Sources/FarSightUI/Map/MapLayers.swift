@@ -1,7 +1,7 @@
 import SwiftUI
 import FarSightCore
 
-/// Instances' walls with their two gates' notches, and the frames of the
+/// Instances' walls with their two gates' bands, and the frames of the
 /// groups inside them. The gates' labels are views of their own
 /// (`GateLabels`).
 struct TerritoryLayer: View {
@@ -24,12 +24,15 @@ struct TerritoryLayer: View {
                 context.fill(wall, with: .color(palette.territorySurface))
                 context.stroke(wall, with: .color(palette.wall), lineWidth: min(max(10 * scale, 1.5), 4))
 
+                // Each gate's band, see-through, so the wall and the
+                // wallpaper show in it. The lines that cross the wall are
+                // drawn over it, and the over tier draws it again over them,
+                // where they are (`ConnectionLayer.drawBands`): so the band
+                // lies over the lines, and they show through it.
                 for gate in [territory.inGate, territory.outGate] {
-                    let p = camera.screen(gate, in: viewport)
-                    let (height, width) = Self.notch(at: scale)
-                    let notch = Capsule().path(in: CGRect(x: p.x - width / 2, y: p.y - height / 2, width: width, height: height))
-                    context.fill(notch, with: .color(palette.ground))
-                    context.stroke(notch, with: .color(palette.observed), lineWidth: 1.5)
+                    let band = Capsule().path(in: Self.band(gate, camera: camera, viewport: viewport))
+                    context.fill(band, with: .color(palette.observed.opacity(Self.bandOpacity)))
+                    context.stroke(band, with: .color(palette.observed), lineWidth: Self.bandStroke)
                 }
             }
 
@@ -65,9 +68,10 @@ struct TerritoryLayer: View {
         }
     }
 
-    /// One of an instance's gates: where it is on the map, what its label
-    /// says, and whether the label stands before it (the IN gate's, left of
-    /// the wall) or after it (the OUT gate's, right of it).
+    /// One of an instance's gates as its label sees it: where its band's top
+    /// end is on the map, what its label says, and whether the label stands
+    /// before the wall (the IN gate's, left of it) or after it (the OUT
+    /// gate's, right of it).
     nonisolated struct Gate {
         let point: CGPoint
         let label: String
@@ -78,25 +82,50 @@ struct TerritoryLayer: View {
     /// into says so at its IN gate.
     nonisolated static func gates(_ territory: WorldGeometry.Territory, tunnelled: Bool) -> [Gate] {
         [
-            Gate(point: territory.inGate, label: tunnelled ? "IN · your tunnel" : "IN", before: true),
-            Gate(point: territory.outGate, label: "OUT · FatLine egress", before: false),
+            Gate(point: territory.inGate.top, label: tunnelled ? "IN · your tunnel" : "IN", before: true),
+            Gate(point: territory.outGate.top, label: "OUT · FatLine egress", before: false),
         ]
     }
 
-    /// A gate's notch in the wall at a scale: its height and width.
-    nonisolated static func notch(at scale: CGFloat) -> (height: CGFloat, width: CGFloat) {
-        (max(16, 150 * scale), min(max(36 * scale, 7), 14))
+    /// How wide a gate's band is drawn at a scale, in points.
+    nonisolated static func bandWidth(at scale: CGFloat) -> CGFloat {
+        min(max(36 * scale, 7), 14)
+    }
+
+    /// How opaque a band's fill is: the wall, the wallpaper and the lines
+    /// under it show through.
+    nonisolated static let bandOpacity: Double = 0.16
+
+    /// How wide a band's outline is drawn, in points.
+    nonisolated static let bandStroke: CGFloat = 1.5
+
+    /// Where every instance's two gates' bands are drawn, on screen, in the
+    /// world's order (`band`): what the over tier draws again over its lines.
+    nonisolated static func bands(_ geometry: WorldGeometry, world: World, camera: Camera, viewport: CGSize) -> [CGRect] {
+        world.instances.compactMap { geometry.territories[$0.id] }.flatMap { territory in
+            [territory.inGate, territory.outGate].map { band($0, camera: camera, viewport: viewport) }
+        }
+    }
+
+    /// Where a gate's band is drawn, on screen: along its wall from the
+    /// band's top end to its bottom end, as wide as `bandWidth`, its round
+    /// ends centred on those ends.
+    nonisolated static func band(_ gate: WorldGeometry.Gate, camera: Camera, viewport: CGSize) -> CGRect {
+        let top = camera.screen(gate.top, in: viewport)
+        let bottom = camera.screen(CGPoint(x: gate.x, y: gate.y1), in: viewport)
+        let width = bandWidth(at: camera.scale)
+        return CGRect(x: top.x - width / 2, y: top.y - width / 2, width: width, height: bottom.y - top.y + width)
     }
 
     /// At this scale and below, the gates' labels are not drawn.
     static let gateLabelScale: CGFloat = 0.025
 
-    /// Where a gate's label is written, `gate` on screen: the end of its
-    /// text before the gate, or its start after it, level with the text's
-    /// middle, above the notch.
+    /// Where a gate's label is written, `gate` the band's top end on screen:
+    /// the end of its text before the gate, or its start after it, level
+    /// with the text's middle, 8 points above the band's round top.
     nonisolated static func gateLabelPoint(_ gate: CGPoint, before: Bool, at scale: CGFloat) -> CGPoint {
-        let (height, width) = notch(at: scale)
-        return CGPoint(x: gate.x + (before ? -(width + 6) : width + 6), y: gate.y - height / 2 - 8)
+        let width = bandWidth(at: scale)
+        return CGPoint(x: gate.x + (before ? -(width + 6) : width + 6), y: gate.y - width / 2 - 8)
     }
 
     /// An instance's wall drawn at `rect`. The wallpaper's frosted form is
@@ -106,10 +135,11 @@ struct TerritoryLayer: View {
     }
 }
 
-/// The labels beside the instances' gates, where the map is drawn larger
+/// The labels of the instances' gates, where the map is drawn larger
 /// than `TerritoryLayer.gateLabelScale`, for each instance whose wall,
-/// widened across by as far as a label reaches, meets `screen`. They take no
-/// taps, and are hidden from accessibility.
+/// widened across by as far as a label reaches and up by as far as one rises
+/// above it, meets `screen`. They take no taps, and are hidden from
+/// accessibility.
 struct GateLabels: View {
     let model: WorldModel
     let camera: Camera
@@ -118,15 +148,21 @@ struct GateLabels: View {
     let screen: CGRect
 
     /// How far past its wall a gate's label may reach, and more: the widest
-    /// chip, "OUT · FatLine egress" beside the widest notch, reaches about
+    /// chip, "OUT · FatLine egress" beside the widest band, reaches about
     /// 141 points.
     static let reach: CGFloat = 160
+
+    /// How far above its wall's top a gate's label may rise, and more: it
+    /// stands above its band's top end, `Metrics.territoryInset.top` below
+    /// the wall's top, and at the smallest scale the labels are drawn at,
+    /// its chip rises about 15 points above the wall.
+    static let rise: CGFloat = 24
 
     var body: some View {
         if camera.scale > TerritoryLayer.gateLabelScale {
             ForEach(model.world.instances) { instance in
                 if let territory = model.geometry.territories[instance.id],
-                   camera.screen(territory.frame, in: viewport).insetBy(dx: -Self.reach, dy: 0).intersects(screen) {
+                   Self.reachable(camera.screen(territory.frame, in: viewport)).intersects(screen) {
                     ForEach(TerritoryLayer.gates(territory, tunnelled: model.tunnelled.contains(instance.id)), id: \.before) { gate in
                         GateLabel(gate: gate, point: camera.screen(gate.point, in: viewport), scale: camera.scale)
                     }
@@ -136,16 +172,23 @@ struct GateLabels: View {
             .accessibilityHidden(true)
         }
     }
+
+    /// Where a wall drawn at `wall` may have its gates' labels: widened
+    /// across by `reach`, and up by `rise`.
+    static func reachable(_ wall: CGRect) -> CGRect {
+        CGRect(x: wall.minX - reach, y: wall.minY - rise, width: wall.width + 2 * reach, height: wall.height + rise)
+    }
 }
 
-/// The label beside one of an instance's gates. It stands outside the wall,
-/// on the open wallpaper, so it gets a chip of its own; and it is one of the
-/// map's names, which the lines over the panels pass under. It lies under
-/// the hosts' and the devices' cards, where lines end, so it yields to a
-/// line's end: an arrowhead or a cross is drawn whole over it.
+/// The label of one of an instance's gates, above its band's top end. It
+/// stands outside the wall, on the open wallpaper, so it gets a chip of its
+/// own; and it is one of the map's names, which the lines over the panels
+/// pass under. It lies under the hosts' and the devices' cards, where lines
+/// end, so it yields to a line's end: an arrowhead or a cross is drawn
+/// whole over it.
 struct GateLabel: View {
     let gate: TerritoryLayer.Gate
-    /// The gate on screen.
+    /// The band's top end on screen.
     let point: CGPoint
     let scale: CGFloat
     @Environment(\.palette) private var palette

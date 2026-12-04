@@ -1,7 +1,9 @@
 import CoreGraphics
 
 /// Where everything is drawn, in world units, for one world and one
-/// arrangement.
+/// arrangement: the panels, groups and walls, how each line that crosses a
+/// wall runs (`plans`), and the hosts and devices, which stand level with
+/// where their lines cross.
 public struct WorldGeometry: Sendable, Equatable {
     public struct GroupFrame: Sendable, Equatable {
         public var frame: CGRect
@@ -13,11 +15,75 @@ public struct WorldGeometry: Sendable, Equatable {
         /// The instance's wall.
         public var frame: CGRect
         public var header: CGRect
-        /// Where the operator's tunnel comes through the left wall, level
-        /// with FatLine, because FatLine is where the wall opens.
-        public var inGate: CGPoint
-        /// Where egress leaves through the right wall, level with FatLine.
-        public var outGate: CGPoint
+        /// Where the operator's tunnel and the keepers' lines come through
+        /// the left wall.
+        public var inGate: Gate
+        /// Where egress leaves through the right wall.
+        public var outGate: Gate
+    }
+
+    /// One of a wall's two gates: a band along the wall, from the foot of
+    /// the instance's name (`Metrics.territoryInset.top` below the wall's
+    /// top) to `Metrics.gateFoot` above its foot. It grows with the
+    /// instance. Every line that crosses the wall crosses it inside its
+    /// band, level, at its own height.
+    public struct Gate: Sendable, Equatable {
+        /// The wall.
+        public var x: CGFloat
+        /// The band's top end.
+        public var y0: CGFloat
+        /// The band's bottom end, never above its top.
+        public var y1: CGFloat
+
+        /// The band's top end on the wall, where its label stands.
+        public var top: CGPoint { CGPoint(x: x, y: y0) }
+    }
+
+    /// How one line that crosses its instance's wall runs, from its app to
+    /// the wall and on to what stands outside: its host, or the device it
+    /// comes from. `Router` draws it.
+    public struct LinePlan: Sendable, Equatable {
+        /// Egress leaves through its instance's OUT gate; a device's line
+        /// (the tunnel, a keeper's) comes in through the IN gate. Either is
+        /// planned from its app toward its wall.
+        public var isEgress: Bool
+        /// Where the line meets its app: on its right edge for egress, its
+        /// left for a device's line, unless its first bend leaves from the
+        /// app's top or bottom edge.
+        public var start: CGPoint
+        /// Its bends, in order from its app toward its wall. The last one
+        /// reaches the crossing's height.
+        public var bends: [Bend]
+        /// Where it crosses its wall, inside the gate's band.
+        public var crossing: CGPoint
+        /// The street it reaches its wall in: the heights it could cross at
+        /// without running nearer a panel or a group's name than
+        /// `Metrics.lineClearance`. Its band spaces the lines that share it
+        /// `Metrics.lineSpread` apart inside their streets where they fit,
+        /// and closer where more lines share a street than it holds.
+        public var street: ClosedRange<CGFloat>
+        /// Where it meets what stands outside: where it arrives at its host,
+        /// or where it leaves its device.
+        public var outside: CGPoint
+
+        /// Where a line steps from one height to another: from `startX`,
+        /// level at `from`, to `endX`, level at `to`. Along the line's way
+        /// from its app, so for a device's line, leftward.
+        public struct Bend: Sendable, Equatable {
+            public var startX: CGFloat
+            public var endX: CGFloat
+            public var from: CGFloat
+            public var to: CGFloat
+            /// Set when the line leaves its app from the app's top or bottom
+            /// edge (at `startX`, height `from`) with a quarter turn, because
+            /// the app stands flush against what is in its way.
+            public var side: Side?
+
+            public enum Side: Sendable, Equatable {
+                case top
+                case bottom
+            }
+        }
     }
 
     public private(set) var apps: [String: CGRect] = [:]
@@ -25,10 +91,14 @@ public struct WorldGeometry: Sendable, Equatable {
     public private(set) var territories: [String: Territory] = [:]
     public private(set) var hosts: [String: CGRect] = [:]
     public private(set) var devices: [String: CGRect] = [:]
+    /// Connection id → how that line runs, for every line that crosses a
+    /// wall and has both its ends on the map.
+    public private(set) var plans: [String: LinePlan] = [:]
     /// Everything above; the "whole world" view fits this.
     public private(set) var bounds: CGRect = .null
-    /// The vertical corridor between the devices and every wall, where a
-    /// device's line climbs to its gate's height without crossing anyone.
+    /// Where a device's line has climbed, in the corridor between the
+    /// devices and every wall, to the height it crosses its wall at; from
+    /// here it runs level in. `Metrics.levelRun` left of the leftmost wall.
     public private(set) var corridorX: CGFloat = 0
 
     public init(world: World, index: WorldIndex, arrangement: Arrangement) {
@@ -72,85 +142,27 @@ public struct WorldGeometry: Sendable, Equatable {
                 width: content.width + 2 * territoryInset.side,
                 height: content.height + territoryInset.top + territoryInset.bottom
             )
-            let boundary = index.systemApp(.boundary, in: instance.id).flatMap { apps[$0.id] }
-            let gateY = min(
-                max(boundary?.midY ?? frame.midY, frame.minY + territoryInset.top),
-                frame.maxY - territoryInset.bottom
-            )
+            let y0 = frame.origin.y + territoryInset.top
+            let y1 = max(y0, frame.origin.y + frame.size.height - Metrics.gateFoot)
             territories[instance.id] = Territory(
                 frame: frame,
                 header: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: territoryInset.top),
-                inGate: CGPoint(x: frame.minX, y: gateY),
-                outGate: CGPoint(x: frame.maxX, y: gateY)
+                inGate: Gate(x: frame.origin.x, y0: y0, y1: y1),
+                outGate: Gate(x: frame.origin.x + frame.size.width, y0: y0, y1: y1)
             )
         }
 
-        placeHosts(world)
-        placeDevices(world, index)
+        let planner = LinePlanner(world: world, index: index, apps: apps, groups: groups, territories: territories)
+        plans = planner.plans
+        hosts = planner.hosts
+        devices = planner.devices
+        if let left = territories.values.map(\.frame.minX).min() {
+            corridorX = left - Metrics.levelRun
+        }
 
         for rect in Array(apps.values) + groups.values.map(\.frame) + territories.values.map(\.frame)
             + Array(hosts.values) + Array(devices.values) {
             bounds = bounds.union(rect)
-        }
-    }
-
-    /// Hosts stand outside their instance's right wall, each level with the
-    /// apps that reach it, stacked so none overlap.
-    private mutating func placeHosts(_ world: World) {
-        var sourceY: [String: CGFloat] = [:]
-        for connection in world.connections where connection.kind == .egress {
-            guard case .host(let host) = connection.to,
-                  let app = connection.from.appID, let rect = apps[app] else { continue }
-            sourceY[host] = min(sourceY[host] ?? .infinity, rect.midY)
-        }
-        for (instanceID, territory) in territories {
-            let mine = world.hosts.filter { $0.instanceID == instanceID }
-            let sorted = mine.sorted {
-                (sourceY[$0.id] ?? .infinity, $0.name) < (sourceY[$1.id] ?? .infinity, $1.name)
-            }
-            // Nothing stands above its territory's wall.
-            var bottom = territory.frame.minY - Metrics.hostGap
-            for host in sorted {
-                let wanted = (sourceY[host.id] ?? bottom + Metrics.host.height) - Metrics.host.height / 2
-                let y = max(wanted, bottom + Metrics.hostGap)
-                hosts[host.id] = CGRect(
-                    origin: CGPoint(x: territory.frame.maxX + Metrics.hostOffset, y: y),
-                    size: Metrics.host
-                )
-                bottom = y + Metrics.host.height
-            }
-        }
-    }
-
-    /// The operator's devices stand left of every territory, each level with
-    /// the gates it comes in through.
-    private mutating func placeDevices(_ world: World, _ index: WorldIndex) {
-        guard let left = territories.values.map(\.frame.minX).min(),
-              let top = territories.values.map(\.frame.minY).min() else { return }
-        corridorX = left - Metrics.deviceOffset / 2
-        var gates: [String: [CGFloat]] = [:]
-        for connection in world.connections where connection.kind == .tunnel || connection.kind == .keeper {
-            guard case .device(let device) = connection.from,
-                  let instance = index.instanceID(of: connection),
-                  let territory = territories[instance] else { continue }
-            gates[device, default: []].append(territory.inGate.y)
-        }
-        func target(_ device: Device) -> CGFloat? {
-            guard let ys = gates[device.id], !ys.isEmpty else { return nil }
-            return ys.reduce(0, +) / CGFloat(ys.count)
-        }
-        let sorted = world.devices.sorted {
-            (target($0) ?? .infinity, $0.name) < (target($1) ?? .infinity, $1.name)
-        }
-        var bottom = top - Metrics.deviceGap
-        for device in sorted {
-            let wanted = (target(device) ?? bottom + Metrics.device.height) - Metrics.device.height / 2
-            let y = max(wanted, bottom + Metrics.deviceGap)
-            devices[device.id] = CGRect(
-                origin: CGPoint(x: left - Metrics.deviceOffset - Metrics.device.width, y: y),
-                size: Metrics.device
-            )
-            bottom = y + Metrics.device.height
         }
     }
 

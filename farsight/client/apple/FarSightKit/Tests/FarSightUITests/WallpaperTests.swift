@@ -408,10 +408,16 @@ struct WallpaperTests {
 
     /// Beside isolated stretches of the fixture's solid observed lines,
     /// drawn over white: the brightest channel 0.8 points past the line's
-    /// edge, inside its casing, where the line's middle is its colour and
-    /// 4 points past the edge is the open white.
+    /// edge, inside its casing, where the line's middle is its colour, as
+    /// drawn over white (faded to 0.16 where `dimmed`), and 4 points past
+    /// the edge is the open white.
     static func besideLines(_ model: WorldModel, dimmed: Bool, viewport: CGSize) throws -> [Double] {
         var near: [Double] = []
+        let observed = Palette.standard.observed
+        let colour = try render(Rectangle().fill(dimmed ? observed.opacity(0.16) : observed), size: CGSize(width: 4, height: 4)).pixels.rgb(4, 4)
+        let isColour = { (c: (Double, Double, Double)) in
+            max(abs(c.0 - colour.0), abs(c.1 - colour.1), abs(c.2 - colour.2)) <= 3.0 / 255
+        }
         for tier in [ConnectionLayer.Tier.under, .over] {
             let drawn = try render(ConnectionLayer(model: model, camera: model.camera, viewport: viewport, tier: tier), size: viewport)
             let at = { (p: CGPoint) -> (Double, Double, Double)? in
@@ -434,7 +440,7 @@ struct WallpaperTests {
                         guard let middle = at(p),
                               let inside = at(CGPoint(x: p.x + n.x * (half + 0.8), y: p.y + n.y * (half + 0.8))),
                               let outside = at(CGPoint(x: p.x + n.x * (half + 4), y: p.y + n.y * (half + 4))) else { continue }
-                        guard min(outside.0, outside.1, outside.2) > 0.97, max(middle.0, middle.1, middle.2) < 0.97 else { continue }
+                        guard min(outside.0, outside.1, outside.2) > 0.97, isColour(middle) else { continue }
                         near.append(max(inside.0, inside.1, inside.2))
                     }
                 }
@@ -489,6 +495,69 @@ struct WallpaperTests {
             let rgb = drawn.pixels.rgb(px, 40)
             #expect(max(rgb.0, rgb.1, rgb.2) < 0.35, "past the tip at \(px): \(rgb)")
         }
+    }
+
+    @Test("a gate's band lies over the lines that cross its wall, its outline unbroken where they cross, and under their ends")
+    func bandsOverLines() throws {
+        var world = try Fixtures.world()
+        // One line refused at each wall, its cross on the band.
+        for id in ["e1", "e10"] {
+            let i = try #require(world.connections.firstIndex { $0.id == id })
+            world.connections[i].evidence = .denied
+        }
+        // The whole world on a screen small enough that the lines' labels,
+        // drawn over everything, are not drawn.
+        let viewport = CGSize(width: 900, height: 1200)
+        let model = WorldModel(world: world)
+        model.layoutChanged(compact: false)
+        model.viewportChanged(to: viewport)
+        let camera = model.camera
+        try #require(camera.scale <= 0.1, "scale \(camera.scale)")
+        let drawn = try Self.render(WorldViewport(model: model, wallpapers: []), size: viewport)
+        let palette = Palette.standard
+        let colour = { (c: Color) in try Self.render(Rectangle().fill(c), size: CGSize(width: 4, height: 4)).pixels.rgb(4, 4) }
+        let observed = try colour(palette.observed), denied = try colour(palette.denied)
+        let near = { (a: (Double, Double, Double), b: (Double, Double, Double)) in
+            max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) <= 3.0 / 255
+        }
+        // The pixel wholly inside the band's 1.5-point outline at its left
+        // or right edge, at a height in points.
+        let outline = { (x: CGFloat, y: CGFloat) in drawn.pixels.rgb(Int((2 * x - 0.5).rounded(.down)), Int((2 * y).rounded(.down))) }
+        // Where the lines end, on screen. An end drawn over a band, as an
+        // arrowhead into an app beside the wall is at this scale, hides it.
+        let tips = model.routes.values.compactMap { $0.segments.last.map { camera.screen($0.end, in: viewport) } }
+
+        var crossings = 0, ends = 0
+        for connection in world.connections {
+            guard let plan = model.geometry.plans[connection.id], let id = model.index.instanceID(of: connection),
+                  let territory = model.geometry.territories[id] else { continue }
+            let gate = plan.isEgress ? territory.outGate : territory.inGate
+            let band = TerritoryLayer.band(gate, camera: camera, viewport: viewport)
+            let p = camera.screen(plan.crossing, in: viewport)
+            guard band.insetBy(dx: -4, dy: -4).intersects(CGRect(origin: .zero, size: viewport)) else { continue }
+            if connection.evidence == .denied {
+                // The cross over the band, whole at its middle.
+                #expect(near(drawn.pixels.rgb(Int((2 * p.x).rounded(.down)), Int((2 * p.y).rounded(.down))), denied), "\(connection.id)'s cross")
+                ends += 1
+                continue
+            }
+            // The line's casing, 2.5 points either side of a 2-point line,
+            // would cut the outline where it crosses, 1.75 points off its
+            // middle. Only where no other line crosses this wall within 6
+            // points, and no end lies within 20.
+            let others = world.connections.compactMap { other -> CGFloat? in
+                guard other.id != connection.id, let q = model.geometry.plans[other.id], q.crossing.x == plan.crossing.x else { return nil }
+                return camera.screen(q.crossing, in: viewport).y
+            }
+            guard others.allSatisfy({ abs($0 - p.y) > 6 }), tips.allSatisfy({ hypot($0.x - p.x, $0.y - p.y) > 20 }) else { continue }
+            for x in [band.minX, band.maxX] {
+                for dy in [-1.75, 1.75] as [CGFloat] {
+                    #expect(near(outline(x, p.y + dy), observed), "\(connection.id): the band's outline at \(x), \(p.y + dy) is \(outline(x, p.y + dy))")
+                }
+            }
+            crossings += 1
+        }
+        #expect(crossings >= 6 && ends >= 3, "\(crossings) crossings and \(ends) crosses checked")
     }
 
     @Test("a palette interpolates through its numbers, and lands on the next one")

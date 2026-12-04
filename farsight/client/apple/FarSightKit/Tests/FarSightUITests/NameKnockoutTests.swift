@@ -1656,9 +1656,8 @@ struct NameKnockoutTests {
         let viewport = Self.iPad
         // Without the lines' labels: they are drawn over everything, names
         // included (`overTierCuts`, `labelsOverLines`): at the markers
-        // camera each instance's keeper line's label lies over the lower
-        // part of its IN gate's label, and at the glances camera over the
-        // lower edge of one or both (`labelsOverGates`). Inside a name the
+        // camera atlas's keeper line's label lies over FatLine's name
+        // (`labelsOverNames`). Inside a name the
         // over tier is to draw nothing at all but a line's end inside a
         // gate's label. And with borealis's tunnel stale, so that
         // atlas alone has a tunnel the operator uses: borealis's IN gate
@@ -1692,7 +1691,6 @@ struct NameKnockoutTests {
 
         var expected: [Name] = []
         var levels: Set<String> = []
-        var bands: [CGRect] = []
         let full = model.fullPanelWidth
         for app in model.appOrder {
             guard let world = model.geometry.apps[app.id] else { continue }
@@ -1713,7 +1711,6 @@ struct NameKnockoutTests {
                 // centred down it: not the band, which in this world is
                 // always wider.
                 let band = CGRect(x: rect.minX + 10, y: rect.minY + 10, width: rect.width - 20, height: 20)
-                bands.append(band)
                 expected.append(Name(what: "\(app.id)'s name", required: required) { k in
                     abs(k.minX - band.minX) < 0.5 && abs(k.midY - band.midY) < 0.5
                         && (13...20).contains(k.height) && k.width > 20 && k.width < band.width - 1
@@ -1815,8 +1812,11 @@ struct NameKnockoutTests {
         let unlike = try Self.chipText(whole, model: model, camera: camera, viewport: viewport)
         #expect(unlike.isEmpty, "chips that do not say their text: \(unlike)")
 
-        // Lines do cross names here, so the frames were given to the lines
-        // that cross them, in the lines' own coordinates.
+        // Lines do cross names at the markers camera, so the frames were
+        // given to the lines that cross them, in the lines' own
+        // coordinates. The lines that cross a wall keep off the panels and,
+        // as drawn at the atlas view's scale, off the groups' names
+        // (`LinePlanner`).
         let crossing = model.world.connections.filter { connection in
             guard connection.crossesWall, let route = model.routes[connection.id] else { return false }
             return route.segments.contains { segment in
@@ -1828,22 +1828,14 @@ struct NameKnockoutTests {
         }
         switch level {
         case .markers: #expect(crossing.count >= 2, "lines crossing a name: \(crossing.map(\.id))")
-        case .panels: #expect(crossing.count >= 1, "lines crossing a name: \(crossing.map(\.id))")
-        case .glances:
-            // Here no line crosses a name, but e8 crosses worker's band
-            // beside it: drawn there, since the band is not the name.
-            var beside = 0
-            for band in bands {
-                let (xs, ys) = Self.pixels(inside: band, drawn)
-                for y in ys {
-                    for x in xs {
-                        let point = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
-                        guard !seen.names.contains(where: { $0.insetBy(dx: -Self.padding - 1.5, dy: -Self.padding - 1.5).contains(point) }) else { continue }
-                        if Self.differs(drawn.pixels.rgb(x, y), bare.pixels.rgb(x, y)) { beside += 1 }
-                    }
-                }
-            }
-            #expect(beside > 20, "lines are drawn across the glances' bands beside their names at \(beside) pixels")
+        // With atlas framed, the tunnel to borealis, climbing from This Mac,
+        // passes beside borealis's IN gate's label, which says only "IN"
+        // here, the tunnel being stale, and under no name; with a group's
+        // panels drawn whole, no line crosses a name, nor a gate's label,
+        // drawn far smaller than the gap above its band's highest line.
+        // Here the frames are checked by where they are, and what is drawn
+        // inside them, against the map with no line shown.
+        case .glances, .panels: #expect(crossing.isEmpty, "lines crossing a name: \(crossing.map(\.id))")
         }
         var lines = 0
         for y in 0..<drawn.height where y % 4 == 0 {
@@ -2035,7 +2027,10 @@ struct NameKnockoutTests {
         /// The scale the opening camera is pinched to, about the middle of
         /// the screen: on the iPhone, 1.15 times its opening's, and below
         /// it; on the Mac, near its smallest; in the smallest Mac window,
-        /// its smallest, and near it.
+        /// its smallest, and near it. Each lies a percent or more inside a
+        /// range of scales (the smallest window's smallest at its foot)
+        /// where every end on screen is placed as at the scale itself, so no
+        /// scene turns on how a name's frame falls on the screen's pixels.
         var scale: CGFloat? {
             switch self {
             case .phoneFatLineFocusedCloser: 0.04
@@ -2057,63 +2052,63 @@ struct NameKnockoutTests {
             default: nil
             }
         }
-        /// The ends moved there. In the smallest Mac window pinched out as
-        /// far as it goes, the keepers' lines run along the walls into
-        /// DataSphere's and TechnoCore's names, their middles 0.7 points
-        /// inside the names themselves at their tips: each head is moved
-        /// back 14.6 points, to the IN gate at its wall. Between there and
-        /// 0.0126 the keepers' lines run within a pixel of the names' own
-        /// edges, and the names' frames lie on whole pixels: as the map is
-        /// pinched, each head is moved, and drawn at its tip, by turns, and
-        /// not at the same scales on the Mac and on the iPhone simulator
-        /// (at 0.01235, b5's is moved on the one and drawn at its tip on
-        /// the other), so no scene is taken there.
-        var moved: [String] { self == .windowSmallest ? ["b5", "e11"] : [] }
+        /// The ends moved there: none. Every line that crosses a wall
+        /// arrives at its app level, or round a bend in the gap beside it,
+        /// and at no camera the app reaches in the fixture does an end's line
+        /// run under a name itself at its end with a place clear of the
+        /// names behind it, before it runs under another or turns more than
+        /// 45 degrees. A moved end is checked on the map with a line of the
+        /// test's own (`endBelowAMarkersName`).
+        var moved: [String] { [] }
         /// The ends drawn at their tips, cut by the names, and why. At the
-        /// iPhone's opening camera, TechnoCore's name hangs just above the
-        /// tunnels' and the keepers' lines at FatLine's and DataSphere's
-        /// sides, and their arrowheads reach into it by more than 3 points,
-        /// and forge's refused cross, at the OUT gate, reaches into photos'
-        /// name by about 2: all only beside their lines. Pinched to 0.0285,
-        /// the same lines run through those names' margins, 0.7 to 0.8
-        /// points in, and 1.2 to 1.3 points clear of the names themselves;
-        /// so, focused at 0.0293, does borealis's renderer's storage line,
-        /// 0.6 points into the margin round the name beside its tip at
-        /// DataSphere, 1.6 clear of the name. With atlas's Shrike focused at
+        /// iPhone's opening camera the tunnels' heads, at FatLine's side,
+        /// only graze the name that hangs under TechnoCore's marker above;
+        /// the keepers' lines bend up into DataSphere's side through the
+        /// names under FatLine's and DataSphere's markers, and their heads
+        /// reach into them: walked back, each would be moved through a
+        /// name. Pinched to 0.0285, the tunnel to atlas runs through the
+        /// margin round TechnoCore's name at its tip; the tunnel to
+        /// borealis runs under it, and comes out from under it only on its
+        /// climb, more than 45 degrees from the way its head points; the
+        /// keepers' as at the opening; and forge's refused cross, at its
+        /// wall, grazes photos' name. Focused at 0.0293, borealis's
+        /// renderer's storage line runs through the margin round wiki's
+        /// name near its tip at DataSphere. With atlas's Shrike focused at
         /// the opening, its watch line comes down out from under
         /// TechnoCore's name just before its tip at FatLine's side, and its
         /// head reaches back into the name: walked back, it would be moved
         /// through the name. So too at 1.15 times that scale with FatLine
         /// focused, where the tunnel's head still grazes the name. In the
-        /// smallest Mac window, forge's cross has too little line where it
-        /// would clear the names; pinched in to 0.0128, so too, and the
-        /// keepers' lines run 0.68 and 0.8 points below the names above
-        /// their tips on the Mac, in their margins, and their heads are
-        /// drawn at their tips. In a Mac window at 0.0439 with api focused,
-        /// web's line to api, 7 points long, runs under no name, and its
-        /// head grazes api's.
+        /// smallest Mac window, pinched out as far as it goes or in to
+        /// 0.0128, the world is about a hundred points wide: forge's cross
+        /// reaches into the names round it, and where it would clear them
+        /// it has too little line behind it; the keepers' heads only graze
+        /// names beside their lines. In a Mac window at 0.0439 with api
+        /// focused, web's line to api, 7 points long, runs under no name,
+        /// and its head grazes api's.
         var atTip: [String: Why] {
             switch self {
-            case .phoneOpening: ["b4": .grazes, "b5": .grazes, "e10": .grazes, "e11": .grazes, "e5": .grazes]
+            case .phoneOpening: ["b4": .grazes, "b5": .farSide, "e10": .grazes, "e11": .farSide]
             case .phoneShrikeFocused: ["e9": .farSide]
             case .phoneFatLineFocusedCloser: ["e9": .farSide, "e10": .grazes]
-            case .phoneSmall: ["b4": .margin, "b5": .margin, "e10": .margin, "e11": .margin, "e5": .margin]
+            case .phoneSmall: ["b4": .turned, "b5": .farSide, "e10": .margin, "e11": .farSide, "e5": .grazes]
             case .phoneRendererFocusedSmall: ["b7": .margin]
             case .macApiFocusedSmall: ["e6": .grazes]
-            case .windowSmallest: ["e5": .short]
-            case .windowSmall: ["b5": .margin, "e5": .short, "e11": .margin]
+            case .windowSmallest: ["b5": .grazes, "e5": .short, "e11": .grazes]
+            case .windowSmall: ["b5": .grazes, "e5": .short, "e11": .grazes]
             default: [:]
             }
         }
-        /// The ends kept as they are whose pixels other lines' ends all but
-        /// cover: in the smallest Mac window pinched out as far as it goes,
-        /// the world is 102 points wide, and notes', photos' and forge's
-        /// lines end at hosts a few points apart; pinched in to 0.0128,
-        /// notes' and photos'.
+        /// The ends kept as they are whose pixels other lines and their ends
+        /// all but cover: in the smallest Mac window pinched out as far as
+        /// it goes, atlas's hosts stand a few points apart, 5 points from
+        /// the wall, and notes' and forge's heads, at sync's and git's
+        /// cards, lie among the other heads and forge's refused cross;
+        /// pinched in to 0.0128, forge's.
         var crowded: Set<String> {
             switch self {
-            case .windowSmallest: ["e1", "e2", "e4"]
-            case .windowSmall: ["e1", "e2"]
+            case .windowSmallest: ["e1", "e4"]
+            case .windowSmall: ["e4"]
             default: []
             }
         }
@@ -2129,8 +2124,7 @@ struct NameKnockoutTests {
         var ends: Int {
             switch self {
             case .padOpening, .phoneOpening: 12
-            case .padGlanceAtlas: 5
-            case .padGlanceBorealis: 2
+            case .padGlanceAtlas, .padGlanceBorealis: 4
             case .padPanelsHome, .padPanelsLab, .padPhotosFocused: 0
             case .phoneShrikeFocused: 1
             case .phoneFatLineFocusedCloser: 2
@@ -2167,11 +2161,12 @@ struct NameKnockoutTests {
         if let scale = scene.scale { #expect(abs(camera.scale - scale) < 1e-9, "scale \(camera.scale)") }
         let seen = Seen()
         let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: viewport)
-        // The over tier given no name but the gates' labels, over the same
-        // map with no lines.
+        // The over tier given no name but the gates' labels, with the gates'
+        // bands over its lines, over the same map with no lines.
+        let bands = TerritoryLayer.bands(model.geometry, world: model.world, camera: camera, viewport: viewport)
         let reference = try WallpaperTests.render(
             WorldViewport(model: plain, wallpapers: []).overMapNames { names in
-                ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: [], yielding: names.yielding)
+                ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: [], yielding: names.yielding, bands: bands)
             },
             size: viewport
         )
@@ -2201,11 +2196,15 @@ struct NameKnockoutTests {
 
         // The over tier as the test expects it, over the same map with no
         // lines: every line drawn by `drawCased`, its end where the test
-        // places it, cut by the names as the test cuts it.
+        // places it, cut by the names as the test cuts it, and the gates'
+        // bands over the lines and under their ends.
         let expected = over.map { line in
             Self.expectedLine(line.pieces, placements[line.id] ?? .kept, kind: line.kind, style: line.style, width: line.width, opacity: line.opacity)
         }
-        let cutByTest = try WallpaperTests.render(WorldViewport(model: plain, wallpapers: []).overMapNames { _ in Self.drawCut(expected, frames: frames, gates: gates) }, size: viewport)
+        let cutByTest = try WallpaperTests.render(
+            WorldViewport(model: plain, wallpapers: []).overMapNames { _ in Self.drawCut(expected, frames: frames, gates: gates, bands: bands) },
+            size: viewport
+        )
 
         // Every line as the map draws it, and as the reference does: where
         // another may lie over an end, the end is not checked there.
@@ -2384,88 +2383,44 @@ struct NameKnockoutTests {
         #expect(differ.isEmpty, "outside the names the lines differ at \(differ.count) pixels: \(differ.prefix(6))")
     }
 
-    @Test("on the map, a line's arrowhead at a host and a refusal's cross at a gate are drawn whole over a gate's label, and outside the label the lines are drawn as if it were no name")
-    func endsOverGateLabels() throws {
-        let observed = try Self.paint(Palette.standard.observed), casing = try Self.paint(Palette.standard.casing)
+    @Test("on the map, a line that passes under a gate's label is cut there, and outside the labels the lines are drawn as if they were no names; at the opening cameras no line's end reaches a gate's label")
+    func linesUnderGateLabels() throws {
+        // A gate's label stands above its band's top end, and every line
+        // crosses its band level, below that end, so in the fixture no
+        // line's end reaches a gate's label, the hosts' and the devices'
+        // cards standing level with their lines. The tunnel to borealis
+        // climbs from This Mac, in the gap between the instances, and passes
+        // under borealis's IN gate's label: on a phone, upright, and on the
+        // iPad, each at its opening camera. An arrowhead and a cross drawn
+        // whole over a label that yields to them are held by
+        // `endsOverYieldingNames`.
+        for (viewport, compact) in [(CGSize(width: 393, height: 852), true), (Self.iPad, false)] {
+            let opening = try Self.opening(viewport, compact: compact)
+            let camera = opening.model.camera
+            #expect(camera.scale > TerritoryLayer.gateLabelScale, "scale \(camera.scale)")
+            let labels = opening.seen.frames.yielding.map { $0.insetBy(dx: -Self.padding, dy: -Self.padding) }
+            #expect(labels.count == 4, "\(labels.count) gates' labels")
+            let lines = Self.overLines(opening.model, camera: camera, viewport: viewport)
 
-        // A phone, upright: at its opening camera each instance's OUT gate's
-        // label lies under the hosts' cards, and lines end on it.
-        let phone = CGSize(width: 393, height: 852)
-        let small = try Self.opening(phone, compact: true)
-        let camera = small.model.camera
-        #expect(camera.scale > TerritoryLayer.gateLabelScale && camera.scale < 0.1, "scale \(camera.scale)")
-        let labels = small.seen.frames.yielding.map { $0.insetBy(dx: -Self.padding, dy: -Self.padding) }
-        let lines = Self.overLines(small.model, camera: camera, viewport: phone)
-        var heads: [String] = []
-        var ring = 0, under = 0
-        for line in lines where line.end.kind == .arrow && labels.contains(where: { $0.contains(line.end.tip) }) {
-            heads.append(line.id)
-            let tip = line.end.tip
-            let box = CGRect(x: tip.x - 14, y: tip.y - 14, width: 28, height: 28)
-            // Where no other line, or its end, may lie over this one's head.
-            let covered = { (p: CGPoint) in Self.covers(lines.filter { $0.id != line.id }, labels: labels, p) }
-
-            // The head, filled in the line's colour, inside its casing.
-            let fill = Self.pixels(in: box, small.drawn) { Self.within(line.end, width: line.width, $0) && !covered($0) }
-            #expect(fill.count > 20, "\(line.id)'s head: \(fill.count) pixels")
-            let unfilled = fill.filter { Self.differs(small.drawn.pixels.rgb($0.x, $0.y), observed) }
-            #expect(unfilled.isEmpty, "\(line.id)'s head is not drawn at \(unfilled.count) of \(fill.count) pixels: \(unfilled.prefix(4))")
-            let head = Self.head(line.end, width: line.width)
-            let cased = Self.pixels(in: box, small.drawn) { p in
-                (-1.0 ... -0.4).contains(Self.depth(p, in: head)) && Self.distance(p, line.path) > (line.width + 3) / 2 + 0.75 && !covered(p)
+            // No end, with its casing, reaches into a label or its margin.
+            let reaching = lines.filter { line in
+                let reach = Self.endReach(line.end, width: line.width)
+                return labels.contains { label in !Self.pixels(in: label, opening.drawn) { reach($0, 0) }.isEmpty }
             }
-            ring += cased.count
-            let uncased = cased.filter { Self.differs(small.drawn.pixels.rgb($0.x, $0.y), casing) }
-            #expect(uncased.isEmpty, "\(line.id)'s head's casing is not drawn at \(uncased.count) of \(cased.count) pixels: \(uncased.prefix(4))")
+            #expect(reaching.isEmpty, "ends on a gate's label: \(reaching.map(\.id))")
 
-            // Some of the line just before its head lies outside the label,
-            // where the map is checked against its reference below.
-            let before = line.path.filter { p in
-                hypot(p.x - tip.x, p.y - tip.y) < 40 && !labels.contains { $0.insetBy(dx: -Self.capReach, dy: -Self.capReach).contains(p) }
+            // Under a label: cut, as the map is with no line shown.
+            var under: [String: Int] = [:]
+            for line in lines {
+                for p in line.path where labels.contains(where: { $0.insetBy(dx: 3.5, dy: 3.5).contains(p) }) {
+                    let (x, y) = (Int(p.x * 2), Int(p.y * 2))
+                    #expect(!Self.differs(opening.drawn.pixels.rgb(x, y), opening.bare.pixels.rgb(x, y)), "\(line.id) is drawn under a gate's label at \(p)")
+                    under[line.id, default: 0] += 1
+                }
             }
-            #expect(before.count >= 3, "\(line.id): \(before.count) points of line just before its head, outside the label")
-
-            // Under the label, away from every line's end: cut, as the map
-            // is with no line shown.
-            for p in line.path where labels.contains(where: { $0.insetBy(dx: 3.5, dy: 3.5).contains(p) })
-                && !lines.contains(where: { Self.endReach($0.end, width: $0.width)(p, 1) }) {
-                let (x, y) = (Int(p.x * 2), Int(p.y * 2))
-                #expect(!Self.differs(small.drawn.pixels.rgb(x, y), small.bare.pixels.rgb(x, y)), "\(line.id) is drawn under a gate's label at \(p)")
-                under += 1
-            }
+            #expect(Set(under.keys) == ["b4"] && under["b4", default: 0] > 5, "points of line under a gate's label: \(under)")
+            Self.expectSame(opening.drawn, opening.reference, outside: labels)
         }
-        #expect(Set(["e1", "e2"]).isSubset(of: heads), "lines that end on a gate's label: \(heads)")
-        #expect(ring > 20, "the heads' casings: \(ring) pixels")
-        #expect(under > 10, "points of line under a gate's label: \(under)")
-        Self.expectSame(small.drawn, small.reference, outside: labels)
-
-        // The iPad: the cross of forge's refused line, at atlas's OUT gate,
-        // reaches over the gate's label.
-        let large = try Self.opening(Self.iPad, compact: false)
-        let view = large.model.camera
-        let wide = Self.overLines(large.model, camera: view, viewport: Self.iPad)
-        let refused = try #require(wide.first { $0.id == "e5" })
-        #expect(refused.end.kind == .wall)
-        let tip = refused.end.tip
-        let gate = view.screen(try #require(large.model.geometry.territories["atlas"]?.outGate), in: Self.iPad)
-        #expect(hypot(gate.x - tip.x, gate.y - tip.y) < 0.01)
-        let over = large.seen.frames.yielding.map { $0.insetBy(dx: -Self.padding, dy: -Self.padding) }
-        let covered = { (p: CGPoint) in Self.covers(wide.filter { $0.id != "e5" }, labels: over, p) }
-        let box = CGRect(x: tip.x - 14, y: tip.y - 14, width: 28, height: 28)
-        let arms = Self.arms(refused.end)
-        let reach = { (p: CGPoint) in arms.map { Self.distance(p, $0.0, $0.1) }.min() ?? .infinity }
-        let denied = try Self.paint(Palette.standard.denied)
-        let stroke = Self.pixels(in: box, large.drawn) { Self.within(refused.end, width: refused.width, $0) && hypot($0.x - tip.x, $0.y - tip.y) > 1.5 && !covered($0) }
-        let cased = Self.pixels(in: box, large.drawn) { p in
-            (1.75 ... 2.25).contains(reach(p)) && Self.distance(p, refused.path) > (refused.width + 3) / 2 + 0.75 && !covered(p)
-        }
-        let inside = { (p: (x: Int, y: Int)) in over.contains { $0.contains(CGPoint(x: (Double(p.x) + 0.5) / 2, y: (Double(p.y) + 0.5) / 2)) } }
-        #expect(stroke.filter(inside).count > 10 && cased.filter(inside).count > 10, "the cross over the gate's label: \(stroke.filter(inside).count) and \(cased.filter(inside).count) pixels")
-        let unpainted = stroke.filter { Self.differs(large.drawn.pixels.rgb($0.x, $0.y), denied) }
-        #expect(unpainted.isEmpty, "the cross is not drawn at \(unpainted.count) of \(stroke.count) pixels: \(unpainted.prefix(4))")
-        let uncased = cased.filter { Self.differs(large.drawn.pixels.rgb($0.x, $0.y), casing) }
-        #expect(uncased.isEmpty, "the cross's casing is not drawn at \(uncased.count) of \(cased.count) pixels: \(uncased.prefix(4))")
-        Self.expectSame(large.drawn, large.reference, outside: over)
     }
 
     @Test("the gates' labels are drawn, and are names, only where the map is drawn larger than a scale of 0.025")
@@ -2476,16 +2431,24 @@ struct NameKnockoutTests {
         // further than half the world's fit, 0.053, so the map is drawn at
         // 0.025 only on a smaller screen.
         let viewport = WorldScreen.minimumWindow
-        for (target, shown) in [(threshold * 1.04, true), (threshold, false), (threshold * 0.96, false)] {
+        for (wanted, shown) in [(threshold * 1.04, true), (threshold, false), (threshold * 0.96, false)] {
             let model = WorldModel(world: try Fixtures.world())
             model.layoutChanged(compact: false)
             model.viewportChanged(to: viewport)
             #expect(model.bounds.minScale < threshold * 0.96)
-            // A pinch at the middle of the screen, to `target` exactly.
+            // A pinch at the middle of the screen, to `target` exactly: to
+            // `wanted` itself where a factor takes the opening's scale there,
+            // as one does to the threshold, and otherwise to the nearest
+            // scale above it a factor reaches, a few units in its last place
+            // away: the products of the opening's scale step past some
+            // scales.
             let from = model.camera.scale
-            var factor = target / from
-            while from * factor > target { factor = factor.nextDown }
-            while from * factor < target { factor = factor.nextUp }
+            var factor = wanted / from
+            while from * factor > wanted { factor = factor.nextDown }
+            while from * factor < wanted { factor = factor.nextUp }
+            let target = from * factor
+            if wanted == threshold { #expect(target == threshold) }
+            #expect(abs(target - wanted) <= 4 * wanted.ulp, "target \(target), wanted \(wanted)")
             model.magnifyChanged(factor, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
             model.magnifyEnded()
             let camera = model.camera
@@ -2516,18 +2479,18 @@ struct NameKnockoutTests {
         }
     }
 
-    @Test("a gate's label that reaches onto the screen from a wall beyond either edge is drawn, and is a name, beside the narrowest notch and the widest", arguments: [false, true], [0.178, 0.45])
+    @Test("a gate's label that reaches onto the screen from a wall beyond either edge is drawn, and is a name, beside the narrowest band and the widest", arguments: [false, true], [0.178, 0.45])
     func gateLabelsReachPastTheirWall(_ before: Bool, _ zoom: Double) throws {
         // The camera's pan limit keeps some of the world in view: on the
         // iPad it stops atlas's wall short of the screen's edge until the map
         // is drawn larger than about 0.24 for the IN gate and 0.35 for the
-        // OUT gate, past the scales that draw the narrowest notch, up to
+        // OUT gate, past the scales that draw the narrowest band, up to
         // 7/36. The narrower the screen, the further the wall goes: on a
         // screen 320 points wide, as an iPad's narrowest split is, 568 or
         // 1376 tall alike, it goes far enough from about 0.11 for the IN
         // gate and 0.175 for the OUT gate, so both do at 0.178. There the
-        // notch is held at its narrowest, 7 points, where the scale alone
-        // would make it 6.4: a lower floor would show. The widest notch is
+        // band is held at its narrowest, 7 points, where the scale alone
+        // would make it 6.4: a lower floor would show. The widest band is
         // on the iPad.
         let narrow = zoom < 0.3
         let viewport = narrow ? CGSize(width: 320, height: 568) : Self.iPad
@@ -2539,8 +2502,8 @@ struct NameKnockoutTests {
         model.magnifyChanged(zoom / model.camera.scale, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
         model.magnifyEnded()
         #expect(abs(model.camera.scale - zoom) < 1e-9, "scale \(model.camera.scale), not \(zoom)")
-        let notch = min(max(36 * model.camera.scale, 7), 14)
-        #expect(notch == (narrow ? 7 : 14), "notch \(notch) at \(model.camera.scale)")
+        let band = min(max(36 * model.camera.scale, 7), 14)
+        #expect(band == (narrow ? 7 : 14), "band \(band) at \(model.camera.scale)")
         let atlas = try #require(model.geometry.territories["atlas"])
         let what = "atlas's \(before ? "IN" : "OUT") gate label"
         // How far the label reaches past atlas's wall: the IN gate's before
@@ -2550,9 +2513,9 @@ struct NameKnockoutTests {
         let reach = before ? wall.minX - start.rect.minX : start.rect.maxX - wall.maxX
         #expect(reach > 100, "\(what) reaches \(reach) points past its wall")
         // Dragged until 2 points of the label are left on screen, at the
-        // screen's trailing edge or its leading one, its gate level with the
-        // screen's middle.
-        let gate = model.camera.screen(before ? atlas.inGate : atlas.outGate, in: viewport)
+        // screen's trailing edge or its leading one, its band's top end level
+        // with the screen's middle.
+        let gate = model.camera.screen(before ? atlas.inGate.top : atlas.outGate.top, in: viewport)
         let drag = CGSize(
             width: before ? viewport.width - 2 + reach - wall.minX : 2 - reach - wall.maxX,
             height: viewport.height / 2 - gate.y
@@ -2577,11 +2540,11 @@ struct NameKnockoutTests {
         )
     }
 
-    @Test("with the lines' labels, a line's label lies over a name only where a keeper line's label lies over its IN gate's label: at the opening camera each instance's, and with atlas framed one or both", arguments: [Level.markers, .glances])
-    func labelsOverGates(_ level: Level) throws {
-        let keepers = try Fixtures.world().connections.filter { ["e11", "b5"].contains($0.id) }
-        #expect(keepers.count == 2 && keepers.allSatisfy { $0.kind == .keeper && !$0.label.isEmpty })
-        for blank in [[], ["e11", "b5"]] {
+    @Test("with the lines' labels, a line's label lies over a name only where atlas's keeper line's label, on its level stretch inside the wall, lies over FatLine's name under its marker, at the opening camera; with atlas framed, over none", arguments: [Level.markers, .glances])
+    func labelsOverNames(_ level: Level) throws {
+        let keeper = try #require(Fixtures.world().connections.first { $0.id == "e11" })
+        #expect(keeper.kind == .keeper && !keeper.label.isEmpty)
+        for blank in [[], ["e11"]] {
             var world = try Fixtures.world()
             for i in world.connections.indices where blank.contains(world.connections[i].id) { world.connections[i].label = "" }
             let model = WorldModel(world: world)
@@ -2590,55 +2553,67 @@ struct NameKnockoutTests {
             if level == .glances { model.show(.instance("atlas")) }
             let camera = model.camera
             #expect(camera.scale > 0.1, "labels are drawn at \(camera.scale)")
+            // The keeper's label, as wide as its text, stands on its line
+            // inside atlas's wall, where no other line passes under it, not
+            // on its climb outside, which another line crosses.
+            if blank.isEmpty {
+                let route = try #require(model.routes["e11"])
+                let atlas = try #require(model.geometry.territories["atlas"])
+                #expect(route.labelPlacement == .centered && atlas.frame.contains(route.labelPoint), "e11's label at \(route.labelPoint)")
+            }
             let seen = Seen()
             model.filter = .boundary
             let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: Self.iPad)
             model.filter = .off
             let bare = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []), size: Self.iPad)
             let chips = try Self.gateChips(model, camera: camera, viewport: Self.iPad)
+            // FatLine's marker, and its name, centred under it, its foot 14
+            // points below the marker's.
+            let fatline = camera.screen(try #require(model.geometry.apps["atlas/farcast-system/fatline"]), in: Self.iPad)
             let inside = Self.drawnInside(seen, drawn, bare, ends: Self.overEnds(model, camera: camera, viewport: Self.iPad))
             let touched = inside.map { inside in
-                chips.first { Self.sameChip($0.rect, inside.frame) }?.what ?? "\(inside.frame)"
+                if let chip = chips.first(where: { Self.sameChip($0.rect, inside.frame) }) { return chip.what }
+                if abs(inside.frame.midX - fatline.midX) < 0.5, abs(inside.frame.maxY - (fatline.maxY + 14)) < 0.5 { return "atlas's FatLine's name" }
+                return "\(inside.frame)"
             }
             let said = "with \(blank) unlabelled, labels lie over \(touched), at \(inside.map(\.count)) pixels"
-            let gates = ["atlas's IN gate label", "borealis's IN gate label"]
-            if !blank.isEmpty {
-                #expect(touched.isEmpty, "\(said)")
-            } else if level == .markers {
-                #expect(touched.sorted() == gates, "\(said)")
+            if blank.isEmpty && level == .markers {
+                #expect(touched == ["atlas's FatLine's name"], "\(said)")
             } else {
-                // With atlas framed they reach only the lower edge of the
-                // IN gates' labels, so whether each is reached turns on its
-                // text's height to half a point: on the iOS simulator, only
-                // borealis's is.
-                #expect(!touched.isEmpty && touched.allSatisfy(gates.contains), "\(said)")
+                #expect(touched.isEmpty, "\(said)")
             }
         }
     }
 
     @Test("a gate's label lies over the ground and under the hosts' and the devices' cards: inside a card the map is the card as it is drawn on its own, and on a chip, clear of walls and cards, the chip over the wallpaper")
     func gateLabelsBetweenGroundAndCards() throws {
-        // A phone, upright: at its opening camera each instance's OUT gate's
-        // label lies under the hosts' cards.
-        let phone = CGSize(width: 393, height: 852)
-        let screen = CGRect(origin: .zero, size: phone)
+        // The iPad's narrowest split, 320 by 568: at its opening camera, the
+        // map drawn at 0.0263, just over the scale the gates' labels are
+        // drawn above, This Mac's card, in the gap between the instances,
+        // lies over the top of borealis's IN gate's label. A gate's label
+        // stands above its band's top end, and the hosts and devices level
+        // with their lines, so in the fixture no other card meets a label
+        // at a camera the app reaches where the labels are drawn.
+        let split = CGSize(width: 320, height: 568)
+        let screen = CGRect(origin: .zero, size: split)
         let model = WorldModel(world: try Fixtures.world())
         model.layoutChanged(compact: true)
-        model.viewportChanged(to: phone)
+        model.viewportChanged(to: split)
         model.filter = .off
         let camera = model.camera
-        let chips = try Self.gateChips(model, camera: camera, viewport: phone).filter { $0.rect.intersects(screen) }
+        #expect(camera.scale > TerritoryLayer.gateLabelScale && camera.scale < 0.027, "scale \(camera.scale)")
+        let chips = try Self.gateChips(model, camera: camera, viewport: split).filter { $0.rect.intersects(screen) }
         // Over a wallpaper of one colour, which also hides what lies under
         // the map offscreen on macOS.
         let (wallpaper, image) = try Self.plainWallpaper()
-        let map = try WallpaperTests.render(WorldViewport(model: model, wallpapers: [wallpaper]), size: phone)
+        let map = try WallpaperTests.render(WorldViewport(model: model, wallpapers: [wallpaper]), size: split)
         let at = { (x: Int, y: Int) in CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2) }
         let onChip = { (p: CGPoint) in chips.contains { $0.rect.contains(p) } }
 
         // Where a card is drawn opaque on its own, the same over white and
         // over black, a pixel in from its edge: the map there is the card.
-        let onWhite = try WallpaperTests.render(OutsideLayer(model: model, camera: camera, viewport: phone), size: phone)
-        let onBlack = try WallpaperTests.render(OutsideLayer(model: model, camera: camera, viewport: phone).background(Color.black), size: phone)
+        let onWhite = try WallpaperTests.render(OutsideLayer(model: model, camera: camera, viewport: split), size: split)
+        let onBlack = try WallpaperTests.render(OutsideLayer(model: model, camera: camera, viewport: split).background(Color.black), size: split)
         var opaque = [Bool](repeating: false, count: map.width * map.height)
         for y in 0..<map.height {
             for x in 0..<map.width where !Self.differs(onWhite.pixels.rgb(x, y), onBlack.pixels.rgb(x, y)) {
@@ -2662,30 +2637,30 @@ struct NameKnockoutTests {
         // chip over the open wallpaper: the ground's dots lie under it.
         let reference = try WallpaperTests.render(
             ZStack(alignment: .topLeading) {
-                Image(decorative: image, scale: 1).resizable().frame(width: phone.width, height: phone.height)
-                GateLabels(model: model, camera: camera, viewport: phone, screen: screen)
+                Image(decorative: image, scale: 1).resizable().frame(width: split.width, height: split.height)
+                GateLabels(model: model, camera: camera, viewport: split, screen: screen)
             },
-            size: phone
+            size: split
         )
         var clear: [CGRect] = []
         for territory in model.geometry.territories.values {
-            clear.append(camera.screen(territory.frame, in: phone).insetBy(dx: -3, dy: -3))
-            clear.append(camera.screen(territory.header, in: phone).insetBy(dx: -3, dy: -3))
+            clear.append(camera.screen(territory.frame, in: split).insetBy(dx: -3, dy: -3))
+            clear.append(camera.screen(territory.header, in: split).insetBy(dx: -3, dy: -3))
         }
         for rect in Array(model.geometry.hosts.values) + Array(model.geometry.devices.values) {
-            clear.append(camera.screen(rect, in: phone).insetBy(dx: -2, dy: -2))
+            clear.append(camera.screen(rect, in: split).insetBy(dx: -2, dy: -2))
         }
         // The ground's dots that lie on a chip in the open: one every 200
         // world units, or 5 times as far apart while that is under 24 points.
         var spacing: CGFloat = 200
         while spacing * camera.scale < 24 { spacing *= 5 }
-        let visible = camera.visibleWorld(in: phone)
+        let visible = camera.visibleWorld(in: split)
         var dots = 0
         var gx = (visible.minX / spacing).rounded(.down) * spacing
         while gx <= visible.maxX {
             var gy = (visible.minY / spacing).rounded(.down) * spacing
             while gy <= visible.maxY {
-                let p = camera.screen(CGPoint(x: gx, y: gy), in: phone)
+                let p = camera.screen(CGPoint(x: gx, y: gy), in: split)
                 if chips.contains(where: { $0.rect.insetBy(dx: 2, dy: 2).contains(p) }) && !clear.contains(where: { $0.contains(p) }) { dots += 1 }
                 gy += spacing
             }
@@ -2810,27 +2785,27 @@ struct NameKnockoutTests {
 
     /// Where the map is to draw each instance's gates' labels, worked out
     /// from the world, the camera and the text's own size, never from the
-    /// map's code. The notch is `max(16, 150 × scale)` tall and
-    /// `min(max(36 × scale, 7), 14)` wide. The IN gate's label ends, and
-    /// the OUT gate's starts, the notch's width and 6 points more from its
-    /// gate, and the text's middle is 8 points above the notch. Its chip is
-    /// 7 points wider than the text on each side, and 3 points taller above
-    /// and below. An instance with a tunnel the operator uses says so at
-    /// its IN gate.
+    /// map's code. A gate's band is `min(max(36 × scale, 7), 14)` wide, and
+    /// its round top is centred on the band's top end, half that width above
+    /// it. The IN gate's label ends, and the OUT gate's starts, the band's
+    /// width and 6 points more from its wall, and the text's middle is 8
+    /// points above the band's round top. Its chip is 7 points wider than
+    /// the text on each side, and 3 points taller above and below. An
+    /// instance with a tunnel the operator uses says so at its IN gate.
     static func gateChips(_ model: WorldModel, camera: Camera, viewport: CGSize) throws -> [Chip] {
-        let height = max(16, 150 * camera.scale), width = min(max(36 * camera.scale, 7), 14)
+        let width = min(max(36 * camera.scale, 7), 14)
         var chips: [Chip] = []
         for instance in model.world.instances {
             guard let territory = model.geometry.territories[instance.id] else { continue }
             let tunnelled = model.tunnelled.contains(instance.id)
             for (gate, text, before) in [
-                (territory.inGate, tunnelled ? "IN · your tunnel" : "IN", true),
-                (territory.outGate, "OUT · FatLine egress", false),
+                (territory.inGate.top, tunnelled ? "IN · your tunnel" : "IN", true),
+                (territory.outGate.top, "OUT · FatLine egress", false),
             ] {
                 let p = camera.screen(gate, in: viewport)
                 let size = try Self.textSize(text)
                 let chip = CGSize(width: size.width + 14, height: size.height + 6)
-                let at = CGPoint(x: before ? p.x - (width + 6) : p.x + (width + 6), y: p.y - height / 2 - 8)
+                let at = CGPoint(x: before ? p.x - (width + 6) : p.x + (width + 6), y: p.y - width / 2 - 8)
                 chips.append(Chip(
                     what: "\(instance.id)'s \(before ? "IN" : "OUT") gate label",
                     text: text,
@@ -2986,8 +2961,8 @@ struct NameKnockoutTests {
     /// The map at its opening camera on `viewport`, its lines unlabelled:
     /// with the lines that cross a wall shown (`drawn`, and the names it
     /// collects in `seen`); with none (`bare`); and with none, and over it
-    /// the same lines as the over tier draws them when no gate's label is a
-    /// name (`reference`).
+    /// the same lines, with the gates' bands over them, as the over tier
+    /// draws them when no gate's label is a name (`reference`).
     struct Opening {
         let model: WorldModel
         let seen: Seen
@@ -3014,9 +2989,10 @@ struct NameKnockoutTests {
         let seen = Seen()
         let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: viewport)
         let bare = try WallpaperTests.render(WorldViewport(model: plain, wallpapers: []), size: viewport)
+        let bands = TerritoryLayer.bands(model.geometry, world: model.world, camera: camera, viewport: viewport)
         let reference = try WallpaperTests.render(
             WorldViewport(model: plain, wallpapers: []).overMapNames { names in
-                ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: names.hard)
+                ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: names.hard, bands: bands)
             },
             size: viewport
         )
@@ -3199,30 +3175,45 @@ struct NameKnockoutTests {
     /// own, faded as one, nowhere inside `frames`, already padded, nor in
     /// the line's caps beside them (`capsBeside`); and the line and its
     /// casing, but not its end, nowhere inside `gates`, already padded.
-    static func drawCut(_ lines: [ConnectionLayer.Line], frames: [CGRect], gates: [CGRect] = []) -> some View {
+    /// With `bands`, the lines are drawn in a layer of their own, and the
+    /// gates' bands over them, where they are, but not where an end, with
+    /// its casing, lies, as the map's over tier draws them
+    /// (`ConnectionLayer.drawBands`).
+    static func drawCut(_ lines: [ConnectionLayer.Line], frames: [CGRect], gates: [CGRect] = [], bands: [CGRect] = []) -> some View {
         Canvas { context, _ in
             let outline = { (rects: [CGRect]) -> Path in
                 var path = Path()
                 for rect in rects { path.addRect(rect) }
                 return path
             }
-            var context = context
-            if !frames.isEmpty { context.clip(to: outline(frames), options: .inverse) }
-            for line in lines {
+            let drawAll = { (context: GraphicsContext) in
                 var context = context
-                let caps = capsBeside(line, frames: frames, gates: gates)
-                if !caps.isEmpty { context.clip(to: caps, options: .inverse) }
-                let draw = { (into: GraphicsContext) in
-                    var under = into
-                    if !gates.isEmpty { under.clip(to: outline(gates), options: .inverse) }
-                    ConnectionLayer.drawCased(line.path, end: line.end, style: line.style, width: line.width, casing: Palette.standard.casing, in: under, ending: into)
+                if !frames.isEmpty { context.clip(to: outline(frames), options: .inverse) }
+                for line in lines {
+                    var context = context
+                    let caps = capsBeside(line, frames: frames, gates: gates)
+                    if !caps.isEmpty { context.clip(to: caps, options: .inverse) }
+                    let draw = { (into: GraphicsContext) in
+                        var under = into
+                        if !gates.isEmpty { under.clip(to: outline(gates), options: .inverse) }
+                        ConnectionLayer.drawCased(line.path, end: line.end, style: line.style, width: line.width, casing: Palette.standard.casing, in: under, ending: into)
+                    }
+                    if line.opacity < 1 {
+                        var faded = context
+                        faded.opacity = line.opacity
+                        faded.drawLayer { draw($0) }
+                    } else {
+                        draw(context)
+                    }
                 }
-                if line.opacity < 1 {
-                    var faded = context
-                    faded.opacity = line.opacity
-                    faded.drawLayer { draw($0) }
-                } else {
-                    draw(context)
+            }
+            if bands.isEmpty {
+                drawAll(context)
+            } else {
+                context.drawLayer { layer in
+                    drawAll(layer)
+                    let ends = lines.flatMap { line in line.end.map { ConnectionLayer.endCover($0, width: line.width) } ?? [] }
+                    ConnectionLayer.drawBands(bands, under: ends, color: Palette.standard.observed, in: layer)
                 }
             }
         }
