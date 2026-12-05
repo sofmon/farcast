@@ -48,19 +48,20 @@ func (d Dir) Path() string { return string(d) }
 // or world-accessible.
 func (d Dir) Ensure() error {
 	if err := os.MkdirAll(string(d), 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
+		return d.fileErr("create %s", string(d), err)
 	}
 	return d.CheckPerms()
 }
 
 // CheckPerms reports an error if the directory is group- or world-accessible.
+// Neither refusal names the directory's path (patherr.go).
 func (d Dir) CheckPerms() error {
 	info, err := os.Stat(string(d))
 	if err != nil {
-		return err
+		return d.relPath(err)
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("config directory %s is too permissive (%#o); want 0700", string(d), perm)
+		return fmt.Errorf("%s is too permissive (%#o); want 0700", relConfigDir, perm)
 	}
 	return nil
 }
@@ -80,11 +81,11 @@ func Load(d Dir) (*Config, error) {
 		return &Config{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, d.fileErr("read %s", path, err)
 	}
 	var c Config
 	if err := yaml.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse %s: %w", d.rel(path), err)
 	}
 	return &c, nil
 }
@@ -100,7 +101,7 @@ func (c *Config) Save(d Dir) error {
 	}
 	path := filepath.Join(string(d), fileName)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	return nil
 }

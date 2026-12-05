@@ -95,7 +95,7 @@ func TestPromoteNextReaderKeyMovesTheKeyFirst(t *testing.T) {
 		t.Errorf("promote with no rotation: %v, want fs.ErrNotExist", err)
 	}
 	// With only the key, nothing moves either.
-	if err := writeFileAtomic(filepath.Join(dir, nextReaderKeyFile), []byte("NEW KEY")); err != nil {
+	if err := d.writeFileAtomic(filepath.Join(dir, nextReaderKeyFile), []byte("NEW KEY")); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.PromoteNextReaderKey("atlas"); !errors.Is(err, fs.ErrNotExist) {
@@ -108,7 +108,7 @@ func TestPromoteNextReaderKeyMovesTheKeyFirst(t *testing.T) {
 	// The key moves first: with the certificate's rename made to fail (a
 	// directory sits where reader.crt goes), the key has moved and the
 	// certificate has not.
-	if err := writeFileAtomic(filepath.Join(dir, nextReaderCertFile), []byte("NEW CERT")); err != nil {
+	if err := d.writeFileAtomic(filepath.Join(dir, nextReaderCertFile), []byte("NEW CERT")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(dir, readerCertFile)); err != nil {

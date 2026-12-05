@@ -926,8 +926,8 @@ func TestLoadInstanceCredentialsRefusesABlankKey(t *testing.T) {
 			t.Errorf("key %q: LoadInstanceCredentials = %v, %v; want ErrNoServiceAccountKey", key, creds, err)
 			continue
 		}
-		if !strings.Contains(err.Error(), filepath.Join(d.InstancePath("prod"), credentialsFile)) {
-			t.Errorf("key %q: the refusal does not name the file: %v", key, err)
+		if !strings.HasPrefix(err.Error(), "instances/prod/credentials.yaml: ") || strings.Contains(err.Error(), string(d)) {
+			t.Errorf("key %q: the refusal does not name the file relative to the config directory: %v", key, err)
 		}
 	}
 	// A credentials.yaml with no key field at all is the same.
@@ -947,8 +947,8 @@ func TestLoadInstanceCredentialsRefusesABlankKey(t *testing.T) {
 }
 
 // ADR 0024 M3b.2 (the fix round's S3): a credentials.yaml that does not
-// parse is refused in words that quote none of it, the path and ParseFault's
-// fault alone, because the YAML library's own text quotes the lines around
+// parse is refused in words that quote none of it, the path, relative to the
+// config directory, and ParseFault's fault alone, because the YAML library's own text quotes the lines around
 // the fault, and those hold the installer's private key, which every caller
 // prints. The library's error is still what it unwraps to, so ParseFault
 // reads it.
@@ -980,7 +980,7 @@ func TestLoadInstanceCredentialsParseErrorQuotesNothing(t *testing.T) {
 			}
 		}
 		fault, ok := ParseFault(err)
-		if !ok || !strings.HasPrefix(err.Error(), "parse "+path+": ") || !strings.HasSuffix(err.Error(), fault) {
+		if !ok || !strings.HasPrefix(err.Error(), "parse instances/prod/credentials.yaml: ") || !strings.HasSuffix(err.Error(), fault) {
 			t.Errorf("%s: the refusal = %v; want the path and ParseFault's %q (%v)", what, err, fault, ok)
 		}
 	}
@@ -993,7 +993,7 @@ func TestLoadInstanceCredentialsParseErrorQuotesNothing(t *testing.T) {
 	if _, ok := ParseFault(err); ok {
 		t.Fatalf("the fixture's fault is one ParseFault reads (%v); it is only worth its name if it is not", err)
 	}
-	if want := "parse " + path + ": a YAML error"; creds != nil || err == nil || err.Error() != want {
+	if want := "parse instances/prod/credentials.yaml: a YAML error"; creds != nil || err == nil || err.Error() != want {
 		t.Errorf("an alias to no anchor: LoadInstanceCredentials = %v, %v; want %q", creds, err, want)
 	}
 }

@@ -597,7 +597,7 @@ func TestStorageDeployRefusesMaterialMissingAFileBeforeTheRegistry(t *testing.T)
 				}
 				before := treeFiles(t, string(r.dir))
 				stdout, stderr, err := r.run(t, flags...)
-				want := fmt.Sprintf("load identity for %q: read %s: ", writeName, file)
+				want := fmt.Sprintf("load identity for %q: read instances/%s/fatline/%s: ", writeName, writeName, file)
 				if file == "ca.crt" {
 					want = fmt.Sprintf("instance %q is deployed but its mTLS material is missing from local state; the CA it trusts cannot be recovered", writeName)
 				}

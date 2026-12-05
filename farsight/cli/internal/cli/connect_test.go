@@ -1473,7 +1473,7 @@ func withoutMaterialFile(file string) trustRootRefusal {
 		if err := os.Remove(filepath.Join(dir.InstancePath(meta.Name), "fatline", file)); err != nil {
 			t.Fatal(err)
 		}
-	}, fmt.Sprintf("load identity for %q: read %s: ", prodName, file)}
+	}, fmt.Sprintf("load identity for %q: read instances/%s/fatline/%s: ", prodName, prodName, file)}
 }
 
 // refusesItsTrustRootBeforeTheRegistry runs newRig's command over each
