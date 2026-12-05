@@ -1715,7 +1715,7 @@ func TestConfirmPinNon409FailureKeepsItsKind(t *testing.T) {
 // lowers what its plan said it lowers without asking: with no terminal and
 // no --yes, from a keyring behind the pin, the pin is lowered to this
 // keyring's and every replica handed it in place of what it enforced; and
-// over a pin it is not behind, a replica found enforcing another pin is
+// over a pin it is not behind, a replica found enforcing a pin above it is
 // handed this one in its place. Its plan is the consent; confirmLower is
 // never asked.
 func TestKeyPinReplaceConfirmLowersReplicasWithoutAsking(t *testing.T) {

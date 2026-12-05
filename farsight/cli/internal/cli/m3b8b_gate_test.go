@@ -181,7 +181,7 @@ func TestM3b8bUsageSaysWhenTheWriterOpens(t *testing.T) {
 	for _, want := range []string{
 		"On an instance with no reader route it asks from this keyring alone; after the yes the writer reads the pin and raises it, or, with --replace below the pin, says so and asks then whether to lower it.",
 		"On either route, when the pin itself is lowered, that one question lowers the replicas with it;",
-		"with --replace and a keyring not behind the pin, a replica found enforcing another pin is replaced only after a question of its own, asked after the writer opens, and a no there hands the pin to none and prints no result.",
+		"with --replace and a keyring not behind the pin, a replica found enforcing a pin the one written does not contain (one that requires or retires a key it does not) is replaced only after a question of its own, asked after the writer opens, and a no there hands the pin to none and prints no result; a replica below the pin written is raised to it, with no question.",
 	} {
 		if !strings.Contains(pinUsage, want) {
 			t.Errorf("storage key pin's usage does not say %q", want)

@@ -741,9 +741,11 @@ instance with no reader route it asks from this keyring alone; after the
 yes the writer reads the pin and raises it, or, with --replace below the
 pin, says so and asks then whether to lower it. On either route, when the
 pin itself is lowered, that one question lowers the replicas with it; with
---replace and a keyring not behind the pin, a replica found enforcing
-another pin is replaced only after a question of its own, asked after the
-writer opens, and a no there hands the pin to none and prints no result.
+--replace and a keyring not behind the pin, a replica found enforcing a pin
+the one written does not contain (one that requires or retires a key it
+does not) is replaced only after a question of its own, asked after the
+writer opens, and a no there hands the pin to none and prints no result; a
+replica below the pin written is raised to it, with no question.
 Without a terminal it is refused before anything is opened. --yes is the
 writer's consent: it answers the raise's question and the ones --replace
 asks.
@@ -767,7 +769,8 @@ and refuses, having written nothing, if anything it binds has changed since:
 it computes the plan again as the reader, opens the writer only after the
 comparison, and writes the pin once, if its plan writes one, at the version
 the plan read. With --replace its plan is the consent to lowering the pin,
-and the replicas found enforcing another, and nothing more is asked.`)
+and the replicas found enforcing a pin it does not contain, and nothing
+more is asked.`)
 }
 
 func (c *keyPinCommand) SetFlags(fs *flag.FlagSet) {
@@ -801,9 +804,11 @@ const (
 	// decided when the command runs.
 	msgKeyPinHandOver = "the pin is handed to the keyholder replicas that are serving; which replicas answer is decided when the command runs, outside this plan"
 	// msgKeyPinReplaceReplicas is the notice of a plan with --replace
-	// (A23-3): its confirmation lowers the replicas found enforcing another.
-	msgKeyPinReplaceReplicas = "with --replace, a keyholder replica found enforcing a pin other than this one is handed this one in its place, " +
-		"which lowers what it enforces; which replicas are found is decided when the command runs, outside this plan"
+	// (A23-3): its confirmation lowers the replicas found enforcing a pin
+	// this one does not contain, and only those (design §21).
+	msgKeyPinReplaceReplicas = "with --replace, a keyholder replica found enforcing a pin this one does not contain " +
+		"(one that requires or retires a key this one does not) is handed this one in its place, which lowers what it enforces, " +
+		"and one enforcing a pin below this one is raised to it; which replicas are found is decided when the command runs, outside this plan"
 	// msgKeyPinSummary is the record-only summary's notice in place of a
 	// pin fact (ADR 0024 M3b.8, N1; keyPinCommand.summary), which makes no
 	// claim about the pin there, since it was not read: this keyring's key
@@ -812,7 +817,7 @@ const (
 	msgKeyPinSummary = "the pin there is read after your yes: the pin written requires at least this keyring's keys (%s)%s, " +
 		"the union with a readable pin there, and a pin there that cannot be read is replaced from this keyring with nothing more asked; " +
 		"without --replace a pin this keyring is behind refuses the write, and with --replace lowering it to this keyring's, " +
-		"or lowering a replica found enforcing another pin, waits for a question of its own"
+		"or lowering a replica found enforcing a pin the one written does not contain, waits for a question of its own"
 	// msgKeyPinSummaryRetired is msgKeyPinSummary's clause of the keys
 	// this keyring retires, joined by ", ".
 	msgKeyPinSummaryRetired = ", and retires at least the keys this keyring retires (%s)"
@@ -955,8 +960,9 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 		res.Lowered = p.lowering
 	}
 	// With --replace, the plan is the consent to lowering the replicas
-	// found enforcing another pin (A23-3): under --confirm nothing is
-	// asked, and an interactive run asks for them as it always did.
+	// found enforcing a pin this one does not contain (A23-3, design §21):
+	// under --confirm nothing is asked, and an interactive run asks for
+	// them as it always did.
 	return c.handOver(ctx, env, meta, keys, res, w.Pin, mode == consentAsk)
 }
 
@@ -1009,8 +1015,8 @@ func (c *keyPinCommand) ask(env *Env, instance string, writes bool) (bool, error
 // pin (A23-44): the writer opened with consent (ADR 0024 M3b.8), then the
 // pin raised by writePinLoop; from a keyring behind it, refused without
 // --replace, and with it lowered once confirmLower agrees; then handed to
-// the replicas, any found enforcing another pin lowered under --replace
-// once confirmLower agrees again.
+// the replicas, any found enforcing a pin the one written does not contain
+// lowered under --replace once confirmLower agrees again.
 func (c *keyPinCommand) writeAsked(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, ref clusterRef, consent roleConsent) error {
 	instance := meta.Name
 	ref.Identity, ref.Consent = kube.Writer, consent
@@ -1052,8 +1058,12 @@ func keyPinLowerWarning(behind *pinBehind) string {
 // ConfigMap: a replica holds the pin it was last handed until it restarts,
 // and one that missed a lowering — or took a higher pin the ConfigMap no
 // longer has — keeps refusing this keyring however often the ConfigMap is
-// rewritten. ask is false under --confirm, whose plan is the consent to
-// lowering them (A23-3), and true otherwise (confirmLower).
+// rewritten. Only a replica whose pin the written one does not contain —
+// one requiring or retiring a key the written pin does not — is lowered,
+// asked about and listed (the operator's rule of 2026-12-05, design §21);
+// one below the written pin, or equal to it, is raised to it as any raise
+// is, asked nothing. ask is false under --confirm, whose plan is the consent
+// to lowering them (A23-3), and true otherwise (confirmLower).
 func (c *keyPinCommand) handOver(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, res keyPinResult, pin dskeyholder.Pin, ask bool) error {
 	instance := meta.Name
 	client, done, kerr := c.newKeyholder(ctx, env, instance)
@@ -1070,7 +1080,7 @@ func (c *keyPinCommand) handOver(ctx context.Context, env *Env, meta *config.Ins
 			if err != nil || st.Pin == nil || st.Pin.Status != dskeyholder.PinValid {
 				continue
 			}
-			if p, ok := pinFromReport(st.Pin); ok && !p.Equal(pin) {
+			if p, ok := pinFromReport(st.Pin); ok && !p.Union(pin).Equal(pin) {
 				above = append(above, fmt.Sprintf("replica %d", i))
 			}
 		}
