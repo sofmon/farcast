@@ -159,7 +159,7 @@ func (d Dir) PendingIdentityDir(name string) (string, error) {
 	if err := ValidateInstanceName(name); err != nil {
 		return "", err
 	}
-	if err := checkTree(d.PendingDir(), name, identitySubdir); err != nil {
+	if err := d.checkTree(d.PendingDir(), name, identitySubdir); err != nil {
 		return "", err
 	}
 	return filepath.Join(d.pendingEntry(name), identitySubdir), nil
@@ -168,9 +168,9 @@ func (d Dir) PendingIdentityDir(name string) (string, error) {
 // checkTree checks root, root/name and root/name/sub with checkDir, each
 // that is there, top down; the first one absent ends it, as nothing below it
 // can be there.
-func checkTree(root, name, sub string) error {
+func (d Dir) checkTree(root, name, sub string) error {
 	for _, p := range []string{root, filepath.Join(root, name), filepath.Join(root, name, sub)} {
-		present, err := checkDir(p, true)
+		present, err := d.checkDir(p, true)
 		if err != nil {
 			return err
 		}
@@ -185,22 +185,23 @@ func checkTree(root, name, sub string) error {
 // anything there but a real directory, read by Lstat so a symbolic link is
 // never followed, and, when private, a directory whose mode lets another
 // account in. Removing a directory needs it real only: a widened mode, which
-// is when what it holds is exposed, does not keep that on disk.
-func checkDir(path string, private bool) (present bool, err error) {
+// is when what it holds is exposed, does not keep that on disk. path is
+// under d, and every error names it relative to d.
+func (d Dir) checkDir(path string, private bool) (present bool, err error) {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, d.relPath(err)
 	}
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
-		return false, fmt.Errorf("%s is a symbolic link: %w", path, ErrUnsafePath)
+		return false, fmt.Errorf("%s is a symbolic link: %w", d.rel(path), ErrUnsafePath)
 	case !fi.IsDir():
-		return false, fmt.Errorf("%s is not a directory: %w", path, ErrUnsafePath)
+		return false, fmt.Errorf("%s is not a directory: %w", d.rel(path), ErrUnsafePath)
 	case private && fi.Mode().Perm()&0o077 != 0:
-		return false, fmt.Errorf("%s is mode %04o, which other accounts on this machine can reach: %w", path, fi.Mode().Perm(), ErrUnsafePath)
+		return false, fmt.Errorf("%s is mode %04o, which other accounts on this machine can reach: %w", d.rel(path), fi.Mode().Perm(), ErrUnsafePath)
 	}
 	return true, nil
 }
@@ -208,16 +209,17 @@ func checkDir(path string, private bool) (present bool, err error) {
 // checkFile refuses with ErrUnsafePath anything at path but a regular file,
 // read by Lstat, so a symbolic link is refused, not followed. Nothing there
 // is no refusal: the read or the write that follows says so, or makes it.
-func checkFile(path string) error {
+// path is under d, and every error names it relative to d.
+func (d Dir) checkFile(path string) error {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return err
+		return d.relPath(err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is a symbolic link or not a file of its own: %w", path, ErrUnsafePath)
+		return fmt.Errorf("%s is a symbolic link or not a file of its own: %w", d.rel(path), ErrUnsafePath)
 	}
 	return nil
 }
@@ -226,11 +228,11 @@ func checkFile(path string) error {
 // unsafe pending/ or pending/<name>/ (checkDir, private as given). name is
 // validated by the caller.
 func (d Dir) pendingPresent(name string, private bool) (bool, error) {
-	present, err := checkDir(d.PendingDir(), private)
+	present, err := d.checkDir(d.PendingDir(), private)
 	if err != nil || !present {
 		return false, err
 	}
-	return checkDir(d.pendingEntry(name), private)
+	return d.checkDir(d.pendingEntry(name), private)
 }
 
 // checkPending refuses a Pending that is not one farcast writes: a kind, a
@@ -305,14 +307,14 @@ func (d Dir) CreatePending(name string, p *Pending) error {
 	}
 	if _, err := os.Lstat(d.instanceDir(name)); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return err
+			return d.relPath(err)
 		}
 		return fmt.Errorf("instance %q: %w; a recorded instance is never pending", name, ErrInstanceRecorded)
 	}
 	if err := os.Mkdir(d.PendingDir(), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("create %s: %w", d.PendingDir(), err)
+		return d.fileErr("create %s", d.PendingDir(), err)
 	}
-	if _, err := checkDir(d.PendingDir(), true); err != nil {
+	if _, err := d.checkDir(d.PendingDir(), true); err != nil {
 		return err
 	}
 	entry := d.pendingEntry(name)
@@ -320,11 +322,11 @@ func (d Dir) CreatePending(name string, p *Pending) error {
 		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("instance %q: %w", name, ErrPendingExists)
 		}
-		return fmt.Errorf("create %s: %w", entry, err)
+		return d.fileErr("create %s", entry, err)
 	}
 	data, err := yaml.Marshal(p)
 	if err == nil {
-		err = writeFileAtomic(filepath.Join(entry, pendingFile), data)
+		err = d.writeFileAtomic(filepath.Join(entry, pendingFile), data)
 	}
 	if err != nil {
 		// The entry is this call's own and holds nothing: writeFileAtomic
@@ -359,14 +361,14 @@ func (d Dir) SavePending(name string, p *Pending) error {
 		return &noPending{name: name}
 	}
 	path := filepath.Join(d.pendingEntry(name), pendingFile)
-	if err := checkFile(path); err != nil {
+	if err := d.checkFile(path); err != nil {
 		return err
 	}
 	data, err := yaml.Marshal(p)
 	if err != nil {
 		return fmt.Errorf("encode instance %q's pending record: %w", name, err)
 	}
-	return writeFileAtomic(path, data)
+	return d.writeFileAtomic(path, data)
 }
 
 // LoadPending reads name's pending.yaml, through readFile, so ObserveReads
@@ -396,22 +398,22 @@ func (d Dir) LoadPending(name string) (*Pending, error) {
 		return nil, &noPending{name: name}
 	}
 	path := filepath.Join(d.pendingEntry(name), pendingFile)
-	if err := checkFile(path); err != nil {
+	if err := d.checkFile(path); err != nil {
 		return nil, err
 	}
-	data, err := readFile(path)
+	data, err := d.readFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var p Pending
 	if err := yaml.UnmarshalWithOptions(data, &p, yaml.Strict()); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse %s: %w", d.rel(path), err)
 	}
 	if err := checkPending(&p); err != nil {
 		return nil, err
 	}
 	if p.Name != name {
-		return nil, pendingRefused("%s names another instance than its directory", path)
+		return nil, pendingRefused("%s names another instance than its directory", d.rel(path))
 	}
 	return &p, nil
 }
@@ -424,18 +426,18 @@ func (d Dir) LoadPending(name string) (*Pending, error) {
 // whatever it points at is not where farcast keeps keys. No pending/ is no
 // entries.
 func (d Dir) ListPending() ([]string, error) {
-	present, err := checkDir(d.PendingDir(), true)
+	present, err := d.checkDir(d.PendingDir(), true)
 	if err != nil || !present {
 		return nil, err
 	}
 	entries, err := os.ReadDir(d.PendingDir())
 	if err != nil {
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	var names []string
 	for _, e := range entries {
 		if e.Type()&fs.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s is a symbolic link: %w", filepath.Join(d.PendingDir(), e.Name()), ErrUnsafePath)
+			return nil, fmt.Errorf("%s is a symbolic link: %w", d.rel(filepath.Join(d.PendingDir(), e.Name())), ErrUnsafePath)
 		}
 		if e.IsDir() && ValidateInstanceName(e.Name()) == nil {
 			names = append(names, e.Name())
@@ -479,7 +481,7 @@ func (d Dir) PendingOnly(name string) error {
 	}
 	if _, err := os.Lstat(filepath.Join(d.instanceDir(name), metadataFile)); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return err
+			return d.relPath(err)
 		}
 		return fmt.Errorf("instance %q: %w; a recorded instance is released, not abandoned", name, ErrInstanceRecorded)
 	}
@@ -513,17 +515,17 @@ func (d Dir) RemovePending(name string) error {
 		return &noPending{name: name}
 	}
 	entry := d.pendingEntry(name)
-	if err := checkFile(filepath.Join(entry, pendingFile)); err != nil {
+	if err := d.checkFile(filepath.Join(entry, pendingFile)); err != nil {
 		return err
 	}
-	if _, err := checkDir(filepath.Join(entry, identitySubdir), false); err != nil {
+	if _, err := d.checkDir(filepath.Join(entry, identitySubdir), false); err != nil {
 		return err
 	}
 	if err := d.removeUnrecorded(name); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(entry); err != nil {
-		return fmt.Errorf("remove instance %q's pending entry: %w", name, err)
+		return fmt.Errorf("remove instance %q's pending entry: %w", name, d.relPath(err))
 	}
 	return nil
 }
@@ -540,7 +542,7 @@ const recordTempPrefix = ".tmp-" + metadataFile + "-"
 func (d Dir) recordLeftovers(name string) (files []string, only bool, err error) {
 	entries, err := os.ReadDir(d.instanceDir(name))
 	if err != nil {
-		return nil, false, err
+		return nil, false, d.relPath(err)
 	}
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), recordTempPrefix) {
@@ -552,10 +554,10 @@ func (d Dir) recordLeftovers(name string) (files []string, only bool, err error)
 }
 
 // removeLeftovers removes the temporary files recordLeftovers found.
-func removeLeftovers(name string, files []string) error {
+func (d Dir) removeLeftovers(name string, files []string) error {
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove instance %q's unfinished record: %w", name, err)
+			return fmt.Errorf("remove instance %q's unfinished record: %w", name, d.relPath(err))
 		}
 	}
 	return nil
@@ -573,7 +575,7 @@ func (d Dir) removeUnrecorded(name string) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return d.relPath(err)
 		}
 		if !fi.IsDir() {
 			return nil
@@ -583,11 +585,11 @@ func (d Dir) removeUnrecorded(name string) error {
 	if err != nil || !only {
 		return err
 	}
-	if err := removeLeftovers(name, files); err != nil {
+	if err := d.removeLeftovers(name, files); err != nil {
 		return err
 	}
 	if err := os.Remove(d.instanceDir(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove instance %q's directory, which holds no record: %w", name, err)
+		return fmt.Errorf("remove instance %q's directory, which holds no record: %w", name, d.relPath(err))
 	}
 	return nil
 }
@@ -684,7 +686,7 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 	if err != nil {
 		return err
 	}
-	srcPresent, err := checkDir(src, true)
+	srcPresent, err := d.checkDir(src, true)
 	if err != nil {
 		return err
 	}
@@ -698,7 +700,7 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 	if err := requireVerified(p, id, srcPresent); err != nil {
 		return err
 	}
-	instPresent, err := checkDir(d.instanceDir(name), true)
+	instPresent, err := d.checkDir(d.instanceDir(name), true)
 	if err != nil {
 		return err
 	}
@@ -709,7 +711,7 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 			return err
 		}
 		if !only {
-			return fmt.Errorf("adopt instance %q's pending entry: %w, or holds something already, at %s", name, ErrInstanceRecorded, d.instanceDir(name))
+			return fmt.Errorf("adopt instance %q's pending entry: %w, or holds something already, at %s", name, ErrInstanceRecorded, d.rel(d.instanceDir(name)))
 		}
 		leftovers = files
 	}
@@ -725,7 +727,7 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 	if err := stopAt(adoptRecord); err != nil {
 		return err
 	}
-	if err := removeLeftovers(name, leftovers); err != nil {
+	if err := d.removeLeftovers(name, leftovers); err != nil {
 		return err
 	}
 	if err := d.SaveInstanceMetadata(name, meta); err != nil {
@@ -794,7 +796,7 @@ func (d Dir) ResumeAdoption(name string) error {
 	if err := adoptionMatches(p, meta); err != nil {
 		return err
 	}
-	srcPresent, err := checkDir(src, true)
+	srcPresent, err := d.checkDir(src, true)
 	if err != nil {
 		return err
 	}
@@ -841,7 +843,7 @@ func (d Dir) finishRemoval(name string, loadErr error) error {
 	}
 	if _, err := os.Lstat(src); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return err
+			return d.relPath(err)
 		}
 		return fmt.Errorf("resume instance %q's hand-off: %w; the entry still holds an identity/ with no pending record beside it, and nothing is moved or removed", name, loadErr)
 	}
@@ -892,15 +894,15 @@ func (d Dir) adoptionPaths(name string) (src, dst string, err error) {
 func (d Dir) moveIdentity(name, src, dst string) error {
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return err
+			return d.relPath(err)
 		}
-		return fmt.Errorf("adopt instance %q's pending entry: %s is there already, and the entry's keys are not moved over it", name, dst)
+		return fmt.Errorf("adopt instance %q's pending entry: %s is there already, and the entry's keys are not moved over it", name, d.rel(dst))
 	}
 	if err := stopAt(adoptIdentity); err != nil {
 		return err
 	}
 	if err := os.Rename(src, dst); err != nil {
-		return fmt.Errorf("adopt instance %q's pending entry: move its keys: %w", name, err)
+		return fmt.Errorf("adopt instance %q's pending entry: move its keys: %w", name, d.relPath(err))
 	}
 	return nil
 }

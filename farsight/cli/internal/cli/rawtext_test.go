@@ -29,7 +29,11 @@ const hostileControls = "\x1b]0;pwned\x07\x1b[2K"
 const hostilePath = "cfg" + hostileControls
 
 // hostileConfigDir is a config directory whose own path is hostile, so every
-// error that names a file in it carries an escape, an OSC and a bell.
+// text that names a file in it by its path carries an escape, an OSC and a
+// bell: the cli's own lines that print such a path (the unseal ledger, the
+// keyring to back up). config's errors name their files relative to the
+// config directory and never carry its path (config's patherr.go), so in
+// them the directory's name is not shown at all (pathlessOnTheTerminal).
 func hostileConfigDir(t *testing.T) config.Dir {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), hostilePath)
@@ -39,16 +43,16 @@ func hostileConfigDir(t *testing.T) config.Dir {
 	return config.Dir(root)
 }
 
-// breakRecord leaves an instance's record unreadable and unwritable: a
-// directory where metadata.yaml was, so reading or saving it fails with an
-// error that names its path.
+// breakRecord leaves an instance's record unparsable, with hostileControls
+// on its lines, so reading it, or saving over it, fails with the YAML
+// library's error, which quotes the lines around the fault. config's errors
+// name no path of the config directory (config's patherr.go), so the
+// record's own lines are what carries the hostile text to the line under
+// test.
 func breakRecord(t *testing.T, dir config.Dir, name string) {
 	t.Helper()
 	path := filepath.Join(dir.InstancePath(name), "metadata.yaml")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0o700); err != nil {
+	if err := os.WriteFile(path, []byte("name: "+name+"\nregion: [\""+hostileControls+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,6 +83,28 @@ func quotedOnTheTerminal(t *testing.T, want string, texts map[string]string) {
 	}
 	if !strings.Contains(all.String(), want) || !strings.Contains(all.String(), `\x1b]0;pwned\a\x1b[2K`) {
 		t.Errorf("the terminal does not show %q with the hostile text escaped:\n%q", want, texts)
+	}
+}
+
+// pathlessOnTheTerminal fails t if anything that reached the terminal
+// carries a byte below 0x20 but a newline or a tab, or any other rune that
+// acts on one, or if the line the test drove is not there naming rel, a file
+// relative to the config directory, or if any of hostileConfigDir's name
+// reached the terminal, raw or escaped: config's errors name no path of the
+// config directory (config's patherr.go).
+func pathlessOnTheTerminal(t *testing.T, want, rel string, texts map[string]string) {
+	t.Helper()
+	var all strings.Builder
+	for name, text := range texts {
+		noControlBytes(t, name, text)
+		onlyPrintable(t, name, text)
+		all.WriteString(text)
+	}
+	if !strings.Contains(all.String(), want) || !strings.Contains(all.String(), rel) {
+		t.Errorf("the terminal does not show %q naming %q:\n%q", want, rel, texts)
+	}
+	if strings.Contains(all.String(), "pwned") {
+		t.Errorf("the terminal shows the config directory's name:\n%q", texts)
 	}
 }
 
@@ -202,9 +228,9 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 
 	// run (S-TERM-2): the path of keys.yaml it asks to back up again, which
 	// names the config directory; the hand-over's notice when keys.yaml
-	// cannot be read again, whose error names it too and is several lines
-	// by design; and the keepers it names for re-enrolment, as the record
-	// holds them.
+	// cannot be read again, whose error is several lines by design and names
+	// keys.yaml relative to the config directory, never by its path; and the
+	// keepers it names for re-enrolment, as the record holds them.
 	t.Run("run: the keyring's path", func(t *testing.T) {
 		dir := hostileConfigDir(t)
 		meta := runnableInstance(t, dir, "p511")
@@ -230,8 +256,8 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 		if err := c.handScopesToTheKeyholder(context.Background(), env, meta, []string{"api"}, nil, writerConsent(consentYes, true), nil); err != nil {
 			t.Fatal(err)
 		}
-		quotedOnTheTerminal(t, "The keyholder does not hold api's scope yet — read the storage keyring for \"p512\": ",
-			map[string]string{"stdout": out.String(), "stderr": errb.String()})
+		pathlessOnTheTerminal(t, "The keyholder does not hold api's scope yet — read the storage keyring for \"p512\": ",
+			"instances/p512/datasphere/keys.yaml", map[string]string{"stdout": out.String(), "stderr": errb.String()})
 		if first := strings.SplitN(datasphere.KeyLossWarning, "\n", 2)[0]; !strings.Contains(errb.String(), "\n"+first) {
 			t.Errorf("the keyring's error lost its lines:\n%s", errb.String())
 		}
@@ -492,10 +518,11 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 		quotedOnTheTerminal(t, "not handed to the replicas live (refused ", map[string]string{"stdout": sees.out.String(), "stderr": sees.err.String()})
 	})
 
-	// rotate: a record that cannot be read after the keys were minted, and a
-	// keyring that cannot be put back after a hand-over that left the new
-	// keys unused; each error names a hostile path. And the keepers it names
-	// for re-enrolment, as the record holds them.
+	// rotate: a record that cannot be read after the keys were minted, whose
+	// error quotes the record's hostile lines; a keyring that cannot be put
+	// back after a hand-over that left the new keys unused, whose error
+	// names keys.yaml relative to the config directory, never by its path;
+	// and the keepers it names for re-enrolment, as the record holds them.
 	t.Run("storage key rotate: the record unread", func(t *testing.T) {
 		dir, _, env, sees := handOverInstanceIn(t, hostileConfigDir(t), "p507")
 		scopedKeyring(t, dir, "p507", "demo", "alpha")
@@ -520,7 +547,8 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 			}
 		}}
 		rotateWith(t, env, "p508", fleet)
-		quotedOnTheTerminal(t, "This machine's keyring could NOT be put back (", map[string]string{"stdout": sees.out.String(), "stderr": sees.err.String()})
+		pathlessOnTheTerminal(t, "This machine's keyring could NOT be put back (", "instances/p508/datasphere/keys.yaml",
+			map[string]string{"stdout": sees.out.String(), "stderr": sees.err.String()})
 	})
 	t.Run("storage key rotate: the keepers to re-enrol", func(t *testing.T) {
 		var b bytes.Buffer

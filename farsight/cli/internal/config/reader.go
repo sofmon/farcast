@@ -70,10 +70,10 @@ func (d Dir) saveKeyPair(name, keyFile, certFile string, keyPEM, certPEM []byte)
 	if len(keyPEM) == 0 || len(certPEM) == 0 {
 		return fmt.Errorf("write %s and %s: a reader key needs both the key and its certificate", keyFile, certFile)
 	}
-	if err := writeFileAtomic(d.instanceFile(name, keyFile), keyPEM); err != nil {
+	if err := d.writeFileAtomic(d.instanceFile(name, keyFile), keyPEM); err != nil {
 		return err
 	}
-	return writeFileAtomic(d.instanceFile(name, certFile), certPEM)
+	return d.writeFileAtomic(d.instanceFile(name, certFile), certPEM)
 }
 
 // PromoteNextReaderKey makes the rotated key the one in use ('farcast reader
@@ -83,12 +83,12 @@ func (d Dir) saveKeyPair(name, keyFile, certFile string, keyPEM, certPEM []byte)
 func (d Dir) PromoteNextReaderKey(name string) error {
 	for _, f := range []string{nextReaderKeyFile, nextReaderCertFile} {
 		if _, err := os.Stat(d.instanceFile(name, f)); err != nil {
-			return fmt.Errorf("promote the next reader key: %w", err)
+			return fmt.Errorf("promote the next reader key: %w", d.relPath(err))
 		}
 	}
 	for _, mv := range [][2]string{{nextReaderKeyFile, readerKeyFile}, {nextReaderCertFile, readerCertFile}} {
 		if err := os.Rename(d.instanceFile(name, mv[0]), d.instanceFile(name, mv[1])); err != nil {
-			return fmt.Errorf("promote the next reader key: %w", err)
+			return fmt.Errorf("promote the next reader key: %w", d.relPath(err))
 		}
 	}
 	return nil
@@ -96,47 +96,36 @@ func (d Dir) PromoteNextReaderKey(name string) error {
 
 // LoadReaderKey reads reader.key, the reader's private key.
 func (d Dir) LoadReaderKey(name string) ([]byte, error) {
-	return readFile(d.instanceFile(name, readerKeyFile))
+	return d.readFile(d.instanceFile(name, readerKeyFile))
 }
 
 // LoadReaderCert reads reader.crt, the certificate of the reader's key.
 func (d Dir) LoadReaderCert(name string) ([]byte, error) {
-	return readFile(d.instanceFile(name, readerCertFile))
+	return d.readFile(d.instanceFile(name, readerCertFile))
 }
 
 // LoadNextReaderKey reads reader.key.next, a rotated key not yet in use.
 func (d Dir) LoadNextReaderKey(name string) ([]byte, error) {
-	return readFile(d.instanceFile(name, nextReaderKeyFile))
+	return d.readFile(d.instanceFile(name, nextReaderKeyFile))
 }
 
 // LoadNextReaderCert reads reader.crt.next, the certificate of a rotated key
 // not yet in use: what the rotate script uploads.
 func (d Dir) LoadNextReaderCert(name string) ([]byte, error) {
-	return readFile(d.instanceFile(name, nextReaderCertFile))
+	return d.readFile(d.instanceFile(name, nextReaderCertFile))
 }
 
 // ReaderKeyExists reports whether reader.key exists. It stats the file and
 // never opens it, so 'farcast instances' can report a reader's state while
 // opening no credential.
 func (d Dir) ReaderKeyExists(name string) (bool, error) {
-	return statExists(d.instanceFile(name, readerKeyFile))
+	return d.statExists(d.instanceFile(name, readerKeyFile))
 }
 
 // NextReaderKeyExists reports whether reader.key.next exists, a rotation
 // waiting for 'farcast reader record'. It stats the file and never opens it.
 func (d Dir) NextReaderKeyExists(name string) (bool, error) {
-	return statExists(d.instanceFile(name, nextReaderKeyFile))
-}
-
-func statExists(path string) (bool, error) {
-	_, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return d.statExists(d.instanceFile(name, nextReaderKeyFile))
 }
 
 // SaveClusterCA writes cluster-ca.crt, the CA a loopback cluster endpoint is
@@ -147,13 +136,13 @@ func (d Dir) SaveClusterCA(name string, pem []byte) error {
 	if len(pem) == 0 {
 		return fmt.Errorf("write %s: a cluster CA needs its PEM", clusterCAFile)
 	}
-	return writeFileAtomic(d.instanceFile(name, clusterCAFile), pem)
+	return d.writeFileAtomic(d.instanceFile(name, clusterCAFile), pem)
 }
 
 // LoadClusterCA reads cluster-ca.crt, the CA a loopback cluster endpoint is
 // trusted on. Absent is ok=false and no error: a Google endpoint has none.
 func (d Dir) LoadClusterCA(name string) (pem []byte, ok bool, err error) {
-	b, err := readFile(d.instanceFile(name, clusterCAFile))
+	b, err := d.readFile(d.instanceFile(name, clusterCAFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}

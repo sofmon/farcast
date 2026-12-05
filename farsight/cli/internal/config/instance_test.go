@@ -564,7 +564,8 @@ func TestLoadOperatorLeafNeedsNoCAKey(t *testing.T) {
 // ADR 0023 M2.6c (A26-2), mutation A26-2m's base: CheckInstanceMTLS finds
 // what LoadInstanceMTLS would refuse for a file that is not there, without
 // opening a file. Each missing file gives its own "read <file>: …" error,
-// the one LoadInstanceMTLS gives it, and with several missing both name
+// the file named relative to the config directory
+// (instances/<name>/fatline/<file>), the one LoadInstanceMTLS gives it, and with several missing both name
 // the same first one, so the two keep one order; a directory in place of a
 // file is refused. It reads nothing: the read observer sees no path, and it
 // passes with ca.key, client.key and server.key at mode 000, where
@@ -609,12 +610,13 @@ func TestCheckInstanceMTLSReadsNoKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := check(t, d)
-			if err == nil || !strings.HasPrefix(err.Error(), "read "+file+": ") || !errors.Is(err, fs.ErrNotExist) ||
-				!strings.Contains(err.Error(), filepath.Join(dir, file)) {
-				t.Fatalf("CheckInstanceMTLS without %s = %v; want read %s: …, not exist, naming its path", file, err, file)
+			rel := "instances/prod/fatline/" + file
+			if err == nil || !strings.HasPrefix(err.Error(), "read "+rel+": ") || !errors.Is(err, fs.ErrNotExist) ||
+				strings.Contains(err.Error(), string(d)) {
+				t.Fatalf("CheckInstanceMTLS without %s = %v; want read %s: …, not exist, naming no absolute path", file, err, rel)
 			}
 			_, loadErr := d.LoadInstanceMTLS("prod")
-			if loadErr == nil || !strings.HasPrefix(loadErr.Error(), "read "+file+": ") || !errors.Is(loadErr, fs.ErrNotExist) {
+			if loadErr == nil || !strings.HasPrefix(loadErr.Error(), "read "+rel+": ") || !errors.Is(loadErr, fs.ErrNotExist) {
 				t.Fatalf("LoadInstanceMTLS without %s = %v; the check's error is not the load's", file, loadErr)
 			}
 			if other, ok := seen[err.Error()]; ok {
@@ -636,7 +638,7 @@ func TestCheckInstanceMTLSReadsNoKey(t *testing.T) {
 			}
 			err := check(t, d)
 			_, loadErr := d.LoadInstanceMTLS("prod")
-			want := "read " + first + ": "
+			want := "read instances/prod/fatline/" + first + ": "
 			if err == nil || !strings.HasPrefix(err.Error(), want) || loadErr == nil || !strings.HasPrefix(loadErr.Error(), want) {
 				t.Errorf("without %v: check = %v, load = %v; want both to name %s", files[i:], err, loadErr, first)
 			}
@@ -653,10 +655,11 @@ func TestCheckInstanceMTLSReadsNoKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := check(t, d)
-		if err == nil || !strings.HasPrefix(err.Error(), "read client.key: ") || !errors.Is(err, errNotAFile) || !strings.Contains(err.Error(), path) {
-			t.Fatalf("CheckInstanceMTLS with a directory for client.key = %v; want it refused, naming the path", err)
+		const want = "read instances/prod/fatline/client.key: "
+		if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, errNotAFile) || strings.Contains(err.Error(), string(d)) {
+			t.Fatalf("CheckInstanceMTLS with a directory for client.key = %v; want it refused, naming the path relative to the config directory", err)
 		}
-		if _, err := d.LoadInstanceMTLS("prod"); err == nil || !strings.HasPrefix(err.Error(), "read client.key: ") {
+		if _, err := d.LoadInstanceMTLS("prod"); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("LoadInstanceMTLS with a directory for client.key = %v; want it refused", err)
 		}
 	})
@@ -790,8 +793,9 @@ func TestInstanceCAKeyExistsReadsNoKey(t *testing.T) {
 			t.Fatalf("LoadInstanceMTLS under an unsearchable fatline directory = %v; the test proves nothing (run as root?)", err)
 		}
 		ok, err := exists(t, d)
-		if ok || !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), path) {
-			t.Fatalf("InstanceCAKeyExists under an unsearchable directory = %t, %v; want the stat's permission error, naming the key's path", ok, err)
+		if ok || !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "instances/prod/fatline/ca.key") ||
+			strings.Contains(err.Error(), string(d)) {
+			t.Fatalf("InstanceCAKeyExists under an unsearchable directory = %t, %v; want the stat's permission error, naming the key's path relative to the config directory", ok, err)
 		}
 	})
 }

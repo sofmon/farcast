@@ -545,7 +545,7 @@ func (d Dir) InstanceIdentityDir(name string) (string, error) {
 	if err := ValidateInstanceName(name); err != nil {
 		return "", err
 	}
-	if err := checkTree(d.instancesDir(), name, identitySubdir); err != nil {
+	if err := d.checkTree(d.instancesDir(), name, identitySubdir); err != nil {
 		return "", err
 	}
 	return filepath.Join(d.instanceDir(name), identitySubdir), nil
@@ -558,7 +558,7 @@ func (d Dir) InstanceExists(name string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, d.relPath(err)
 	}
 	return true, nil
 }
@@ -570,20 +570,20 @@ func (d Dir) CreateInstance(name string) error {
 		return err
 	}
 	if err := os.MkdirAll(d.instancesDir(), 0o700); err != nil {
-		return fmt.Errorf("create instances directory: %w", err)
+		return d.fileErr("create %s", d.instancesDir(), err)
 	}
 	if err := os.Mkdir(d.instanceDir(name), 0o700); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("instance %q already exists at %s", name, d.instanceDir(name))
+			return fmt.Errorf("instance %q already exists at %s", name, d.rel(d.instanceDir(name)))
 		}
-		return fmt.Errorf("create instance directory: %w", err)
+		return d.fileErr("create %s", d.instanceDir(name), err)
 	}
 	return nil
 }
 
 // RemoveInstance deletes an instance directory and all of its state.
 func (d Dir) RemoveInstance(name string) error {
-	return os.RemoveAll(d.instanceDir(name))
+	return d.relPath(os.RemoveAll(d.instanceDir(name)))
 }
 
 // ListInstances returns the names of installed instances, sorted.
@@ -593,7 +593,7 @@ func (d Dir) ListInstances() ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -625,7 +625,7 @@ func (d Dir) SaveInstanceMetadata(name string, m *InstanceMetadata) error {
 	switch current, readErr := readFile(path); {
 	case readErr == nil:
 		if !m.loaded {
-			return fmt.Errorf("%w: %s already exists and this command never read it", ErrMetadataConflict, path)
+			return fmt.Errorf("%w: %s already exists and this command never read it", ErrMetadataConflict, d.rel(path))
 		}
 		if sha256.Sum256(current) != m.loadedSum {
 			// Something wrote between our read and now. Commands touch
@@ -637,7 +637,7 @@ func (d Dir) SaveInstanceMetadata(name string, m *InstanceMetadata) error {
 			// the same field somewhere different.
 			merged, err := mergeOntoNewer(m.loadedRaw, m, current)
 			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
+				return fmt.Errorf("%s: %w", d.rel(path), err)
 			}
 			data, err = yaml.Marshal(merged)
 			if err != nil {
@@ -648,10 +648,10 @@ func (d Dir) SaveInstanceMetadata(name string, m *InstanceMetadata) error {
 	case errors.Is(readErr, fs.ErrNotExist):
 		// A first write, from install. Nothing to conflict with.
 	default:
-		return fmt.Errorf("read %s: %w", path, readErr)
+		return d.fileErr("read %s", path, readErr)
 	}
 
-	if err := writeFileAtomic(path, data); err != nil {
+	if err := d.writeFileAtomic(path, data); err != nil {
 		return err
 	}
 	// The saved bytes are now what a later read returns, so a command that
@@ -785,19 +785,20 @@ func mergeSystemImages(base, mine, newer map[string]SystemImage) (map[string]Sys
 // LoadInstanceMetadata reads metadata.yaml for an instance.
 //
 // No record at all is an error marked ErrNoInstanceRecord, with the file
-// error's own text.
+// error's own text, its path relative to the config directory, as every
+// error of this one's names its file (patherr.go).
 func (d Dir) LoadInstanceMetadata(name string) (*InstanceMetadata, error) {
 	path := filepath.Join(d.instanceDir(name), metadataFile)
 	data, err := readFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &recordMissing{err: err}
+		return nil, &recordMissing{err: d.relPath(err)}
 	}
 	if err != nil {
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	var m InstanceMetadata
 	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse %s: %w", d.rel(path), err)
 	}
 	m.loaded = true
 	m.loadedSum = sha256.Sum256(data)
@@ -892,7 +893,8 @@ func (d Dir) SaveInstanceCredentials(name string, c *InstanceCredentials) error 
 var ErrNoServiceAccountKey = errors.New("no service-account key; farcast never uses Application Default Credentials")
 
 // credentialsParseError is a credentials.yaml that does not parse. Its text
-// is the file's path and ParseFault's fault and position alone, never the
+// is the file's path, relative to the config directory, and ParseFault's
+// fault and position alone, never the
 // YAML library's own text, which quotes the lines around the fault, and
 // those can hold the installer's private key; every caller of
 // LoadInstanceCredentials prints what it returns. It unwraps to the
@@ -923,14 +925,14 @@ func (d Dir) LoadInstanceCredentials(name string) (*InstanceCredentials, error) 
 	path := filepath.Join(d.instanceDir(name), credentialsFile)
 	data, err := readFile(path)
 	if err != nil {
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	var c InstanceCredentials
 	if err := yaml.Unmarshal(data, &c); err != nil {
-		return nil, &credentialsParseError{path: path, err: err}
+		return nil, &credentialsParseError{path: d.rel(path), err: err}
 	}
 	if strings.TrimSpace(c.ServiceAccountKey) == "" {
-		return nil, fmt.Errorf("%s: %w", path, ErrNoServiceAccountKey)
+		return nil, fmt.Errorf("%s: %w", d.rel(path), ErrNoServiceAccountKey)
 	}
 	return &c, nil
 }
@@ -972,7 +974,7 @@ func (d Dir) ListKeepers() ([]string, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	var out []string
 	for _, e := range entries {
@@ -996,19 +998,12 @@ func (d Dir) InstanceKeyringPath(name string) string {
 // opens it, so a command can tell, before it asks anything, that this
 // machine holds no installer key, while reading no credential.
 func (d Dir) InstanceCredentialsExist(name string) (bool, error) {
-	return statExists(filepath.Join(d.instanceDir(name), credentialsFile))
+	return d.statExists(filepath.Join(d.instanceDir(name), credentialsFile))
 }
 
 // InstanceKeyringExists reports whether an instance has a storage keyring yet.
 func (d Dir) InstanceKeyringExists(name string) (bool, error) {
-	_, err := os.Stat(d.InstanceKeyringPath(name))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return d.statExists(d.InstanceKeyringPath(name))
 }
 
 // LoadInstanceKeyring reads an instance's keyring bytes, refusing a file that
@@ -1019,12 +1014,16 @@ func (d Dir) LoadInstanceKeyring(name string) ([]byte, error) {
 	path := d.InstanceKeyringPath(name)
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, d.relPath(err)
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("keyring %s is mode %04o; it must not be readable by other accounts on this machine", path, perm)
+		return nil, fmt.Errorf("keyring %s is mode %04o; it must not be readable by other accounts on this machine", d.rel(path), perm)
 	}
-	return readFile(path)
+	data, err := readFile(path)
+	if err != nil {
+		return nil, d.relPath(err)
+	}
+	return data, nil
 }
 
 // CreateInstanceKeyring writes a new keyring, refusing to overwrite an
@@ -1033,12 +1032,12 @@ func (d Dir) LoadInstanceKeyring(name string) ([]byte, error) {
 func (d Dir) CreateInstanceKeyring(name string, data []byte) error {
 	dir := d.datasphereDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
+		return d.fileErr("create %s", dir, err)
 	}
 	path := d.InstanceKeyringPath(name)
 	unlock, err := lockFile(path + ".lock")
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", path, err)
+		return d.fileErr("lock %s", path, err)
 	}
 	defer unlock()
 	// Written whole to a temporary name, then linked into place: a link
@@ -1047,26 +1046,31 @@ func (d Dir) CreateInstanceKeyring(name string, data []byte) error {
 	// attempt refuses to overwrite.
 	f, err := os.CreateTemp(dir, ".tmp-keys-")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
-	return os.Link(tmp, path)
+	// A keyring already there is this link's fs.ErrExist, which the error
+	// still matches.
+	if err := os.Link(tmp, path); err != nil {
+		return d.fileErr("write %s", path, err)
+	}
+	return nil
 }
 
 // ErrKeyringChanged is a keyring write refused because the file is no longer
@@ -1099,30 +1103,30 @@ var ErrKeyringChanged = errors.New("the keyring changed on disk since it was rea
 // copy that goes stale without a word.
 func (d Dir) SaveInstanceKeyring(name string, expected, data []byte) error {
 	if err := os.MkdirAll(d.datasphereDir(name), 0o700); err != nil {
-		return err
+		return d.fileErr("create %s", d.datasphereDir(name), err)
 	}
 	path := d.InstanceKeyringPath(name)
 	unlock, err := lockFile(path + ".lock")
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", path, err)
+		return d.fileErr("lock %s", path, err)
 	}
 	defer unlock()
 	info, err := os.Lstat(path)
 	if err != nil {
-		return fmt.Errorf("read %s before replacing it: %w", path, err)
+		return d.fileErr("read %s before replacing it", path, err)
 	}
 	if !info.Mode().IsRegular() || linkCount(info) > 1 {
 		return fmt.Errorf("%s is a link, not a file of its own: replacing it would leave the link's other end behind, "+
-			"silently missing every key added from now on. Keep the keyring itself at this path, and back the directory up instead", path)
+			"silently missing every key added from now on. Keep the keyring itself at this path, and back the directory up instead", d.rel(path))
 	}
 	current, err := readFile(path)
 	if err != nil {
-		return fmt.Errorf("read %s before replacing it: %w", path, err)
+		return d.fileErr("read %s before replacing it", path, err)
 	}
 	if !bytes.Equal(current, expected) {
-		return fmt.Errorf("%w: %s", ErrKeyringChanged, path)
+		return fmt.Errorf("%w: %s", ErrKeyringChanged, d.rel(path))
 	}
-	return writeFileAtomic(path, data)
+	return d.writeFileAtomic(path, data)
 }
 
 func (d Dir) fatlineDir(name string) string {
@@ -1132,14 +1136,7 @@ func (d Dir) fatlineDir(name string) string {
 // InstanceMTLSExists reports whether the data-plane mTLS identity has been
 // minted for an instance (keyed on the CA certificate's presence).
 func (d Dir) InstanceMTLSExists(name string) (bool, error) {
-	_, err := os.Stat(filepath.Join(d.fatlineDir(name), caCertFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return d.statExists(filepath.Join(d.fatlineDir(name), caCertFile))
 }
 
 // InstanceCAKeyExists reports whether this machine holds the instance CA's
@@ -1157,7 +1154,7 @@ func (d Dir) InstanceCAKeyExists(name string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, d.relPath(err)
 	}
 	return info.Mode().IsRegular() && info.Size() > 0, nil
 }
@@ -1168,11 +1165,12 @@ func (d Dir) InstanceCAKeyExists(name string) (bool, error) {
 func (d Dir) SaveInstanceMTLS(name string, m MTLSMaterial) error {
 	dir := d.fatlineDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create fatline directory: %w", err)
+		return d.fileErr("create %s", dir, err)
 	}
 	for _, f := range mtlsFiles(&m) {
-		if err := os.WriteFile(filepath.Join(dir, f.name), *f.data, 0o600); err != nil {
-			return fmt.Errorf("write %s: %w", f.name, err)
+		path := filepath.Join(dir, f.name)
+		if err := os.WriteFile(path, *f.data, 0o600); err != nil {
+			return d.fileErr("write %s", path, err)
 		}
 	}
 	return nil
@@ -1203,14 +1201,14 @@ func mtlsFiles(m *MTLSMaterial) []mtlsFile {
 // enough to prove what was enrolled under it, without bringing the CA's
 // private key into memory.
 func (d Dir) LoadInstanceCACert(name string) ([]byte, error) {
-	return readFile(filepath.Join(d.fatlineDir(name), caCertFile))
+	return d.readFile(filepath.Join(d.fatlineDir(name), caCertFile))
 }
 
 // LoadOperatorLeaf reads only the operator's client certificate — public, and
 // enough to compute the token the tunnel attributes the operator's streams
 // by, without bringing the CA's private key into memory.
 func (d Dir) LoadOperatorLeaf(name string) ([]byte, error) {
-	return readFile(filepath.Join(d.fatlineDir(name), clientCertFile))
+	return d.readFile(filepath.Join(d.fatlineDir(name), clientCertFile))
 }
 
 // DialIdentity is what dialling an instance's tunnel needs, and nothing more:
@@ -1237,9 +1235,10 @@ func (d Dir) LoadDialIdentity(name string) (DialIdentity, error) {
 		{clientCertFile, &id.ClientCertPEM},
 		{clientKeyFile, &id.ClientKeyPEM},
 	} {
-		b, err := readFile(filepath.Join(dir, f.file))
+		path := filepath.Join(dir, f.file)
+		b, err := readFile(path)
 		if err != nil {
-			return DialIdentity{}, fmt.Errorf("read %s: %w", f.file, err)
+			return DialIdentity{}, d.fileErr("read %s", path, err)
 		}
 		*f.into = b
 	}
@@ -1251,9 +1250,10 @@ func (d Dir) LoadInstanceMTLS(name string) (MTLSMaterial, error) {
 	dir := d.fatlineDir(name)
 	var m MTLSMaterial
 	for _, f := range mtlsFiles(&m) {
-		b, err := readFile(filepath.Join(dir, f.name))
+		path := filepath.Join(dir, f.name)
+		b, err := readFile(path)
 		if err != nil {
-			return MTLSMaterial{}, fmt.Errorf("read %s: %w", f.name, err)
+			return MTLSMaterial{}, d.fileErr("read %s", path, err)
 		}
 		*f.data = b
 	}
@@ -1279,10 +1279,10 @@ func (d Dir) CheckInstanceMTLS(name string) error {
 		path := filepath.Join(dir, f.name)
 		info, err := os.Stat(path)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", f.name, err)
+			return d.fileErr("read %s", path, err)
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("read %s: %w", f.name, &fs.PathError{Op: "stat", Path: path, Err: errNotAFile})
+			return d.fileErr("read %s", path, &fs.PathError{Op: "stat", Path: path, Err: errNotAFile})
 		}
 	}
 	return nil
@@ -1293,46 +1293,46 @@ func (d Dir) CheckInstanceMTLS(name string) error {
 func (d Dir) writeInstanceFile(name, file string, data []byte) error {
 	path := filepath.Join(d.instanceDir(name), file)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	return nil
 }
 
-// writeFileAtomic writes data to path at 0600 by way of a temporary file in
-// the same directory and a rename, so a reader sees either the whole previous
+// writeFileAtomic writes data to path, under d, at 0600 by way of a
+// temporary file in the same directory and a rename, so a reader sees either the whole previous
 // file or the whole new one and never a half-written record.
 //
 // The temporary file is created at 0600 rather than created and chmod-ed,
 // because the gap between the two is a window in which the instance's record
 // is world-readable.
-func writeFileAtomic(path string, data []byte) error {
+func (d Dir) writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }() // no-op once the rename succeeds
 
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	// Durability before visibility: a rename that beats its own contents to
 	// disk is how a crash produces an empty file with a valid name.
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return d.fileErr("write %s", path, err)
 	}
 	return nil
 }

@@ -998,7 +998,7 @@ func TestIssueAppLeavesRefusesAKeyGoneSinceTheCheck(t *testing.T) {
 		t.Errorf("refuseNoCAKey without server.key = %v, %v; it checks the CA key alone", noKey, err)
 	}
 	_, issue, err = issueAppLeaves(dir, meta)
-	if want := "read the instance CA so applications can verify the key holder: read server.key: "; err == nil || issue != nil || !strings.HasPrefix(err.Error(), want) {
+	if want := "read the instance CA so applications can verify the key holder: read instances/p43/fatline/server.key: "; err == nil || issue != nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("issueAppLeaves without server.key = %t, %v; want %q…", issue != nil, err, want)
 	}
 }
