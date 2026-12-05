@@ -125,24 +125,27 @@ type writeCommand struct {
 // writeCommands is the thirteen commands that write to an instance's
 // cluster: M2.8's git-credential set and rm are the twelfth and thirteenth
 // (design §33, A33-32), and ADR 0023 M2.9a removed M2.7's migrate (design
-// A37-1, A37-10). git-credential's rows ask through their interactive seam,
-// as reader grant's does, since --yes is refused, and set's reads its token
-// from a fake (gitCredentialTokenOf): runWrite's stdin answers the question.
+// A37-1, A37-10). Every row but three carries --yes, the writer's consent
+// (ADR 0024 M3b.8), since each asks before its writer opens and runWrite's
+// stdin is no terminal; git-credential's rows ask through their interactive
+// seam, as reader grant's does, since --yes is refused, and set's reads its
+// token from a fake (gitCredentialTokenOf): runWrite's stdin answers the
+// question.
 func writeCommands() []writeCommand {
 	return []writeCommand{
-		{name: "connect", args: []string{writeName}, cmd: func() Command { return newConnectCommand() },
+		{name: "connect", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return newConnectCommand() },
 			edit: func(m *config.InstanceMetadata) { m.FatLineDeployed, m.Carrier = false, nil }},
-		{name: "redeploy", args: []string{writeName}, cmd: func() Command { return newRedeployCommand() }, prepare: writeMaterial},
+		{name: "redeploy", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return newRedeployCommand() }, prepare: writeMaterial},
 		{name: "build", args: []string{writeName}, flags: []string{"--repo", "https://github.com/example/repo.git", "--app", "api", "--builder-image", builderDigest, "--yes"},
 			cmd: func() Command { return &buildCommand{} }},
 		{name: "run", args: []string{writeName, "github.com/example/my-platform"}, flags: []string{"--fetcher-image", fetcherDigest, "--builder-image", builderDigest, "--yes"},
 			cmd: func() Command { return &runCommand{newKeyholder: noKeyholder} }},
 		{name: "kernel deploy", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &kernelDeployCommand{} }},
-		{name: "kernel meter", args: []string{writeName, writeNewNamespace}, cmd: func() Command { return &kernelMeterCommand{} }},
-		{name: "kernel confirm", args: []string{writeName}, flags: []string{"--amount", "1", "--from", thisMonth(1), "--to", thisMonth(2)},
+		{name: "kernel meter", args: []string{writeName, writeNewNamespace}, flags: []string{"--yes"}, cmd: func() Command { return &kernelMeterCommand{} }},
+		{name: "kernel confirm", args: []string{writeName}, flags: []string{"--amount", "1", "--from", thisMonth(1), "--to", thisMonth(2), "--yes"},
 			cmd: func() Command { return &kernelConfirmCommand{} }},
 		{name: "storage deploy", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &storageDeployCommand{} }, prepare: writeMaterial},
-		{name: "storage key pin", args: []string{writeName}, cmd: func() Command { return &keyPinCommand{newKeyholder: noKeyholder} }},
+		{name: "storage key pin", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &keyPinCommand{newKeyholder: noKeyholder} }},
 		{name: "storage key rotate", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &keyRotateCommand{newKeyholder: noKeyholder} }},
 		{name: "reader grant", args: []string{writeName}, cmd: func() Command {
 			return &readerGrantCommand{interactive: func(*Env) bool { return true }}
@@ -335,8 +338,8 @@ func refusedAsADC(err error) bool {
 
 // The writer's sentence for a 403 (A20-9), by the 403's shape.
 const (
-	msgWriterRBACRefused = `; the cluster refused instance "atlas"'s installer service account (RBAC); check that it still holds roles/container.admin in project "proj-test1"`
-	msgWriterIAMRefused  = `; the cluster's endpoint refused instance "atlas"'s installer service account (IAM); check that it still holds roles/container.admin in project "proj-test1"`
+	msgWriterRBACRefused = `; the cluster refused instance "atlas"'s writer service account (RBAC); check that it still holds roles/container.admin in project "proj-test1"`
+	msgWriterIAMRefused  = `; the cluster's endpoint refused instance "atlas"'s writer service account (IAM); check that it still holds roles/container.admin in project "proj-test1"`
 )
 
 // kube-shaped failures, as the cluster client returns them.
@@ -362,9 +365,11 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 
 	// Every command, on an instance installed without a key: refused at the
 	// writer's open, credential_missing, before anything is sent, run,
-	// asked, minted, pushed or recorded. storage key rotate is the exception
-	// by design (A20-10): it rotates without the pin, as its help says, and
-	// its unfinished rotation is internal.
+	// minted, pushed or recorded. Under --yes nothing is asked; reader grant
+	// and git-credential, which refuse --yes, ask their question first and
+	// open the writer only after the yes (ADR 0024 M3b.8). storage key
+	// rotate is the exception by design (A20-10): it rotates without the
+	// pin, as its help says, and its unfinished rotation is internal.
 	t.Run("credential_missing", func(t *testing.T) {
 		for _, wc := range writeCommands() {
 			t.Run(wc.name, func(t *testing.T) {
@@ -393,8 +398,9 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 				if kind := kindOf(classified(err)); kind != kindCredentialMissing {
 					t.Errorf("%s's envelope says %q, want %q", wc.name, kind, kindCredentialMissing)
 				}
-				if bytes.Contains(errb, []byte("[y/N]")) {
-					t.Errorf("%s asked before refusing: %s", wc.name, errb)
+				asks := !slices.Contains(wc.flags, "--yes")
+				if bytes.Contains(errb, []byte("[y/N]")) != asks {
+					t.Errorf("%s asked %t before refusing; want %t: %s", wc.name, !asks, asks, errb)
 				}
 				sameFiles(t, wc.name+" on an ADC instance", before, treeFiles(t, string(dir)))
 			})
@@ -688,7 +694,7 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 			if kind := kindOf(classified(err)); kind != kindForbidden {
 				t.Fatalf("%s = %v; kind %q, want %q", d.name, err, kind, kindForbidden)
 			}
-			if !strings.Contains(err.Error(), "before changing anything, read the instance's cluster as its installer service account: ") ||
+			if !strings.Contains(err.Error(), "before changing anything, read the instance's cluster as its writer: ") ||
 				strings.Count(err.Error(), msgWriterProdRBACRefused) != 1 {
 				t.Errorf("%s = %q; want the preflight's failure with the writer's sentence once", d.name, err)
 			}
@@ -729,7 +735,7 @@ var iamShaped = kube.Status{Status: tkube.Status{Kind: "GoogleError", Message: "
 // commands' fixtures, which record instance "prod", up to the project it
 // names: connect's and redeploy's record none, and build's and run's proj-1,
 // which the push grant names (design §33, A33-15).
-const msgWriterProdRBACRefused = `; the cluster refused instance "prod"'s installer service account (RBAC); check that it still holds roles/container.admin in project "`
+const msgWriterProdRBACRefused = `; the cluster refused instance "prod"'s writer service account (RBAC); check that it still holds roles/container.admin in project "`
 
 // deploying is one deploying command set up with fakes for its cluster, its
 // provider and its builder: what it did, as the fakes saw it.
@@ -860,14 +866,14 @@ func TestKernelMeterAndConfirmRefuseAnADCInstanceBeforeTheyRecord(t *testing.T) 
 	}
 }
 
-// ADR 0023 M2.5 (A20-10), mutation 71b: connect, redeploy, build and run
-// open the writer before anything costs, is asked or is minted. On an
-// instance installed without a key each refuses credential_missing through
-// its default cluster seam, and the fakes behind its other seams show what
-// it never reached: connect minted no CA and asked no cost question (none
-// is answered here, so asking would have been its refusal instead), none
-// ensured the registry, resolved or pushed an image, and the cluster saw
-// nothing.
+// ADR 0023 M2.5 (A20-10), mutation 71b: under --yes, the writer's consent
+// (ADR 0024 M3b.8), connect, redeploy, build and run open the writer before
+// anything costs or is minted. On an instance installed without a key each
+// refuses credential_missing through its default cluster seam, and the
+// fakes behind its other seams show what it never reached: connect minted
+// no CA, none ensured the registry, resolved or pushed an image, printed
+// anything, or sent the cluster anything. Without --yes each asks first,
+// and opens the writer only after the yes (TestWriterNeverOpensBeforeConsent).
 func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 	for _, name := range []string{"connect", "redeploy", "build", "run"} {
 		t.Run(name, func(t *testing.T) {
@@ -889,17 +895,19 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 				c := testConnect(fp, fb)
 				c.openProvider = open
 				c.dial = connectedDial()
+				c.assumeYes = true
 				cmd = func(env *Env) error { return c.Run(t.Context(), env, []string{writeName}) }
 			case "redeploy":
 				c := testRedeploy(fp, fb)
 				c.openProvider = open
+				c.assumeYes = true
 				cmd = func(env *Env) error { return c.Run(t.Context(), env, []string{writeName}) }
 			case "build":
-				c := &buildCommand{repo: "https://github.com/example/repo.git", app: "api", builderImage: "cgr.dev/chainguard/kaniko:latest"}
+				c := &buildCommand{repo: "https://github.com/example/repo.git", app: "api", builderImage: "cgr.dev/chainguard/kaniko:latest", assumeYes: true}
 				c.newBuilder = func(func(string)) imageBuilder { return fb }
 				cmd = func(env *Env) error { return c.Run(t.Context(), env, []string{writeName}) }
 			case "run":
-				c := &runCommand{newKeyholder: noKeyholder, fetcherImage: "alpine/git:latest", builderImage: "cgr.dev/chainguard/kaniko:latest"}
+				c := &runCommand{newKeyholder: noKeyholder, fetcherImage: "alpine/git:latest", builderImage: "cgr.dev/chainguard/kaniko:latest", assumeYes: true}
 				c.newBuilder = func(func(string)) imageBuilder { return fb }
 				cmd = func(env *Env) error {
 					return c.Run(t.Context(), env, []string{writeName, "github.com/example/my-platform"})
@@ -1341,7 +1349,7 @@ func TestKeyPinWritesThroughTheRealPinOpener(t *testing.T) {
 	// command runs.
 	c, err := openCluster(clusterRef{Dir: dir, Meta: &config.InstanceMetadata{Name: writeName, Provider: "gke", Project: "proj-test1", Region: "us-central1", Endpoint: s.Endpoint(),
 		Identity: fallbackIdentity()},
-		Identity: kube.Writer, Warn: &bytes.Buffer{}})
+		Identity: kube.Writer, Warn: &bytes.Buffer{}, Consent: writerConsent(consentYes, true)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1608,14 +1616,14 @@ func TestRunRaisesThePinThroughItsOwnWriter(t *testing.T) {
 	c := &runCommand{newKeyholder: func(context.Context, *Env, string) (sealStateClient, func(), error) { return kh, func() {}, nil }}
 	c.ensureDefaults()
 	reads := observeConfigReads(t)
-	cl, err := c.newCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
+	cl, err := c.newCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(consentYes, true)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := preflightUID(t.Context(), cl); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.handScopesToTheKeyholder(t.Context(), env, meta, []string{"web"}, cl, nil); err != nil {
+	if err := c.handScopesToTheKeyholder(t.Context(), env, meta, []string{"web"}, cl, writerConsent(consentYes, true), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2349,7 +2357,7 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeRun: reflect.TypeFor[plan.RunFact](), plan.TypeBuild: reflect.TypeFor[plan.BuildFact](),
 	plan.TypeApplicationReset: reflect.TypeFor[plan.ApplicationResetFact](), plan.TypeReader: reflect.TypeFor[plan.ReaderFact](),
 	plan.TypeNotice: reflect.TypeFor[plan.NoticeFact](), plan.TypeGrant: reflect.TypeFor[plan.GrantFact](),
-	plan.TypeGitCredential: reflect.TypeFor[plan.GitCredentialFact](),
+	plan.TypeGitCredential: reflect.TypeFor[plan.GitCredentialFact](), plan.TypeIdentityRoute: reflect.TypeFor[plan.IdentityRouteFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.
@@ -2829,7 +2837,12 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 		{"meteredReader's warning", func(t *testing.T, dir config.Dir) (func(...string) Command, []string) {
 			meteredInstance(t, dir, "p42", tcdeploy.DefaultNamespace)
 			withReader(t, dir, "p42", "edited")
-			return func(flags ...string) Command { return withFlags(t, meterCmd(&fakeCluster{}), flags...) }, []string{"p42", "demo"}
+			return func(flags ...string) Command {
+				if len(flags) == 0 {
+					flags = []string{"--yes"}
+				}
+				return withFlags(t, meterCmd(&fakeCluster{}), flags...)
+			}, []string{"p42", "demo"}
 		}, "Warning: no reader binding is added: instance \"p42\" records the reader \"farcast-installer@proj-test1.iam.gserviceaccount.com\", " +
 			"which is not the reader farcast derives for it (" + readerEmail("p42", "proj-test1") + "); no RBAC was rendered for it. " +
 			"'farcast reader grant p42' binds the reader in every metered namespace once the record is fixed."},
@@ -2843,8 +2856,9 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 				return withFlags(t, confirmCmd(&fakeCluster{}), append([]string{"--amount", "1", "--from", thisMonth(3), "--to", thisMonth(3)}, flags...)...)
 			}, []string{"p41"}
 		}, "Nothing to confirm: the window from " + thisMonth(3) + " to " + thisMonth(3) + " is empty."},
-		// A resume asks no cost question, and a kept image no build
-		// question: outside a plan it deploys, unasked.
+		// A resume asks a question of its own (ADR 0024 M3b.8), so its run
+		// outside a plan answers with --yes; a kept image asks no build
+		// question.
 		{"connect's keepingNote", func(t *testing.T, dir config.Dir) (func(...string) Command, []string) {
 			meta := registeredInstance(t, dir, prodName)
 			operatorRecorded(meta)
@@ -2853,6 +2867,9 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			return func(flags ...string) Command {
+				if len(flags) == 0 {
+					flags = []string{"--yes"}
+				}
 				c := testConnect(&fakeProvider{}, &fakeBuilder{})
 				c.newCluster = func(clusterRef) (clusterApplier, error) { return &fakeCluster{ip: "203.0.113.1"}, nil }
 				c.dial = connectedDial()
@@ -3178,12 +3195,37 @@ func TestPlanNeedsARecordedRegistry(t *testing.T) {
 // ADR 0023 M2.6 (A23-24), mutation 75b: the registry ensured after consent
 // is the one the plan was made with. Answered with another, the command
 // refuses before anything is pushed or applied: plan_changed under
-// --confirm, ending with msgPlanAgain, and internal in a --yes run.
+// --confirm, ending with msgPlanAgain, and internal in a --yes run. In a
+// terminal (ADR 0024 M3b.8, fix round 2, TS-4), connect's first deploy and
+// redeploy, whose plan was shown and answered yes, refuse it plan_changed in
+// an interactive run's words, ending with msgAskAgain.
 func TestConfirmRefusesAMovedRegistry(t *testing.T) {
 	moved := &planck.Registry{
 		Ref:    planck.RegistryRef{Name: "farcast-moved", Location: "us-central1"},
 		Prefix: "us-central1-docker.pkg.dev/proj-1/farcast-moved",
 		Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com",
+	}
+	for _, dr := range deployRigs() {
+		t.Run(dr.name+"/in a terminal, answered yes", func(t *testing.T) {
+			setInteractive(t, true)
+			r := dr.rig(t)
+			r.fb.resolveFn = notFoundForTags // the plan pushes both images
+			r.fp.registry = moved
+			asked := false
+			r.in = func(*testing.T) io.Reader { return m3b8cAnswering("y\ny\ny\n", func() { asked = true }) }
+			_, errb, err := r.run(t, output.ModeHuman)
+			want := fmt.Sprintf(msgRegistryMoved, prodName, moved.Prefix, repoPrefix(prodName)) + "; " + msgAskAgain
+			if err == nil || err.Error() != want || kindOf(classified(err)) != kindPlanChanged || !asked {
+				t.Fatalf("%s in a terminal over a moved registry = %v (kind %s, asked %t); want %q, plan_changed, after its question\n%s",
+					dr.name, err, kindOf(classified(err)), asked, want, errb)
+			}
+			if len(r.fb.embedded)+len(r.fb.built)+len(r.fc.applied)+r.dials != 0 {
+				t.Errorf("pushed %d, built %d, applied %d and dialled %d over a moved registry", len(r.fb.embedded), len(r.fb.built), len(r.fc.applied), r.dials)
+			}
+			if registryPrefix(r.meta(t)) != moved.Prefix {
+				t.Errorf("the registry ensured was not recorded, as the refusal says it was: %q", registryPrefix(r.meta(t)))
+			}
+		})
 	}
 	for _, dr := range deployRigs() {
 		for _, answer := range []string{"--confirm", "--yes"} {
@@ -3987,9 +4029,12 @@ func readerRBACFor(t *testing.T, row planCommand) (string, []byte) {
 // fallback to the installer's account. For each such plan, under --plan and
 // under --confirm, a reader in each of the four states short of granted is
 // refused credential_missing, with the text naming the command, the answer,
-// the state as 'instances' prints it, and what to do from that state, before
-// the plan's reader seam opens, before credentials.yaml is read and before
-// the provider opens: the cluster sees nothing, and nothing is printed. A
+// the state as 'instances' prints it, what to do from that state, and the
+// run that gets past it (ADR 0024 M3b.8: --yes, whose writer on fallback 3
+// reads the cluster itself; the record names a reader route, so a terminal
+// would take no summary path), before the plan's reader seam opens, before
+// credentials.yaml is read and before the provider opens: the cluster sees
+// nothing, and nothing is printed. A
 // granted reader whose recorded email is not the derived one passes that
 // check, and openCluster refuses it, in its own words, sending nothing.
 func TestPlanWithoutAReaderIsRefused(t *testing.T) {
@@ -4031,7 +4076,7 @@ func TestPlanWithoutAReaderIsRefused(t *testing.T) {
 					env, out, errb := testEnvBoth(dir, output.ModeJSON)
 					err = cmd.Run(t.Context(), env, row.args)
 
-					want := fmt.Sprintf("'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s, or run the command in a terminal",
+					want := fmt.Sprintf("'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s, or run it with --yes",
 						row.name, answer[0], writeName, tc.state, tc.remedy)
 					readersOpened := 0
 					if tc.remedy == "" {
@@ -4111,7 +4156,7 @@ func TestPlanReadErrorsNameTheReader(t *testing.T) {
 						t.Fatalf("%s %s = %v (kind %s); want forbidden", row, answer[0], err, kind)
 					}
 					msg := err.Error()
-					if strings.Count(msg, tc.sentence) != 1 || strings.Contains(msg, "installer service account") {
+					if strings.Count(msg, tc.sentence) != 1 || strings.Contains(msg, "writer service account") {
 						t.Errorf("%s %s = %q;\nwant %q once and the installer's account never", row, answer[0], msg, tc.sentence)
 					}
 					if out.Len() != 0 || row.fakes.writers+row.fakes.opened != 0 {
@@ -4851,7 +4896,7 @@ func TestPlanRefusesAReaderWithoutTheServiceAccountRule(t *testing.T) {
 			if err == nil || err.Error() != want || kindOf(classified(err)) != kindForbidden {
 				t.Fatalf("%s %s = %v (kind %s);\nwant %q, forbidden", rc.row.name, rc.answer[0], err, kindOf(classified(err)), want)
 			}
-			if msg := err.Error(); strings.Count(msg, "reader grant") != 1 || strings.Contains(msg, email) || strings.Contains(msg, "installer service account") {
+			if msg := err.Error(); strings.Count(msg, "reader grant") != 1 || strings.Contains(msg, email) || strings.Contains(msg, "writer service account") {
 				t.Errorf("the refusal %q names 'reader grant' other than once, the reader's email or the installer's account", msg)
 			}
 			if f := rc.row.fakes; f.opened+f.writers != 0 || out.Len() != 0 {

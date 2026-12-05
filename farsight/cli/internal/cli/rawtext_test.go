@@ -227,7 +227,7 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 		meta.Keyholder = &config.Keyholder{Deployed: true, Replicas: 1}
 		env, out, errb := testEnvBoth(dir, output.ModeHuman)
 		c := runCmd(newFakeRun(twoAppManifest))
-		if err := c.handScopesToTheKeyholder(context.Background(), env, meta, []string{"api"}, nil, nil); err != nil {
+		if err := c.handScopesToTheKeyholder(context.Background(), env, meta, []string{"api"}, nil, writerConsent(consentYes, true), nil); err != nil {
 			t.Fatal(err)
 		}
 		quotedOnTheTerminal(t, "The keyholder does not hold api's scope yet — read the storage keyring for \"p512\": ",

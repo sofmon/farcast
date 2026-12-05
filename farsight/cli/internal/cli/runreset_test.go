@@ -592,8 +592,17 @@ func TestTheLedgerRuleFailsClosed(t *testing.T) {
 }
 
 // A28-1, A23-48: an interactive run at the limit is told what this deploy
-// may restart, each application in its own words, and asked as before.
+// may restart, each application in its own words, and asked as before, on
+// both of its paths (ADR 0024 M3b.8, N1): the summary path, whose deploy
+// plan the writer reads, and a granted reader's.
 func TestAnInteractiveRunAtTheLimitSaysWhatItMayRestart(t *testing.T) {
+	for _, path := range m3b8t1fRunPaths {
+		t.Run(path.name, func(t *testing.T) { m3b8t1fAtTheLimitSaysWhatItMayRestart(t, path.ask) })
+	}
+}
+
+// m3b8t1fAtTheLimitSaysWhatItMayRestart is the test on one path, ask.
+func m3b8t1fAtTheLimitSaysWhatItMayRestart(t *testing.T, ask func(*testing.T, *runCommand, string) (string, error)) {
 	for _, row := range []struct {
 		name  string
 		stops []kernel.Stop
@@ -609,7 +618,7 @@ func TestAnInteractiveRunAtTheLimitSaysWhatItMayRestart(t *testing.T) {
 			withLedger(f, savedCheckpoint(t, cost.LevelReached.String(), freshAt, row.stops...))
 			deployed(f, map[string]cluster.DeploymentState{"web": liveApp("web", 0, 100, 128)})
 			f.deployErrs = map[string]error{"my-platform/api": fmt.Errorf("deployment my-platform/api: %w", kube.ErrUnreachable)}
-			stderr, err := p1Run(t, interactively(p1Cmd(f)), "n\n")
+			stderr, err := ask(t, interactively(p1Cmd(f)), "n\n")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -634,8 +643,18 @@ func TestAnInteractiveRunAtTheLimitSaysWhatItMayRestart(t *testing.T) {
 // the builds when the limit was reached since the review, or an application
 // it may restart — stopped, or one it can no longer read — was not one at
 // the review; a decline then leaves only the builds written. Nothing new is
-// not asked about twice.
+// not asked about twice. So on both of its paths (ADR 0024 M3b.8, N1): with
+// a granted reader, whose deploy plan the reader read and the operator was
+// shown, the deploy after the yes re-reads and asks again as the summary
+// path's does, and is not held to the plan as --confirm is.
 func TestAnInteractiveRunIsAskedAgainAfterTheBuilds(t *testing.T) {
+	for _, path := range m3b8t1fRunPaths {
+		t.Run(path.name, func(t *testing.T) { m3b8t1fAskedAgainAfterTheBuilds(t, path.ask) })
+	}
+}
+
+// m3b8t1fAskedAgainAfterTheBuilds is the test on one path, ask.
+func m3b8t1fAskedAgainAfterTheBuilds(t *testing.T, ask func(*testing.T, *runCommand, string) (string, error)) {
 	webLine := "the cost guard stopped my-platform/web at the limit; deploying restarts it, and it bills until the kernel's next tick stops it again"
 	apiLine := "the cost guard stopped my-platform/api at the limit; deploying restarts it, and it bills until the kernel's next tick stops it again"
 	apiUnread := "my-platform/api could not be read while the instance's spending is at its limit; if the cost guard stopped it, deploying restarts it"
@@ -680,7 +699,7 @@ func TestAnInteractiveRunIsAskedAgainAfterTheBuilds(t *testing.T) {
 			withLedger(f, savedCheckpoint(t, row.atReview, freshAt, guardStop("my-platform", "web")))
 			deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128), "web": liveApp("web", row.webReplicas, 100, 128)})
 			f.onBuild = func(string) { row.during(t, f) }
-			stderr, err := p1Run(t, interactively(p1Cmd(f)), row.in)
+			stderr, err := ask(t, interactively(p1Cmd(f)), row.in)
 			if err != nil {
 				t.Fatalf("%v\n%s", err, stderr)
 			}
@@ -712,21 +731,26 @@ func TestAnInteractiveRunIsAskedAgainAfterTheBuilds(t *testing.T) {
 }
 
 // A28-1, A23-48 (mutant O51): at the limit an interactive run names only
-// what the deploy may restart. A running application gets no at-the-limit
-// line, which would tell the operator it is at 0 replicas.
+// what the deploy may restart, on both of its paths (ADR 0024 M3b.8, N1). A
+// running application gets no at-the-limit line, which would tell the
+// operator it is at 0 replicas.
 func TestAnInteractiveRunAtTheLimitNamesOnlyWhatItMayRestart(t *testing.T) {
-	f := newFakeRun(twoAppManifest)
-	withLedger(f, savedCheckpoint(t, cost.LevelReached.String(), freshAt, guardStop("my-platform", "web")))
-	deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128), "web": liveApp("web", 0, 100, 128)})
-	stderr, err := p1Run(t, interactively(p1Cmd(f)), "n\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(stderr, "my-platform/api") {
-		t.Errorf("the review names the running api as one the deploy restarts:\n%s", stderr)
-	}
-	if !strings.Contains(stderr, "the cost guard stopped my-platform/web at the limit") {
-		t.Errorf("the review never names web:\n%s", stderr)
+	for _, path := range m3b8t1fRunPaths {
+		t.Run(path.name, func(t *testing.T) {
+			f := newFakeRun(twoAppManifest)
+			withLedger(f, savedCheckpoint(t, cost.LevelReached.String(), freshAt, guardStop("my-platform", "web")))
+			deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128), "web": liveApp("web", 0, 100, 128)})
+			stderr, err := path.ask(t, interactively(p1Cmd(f)), "n\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(stderr, "my-platform/api") {
+				t.Errorf("the review names the running api as one the deploy restarts:\n%s", stderr)
+			}
+			if !strings.Contains(stderr, "the cost guard stopped my-platform/web at the limit") {
+				t.Errorf("the review never names web:\n%s", stderr)
+			}
+		})
 	}
 }
 
@@ -825,9 +849,11 @@ func TestRunNeverReadsAFailedNamespaceListAsAbsent(t *testing.T) {
 	})
 }
 
-// A28-6: an application's failed read is unknown, with its kind, in an
-// interactive or --yes run, whose reads are the writer's; under --plan or
-// --confirm a reader's 403 is the plan's read error, once, as the reader's.
+// A28-6: an application's failed read is unknown, with its kind, when the
+// writer read it (--yes, or an interactive run on the summary path after its
+// yes); when the reader read it (--plan, --confirm, or an interactive run
+// with a granted reader; ADR 0024 M3b.8, N1) a 403 is the plan's read error,
+// once, as the reader's, its remedy once.
 func TestAnAppsFailedReadIsUnknownExceptAPlansRefusal(t *testing.T) {
 	m, err := parseTestManifest(twoAppManifest)
 	if err != nil {
@@ -839,20 +865,18 @@ func TestAnAppsFailedReadIsUnknownExceptAPlansRefusal(t *testing.T) {
 	deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128)})
 	f.deployErrs = map[string]error{"my-platform/web": refused}
 
-	apps, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, consentNone, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
+	apps, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, kube.Writer, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if apps[0].state() != "" || apps[1].state() != plan.ResetUnknown || apps[1].kind() != kindForbidden || !apps[1].restarts() {
 		t.Errorf("states %q (%v) and %q (%v), want no reset and unknown (forbidden)", apps[0].state(), apps[0].Err, apps[1].state(), apps[1].Err)
 	}
-	for _, mode := range []consentMode{consentPlan, consentConfirm} {
-		_, err := readApps(context.Background(), f, "my-platform", *m, limitState{}, mode, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
-		var reader *readerPhaseError
-		if !errors.As(err, &reader) || !errors.Is(err, tkube.ErrForbidden) ||
-			strings.Count(err.Error(), "run 'farcast reader grant p43'") != 1 {
-			t.Errorf("mode %d: err = %v, want the reader's 403, its remedy once", mode, err)
-		}
+	_, err = readApps(context.Background(), f, "my-platform", *m, limitState{}, kube.Reader, withFallbackRoutes(&config.InstanceMetadata{Name: "p43"}))
+	var reader *readerPhaseError
+	if !errors.As(err, &reader) || !errors.Is(err, tkube.ErrForbidden) ||
+		strings.Count(err.Error(), "run 'farcast reader grant p43'") != 1 {
+		t.Errorf("as the reader: err = %v, want the reader's 403, its remedy once", err)
 	}
 }
 

@@ -97,6 +97,14 @@ func (c *toolchainCommand) Run(ctx context.Context, env *Env, args []string) err
 	if meta.Registry == nil || meta.Registry.Prefix == "" {
 		return fmt.Errorf("instance %q has no image registry recorded; run 'farcast connect %s' first", name, name)
 	}
+	// The mirror pushes with a registry credential the installer's key
+	// mints, so a record whose writer is on any other route is refused now,
+	// in googleAPIRefused's words, before an image is resolved or anything
+	// is sent (ADR 0024 M3b.8; on the certificate route from M3b.9). The
+	// ensure below checks it again.
+	if err := googleAPIRefused(name, meta); err != nil {
+		return err
+	}
 
 	b := c.newBuilder(func(msg string) { fprintf(env.Err, "  %s\n", msg) })
 

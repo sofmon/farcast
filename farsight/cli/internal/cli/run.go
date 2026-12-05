@@ -45,8 +45,9 @@ const rolloutTimeout = 5 * time.Minute
 // namespace's other workloads (lister); farcast-system's uid, which the
 // plan binds as its target; and the builder's ServiceAccount, whose uid the
 // push grant names (serviceAccountReader, design §33 A33-18). Under
-// --confirm it is the instance's reader; an interactive or --yes run passes
-// the writer it opened.
+// --confirm and in a terminal (ADR 0024 M3b.8, N1) it is the instance's
+// reader; a --yes run, and an interactive one on an instance with no reader
+// route, pass the writer they opened.
 type runPlanReader interface {
 	fetchReader
 	liveReader
@@ -85,9 +86,11 @@ type runCommand struct {
 	// Seams, overridable in tests.
 	newCluster func(clusterRef) (runCluster, error)
 	// newPlanReader opens what the deploy plan reads the cluster through
-	// under --confirm: the instance's reader (A23-20), openReaderDefault when
-	// unset, and never the writer. An interactive or --yes run reads through
-	// the writer it opened instead (design §7.3).
+	// under --confirm and in a terminal (ADR 0024 M3b.8, N1): the
+	// instance's reader (A23-20), openReaderDefault when unset, and never
+	// the writer. A --yes run, and an interactive one on an instance with no
+	// reader route, read through the writer they opened instead (design
+	// §7.3).
 	newPlanReader func(clusterRef) (runPlanReader, error)
 	// openProvider opens the cloud provider the deploy plan reads the
 	// project number and the repository's IAM policy through, as the
@@ -156,14 +159,32 @@ the reader's leaf certificate, then IAM Credentials' generateAccessToken,
 before the API server; opening the reader's keys may renew its leaf in this
 machine's identity store, which changes nothing in the cloud or the cluster.
 Unless the writer is on the Google-made-key route, the deploy plan's reads
-with the installer's key are refused, having read the cluster; with the
-writer on the certificate route, until M3b.11, where the reader makes them.
+with the installer's key are refused, and so is every run that would make
+them (below); with the writer on the certificate route, until M3b.11, where
+the reader makes them.
 --confirm with the deploy plan's digest computes that plan again and deploys
 exactly it, asking nothing; it refuses, having written nothing, if anything
 the plan binds has changed, and, once the builds are written, if the ledger,
 an application, the egress policy or the key pin moved while they ran. A
 deploy digest is good while the fetch Job it read exists: 15 minutes after it
 finishes.
+
+In a terminal, without --plan, --confirm or --yes, it shows the read's plan
+and asks before the read bills; the writer opens only after that yes, and
+applies the read. With a reader route the instance's reader, which 'farcast
+reader grant' must have verified, reads the builder's ServiceAccount before
+that question, and the deploy plan from the read; the review then asks
+again before anything is built, and the deploy refuses if the writer reached
+another cluster than the one the plan read. On an instance with no reader
+route the question says the cluster was not read, and the writer reads both
+after the first yes. Without a terminal it is refused before anything is
+opened. --yes is the writer's consent: it opens the writer first, applies
+the read and reads as the writer. Unless the writer is on the
+Google-made-key route, every run but --plan is refused before anything is
+opened or fetched: the deploy plan's Google calls are made on the
+certificate route from M3b.9 to M3b.11.
+
+` + writerUsage + `
 
 The instance does the reading and the building. It clones the repository
 itself, so this works the same from a laptop that has never seen the source as
@@ -224,8 +245,8 @@ func (c *runCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.manifestPath, "manifest", "", "path of the manifest within the repository (default ./farcast)")
 	fs.StringVar(&c.fetcherImage, "fetcher-image", "", "digest-pinned image with git in it")
 	fs.StringVar(&c.builderImage, "builder-image", "", "digest-pinned Kaniko image")
-	fs.BoolVar(&c.assumeYes, "yes", false, "show the review but do not ask")
-	fs.BoolVar(&c.assumeYes, "y", false, "show the review but do not ask")
+	fs.BoolVar(&c.assumeYes, "yes", false, "the writer's consent: show the review but do not ask")
+	fs.BoolVar(&c.assumeYes, "y", false, "the writer's consent: show the review but do not ask")
 	fs.BoolVar(&c.replaceRepository, "replace-repository", false,
 		"deploy into a namespace this machine recorded under another repository, replacing it")
 	c.consent.register(fs)
@@ -289,19 +310,13 @@ const msgRunYes = "running a repository builds and deploys code this machine has
 
 // msgRunNeedsReader is run's refusal under --confirm, of either plan, when
 // the instance has no reader 'reader grant' has verified (design §9.4,
-// A23-21): the instance, the reader's state as 'instances' prints it, and
-// what to do from that state (readerRemedy). The deploy plan is computed as
-// the reader, so --confirm needs one whichever digest it is given; --plan,
-// which prints the fetch plan and reads no cluster, does not. Where this
-// machine does not open the writer (ADR 0024 M3b.7, writerOpensHere: every
-// writer route but the Google-made-key route) it is msgRunNeedsReaderOnly,
-// which offers no run in a terminal: that run opens the writer, which
-// refuses.
-const (
-	msgRunNeedsReader = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s, " +
-		"or run 'farcast run' in a terminal. Nothing was written."
-	msgRunNeedsReaderOnly = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s. Nothing was written."
-)
+// A23-21): the instance, the reader's state as 'instances' prints it, what
+// to do from that state (readerRemedy), and the clause naming the other
+// runs that get past it, where they do (readerGateClause, ADR 0024 M3b.8).
+// The deploy plan is computed as the reader, so --confirm needs one
+// whichever digest it is given; --plan, which prints the fetch plan and
+// reads no cluster, does not.
+const msgRunNeedsReader = "'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s%s. Nothing was written."
 
 // msgFetchJobGone is --confirm's refusal of a deploy digest when the fetch
 // Job its plan read is not there (A23-47): the fetch plan is now another,
@@ -363,21 +378,33 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 	if err != nil {
 		return err
 	}
-	if blocked != nil && mode == consentNone {
+	if blocked != nil && !planAnswer(mode) {
 		return blocked
 	}
+	// Refused before anything is opened, resolved or fetched (ADR 0024
+	// M3b.8): a run whose deploy plan needs Google calls the record's
+	// writer may not make (until M3b.9 to M3b.11), so no fetch bills that
+	// cannot lead to a deploy, and a run with no terminal and no --yes.
+	if !planAnswer(mode) {
+		if err := googleAPIRefused(name, meta); err != nil {
+			return err
+		}
+	}
+	if mode == consentAsk && !c.interactive(env) {
+		return usagef(msgRunYes)
+	}
 
-	// An interactive or --yes run opens the writer, and reads once as it,
-	// before any toolchain image is resolved or pushed, anything is fetched
-	// or asked (ADR 0023 M2.5, A20-10 and A20-11): an instance this machine
-	// cannot write as is refused with nothing spent, and an endpoint that
-	// refuses the installer's key refuses it before the fetch is applied.
-	// --plan never opens it, and --confirm only after a comparison (A23-23,
-	// A23-47).
+	// A --yes run opens the writer, and reads once as it, before any
+	// toolchain image is resolved or pushed, or anything is fetched (ADR
+	// 0023 M2.5, A20-10 and A20-11): an instance this machine cannot write
+	// as is refused with nothing spent, and an endpoint that refuses the
+	// writer refuses it before the fetch is applied. --plan never opens it,
+	// --confirm only after a comparison (A23-23, A23-47), and an interactive
+	// run only after its first yes (asked).
 	var cl runCluster
 	var uid string
-	if mode == consentNone {
-		if cl, uid, err = openReadyAt(ctx, env, meta, c.newCluster); err != nil {
+	if mode == consentYes {
+		if cl, uid, err = openReadyAt(ctx, env, meta, writerConsent(mode, true), c.newCluster); err != nil {
 			return err
 		}
 	}
@@ -390,6 +417,8 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 		return printPlan(env, fb, c.now())
 	case consentConfirm:
 		return c.confirmed(ctx, env, meta, pf, fb, given)
+	case consentAsk:
+		return c.asked(ctx, env, meta, pf, fb)
 	}
 
 	// 1. The instance reads the manifest and reports what it read.
@@ -403,7 +432,7 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 	// What this deploys, decided once, read as the writer, which may read
 	// every namespace: a block is refused as the error it always was, so a
 	// manifest named like a system namespace stays a usage error (A28-8).
-	p, _, err := c.deployPlan(ctx, env, meta, pf, read, cl, consentNone, uid)
+	p, _, err := c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid)
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 	}
@@ -420,7 +449,137 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 		fprintln(env.Err, "Aborted. Nothing was built and nothing was deployed.")
 		return nil
 	}
-	return c.deploy(ctx, env, meta, cl, p, consentNone)
+	return c.deploy(ctx, env, meta, cl, p, mode)
+}
+
+// msgRunNeedsReaderAsk is an interactive run's refusal when the instance has
+// a reader 'reader grant' has not verified (ADR 0024 M3b.8, N1): its deploy
+// plan is computed as the reader before it asks anything, so it is refused
+// before the fetch question, with nothing opened. The instance, the
+// reader's state, the remedy (readerRemedy) and the --yes clause
+// (readerGateClause).
+const msgRunNeedsReaderAsk = "'farcast run' computes the deploy plan as instance %q's reader before it asks, and that reader's state is %s; %s%s. Nothing was written."
+
+// msgRunFetchQuestion is an interactive run's question before its fetch Job
+// (ADR 0024 M3b.8): the repository. The Job bills, and is written by the
+// writer, which opens only after the yes.
+const msgRunFetchQuestion = "Start the fetch Job for %s (billed per run)?"
+
+// msgRunPushGrantAfterFetch is the line run's record-only summary prints
+// before the fetch question (ADR 0024 M3b.8, N1; askSummary): with no
+// reader route the builder's push grant is read in the deploy plan, after
+// the fetch, and its notice is shown in the deploy review, before the
+// question that builds ("Deploy %q?"), as A33-22 has it. The granted path
+// prints no such line: its push grant is read there too, after the fetch.
+const msgRunPushGrantAfterFetch = "the builder's push grant is read after the fetch; its notice is shown with the deploy review, before 'Deploy?'"
+
+// asked is an interactive run (ADR 0024 M3b.8, N1): its two plans, each
+// before its own question, and the writer opened only after the first yes.
+//
+// On both paths a writer this machine could not open is refused first
+// (writerReadyHere), before the reader's gate, its reads, the summary and
+// the fetch question: one whose recorded endpoint, record or cluster-ca.crt
+// the writer's open refuses, one on a route this machine does not open,
+// and one whose key this machine does not hold, told by a stat. So no
+// question is asked that its yes could not carry out for those reasons; a
+// key present but unusable is found only when the writer opens, after the
+// yes.
+//
+// With a reader route the reader's gate comes next: a reader 'reader
+// grant' has not verified is refused (msgRunNeedsReaderAsk) before anything
+// is opened; a verified one reads the builder's ServiceAccount, as
+// --confirm's reader does, before the fetch bills. Then the fetch plan,
+// which the record alone gives, is printed, and its question asked
+// (msgRunFetchQuestion); the writer opens after the yes (ConsentAnswered),
+// its preflight reading farcast-system's uid, and applies the fetch Job.
+// The read, and the deploy plan from it, are the reader's; then the review,
+// and "Deploy %q?". After that yes the uid the writer read is compared with
+// the plan's, so the deploy writes to the cluster the plan read, in an
+// interactive run's words.
+//
+// On an instance with no reader route (askSummary) the fetch plan is
+// printed with the line that says the cluster was not read and the one
+// that says when the push grant is read (msgRunPushGrantAfterFetch),
+// asked, and after the yes the writer reads the fetch and makes the deploy
+// plan, which its review shows and the second question asks; nothing is
+// compared.
+func (c *runCommand) asked(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, fb plan.Bound) error {
+	if err := writerReadyHere(env, meta); err != nil {
+		return err
+	}
+	summary := askSummary(meta)
+	var rd runPlanReader
+	if !summary {
+		if err := runReaderGate(env.ConfigDir, meta, consentAsk); err != nil {
+			return err
+		}
+		var err error
+		if rd, err = c.newPlanReader(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}); err != nil {
+			return err
+		}
+		if _, err := readServiceAccountUID(ctx, rd, kube.Reader, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
+			return fmt.Errorf("%w Nothing was written.", err)
+		}
+		printFacts(env.Err, meta.Name, fb.Facts)
+	} else {
+		saySummary(env, meta, fb.Facts)
+		fprintln(env.Err, msgRunPushGrantAfterFetch)
+	}
+	ok, err := newPrompter(env.In, env.Err).yesNo(fmt.Sprintf(msgRunFetchQuestion, terminalText(pf.cfg.Repo)))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted. Nothing was fetched, built or deployed.")
+		return nil
+	}
+
+	// 1. The writer, after the yes, and the instance reads the manifest.
+	cl, uid, err := openReadyAt(ctx, env, meta, writerConsent(consentAsk, true), c.newCluster)
+	if err != nil {
+		return err
+	}
+	if err := applyFetch(ctx, env, cl, pf.cfg); err != nil {
+		return err
+	}
+	var p preparedDeploy
+	var db plan.Bound
+	if summary {
+		read, err := readFetch(ctx, env, cl, pf.cfg)
+		if err != nil {
+			return err
+		}
+		if p, _, err = c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid); err != nil {
+			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
+		}
+	} else {
+		read, err := readFetch(ctx, env, rd, pf.cfg)
+		if err != nil {
+			return planRead(kube.Reader, err, meta)
+		}
+		if p, db, err = c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, ""); err != nil {
+			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
+		}
+	}
+	if p.blocked != nil {
+		return p.blocked
+	}
+
+	// 2. The operator sees what it declares, and decides.
+	ok, err = c.confirm(env, p.review(meta))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted. Nothing was built and nothing was deployed.")
+		return nil
+	}
+	if !summary {
+		if err := confirmedCluster(consentAsk, meta, db, uid); err != nil {
+			return err
+		}
+	}
+	return c.deploy(ctx, env, meta, cl, p, consentAsk)
 }
 
 // confirmed is run under --confirm (ADR 0023 M2.6d, A23-47, A28-8). given is
@@ -438,6 +597,13 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 // writer opened only after the comparison and its cluster checked to be the
 // one the plan read.
 func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, fb plan.Bound, given string) error {
+	// Before anything is opened, whichever plan's digest was given (ADR 0024
+	// M3b.8): a deploy plan that needs Google calls the record's writer may
+	// not make is refused before the fetch bills, and before the reader
+	// reads the fetch Job a deploy digest names.
+	if err := googleAPIRefused(meta.Name, meta); err != nil {
+		return err
+	}
 	reader := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
 	if given == pf.digest {
 		if err := confirmPlan(fb, given); err != nil {
@@ -453,10 +619,10 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		// The deploy plan reads the builder's ServiceAccount as the
 		// reader; a reader that may not is refused now, before the fetch
 		// Job bills, not after it (design §33, A33-22, OQ-C).
-		if _, err := readServiceAccountUID(ctx, rd, consentConfirm, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
+		if _, err := readServiceAccountUID(ctx, rd, kube.Reader, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
 			return fmt.Errorf("%w Nothing was written.", err)
 		}
-		cl, err := openConfirmed(ctx, env, meta, fb, c.newCluster)
+		cl, err := openConfirmed(ctx, env, meta, fb, consentConfirm, writerConsent(consentConfirm, true), c.newCluster)
 		if err != nil {
 			return err
 		}
@@ -465,11 +631,11 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		}
 		read, err := readFetch(ctx, env, rd, pf.cfg)
 		if err != nil {
-			return planRead(consentConfirm, err, meta)
+			return planRead(kube.Reader, err, meta)
 		}
 		// The deploy plan is what --confirm <fetch digest> prints. Its
 		// notices are facts in it, printed by nothing else (A28-8).
-		_, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, consentConfirm, "")
+		_, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "")
 		if err != nil {
 			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 		}
@@ -490,15 +656,15 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	}
 	job := pf.cfg.Job()
 	if _, found, err := rd.JobState(ctx, pfetch.Namespace, job); err != nil {
-		return planRead(consentConfirm, fmt.Errorf("read the fetch Job %s/%s: %w", pfetch.Namespace, job, err), meta)
+		return planRead(kube.Reader, fmt.Errorf("read the fetch Job %s/%s: %w", pfetch.Namespace, job, err), meta)
 	} else if !found {
 		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgFetchJobGone, pfetch.TTLSeconds/60))
 	}
 	read, err := readFetch(ctx, env, rd, pf.cfg)
 	if err != nil {
-		return planRead(consentConfirm, err, meta)
+		return planRead(kube.Reader, err, meta)
 	}
-	p, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, consentConfirm, "")
+	p, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "")
 	if err != nil {
 		return err
 	}
@@ -510,7 +676,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	for _, line := range p.notices {
 		fprintln(env.Err, line)
 	}
-	cl, err := openConfirmed(ctx, env, meta, db, c.newCluster)
+	cl, err := openConfirmed(ctx, env, meta, db, consentConfirm, writerConsent(consentConfirm, true), c.newCluster)
 	if err != nil {
 		return err
 	}
@@ -525,15 +691,23 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 // store's open and the reader role's RoleState, stat-only, and never
 // OpenForRead (certificateReaderState), so it opens no key.
 func requireRunReader(dir config.Dir, meta *config.InstanceMetadata) error {
+	return runReaderGate(dir, meta, consentConfirm)
+}
+
+// runReaderGate is requireRunReader under --confirm (m consentConfirm),
+// and, in an interactive run's words (msgRunNeedsReaderAsk), the reader gate
+// of an interactive run's deploy plan (ADR 0024 M3b.8, N1), which an
+// instance with no reader route does not reach (askSummary).
+func runReaderGate(dir config.Dir, meta *config.InstanceMetadata, m consentMode) error {
 	state, err := ungrantedReader(dir, meta)
 	if err != nil || state == "" {
 		return err
 	}
-	msg := msgRunNeedsReaderOnly
-	if writerOpensHere(meta) {
-		msg = msgRunNeedsReader
+	shown, remedy := strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta)
+	if m == consentAsk {
+		return refuse(errCredentialMissing, msgRunNeedsReaderAsk, meta.Name, shown, remedy, readerGateClause("run", meta, false))
 	}
-	return refuse(errCredentialMissing, msg, meta.Name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta))
+	return refuse(errCredentialMissing, msgRunNeedsReader, meta.Name, shown, remedy, readerGateClause("run", meta, true))
 }
 
 // options are run's behaviour flags as both its plans bind them (A23-28,
@@ -651,6 +825,7 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 		}}
 		b.Facts = append([]plan.Fact{pf.fact, cost, toolchainImageFact(meta, fetcherKind, fetcher, fetcherSource)}, writes...)
 	}
+	b = withIdentityRoute(b, meta)
 	digest, err := boundDigest(b)
 	if err != nil {
 		return pf, plan.Bound{}, err
@@ -661,15 +836,12 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 
 // msgUnmeteredNamespace is the deploy plan's block of a target namespace
 // that exists and is not metered (design §5.4, P3): the reader is bound
-// only where the kernel meters, so it could read nothing there. 'kernel
-// meter' opens the writer, so where this machine does not open it
-// (writerOpensHere, ADR 0024 M3b.7) the block is msgUnmeteredNamespaceOnly,
-// which says what it does and when (writerStep) instead of naming it as a
-// step to run.
-const (
-	msgUnmeteredNamespace     = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
-	msgUnmeteredNamespaceOnly = "namespace %q exists and is not metered, so its reader cannot read it; 'farcast kernel meter %s %s' meters it%s"
-)
+// only where the kernel meters, so it could read nothing there. It names
+// 'kernel meter', which opens the writer, as a step to run: since ADR 0024
+// M3b.8 run's deploy plan is computed only where the record's writer is on
+// the Google-made-key route (googleAPIRefused refuses every other run
+// first), and this machine opens the writer there (writerOpensHere).
+const msgUnmeteredNamespace = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
 
 // msgRunHandOver is the notice of a deploy plan that hands new scopes to the
 // keyholder (design §9.4).
@@ -726,6 +898,12 @@ type preparedDeploy struct {
 	// blocked is the plan's block as the error it was found as, for an
 	// interactive or --yes run (A28-8).
 	blocked error
+	// readAs is who made the plan's reads: the reader under --plan,
+	// --confirm and an interactive run with a granted reader, whose plan
+	// was shown before its question; the writer under --yes and on the
+	// summary path (ADR 0024 M3b.8). What the deploy finds changed after
+	// the plan is refused in the words of who was shown it (answeredIn).
+	readAs kube.Identity
 }
 
 // review is what an interactive or --yes run shows before it is asked.
@@ -788,23 +966,24 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 
 // deployPlan is run's deploy plan, stage deploy (design §9.4, §5.4, A23-47,
 // A28-1, A28-8): what the manifest read reports, deployed. rd is what it
-// reads the cluster through — the reader under --confirm, its errors the
-// reader's (planRead), and in an interactive or --yes run the writer — and m
-// the run's answer. writerUID is the uid of farcast-system the writer's
-// preflight read, which an interactive or --yes run binds rather than read
-// it again; under --confirm it is read through rd.
+// reads the cluster through, as — the reader under --confirm and in a
+// terminal (ADR 0024 M3b.8, N1), its errors the reader's (planRead), and
+// under --yes and on the summary path the writer. writerUID is the uid of
+// farcast-system the writer's preflight read, which a plan read as the
+// writer binds rather than read it again; as the reader it is read through
+// rd.
 //
 // Its blocks (A23-18), each ending the computation with nothing more read: a
 // manifest that does not parse; one whose name is no namespace run deploys
 // into, or one this machine recorded under another repository; no CA key on
-// this machine while storage is wired (A28-9), in every mode; and, under
-// --plan and --confirm only, a target namespace that exists and is not
-// metered, which the reader could not read (P3), and a key pin decidePin
-// refuses. Then it reads the kernel's ledger, the namespaces, each
-// application's Deployment and the namespace's other workloads where the
-// namespace exists (and nothing in one that does not), the egress policy at
-// its resourceVersion, and, under --plan and --confirm, the key pin when the
-// deploy mints a scope. It reads keys.yaml's ids and times and the CA
+// this machine while storage is wired (A28-9), in every mode; and, read as
+// the reader only (--confirm, and a terminal: ADR 0024 M3b.8), a target
+// namespace that exists and is not metered, which the reader could not read
+// (P3), and a key pin decidePin refuses. Then it reads the kernel's ledger,
+// the namespaces, each application's Deployment and the namespace's other
+// workloads where the namespace exists (and nothing in one that does not),
+// the egress policy at its resourceVersion, and, read as the reader, the
+// key pin when the deploy mints a scope. It reads keys.yaml's ids and times and the CA
 // certificate, never a key (A23-25), and mints nothing: every secret it
 // renders is a placeholder (A23-30).
 //
@@ -818,14 +997,14 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 // every document it would write, in the order it writes them; the key pin;
 // what it resets of what runs now; and its notices, the push grant's last.
 func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, read fetched,
-	rd runPlanReader, m consentMode, writerUID string) (preparedDeploy, plan.Bound, error) {
+	rd runPlanReader, as kube.Identity, writerUID string) (preparedDeploy, plan.Bound, error) {
 	name := meta.Name
-	p := preparedDeploy{repo: pf.cfg.Repo, read: read, fetcher: pf.cfg.Fetcher, builder: pf.builder}
+	p := preparedDeploy{repo: pf.cfg.Repo, read: read, fetcher: pf.cfg.Fetcher, builder: pf.builder, readAs: as}
 	uid := writerUID
-	if m != consentNone {
+	if as == kube.Reader {
 		var err error
 		if uid, err = rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace); err != nil {
-			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
+			return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 		}
 	}
 	b := newBound("run", meta, "reader", uid)
@@ -872,19 +1051,16 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	// What this deploy resets of what runs now, and whether the instance's
 	// spending is at its limit (ADR 0023 Choices 6, P1; A28-1).
 	p.live.Limit = readLimit(ctx, rd, c.now())
-	if p.live.NamespaceExists, err = namespaceExists(ctx, rd, ns, m, meta); err != nil {
+	if p.live.NamespaceExists, err = namespaceExists(ctx, rd, ns, as, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	if p.live.NamespaceExists && m != consentNone && !meteredNamespace(meta, ns) {
-		if !writerOpensHere(meta) {
-			return blocked(withKind(kindForbidden, fmt.Errorf(msgUnmeteredNamespaceOnly, ns, name, ns, writerStep(meta))))
-		}
+	if p.live.NamespaceExists && as == kube.Reader && !meteredNamespace(meta, ns) {
 		return blocked(withKind(kindForbidden, fmt.Errorf(msgUnmeteredNamespace, ns, name, ns)))
 	}
-	if p.live.Apps, err = liveApps(ctx, rd, ns, p.m, p.live.Limit, p.live.NamespaceExists, m, meta); err != nil {
+	if p.live.Apps, err = liveApps(ctx, rd, ns, p.m, p.live.Limit, p.live.NamespaceExists, as, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, m, meta)
+	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, as, meta)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -894,7 +1070,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	// document carries and its write binds (A30-40).
 	existing, rv, err := readEgressPolicyAt(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, meta)
+		return p, plan.Bound{}, planRead(as, err, meta)
 	}
 	p.policyRV = rv
 	doc, credentials, err := egressPolicy(existing, ns, p.m, placeholderCredential)
@@ -955,12 +1131,13 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 			return p, plan.Bound{}, fmt.Errorf("read the instance CA so applications can verify the key holder: %w", err)
 		}
 		issue = placeholderAppLeaf
-		// An interactive or --yes run reads no pin here: it raises it with
-		// its loop, as it always has (A28-8).
-		if m != consentNone && len(p.newScopes) > 0 {
+		// A plan read as the writer reads no pin here: a --yes run, and
+		// an interactive one on the summary path, raise it with the loop,
+		// as an interactive run always did (A28-8).
+		if as == kube.Reader && len(p.newScopes) > 0 {
 			cur, present, pinRV, invalid, err := readPin(ctx, rd)
 			if err != nil {
-				return p, plan.Bound{}, planRead(m, err, meta)
+				return p, plan.Bound{}, planRead(as, err, meta)
 			}
 			p.pin = runPinPlan{cur: cur, present: present, invalid: invalid}
 			dec, err := decidePin(cur, present, pinRV, invalid, lists, false, false)
@@ -1020,7 +1197,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 
 	// The push grant, after every block (A33-22): the builder's uid, then
 	// the installer key's reads.
-	builderUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+	builderUID, err := readServiceAccountUID(ctx, rd, as, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -1069,7 +1246,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		facts = append(facts, noticeFact(line))
 	}
 	b.Facts = facts
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // planBuilds renders each application's build, pinned to the commit that
@@ -1156,14 +1333,14 @@ func meteredNamespace(meta *config.InstanceMetadata, ns string) bool {
 // StatefulSets, each as <kind>/<name>, sorted. In a namespace that does not
 // exist it reads nothing, and there are none (§5.4). A failed list is an
 // error, never "none" (A28-6).
-func otherWorkloads(ctx context.Context, rd lister, ns string, m parser.Manifest, exists bool, mode consentMode, meta *config.InstanceMetadata) ([]string, error) {
+func otherWorkloads(ctx context.Context, rd lister, ns string, m parser.Manifest, exists bool, as kube.Identity, meta *config.InstanceMetadata) ([]string, error) {
 	out := []string{}
 	if !exists {
 		return out, nil
 	}
 	listed, err := rd.Workloads(ctx, ns)
 	if err != nil {
-		return nil, planRead(mode, fmt.Errorf("list the workloads in %q: %w", ns, err), meta)
+		return nil, planRead(as, fmt.Errorf("list the workloads in %q: %w", ns, err), meta)
 	}
 	declared := make(map[string]bool, len(m.Apps))
 	for _, a := range m.Apps {
@@ -1229,7 +1406,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 	// is written (A23-2): the gate applies again to what is true now, and
 	// under --confirm what the plan said must still be so.
 	if m == consentConfirm {
-		if err := c.recheckPlanned(ctx, env, cl, meta, p); err != nil {
+		if err := c.recheckPlanned(ctx, env, cl, meta, p, m); err != nil {
 			return err
 		}
 	} else if ok, err := c.recheck(ctx, env, cl, meta, p.review(meta)); err != nil || !ok {
@@ -1275,7 +1452,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 	// this merge: the precondition sees neither.
 	if err := cl.ApplyAt(ctx, policyManifest, rv); err != nil {
 		if errors.Is(err, tkube.ErrConflict) {
-			return changedAfterPlan(m, msgPolicyChangedSince)
+			return changedAfterPlan(answeredIn(m, p.readAs == kube.Reader), msgPolicyChangedSince)
 		}
 		return fmt.Errorf("write the egress policy: %w", err)
 	}
@@ -1312,7 +1489,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 			pp.ids = ids
 			planned = &pp
 		}
-		if err := c.handScopesToTheKeyholder(ctx, env, meta, minted, cl, planned); err != nil {
+		if err := c.handScopesToTheKeyholder(ctx, env, meta, minted, cl, writerConsent(m, true), planned); err != nil {
 			return err
 		}
 	}
@@ -1359,8 +1536,8 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 // said it did; and the key pin, when the plan writes it, must be at the
 // resourceVersion the plan read. Otherwise it refuses, plan_changed, with
 // only the builds written.
-func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster, meta *config.InstanceMetadata, p preparedDeploy) error {
-	now, err := readLive(ctx, cl, p.namespace, p.m, c.now(), consentNone, meta)
+func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster, meta *config.InstanceMetadata, p preparedDeploy, m consentMode) error {
+	now, err := readLive(ctx, cl, p.namespace, p.m, c.now(), kube.Writer, meta)
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}
@@ -1371,21 +1548,21 @@ func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster
 		}
 	}
 	if len(changed) > 0 {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgAppsChanged, strings.Join(changed, ", ")))
+		return changedAfterPlan(m, fmt.Sprintf(msgAppsChanged, strings.Join(changed, ", ")))
 	}
 	if now.Limit.Reached && !p.live.Limit.Reached {
-		return changedAfterPlan(consentConfirm, msgLimitReachedSince)
+		return changedAfterPlan(m, msgLimitReachedSince)
 	}
 	if !p.pin.writes {
 		return nil
 	}
-	ps, err := pinStoreFor(c.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err}, cl)
+	ps, err := pinStoreFor(c.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(m, true)}, cl)
 	if err != nil {
 		return fmt.Errorf("the key pin could not be reached: %w; %s", err, msgBuildsWrittenClause)
 	}
 	if err := checkPlannedPin(ctx, ps, p.pin.dec); err != nil {
 		if kindOf(err) == kindPlanChanged {
-			return changedAfterPlan(consentConfirm, msgPinChangedSince)
+			return changedAfterPlan(m, msgPinChangedSince)
 		}
 		return fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}
@@ -1691,10 +1868,10 @@ func tenantList(namespace string, apps []string) string {
 // raises it with. A pin that changed since the plan was made stops the
 // hand-over before any push: the error is kept in *failed, which the caller
 // owns, and returned.
-func (c *runCommand) pinScopes(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, cl any,
+func (c *runCommand) pinScopes(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, cl any, consent roleConsent,
 	planned *runPinPlan, failed *error) func(sealStateClient) error {
 	return func(client sealStateClient) error {
-		if err := c.raiseScopePin(ctx, env, meta, keys, client, cl, planned); err != nil {
+		if err := c.raiseScopePin(ctx, env, meta, keys, client, cl, consent, planned); err != nil {
 			*failed = err
 			return err
 		}
@@ -1707,8 +1884,8 @@ func (c *runCommand) pinScopes(ctx context.Context, env *Env, meta *config.Insta
 // deploy, but one: under --confirm a pin that is not the one planned is
 // plan_changed, returned with nothing written over it.
 func (c *runCommand) raiseScopePin(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, client sealStateClient, cl any,
-	planned *runPinPlan) error {
-	ps, err := pinStoreFor(c.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err}, cl)
+	consent roleConsent, planned *runPinPlan) error {
+	ps, err := pinStoreFor(c.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: consent}, cl)
 	var w pinWrite
 	switch {
 	case err != nil:
@@ -1731,7 +1908,7 @@ func (c *runCommand) raiseScopePin(ctx context.Context, env *Env, meta *config.I
 	case !w.Changed:
 		return nil
 	}
-	for _, row := range raisePins(ctx, client, replicaCount(meta), w.Pin, false, meta.Name, heldKeys(keys)) {
+	for _, row := range raisePins(ctx, client, replicaCount(meta), w.Pin, false, meta, heldKeys(keys)) {
 		if !row.Raised {
 			fprintf(env.Err, "warning: keyholder replica %d %s\n", row.Ordinal, row.Note)
 		}
@@ -1791,7 +1968,7 @@ func refuseSharedAppScope(instance string, k datasphere.Keyring) error {
 // the plan was made stops the hand-over before any push and is returned,
 // plan_changed, before the workloads are applied (A23-48, A28-10).
 func (c *runCommand) handScopesToTheKeyholder(ctx context.Context, env *Env, meta *config.InstanceMetadata, minted []string, cl any,
-	planned *runPinPlan) error {
+	consent roleConsent, planned *runPinPlan) error {
 	apps := strings.Join(minted, ", ")
 	keys, err := keyringOf(env, meta.Name)
 	if err != nil {
@@ -1803,7 +1980,7 @@ func (c *runCommand) handScopesToTheKeyholder(ctx context.Context, env *Env, met
 	}
 	var failed error
 	res := handOverKeys(ctx, env, meta, keyholderOpener(c.newKeyholder), keys,
-		handOverOptions{beforePush: c.pinScopes(ctx, env, meta, keys, cl, planned, &failed)})
+		handOverOptions{beforePush: c.pinScopes(ctx, env, meta, keys, cl, consent, planned, &failed)})
 	if failed != nil {
 		return changedAfterPlan(consentConfirm, msgPinChangedAtHandOver)
 	}
@@ -2042,7 +2219,7 @@ func (c *runCommand) confirm(env *Env, rev review) (bool, error) {
 // when an application it may restart was not one at the review: it is told
 // which, and false is a decline. Otherwise nothing is asked again.
 func (c *runCommand) recheck(ctx context.Context, env *Env, cl liveReader, meta *config.InstanceMetadata, rev review) (bool, error) {
-	now, err := readLive(ctx, cl, rev.Namespace, rev.Manifest, c.now(), consentNone, meta)
+	now, err := readLive(ctx, cl, rev.Namespace, rev.Manifest, c.now(), kube.Writer, meta)
 	if err != nil {
 		return false, fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}

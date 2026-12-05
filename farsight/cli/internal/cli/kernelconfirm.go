@@ -51,7 +51,7 @@ func (*kernelConfirmCommand) Synopsis() string {
 
 func (*kernelConfirmCommand) Usage() string {
 	return strings.TrimSpace(`
-Usage: farcast kernel confirm <instance> --amount <n> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--plan | --confirm <digest>]
+Usage: farcast kernel confirm <instance> --amount <n> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [-y] [--plan | --confirm <digest>]
 
 Tell the kernel what the cloud provider actually charged for a window that has
 closed.
@@ -78,9 +78,29 @@ digest, and refuses, having written nothing, if anything the plan binds has
 changed since. A plan made on one UTC day is not the next day's: its window's
 default end and its date both move, so it is made again.
 
-The command asks nothing, so --yes is unused. It is accepted so scripts can
-pass it uniformly, except beside --plan or --confirm, which are answers too.`)
+In a terminal it asks before it records anything, and opens the instance's
+writer only after the yes. --yes is the writer's consent, given up front: a
+scheduled run, such as a daily push from cron, passes --yes. With neither a
+terminal nor an answer it is refused. An empty window asks nothing and is no
+error, so a daily push that runs twice stays quiet.
+
+The writer applies as the route the instance's record names: on fallback 3
+the installer's key in credentials.yaml (the key 'farcast install
+--credentials' stored); on the certificate route this machine's writer
+certificate, an mTLS exchange at Google's STS and then generateAccessToken
+as the writer's account. Opening it on the certificate route may renew its
+leaf on this machine.`)
 }
+
+// The texts of kernel confirm's question (ADR 0024 M3b.8): the writer opens
+// only after a consent, and kernel confirm asked none before.
+const (
+	// msgKernelConfirmYes is the refusal with no terminal and no answer.
+	msgKernelConfirmYes = "'farcast kernel confirm' needs a terminal to confirm, or --yes" + consentSuffix
+	// msgConfirmQuestion is the question, from the plan: the amount with
+	// its currency, the instance, and the window as from..to.
+	msgConfirmQuestion = "Record %s as instance %q's confirmed spending for %s?"
+)
 
 func (c *kernelConfirmCommand) SetFlags(fs *flag.FlagSet) {
 	fs.Func("amount", "what the provider charged for the window (required)", func(v string) error {
@@ -93,7 +113,7 @@ func (c *kernelConfirmCommand) SetFlags(fs *flag.FlagSet) {
 	})
 	fs.StringVar(&c.from, "from", "", "window start, YYYY-MM-DD (default: where the last push ended)")
 	fs.StringVar(&c.to, "to", "", "window end, YYYY-MM-DD exclusive (default: today, UTC)")
-	c.deployer.setYesFlag(fs, yesUnusedUsage)
+	c.deployer.setYesFlag(fs, "the writer's consent: skip the question, as a scheduled push does")
 	c.deployer.consent.register(fs)
 }
 
@@ -180,13 +200,37 @@ func (c *kernelConfirmCommand) Run(ctx context.Context, env *Env, args []string)
 		// exactly the right thing.
 		return env.Printer.Print(confirmResult{Instance: name, Confirmed: false})
 	}
+	// A writer this machine could not open is refused in the words its open
+	// would give (writerReadyHere: the recorded endpoint, the record and
+	// cluster-ca.crt as the writer's open checks them, the writer's route,
+	// and, by a stat, its key), before the question and before anything is
+	// opened (ADR 0024 M3b.8): its yes could not be carried out. The empty
+	// window above opens no writer, and is not refused.
+	if !planAnswer(mode) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
+	// The question, from the plan, before anything of the writer is opened
+	// (ADR 0024 M3b.8). --yes and --confirm are their own answers.
+	if mode == consentAsk {
+		ok, err := c.ask(env, name, meta, p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return nil
+		}
+	}
 
-	// The writer is opened before the record changes (ADR 0023 M2.5,
-	// A20-10): opening sends nothing, so an instance this machine cannot
-	// write as is refused with its record as it was, and never left holding
-	// a confirmation the cluster never got, which the next push would skip.
-	// Under --confirm it opens only after the comparison.
-	cl, err := c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
+	// The writer is opened only after the consent, and before the record
+	// changes (ADR 0023 M2.5, A20-10): opening sends nothing, so an instance
+	// this machine cannot write as is refused with its record as it was, and
+	// never left holding a confirmation the cluster never got, which the
+	// next push would skip. Under --confirm it opens only after the
+	// comparison.
+	cl, err := c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(mode, true)})
 	if err != nil {
 		return err
 	}
@@ -217,6 +261,17 @@ func (c *kernelConfirmCommand) Run(ctx context.Context, env *Env, args []string)
 		From: p.from, To: p.to, Amount: c.amount,
 		Currency: meta.CostLimit.Currency, Windows: len(p.kept),
 	})
+}
+
+// ask is kernel confirm's question in a terminal (ADR 0024 M3b.8), phrased
+// from the plan p: the amount in the instance's currency, and the window.
+// With no terminal it is msgKernelConfirmYes.
+func (c *kernelConfirmCommand) ask(env *Env, name string, meta *config.InstanceMetadata, p preparedKernelConfirm) (bool, error) {
+	if !isInteractive(env) {
+		return false, usagef(msgKernelConfirmYes)
+	}
+	window := p.from.Format(time.DateOnly) + ".." + p.to.Format(time.DateOnly)
+	return newPrompter(env.In, env.Err).yesNo(fmt.Sprintf(msgConfirmQuestion, money(meta.CostLimit.Currency, cents(c.amount)), name, window))
 }
 
 // preparedKernelConfirm is every decision kernel confirm executes, made once
@@ -272,7 +327,7 @@ func (c *kernelConfirmCommand) plan(_ context.Context, _ *Env, meta *config.Inst
 			return p, plan.Bound{}, err
 		}
 		b.Facts = []plan.Fact{confirmation, noticeFact(fmt.Sprintf(msgNothingToConfirm, from, to))}
-		return p, b, nil
+		return p, withIdentityRoute(b, meta), nil
 	}
 	if p.from.Before(periodStart) || p.to.After(periodEnd) {
 		return p, plan.Bound{}, usagef("the window %s..%s falls outside the current %s period (%s..%s); the kernel only accounts for the period it is in",
@@ -296,7 +351,7 @@ func (c *kernelConfirmCommand) plan(_ context.Context, _ *Env, meta *config.Inst
 		return p, plan.Bound{}, err
 	}
 	b.Facts = append([]plan.Fact{confirmation}, writes...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // confirmationWindows is ks, the windows instance name records, as a plan

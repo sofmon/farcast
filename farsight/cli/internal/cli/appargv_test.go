@@ -55,7 +55,14 @@ func filled(argv []string, config, instance string) []string {
 func TestTheAppsArgvIsTheCLIs(t *testing.T) {
 	argv := appArgv(t)
 	dir := vectorConfigDir(t)
-	installedInstance(t, dir, "atlas") // no cluster endpoint and no reader recorded
+	// No cluster endpoint and no reader recorded: installedInstance records
+	// the endpoint install records (since ADR 0024 M3b.8, fix round 4), so
+	// it is cleared here.
+	meta := installedInstance(t, dir, "atlas")
+	meta.Endpoint = ""
+	if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
+		t.Fatal(err)
+	}
 
 	runApp := func(t *testing.T, args []string) ([]byte, int) {
 		t.Helper()

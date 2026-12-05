@@ -38,9 +38,13 @@ const farcastModule = "github.com/sofmon/farcast"
 // devicekey from M3b.6. M3b.7 added cli's role opener, cli/identity.go,
 // which every cluster read and plan read on the certificate route goes
 // through: it opens the identity store (Open), stats the reader's role
-// alone (RoleState(Reader)) and opens the reader's keys for a read
-// (OpenForRead), and names no watched function. Every file added here is reviewed under ADR 0024's custody
-// rules.
+// (RoleState(Reader)) and opens the reader's keys for a read (OpenForRead),
+// and named no watched function until M3b.8, which opens the writer there
+// too. Before a command's question it opens the store and stats the
+// writer's role (RoleState(Writer), writerReadyHere), opening no key; the
+// writer's keys it opens only through OpenForWrite, after consent: it names
+// GiveConsent and OpenForWrite, each at the one site custodyCallers lists.
+// Every file added here is reviewed under ADR 0024's custody rules.
 var custodyImporters = []string{
 	"farsight/cli/internal/cli/enrolverify.go",
 	"farsight/cli/internal/cli/identity.go",
@@ -51,8 +55,15 @@ var custodyImporters = []string{
 // name it, each "<file>:<function>". A key is a watched function or method,
 // or one of a role method's two forms, "OpenForEnrolment(Reader)" and
 // "OpenForEnrolment(Writer)" (custodyRoleMethods). Empty in M3a, so every M3b
-// caller is added on purpose and reviewed.
-var custodyCallers = map[string][]string{}
+// caller is added on purpose and reviewed. M3b.8 added the writer's two:
+// cli's writerConsent, the one place a command's answer (--confirm once its
+// plan matched, a terminal's yes, --yes) becomes the writer's consent, and
+// cli's certificateWriterCredential, which opens the writer's keys with
+// that consent, only after openRole refused a zero one.
+var custodyCallers = map[string][]string{
+	"GiveConsent":  {"farsight/cli/internal/cli/identity.go:writerConsent"},
+	"OpenForWrite": {"farsight/cli/internal/cli/identity.go:certificateWriterCredential"},
+}
 
 // custodyPackageFuncs are the watched package-level functions, found through
 // the file's import name for devicekey, an alias or a dot import included.
@@ -402,7 +413,9 @@ func thisModule(t *testing.T) string {
 // TestNothingShippedImportsDevicekey: no non-test file outside devicekey
 // imports it, but those custodyImporters lists (none in M3a; setupblock's one
 // from M3b.5, itself unwired; cli's enrolment verification from M3b.6, which
-// no command calls yet). The files are parsed for their imports only.
+// no command calls yet; cli's role opener from M3b.7, the writer's consent
+// and opener among it from M3b.8). The files are parsed for their imports
+// only.
 func TestNothingShippedImportsDevicekey(t *testing.T) {
 	root := thisModule(t)
 	files, err := shippedGoFiles(root)
@@ -436,8 +449,9 @@ func TestNothingShippedImportsDevicekey(t *testing.T) {
 
 // TestCustodyCallSitesAreReviewed: every site outside tests that names
 // GiveConsent, Enrol or a writer-, renewal- or enrolment-purpose method is in
-// custodyCallers (none in M3a). A _test.go file is never scanned: the walk
-// probe forges consent, and says so.
+// custodyCallers (none in M3a; cli's writerConsent and
+// certificateWriterCredential from M3b.8). A _test.go file is never
+// scanned: the walk probe forges consent, and says so.
 func TestCustodyCallSitesAreReviewed(t *testing.T) {
 	scan, err := scanCustody(thisModule(t))
 	if err != nil {

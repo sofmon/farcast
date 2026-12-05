@@ -24,9 +24,14 @@ import (
 	"github.com/sofmon/farcast/technocore/kernel"
 )
 
+// meterCmd is kernel meter writing to fc, with --yes, the writer's consent a
+// script gives (ADR 0024 M3b.8): run outside a terminal it asks nothing.
+// Parsing flags (withFlags) clears --yes, as the router's parse would leave
+// it unless given.
 func meterCmd(fc *fakeCluster) *kernelMeterCommand {
 	c := &kernelMeterCommand{}
 	c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
+	c.deployer.assumeYes = true
 	return c
 }
 
@@ -374,6 +379,7 @@ func TestKernelMeterConfirmOfANoOpIsComparedFirst(t *testing.T) {
 	want.Options = []plan.Option{{Flag: "remove", Value: "false"}}
 	want.Facts = []plan.Fact{
 		plan.MeterFact{Type: plan.TypeMeter, Add: []string{"demo"}, MeteredAfter: []string{"demo", tcdeploy.DefaultNamespace}},
+		fallbackRouteFact,
 		plan.NoticeFact{Type: plan.TypeNotice, Text: "Already metering demo."},
 	}
 	if got := string(doc.Bound); got != mustCanonical(t, want) {
@@ -622,7 +628,7 @@ func TestKernelMeterRemovePlanNamesWhatStays(t *testing.T) {
 			want := newBound("kernel meter", meta, "none", "")
 			want.Options = []plan.Option{{Flag: "remove", Value: "true"}}
 			want.Facts = append([]plan.Fact{plan.MeterFact{Type: plan.TypeMeter, Remove: []string{"demo"}, BindingsLeft: row.left,
-				MeteredAfter: []string{tcdeploy.DefaultNamespace}}}, wantWrites(t, manifest)...)
+				MeteredAfter: []string{tcdeploy.DefaultNamespace}}}, append(wantWrites(t, manifest), fallbackRouteFact)...)
 			for _, n := range row.notices {
 				want.Facts = append(want.Facts, plan.NoticeFact{Type: plan.TypeNotice, Text: n})
 			}
@@ -651,7 +657,7 @@ func TestKernelMeterRemovePlanNamesWhatStays(t *testing.T) {
 
 			fc := &fakeCluster{}
 			env, _, errb = testEnvBoth(dir, output.ModeHuman)
-			if err := withFlags(t, meterCmd(fc), "--remove").Run(t.Context(), env, []string{"p42", "demo"}); err != nil {
+			if err := withFlags(t, meterCmd(fc), "--remove", "--yes").Run(t.Context(), env, []string{"p42", "demo"}); err != nil {
 				t.Fatal(err)
 			}
 			if len(fc.applied) != 1 || errb.Len() != 0 {

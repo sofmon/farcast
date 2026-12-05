@@ -51,9 +51,10 @@ import (
 
 // pinPlanReader is what a plan reads the key pin through (ADR 0023 M2.6,
 // A23-20): the pin's ConfigMap, and farcast-system's uid, which a plan that
-// reads the cluster binds as its target. Under --plan and --confirm it is
-// the instance's reader (openPinPlanReader by default); an interactive or
-// --yes run of storage deploy passes the pinStore it opened as the writer.
+// reads the cluster binds as its target. Under --plan, --confirm and in a
+// terminal (ADR 0024 M3b.8, N1) it is the instance's reader
+// (openPinPlanReader by default); a run of storage deploy that reads as the
+// writer passes the pinStore it opened as the writer.
 type pinPlanReader interface {
 	configMapDataReader
 	preflighter
@@ -584,8 +585,11 @@ type pinRaise struct {
 //
 // A replica's answer is checked, not assumed: one that kept a pin above this
 // keyring's — a raise unions, and a replica may have taken a higher pin from
-// somewhere this command never saw — is said to be that, not "enforcing it".
-func raisePins(ctx context.Context, client sealStateClient, total int, pin dskeyholder.Pin, replace bool, instance string, held map[string][]string) []pinRaise {
+// somewhere this command never saw — is said to be that, not "enforcing it",
+// with 'storage key pin --replace' as what lowers it, keyed on the writer's
+// route of the instance meta records (pinReplaceStep, ADR 0024 M3b.8).
+func raisePins(ctx context.Context, client sealStateClient, total int, pin dskeyholder.Pin, replace bool, meta *config.InstanceMetadata, held map[string][]string) []pinRaise {
+	instance := meta.Name
 	rows := make([]pinRaise, 0, total)
 	r, ok := client.(pinRaiser)
 	for i := range total {
@@ -608,8 +612,8 @@ func raisePins(ctx context.Context, client sealStateClient, total int, pin dskey
 			// of rotate and run — so they go in quoted, as one line.
 			rows = append(rows, pinRaise{Ordinal: i, Note: fmt.Sprintf("did not take the pin live (%s); it loads it when it next restarts", terminalText(err.Error()))})
 		case reported && got.Admits(held) != nil:
-			rows = append(rows, pinRaise{Ordinal: i, Note: fmt.Sprintf("still enforces a pin above this keyring's (%v) — "+
-				"'farcast storage key pin %s --replace' lowers it, if the keys it requires are gone from every machine", got.Admits(held), instance)})
+			rows = append(rows, pinRaise{Ordinal: i, Note: fmt.Sprintf("still enforces a pin above this keyring's (%v) — %s",
+				got.Admits(held), pinReplaceStep(meta, "lowers it, if the keys it requires are gone from every machine"))})
 		case st.Pin != nil && st.Pin.ServingBelow:
 			rows = append(rows, pinRaise{Ordinal: i, Raised: true, Note: "took the pin, and serves keys it refuses — 'farcast storage unseal' brings it to this machine's keys"})
 		default:
@@ -624,6 +628,38 @@ func pinRemedy(instance string) string {
 	return fmt.Sprintf("'farcast storage key pin %s'", instance)
 }
 
+// pinStep is pinRemedy as a clause, the command then what it does (does,
+// "re-arms it" or "writes it"), keyed on meta's writer route (ADR 0024
+// M3b.8, decision 10): storage key pin calls the cluster alone, as the
+// writer, so where this machine opens the writer (writerOpensHere) it is a
+// step to run, and elsewhere the clause says when it does (writerStep).
+func pinStep(meta *config.InstanceMetadata, does string) string {
+	return pinRemedy(terminalText(meta.Name)) + " " + does + writerStep(meta)
+}
+
+// pinReplaceStep is pinStep for 'storage key pin --replace': the command,
+// then what it does, keyed on meta's writer route as pinStep is (ADR 0024
+// M3b.8, decision 10).
+func pinReplaceStep(meta *config.InstanceMetadata, does string) string {
+	return fmt.Sprintf("'farcast storage key pin %s --replace' ", terminalText(meta.Name)) + does + writerStep(meta)
+}
+
+// inAskWords is err in an interactive run's words (ADR 0024 M3b.8): under
+// consentAsk, a plan_changed refusal that ends with --confirm's way on
+// (msgPlanAgain) ends with msgAskAgain instead, since that plan was shown
+// and answered in a terminal, not confirmed by its digest; its kind and
+// chain are kept. Any other error, and any other mode, is err as it is.
+func inAskWords(m consentMode, err error) error {
+	if m != consentAsk || kindOf(err) != kindPlanChanged {
+		return err
+	}
+	base, ok := strings.CutSuffix(err.Error(), "; "+msgPlanAgain)
+	if !ok {
+		return err
+	}
+	return &writtenError{msg: base + "; " + msgAskAgain, err: err}
+}
+
 // ---------------------------------------------------------------- pin
 
 type keyPinCommand struct {
@@ -635,9 +671,10 @@ type keyPinCommand struct {
 	// instance's writer, and the tunnel (openKeyholderDefault).
 	newPinStore  pinStoreOpener
 	newKeyholder keyholderOpener
-	// newPlanReader opens what the plan reads the pin through under --plan
-	// and --confirm: the instance's reader (ADR 0023 M2.6, A23-20),
-	// openPinPlanReader when unset, and never the writer.
+	// newPlanReader opens what the plan reads the pin through under --plan,
+	// --confirm and in a terminal (ADR 0024 M3b.8, N1): the instance's
+	// reader (ADR 0023 M2.6, A23-20), openPinPlanReader when unset, and
+	// never the writer.
 	newPlanReader func(clusterRef) (pinPlanReader, error)
 	// now is the clock a printed plan is dated by (generated_at).
 	now func() time.Time
@@ -689,10 +726,27 @@ behind the instance. --replace lowers the pin to this keyring's, for when the
 keys it requires are gone from every machine; it asks first, and says what it
 lowers.
 
-The pin is reached in-process, as the instance's installer service account,
-with the key 'farcast install --credentials' stored. Unseal never touches
-it: 'farcast storage unseal --below-pin' is the way past a pin that cannot
-be met, with no cloud access at all.
+The pin is reached as the instance's writer. ` + writerUsage + `
+Unseal never touches it: 'farcast storage unseal --below-pin' is the way past
+a pin that cannot be met, with no cloud access at all.
+
+In a terminal, without --plan, --confirm or --yes, it reads the pin as --plan
+does, as the instance's reader, which 'farcast reader grant' must have
+verified, and asks before the writer opens: whether to write the pin, or,
+when the pin there already matches this keyring, whether to hand it to the
+keyholder replicas, or, with --replace below the pin, whether to lower it.
+After the yes it opens the writer, writes the pin the plan decided, if it
+decided one, once, as --confirm does, and hands it to the replicas. On an
+instance with no reader route it asks from this keyring alone; after the
+yes the writer reads the pin and raises it, or, with --replace below the
+pin, says so and asks then whether to lower it. On either route, when the
+pin itself is lowered, that one question lowers the replicas with it; with
+--replace and a keyring not behind the pin, a replica found enforcing
+another pin is replaced only after a question of its own, asked after the
+writer opens, and a no there hands the pin to none and prints no result.
+Without a terminal it is refused before anything is opened. --yes is the
+writer's consent: it answers the raise's question and the ones --replace
+asks.
 
 --plan prints the pin it would write, whether it lowers it and what it
 drops, and the ConfigMap write, with the plan's digest, and changes nothing.
@@ -711,29 +765,38 @@ changes nothing in the cloud or the cluster.
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since:
 it computes the plan again as the reader, opens the writer only after the
-comparison, and writes the pin once, at the version the plan read. With
---replace its plan is the consent to lowering the pin, and the replicas found
-enforcing another; --yes never covers that in a plan's place.`)
+comparison, and writes the pin once, if its plan writes one, at the version
+the plan read. With --replace its plan is the consent to lowering the pin,
+and the replicas found enforcing another, and nothing more is asked.`)
 }
 
 func (c *keyPinCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.replace, "replace", false, "lower the pin to this keyring's, after confirmation")
-	fs.BoolVar(&c.assumeYes, "yes", false, "skip the confirmation --replace asks for")
-	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation --replace asks for")
+	fs.BoolVar(&c.assumeYes, "yes", false, "the writer's consent: answer the raise's question and the ones --replace asks")
+	fs.BoolVar(&c.assumeYes, "y", false, "the writer's consent: answer the raise's question and the ones --replace asks")
 	c.consent.register(fs)
 }
 
 // The texts of storage key pin's refusals and notices (A23-3, A23-44).
 const (
 	// msgKeyPinBehind is the refusal of a keyring behind the pin without
-	// --replace: the verdict, and what fixes it (behindRemedy).
+	// --replace: the verdict, and what fixes it (behindRemedyFor).
 	msgKeyPinBehind = "%v. Nothing was written: lowering the pin would re-admit the bundles it refuses. %s"
 	// msgKeyPinLowers is what --replace admits again, said before it lowers
 	// the pin, after the verdict's own line.
 	msgKeyPinLowers = "--replace lowers the pin to this keyring's. Every bundle that lacks those keys is admitted again,\n" +
 		"a lost keeper's included, until a rotation from here raises it."
-	// msgKeyPinLowerYes is confirmLower's refusal without a terminal.
-	msgKeyPinLowerYes = "refusing to lower the key pin without confirmation; pass --yes" + consentSuffix
+	// msgKeyPinYes is the refusal of a run with no terminal, no --yes and
+	// no plan's answer (ADR 0024 M3b.8): the raise is a write the writer
+	// makes only after a consent, so it is refused before anything is
+	// opened.
+	msgKeyPinYes = "'farcast storage key pin' needs a terminal to confirm, or --yes" + consentSuffix
+	// msgKeyPinRaise and msgKeyPinHand are an interactive run's question
+	// before the writer opens (ADR 0024 M3b.8): the instance. The first is
+	// asked when the pin is raised, or when no plan read it; the second when
+	// the plan read a pin that already matches this keyring.
+	msgKeyPinRaise = "Write instance %q's key pin from this keyring, and hand it to the keyholder replicas?"
+	msgKeyPinHand  = "Instance %q's key pin already matches this keyring; hand it to the keyholder replicas?"
 	// msgKeyPinHandOver is the notice every plan carries: the hand-over is
 	// decided when the command runs.
 	msgKeyPinHandOver = "the pin is handed to the keyholder replicas that are serving; which replicas answer is decided when the command runs, outside this plan"
@@ -741,6 +804,18 @@ const (
 	// (A23-3): its confirmation lowers the replicas found enforcing another.
 	msgKeyPinReplaceReplicas = "with --replace, a keyholder replica found enforcing a pin other than this one is handed this one in its place, " +
 		"which lowers what it enforces; which replicas are found is decided when the command runs, outside this plan"
+	// msgKeyPinSummary is the record-only summary's notice in place of a
+	// pin fact (ADR 0024 M3b.8, N1; keyPinCommand.summary), which makes no
+	// claim about the pin there, since it was not read: this keyring's key
+	// ids the pin written requires, joined by ", " ("none" for none), and
+	// msgKeyPinSummaryRetired, or "" when the keyring retires none.
+	msgKeyPinSummary = "the pin there is read after your yes: the pin written requires at least this keyring's keys (%s)%s, " +
+		"the union with a readable pin there, and a pin there that cannot be read is replaced from this keyring with nothing more asked; " +
+		"without --replace a pin this keyring is behind refuses the write, and with --replace lowering it to this keyring's, " +
+		"or lowering a replica found enforcing another pin, waits for a question of its own"
+	// msgKeyPinSummaryRetired is msgKeyPinSummary's clause of the keys
+	// this keyring retires, joined by ", ".
+	msgKeyPinSummaryRetired = ", and retires at least the keys this keyring retires (%s)"
 )
 
 func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
@@ -771,21 +846,45 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 	if err != nil {
 		return err
 	}
-	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
-	if mode == consentNone {
-		// An interactive or --yes run keeps its loop and its question
-		// (A23-44): it writes as the writer, from the pin each attempt reads.
-		ref.Identity = kube.Writer
-		ps, err := pinStoreFor(c.newPinStore, ref, nil)
-		if err != nil {
-			return fmt.Errorf("the key pin could not be reached: %w", err)
+	// Who reads the pin, and when the writer opens (ADR 0024 M3b.8): the
+	// plan, then the question, then the writer.
+	//
+	// A writer this machine could not open is refused first, in the words
+	// its open would give (writerReadyHere: the recorded endpoint, the record
+	// and cluster-ca.crt as the writer's open checks them, the writer's
+	// route, and, by a stat, its key), in every run but --plan and
+	// --confirm: before the reader's gate, the question and anything opened,
+	// since its yes could not be carried out.
+	if !planAnswer(mode) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
 		}
-		return c.writeAsked(ctx, env, meta, keys, ps)
+	}
+	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
+	switch {
+	case mode == consentAsk && !isInteractive(env):
+		// Refused before anything is opened: the raise, too, is a write the
+		// writer makes only after a consent.
+		return usagef(msgKeyPinYes)
+	case mode == consentYes:
+		// --yes keeps the loop and its question, answered (A23-44): it
+		// writes as the writer, from the pin each attempt reads.
+		return c.writeAsked(ctx, env, meta, keys, ref, writerConsent(mode, true))
+	case mode == consentAsk && askSummary(meta):
+		// No reader route: the pin is read after the yes, as the writer,
+		// and written as an interactive run always wrote it.
+		saySummary(env, meta, c.summary(keys))
+		if ok, err := c.ask(env, meta.Name, true); err != nil || !ok {
+			return err
+		}
+		return c.writeAsked(ctx, env, meta, keys, ref, writerConsent(mode, true))
 	}
 
 	// --plan and --confirm read the pin as the instance's reader, which
 	// 'reader grant' must have verified (A23-21); the writer is never opened
 	// for a plan, and under --confirm only after the comparison (A23-23).
+	// So does an interactive run (N1), which asks after its plan is read,
+	// and opens the writer only after the yes.
 	if err := requireGrantedReader(env.ConfigDir, meta, "storage key pin", mode); err != nil {
 		return err
 	}
@@ -794,24 +893,44 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 	if err != nil {
 		return err
 	}
-	p, b, err := c.plan(ctx, meta, keys, rd, mode)
+	p, b, err := c.plan(ctx, meta, keys, rd, kube.Reader)
 	if err != nil {
 		return err
 	}
-	if mode == consentPlan {
+	switch mode {
+	case consentPlan:
 		return printPlan(env, b, c.now())
+	case consentConfirm:
+		if err := confirmPlan(b, digest); err != nil {
+			return err
+		}
+		// What the plan says, once, right after the comparison (A23-26).
+		if p.warning != "" {
+			fprintln(env.Err, p.warning)
+		}
+	default:
+		// An interactive run's plan: a block refused as the error it
+		// always was, then its question, from the plan. A lowering is
+		// asked as it always was (confirmLower), after the verdict; a raise
+		// is asked from the pin the plan would write, or keep.
+		if len(b.Blocked) > 0 {
+			return refuseBlocked(b)
+		}
+		var ok bool
+		if p.warning != "" {
+			fprintln(env.Err, p.warning)
+			ok, err = c.confirmLower(env)
+		} else {
+			ok, err = c.ask(env, meta.Name, p.pin.writes())
+		}
+		if err != nil || !ok {
+			return err
+		}
 	}
-	if err := confirmPlan(b, digest); err != nil {
-		return err
-	}
-	// What the plan says, once, right after the comparison (A23-26).
-	if p.warning != "" {
-		fprintln(env.Err, p.warning)
-	}
-	// The writer, after the comparison: its preflight reads farcast-system's
-	// uid, which must be the plan's, then the pin, which must be where the
-	// plan read it. It applies nothing.
-	ref.Identity = kube.Writer
+	// The writer, after the comparison or the yes: its preflight reads
+	// farcast-system's uid, which must be the plan's, then the pin, which
+	// must be where the plan read it. It applies nothing.
+	ref.Identity, ref.Consent = kube.Writer, writerConsent(mode, true)
 	ps, err := pinStoreFor(c.newPinStore, ref, nil)
 	if err != nil {
 		return fmt.Errorf("the key pin could not be reached: %w", err)
@@ -820,15 +939,15 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 	if err != nil {
 		return err
 	}
-	if err := confirmedCluster(meta, b, uid); err != nil {
+	if err := confirmedCluster(mode, meta, b, uid); err != nil {
 		return err
 	}
 	if err := checkPlannedPin(ctx, ps, p.pin); err != nil {
-		return err
+		return inAskWords(mode, err)
 	}
 	w, err := pinOnce(ctx, ps, p.pin)
 	if err != nil {
-		return err
+		return inAskWords(mode, err)
 	}
 	res := keyPinResult{Instance: instance, Written: w.Changed, Repaired: w.Repaired, Created: w.Created,
 		Require: len(w.Pin.Require), Retired: len(w.Pin.Retired)}
@@ -836,23 +955,75 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 		res.Lowered = p.lowering
 	}
 	// With --replace, the plan is the consent to lowering the replicas
-	// found enforcing another pin (A23-3): nothing is asked.
-	return c.handOver(ctx, env, meta, keys, res, w.Pin, false)
+	// found enforcing another pin (A23-3): under --confirm nothing is
+	// asked, and an interactive run asks for them as it always did.
+	return c.handOver(ctx, env, meta, keys, res, w.Pin, mode == consentAsk)
 }
 
-// writeAsked is an interactive or --yes run, as it has always written the
-// pin (A23-44): raised by writePinLoop; from a keyring behind it, refused
-// without --replace, and with it lowered once confirmLower agrees; then
-// handed to the replicas, any found enforcing another pin lowered under
-// --replace once confirmLower agrees again.
-func (c *keyPinCommand) writeAsked(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, ps pinStore) error {
+// summary is what an interactive run on an instance with no reader route
+// says it will do before its question (ADR 0024 M3b.8, N1; askSummary),
+// from this keyring alone. It states no pin fact: the pin there was not
+// read, so whether the write raises, lowers or repairs it is not known
+// here. In its place goes msgKeyPinSummary, true with and without
+// --replace, which says when the pin there is read and what the write
+// after the yes does with it: the keys it requires and retires at least
+// (this keyring's, the union with a readable pin there), an unreadable pin
+// replaced with nothing more asked, and a lowering only after a question of
+// its own. Then the notices of the hand-over and, with --replace, of the
+// replicas it may lower.
+func (c *keyPinCommand) summary(keys datasphere.Keyring) []plan.Fact {
+	pin := pinFor(keys)
+	retired := ""
+	if ids := keyIDStrings(pin.Retired); len(ids) > 0 {
+		retired = fmt.Sprintf(msgKeyPinSummaryRetired, strings.Join(ids, ", "))
+	}
+	required := "none"
+	if ids := keyIDStrings(pin.Require); len(ids) > 0 {
+		required = strings.Join(ids, ", ")
+	}
+	facts := []plan.Fact{noticeFact(fmt.Sprintf(msgKeyPinSummary, required, retired))}
+	facts = append(facts, noticeFact(msgKeyPinHandOver))
+	if c.replace {
+		facts = append(facts, noticeFact(msgKeyPinReplaceReplicas))
+	}
+	return facts
+}
+
+// ask is an interactive run's question before the writer opens (ADR 0024
+// M3b.8): the raise, when writes, or the hand-over of a pin that already
+// matches this keyring. A no prints "Aborted." and is no error.
+func (c *keyPinCommand) ask(env *Env, instance string, writes bool) (bool, error) {
+	q := fmt.Sprintf(msgKeyPinRaise, instance)
+	if !writes {
+		q = fmt.Sprintf(msgKeyPinHand, instance)
+	}
+	ok, err := newPrompter(env.In, env.Err).yesNo(q)
+	if err == nil && !ok {
+		fprintln(env.Err, "Aborted.")
+	}
+	return ok, err
+}
+
+// writeAsked is a --yes run, or an interactive one on an instance with no
+// reader route once its question was answered, as it has always written the
+// pin (A23-44): the writer opened with consent (ADR 0024 M3b.8), then the
+// pin raised by writePinLoop; from a keyring behind it, refused without
+// --replace, and with it lowered once confirmLower agrees; then handed to
+// the replicas, any found enforcing another pin lowered under --replace
+// once confirmLower agrees again.
+func (c *keyPinCommand) writeAsked(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, ref clusterRef, consent roleConsent) error {
 	instance := meta.Name
+	ref.Identity, ref.Consent = kube.Writer, consent
+	ps, err := pinStoreFor(c.newPinStore, ref, nil)
+	if err != nil {
+		return fmt.Errorf("the key pin could not be reached: %w", err)
+	}
 	res := keyPinResult{Instance: instance}
 	w, err := writePinLoop(ctx, ps, keys, true, false)
 	var behind *pinBehind
 	switch {
 	case errors.As(err, &behind) && !c.replace:
-		return fmt.Errorf(msgKeyPinBehind, behind, behindRemedy(behind, instance))
+		return fmt.Errorf(msgKeyPinBehind, behind, behindRemedyFor(behind, meta))
 	case errors.As(err, &behind):
 		fprintln(env.Err, keyPinLowerWarning(behind))
 		if ok, perr := c.confirmLower(env); perr != nil || !ok {
@@ -913,7 +1084,7 @@ func (c *keyPinCommand) handOver(ctx context.Context, env *Env, meta *config.Ins
 			replace, res.Lowered = true, above
 		}
 	}
-	res.Replicas = raisePins(ctx, client, replicaCount(meta), pin, replace, instance, heldKeys(keys))
+	res.Replicas = raisePins(ctx, client, replicaCount(meta), pin, replace, meta, heldKeys(keys))
 	return env.Printer.Print(res)
 }
 
@@ -931,25 +1102,24 @@ type preparedKeyPin struct {
 }
 
 // plan is storage key pin's plan (design §9.4, A23-44). It reads the pin and
-// farcast-system's uid through rd — the reader under --plan and --confirm,
-// its errors the reader's (planRead) — and decides the pin from this
-// keyring, as an interactive run's first write would: raised, the union
+// farcast-system's uid through rd, as — the reader under --plan and
+// --confirm, its errors the reader's (planRead) — and decides the pin from
+// this keyring, as an interactive run's first write would: raised, the union
 // with the pin there. A keyring behind the pin blocks it without --replace;
 // with --replace the pin is this keyring's own, lowering what the pin
 // required or retired that the keyring does not. A pin that refuses the
 // keyring itself, or that no replica could read, blocks it too. Its facts
 // are the pin, its write when the pin changes, and its notices. It reads no
 // terminal and writes nothing.
-func (c *keyPinCommand) plan(ctx context.Context, meta *config.InstanceMetadata, keys datasphere.Keyring, rd pinPlanReader, m consentMode) (preparedKeyPin, plan.Bound, error) {
-	name := meta.Name
+func (c *keyPinCommand) plan(ctx context.Context, meta *config.InstanceMetadata, keys datasphere.Keyring, rd pinPlanReader, as kube.Identity) (preparedKeyPin, plan.Bound, error) {
 	var p preparedKeyPin
 	cur, present, rv, invalid, err := readPin(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, meta)
+		return p, plan.Bound{}, planRead(as, err, meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
+		return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("storage key pin", meta, "reader", uid)
 	b.Options = []plan.Option{{Flag: "replace", Value: strconv.FormatBool(c.replace)}}
@@ -963,7 +1133,7 @@ func (c *keyPinCommand) plan(ctx context.Context, meta *config.InstanceMetadata,
 		p.warning = keyPinLowerWarning(behind)
 		dec, err = decidePin(cur, present, rv, invalid, lists, true, true)
 	case errors.As(err, &behind):
-		err = fmt.Errorf(msgKeyPinBehind, behind, behindRemedy(behind, name))
+		err = fmt.Errorf(msgKeyPinBehind, behind, behindRemedyFor(behind, meta))
 	}
 	if err != nil {
 		b.Blocked = []plan.Block{blockOf(err)}
@@ -982,16 +1152,16 @@ func (c *keyPinCommand) plan(ctx context.Context, meta *config.InstanceMetadata,
 		facts = append(facts, noticeFact(msgKeyPinReplaceReplicas))
 	}
 	b.Facts = facts
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // confirmLower asks before a pin is lowered, unless --yes said so already.
+// Every caller runs under --yes or in a terminal (ADR 0024 M3b.8): a run
+// with neither is refused before anything is opened (msgKeyPinYes), so no
+// lowering is reached without one.
 func (c *keyPinCommand) confirmLower(env *Env) (bool, error) {
 	if c.assumeYes {
 		return true, nil
-	}
-	if env.Printer.Mode != output.ModeHuman || !isTerminal(env.In) {
-		return false, usagef(msgKeyPinLowerYes)
 	}
 	ok, err := newPrompter(env.In, env.Err).yesNo("Lower the key pin")
 	if err == nil && !ok {
@@ -1040,13 +1210,15 @@ func (r keyPinResult) Human(w io.Writer) error {
 	return nil
 }
 
-// pinOnDeploy is storage deploy's half, in an interactive or --yes run: the
-// pin must exist before the replicas start, or TechnoCore — which may create
+// pinOnDeploy is storage deploy's half, under --yes and on the summary path
+// (askSummary), whose plans the writer read and showed no one: the pin must
+// exist before the replicas start, or TechnoCore — which may create
 // ConfigMaps in farcast-system — could create it first. With no keyring yet
 // there is nothing to require, and an empty pin is written so the ConfigMap
 // is this machine's (emptyPinDecision); with one, the pin is raised to it
-// (writePinLoop). Under --confirm the plan's decision is written once
-// instead (pinOnce).
+// (writePinLoop). Under --confirm, and after an interactive yes to a plan the
+// reader read and showed (ADR 0024 M3b.8), the plan's decision is written
+// once instead (pinOnce).
 func pinOnDeploy(ctx context.Context, ps pinStore, env *Env, instance string) (pinWrite, error) {
 	raw, err := env.ConfigDir.LoadInstanceKeyring(instance)
 	if err != nil {

@@ -450,11 +450,16 @@ func installedInstance(t *testing.T, dir config.Dir, name string) *config.Instan
 	if err := dir.CreateInstance(name); err != nil {
 		t.Fatal(err)
 	}
+	// The endpoint install records: a writer's open checks it, and since
+	// ADR 0024 M3b.8 (fix round 4, V3) so does writerReadyHere, before a
+	// command's question, whatever seam the test then opens the writer
+	// through. A Google endpoint, so no cluster-ca.crt may sit beside it.
 	meta := &config.InstanceMetadata{
 		Name:      name,
 		Provider:  "gke",
 		Region:    "us-central1",
 		Cluster:   "farcast-" + name,
+		Endpoint:  "uid.us-central1.gke.goog",
 		Status:    config.InstanceRunning,
 		CostLimit: config.CostLimit{Amount: 50, Currency: "USD", Period: "monthly"},
 	}
@@ -814,12 +819,17 @@ func TestConnectMissingImageWithoutCheckoutFails(t *testing.T) {
 	}
 }
 
+// A bootstrap interrupted after the deploy: the load balancer already
+// exists, so its cost gate is behind us. Since ADR 0024 M3b.8 a resume asks
+// a question of its own before its writer opens, so with no terminal and no
+// --yes it is refused in that question's words, before the build it would
+// ask about is even decided: nothing is built, deployed or opened. This
+// record names no registry, so the words name --yes alone (fix round 3, U4;
+// msgConnectResumeYesUnregistered): a plan of it is refused.
 func TestConnectMissingImageNonInteractiveRequiresYes(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
 	meta := installedInstance(t, dir, name)
-	// A bootstrap interrupted after the deploy: the load balancer already
-	// exists, so its cost gate is behind us and the build gate is what answers.
 	meta.FatLineDeployed = true
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
@@ -830,19 +840,23 @@ func TestConnectMissingImageNonInteractiveRequiresYes(t *testing.T) {
 	c := testConnect(&fakeProvider{}, fb) // assumeYes stays false; env is non-interactive
 	asSourceBuild(&c.fatlineDeployer, "dev")
 	c.findSource = func(string) (string, error) { return "/checkouts/farcast", nil }
-	c.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
+	writers := 0
+	c.newCluster = func(clusterRef) (clusterApplier, error) {
+		writers++
+		return fc, nil
+	}
 
 	env, _ := testEnv(dir, output.ModeHuman)
 	err := c.Run(context.Background(), env, []string{name})
 	var ue *usageError
 	if !errors.As(err, &ue) {
-		t.Fatalf("err=%v, want a usageError (build not confirmed, non-interactive)", err)
+		t.Fatalf("err=%v, want a usageError (the resume not confirmed, non-interactive)", err)
 	}
-	if !strings.Contains(err.Error(), "/checkouts/farcast") || !strings.Contains(err.Error(), "--yes") {
-		t.Errorf("usage error %q must name what it would build and how to allow it", err)
+	if err.Error() != msgConnectResumeYesUnregistered || !strings.HasSuffix(err.Error(), "; pass --yes to confirm") {
+		t.Errorf("usage error %q; want %q, naming how to allow it", err, msgConnectResumeYesUnregistered)
 	}
-	if len(fb.built) != 0 || len(fc.applied) != 0 {
-		t.Fatal("must not build or deploy without confirmation")
+	if len(fb.built) != 0 || len(fc.applied) != 0 || writers != 0 {
+		t.Fatal("must not build, deploy or open the writer without confirmation")
 	}
 }
 
@@ -998,15 +1012,19 @@ func TestConnectExplicitImageSurvivesRegistryFailure(t *testing.T) {
 			return newConnectRig(t)
 		}, refusingProvider, output.ModeHuman, nil, []string{"--yes"}},
 		// A resume asks no cost question, and a named FatLine and a Shrike
-		// left out ask no build question: interactive, it asks nothing.
+		// left out ask no build question: interactive, it asks only the
+		// resume's own question (ADR 0024 M3b.8), answered yes.
 		{"interactive, no registry recorded, its ensure refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t, unregistered, resumed)
-		}, nil, output.ModeHuman, devNullTerminal, nil},
+		}, nil, output.ModeHuman, m3b8cAnsweredYes, nil},
 		{"interactive, the registry's read refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t, resumed)
-		}, refusingProvider, output.ModeHuman, devNullTerminal, nil},
+		}, refusingProvider, output.ModeHuman, m3b8cAnsweredYes, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.in != nil {
+				setInteractive(t, true)
+			}
 			r := tc.rig(t)
 			r.fp.ensureErr = errors.New("permission denied")
 			r.configure = tc.configure
@@ -1025,8 +1043,13 @@ func TestConnectExplicitImageSurvivesRegistryFailure(t *testing.T) {
 					t.Errorf("stderr does not say %q:\n%s", want, errb)
 				}
 			}
-			if strings.Contains(errb, "deploys nothing") || strings.Contains(errb, "[y/N]") {
-				t.Errorf("a connect that deploys FatLine said it deploys nothing, or asked:\n%s", errb)
+			asked := 0
+			if tc.in != nil {
+				asked = 1
+			}
+			if strings.Contains(errb, "deploys nothing") || strings.Count(errb, "[y/N]") != asked ||
+				(asked == 1 && !strings.Contains(errb, fmt.Sprintf(msgConnectResumeQuestion, prodName))) {
+				t.Errorf("a connect that deploys FatLine said it deploys nothing, or asked other than the resume's question:\n%s", errb)
 			}
 		})
 	}
@@ -1549,6 +1572,10 @@ func reconnected(t *testing.T, dir config.Dir, meta *config.InstanceMetadata) {
 	meta.Carrier = &config.Carrier{Type: "nlb", Endpoint: "192.0.2.10:8443", ServerName: identity.ServerName(meta.Name)}
 }
 
+// m3b8cAnsweredYes is stdin as a terminal's one line, yes, for a test that set
+// isInteractive (setInteractive): the question a command asks is answered.
+func m3b8cAnsweredYes(*testing.T) io.Reader { return strings.NewReader("y\n") }
+
 // devNullTerminal is stdin as /dev/null, a character device, which
 // isTerminal takes for a terminal: an interactive run whose every question
 // reads a closed input.
@@ -1741,12 +1768,21 @@ func tagOrDigest(ref string) (string, error) {
 // the plan is recomputed (as the last image is looked up), after the
 // identity was decided: --confirm compares equal, then refuses at the
 // identity's realize step, plan_changed; a --yes run refuses there too, as
-// internal. Nothing is written: the material is the one that appeared,
-// untouched, and nothing is ensured, pushed, applied or recorded.
+// internal. In a terminal (ADR 0024 M3b.8, fix round 2, TS-4), where the
+// plan was shown and answered yes, it is plan_changed in an interactive
+// run's words, ending with msgAskAgain. Nothing is written: the material is
+// the one that appeared, untouched, and nothing is ensured, pushed, applied
+// or recorded.
 func TestConfirmRefusesACAMintedAfterThePlan(t *testing.T) {
-	for _, answer := range []string{"--confirm", "--yes"} {
+	for _, answer := range []string{"--confirm", "--yes", "in a terminal"} {
 		t.Run(answer, func(t *testing.T) {
+			interactive := answer == "in a terminal"
+			setInteractive(t, interactive)
 			r := newConnectRig(t)
+			asked := false
+			if interactive {
+				r.in = func(*testing.T) io.Reader { return m3b8cAnswering("y\ny\ny\n", func() { asked = true }) }
+			}
 			var appeared []byte
 			armed := false
 			r.fb.resolveFn = func(ref string) (string, error) {
@@ -1762,7 +1798,10 @@ func TestConfirmRefusesACAMintedAfterThePlan(t *testing.T) {
 				}
 				return tagOrDigest(ref)
 			}
-			flags := []string{answer}
+			flags, mode := []string{answer}, output.ModeJSON
+			if interactive {
+				flags, mode = nil, output.ModeHuman
+			}
 			if answer == "--confirm" {
 				doc := r.plan(t)
 				if b := decodedBound(t, doc); !slices.ContainsFunc(b.Facts, func(f plan.Fact) bool {
@@ -1774,14 +1813,17 @@ func TestConfirmRefusesACAMintedAfterThePlan(t *testing.T) {
 				flags = append(flags, doc.Digest)
 			}
 			armed = true
-			_, errb, err := r.run(t, output.ModeJSON, flags...)
+			_, errb, err := r.run(t, mode, flags...)
 
 			want, kind := fmt.Sprintf(msgMaterialAppeared, prodName), kindInternal
-			if answer == "--confirm" {
+			switch answer {
+			case "--confirm":
 				want, kind = want+"; "+msgPlanAgain, kindPlanChanged
+			case "in a terminal":
+				want, kind = want+"; "+msgAskAgain, kindPlanChanged
 			}
-			if err == nil || err.Error() != want || kindOf(classified(err)) != kind || exitCodeOf(err) != 1 {
-				t.Fatalf("%s = %v (kind %s); want %q, %s\n%s", answer, err, kindOf(classified(err)), want, kind, errb)
+			if err == nil || err.Error() != want || kindOf(classified(err)) != kind || exitCodeOf(err) != 1 || asked != interactive {
+				t.Fatalf("%s = %v (kind %s, asked %t); want %q, %s\n%s", answer, err, kindOf(classified(err)), asked, want, kind, errb)
 			}
 			if appeared == nil {
 				t.Fatal("the material never appeared, so this test proved nothing")
@@ -1821,9 +1863,10 @@ func TestReconnectConfirmFailsWhenItsEnsureFails(t *testing.T) {
 				want := []plan.Fact{
 					plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudArtifactRegistry, Action: plan.CloudCreateRepository, Target: repoPrefix(prodName)},
 					plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudArtifactRegistry, Action: plan.CloudSetPullGrant, Target: repoPrefix(prodName)},
+					fallbackRouteFact,
 				}
 				if !reflect.DeepEqual(b.Facts, want) {
-					t.Fatalf("a reconnect's plan binds %#v; want the registry ensure alone", b.Facts)
+					t.Fatalf("a reconnect's plan binds %#v; want the registry ensure alone, and the writer's route", b.Facts)
 				}
 				flags = []string{"--confirm", doc.Digest}
 			case "--yes":
@@ -2003,11 +2046,13 @@ func TestConnectStatusHasNoPlan(t *testing.T) {
 }
 
 // connectRefusalsNameThePlan is TestNonInteractiveRefusalsNameThePlan's rows
-// for connect: its cost question and its build question, met with no
-// terminal and no --yes, refuse, exit 2, ending with the route that needs
-// neither. The build question is shared with every deployer command, each
-// of which since ADR 0023 M2.6c has a plan; a deployer that registers no
-// consent flags names none (consentFlags.suffix).
+// for connect: its cost question and, since ADR 0024 M3b.8, a resume's own
+// question, met with no terminal and no --yes, refuse, exit 2, ending with
+// the route that needs neither. The build question is shared with every
+// deployer command, each of which since ADR 0023 M2.6c has a plan; connect
+// meets its cost or its resume question first, and redeploy's rows reach
+// the build question (redeployRefusalsNameThePlan). A deployer that
+// registers no consent flags names no plan (consentFlags.suffix).
 func connectRefusalsNameThePlan(t *testing.T) {
 	t.Run("the cost", func(t *testing.T) {
 		r := newConnectRig(t)
@@ -2018,15 +2063,23 @@ func connectRefusalsNameThePlan(t *testing.T) {
 			t.Errorf("connect with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), want)
 		}
 	})
-	t.Run("a source build", func(t *testing.T) {
-		r := newConnectRig(t, resumed)
-		r.configure = func(d *fatlineDeployer) { d.findSource = func(dir string) (string, error) { return dir, nil } }
-		_, _, err := r.run(t, output.ModeHuman, "--source", "/work/farcast")
-		want := fmt.Sprintf(msgBuildYes, "fatline", "/work/farcast", repoOf("fatline")) + consentSuffix
-		if err == nil || err.Error() != want || exitCodeOf(err) != 2 {
-			t.Errorf("a source build with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), want)
-		}
-	})
+	// A resume asks a question of its own (ADR 0024 M3b.8), before its
+	// writer opens and before a source build it would ask about is decided:
+	// with no terminal it is refused in that question's words, and a build
+	// question never reached. redeploy's rows reach the build question.
+	for _, flags := range [][]string{nil, {"--source", "/work/farcast"}} {
+		t.Run(fmt.Sprintf("a resume %q", flags), func(t *testing.T) {
+			r := newConnectRig(t, resumed)
+			r.configure = func(d *fatlineDeployer) { d.findSource = func(dir string) (string, error) { return dir, nil } }
+			_, _, err := r.run(t, output.ModeHuman, flags...)
+			if err == nil || err.Error() != msgConnectResumeYes || exitCodeOf(err) != 2 || !strings.HasSuffix(msgConnectResumeYes, consentSuffix) {
+				t.Errorf("a resume with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), msgConnectResumeYes)
+			}
+			if r.writers != 0 || len(r.fb.built) != 0 {
+				t.Errorf("a resume with no terminal opened its writer %d times and built %d images", r.writers, len(r.fb.built))
+			}
+		})
+	}
 	// A deployer whose command registered no consent flags has no plan, so
 	// its build question's refusal names none (consentFlags.suffix). Since
 	// ADR 0023 M2.6c every command that holds a deployer registers them.

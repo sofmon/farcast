@@ -64,6 +64,16 @@ recorded registry with the installer's key, and ensures the registry, pushes
 and builds only once the change is confirmed. On an instance that records no
 registry, an interactive or --yes run ensures it first, as connect does.
 
+In a terminal the instance's writer opens only once the change is confirmed;
+--yes is the writer's consent, given up front. The writer applies the
+workload as the route the instance's record names: on fallback 3 the
+installer's key in credentials.yaml (the key 'farcast install --credentials'
+stored); on the certificate route this machine's writer certificate, an mTLS
+exchange at Google's STS and then generateAccessToken as the writer's
+account. The registry and the pushes call Google with the installer's key,
+so on a record whose writer is not on fallback 3 a redeploy is refused
+before the writer opens (on the certificate route until M3b.9).
+
 A release farcast keeps an operator-built image (--source) recorded for this
 instance until --embedded or --source is passed, and an image another farcast
 version deployed too: replacing either is said, and needs --embedded. A farcast
@@ -92,10 +102,10 @@ in the workload template rather than in the image; it says so plainly when that
 is what happened.
 
 Flags:
-  -y, --yes         Skip the confirmation of what will change and, for --source
-                    or a source build, the build confirmation (required
-                    non-interactively, unless --plan and then --confirm). It
-                    never implies --embedded
+  -y, --yes         The writer's consent: skip the confirmation of what will
+                    change and, for --source or a source build, the build
+                    confirmation (required non-interactively, unless --plan
+                    and then --confirm). It never implies --embedded
   --fatline-image   FatLine image to deploy, digest-pinned
                     (repository@sha256:…) (default: the image this farcast
                     carries, pushed to the instance registry's system/fatline)
@@ -127,7 +137,7 @@ With --output json the command prints one JSON result and never prompts.`)
 }
 
 func (c *redeployCommand) SetFlags(fs *flag.FlagSet) {
-	c.setYesFlag(fs, "skip the change confirmation and, for --source or a source build, the build confirmation")
+	c.setYesFlag(fs, "the writer's consent: skip the change confirmation and, for --source or a source build, the build confirmation")
 	c.setImageFlags(fs)
 	c.consent.register(fs)
 }
@@ -138,8 +148,21 @@ const msgInspectFatline = "Inspect it with: farcast logs %s fatline --previous"
 
 // msgRedeployYes is redeploy's refusal without a terminal and without --yes:
 // the change it would make (describeRedeploy), and the two routes that need
-// no terminal.
-const msgRedeployYes = "%s; pass --yes to confirm" + consentSuffix
+// no terminal. msgRedeployYesUnregistered is the same refusal on a record
+// that names no registry (ADR 0024 M3b.8, unansweredRedeploy): it names
+// --yes alone, since a plan of such a record is refused
+// (msgNoRegistryRecorded; with --fatline-image, msgPlanNeedsShrike), so
+// consentSuffix's route could not work there.
+const (
+	msgRedeployYes             = msgRedeployYesUnregistered + consentSuffix
+	msgRedeployYesUnregistered = "%s; pass --yes to confirm"
+)
+
+// msgRedeployNoRegistry is the change msgRedeployYesUnregistered names for
+// a record that names no registry and no --fatline-image (ADR 0024 M3b.8):
+// the instance. No image is named: none is decided before the registry is
+// ensured, which a run with no terminal and no --yes never does.
+const msgRedeployNoRegistry = "this redeploys %q, whose record names no image registry, so its images are decided only once the registry is ensured"
 
 // preparedRedeploy is every decision a redeploy executes, made once by its
 // plan (ADR 0023 M2.6, A23-36): interactive runs, --yes and --confirm all
@@ -207,15 +230,29 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
-	// An interactive or --yes run opens the writer, and reads once as it,
-	// before anything is decided, ensured, pushed or asked (ADR 0023 M2.5,
-	// A20-10 and A20-11): an instance this machine cannot write as is refused
-	// with nothing changed, and an endpoint that refuses the installer's key
-	// refuses it before anything is applied. --plan never opens it, and
-	// --confirm right after the comparison (A23-23).
+	// A redeploy calls Google (the registry, the pushes) with the installer's
+	// key, so a record whose writer is on any other route is refused here,
+	// in googleAPIRefused's words, before the writer opens (ADR 0024 M3b.8;
+	// on the certificate route from M3b.9): --yes opens the writer next, and
+	// a run in a terminal would open it after a break-glass question that
+	// deploys FatLine alone. --plan and --confirm meet the same refusal at
+	// the registry their plan reads.
+	if !planAnswer(mode) {
+		if err := googleAPIRefused(name, meta); err != nil {
+			return err
+		}
+	}
+	// --yes is the writer's consent, given on the command line: it opens the
+	// writer, and reads once as it, before anything is decided, ensured,
+	// pushed or asked (ADR 0023 M2.5, A20-10 and A20-11): an instance this
+	// machine cannot write as is refused with nothing changed, and an
+	// endpoint that refuses the writer refuses it before anything is
+	// applied. --plan never opens it, --confirm right after the comparison
+	// (A23-23), and a run in a terminal only after its questions are
+	// answered (ADR 0024 M3b.8).
 	var cl clusterApplier
-	if mode == consentNone {
-		if cl, err = c.readyWriter(ctx, env, meta); err != nil {
+	if mode == consentYes {
+		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
 			return err
 		}
 	}
@@ -232,6 +269,35 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
+	// With no terminal and no answer, a record that names no registry is
+	// refused now, from the record alone, before the registry is read or
+	// ensured and before anything of the writer is opened (ADR 0024 M3b.8),
+	// as connect's first deploy is (unansweredConnect): its question could
+	// not be asked, and only an answer ensures a registry. The change it
+	// names is the record's: with --fatline-image that image, and without
+	// it no image, since none is decided before the registry is ensured.
+	// It names --yes alone (unansweredRedeploy): a plan of this record is
+	// refused, so the plan's route is not offered.
+	if mode == consentAsk && !isInteractive(env) && registryPrefix(meta) == "" {
+		return unansweredRedeploy(c.unregisteredChange(name, meta))
+	}
+	// In a terminal or not, a writer this machine could not open is refused
+	// now (writerReadyHere), before the registry is read or ensured: one
+	// whose recorded endpoint, record or cluster-ca.crt the writer's open
+	// refuses, one on a route this machine does not open, and one whose key
+	// this machine does not hold, told by a stat. No Google load, no
+	// "Warning:" or "Continuing:" line and no question or usage refusal comes
+	// before the refusal, so no question is asked, and no route is offered,
+	// that the writer could not carry out for those reasons; a key present
+	// but unusable is found only when the writer opens. With no terminal it
+	// is refused as reader grant and git-credential refuse it, in the
+	// writer's own words, not as a usage error whose --yes would meet the
+	// same refusal.
+	if mode == consentAsk {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
 	// The registry the plan reads (A23-24). A failure stops a redeploy that
 	// needs it; with an explicit --fatline-image nothing is looked up or
 	// pushed for FatLine, so an interactive or --yes run on an instance whose
@@ -245,7 +311,7 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 
 	p, b, err := c.plan(ctx, env, meta, carrier, id, reg)
 	if err != nil {
-		if mode == consentNone {
+		if !planAnswer(mode) {
 			return p.refusal(env, c.embedded, err)
 		}
 		return err
@@ -272,13 +338,28 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	// pinned to, or, for a source build, the checkout it is compiled from —
 	// and nothing reaches the registry before the answer. A push changes
 	// nothing the instance runs, but it is a write to the one place the
-	// instance runs code from, so it waits for consent like the apply.
-	if mode == consentConfirm {
-		if cl, err = c.readyWriter(ctx, env, meta); err != nil {
+	// instance runs code from, so it waits for consent like the apply. With
+	// no terminal and no answer the questions refuse, having read the
+	// registry the change's line names and opened nothing of the writer.
+	switch mode {
+	case consentConfirm:
+		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
 			return err
 		}
-	} else if err := c.consented(env, name, p); err != nil {
-		return err
+	case consentAsk:
+		// The writer opens only once every question is answered yes, and
+		// reads once as it before anything is pushed or applied (ADR 0024
+		// M3b.8).
+		if err := c.consented(env, name, p); err != nil {
+			return err
+		}
+		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
+			return err
+		}
+	default:
+		if err := c.consented(env, name, p); err != nil {
+			return err
+		}
 	}
 
 	mtls, err := realizeIdentity(env, name, p.identity, mode)
@@ -373,7 +454,7 @@ func (c *redeployCommand) plan(ctx context.Context, env *Env, meta *config.Insta
 	facts := append(p.imageFacts(meta), p.cloudFacts(meta)...)
 	facts = append(facts, writes...)
 	b.Facts = append(facts, p.noticeFacts()...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // consented is an interactive or --yes run's consent to its plan, asked from
@@ -421,6 +502,30 @@ func (c *redeployCommand) confirm(env *Env, name string, p preparedRedeploy) (bo
 	}
 	fprintf(env.Err, "%s.\n", change)
 	return newPrompter(env.In, env.Err).yesNo("Re-apply FatLine's workload now?")
+}
+
+// unansweredRedeploy is a redeploy's refusal with no terminal and no answer
+// on a record that names no registry (ADR 0024 M3b.8), from the record
+// alone: the change (unregisteredChange) and --yes, the one route that
+// needs no terminal there (msgRedeployYesUnregistered). It is a function,
+// not a method of redeploy, as connect's unansweredConnect is, so
+// TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
+// asks consentSuffix of a method's refusal, leaves it to the tests that pin
+// it.
+func unansweredRedeploy(change string) error {
+	return usagef(msgRedeployYesUnregistered, change)
+}
+
+// unregisteredChange is the change unansweredRedeploy names for a run with
+// no terminal and no answer on a record that names no registry (ADR 0024
+// M3b.8): with --fatline-image, describeRedeploy's line for that image, as
+// the plan would decide it (named); without it, msgRedeployNoRegistry,
+// which names no image.
+func (c *redeployCommand) unregisteredChange(name string, meta *config.InstanceMetadata) string {
+	if c.fatlineImage == "" {
+		return fmt.Sprintf(msgRedeployNoRegistry, name)
+	}
+	return describeRedeploy(name, deployedImage(meta), imageDecision{action: plan.ImageNamed, target: c.fatlineImage})
 }
 
 // describeRedeploy states what the redeploy will do, from FatLine's image as

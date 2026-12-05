@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/planck"
 	pbuild "github.com/sofmon/farcast/planck/build"
@@ -78,6 +79,14 @@ const (
 	// when the builder's ServiceAccount could not be read after the apply:
 	// the error, and the instance.
 	msgPushGrantUnread = "the builder's ServiceAccount farcast-system/farcast-builder could not be read (%v); 'farcast build %s … --plan' states the grant"
+	// msgPushGrantAfterYes is the line build's record-only summary prints
+	// before its question (ADR 0024 M3b.8, N1; askSummary): with no reader
+	// route the push grant is read only after the yes, so its notice
+	// follows build's one question (A33-22, amended for build alone), and a
+	// grant found missing then does not stop the build. run's summary has
+	// its own line (msgRunPushGrantAfterFetch): its notice is still shown
+	// in the deploy review, before the question that builds.
+	msgPushGrantAfterYes = "the builder's push grant is read after your yes, and a grant found missing then does not stop the build: its notice follows"
 )
 
 // refuseUnnamedRegistry refuses a record whose registry has a prefix and no
@@ -347,7 +356,7 @@ func writePushGrant(w io.Writer, g pushGrantLines) {
 // msgPushGrantUnread in place of the commands, never an error.
 func grantText(ctx context.Context, cl serviceAccountReader, g pushGrant, uid *string) string {
 	if *uid == "" {
-		read, err := readServiceAccountUID(ctx, cl, consentNone, nil, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+		read, err := readServiceAccountUID(ctx, cl, kube.Writer, nil, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 		if err == nil && read == "" {
 			err = errors.New("it was applied and is not found")
 		}

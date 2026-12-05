@@ -43,7 +43,6 @@ import (
 const (
 	googleFromM3b9Atlas = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
 	googleFromM3b9Prod  = `instance "prod"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
-	writerFromM3b8Prod  = `instance "prod"'s writer on the certificate route opens from M3b.8`
 )
 
 // writerLeftOut stands, as a writer's route in these tests, for a record
@@ -67,9 +66,10 @@ func (w googleWriterRoute) String() string {
 	return "the writer on " + string(w.route)
 }
 
-// refusalOf is w's refusal for the instance name, in full.
+// refusalOf is w's refusal for the instance name, in full: a %s in it is
+// the name too (ADR 0024 M3b.8's 'device add' remedy).
 func (w googleWriterRoute) refusalOf(name string) string {
-	return fmt.Sprintf("instance %q's %s", name, w.refusal)
+	return fmt.Sprintf("instance %q's %s", name, strings.ReplaceAll(w.refusal, "%s", name))
 }
 
 // otherWriterRoutes are the writer's routes, but the certificate route and
@@ -78,7 +78,7 @@ func (w googleWriterRoute) refusalOf(name string) string {
 // out, which routeOf reads as none, the public-key route and the
 // uploaded-key route.
 func otherWriterRoutes() []googleWriterRoute {
-	const noWriter = "record names no writer on this machine, so its Google API calls are not made with the installer's key; the installer's key was not read"
+	const noWriter = "record names no writer on this machine (" + deviceAddWriterAt + "), so its Google API calls are not made with the installer's key; the installer's key was not read"
 	return []googleWriterRoute{
 		{config.RouteNone, noWriter},
 		{writerLeftOut, noWriter},
@@ -391,7 +391,7 @@ func TestStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
 			stepFailed(t, "dir.SaveInstanceMetadata", err)
 		}
 		reads := observeConfigReads(t)
-		const want = `instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent`
+		const want = `instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported`
 
 		first := storageRefused(dir, "atlas")
 		switch {
@@ -565,11 +565,12 @@ func reconnectWarns(t *testing.T, edit rigEdit, answer, want string) {
 // provider opened. A failed ensure is a reconnect's warning: under --yes the
 // warning carries the M3b.9 words and the command succeeds; under --confirm,
 // whose plan bound the ensure, it then fails, credential_missing, with the
-// M3b.9 words in its error (reconnectWarns). redeploy --yes opens the writer
-// before anything else, which on the certificate route is refused from
-// M3b.8, so it never reaches its ensure: nothing is opened, ensured, built,
-// pushed, applied or printed, credentials.yaml is never read and no file
-// changes.
+// M3b.9 words in its error (reconnectWarns). redeploy --yes, which would
+// re-ensure the registry with the installer's key, is refused before its
+// writer opens (ADR 0024 M3b.8, decision 5): on the certificate route in
+// the M3b.9 words, credential_missing, so no writer is asked for and
+// nothing is opened, ensured, built, pushed, applied or printed,
+// credentials.yaml is never read and no file changes.
 func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
 	for _, answer := range []string{"--yes", "--confirm"} {
 		t.Run("connect "+answer, func(t *testing.T) {
@@ -598,14 +599,12 @@ func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
 		switch {
 		case err == nil:
 			t.Error("redeploy --yes was not refused")
-		case err.Error() != writerFromM3b8Prod:
-			t.Errorf("redeploy --yes was refused in other words (kind %s)\n got %q\nwant %q",
-				kindOf(classified(err)), printable(err.Error()), writerFromM3b8Prod)
-		case !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
-			t.Errorf("redeploy --yes was refused with kind %s; want %s", kindOf(classified(err)), kindCredentialMissing)
+		case err.Error() != googleFromM3b9Prod || !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
+			t.Errorf("redeploy --yes was refused otherwise than in the M3b.9 words (kind %s): %q",
+				kindOf(classified(err)), printable(err.Error()))
 		}
-		if writers != 1 {
-			t.Errorf("redeploy --yes asked for the writer %d times; want once, which openRole refuses", writers)
+		if writers != 0 {
+			t.Errorf("redeploy --yes asked for the writer %d times; want none, before Google's refusal", writers)
 		}
 		if opened+len(r.fp.ensured)+len(r.fb.built)+len(r.fb.embedded)+len(r.fc.applied) != 0 {
 			t.Errorf("redeploy --yes opened the provider %d times, ensured %d registries, built %d images, pushed %d and applied %d",

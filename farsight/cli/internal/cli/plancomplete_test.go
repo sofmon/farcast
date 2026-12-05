@@ -360,6 +360,12 @@ func TestEveryBehaviourFlagIsBound(t *testing.T) {
 // method of a command that has a plan (planned), that asks for --yes and
 // names no such route.
 //
+// The refusals on a record whose plan is itself refused, one that names no
+// registry, name --yes alone (consentSuffix's exception, ADR 0024 M3b.8).
+// They are chosen in package functions, outside this scan's methods by
+// design: unansweredConnect, unansweredRedeploy, kernelCostUsage and
+// keyholderCostUsage. Their own tests pin them.
+//
 // It reads the source files from disk, so a mutation made through go test
 // -overlay is not in what it reads.
 func suffixedRefusals(t *testing.T, planned map[string]Command) []string {

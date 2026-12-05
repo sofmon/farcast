@@ -813,7 +813,7 @@ func TestGitCredentialSetRefusesAnotherSecret(t *testing.T) {
 					t.Errorf("refused before the question: %q", stderr)
 				}
 				k, _ := kube.KindOf("v1", "Secret")
-				w, err := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer})
+				w, err := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer, Consent: writerConsent(consentYes, true)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -873,7 +873,7 @@ func TestGitCredentialRmDeletesOnlyItsOwn(t *testing.T) {
 			stdout, _, err := rmRun().confirmed(t, dir)
 			deletes := len(requestsTo(s, http.MethodDelete, gitCredentialPath))
 			k, _ := kube.KindOf("v1", "Secret")
-			w, werr := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer})
+			w, werr := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer, Consent: writerConsent(consentYes, true)})
 			if werr != nil {
 				t.Fatal(werr)
 			}
@@ -974,7 +974,7 @@ func TestGitCredentialRmSaysAReplacedSecretWasNotDeleted(t *testing.T) {
 				t.Fatalf("= %v (kind %s, exit %d), printing %q; want %q, cluster_rejected", err, kindOf(classified(err)), exitCodeOf(err), stdout, want)
 			}
 			k, _ := kube.KindOf("v1", "Secret")
-			w, werr := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer})
+			w, werr := openWriter(clusterRef{Dir: dir, Meta: mustMeta(t, dir), Identity: kube.Writer, Consent: writerConsent(consentYes, true)})
 			if werr != nil {
 				t.Fatal(werr)
 			}

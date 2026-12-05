@@ -181,7 +181,7 @@ func (c *storageStateCommand) Run(ctx context.Context, env *Env, args []string) 
 		if kerr == nil {
 			mine = &keys
 		}
-		rs.PinStatus, rs.PinNote = pinStateOf(st.Pin, mine, name)
+		rs.PinStatus, rs.PinNote = pinStateOf(st.Pin, mine, meta)
 		states = append(states, rs)
 	}
 	res := stateResult{Instance: name, Replicas: states, Recorded: meta.Keyholder.Generation}
@@ -388,16 +388,19 @@ func (r stateResult) Human(w io.Writer) error {
 
 // pinStateOf says what a replica's key pin is, against this machine's keyring
 // when there is one. It reads nothing from the cluster: the replica's own
-// report is what it enforces, and 'storage state' stays tunnel-only.
-func pinStateOf(rep *dskeyholder.PinReport, keys *datasphere.Keyring, instance string) (status, note string) {
-	remedy := pinRemedy(instance)
+// report is what it enforces, and 'storage state' stays tunnel-only. Its
+// notes that name 'storage key pin' are keyed on the writer's route of the
+// instance meta records (pinStep, ADR 0024 M3b.8, decision 10): that command
+// writes the pin as the writer, which 'storage state' never opens.
+func pinStateOf(rep *dskeyholder.PinReport, keys *datasphere.Keyring, meta *config.InstanceMetadata) (status, note string) {
+	instance := meta.Name
 	switch {
 	case rep == nil:
 		return "unknown", fmt.Sprintf("its keyholder image predates the key pin; 'farcast storage deploy %s' updates it", instance)
 	case rep.Status == dskeyholder.PinAbsent:
-		return "absent", "none loaded — a restarted replica checks no bundle against the instance's keys; " + remedy + " writes it"
+		return "absent", "none loaded — a restarted replica checks no bundle against the instance's keys; " + pinStep(meta, "writes it")
 	case rep.Status == dskeyholder.PinInvalid:
-		return "invalid", "unreadable, so it refuses every keeper; " + remedy + " repairs it"
+		return "invalid", "unreadable, so it refuses every keeper; " + pinStep(meta, "repairs it")
 	case rep.ServingBelow:
 		return "serving-below", "it serves keys its own pin refuses — unsealed past it, or overtaken by a raise"
 	case keys == nil:
@@ -411,7 +414,7 @@ func pinStateOf(rep *dskeyholder.PinReport, keys *datasphere.Keyring, instance s
 		return "ahead", "it refuses this machine's keyring: " + b.Error()
 	}
 	if !p.Union(pinFor(*keys)).Equal(p) {
-		return "behind", "behind this machine's keyring; " + remedy + " raises it"
+		return "behind", "behind this machine's keyring; " + pinStep(meta, "raises it")
 	}
 	return "current", ""
 }
@@ -637,7 +640,7 @@ func (c *storageUnsealCommand) Run(ctx context.Context, env *Env, args []string)
 	// keyholder still unseals, and is ready for the first application.
 	if c.belowPin {
 		fprintf(env.Err, "Unsealing past the instance's key pin. A replica unsealed this way serves keys the pin refuses,\n"+
-			"and reports it, until 'farcast storage key pin %s --replace' lowers the pin to this keyring.\n", name)
+			"and reports it, until 'farcast storage key pin %s --replace' lowers the pin to this keyring%s.\n", name, writerStep(meta))
 	}
 	res := handOverKeys(ctx, env, meta, reuseKeyholder(client), keys, handOverOptions{unseal: true, unchecked: c.unchecked, belowPin: c.belowPin})
 	if res.Problem != "" {
@@ -988,7 +991,7 @@ func handOverKeys(ctx context.Context, env *Env, meta *config.InstanceMetadata, 
 	defer func() { res.LeftSealed, res.Behind = h.leftSealed, h.behind }()
 
 	states := h.read()
-	plan, err := planHandOver(meta.Name, keys, states, opts.rotated)
+	plan, err := planHandOver(meta, keys, states, opts.rotated)
 	if err != nil {
 		var fc foreignCopy
 		res.Problem, res.Unsafe, res.ForeignCopy = err.Error(), true, errors.As(err, &fc)
@@ -1000,12 +1003,12 @@ func handOverKeys(ctx context.Context, env *Env, meta *config.InstanceMetadata, 
 	// others refuse would split them.
 	if !opts.unseal || !opts.belowPin {
 		if i, why := pinRefuses(states, keys); why != nil {
-			res.Problem, res.Unsafe = belowPin(i, why, meta.Name).Error(), true
+			res.Problem, res.Unsafe = belowPin(i, why, meta).Error(), true
 			return res
 		}
 		if plan.held != nil {
 			if i, why := pinRefuses(states, *plan.held); why != nil {
-				res.Problem, res.Unsafe = holdBelowPin(i, why, meta.Name, anyAnswerServing(states)).Error(), true
+				res.Problem, res.Unsafe = holdBelowPin(i, why, meta, anyAnswerServing(states)).Error(), true
 				return res
 			}
 		}
@@ -1065,7 +1068,7 @@ func handOverKeys(ctx context.Context, env *Env, meta *config.InstanceMetadata, 
 		// one tells the others to use a key it no longer holds.
 		h.second = true
 		states = h.read()
-		again, err := planHandOver(meta.Name, keys, states, nil)
+		again, err := planHandOver(meta, keys, states, nil)
 		silentNew := -1
 		for i, st := range states {
 			if st == nil && !slices.Contains(res.Held.Loaded, i) {
@@ -1374,7 +1377,7 @@ func (h *handOver) push(keys datasphere.Keyring, states []*keyholder.State) (han
 			// rotated or deployed meanwhile. Nothing more is pushed from a
 			// keyring the instance has moved past.
 			entry.Result = "refused"
-			h.behind, h.behindAt = belowPinRefused(i, perr, h.meta.Name).Error(), i
+			h.behind, h.behindAt = belowPinRefused(i, perr, h.meta).Error(), i
 			h.warn("warning: keyholder replica %d refused the keys: this keyring is below the instance's key pin\n", i)
 			step.Refused = append(step.Refused, i)
 			step.Rows = append(step.Rows, replicaState{Ordinal: i, Error: h.behind})
@@ -1449,12 +1452,12 @@ func (h *handOver) gainedKeys(i int, keys datasphere.Keyring) bool {
 // as asking it again allows.
 func (h *handOver) behindReason(i int, keys datasphere.Keyring) string {
 	if st, err := h.client.State(h.ctx, i); err == nil && !st.Sealed() {
-		if why := checkReplica(h.meta.Name, keys, i, st); why != nil {
+		if why := checkReplica(h.meta, keys, i, st); why != nil {
 			return fmt.Sprintf("replica %d refused the push: it gained keys after this command asked what it holds — "+
 				"another machine changed the instance's keys meanwhile. %v", i, why)
 		}
 	}
-	return keyringBehind(i, behindKey, "holds a key or scope this machine's keyring does not", h.meta.Name).Error()
+	return keyringBehindFor(i, behindKey, "holds a key or scope this machine's keyring does not", h.meta).Error()
 }
 
 // record saves the highest generation a replica took.
@@ -1494,12 +1497,12 @@ type handOverPlan struct {
 // why a rotation's new keys always go over in two pushes (rotated) — an
 // unanswered replica cannot hold a key minted a moment ago — while a keyring
 // whose active keys every replica took before is pushed to it in one.
-func planHandOver(instance string, keys datasphere.Keyring, states []*keyholder.State, rotated map[string]datasphere.KeyID) (handOverPlan, error) {
+func planHandOver(meta *config.InstanceMetadata, keys datasphere.Keyring, states []*keyholder.State, rotated map[string]datasphere.KeyID) (handOverPlan, error) {
 	for i, st := range states {
 		if st == nil || st.Sealed() {
 			continue
 		}
-		if err := checkReplica(instance, keys, i, *st); err != nil {
+		if err := checkReplica(meta, keys, i, *st); err != nil {
 			return handOverPlan{}, err
 		}
 	}
@@ -1561,7 +1564,7 @@ func planHandOver(instance string, keys datasphere.Keyring, states []*keyholder.
 		}
 		if chosen == nil {
 			return handOverPlan{}, fmt.Errorf("no key that a serving replica writes %s under is held by every other, so there is none they could all safely use. "+
-				"'farcast storage seal %s' and then 'farcast storage unseal %s' starts every replica from this machine's keys", s.Name, instance, instance)
+				"'farcast storage seal %s' and then 'farcast storage unseal %s' starts every replica from this machine's keys", s.Name, meta.Name, meta.Name)
 		}
 		hold[s.Name] = chosen.ID
 		scopes = append(scopes, s.Name)
@@ -1578,8 +1581,9 @@ func planHandOver(instance string, keys datasphere.Keyring, states []*keyholder.
 
 // checkReplica refuses this keyring for a serving replica it cannot safely be
 // pushed to: a keyholder too old to say what it holds, or one holding keys
-// this keyring is behind.
-func checkReplica(instance string, keys datasphere.Keyring, i int, st keyholder.State) error {
+// this keyring is behind, for the instance meta records.
+func checkReplica(meta *config.InstanceMetadata, keys datasphere.Keyring, i int, st keyholder.State) error {
+	instance := meta.Name
 	if outdatedImage(st) {
 		return fmt.Errorf("replica %d runs a keyholder older than this CLI: it does not say which keys it holds, "+
 			"so nothing can check that a push would leave every replica able to read what the others write. "+
@@ -1602,29 +1606,29 @@ func checkReplica(instance string, keys datasphere.Keyring, i int, st keyholder.
 		// and an error that keeps its newlines, so they go in quoted. Every
 		// other name here is one this keyring holds.
 		if !ok {
-			return keyringBehind(i, behindScope, "serves scope "+terminalText(name)+", which this machine's keyring does not hold", instance)
+			return keyringBehindFor(i, behindScope, "serves scope "+terminalText(name)+", which this machine's keyring does not hold", meta)
 		}
 		if len(theirs) > 0 && !slices.ContainsFunc(theirs, func(id string) bool { _, ok := mine[id]; return ok }) {
 			return mintedTwice(i, name)
 		}
 		for _, id := range theirs {
 			if _, ok := mine[id]; !ok {
-				return keyringBehind(i, behindKey, fmt.Sprintf("holds key %s for %s, which this machine's keyring does not", terminalText(id), name), instance)
+				return keyringBehindFor(i, behindKey, fmt.Sprintf("holds key %s for %s, which this machine's keyring does not", terminalText(id), name), meta)
 			}
 		}
 		if len(theirs) > 0 {
 			scope, _ := keys.ScopeNamed(name)
 			active := scope.Keyring().KEKs()[0]
 			if using := mine[theirs[0]]; using.ID != active.ID && using.Created.After(active.Created) {
-				return keyringBehind(i, behindActive, fmt.Sprintf("writes %s under key %s, which is newer than the one this machine's keyring makes active", name, theirs[0]), instance)
+				return keyringBehindFor(i, behindActive, fmt.Sprintf("writes %s under key %s, which is newer than the one this machine's keyring makes active", name, theirs[0]), meta)
 			}
 		}
 	}
 	return nil
 }
 
-// keyringBehind refuses a push of a keyring older than what a serving replica
-// holds.
+// keyringBehindFor refuses a push of a keyring older than what a serving
+// replica holds, for the instance meta records.
 //
 // This machine's keyring is not the only one: another operator machine can
 // rotate, or deploy an application, and a copy restored from backup is older
@@ -1638,7 +1642,17 @@ func checkReplica(instance string, keys datasphere.Keyring, i int, st keyholder.
 // but an import keeps this machine's active key — so after it, this keyring is
 // still behind on which key is in use, and only a rotation from here (or the
 // command run from the machine that rotated) gets past that.
-func keyringBehind(replica int, kind behindKind, what, instance string) error {
+//
+// A rotation from here opens the instance's writer, so where this machine
+// does not open it (writerOpensHere) the remedy says when it does
+// (writerStep; ADR 0024 M3b.8).
+func keyringBehindFor(replica int, kind behindKind, what string, meta *config.InstanceMetadata) error {
+	return keyringBehindAt(replica, kind, what, meta.Name, writerStep(meta))
+}
+
+// keyringBehindAt is keyringBehindFor with step, writerStep's clause, after
+// the rotation it names ("" where this machine opens the writer).
+func keyringBehindAt(replica int, kind behindKind, what, instance, step string) error {
 	importIt := "'farcast storage key export' on the machine that changed the keys, then 'farcast storage key import' here"
 	var consequence, remedy string
 	switch kind {
@@ -1648,11 +1662,11 @@ func keyringBehind(replica int, kind behindKind, what, instance string) error {
 	case behindKey:
 		consequence = "take a key away from a replica using it — everything written under it would become unreadable"
 		remedy = "Import it first (" + importIt + "). An import keeps this machine's active key, so then either run this from the machine that rotated, " +
-			"or run 'farcast storage key rotate " + instance + "' here to move every replica onto a key newer than both"
+			"or run 'farcast storage key rotate " + instance + "' here to move every replica onto a key newer than both" + step
 	default:
 		consequence = "move every replica back onto an older key — one a lost keeper may hold"
 		remedy = "An import keeps this machine's active key, so it cannot fix this: run this from the machine that rotated, " +
-			"or run 'farcast storage key rotate " + instance + "' here to move every replica onto a key newer than both"
+			"or run 'farcast storage key rotate " + instance + "' here to move every replica onto a key newer than both" + step
 	}
 	msg := fmt.Sprintf("replica %d %s. This keyring is behind the instance's — another machine rotated or deployed an application, "+
 		"or this one was restored or imported from an older copy — and pushing it would %s. %s", replica, what, consequence, remedy)
@@ -1705,41 +1719,51 @@ func pinFromReport(r *dskeyholder.PinReport) (dskeyholder.Pin, bool) {
 }
 
 // belowPin is a keyring a replica's key pin refuses: this machine is behind
-// the instance, though no serving replica need show it.
-func belowPin(replica int, why *pinBehind, instance string) error {
-	return fmt.Errorf("replica %d enforces the instance's key pin, and %v. %s", replica, why, behindRemedy(why, instance))
+// the instance meta records, though no serving replica need show it.
+func belowPin(replica int, why *pinBehind, meta *config.InstanceMetadata) error {
+	return fmt.Errorf("replica %d enforces the instance's key pin, and %v. %s", replica, why, behindRemedyFor(why, meta))
 }
 
 // belowPinRefused is belowPin for a refusal a replica answered a push with,
 // where only its words are known.
-func belowPinRefused(replica int, why error, instance string) error {
+func belowPinRefused(replica int, why error, meta *config.InstanceMetadata) error {
 	return fmt.Errorf("replica %d enforces the instance's key pin, and this keyring is below it (%v). %s",
-		replica, why, behindRemedy(&pinBehind{Missing: []string{"?"}}, instance))
+		replica, why, behindRemedyFor(&pinBehind{Missing: []string{"?"}}, meta))
 }
 
-// behindRemedy says what brings a keyring the pin refuses up to date. The two
-// cases have different remedies, and an import fixes only the first: it adds
-// keys, and keeps this machine's own key in use.
-func behindRemedy(b *pinBehind, instance string) string {
+// behindRemedyFor says what brings a keyring the pin refuses up to date, for
+// the instance meta records. The two cases have different remedies, and an
+// import fixes only the first: it adds keys, and keeps this machine's own key
+// in use. A rotation and a pin from here open the instance's writer, so
+// where this machine does not open it (writerOpensHere) each says when it
+// does (writerStep; ADR 0024 M3b.8).
+func behindRemedyFor(b *pinBehind, meta *config.InstanceMetadata) string {
+	return behindRemedyAt(b, meta.Name, writerStep(meta))
+}
+
+// behindRemedyAt is behindRemedyFor with step, writerStep's clause, after
+// each step it names that opens the writer ("" where this machine opens it).
+func behindRemedyAt(b *pinBehind, instance, step string) string {
 	if len(b.Missing) == 0 {
 		return fmt.Sprintf("This keyring holds every key the pin requires but writes under one it retired — it imported another machine's "+
 			"rotation and kept its own key in use, which an import always does. Run this from the machine that rotated; or, with a replica "+
-			"serving the instance's current key, 'farcast storage key rotate %s' here moves this keyring past it. With every replica sealed "+
+			"serving the instance's current key, 'farcast storage key rotate %s' here moves this keyring past it%s. With every replica sealed "+
 			"and that machine gone, 'farcast storage key pin %s --replace' stops retiring the key this keyring uses — every key the pin "+
-			"requires stays required — and then unseal and rotate from here", instance, instance)
+			"requires stays required — and then unseal and rotate from here%s", instance, step, instance, step)
 	}
 	return fmt.Sprintf("This keyring is behind the instance's — another machine rotated or deployed an application, or this one was restored "+
 		"or imported from an older copy. Bring it up to date: 'farcast storage key export' on the machine that changed the keys, "+
 		"then 'farcast storage key import' here — or run this from that machine. If the keys the pin requires are gone from every machine, "+
-		"'farcast storage unseal %s --below-pin' unseals past it, and 'farcast storage key pin %s --replace' lowers it", instance, instance)
+		"'farcast storage unseal %s --below-pin' unseals past it, and 'farcast storage key pin %s --replace' lowers it%s", instance, instance, step)
 }
 
 // holdBelowPin is a hand-over whose first step the pin refuses: the key the
 // hold would keep in use is one the pin retired.
-func holdBelowPin(replica int, why *pinBehind, instance string, serving bool) error {
+func holdBelowPin(replica int, why *pinBehind, meta *config.InstanceMetadata, serving bool) error {
+	instance := meta.Name
 	if !serving {
 		return fmt.Errorf("the key this keyring would keep in use while the new ones are held is one the instance's key pin retired "+
-			"(replica %d: %v). %s", replica, why, behindRemedy(&pinBehind{RetiredActive: why.RetiredActive}, instance))
+			"(replica %d: %v). %s", replica, why, behindRemedyFor(&pinBehind{RetiredActive: why.RetiredActive}, meta))
 	}
 	return fmt.Errorf("a serving replica holds keys from before the instance's last rotation: the only key every serving replica shares "+
 		"is one the key pin retired, and replica %d refuses to be handed it (%v). "+

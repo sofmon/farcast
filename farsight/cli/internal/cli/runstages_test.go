@@ -247,8 +247,8 @@ func TestRunPlanIsTheFetchStage(t *testing.T) {
 	for _, f := range b.Facts {
 		types = append(types, f.FactType())
 	}
-	if !slices.Equal(types, []string{"fetch", "cost", "image", "write", "write", "write"}) {
-		t.Errorf("facts %q; want the fetch, its cost, the fetcher and three writes", types)
+	if !slices.Equal(types, []string{"fetch", "cost", "image", "write", "write", "write", "identity_route"}) {
+		t.Errorf("facts %q; want the fetch, its cost, the fetcher, three writes and the writer's route", types)
 	}
 	fetch := factsOf[plan.FetchFact](b)[0]
 	if fetch.Repository != stageRepo || fetch.Ref != "refs/heads/next" || fetch.Fetcher != fetcherDigest ||
@@ -583,20 +583,28 @@ func TestRunPlanIntoAnUnmeteredNamespaceIsBlocked(t *testing.T) {
 	}
 }
 
-// A28-8: an interactive or --yes run reads as the writer, which may read
-// every namespace, so one into an existing namespace the kernel does not
-// meter still deploys, reads its applications, and meters it.
+// A28-8: a --yes run reads as the writer, which may read every namespace,
+// so one into an existing namespace the kernel does not meter still
+// deploys, reads its applications, and meters it; so does an interactive
+// run on an instance with no reader route, whose writer reads its deploy
+// plan after its first yes (ADR 0024 M3b.8, N1). One whose reader is
+// granted reads its plan as the reader, and is blocked as --confirm is
+// (TestM3b8bRunAsksBeforeTheFetch).
 func TestAnInteractiveOrYesRunIntoAnUnmeteredNamespaceDeploys(t *testing.T) {
 	for _, interactive := range []bool{false, true} {
 		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) {
 			f := newFakeRun(twoAppManifest)
 			deployed(f, map[string]cluster.DeploymentState{"api": liveApp("api", 1, 100, 128)})
 			c := p1Cmd(f)
-			in := ""
+			in, run := "", p1Run
 			if interactive {
-				c, in = interactively(c), "y\n"
+				// ADR 0024 M3b.8 (N1): an interactive run reads as the
+				// writer only on the summary path, with no reader route; one
+				// whose reader is granted reads its plan as the reader, and
+				// is blocked as --confirm is (m3b8b_run_test.go).
+				c, in, run = interactively(c), "y\n", p1Ask
 			}
-			if stderr, err := p1Run(t, c, in); err != nil {
+			if stderr, err := run(t, c, in); err != nil {
 				t.Fatalf("run into an unmetered namespace = %v\n%s", err, stderr)
 			}
 			if !slices.Contains(f.stateReads, "my-platform/api") {
@@ -697,8 +705,11 @@ func TestConfirmRefusesAnAppStoppedAfterTheCompare(t *testing.T) {
 // written at the resourceVersion just read, which its document carries. One
 // another run writes between that read and the apply is the API server's
 // 409, which is plan_changed too, with one attempt, at the version read, and
-// no workload applied; an interactive or --yes run, which consented to no
-// digest, refuses with the same words, and no kind. The API server's other
+// no workload applied; a --yes run, which consented to no digest, refuses
+// with the same words, and no kind, and so does an interactive one on the
+// summary path, whose deploy plan the writer made after its first yes and
+// which was shown no plan the reader read (ADR 0024 M3b.8, answeredIn). The
+// API server's other
 // refusals of the apply are not a changed plan. A policy deleted between the
 // read and the apply is recreated from this run's merge, which the
 // precondition cannot tell from one never there: the deploy goes on.
@@ -766,18 +777,29 @@ func TestConfirmRefusesAPolicyChangedAfterTheCompare(t *testing.T) {
 	for _, mode := range []struct {
 		name string
 		cmd  func(*runCommand) *runCommand
+		run  func(*testing.T, *runCommand, string) (string, error)
 		in   string
+		want string
+		kind string
 	}{
-		{"--yes, between the re-read and the apply", func(c *runCommand) *runCommand { return c }, ""},
-		{"interactively, between the re-read and the apply", interactively, "y\n"},
+		{"--yes, between the re-read and the apply", func(c *runCommand) *runCommand { return c }, p1Run, "", msgPolicyChangedSince, kindInternal},
+		// ADR 0024 M3b.8: an interactive run on the summary path (p1Ask: no
+		// reader route) made its deploy plan as the writer after its first
+		// yes, so what changed after it is said as --yes says it.
+		{"interactively on the summary path, between the re-read and the apply", interactively, p1Ask, "y\n", msgPolicyChangedSince, kindInternal},
+		// With a granted reader the reader made the deploy plan and the
+		// operator was shown it: what changed after it is plan_changed, to
+		// review it again (fix round 1, T-4).
+		{"interactively with a granted reader, between the re-read and the apply", interactively, m3b8t1fGrantedAsk, "y\n",
+			msgPolicyChangedSince + "; " + msgAskAgain, kindPlanChanged},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			f := newFakeRun(twoAppManifest)
 			writeOther(t, f, "5")
 			f.onApplyAt = func() { f.rvs[policyKey] = "6" }
-			stderr, err := p1Run(t, mode.cmd(p1Cmd(f)), mode.in)
-			if err == nil || err.Error() != msgPolicyChangedSince || kindOf(classified(err)) != kindInternal || exitCodeOf(err) != 1 {
-				t.Fatalf("%s = %v (kind %s, exit %d)\n%s\nwant %q, kind internal", mode.name, err, kindOf(classified(err)), exitCodeOf(err), stderr, msgPolicyChangedSince)
+			stderr, err := mode.run(t, mode.cmd(p1Cmd(f)), mode.in)
+			if err == nil || err.Error() != mode.want || kindOf(classified(err)) != mode.kind || exitCodeOf(err) != 1 {
+				t.Fatalf("%s = %v (kind %s, exit %d)\n%s\nwant %q, kind %s", mode.name, err, kindOf(classified(err)), exitCodeOf(err), stderr, mode.want, mode.kind)
 			}
 			nothingAfterTheBuilds(t, f)
 		})

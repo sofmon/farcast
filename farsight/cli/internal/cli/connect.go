@@ -141,6 +141,18 @@ against the digests it was released with — deploys FatLine into the cluster, a
 provisions its public point of presence: a standing ~$18/month load balancer,
 confirmed against the cost limit. Later connects reuse all of it and re-dial.
 
+In a terminal a first connect asks its cost, and one that resumes a first
+connect stopped before its carrier was recorded asks whether to go on; the
+instance's writer opens only once the answer is yes. --yes is the writer's
+consent, given up front. The writer deploys FatLine as the route the
+instance's record names: on fallback 3 the installer's key in
+credentials.yaml (the key 'farcast install --credentials' stored); on the
+certificate route this machine's writer certificate, an mTLS exchange at
+Google's STS and then generateAccessToken as the writer's account. A first
+connect and a resume also call Google, for the registry and the pushes, with
+the installer's key, so on a record whose writer is not on fallback 3 they
+are refused before the writer opens (on the certificate route until M3b.9).
+
 A farcast built from source carries no images. With no --source, it keeps an
 operator or development build recorded for this instance, and compiles any
 image it does not keep from a farcast checkout on this machine with its Go,
@@ -155,7 +167,8 @@ Flags:
   --status          Only dial the bound carrier and report status (no bootstrap,
                     and no registry access at all); it writes nothing, so it
                     has no plan
-  -y, --yes         Skip the load-balancer cost confirmation and, for --source
+  -y, --yes         The writer's consent: skip the load-balancer cost
+                    confirmation, a resume's confirmation and, for --source
                     or a source build, the build confirmation (required
                     non-interactively, unless --plan and then --confirm). It
                     never implies --embedded
@@ -196,7 +209,24 @@ const (
 	msgStatusHasNoPlan = "--status only dials the bound carrier and reports; it writes nothing, so it has no plan to print or confirm"
 	// msgConnectCostYes is the cost gate's refusal without a terminal and
 	// without --yes: the carrier's and FatLine's monthly cost.
-	msgConnectCostYes = "connecting provisions a public load balancer (~$%s/mo) and runs FatLine continuously (~$%s/mo); pass --yes to confirm" + consentSuffix
+	msgConnectCostYes = msgConnectCostYesUnregistered + consentSuffix
+	// msgConnectResumeYes is a resume's refusal without a terminal and
+	// without --yes (ADR 0024 M3b.8): a resume asks before its writer opens,
+	// as a first deploy asks its cost.
+	msgConnectResumeYes = "'farcast connect' needs a terminal to confirm, or --yes" + consentSuffix
+	// msgConnectCostYesUnregistered and msgConnectResumeYesUnregistered are
+	// the two refusals on a record that names no registry (ADR 0024 M3b.8,
+	// unansweredConnect): they name --yes alone, since a plan of such a
+	// record is refused (msgNoRegistryRecorded; with --fatline-image,
+	// msgPlanNeedsShrike), so consentSuffix's route could not work there.
+	msgConnectCostYesUnregistered   = "connecting provisions a public load balancer (~$%s/mo) and runs FatLine continuously (~$%s/mo); pass --yes to confirm"
+	msgConnectResumeYesUnregistered = "'farcast connect' needs a terminal to ask before it resumes; pass --yes to confirm"
+	// msgConnectResumeQuestion is a resume's question, and
+	// msgConnectResumeMints the line before it when the resume mints the
+	// instance's mTLS material again, which restarts FatLine (the plan's
+	// restart fact): the instance.
+	msgConnectResumeQuestion = "Resume connecting instance %q?"
+	msgConnectResumeMints    = "Instance %q's mTLS material is not on this machine, so resuming mints it again, and FatLine restarts to load it."
 	// msgMaterialAppeared refuses a mint over mTLS material that appeared
 	// after the plan, which said mint, was made.
 	msgMaterialAppeared = "instance %q's mTLS material appeared after the plan was made, and its plan would mint over it; nothing was written"
@@ -209,7 +239,7 @@ const (
 func (c *connectCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.carrier, "carrier", "nlb", "data-plane carrier (nlb: public mTLS load balancer)")
 	fs.BoolVar(&c.statusOnly, "status", false, "only dial the bound carrier and report status")
-	c.setYesFlag(fs, "skip the load-balancer cost confirmation and, for --source or a source build, the build confirmation")
+	c.setYesFlag(fs, "the writer's consent: skip the load-balancer cost confirmation, a resume's confirmation and, for --source or a source build, the build confirmation")
 	c.setImageFlags(fs)
 	c.consent.register(fs)
 }
@@ -222,7 +252,8 @@ const (
 	connectFirst connectState = iota
 	// connectResume finishes a bootstrap that deployed FatLine and was
 	// stopped before its carrier was recorded (an interrupted IP wait): the
-	// first deploy's steps without its cost question.
+	// first deploy's steps without its cost question, asking its own (ADR
+	// 0024 M3b.8).
 	connectResume
 	// connectAgain is a reconnect: the registry ensure, then the dial.
 	connectAgain
@@ -268,7 +299,7 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	if err != nil {
 		return err
 	}
-	if c.statusOnly && mode != consentNone {
+	if c.statusOnly && planAnswer(mode) {
 		return usagef(msgStatusHasNoPlan)
 	}
 	if c.carrier != "nlb" {
@@ -340,11 +371,25 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 		if err := c.precheck(); err != nil {
 			return err
 		}
-		// An interactive or --yes run opens the writer, and reads once as it,
-		// before its plan (ADR 0023 M2.5); --plan never does, and --confirm
-		// right after the comparison (A23-23).
-		if mode == consentNone {
-			if cl, err = c.readyWriter(ctx, env, meta); err != nil {
+		// A first deploy and a resume call Google (the registry, the pushes)
+		// with the installer's key, so a record whose writer is on any other
+		// route is refused here, in googleAPIRefused's words, before the
+		// writer opens (ADR 0024 M3b.8; on the certificate route from M3b.9):
+		// --yes opens the writer next, and a run in a terminal would open it
+		// after a break-glass question that deploys FatLine alone. --plan and
+		// --confirm meet the same refusal at the registry their plan reads.
+		if !planAnswer(mode) {
+			if err := googleAPIRefused(name, meta); err != nil {
+				return err
+			}
+		}
+		// --yes is the writer's consent, given on the command line: it opens
+		// the writer, and reads once as it, before its plan (ADR 0023 M2.5);
+		// --plan never does, --confirm right after the comparison (A23-23),
+		// and a run in a terminal only after its questions are answered (ADR
+		// 0024 M3b.8).
+		if mode == consentYes {
+			if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
 				return err
 			}
 		}
@@ -359,6 +404,30 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	if err != nil {
 		return err
 	}
+	// With no terminal and no answer, a first deploy or a resume is refused
+	// now, from the record and the files on this machine alone, before the
+	// registry is read or ensured and before anything of the writer is
+	// opened (ADR 0024 M3b.8): its question could not be asked, and the
+	// writer opens only after it. A reconnect asks nothing, and goes on.
+	if !connected && mode == consentAsk && !isInteractive(env) {
+		return unansweredConnect(meta)
+	}
+	// In a terminal, a first deploy or a resume, each of which opens the
+	// writer after its questions, refuses now a writer this machine could
+	// not open (writerReadyHere), before the registry is read or ensured:
+	// one whose recorded endpoint, record or cluster-ca.crt the writer's
+	// open refuses, one on a route this machine does not open, and one whose
+	// key this machine does not hold, told by a stat. No "Warning:" or
+	// "Continuing:" line and no question comes before the refusal, so no
+	// question is asked that its yes could not carry out for those reasons;
+	// a key present but unusable is found only when the writer opens, after
+	// the yes. --status and a reconnect open no writer, and are never
+	// refused by it.
+	if !connected && mode == consentAsk && isInteractive(env) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
 	var reg *registryAccess
 	if !connected {
 		if reg, err = c.registryForPlan(ctx, env, name, meta, mode, "connect"); err != nil {
@@ -368,7 +437,7 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 
 	p, b, err := c.plan(ctx, env, meta, id, reg)
 	if err != nil {
-		if mode == consentNone {
+		if !planAnswer(mode) {
 			return p.refusal(env, c.embedded, err)
 		}
 		return err
@@ -391,12 +460,25 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	if connected {
 		return c.reconnect(ctx, env, name, meta, p, mode)
 	}
-	if mode == consentConfirm {
-		if cl, err = c.readyWriter(ctx, env, meta); err != nil {
+	switch mode {
+	case consentConfirm:
+		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
 			return err
 		}
-	} else if err := c.consented(env, name, p); err != nil {
-		return err
+	case consentAsk:
+		// The writer opens only once every question is answered yes, and
+		// reads once as it before anything is minted, ensured, pushed or
+		// applied (ADR 0024 M3b.8).
+		if err := c.consented(env, name, p); err != nil {
+			return err
+		}
+		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
+			return err
+		}
+	default:
+		if err := c.consented(env, name, p); err != nil {
+			return err
+		}
 	}
 	mtls, err := c.bootstrap(ctx, env, cl, name, meta, p, mode)
 	if err != nil {
@@ -437,7 +519,7 @@ func (c *connectCommand) plan(ctx context.Context, env *Env, meta *config.Instan
 	var err error
 	if p.state == connectAgain {
 		b.Facts = registryFacts(meta)
-		return p, b, nil
+		return p, withIdentityRoute(b, meta), nil
 	}
 
 	if p.workloadImages, err = c.decideWorkloadImages(ctx, env, reg, meta); err != nil {
@@ -463,19 +545,22 @@ func (c *connectCommand) plan(ctx context.Context, env *Env, meta *config.Instan
 	facts = append(facts, p.cloudFacts(meta)...)
 	facts = append(facts, writes...)
 	b.Facts = append(facts, p.noticeFacts()...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // consented is an interactive or --yes run's consent to its plan, asked from
 // it: a component another farcast version deployed is refused unless
 // --embedded was given, before anything is asked (ADR 0023 decision 4; --yes
 // never implies it), as say already refused it, before its lines; then the
-// first deploy's cost; then each build.
+// first deploy's cost, or a resume's own question (ADR 0024 M3b.8: the
+// writer opens only after a consent, and a resume asked none); then each
+// build.
 func (c *connectCommand) consented(env *Env, name string, p preparedConnect) error {
 	if err := p.skewRefusal(c.embedded); err != nil {
 		return err
 	}
-	if p.state == connectFirst { // only the first, billable deploy is gated
+	switch p.state {
+	case connectFirst: // the first, billable deploy is gated on its cost
 		ok, err := c.confirmCost(env, name, p.cost)
 		if err != nil {
 			return err
@@ -484,8 +569,67 @@ func (c *connectCommand) consented(env *Env, name string, p preparedConnect) err
 			fprintln(env.Err, "Aborted.")
 			return fmt.Errorf("load-balancer cost not confirmed")
 		}
+	case connectResume:
+		ok, err := c.confirmResume(env, name, p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return fmt.Errorf("resuming the connect was not confirmed")
+		}
 	}
 	return c.buildConsents(env, p.workloadImages)
+}
+
+// confirmResume is a resume's question (ADR 0024 M3b.8): it costs nothing
+// new, since the carrier was agreed by the first deploy, but it opens the
+// writer and writes, so it asks, naming FatLine's restart when the plan
+// mints the instance's material again. --yes proceeds; with no terminal it
+// is msgConnectResumeYes.
+func (c *connectCommand) confirmResume(env *Env, name string, p preparedConnect) (bool, error) {
+	if c.assumeYes {
+		return true, nil
+	}
+	if !isInteractive(env) {
+		return false, usagef(msgConnectResumeYes)
+	}
+	if p.identity.mint {
+		fprintf(env.Err, msgConnectResumeMints+"\n", name)
+	}
+	return newPrompter(env.In, env.Err).yesNo(fmt.Sprintf(msgConnectResumeQuestion, name))
+}
+
+// unansweredConnect is a first deploy's or a resume's refusal with no
+// terminal and no answer (ADR 0024 M3b.8), in the words its question would
+// be refused in, from the record alone: the first deploy's cost
+// (connectCostRefusal), or msgConnectResumeYes. On a record that names no
+// registry each names --yes alone (msgConnectCostYesUnregistered,
+// msgConnectResumeYesUnregistered): a plan of that record is refused, so
+// the plan's route, consentSuffix, is not offered. It is a function, not a
+// method of connect, as redeploy's unansweredRedeploy is, so
+// TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
+// asks consentSuffix of a method's refusal, leaves those two to the tests
+// that pin them.
+func unansweredConnect(meta *config.InstanceMetadata) error {
+	unregistered := registryPrefix(meta) == ""
+	if connectStateOf(meta) == connectFirst {
+		f := connectCost(meta)
+		if unregistered {
+			return usagef(msgConnectCostYesUnregistered, amount(f.Standing[0].MonthCents), amount(f.Standing[1].MonthCents))
+		}
+		return connectCostRefusal(f)
+	}
+	if unregistered {
+		return usagef(msgConnectResumeYesUnregistered)
+	}
+	return usagef(msgConnectResumeYes)
+}
+
+// connectCostRefusal is the cost gate's refusal with no terminal and no
+// --yes, from the plan's cost fact.
+func connectCostRefusal(f plan.CostFact) error {
+	return usagef(msgConnectCostYes, amount(f.Standing[0].MonthCents), amount(f.Standing[1].MonthCents))
 }
 
 // reconnect re-ensures the registry and dials what is already running
@@ -656,13 +800,15 @@ func realizeIdentity(env *Env, name string, dec identityDecision, m consentMode)
 
 // ensureIdentity is decideIdentity and realizeIdentity at once, for a
 // command with no plan to put between them: it mints on a first connect and
-// loads thereafter.
+// loads thereafter. With no plan shown there is none to review again, so
+// material that appeared meanwhile is refused in plain words, as a --yes
+// run's is (changedAfterPlan under consentYes).
 func ensureIdentity(env *Env, name string, connected bool) (config.MTLSMaterial, error) {
 	dec, err := decideIdentity(env, name, connected)
 	if err != nil {
 		return config.MTLSMaterial{}, err
 	}
-	return realizeIdentity(env, name, dec, consentNone)
+	return realizeIdentity(env, name, dec, consentYes)
 }
 
 // identityMints are a plan's mint facts when the instance has no mTLS
@@ -830,7 +976,7 @@ func (c *connectCommand) confirmCost(env *Env, name string, f plan.CostFact) (bo
 		return true, nil
 	}
 	if !isInteractive(env) {
-		return false, usagef(msgConnectCostYes, amount(f.Standing[0].MonthCents), amount(f.Standing[1].MonthCents))
+		return false, connectCostRefusal(f)
 	}
 	fprintln(env.Err, connectCostQuestion(name, f))
 	return newPrompter(env.In, env.Err).yesNo("Provision it and connect?")
@@ -934,7 +1080,15 @@ func clientIdentity(m config.MTLSMaterial, name string) (tunnel.ClientIdentity, 
 	return tunnel.ClientIdentity{Cert: cert, CA: pool, ServerName: serverName}, nil
 }
 
-func isInteractive(env *Env) bool {
+// isInteractive reports whether env is a terminal session a command may ask
+// its question in: human output, and stdin a terminal (isTerminal). Every
+// terminal check on a question goes through it, or through a command's own
+// interactive seam whose default it is, so the package's tests answer a
+// question by setting it (ADR 0024 M3b.8); it is a variable for that alone.
+var isInteractive = terminalSession
+
+// terminalSession is isInteractive's default.
+func terminalSession(env *Env) bool {
 	return env.Printer.Mode == output.ModeHuman && isTerminal(env.In)
 }
 

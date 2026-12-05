@@ -144,9 +144,18 @@ const (
 	// newly automated is a --plan fact bound into --confirm and never covered
 	// by --yes; so does what the M3b plan keeps from it (fallback 3's
 	// Google-made key). This package cannot see which command asks, so those
-	// rules hold in the one helper that maps --yes to ConsentYes (M3b.8's
-	// writerConsent). On the Mac at M5 the broker admits --confirm alone,
-	// which Confirmed tells apart.
+	// rules hold in cli: each command's own --yes refusals keep ADR 0023's,
+	// and cli's writerConsent (M3b.8), the one helper that maps --yes to
+	// ConsentYes, maps the answer only. reader grant, git-credential set and
+	// rm and storage deploy --grant-bucket refuse --yes before anything is
+	// opened; run at the spending limit refuses it after the writer has
+	// applied and read the fetch Job and computed the deploy plan, before
+	// any deploy write; and --embedded's skew refusal comes after the plan's
+	// reads (the writer's, under --yes), before anything is pushed or
+	// written. "--yes never selects fallback 3" is
+	// read as install's choice of route (M3b.14): opening a writer the record
+	// already names on fallback 3 under --yes widens nothing. On the Mac at
+	// M5 the broker admits --confirm alone, which Confirmed tells apart.
 	ConsentYes ConsentKind = 3
 )
 

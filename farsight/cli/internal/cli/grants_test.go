@@ -174,9 +174,9 @@ func (r *accountReader) GetMeta(_ context.Context, k kube.Kind, namespace, name 
 // the writer it stays the writer's, for writerRefused. A uid that is not one
 // the API server issues is document_unreadable.
 func TestReadServiceAccountUIDAnswers(t *testing.T) {
-	read := func(t *testing.T, r *accountReader, m consentMode) (string, error) {
+	read := func(t *testing.T, r *accountReader, as kube.Identity) (string, error) {
 		t.Helper()
-		uid, err := readServiceAccountUID(t.Context(), r, m, withFallbackRoutes(&config.InstanceMetadata{Name: "atlas"}), tcdeploy.DefaultNamespace, pbuild.ServiceAccount, "push")
+		uid, err := readServiceAccountUID(t.Context(), r, as, withFallbackRoutes(&config.InstanceMetadata{Name: "atlas"}), tcdeploy.DefaultNamespace, pbuild.ServiceAccount, "push")
 		if !slices.Equal(r.reads, []string{"ServiceAccount farcast-system/farcast-builder"}) {
 			t.Errorf("read %q; want the builder's ServiceAccount, once", r.reads)
 		}
@@ -184,17 +184,17 @@ func TestReadServiceAccountUIDAnswers(t *testing.T) {
 	}
 	present := kube.Object{}
 	present.Metadata.UID = fixtureBuilderUID
-	if uid, err := read(t, &accountReader{obj: present}, consentPlan); uid != fixtureBuilderUID || err != nil {
+	if uid, err := read(t, &accountReader{obj: present}, kube.Reader); uid != fixtureBuilderUID || err != nil {
 		t.Errorf("a present account = %q, %v; want its uid", uid, err)
 	}
-	if uid, err := read(t, &accountReader{err: fmt.Errorf("serviceaccounts %q: %w", "farcast-builder", tkube.ErrNotFound)}, consentConfirm); uid != "" || err != nil {
+	if uid, err := read(t, &accountReader{err: fmt.Errorf("serviceaccounts %q: %w", "farcast-builder", tkube.ErrNotFound)}, kube.Reader); uid != "" || err != nil {
 		t.Errorf("an absent account = %q, %v; want \"\" and no error", uid, err)
 	}
 	rbac := &kube.APIError{Method: "GET", Path: "/api/v1/namespaces/farcast-system/serviceaccounts/farcast-builder",
 		Status: kube.Status{Status: tkube.Status{Code: 403, Reason: "Forbidden",
 			Message: `serviceaccounts "farcast-builder" is forbidden: User "farcast-reader-1a2b3c4d@proj-atlas.iam.gserviceaccount.com" cannot get resource "serviceaccounts"`}},
 		KubernetesStatus: true}
-	for _, m := range []consentMode{consentPlan, consentConfirm} {
+	for _, m := range []kube.Identity{kube.Reader} {
 		_, err := read(t, &accountReader{err: rbac}, m)
 		want := "the instance's reader may not read the ServiceAccount farcast-system/farcast-builder, whose uid the push grant names since ADR 0023 M2.8; " +
 			"run 'farcast reader grant atlas' again, which adds that read, then plan again (kube: forbidden)"
@@ -206,14 +206,14 @@ func TestReadServiceAccountUIDAnswers(t *testing.T) {
 			t.Errorf("the refusal echoes the server's message, or takes the writer's sentence: %v", err)
 		}
 	}
-	if _, err := read(t, &accountReader{err: rbac}, consentNone); !errors.Is(err, tkube.ErrForbidden) || !forbiddenByRBAC(err) ||
+	if _, err := read(t, &accountReader{err: rbac}, kube.Writer); !errors.Is(err, tkube.ErrForbidden) || !forbiddenByRBAC(err) ||
 		strings.Contains(err.Error(), "reader grant") {
 		t.Errorf("an RBAC 403 as the writer = %v; want the server's 403, for writerRefused", err)
 	}
 	for _, uid := range []string{"00000000-0000-4000-8000-0000000'00b5", "00000000-0000-4000-8000-0000000000b5\n", "", "FARCAST"} {
 		bad := kube.Object{}
 		bad.Metadata.UID = uid
-		if got, err := read(t, &accountReader{obj: bad}, consentPlan); got != "" || kindOf(classified(err)) != kindDocumentUnreadable {
+		if got, err := read(t, &accountReader{obj: bad}, kube.Reader); got != "" || kindOf(classified(err)) != kindDocumentUnreadable {
 			t.Errorf("the uid %q = %q, %v; want document_unreadable", uid, got, err)
 		}
 	}

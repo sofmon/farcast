@@ -17,7 +17,11 @@
 // and nothing shipped imports setupblock yet. From M3b.7 cli's role opener
 // (cli/identity.go) imports it: every read command and every plan opens the
 // reader on the certificate route through it, with Open, RoleState (the
-// reader's, a stat) and OpenForRead alone.
+// reader's, a stat) and OpenForRead. From M3b.8 it opens the writer there
+// too: before a command's question it opens the store and asks RoleState
+// for the writer's state (writerReadyHere), a stat that opens no key, and
+// it opens the writer's keys only through OpenForWrite, after the command's
+// consent, which cli's writerConsent alone gives (GiveConsent).
 //
 // Its custody checks read mode bits only. An access control list can let
 // another account read a 0600 key, and the package does not read ACLs: the

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	pfetch "github.com/sofmon/farcast/planck/fetch"
@@ -52,7 +53,7 @@ func (r planResult) Human(w io.Writer) error {
 	}
 	keys, minted := placeholderKeyLabels(b.Facts)
 	for i, f := range b.Facts {
-		lines = append(lines, factLines(f, keys, minted[i])...)
+		lines = append(lines, factLines(f, keys, minted[i], b.Instance)...)
 	}
 
 	lines = append(lines, "", "digest: "+r.Digest)
@@ -121,8 +122,9 @@ func factValue(f plan.Fact) plan.Fact {
 
 // factLines is one fact in the command's words: one to three lines, the
 // first unindented. keys names the placeholder key ids the plan mints, and
-// minted is the name of the key a key mint makes (placeholderKeyLabels).
-func factLines(f plan.Fact, keys map[string]string, minted string) []string {
+// minted is the name of the key a key mint makes (placeholderKeyLabels);
+// instance is the plan's, which a remedy names.
+func factLines(f plan.Fact, keys map[string]string, minted, instance string) []string {
 	switch f := factValue(f).(type) {
 	case plan.CostFact:
 		return costLines(f)
@@ -168,8 +170,25 @@ func factLines(f plan.Fact, keys map[string]string, minted string) []string {
 		return grantLines(f)
 	case plan.GitCredentialFact:
 		return []string{gitCredentialLine(f)}
+	case plan.IdentityRouteFact:
+		return []string{identityRouteLine(f, instance)}
 	}
 	return fallbackLines(f)
+}
+
+// identityRouteLine is the identity_route fact (ADR 0024 M3b.8, S10d): the
+// route the writer opens on, by its word, and what that route is on this
+// machine.
+func identityRouteLine(f plan.IdentityRouteFact, instance string) string {
+	switch config.Route(f.Writer) {
+	case config.RouteGoogleMadeKey:
+		return "the writer: google_made_key, the installer's key in credentials.yaml (fallback 3); Google made this key; it does not expire"
+	case config.RouteCertificate:
+		return "the writer: certificate, this machine's writer certificate"
+	case config.RouteNone:
+		return fmt.Sprintf("the writer: none on this machine (the record names no writer; 'farcast device add %s --role writer' adds it, from M3b.16)", terminalText(instance))
+	}
+	return fmt.Sprintf("the writer: the %s route", terminalText(f.Writer))
 }
 
 // defaulted is a flag's value as a fact binds it, given (A28-8): one that

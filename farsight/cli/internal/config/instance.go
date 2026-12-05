@@ -991,6 +991,14 @@ func (d Dir) InstanceKeyringPath(name string) string {
 	return filepath.Join(d.datasphereDir(name), keyringFile)
 }
 
+// InstanceCredentialsExist reports whether an instance's credentials.yaml,
+// which holds the installer's key, exists. It stats the file and never
+// opens it, so a command can tell, before it asks anything, that this
+// machine holds no installer key, while reading no credential.
+func (d Dir) InstanceCredentialsExist(name string) (bool, error) {
+	return statExists(filepath.Join(d.instanceDir(name), credentialsFile))
+}
+
 // InstanceKeyringExists reports whether an instance has a storage keyring yet.
 func (d Dir) InstanceKeyringExists(name string) (bool, error) {
 	_, err := os.Stat(d.InstanceKeyringPath(name))

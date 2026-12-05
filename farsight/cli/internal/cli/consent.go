@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,15 @@ const (
 
 // consentSuffix ends every non-interactive refusal of a command that has a
 // plan, after its "pass --yes …" clause where it has one: the route that
-// needs no terminal and no --yes (A23-16).
+// needs no terminal and no --yes (A23-16). The exception (ADR 0024 M3b.8):
+// a refusal on a record whose plan is itself refused, one that names no
+// registry (msgNoRegistryRecorded, msgPlanNeedsShrike), names --yes alone,
+// since that route could not work there; storage deploy's --grant-bucket,
+// which --yes never covers, names the terminal alone there. Those refusals
+// are chosen in package functions, not in a command's methods: connect's
+// (unansweredConnect), redeploy's (unansweredRedeploy), kernel deploy's
+// (kernelCostUsage) and storage deploy's (keyholderCostUsage, and
+// grantBucketTerminalUsage for --grant-bucket).
 const consentSuffix = ", or --plan and then --confirm <digest>"
 
 // The help of the two flags.
@@ -89,12 +98,17 @@ func (f *consentFlags) suffix() string {
 	return ""
 }
 
-// consentMode is the answer a command was given.
+// consentMode is the answer a command was given (ADR 0024 M3b.8 split
+// the one "no --plan and no --confirm" mode in two, so the writer's consent
+// can say which: writerConsent).
 type consentMode int
 
 const (
-	// consentNone: no --plan and no --confirm; today's prompt, or --yes.
-	consentNone consentMode = iota
+	// consentAsk: no --plan, --confirm or --yes; the command asks its
+	// question in a terminal, and refuses without one.
+	consentAsk consentMode = iota
+	// consentYes: --yes, the writer's consent given on the command line.
+	consentYes
 	// consentPlan: --plan, which prints the plan and writes nothing.
 	consentPlan
 	// consentConfirm: --confirm <digest>, which executes the plan only if
@@ -102,9 +116,17 @@ const (
 	consentConfirm
 )
 
+// planAnswer reports whether m is one of the plan's own answers, --plan or
+// --confirm: a run whose plan is read as the reader and printed, or
+// compared, never asked.
+func planAnswer(m consentMode) bool {
+	return m == consentPlan || m == consentConfirm
+}
+
 // mode is the answer the parsed flags give, with --confirm's digest. yes is
 // the command's own --yes, as parsed: the count is of values, not of flags
-// given, so --yes=false --plan is one answer, a plan, and --yes -y is one.
+// given, so --yes=false --plan is one answer, a plan, and --yes -y is one,
+// consentYes; no answer at all is consentAsk.
 // Every command with a plan calls it right after its argument-count check,
 // before it reads anything. Two answers or more, or a digest that is not
 // sha256: and 64 lowercase hex characters, are usage errors; the count is
@@ -117,33 +139,80 @@ func (f *consentFlags) mode(yes bool) (consentMode, string, error) {
 		}
 	}
 	if answers > 1 {
-		return consentNone, "", usagef(msgConsentExclusive)
+		return consentAsk, "", usagef(msgConsentExclusive)
 	}
 	switch {
 	case f.confirmGiven:
 		digest, err := plan.ParseDigest(f.confirm)
 		if err != nil {
-			return consentNone, "", usagef(msgConsentMalformed)
+			return consentAsk, "", usagef(msgConsentMalformed)
 		}
 		return consentConfirm, digest, nil
 	case f.plan:
 		return consentPlan, "", nil
+	case yes:
+		return consentYes, "", nil
 	}
-	return consentNone, "", nil
+	return consentAsk, "", nil
 }
 
 // msgPlanNeedsReader is a plan's refusal when it would read the cluster and
 // the instance has no reader 'reader grant' has verified (design §7.3, as
 // A23-21 words it): the command, the answer (--plan or --confirm), the
-// instance, the reader's state as 'instances' prints it, and what to do
-// from that state (readerRemedy). Where this machine does not open the
-// writer (ADR 0024 M3b.7, writerOpensHere: every writer route but the
-// Google-made-key route) it is msgPlanNeedsReaderOnly, which offers no run
-// in a terminal: that run opens the writer, which refuses.
+// instance, the reader's state as 'instances' prints it, what to do from
+// that state (readerRemedy), and the clause naming the other runs that get
+// past it, where they do (readerGateClause, ADR 0024 M3b.8).
+//
+// msgAskNeedsReader is the same refusal of an interactive run (ADR 0024
+// M3b.8, N1): its plan is read as the reader before its question, so a
+// reader present and not verified is refused in a terminal too, before
+// anything is opened; the command, the instance, the state, the remedy and
+// the --yes clause.
 const (
-	msgPlanNeedsReader     = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s, or run the command in a terminal"
-	msgPlanNeedsReaderOnly = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s"
+	msgPlanNeedsReader = "'farcast %s %s' reads the cluster as instance %q's reader, whose state is %s; %s%s"
+	msgAskNeedsReader  = "'farcast %s' reads the cluster as instance %q's reader before it asks, and that reader's state is %s; %s%s"
 )
+
+// The Usage paragraphs of the commands whose plans read the cluster (ADR
+// 0024 M3b.8, decision 9): writerUsage names the writer by its route,
+// askUsage says what an interactive run does (N1), and googleRouteUsage
+// what every run but --plan and --confirm does on a record whose writer may
+// not make the plan's Google calls, for the commands that make them.
+//
+// askUsage's first refusals are writerReadyHere's. It names the installer
+// key, and no other writer route, because for the three commands that carry
+// it (build, kernel deploy and storage deploy) googleAPIRefused refuses
+// every route but the Google-made key first (googleRouteUsage).
+const (
+	writerUsage = `The writer is opened in-process, and only after the command's consent: on
+the Google-made-key route, the installer's key in credentials.yaml (the key
+'farcast install --credentials' stored); on the certificate route, this
+machine's writer certificate, an mTLS exchange at Google's STS and then
+generateAccessToken as the writer's account, which may renew its leaf in
+this machine's identity store.`
+	askUsage = `In a terminal, without --plan, --confirm or --yes, it first refuses a writer
+this machine could not open: the recorded endpoint, the record and
+cluster-ca.crt, as the writer's open checks them, then the installer key,
+told by a stat of credentials.yaml, which reads no key. All of this comes
+before the reader is opened or anything is asked. Then it reads its plan as
+--plan does, as the instance's reader, which 'farcast reader grant' must
+have verified, prints its usual lines and asks; then it opens the writer,
+and does the plan as --confirm does, refusing if the writer reaches another
+cluster than the one the plan read. On an instance with no reader route it
+shows what it will do from the record and this machine's files instead,
+says that the cluster was not read, asks, and reads as the writer after the
+yes. Without a terminal it is refused before anything is opened. --yes is
+the writer's consent: it opens the writer first and reads as it.`
+	googleRouteUsage = `Unless the writer is on the Google-made-key route, every run but --plan and
+--confirm is refused before anything is opened, in a terminal or not and with
+--yes alike: the plan's Google calls are made on the certificate route from
+M3b.9 to M3b.11.`
+)
+
+// msgNoReaderRoute ends the record-only summary an interactive run prints
+// before its question where the instance has no reader route (ADR 0024
+// M3b.8, N1; askSummary): the instance.
+const msgNoReaderRoute = "instance %q has no reader route, so the cluster was not read; the writer reads it after your yes and refuses if anything there blocks"
 
 // requireGrantedReader refuses a plan that reads the cluster as the
 // instance's reader when that reader is not one 'reader grant' has verified
@@ -151,8 +220,14 @@ const (
 // plan whose cluster_identity is reader calls it before its reader seam, and
 // before credentials.yaml or any provider is opened, so the refusal reads no
 // key and sends nothing; there is no fallback to the writer. command is the
-// plan's Bound.Command. An interactive or --yes run reads as the writer it
-// opened, and needs no reader: m consentNone is never refused.
+// plan's Bound.Command. A --yes run reads as the writer it opened, and
+// needs no reader: consentYes is never refused.
+//
+// An interactive run (consentAsk, ADR 0024 M3b.8, N1) reads its plan as the
+// reader before its question, and is refused alike, in its own words
+// (msgAskNeedsReader), unless the instance has no reader route at all: that
+// run takes the record-only summary (askSummary), and nothing refuses it
+// here.
 //
 // The reader's state is told from the record and the presence of reader.key
 // (readerStateOf), never by opening the key; on the certificate route (ADR
@@ -165,7 +240,10 @@ const (
 // stand for it: a record that names another reader than the derived one, an
 // unsafe record, a reader.key that cannot be read.
 func requireGrantedReader(dir config.Dir, meta *config.InstanceMetadata, command string, m consentMode) error {
-	if m == consentNone {
+	switch {
+	case m == consentYes:
+		return nil
+	case m == consentAsk && askSummary(meta):
 		return nil
 	}
 	name := meta.Name
@@ -173,15 +251,88 @@ func requireGrantedReader(dir config.Dir, meta *config.InstanceMetadata, command
 	if err != nil || state == "" {
 		return err
 	}
+	shown, remedy := strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta)
+	if m == consentAsk {
+		return refuse(errCredentialMissing, msgAskNeedsReader, command, name, shown, remedy, readerGateClause(command, meta, false))
+	}
 	answer := "--plan"
 	if m == consentConfirm {
 		answer = "--confirm"
 	}
-	msg := msgPlanNeedsReaderOnly
-	if writerOpensHere(meta) {
-		msg = msgPlanNeedsReader
+	return refuse(errCredentialMissing, msgPlanNeedsReader, command, answer, name, shown, remedy, readerGateClause(command, meta, true))
+}
+
+// askSummary reports whether an interactive run of a command whose plan
+// reads the cluster takes the record-only summary (ADR 0024 M3b.8, N1): the
+// instance's record names no reader route (fallback 3 alone, as install
+// records it), so nothing can read the cluster before the question. Such a
+// run prints what it will do from the record and the local files, says the
+// cluster was not read (msgNoReaderRoute), asks, and reads as the writer
+// after the yes.
+func askSummary(meta *config.InstanceMetadata) bool {
+	return routeOf(meta, config.RoleReader) == config.RouteNone
+}
+
+// readerGateClause is the clause beside a reader gate's remedy that names
+// the other runs of command that get past the gate (ADR 0024 M3b.8): ", or
+// run it with --yes" where a --yes run, which reads as the writer, can make
+// the command's reads (yesGetsPast), and ", or run it with --yes or in a
+// terminal" where, besides, a terminal run takes the record-only summary
+// (askSummary) and inTerminal says the refused run was not one; "" where
+// neither run gets past.
+func readerGateClause(command string, meta *config.InstanceMetadata, inTerminal bool) string {
+	if !yesGetsPast(command, meta) {
+		return ""
 	}
-	return refuse(errCredentialMissing, msg, command, answer, name, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta))
+	if inTerminal && askSummary(meta) {
+		return ", or run it with --yes or in a terminal"
+	}
+	return ", or run it with --yes"
+}
+
+// yesGetsPast reports whether command's run as the writer, under --yes or
+// after a terminal's yes, gets past what its reader gate refused (ADR 0024
+// M3b.8): storage key pin's and storage key rotate's, which call the
+// cluster alone, where this machine opens the writer (writerOpensHere); and
+// the others' (kernel deploy, storage deploy, build and run), which also
+// call Google with the installer's key, where googleAPIRefused does not
+// refuse the record (until M3b.9 to M3b.11).
+func yesGetsPast(command string, meta *config.InstanceMetadata) bool {
+	switch command {
+	case "storage key pin", "storage key rotate":
+		return writerOpensHere(meta)
+	}
+	return googleAPIRefused(meta.Name, meta) == nil
+}
+
+// printFacts writes facts on w in a plan's words (factLines), and nothing
+// else: no header, no digest and no confirm line. It is how an interactive
+// run shows a plan, or a record-only summary, before its question (ADR 0024
+// M3b.8, N1): what it shows is consented to by the answer, never by a
+// digest. instance is the plan's.
+func printFacts(w io.Writer, instance string, facts []plan.Fact) {
+	keys, minted := placeholderKeyLabels(facts)
+	for i, f := range facts {
+		for _, line := range factLines(f, keys, minted[i], instance) {
+			fprintln(w, line)
+		}
+	}
+}
+
+// saySummary prints an interactive run's record-only summary (ADR 0024
+// M3b.8, N1; askSummary): facts, what the command will do as the record and
+// the local files say it, then the writer the yes opens, as a plan's
+// identity_route fact names it, then msgNoReaderRoute. Facts that carry the
+// identity_route fact already (run's fetch plan, withIdentityRoute) are
+// printed as they are, so the writer is named once.
+func saySummary(env *Env, meta *config.InstanceMetadata, facts []plan.Fact) {
+	shown := facts
+	if !slices.ContainsFunc(facts, func(f plan.Fact) bool { return f.FactType() == plan.TypeIdentityRoute }) {
+		route := plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: string(routeOf(meta, config.RoleWriter))}
+		shown = append(slices.Clone(facts), route)
+	}
+	printFacts(env.Err, meta.Name, shown)
+	fprintf(env.Err, msgNoReaderRoute+"\n", meta.Name)
 }
 
 // ungrantedReader is the state of the instance's reader when it is not one
@@ -302,6 +453,29 @@ func applyFactsAt(stream []byte, rv string) ([]plan.Fact, error) {
 	return facts, nil
 }
 
+// withIdentityRoute is b with its identity_route fact (ADR 0024 M3b.8,
+// S10d): the route the record meta names for the writer, the identity the
+// plan's consent opens, so a record edited to another route changes the
+// digest. It goes after the command's own facts and before the notices that
+// end them, which stay last (run's rule, A28-8). A blocked plan carries no
+// facts, and is returned as it is. Every plan of the commands that write to
+// a cluster calls it as its last step.
+func withIdentityRoute(b plan.Bound, meta *config.InstanceMetadata) plan.Bound {
+	if len(b.Blocked) > 0 {
+		return b
+	}
+	at := len(b.Facts)
+	for at > 0 {
+		if _, ok := factValue(b.Facts[at-1]).(plan.NoticeFact); !ok {
+			break
+		}
+		at--
+	}
+	route := plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: string(routeOf(meta, config.RoleWriter))}
+	b.Facts = slices.Insert(slices.Clone(b.Facts), at, plan.Fact(route))
+	return b
+}
+
 // noticeFact is a line a command prints, as a plan carries it: under --plan
 // only the plan shows it (A23-26).
 func noticeFact(text string) plan.NoticeFact {
@@ -324,17 +498,50 @@ func planChanged(now, given string) error {
 		now, given))
 }
 
+// msgAskAgain ends the plan_changed refusal of an interactive run (ADR 0024
+// M3b.8): its plan was shown and answered in a terminal, so the way on is
+// to run it again and answer the new one.
+const msgAskAgain = "run the command again to review the new plan"
+
 // changedAfterPlan is the refusal of a command that finds, after its plan
 // was decided and before it writes what the plan said, that something the
-// plan relied on is no longer so. Under --confirm the plan changed: kind
-// plan_changed, ending with msgPlanAgain. An interactive or --yes run made
-// its plan a moment before and consented to it, not to a digest: internal,
-// with msg alone.
+// plan relied on is no longer so. m is the mode in whose words it is said,
+// which a command whose interactive run may take the record-only summary
+// threads as answeredIn gives it. Under --confirm the plan changed: kind
+// plan_changed, ending with msgPlanAgain. Under consentAsk it changed too
+// (ADR 0024 M3b.8, N1): the plan was made before the question and shown with
+// it, the reader's or one that read no cluster, the operator read it, and the
+// writer acts after a human pause, so what the writer finds is plan_changed,
+// ending with msgAskAgain. A --yes run made its plan a moment before as the
+// writer, and consented to no plan shown: internal, with msg alone. So does
+// an interactive run on the summary path (askSummary), whose plan the writer
+// made after the yes and which showed none to review again: its command
+// passes consentYes in its place (answeredIn).
 func changedAfterPlan(m consentMode, msg string) error {
-	if m == consentConfirm {
+	switch m {
+	case consentConfirm:
 		return withKind(kindPlanChanged, errors.New(msg+"; "+msgPlanAgain))
+	case consentAsk:
+		return withKind(kindPlanChanged, errors.New(msg+"; "+msgAskAgain))
 	}
 	return errors.New(msg)
+}
+
+// answeredIn is the mode in whose words a command answered in m refuses
+// what it finds changed after its plan (changedAfterPlan, confirmedCluster,
+// inAskWords), given whether that plan was the reader's, read before the
+// question and shown with it (byReader; ADR 0024 M3b.8, N1): m itself, but
+// consentYes for an interactive run whose plan the writer made after its
+// yes, on an instance with no reader route (the summary path, askSummary),
+// which showed no plan, and so is refused as --yes is: internal, with the
+// message alone. The commands that take the summary path thread byReader
+// from who made their plan's reads (kernel deploy's and run's as, storage
+// deploy's planned).
+func answeredIn(m consentMode, byReader bool) consentMode {
+	if m == consentAsk && !byReader {
+		return consentYes
+	}
+	return m
 }
 
 // refuseBlocked is --confirm's refusal of a plan that carries blocks: the

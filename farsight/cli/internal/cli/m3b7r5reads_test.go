@@ -522,8 +522,9 @@ func TestReadCommandsPresentOnlyTheReaderTokenOnTheCertificateRoute(t *testing.T
 // writerRemedyRow is a writer's route a record whose reader is on the
 // certificate route can name, with what a remedy that opens the writer says
 // for "atlas" in place of naming the command to run: the command itself
-// where this machine opens the writer (the Google-made-key route), and
-// otherwise when the writer opens, or that this machine's record names none
+// where this machine opens the writer (the Google-made-key route, and from
+// ADR 0024 M3b.8 the certificate route), and otherwise when the writer
+// opens, or that this machine's record names none and 'device add' adds it
 // (ADR 0024 M3b.7, Q2: writerStep).
 type writerRemedyRow struct {
 	writer config.Route
@@ -532,13 +533,17 @@ type writerRemedyRow struct {
 	step string
 }
 
+// opens reports whether this machine opens the row's writer
+// (writerOpensHere): where its step is "".
+func (r writerRemedyRow) opens() bool { return r.step == "" }
+
 // readerRemedyRows are every writer's route as writerRemedyRow has it.
 var readerRemedyRows = []writerRemedyRow{
 	{config.RouteGoogleMadeKey, ""},
-	{config.RouteCertificate, " from M3b.8, when the writer on the certificate route opens"},
+	{config.RouteCertificate, ""},
 	{config.RouteUploadedKey, " from M3b.17, when the writer on the uploaded-key route opens"},
 	{config.RoutePublicKey, " from M3b.18, when the writer on the public-key route opens"},
-	{config.RouteNone, "; it opens the instance's writer, and this machine's record names none"},
+	{config.RouteNone, "; it opens the instance's writer, and this machine's record names none; 'farcast device add atlas --role writer' adds it, from M3b.16"},
 }
 
 // remedyRowsOn is readerRemedyRows for routes alone, in readerRemedyRows'
@@ -570,7 +575,7 @@ func TestTheReadersRBACRefusalNamesTheGrantByTheWritersRoute(t *testing.T) {
 		t.Run("the writer on "+string(row.writer), func(t *testing.T) {
 			fx := r5Instance(t, "atlas", row.writer, nil)
 			remedy := "run 'farcast reader grant atlas'"
-			if row.writer != config.RouteGoogleMadeKey {
+			if !row.opens() {
 				remedy = "'farcast reader grant atlas' binds the reader again" + row.step
 			}
 
@@ -594,7 +599,7 @@ func TestTheReadersRBACRefusalNamesTheGrantByTheWritersRoute(t *testing.T) {
 			case strings.Count(msg, "reader grant") != 1:
 				t.Errorf("ps's 403 names reader grant %d times; want once", strings.Count(msg, "reader grant"))
 			}
-			if row.writer != config.RouteGoogleMadeKey && strings.Contains(msg, "run 'farcast reader grant") {
+			if !row.opens() && strings.Contains(msg, "run 'farcast reader grant") {
 				t.Errorf("ps's 403 says to run 'farcast reader grant', which opens the writer on %s", row.writer)
 			}
 			if errOut != "" {
@@ -624,7 +629,7 @@ func TestWorldsUnmeteredNamespaceNamesKernelMeterByTheWritersRoute(t *testing.T)
 			fx.s.Put(map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{
 				"name": "lab", "labels": map[string]any{"app.kubernetes.io/managed-by": "farcast"}}})
 			remedy := "run 'farcast kernel meter atlas lab', which meters lab and binds the reader there"
-			if row.writer != config.RouteGoogleMadeKey {
+			if !row.opens() {
 				remedy = "'farcast kernel meter atlas lab' meters lab and binds the reader there" + row.step
 			}
 
@@ -645,7 +650,7 @@ func TestWorldsUnmeteredNamespaceNamesKernelMeterByTheWritersRoute(t *testing.T)
 				t.Errorf("lab's mark names kernel meter %d times and reader grant %t; want kernel meter once and no reader grant",
 					strings.Count(msg, "kernel meter"), strings.Contains(msg, "reader grant"))
 			}
-			if row.writer != config.RouteGoogleMadeKey && strings.Contains(msg, "run 'farcast kernel meter") {
+			if !row.opens() && strings.Contains(msg, "run 'farcast kernel meter") {
 				t.Errorf("lab's mark says to run 'farcast kernel meter', which opens the writer on %s", row.writer)
 			}
 			if j := slices.IndexFunc(groups, func(g worldGroup) bool { return g.Namespace == "shop" }); j < 0 || groups[j].AppsError != nil || len(groups[j].Apps) != 1 {

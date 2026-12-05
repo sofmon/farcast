@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/keyholder"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 )
@@ -36,7 +37,8 @@ func (p pinRaiseFails) RaisePin(context.Context, int, string, bool) (keyholder.S
 // stdout — rotate and run print it as a warning. The error's text goes in
 // quoted.
 func TestAPinRaiseNoteQuotesTheReplicasError(t *testing.T) {
-	rows := raisePins(context.Background(), pinRaiseFails{&fakeStateKeyholder{phase: "unsealed"}, errors.New(forgedPinRow)}, 2, dskeyholder.Pin{}, false, "prod", nil)
+	rows := raisePins(context.Background(), pinRaiseFails{&fakeStateKeyholder{phase: "unsealed"}, errors.New(forgedPinRow)}, 2, dskeyholder.Pin{}, false,
+		withFallbackRoutes(&config.InstanceMetadata{Name: "prod"}), nil)
 	var b bytes.Buffer
 	if err := (keyPinResult{Instance: "prod", Written: true, Replicas: rows}).Human(&b); err != nil {
 		t.Fatal(err)
@@ -111,7 +113,7 @@ func TestAReplicaCheckQuotesNamesOnlyTheReplicaSupplied(t *testing.T) {
 		{"a key", map[string][]string{scope: {k.Scopes()[0].Keyring().KEKs()[0].ID.String(), forgedPinRow}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkReplica("prod", k, 0, keyholder.State{Phase: "unsealed", Keys: tc.keys, Pin: &dskeyholder.PinReport{Status: dskeyholder.PinAbsent}})
+			err := checkReplica(withFallbackRoutes(&config.InstanceMetadata{Name: "prod"}), k, 0, keyholder.State{Phase: "unsealed", Keys: tc.keys, Pin: &dskeyholder.PinReport{Status: dskeyholder.PinAbsent}})
 			if err == nil {
 				t.Fatal("guard: the replica was not refused")
 			}

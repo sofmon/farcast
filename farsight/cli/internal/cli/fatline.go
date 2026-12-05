@@ -61,23 +61,25 @@ type preflighter interface {
 
 // preflightUID is that read: farcast-system's uid, as the writer reads it
 // (ADR 0023 M2.6, A23-23). It makes the first in-process call as the writer,
-// the installer's key, before anything is applied, so an endpoint or a
+// on its route's credential, before anything is applied, so an endpoint or a
 // cluster that refuses the writer refuses it before anything was written,
-// asked, minted or pushed. "" (no farcast-system yet, a first connect) is no
-// failure. Under --confirm a plan that read the cluster as
-// the reader compares it with the uid it bound (openConfirmed).
+// minted or pushed. "" (no farcast-system yet, a first connect) is no
+// failure. A plan that read the cluster as the reader compares it with the
+// uid it bound (openConfirmed).
 func preflightUID(ctx context.Context, cl preflighter) (string, error) {
 	uid, err := cl.NamespaceUID(ctx, deploy.DefaultNamespace)
 	if err != nil {
-		return "", fmt.Errorf("before changing anything, read the instance's cluster as its installer service account: %w", err)
+		return "", fmt.Errorf("before changing anything, read the instance's cluster as its writer: %w", err)
 	}
 	return uid, nil
 }
 
 // openWriter is every writing seam's default: openCluster as the instance's
-// writer, the installer's service-account key (ADR 0023 M2.5). Its reads,
-// and the storage key pin's create and replace, run in-process as that key,
-// and since ADR 0023 M2.7 so does its Apply.
+// writer, with the consent r carries (ADR 0024 M3b.8), on the route the
+// record names: the installer's service-account key on fallback 3 (ADR 0023
+// M2.5), the writer's federated credential on the certificate route. Its
+// reads, and the storage key pin's create and replace, run in-process as
+// that credential, and since ADR 0023 M2.7 so does its Apply.
 func openWriter(r clusterRef) (*cluster.Client, error) {
 	r.Identity, r.Verifying = kube.Writer, false
 	return openCluster(r)
@@ -87,8 +89,10 @@ func openWriter(r clusterRef) (*cluster.Client, error) {
 // M2.6, A23-20): openCluster as the instance's reader, which 'reader grant'
 // has verified read-only. It is the default of every plan's reader seam,
 // through openReaderDefault, and never the writer: a plan mints no token
-// that can write to the cluster. An interactive or --yes run reads as the
-// writer it opened instead (design §7.3).
+// that can write to the cluster. --plan, --confirm and an interactive run
+// with a reader 'reader grant' verified read as it (ADR 0024 M3b.8, N1);
+// --yes, and an interactive run on the summary path after its yes
+// (askSummary), read as the writer they opened instead (design §7.3).
 func openReader(r clusterRef) (*cluster.Client, error) {
 	r.Identity, r.Verifying, r.Purpose = kube.Reader, false, purposePlan
 	return openCluster(r)
@@ -636,14 +640,33 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 // An interactive or --yes run on a record that names no registry first
 // ensures one, as these commands always have, and then plans, so a first
 // connect after a failed install ensure still works outside --plan; a plan
-// never ensures (planRegistry). A registry that cannot be had refuses the
-// command when it needs the registry (registryRequired); under --plan and
-// --confirm it refuses it too when FatLine would deploy alone (A23-5), so no
-// plan deploys the boundary without its monitor. Otherwise, in an
-// interactive or --yes run, it says why and returns nil: the break-glass
-// path, which deploys FatLine alone.
+// never ensures (planRegistry). A run with no terminal and no --yes, which
+// its question refuses, never ensures either (ADR 0024 M3b.8): connect's
+// first deploy and resume (unansweredConnect) are refused before this is
+// called, and so is a redeploy on a record that names no registry
+// (unansweredRedeploy: msgRedeployNoRegistry, or the --fatline-image it
+// names), each from the record alone. Before this is called, connect's
+// first deploy and resume in a terminal, and redeploy in a terminal or not,
+// refuse a writer this machine could not open (writerReadyHere: the
+// endpoint, the record and cluster-ca.crt as the writer's open checks
+// them, the writer's route, and the writer's key by a stat), so no
+// break-glass line comes before that refusal. A redeploy with no terminal
+// on a record that names a registry then reads it with the installer's
+// key, for the change its refusal names, and writes nothing. A registry
+// that cannot be had refuses the command when it needs the registry
+// (registryRequired); under --plan and --confirm it refuses it too when
+// FatLine would deploy alone (A23-5), so no plan deploys the boundary
+// without its monitor. Otherwise, in an interactive or --yes run, it says
+// why and returns nil: the break-glass path, which deploys FatLine alone.
+// So does a redeploy --fatline-image, without --embedded, with no terminal,
+// on a record that names a registry that cannot be had for another reason
+// than a missing key (a key present and unusable, or the provider's
+// refusal): it prints
+// withoutRegistry's lines, then gives its usage refusal (msgRedeployYes),
+// which deploys nothing. That case is recorded, and not changed.
 func (d *fatlineDeployer) registryForPlan(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, m consentMode, command string) (*registryAccess, error) {
-	if m == consentNone && registryPrefix(meta) == "" {
+	ensure := m == consentYes || (m == consentAsk && isInteractive(env))
+	if ensure && registryPrefix(meta) == "" {
 		if _, err := d.ensureRegistry(ctx, env, name, meta); err != nil {
 			return nil, d.withoutRegistry(env, err, command)
 		}
@@ -652,7 +675,7 @@ func (d *fatlineDeployer) registryForPlan(ctx context.Context, env *Env, name st
 	switch {
 	case err == nil:
 		return reg, nil
-	case m != consentNone && !d.registryRequired():
+	case planAnswer(m) && !d.registryRequired():
 		return nil, fmt.Errorf(msgPlanNeedsShrike, name, err)
 	}
 	return nil, d.withoutRegistry(env, err, command)
@@ -714,27 +737,28 @@ func (d *fatlineDeployer) deployRegistry(ctx context.Context, env *Env, meta *co
 }
 
 // readyWriter is openReady through the deployer's writing seam.
-func (d *fatlineDeployer) readyWriter(ctx context.Context, env *Env, meta *config.InstanceMetadata) (clusterApplier, error) {
-	return openReady(ctx, env, meta, d.newCluster)
+func (d *fatlineDeployer) readyWriter(ctx context.Context, env *Env, meta *config.InstanceMetadata, c roleConsent) (clusterApplier, error) {
+	return openReady(ctx, env, meta, c, d.newCluster)
 }
 
 // openReady opens the instance's writer through open, the command's writing
-// seam, and reads once as it, before anything is minted, ensured, pushed,
-// asked or applied (ADR 0023 M2.5, A20-10, A20-11): opening sends nothing,
-// so an instance this machine cannot write as is refused first, and the read
-// makes the writer's first in-process call before anything is applied. The
-// uid it reads is discarded: the plans of the commands that open it here
-// bind none (cluster_identity none). An interactive or --yes run opens it
-// before its plan, and --confirm right after the comparison (A23-23).
-func openReady[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, open func(clusterRef) (W, error)) (W, error) {
-	cl, _, err := openReadyAt(ctx, env, meta, open)
+// seam, with the consent c (ADR 0024 M3b.8), and reads once as it, before
+// anything is minted, ensured, pushed or applied (ADR 0023 M2.5, A20-10,
+// A20-11): opening sends nothing, so an instance this machine cannot write
+// as is refused first, and the read makes the writer's first in-process
+// call before anything is applied. The uid it reads is discarded: the plans
+// of the commands that open it here bind none (cluster_identity none). The
+// writer opens only with a consent given: openRole refuses a zero c before
+// anything of it is opened.
+func openReady[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, c roleConsent, open func(clusterRef) (W, error)) (W, error) {
+	cl, _, err := openReadyAt(ctx, env, meta, c, open)
 	return cl, err
 }
 
 // openReadyAt is openReady with the uid its preflight read.
-func openReadyAt[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, open func(clusterRef) (W, error)) (W, string, error) {
+func openReadyAt[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, c roleConsent, open func(clusterRef) (W, error)) (W, string, error) {
 	var none W
-	cl, err := open(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
+	cl, err := open(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: c})
 	if err != nil {
 		return none, "", err
 	}
@@ -745,45 +769,65 @@ func openReadyAt[W preflighter](ctx context.Context, env *Env, meta *config.Inst
 	return cl, uid, nil
 }
 
-// msgOtherCluster is --confirm's refusal when the cluster the writer reaches
-// is not the one its plan read as the reader (A23-23): the instance, the uid
-// of farcast-system the writer read, and the one the plan bound, each
-// "absent" for none.
-const msgOtherCluster = "instance %q's cluster is not the one its plan read: farcast-system's uid is %s, not %s; nothing was written; " + msgPlanAgain
+// msgOtherClusterHead is the refusal when the cluster the writer reaches is
+// not the one its plan read as the reader (A23-23): the instance, the uid of
+// farcast-system the writer read, and the one the plan bound, each "absent"
+// for none. msgOtherCluster is --confirm's, ending with msgPlanAgain; an
+// interactive run's ends with msgAskAgain (ADR 0024 M3b.8).
+const (
+	msgOtherClusterHead = "instance %q's cluster is not the one its plan read: farcast-system's uid is %s, not %s; nothing was written"
+	msgOtherCluster     = msgOtherClusterHead + "; " + msgPlanAgain
+)
 
-// openConfirmed is openReady under --confirm, right after the comparison and
-// the block check, before anything is minted, ensured, pushed or saved, for
-// the plan b that was confirmed (ADR 0023 M2.6, A23-23): the writer opens
-// through open, and its preflight reads farcast-system's uid. A plan that
-// read the cluster as the reader bound that uid, and the writer must read
-// the same one: the reader and the writer are two credentials, and the
-// cluster the writer reaches must be the cluster the plan was made from. Otherwise it refuses, plan_changed, with nothing
-// written. A plan that read no cluster (cluster_identity none) bound no uid,
-// and the one read is discarded, as openReady discards it.
-func openConfirmed[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, b plan.Bound, open func(clusterRef) (W, error)) (W, error) {
+// openConfirmed is openReady once the plan b was answered, right after the
+// comparison and the block check under --confirm, or after the question in
+// a terminal, before anything is minted, ensured, pushed or saved (ADR 0023
+// M2.6, A23-23; ADR 0024 M3b.8): the writer opens through open with the
+// consent c, and its preflight reads farcast-system's uid. A plan that read
+// the cluster as the reader bound that uid, and the writer must read the
+// same one: the reader and the writer are two credentials, and the cluster
+// the writer reaches must be the cluster the plan was made from. Otherwise
+// it refuses, plan_changed, with nothing written, in m's words
+// (confirmedCluster). A plan that read no cluster (cluster_identity none)
+// bound no uid, and the one read is discarded, as openReady discards it.
+func openConfirmed[W preflighter](ctx context.Context, env *Env, meta *config.InstanceMetadata, b plan.Bound, m consentMode, c roleConsent,
+	open func(clusterRef) (W, error)) (W, error) {
 	var none W
-	cl, uid, err := openReadyAt(ctx, env, meta, open)
+	cl, uid, err := openReadyAt(ctx, env, meta, c, open)
 	if err != nil {
 		return none, err
 	}
-	if err := confirmedCluster(meta, b, uid); err != nil {
+	if err := confirmedCluster(m, meta, b, uid); err != nil {
 		return none, err
 	}
 	return cl, nil
 }
 
 // confirmedCluster is openConfirmed's check of the uid of farcast-system
-// the writer read, uid, against the plan b that was confirmed: a plan that
-// read the cluster as the reader bound one, and the writer must read the
-// same, or the command refuses, plan_changed, with nothing written. A plan
-// that read no cluster bound none, and nothing is compared. storage key pin,
-// which applies nothing and so opens its writer without openConfirmed,
-// checks it here too.
-func confirmedCluster(meta *config.InstanceMetadata, b plan.Bound, uid string) error {
-	if b.ClusterIdentity == "reader" && uid != b.Target.SystemNamespaceUID {
-		return withKind(kindPlanChanged, fmt.Errorf(msgOtherCluster, meta.Name, uidText(uid), uidText(b.Target.SystemNamespaceUID)))
+// the writer read, uid, against the plan b that was answered in mode m, as
+// answeredIn gives it: a plan that read the cluster as the reader bound one,
+// and the writer must read the same, or the command refuses, with nothing
+// written. Under --confirm it is plan_changed, ending with msgPlanAgain;
+// under consentAsk, a plan the reader read before the question and shown
+// with it (ADR 0024 M3b.8, N1), plan_changed ending with msgAskAgain. A plan
+// no one was shown, --yes's or the summary path's (askSummary), whose
+// writer made its reads, is internal with the refusal alone, as
+// changedAfterPlan says it; neither reaches this today, for the writer that
+// made its reads is the one that writes. A plan that read no cluster bound none, and nothing is
+// compared. storage key pin and storage key rotate, which apply nothing and
+// so open their writer without openConfirmed, check it here too.
+func confirmedCluster(m consentMode, meta *config.InstanceMetadata, b plan.Bound, uid string) error {
+	if b.ClusterIdentity != "reader" || uid == b.Target.SystemNamespaceUID {
+		return nil
 	}
-	return nil
+	head := fmt.Sprintf(msgOtherClusterHead, meta.Name, uidText(uid), uidText(b.Target.SystemNamespaceUID))
+	switch m {
+	case consentConfirm:
+		return withKind(kindPlanChanged, errors.New(head+"; "+msgPlanAgain))
+	case consentAsk:
+		return withKind(kindPlanChanged, errors.New(head+"; "+msgAskAgain))
+	}
+	return errors.New(head)
 }
 
 // uidText is a namespace uid as a refusal names it: "absent" for none.

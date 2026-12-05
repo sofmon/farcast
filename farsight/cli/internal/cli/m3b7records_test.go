@@ -36,7 +36,7 @@ import (
 // msgNoRoute is the refusal of a record that names no identity route, for
 // the instance name.
 func msgNoRoute(name string) string {
-	return fmt.Sprintf("instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent", name)
+	return fmt.Sprintf("instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported", name)
 }
 
 // rolesOf is id's roles as role=route pairs, sorted, for a comparison that
@@ -531,7 +531,7 @@ func TestEveryCommandRefusesARecordItCannotReadTheRoutesOf(t *testing.T) {
 		{"no identity", nil, msgNoRoute("atlas")},
 		{"no roles", &config.Identity{}, msgNoRoute("atlas")},
 		{"an identity config refuses", refusedIdentity,
-			fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s); nothing was sent`, refusal)},
+			fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s)`, refusal)},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			for _, args := range commands {
@@ -618,7 +618,7 @@ func TestEveryCommandRefusesARecordItCannotReadTheRoutesOf(t *testing.T) {
 		}
 		want := msgNoRoute("atlas")
 		if id != nil {
-			want = fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s); nothing was sent`, refusal)
+			want = fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s)`, refusal)
 		}
 		worldRefusedEverywhere(t, doc.Sections, want, true)
 		if n := len(s.Requests()) - sent; n != 0 {
@@ -689,7 +689,7 @@ func TestWorldRefusesARecordItCannotReadTheRoutesOfInEverySection(t *testing.T) 
 	if refusal == nil || strings.Contains(refusal.Error(), "Not-A-Pool") {
 		t.Fatalf("config's refusal of the pool is missing or quotes it (%v)", refusal != nil)
 	}
-	refused := fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s); nothing was sent`, refusal)
+	refused := fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s)`, refusal)
 	const otherName = `instance "atlas"'s record names the instance "other"; farcast renders nothing from it`
 	for _, row := range []struct {
 		name      string
@@ -1014,7 +1014,7 @@ func TestInstancesListsARecordWithoutRoutesByItsError(t *testing.T) {
 	}
 	want := map[string]string{
 		"noid":    msgNoRoute("noid"),
-		"refused": fmt.Sprintf(`instance "refused"'s record of its identity is refused (%s); nothing was sent`, refusal),
+		"refused": fmt.Sprintf(`instance "refused"'s record of its identity is refused (%s)`, refusal),
 		"renamed": msgNoRoute("renamed"),
 	}
 	seen := 0
@@ -1234,9 +1234,7 @@ func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 // command that would itself refuse that route: not reader init, reader
 // record or --rotate, which each refuse it, but this machine's enrolment,
 // which records a reader the record does not hold whatever keys the store
-// has; and, with the writer on the certificate route too, neither 'reader
-// grant' nor a run in a terminal, which each open the writer, but when the
-// grant verifies the reader. A store the gate cannot tell is refused in
+// has. A store the gate cannot tell is refused in
 // fixed words, credential_missing, as a read refuses it: a reader directory
 // or an identity directory others can reach, an identity directory this
 // account cannot read, the reader's anchor renewal interrupted. A granted
@@ -1244,13 +1242,17 @@ func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 // role alone; the uploaded-key route's remedies, and the Google-made-key
 // writer's, are as they were.
 //
-// The remedies follow the writer's route whatever the reader's: only a
-// writer on google_made_key opens on this machine, so only there is 'reader
-// grant' a step to run and the command run in a terminal offered; on the
-// certificate, uploaded-key and public-key routes, on none and with no
-// writer named, the remedy says when 'reader grant' verifies the reader and
-// offers no terminal, for a certificate-route reader not granted and for an
-// uploaded-key or none reader in state none, not_uploaded or not_granted.
+// The remedies follow the writer's route whatever the reader's: a writer on
+// google_made_key or, from ADR 0024 M3b.8, on the certificate route opens on
+// this machine, so only there is 'reader grant' a step to run; on the
+// uploaded-key and public-key routes, on none and with no writer named, the
+// remedy says when 'reader grant' verifies the reader. The clause beside it
+// (ADR 0024 M3b.8, readerGateClause) offers --yes only with the writer on
+// google_made_key, the one writer that makes these commands' Google calls
+// before M3b.9, and a run in a terminal beside it only where the reader's
+// route is none, whose terminal run reads as the writer after its yes; each
+// for a certificate-route reader not granted and for an uploaded-key or none
+// reader in state none, not_uploaded or not_granted.
 //
 // A reader on the public-key route, or on another route openRole refuses
 // but none, has no state the gate tells: each gate refuses it in openRole's
@@ -1307,7 +1309,7 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 	}
 	err := requireGrantedReader(dir, missing, "kernel deploy", consentConfirm)
 	want := `'farcast kernel deploy --confirm' reads the cluster as instance "missing"'s reader, whose state is key missing; ` +
-		`this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16, or run the command in a terminal`
+		`this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16, or run it with --yes`
 	if err == nil || err.Error() != want || kindOf(classified(err)) != kindCredentialMissing {
 		t.Errorf("a certificate-route reader with no keys:\n got %q\nwant %q", printable(fmt.Sprint(err)), want)
 	}
@@ -1346,23 +1348,27 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		{"no reader recorded, the store holding it", func() error {
 			return requireGrantedReader(dir, unrecorded, "kernel deploy", consentPlan)
 		}, `'farcast kernel deploy --plan' reads the cluster as instance "unrecorded"'s reader, whose state is key missing; ` +
-			`its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14, or run the command in a terminal`},
+			`its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14, or run it with --yes`},
 		// The writer on google_made_key: reader grant works, and so does
-		// a run in a terminal.
+		// a run with --yes, whose writer reads the cluster itself (ADR
+		// 0024 M3b.8); the reader's route is not none, so a terminal would
+		// read as the reader too, and is not offered.
 		{"not granted, the writer on google_made_key", func() error {
 			return requireGrantedReader(dir, notGranted, "build", consentPlan)
-		}, `'farcast build --plan' reads the cluster as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run the command in a terminal`},
+		}, `'farcast build --plan' reads the cluster as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run it with --yes`},
 		{"run's gate, not granted, the writer on google_made_key", func() error {
 			return requireRunReader(dir, notGranted)
-		}, `'farcast run --confirm' computes the deploy plan as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run 'farcast run' in a terminal. Nothing was written.`},
-		// The writer on the certificate route: each opens the writer,
-		// which refuses until M3b.8.
+		}, `'farcast run --confirm' computes the deploy plan as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run it with --yes. Nothing was written.`},
+		// The writer on the certificate route: from ADR 0024 M3b.8 this
+		// machine opens it, so reader grant is a step to run; but build's
+		// and run's Google calls are not made on that route before M3b.9,
+		// so --yes, which would make them, is not offered.
 		{"not granted, the writer on the certificate route", func() error {
 			return requireGrantedReader(dir, notGrantedCert, "build", consentConfirm)
-		}, `'farcast build --confirm' reads the cluster as instance "ngcert"'s reader, whose state is not granted; 'farcast reader grant ngcert' verifies it from M3b.8, when the writer on the certificate route opens`},
+		}, `'farcast build --confirm' reads the cluster as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert'`},
 		{"run's gate, not granted, the writer on the certificate route", func() error {
 			return requireRunReader(dir, notGrantedCert)
-		}, `'farcast run --confirm' computes the deploy plan as instance "ngcert"'s reader, whose state is not granted; 'farcast reader grant ngcert' verifies it from M3b.8, when the writer on the certificate route opens. Nothing was written.`},
+		}, `'farcast run --confirm' computes the deploy plan as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert'. Nothing was written.`},
 		// A store the gate cannot tell: the same kind a read gives it.
 		{"a reader directory others can reach", func() error {
 			return requireGrantedReader(dir, unsafe, "storage deploy", consentPlan)
@@ -1400,11 +1406,11 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		step string
 	}{
 		{"the writer on google_made_key", config.RouteGoogleMadeKey, ""},
-		{"the writer on the certificate route", config.RouteCertificate, " from M3b.8, when the writer on the certificate route opens"},
+		{"the writer on the certificate route", config.RouteCertificate, ""},
 		{"the writer on uploaded_key", config.RouteUploadedKey, " from M3b.17, when the writer on the uploaded-key route opens"},
 		{"the writer on public_key", config.RoutePublicKey, " from M3b.18, when the writer on the public-key route opens"},
-		{"the writer on none", config.RouteNone, "; it opens the instance's writer, and this machine's record names none"},
-		{"no writer named", "", "; it opens the instance's writer, and this machine's record names none"},
+		{"the writer on none", config.RouteNone, "; it opens the instance's writer, and this machine's record names none; " + deviceAddWriterAt},
+		{"no writer named", "", "; it opens the instance's writer, and this machine's record names none; " + deviceAddWriterAt},
 	}
 	readers := []struct {
 		label string
@@ -1421,7 +1427,8 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		for ri, r := range readers {
 			name := fmt.Sprintf("q2w%dr%d", wi, ri)
 			meta := gateRecord(t, dir, name, w.route, r.route, r.state)
-			plan, run := gateRefusals(name, w.route == config.RouteGoogleMadeKey, w.step, r.state)
+			plan, run := gateRefusals(name, w.step == "", w.route == config.RouteGoogleMadeKey, r.route == config.RouteNone,
+				strings.ReplaceAll(w.step, "%s", name), r.state)
 			for _, g := range []struct {
 				name string
 				gate func() error
@@ -1441,11 +1448,20 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 					if err != nil && holdsSecretShape(err.Error(), dir.Path()) {
 						t.Errorf("the refusal names a path, an email, a number or an ID: %q", printable(err.Error()))
 					}
-					if w.route != config.RouteGoogleMadeKey && err != nil {
-						// Both open the writer, which this machine does not.
-						for _, opens := range []string{"terminal", "run 'farcast reader grant"} {
+					if w.step != "" && err != nil {
+						// Each opens the writer, which this machine does not.
+						for _, opens := range []string{"terminal", "--yes", "run 'farcast reader grant"} {
 							if strings.Contains(err.Error(), opens) {
 								t.Errorf("the remedy offers %q, which opens a writer this machine does not open", opens)
+							}
+						}
+					}
+					if w.route != config.RouteGoogleMadeKey && err != nil {
+						// Each makes the commands' Google calls, which only
+						// the installer's key makes before M3b.9.
+						for _, google := range []string{"terminal", "--yes"} {
+							if strings.Contains(err.Error(), google) {
+								t.Errorf("the remedy offers %q, which the writer's Google refusal stops", google)
 							}
 						}
 					}
@@ -1575,8 +1591,12 @@ func gateRecord(t *testing.T, dir config.Dir, name string, writer, reader config
 // gateRefusals are the plan gate's refusal, for 'kernel deploy --plan', and
 // run's, for a reader of name in state, whose writer this machine opens
 // (opens) or opens at step: only where it opens is 'reader grant' a step to
-// run, and a run in a terminal offered.
-func gateRefusals(name string, opens bool, step, state string) (plan, run string) {
+// run. --yes is offered (ADR 0024 M3b.8, readerGateClause) only where the
+// writer is on the Google-made-key route (google), the one route whose
+// writer makes these commands' Google calls before M3b.9; and a run in a
+// terminal beside it only where the reader's route is none (summary), whose
+// interactive run reads as the writer after its yes.
+func gateRefusals(name string, opens, google, summary bool, step, state string) (plan, run string) {
 	grant := fmt.Sprintf("run 'farcast reader grant %s'", name)
 	if !opens {
 		grant = fmt.Sprintf("'farcast reader grant %s' verifies it", name) + step
@@ -1595,9 +1615,13 @@ func gateRefusals(name string, opens bool, step, state string) (plan, run string
 	said := strings.ReplaceAll(state, "_", " ")
 	plan = fmt.Sprintf("'farcast kernel deploy --plan' reads the cluster as instance %q's reader, whose state is %s; %s", name, said, remedy)
 	run = fmt.Sprintf("'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s", name, said, remedy)
-	if opens {
-		plan += ", or run the command in a terminal"
-		run += ", or run 'farcast run' in a terminal"
+	switch {
+	case google && summary:
+		plan += ", or run it with --yes or in a terminal"
+		run += ", or run it with --yes or in a terminal"
+	case google:
+		plan += ", or run it with --yes"
+		run += ", or run it with --yes"
 	}
 	return plan, run + ". Nothing was written."
 }
@@ -1699,13 +1723,13 @@ func TestReleaseRefusesEveryWriterRouteButTheGoogleMadeKey(t *testing.T) {
 		want   string
 	}{
 		{"the writer on none", config.RouteNone,
-			`instance "atlas"'s record names no writer on this machine, so its Google API calls are not made with the installer's key; the installer's key was not read`},
+			`instance "atlas"'s record names no writer on this machine ('farcast device add atlas --role writer' adds it, from M3b.16), so its Google API calls are not made with the installer's key; the installer's key was not read`},
 		{"the writer on public_key", config.RoutePublicKey,
 			`instance "atlas"'s Google API calls on the public-key route are not made before M3b.18; the installer's key was not read`},
 		{"the writer on uploaded_key", config.RouteUploadedKey,
 			`instance "atlas"'s Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read`},
 		{"no writer named", "",
-			`instance "atlas"'s record names no writer on this machine, so its Google API calls are not made with the installer's key; the installer's key was not read`},
+			`instance "atlas"'s record names no writer on this machine ('farcast device add atlas --role writer' adds it, from M3b.16), so its Google API calls are not made with the installer's key; the installer's key was not read`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := &fakeProvider{}
@@ -1861,12 +1885,14 @@ func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
 
 // reader grant on a record whose reader and writer are on the certificate
 // route plans without a cluster, and its --confirm opens the reader for its
-// verification and then stops at the writer, which opens from M3b.8, before
-// anything is sent: no exchange, no impersonation, no cluster request.
-// Nothing is applied, the grant is not recorded, and the writer's keys are
-// never opened.
-func TestReaderGrantOnTheCertificateRouteStopsAtTheWriter(t *testing.T) {
-	s, fake, dir, _, _, log := certInstanceAt(t, "atlas", testRoutes{Writer: config.RouteCertificate}, nil)
+// verification, then, after the comparison, the writer with --confirm's
+// consent (ADR 0024 M3b.8), which applies the reader's RBAC as the
+// federated writer; the reader then verifies the grant, and it is recorded.
+// The writer's leaf is exchanged at the writer's audience and impersonates
+// the writer's account, and credentials.yaml is never read.
+func TestReaderGrantOnTheCertificateRouteAppliesAsTheFederatedWriter(t *testing.T) {
+	s, fake, dir, _, f, log := certInstanceAt(t, "atlas", testRoutes{Writer: config.RouteCertificate}, nil)
+	keys := countInstallerKeyReads(t)
 	out, errOut, code := farcastIn(t, dir, "-o", "json", "reader", "grant", "atlas", "--plan")
 	if code != 0 {
 		t.Fatalf("reader grant --plan: exit %d: %s", code, printable(errOut))
@@ -1875,48 +1901,69 @@ func TestReaderGrantOnTheCertificateRouteStopsAtTheWriter(t *testing.T) {
 	if n := len(s.Requests()) + len(fake.Requests()); n != 0 {
 		t.Errorf("reader grant --plan sent %d requests", n)
 	}
+	noWriterOpened(t, "reader grant --plan", log)
 
-	clusterBefore, fedBefore := len(s.Requests()), len(fake.Requests())
-	out, _, code = farcastIn(t, dir, "-o", "json", "reader", "grant", "atlas", "--confirm", digest)
-	var env struct {
-		Error struct {
-			Message string `json:"message"`
-			Kind    string `json:"kind"`
-		} `json:"error"`
-	}
-	want := `instance "atlas"'s writer on the certificate route opens from M3b.8`
-	if err := json.Unmarshal([]byte(out), &env); err != nil || code != 1 || env.Error.Message != want || env.Error.Kind != kindCredentialMissing {
-		t.Errorf("reader grant --confirm: exit %d, kind %s\n got %q\nwant %q", code, env.Error.Kind, printable(env.Error.Message), want)
-	}
-	if n := len(s.Requests()) - clusterBefore; n != 0 {
-		t.Errorf("reader grant --confirm sent %d requests to the cluster before the writer refused; want none", n)
-	}
-	if n := len(fake.Requests()) - fedBefore; n != 0 {
-		t.Errorf("reader grant --confirm sent %d requests to the federation (an exchange, an impersonation) before the writer refused; want none", n)
+	_, errOut, code = farcastIn(t, dir, "-o", "json", "reader", "grant", "atlas", "--confirm", digest)
+	if code != 0 {
+		t.Fatalf("reader grant --confirm: exit %d: %s", code, printable(errOut))
 	}
 	meta, err := dir.LoadInstanceMetadata("atlas")
 	if err != nil {
 		stepFailed(t, "dir.LoadInstanceMetadata", err)
 	}
-	if meta.Reader == nil || !meta.Reader.GrantedAt.IsZero() {
-		t.Error("a grant that stopped at the writer recorded the reader as granted")
+	if meta.Reader == nil || meta.Reader.GrantedAt.IsZero() {
+		t.Error("the grant the federated writer applied was not recorded")
 	}
-	// The reader is opened for its verification, before the writer is
-	// refused, and nothing else is: no writer's store, no other purpose.
-	want2 := []identityCall{{Op: "Open", Role: kube.Reader, Purpose: purposeVerify}, {Op: "OpenForRead", Role: kube.Reader, Purpose: purposeVerify}}
-	if calls := log.Calls(); !slices.Equal(calls, want2) {
-		t.Errorf("reader grant made the identity store see %+v; want %+v", calls, want2)
+	// The reader for its verification, then the writer, with --confirm's
+	// consent, and nothing else.
+	want := []identityCall{
+		{Op: "Open", Role: kube.Reader, Purpose: purposeVerify}, {Op: "OpenForRead", Role: kube.Reader, Purpose: purposeVerify},
+		{Op: "Open", Role: kube.Writer, Purpose: purposeWrite}, {Op: "OpenForWrite", Role: kube.Writer, Purpose: purposeWrite, Consent: devicekey.ConsentConfirmed},
+	}
+	if calls := log.Calls(); !slices.Equal(calls, want) {
+		t.Errorf("reader grant made the identity store see %+v; want %+v", calls, want)
+	}
+	var applies, readers int
+	for _, r := range s.Requests() {
+		switch r.As {
+		case fedWriterLabel:
+			if r.Method == http.MethodPatch {
+				applies++
+			}
+		case "reader":
+			readers++
+		default:
+			t.Errorf("the cluster saw a request as %q; want the federated writer's and the reader's alone", r.As)
+		}
+	}
+	if applies == 0 || readers == 0 {
+		t.Errorf("the federated writer applied %d documents and the reader made %d requests; want both", applies, readers)
+	}
+	writerExchanges := 0
+	for _, r := range fake.Requests() {
+		if r.Server == "sts" && r.Form.Get("audience") == f.WriterAudience {
+			writerExchanges++
+		}
+	}
+	if writerExchanges != 1 {
+		t.Errorf("the writer's leaf was exchanged %d times at its audience; want once", writerExchanges)
+	}
+	if n := keys.Count(); n != 0 {
+		t.Errorf("the installer's key was reached %d times on the certificate route", n)
 	}
 }
 
 // reader grant with no terminal and neither --plan nor --confirm, on a
 // record whose writer this machine does not open (every route but
-// google_made_key, and no writer named), offers neither a terminal nor
+// google_made_key and, from ADR 0024 M3b.8, the certificate route, and no
+// writer named), offers neither a terminal nor
 // --plan and --confirm, which each open the writer and are refused there:
 // it says what reader grant does for the reader and when (writerStep),
 // credential_missing, whatever the reader's route. With the writer on
-// google_made_key it is the usage error it was. Nothing is sent and nothing
-// written; the identity store is never asked for a key.
+// google_made_key it is the usage error it was, where this machine holds
+// the installer's key (since ADR 0024 M3b.8, fix round 3, U3, a missing
+// credentials.yaml is refused first, in the writer's own words). Nothing is
+// sent and nothing written; the identity store is never asked for a key.
 func TestReaderGrantWithoutATerminalSaysWhenTheWriterOpens(t *testing.T) {
 	dir := vectorConfigDir(t)
 	fake := kubetest.NewFederation(t)
@@ -1926,23 +1973,29 @@ func TestReaderGrantWithoutATerminalSaysWhenTheWriterOpens(t *testing.T) {
 		writer, reader config.Route // a writer "" names none
 		step           string
 	}{
-		{"the writer on the certificate route, an uploaded-key reader", config.RouteCertificate, config.RouteUploadedKey,
-			" from M3b.8, when the writer on the certificate route opens"},
-		{"the writer on the certificate route, a certificate-route reader", config.RouteCertificate, config.RouteCertificate,
-			" from M3b.8, when the writer on the certificate route opens"},
 		{"the writer on uploaded_key", config.RouteUploadedKey, config.RouteUploadedKey,
 			" from M3b.17, when the writer on the uploaded-key route opens"},
 		{"the writer on public_key", config.RoutePublicKey, config.RouteUploadedKey,
 			" from M3b.18, when the writer on the public-key route opens"},
 		{"the writer on none", config.RouteNone, config.RouteUploadedKey,
-			"; it opens the instance's writer, and this machine's record names none"},
+			"; it opens the instance's writer, and this machine's record names none; " + deviceAddWriterAt},
 		{"no writer named", "", config.RouteUploadedKey,
-			"; it opens the instance's writer, and this machine's record names none"},
+			"; it opens the instance's writer, and this machine's record names none; " + deviceAddWriterAt},
 	} {
 		t.Run(row.label, func(t *testing.T) {
 			name := fmt.Sprintf("pcw%d", i)
 			gateRecord(t, dir, name, row.writer, row.reader, readerNotGranted)
-			want := fmt.Sprintf("'farcast reader grant %s' verifies the reader", name) + row.step
+			// The endpoint install records: since fix round 5 (W4) reader
+			// grant with no terminal checks it, with the record and
+			// cluster-ca.crt, as writerReadyHere's first step, before the
+			// writer's route.
+			if _, err := dir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
+				m.Endpoint = "uid.us-central1.gke.goog"
+				return nil
+			}); err != nil {
+				stepFailed(t, "dir.UpdateInstanceMetadata", err)
+			}
+			want := fmt.Sprintf("'farcast reader grant %s' verifies the reader", name) + strings.ReplaceAll(row.step, "%s", name)
 			before := treeOf(t, dir.Path())
 			out, errOut, code := farcastIn(t, dir, "-o", "json", "reader", "grant", name)
 			var env struct {
@@ -1970,15 +2023,41 @@ func TestReaderGrantWithoutATerminalSaysWhenTheWriterOpens(t *testing.T) {
 		})
 	}
 
-	t.Run("the writer on google_made_key", func(t *testing.T) {
-		gateRecord(t, dir, "pcgmk", config.RouteGoogleMadeKey, config.RouteUploadedKey, readerNotGranted)
-		before := treeOf(t, dir.Path())
-		out, errOut, code := farcastIn(t, dir, "reader", "grant", "pcgmk")
-		if code != 2 || out != "" || !strings.Contains(errOut, "farcast reader: reader grant needs a terminal to confirm, or --plan and then --confirm <digest>\n") {
-			t.Errorf("exit %d, stdout of %d bytes, stderr %q; want the usage error naming a terminal and the plan", code, len(out), printable(errOut))
-		}
-		sameTree(t, "a refused reader grant", before, treeOf(t, dir.Path()))
-	})
+	// The writer on google_made_key, and from ADR 0024 M3b.8 on the
+	// certificate route, opens on this machine: the usage error it was.
+	for _, row := range []struct {
+		name           string
+		writer, reader config.Route
+	}{
+		{"pcgmk", config.RouteGoogleMadeKey, config.RouteUploadedKey},
+		{"pccu", config.RouteCertificate, config.RouteUploadedKey},
+		{"pccc", config.RouteCertificate, config.RouteCertificate},
+	} {
+		t.Run("the writer on "+string(row.writer)+", the reader on "+string(row.reader), func(t *testing.T) {
+			gateRecord(t, dir, row.name, row.writer, row.reader, readerNotGranted)
+			// The endpoint install records, which the writer's open checks
+			// and, since fix round 4 (V3), writerReadyHere before the usage
+			// refusal.
+			if _, err := dir.UpdateInstanceMetadata(row.name, func(m *config.InstanceMetadata) error {
+				m.Endpoint = "uid.us-central1.gke.goog"
+				return nil
+			}); err != nil {
+				stepFailed(t, "dir.UpdateInstanceMetadata", err)
+			}
+			if row.writer == config.RouteGoogleMadeKey {
+				// This machine holds the writer's key (writerReadyHere's stat).
+				if err := dir.SaveInstanceCredentials(row.name, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
+					stepFailed(t, "dir.SaveInstanceCredentials", err)
+				}
+			}
+			before := treeOf(t, dir.Path())
+			out, errOut, code := farcastIn(t, dir, "reader", "grant", row.name)
+			if code != 2 || out != "" || !strings.Contains(errOut, "farcast reader: reader grant needs a terminal to confirm, or --plan and then --confirm <digest>\n") {
+				t.Errorf("exit %d, stdout of %d bytes, stderr %q; want the usage error naming a terminal and the plan", code, len(out), printable(errOut))
+			}
+			sameTree(t, "a refused reader grant", before, treeOf(t, dir.Path()))
+		})
+	}
 
 	for _, c := range log.Calls() {
 		if c.Op == "OpenForRead" {
@@ -2038,7 +2117,7 @@ func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 			if err := dir.SaveInstanceMetadata("renamed", meta); err != nil {
 				stepFailed(t, "dir.SaveInstanceMetadata", err)
 			}
-			return fmt.Sprintf(`instance "renamed"'s record of its identity is refused (%s); nothing was sent`, refusal)
+			return fmt.Sprintf(`instance "renamed"'s record of its identity is refused (%s)`, refusal)
 		}},
 	} {
 		t.Run(rec.label, func(t *testing.T) {
@@ -2121,7 +2200,6 @@ func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 // with nothing sent. The identity store is asked of the reader alone, and
 // the writer's staged directory is left as it was.
 func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
-	const certStep = " from M3b.8, when the writer on the certificate route opens"
 	// interrupt stages role's directory as a commit that never finished.
 	interrupt := func(t *testing.T, f *certificateFixture, role string) {
 		t.Helper()
@@ -2211,7 +2289,11 @@ func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
 		if state, err := readerStateOf(dir, "atlas", meta); err != nil || state != readerNotGranted {
 			t.Errorf("the reader's state is %q (refused %v); want not_granted", state, err != nil)
 		}
-		planWant, runWant := gateRefusals("atlas", false, certStep, readerNotGranted)
+		// The writer on the certificate route opens on this machine from
+		// ADR 0024 M3b.8 (writerOpensHere), so the remedy is a step to run;
+		// its Google calls are not made before M3b.9, so --yes is not
+		// offered for these commands.
+		planWant, runWant := gateRefusals("atlas", true, false, false, "", readerNotGranted)
 		for _, g := range []struct {
 			name string
 			gate func() error

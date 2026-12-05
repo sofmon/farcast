@@ -128,8 +128,8 @@ func holdsSecretShape(msg string, values ...string) bool {
 // r.Writer's (zero is google_made_key), fake told of each certificate-route
 // role, and a cluster fake started with opts, the federation and the
 // reader's RBAC for namespaces, which records the reader's requests as
-// "reader". credentials.yaml sits beside it, and the seams are set
-// (useCertificateSeams).
+// "reader" and a federated writer's as fedWriterLabel. credentials.yaml sits
+// beside it, and the seams are set (useCertificateSeams).
 func certInstanceAt(t *testing.T, name string, r testRoutes, namespaces []string, opts ...kubetest.Option) (
 	*kubetest.Server, *kubetest.Federation, config.Dir, *config.InstanceMetadata, *certificateFixture, *identityLog) {
 	t.Helper()
@@ -148,9 +148,7 @@ func certInstanceAt(t *testing.T, name string, r testRoutes, namespaces []string
 	if err != nil {
 		stepFailed(t, "renderReaderRBAC", err)
 	}
-	opts = append([]kubetest.Option{
-		kubetest.WithFederation(fake), kubetest.WithRBAC(f.ReaderEmail, rbac), kubetest.WithFederatedIdentity("reader", f.ReaderEmail),
-	}, opts...)
+	opts = append(append([]kubetest.Option{kubetest.WithFederation(fake), kubetest.WithRBAC(f.ReaderEmail, rbac)}, federatedIdentities(f)...), opts...)
 	s := kubetest.New(t, opts...)
 	meta.Endpoint = s.Endpoint()
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
@@ -263,7 +261,7 @@ func TestOpenRoleOnEachRoute(t *testing.T) {
 			stepFailed(t, "kube.ParseServiceAccountJSON", err)
 		}
 		reads := observeConfigReads(t)
-		w, err := openRole(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer}, purposeWrite)
+		w, err := openRole(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Consent: writerConsent(consentYes, true)}, purposeWrite)
 		if err != nil || w.Federated() || w.Email != writer.Email || w.PrivateKeyID != writer.PrivateKeyID || !bytes.Equal(w.PrivateKeyPEM, writer.PrivateKeyPEM) {
 			t.Errorf("the writer on google_made_key: federated %v, the installer's key %v (kind %s); want the installer's key",
 				w.Federated(), w.Email == writer.Email, kindOf(classified(err)))
@@ -326,10 +324,8 @@ func TestOpenRoleOnEachRoute(t *testing.T) {
 			as             kube.Identity
 			want           string
 		}{
-			{"the certificate writer", config.RouteCertificate, config.RouteCertificate, true, nil, kube.Writer,
-				`instance "atlas"'s writer on the certificate route opens from M3b.8`},
 			{"no writer", config.RouteNone, config.RouteUploadedKey, true, nil, kube.Writer,
-				`instance "atlas"'s record names no writer on this machine`},
+				`instance "atlas"'s record names no writer on this machine; 'farcast device add atlas --role writer' adds it, from M3b.16`},
 			{"the public-key writer", config.RoutePublicKey, config.RouteUploadedKey, true, nil, kube.Writer,
 				`instance "atlas"'s writer on the public-key route opens from M3b.18`},
 			{"the public-key reader", config.RouteGoogleMadeKey, config.RoutePublicKey, true, nil, kube.Reader,
@@ -341,15 +337,15 @@ func TestOpenRoleOnEachRoute(t *testing.T) {
 			{"no reader, a reader recorded", config.RouteGoogleMadeKey, config.RouteNone, true, nil, kube.Reader,
 				`instance "atlas" has no reader identity; run 'farcast reader init atlas'`},
 			{"no identity, the reader", "", "", true, func(m *config.InstanceMetadata) { m.Identity = nil }, kube.Reader,
-				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent`},
+				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported`},
 			{"no identity, the writer", "", "", true, func(m *config.InstanceMetadata) { m.Identity = nil }, kube.Writer,
-				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent`},
+				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported`},
 			{"no roles, the writer", "", "", true, func(m *config.InstanceMetadata) { m.Identity = &config.Identity{} }, kube.Writer,
-				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported; nothing was sent`},
+				`instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported`},
 			{"an identity config refuses", "", "", true, func(m *config.InstanceMetadata) { m.Identity.Pool = "Not-A-Pool-0001" }, kube.Reader,
-				`instance "atlas"'s record of its identity is refused (%s); nothing was sent`},
+				`instance "atlas"'s record of its identity is refused (%s)`},
 			{"a route config does not know", "", "", true, func(m *config.InstanceMetadata) { m.Identity.Roles[0].Route = "keyless" }, kube.Writer,
-				`instance "atlas"'s record of its identity is refused (%s); nothing was sent`},
+				`instance "atlas"'s record of its identity is refused (%s)`},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
@@ -383,7 +379,10 @@ func TestOpenRoleOnEachRoute(t *testing.T) {
 				}
 				before := len(log.Calls())
 				reads := observeConfigReads(t)
-				cred, err := openRole(clusterRef{Dir: dir, Meta: meta, Identity: row.as}, purposeRead)
+				// The writer with a consent (ADR 0024 M3b.8), so its route is
+				// what refuses it; the certificate route's writer opens from
+				// M3b.8 (TestTheWriterOpensOnlyWithConsent).
+				cred, err := openRole(clusterRef{Dir: dir, Meta: meta, Identity: row.as, Consent: writerConsent(consentYes, true)}, purposeRead)
 				if err == nil {
 					t.Fatalf("opened %s (federated %v); want a refusal", row.as, cred.Federated())
 				}
@@ -488,10 +487,12 @@ func TestOpenRoleHoldsTheCertificateReaderToItsRecord(t *testing.T) {
 // whether this machine opens the writer (writerOpensHere): with the writer
 // on google_made_key, run 'reader grant'; on any other writer route, where
 // 'reader grant' opens the writer first and so refuses, that the grant
-// verifies it and when (writerStep): from M3b.8 on the certificate route,
-// M3b.17 on the uploaded-key route and M3b.18 on the public-key route, and,
-// with the record naming no writer (route none, or no writer entry), that it
-// opens the writer, which this machine's record names none of. Each refusal
+// verifies it and when (writerStep): M3b.17 on the uploaded-key route and
+// M3b.18 on the public-key route, and, with the record naming no writer
+// (route none, or no writer entry), that it opens the writer, which this
+// machine's record names none of, and that 'device add' adds it, from
+// M3b.16. Since M3b.8 the certificate route's writer opens here, and its
+// remedy is google_made_key's (ADR 0024 M3b.8). Each refusal
 // is credential_missing, opens no store, reads neither key file and sends
 // nothing.
 func TestOpenRoleNamesTheGrantRemedyByTheWritersRoute(t *testing.T) {
@@ -503,16 +504,17 @@ func TestOpenRoleNamesTheGrantRemedyByTheWritersRoute(t *testing.T) {
 		want   string
 	}{
 		{"google_made_key", config.RouteGoogleMadeKey, false, head + `run 'farcast reader grant atlas'`},
-		{"certificate", config.RouteCertificate, false,
-			head + `'farcast reader grant atlas' verifies it from M3b.8, when the writer on the certificate route opens`},
+		{"certificate", config.RouteCertificate, false, head + `run 'farcast reader grant atlas'`},
 		{"uploaded_key", config.RouteUploadedKey, false,
 			head + `'farcast reader grant atlas' verifies it from M3b.17, when the writer on the uploaded-key route opens`},
 		{"public_key", config.RoutePublicKey, false,
 			head + `'farcast reader grant atlas' verifies it from M3b.18, when the writer on the public-key route opens`},
 		{"none", config.RouteNone, false,
-			head + `'farcast reader grant atlas' verifies it; it opens the instance's writer, and this machine's record names none`},
+			head + `'farcast reader grant atlas' verifies it; it opens the instance's writer, and this machine's record names none; ` +
+				`'farcast device add atlas --role writer' adds it, from M3b.16`},
 		{"no writer entry", config.RouteNone, true,
-			head + `'farcast reader grant atlas' verifies it; it opens the instance's writer, and this machine's record names none`},
+			head + `'farcast reader grant atlas' verifies it; it opens the instance's writer, and this machine's record names none; ` +
+				`'farcast device add atlas --role writer' adds it, from M3b.16`},
 	}
 	// fixture holds meta to the row: the writer's entry dropped when the row
 	// says so (and only then), the writer and the reader on their routes, and
@@ -1048,6 +1050,18 @@ type m3b7Store struct {
 func (s m3b7Store) RoleState(devicekey.Role) error { return s.stateErr }
 
 func (s m3b7Store) OpenForRead(io.Reader, time.Time) (devicekey.Identity, error) {
+	if s.opened != nil {
+		*s.opened++
+	}
+	return s.ident, s.openErr
+}
+
+// OpenForWrite answers as the real store does without a consent
+// (devicekey.ErrNoConsent, nothing counted), and as OpenForRead otherwise.
+func (s m3b7Store) OpenForWrite(c devicekey.Consent, _ io.Reader, _ time.Time) (devicekey.Identity, error) {
+	if !c.Given() {
+		return devicekey.Identity{}, devicekey.ErrNoConsent
+	}
 	if s.opened != nil {
 		*s.opened++
 	}

@@ -154,14 +154,17 @@ const (
 )
 
 // readServiceAccountUID is the uid of the ServiceAccount namespace/name, as
-// the plan in mode m reads it through rd (A33-18): the reader under --plan
-// and --confirm, the writer otherwise. grant is the grant that names it,
-// plan.GrantBucket or plan.GrantPush, and meta the instance's record: under
-// consentNone, a writer's read, nothing of the reader is said, and a
-// best-effort read after an apply (grantText) passes nil.
+// a plan reads it through rd (A33-18), as the identity as (ADR 0024 M3b.8):
+// the reader under --plan and --confirm and in an interactive run with a
+// reader 'reader grant' verified (N1), the writer a --yes run opened, or an
+// interactive run on the summary path after its yes (askSummary). grant is
+// the grant that names it, plan.GrantBucket or
+// plan.GrantPush, and meta the instance's record: for a writer's read
+// nothing of the reader is said, and a best-effort read after an apply
+// (grantText) passes nil.
 //
 // An account that does not exist is "", with no error: the plan then binds
-// the uid placeholder (A33-19). Under --plan and --confirm an RBAC 403 is a
+// the uid placeholder (A33-19). For a read as the reader an RBAC 403 is a
 // reader granted before ADR 0023 M2.8, refused, kind forbidden, with
 // msgReaderLacksServiceAccounts (msgReaderLacksServiceAccountsOnly where
 // this machine does not open the writer), which names 'farcast reader
@@ -171,18 +174,18 @@ const (
 // is not one the API server issues is document_unreadable: the only refusal
 // a uid the server sent meets, the principals' and the printers' checks
 // behind it being defence in depth.
-func readServiceAccountUID(ctx context.Context, rd serviceAccountReader, m consentMode, meta *config.InstanceMetadata, namespace, name, grant string) (string, error) {
+func readServiceAccountUID(ctx context.Context, rd serviceAccountReader, as kube.Identity, meta *config.InstanceMetadata, namespace, name, grant string) (string, error) {
 	k, _ := kube.KindOf("v1", "ServiceAccount")
 	obj, err := rd.GetMeta(ctx, k, namespace, name)
 	switch {
 	case errors.Is(err, tkube.ErrNotFound):
 		return "", nil
-	case err != nil && m != consentNone && forbiddenByRBAC(err) && !writerOpensHere(meta):
+	case err != nil && as == kube.Reader && forbiddenByRBAC(err) && !writerOpensHere(meta):
 		return "", &readerPhaseError{fmt.Errorf(msgReaderLacksServiceAccountsOnly+" (%w)", namespace, name, grant, meta.Name, writerStep(meta), tkube.ErrForbidden)}
-	case err != nil && m != consentNone && forbiddenByRBAC(err):
+	case err != nil && as == kube.Reader && forbiddenByRBAC(err):
 		return "", &readerPhaseError{fmt.Errorf(msgReaderLacksServiceAccounts+" (%w)", namespace, name, grant, meta.Name, tkube.ErrForbidden)}
 	case err != nil:
-		return "", planRead(m, fmt.Errorf("read the ServiceAccount %s/%s: %w", namespace, name, err), meta)
+		return "", planRead(as, fmt.Errorf("read the ServiceAccount %s/%s: %w", namespace, name, err), meta)
 	}
 	uid := obj.Metadata.UID
 	if !serviceAccountUIDShape.MatchString(uid) {

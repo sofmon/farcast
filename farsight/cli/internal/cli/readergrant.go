@@ -173,19 +173,25 @@ and nothing is recorded; run again on a granted reader, it withdraws the
 earlier verification, so reads refuse until a clean grant. The questions
 sample; a role whose only extra powers are others does not show.
 
-It asks in a terminal. --yes never covers it, and is refused: it gives a
-Google identity read access to the cluster. --plan prints the RBAC it would
-apply, with the plan's digest. It reads no cluster and no terminal, so it is
-the same plan in a terminal or not, and it changes nothing. --confirm
-<digest> computes the plan again. If anything the plan binds has changed
-since, it refuses, having written nothing. Otherwise it opens the reader and
-the writer, applies exactly that plan without asking, verifies it as the
-reader as above, and records it. A plan for a reader that is not recorded,
-not uploaded or not the one farcast derives is blocked, and its --confirm
-refuses.
+It asks in a terminal: it opens the reader it verifies as before the
+question, and the instance's writer only after the yes. --yes never covers
+it, and is refused: it gives a Google identity read access to the cluster.
+--plan prints the RBAC it would apply, with the plan's digest. It reads no
+cluster and no terminal, so it is the same plan in a terminal or not, and it
+changes nothing. --confirm <digest> computes the plan again. If anything the
+plan binds has changed since, it refuses, having written nothing. Otherwise
+it opens the reader and the writer, applies exactly that plan without
+asking, verifies it as the reader as above, and records it. A plan for a
+reader that is not recorded, not uploaded or not the one farcast derives is
+blocked, and its --confirm refuses.
 
 The RBAC is applied in-process, with server-side apply, as the instance's
-installer service account (the key 'farcast install --credentials' stored).`)
+writer, on the route its record names: on fallback 3 the installer's key in
+credentials.yaml (the key 'farcast install --credentials' stored); on the
+certificate route this machine's writer certificate, an mTLS exchange at
+Google's STS and then generateAccessToken as the writer's account. The
+writer opens only after consent, and opening it on the certificate route may
+renew its leaf on this machine.`)
 }
 
 func (c *readerGrantCommand) SetFlags(fs *flag.FlagSet) {
@@ -289,16 +295,38 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		if p.refused != nil {
 			return p.refused
 		}
-		// 4. Consent, in a terminal only. Where this machine does not open
-		// the writer (writerOpensHere, ADR 0024 M3b.7), the terminal and
-		// --confirm msgReaderGrantTerminal offers would each refuse at the
-		// writer, so the refusal says what reader grant does and when
-		// (writerStep) instead.
+		// 4. Consent, in a terminal only. With no terminal the refusals
+		// come in writerReadyHere's order, so a state gives the same kind
+		// with a terminal and without (ADR 0024 M3b.8): first the recorded
+		// endpoint, the record and cluster-ca.crt as the writer's open checks
+		// them (clusterEndpoint, writerReadyHere's first step), in the open's
+		// words. Then, where this machine does not open the writer
+		// (writerOpensHere, ADR 0024 M3b.7), the terminal and --confirm
+		// msgReaderGrantTerminal offers would each refuse at the writer, so
+		// the refusal says what reader grant does and when (writerStep)
+		// instead. Where it opens the writer and could not (writerReadyHere:
+		// its key, told by a stat), both would refuse too, so the refusal is
+		// the writer's own, as git-credential's step 4 gives it.
 		if !c.interactive(env) {
+			if _, err := clusterEndpoint(env.ConfigDir, meta, kube.Writer); err != nil {
+				return err
+			}
 			if !writerOpensHere(meta) {
 				return refuse(errCredentialMissing, msgReaderGrantNoWriter, name, writerStep(meta))
 			}
+			if err := writerReadyHere(env, meta); err != nil {
+				return err
+			}
 			return usagef(msgReaderGrantTerminal)
+		}
+		// In a terminal, a writer this machine could not open is refused in
+		// the words its open would give (writerReadyHere: the recorded
+		// endpoint, the record and cluster-ca.crt as the writer's open checks
+		// them, the writer's route, and, by a stat, its key), before the
+		// question and before the verifying reader is opened (ADR 0024
+		// M3b.8): the yes could not be carried out.
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
 		}
 	}
 
@@ -312,15 +340,8 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	if err != nil {
 		return err
 	}
-	// So is the writer that applies the RBAC (ADR 0023 M2.5, A20-10): its
-	// refusals are local too, and an instance this machine cannot write as
-	// is refused before anything is asked.
-	applier, err := c.newApplier(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
-	if err != nil {
-		return err
-	}
 	// --confirm is the consent: the operator read the plan this one is.
-	if mode == consentNone {
+	if mode == consentAsk {
 		ok, err := newPrompter(env.In, env.Err).yesNo(fmt.Sprintf(msgReaderGrantPrompt,
 			p.email, name, strings.Join(p.bound, ", "), strings.Join(readerConfigMaps, ", "),
 			strings.Join(readerServiceAccounts, ", ")))
@@ -332,14 +353,24 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 			return nil
 		}
 	}
+	// The writer that applies the RBAC opens only now, after the consent
+	// (ADR 0024 M3b.8): the answer in a terminal, or --confirm's comparison.
+	// Opening it sends nothing (ADR 0023 M2.5, A20-10), so an instance this
+	// machine cannot write as is refused before anything is applied; on the
+	// certificate route it opens this machine's writer keys, which may renew
+	// the writer's leaf.
+	applier, err := c.newApplier(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(mode, true)})
+	if err != nil {
+		return err
+	}
 	email := p.email
 	// The verification's refusals name the reader as readerInRefusals says:
 	// on the certificate route, never by its email.
 	shown := readerInRefusals(meta, email)
 
-	// 5. The apply, in-process as the writer, the installer's key. A 403 it
-	// meets says whose it was (writerRefused); the verification's errors
-	// below are the reader's, and do not.
+	// 5. The apply, in-process as the writer, on the route the record names.
+	// A 403 it meets says whose it was (writerRefused); the verification's
+	// errors below are the reader's, and do not.
 	if err := applier.Apply(ctx, p.stream); err != nil {
 		return fmt.Errorf("apply instance %q's reader RBAC: %w; nothing was recorded", name, writerRefused(err, meta))
 	}
@@ -426,7 +457,7 @@ func (c *readerGrantCommand) plan(_ context.Context, env *Env, meta *config.Inst
 		ServiceAccounts: slices.Clone(readerServiceAccounts),
 	}
 	b.Facts = append([]plan.Fact{reader}, writes...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // grantableReader is step 2 of 'reader grant': the record must hold a reader

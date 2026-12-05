@@ -33,8 +33,9 @@
 //
 // The identity path (ADR 0024 decision 8) is wired, from M3b.7, into cli's
 // role opener (cli/identity.go), which builds the reader's federated
-// credential on the certificate route for every cluster read and plan read;
-// writes and the other Google calls follow at M3b.8 and later:
+// credential on the certificate route for every cluster read and plan read,
+// and from M3b.8 the writer's, after the command's consent, for every
+// cluster write; the other Google calls follow at M3b.9 and later:
 //   - federated.go is its wire code: the mTLS exchange at STS,
 //     generateAccessToken at IAM Credentials, the Federation (Google's hosts,
 //     or loopback fakes through NewLoopbackFederation, which only the

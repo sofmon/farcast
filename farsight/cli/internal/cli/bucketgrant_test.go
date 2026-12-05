@@ -267,8 +267,14 @@ func TestBucketGrantNeedsConsent(t *testing.T) {
 			if err == nil || err.Error() != tc.want || exitCodeOf(err) != 2 {
 				t.Errorf("--grant-bucket %v = %v (exit %d); want %q, a usage error", tc.flags, err, exitCodeOf(err), tc.want)
 			}
-			if got := reads(); len(got) != 0 {
-				t.Errorf("read %q before refusing", got)
+			// Since ADR 0024 M3b.8 (fix round 5, W3) the refusal with no
+			// terminal and no answer reads the record, and nothing else, to
+			// tell a record that names no registry; the others read nothing.
+			record := filepath.Join(r.dir.InstancePath(tc.instance), "metadata.yaml")
+			for _, p := range reads() {
+				if tc.flags != nil || p != record {
+					t.Errorf("read %s before refusing", filepath.Base(p))
+				}
 			}
 			if opened, _, _ := r.bg.counts(); opened+r.writers+r.opened != 0 || out.Len()+errb.Len() != 0 {
 				t.Errorf("opened the bucket's IAM %d times, the writer %d and the provider %d, and printed %q %q", opened, r.writers, r.opened, out, errb)
@@ -817,7 +823,7 @@ func TestBucketGrantRefusalNamesTheBucketNotTheCluster(t *testing.T) {
 			if err == nil || err.Error() != tc.want || kindOf(classified(err)) != tc.kind {
 				t.Fatalf("--confirm = %v (kind %s);\nwant %q, %s", err, kindOf(classified(err)), tc.want, tc.kind)
 			}
-			if errors.Is(err, tkube.ErrForbidden) || strings.Contains(err.Error(), "installer service account") || strings.Contains(err.Error(), "cluster") {
+			if errors.Is(err, tkube.ErrForbidden) || strings.Contains(err.Error(), "writer service account") || strings.Contains(err.Error(), "cluster") {
 				t.Errorf("the refusal %q is said to be the cluster's", err)
 			}
 			add := "  gcloud storage buckets add-iam-policy-binding 'gs://" + rigBucket + "' --member '" + rigMember + "' --role 'roles/storage.objectAdmin' --condition=None\n"
@@ -1035,7 +1041,7 @@ func (f forbiddenAfterApply) GetMeta(ctx context.Context, k kube.Kind, namespace
 
 // TestTheAccountReadAfterItsApplyIsTheWriters (design §33, A33-26 step 3):
 // step 2b reads the keyholder's ServiceAccount as the writer that applied
-// it, in mode consentNone, under --confirm too. A 403 there is the writer's,
+// it, as kube.Writer, under --confirm too. A 403 there is the writer's,
 // kind forbidden, and never the reader's 'farcast reader grant', which
 // could not help; an account applied and then not found is its own
 // refusal, internal, naming what was written.

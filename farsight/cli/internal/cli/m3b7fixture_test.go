@@ -217,11 +217,13 @@ func stepFailed(t testing.TB, step string, err error) {
 
 // identityCall is one call the logging identity seam saw: the store's open
 // (Op "Open"), or one of its methods, with the role and purpose the store
-// was opened for.
+// was opened for, and, for OpenForWrite (ADR 0024 M3b.8), the kind of the
+// consent it was given (zero for every other call, and for none).
 type identityCall struct {
 	Op      string
 	Role    kube.Identity
 	Purpose rolePurpose
+	Consent devicekey.ConsentKind
 }
 
 // identityLog is every call through the identity seam a test installed with
@@ -266,6 +268,13 @@ func (s loggedStore) RoleState(r devicekey.Role) error {
 func (s loggedStore) OpenForRead(rnd io.Reader, now time.Time) (devicekey.Identity, error) {
 	s.log.add(identityCall{Op: "OpenForRead", Role: s.role, Purpose: s.purpose})
 	return s.s.OpenForRead(rnd, now)
+}
+
+// OpenForWrite logs the kind of consent it was given (ADR 0024 M3b.8), so a
+// test tells --confirm's, a terminal's yes and --yes apart.
+func (s loggedStore) OpenForWrite(c devicekey.Consent, rnd io.Reader, now time.Time) (devicekey.Identity, error) {
+	s.log.add(identityCall{Op: "OpenForWrite", Role: s.role, Purpose: s.purpose, Consent: c.Kind()})
+	return s.s.OpenForWrite(c, rnd, now)
 }
 
 // useCertificateSeams sets the certificate route's two seams for the rest of
@@ -323,9 +332,10 @@ func forgetRoleCredentials() {
 // accounts, and a cluster fake started with opts, the federation and the
 // reader's RBAC, as 'reader grant' renders it for the metered namespaces
 // (farcast-system and namespaces), records the reader's requests as
-// "reader". The writer's credentials.yaml, registered under id "writer",
-// sits beside it, so a test can show the reader path never opens it. The
-// seams are set (useCertificateSeams).
+// "reader" and, with the writer on the certificate route, the federated
+// writer's as fedWriterLabel (ADR 0024 M3b.8). The writer's credentials.yaml,
+// registered under id "writer", sits beside it, so a test can show the
+// reader path never opens it. The seams are set (useCertificateSeams).
 func certificateReaderInstance(t *testing.T, name string, writer config.Route, granted bool, namespaces []string, opts ...kubetest.Option) (
 	*kubetest.Server, *kubetest.Federation, config.Dir, *config.InstanceMetadata, *certificateFixture, *identityLog) {
 	t.Helper()
@@ -343,9 +353,7 @@ func certificateReaderInstance(t *testing.T, name string, writer config.Route, g
 	if err != nil {
 		stepFailed(t, "renderReaderRBAC", err)
 	}
-	opts = append([]kubetest.Option{
-		kubetest.WithFederation(fake), kubetest.WithRBAC(f.ReaderEmail, rbac), kubetest.WithFederatedIdentity("reader", f.ReaderEmail),
-	}, opts...)
+	opts = append(append([]kubetest.Option{kubetest.WithFederation(fake), kubetest.WithRBAC(f.ReaderEmail, rbac)}, federatedIdentities(f)...), opts...)
 	s := kubetest.New(t, opts...)
 	meta.Endpoint = s.Endpoint()
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {

@@ -677,8 +677,12 @@ func TestWorldSectionMessagesCarryNoLocalPath(t *testing.T) {
 		doc, raw := f.run(t)
 		wantSections(t, doc.Sections, map[string]string{"apps": kindEndpointRefused, "spend": kindEndpointRefused, "network": "read"})
 		msg := sectionMessage(t, raw, "apps")
-		if strings.Contains(msg, f.dir.Path()) || !strings.Contains(msg, "<config>/instances/atlas/cluster-ca.crt") {
-			t.Errorf("the refusal names the file %q; want it relative to <config>", msg)
+		// Since ADR 0024 M3b.8 (fix round 4, V6) openCluster's refusal names
+		// the file relative to the instance and carries the system's error
+		// alone, so no path is left for world to rewrite.
+		if want := `instance "atlas"'s cluster-ca.crt exists and cannot be read (permission denied)`; strings.Contains(msg, f.dir.Path()) ||
+			strings.Contains(msg, "/instances/") || !strings.Contains(msg, want) {
+			t.Errorf("the refusal reads %q; want it to say %q and name no path", msg, want)
 		}
 	})
 }

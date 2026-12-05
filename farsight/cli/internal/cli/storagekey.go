@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -80,6 +81,29 @@ func keyringOf(env *Env, instance string) (datasphere.Keyring, error) {
 	k, _, err := keyringAndBytesOf(env, instance)
 	return k, err
 }
+
+// instanceKeyringExists is config's InstanceKeyringExists for a command
+// that refuses its error (ADR 0024 M3b.8): a stat of the instance's
+// keys.yaml that failed for another reason than its absence is refused in
+// fixed words naming the instance and the file relative to it, with the
+// system's error alone (msgKeyringUnchecked), never os.Stat's own text,
+// which quotes the absolute path and with it this machine's home
+// directory. The kind is internal, as the stat's own error's was.
+func instanceKeyringExists(env *Env, instance string) (bool, error) {
+	exists, err := env.ConfigDir.InstanceKeyringExists(instance)
+	if err == nil {
+		return exists, nil
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return false, fmt.Errorf(msgKeyringUnchecked, instance, pe.Err)
+	}
+	return false, fmt.Errorf(msgKeyringUnchecked, instance, "an error that names no file")
+}
+
+// msgKeyringUnchecked is instanceKeyringExists's refusal: the instance and
+// the system's error.
+const msgKeyringUnchecked = "instance %q's datasphere/keys.yaml cannot be checked (%v)"
 
 // keyringAndBytesOf is keyringOf for a command that will write the keyring
 // back: it keeps the bytes it read, which the write must still find on disk.
@@ -316,7 +340,7 @@ func (c *keyImportCommand) Run(_ context.Context, env *Env, args []string) error
 	// perfectly healthy.
 	var live datasphere.Keyring
 	var raw []byte
-	held, err := env.ConfigDir.InstanceKeyringExists(instance)
+	held, err := instanceKeyringExists(env, instance)
 	if err != nil {
 		return err
 	}
@@ -372,9 +396,9 @@ type keyRotateCommand struct {
 	// the cluster.
 	newPinStore pinStoreOpener
 	// newPlanReader opens what the plan reads the pin and farcast-system's
-	// uid through under --plan and --confirm, when a keyholder is deployed:
-	// the instance's reader (ADR 0023 M2.6, A23-20), openPinPlanReader when
-	// unset, and never the writer.
+	// uid through under --plan, --confirm and in a terminal (ADR 0024 M3b.8,
+	// N1), when a keyholder is deployed: the instance's reader (ADR 0023
+	// M2.6, A23-20), openPinPlanReader when unset, and never the writer.
 	newPlanReader func(clusterRef) (pinPlanReader, error)
 	// now is the clock a printed plan is dated by (generated_at), and the one
 	// --confirm waits on before it mints (waitPastNewestKey), sleeping
@@ -431,14 +455,36 @@ The in-cluster key pin follows the rotation: it requires the new keys as soon
 as every replica is about to hold them, and retires the old ones once the new
 ones are in use. From then on a replica that restarts refuses any bundle from
 before the rotation — a keeper's included — even with no serving replica left
-to compare it against. The pin is written in-process, as the instance's
-installer service account, with the key 'farcast install --credentials'
-stored. In an interactive or --yes run, if it cannot be written the rotation
-still happens, this exits non-zero, and 'farcast storage key pin' writes it
-afterwards; under --confirm a writer that will not open refuses the rotation
-before anything is minted. The pin is read
-before the question, so a keyring behind it is refused before anything is
-asked.
+to compare it against. The pin is written as the instance's writer.
+` + writerUsage + `
+
+With a keyholder deployed, an interactive run reads the pin as --plan does,
+as the instance's reader, which 'farcast reader grant' must have verified,
+before its question, so a keyring behind it is refused before anything is
+asked; after the yes it opens the writer and rotates as --confirm does. With
+no reader route, or a reader that is not verified or cannot read the pin, it
+says the pin was not read, asks, and reads the pin as the writer after the
+yes, refusing a keyring behind it before anything is minted. --yes is the
+writer's consent: it reads the pin as the writer before anything else.
+With a keyholder deployed, these are refused before anything is opened, in
+every run but --plan and --confirm: a record with no endpoint, or an
+endpoint the rule refuses; a record the writer refuses; a cluster-ca.crt
+that cannot be read; a writer route this machine does not open; and a
+writer key this machine does not hold (told by a stat, which reads no key).
+Past those checks, under --yes, and in an interactive run whose pin no
+reader read before its question, a pin that cannot be read or written does
+not stop the rotation, a writer key present and unusable (found only when
+the writer opens) included: the rotation still happens and, with an
+application scope, this exits non-zero and 'farcast storage key pin' writes
+it afterwards; with none, no pin moves. Under --confirm, and after an
+interactive yes to a plan the reader read, a writer that will not open, or
+that cannot read the cluster or, with an application scope, the pin,
+refuses the rotation before anything is minted, and a hold pin it cannot
+write stops the rotation with the new keys held and not in use; once the
+new keys are in use, a final pin it cannot read or write leaves them in
+use, this exits non-zero, and 'farcast storage key pin' writes it
+afterwards (one another writer moved is plan_changed, below).
+Without a terminal it is refused before anything is opened.
 
 --plan prints what it would mint — a key for the instance's own key space
 and one for each application's scope, named by what they are, since their
@@ -467,9 +513,9 @@ past the newest key. Each pin is written once, and only as the plan listed
 it. A rotation the replicas did not take as planned leaves the new keys
 held, writes no further pin, and exits non-zero, as an interactive one does.
 A pin another writer moved before the hold is written is plan_changed, with
-the keys held and not in use; one moved after it is plan_changed with the
-keys in use and the final pin not written, which 'farcast storage key pin'
-writes.
+the keys held and not in use; one moved after it, once the new keys are in
+use, is plan_changed with the final pin not written, which 'farcast storage
+key pin' writes.
 
 Once the new keys are in use, run 'farcast storage key rekey' to move existing
 objects onto them. Then re-enrol every keeper: each one's bundle predates the
@@ -477,8 +523,8 @@ rotation.`)
 }
 
 func (c *keyRotateCommand) SetFlags(fs *flag.FlagSet) {
-	fs.BoolVar(&c.assumeYes, "yes", false, "skip the confirmation")
-	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation")
+	fs.BoolVar(&c.assumeYes, "yes", false, "the writer's consent: skip the confirmation")
+	fs.BoolVar(&c.assumeYes, "y", false, "the writer's consent: skip the confirmation")
 	c.consent.register(fs)
 }
 
@@ -487,6 +533,21 @@ func (c *keyRotateCommand) SetFlags(fs *flag.FlagSet) {
 const (
 	// msgRotateYes is the refusal of a run with no terminal and no --yes.
 	msgRotateYes = "refusing to rotate without confirmation; pass --yes" + consentSuffix
+	// msgRotatePinUnread is an interactive rotation's line before its
+	// question when the pin was not read as the reader (ADR 0024 M3b.8,
+	// A23-45's tolerance): why. A reader the gate refuses is told by its
+	// state and remedy (msgRotateReaderState); a reader whose state could
+	// not be told, that did not open or whose read failed, in that error's
+	// words.
+	msgRotatePinUnread = "The key pin was not read before this question (%s); after your yes it is read and written as the instance's writer, " +
+		"and the rotation goes on without it if it cannot be."
+	// msgRotateReaderState is why the pin was not read when the reader's
+	// gate refuses the reader (requireGrantedReader): the instance, the
+	// reader's state as 'instances' prints it, and what to do from there
+	// (readerRemedy). It is the reader's state and remedy alone: the
+	// rotation goes on past the gate, so it neither says the command reads
+	// before it asks nor offers --yes, as the gate's own refusal does.
+	msgRotateReaderState = "instance %q's reader is %s; %s"
 	// msgRotateHandOver is the notice of a plan that hands the new keys
 	// over (A23-45).
 	msgRotateHandOver = "which keyholder replicas take the new keys is decided when the rotation runs, outside this plan"
@@ -503,8 +564,9 @@ const (
 	msgRotateHoldUnplanned = "the key pin that would hold the new keys is not the one the plan listed, so it was not written"
 	// msgRotateUnplanned is the pin line of a --confirm whose hand-over
 	// ended in a state its plan did not describe (A23-11): the outcome, and
-	// the instance.
-	msgRotateUnplanned = "not moved: the rotation ended in a state its plan did not describe (%s); 'farcast storage key pin %s' writes it once the keys settle"
+	// that storage key pin writes the pin once the keys settle, said by the
+	// writer's route (pinStep, ADR 0024 M3b.8).
+	msgRotateUnplanned = "not moved: the rotation ended in a state its plan did not describe (%s); %s"
 	// msgRotateFinalPinChanged is the pin line of a --confirm whose final
 	// pin another writer moved after the hold-stage write (A23-45 step 6):
 	// the new keys are in use, and what is left is that pin, then the
@@ -536,12 +598,41 @@ func (c *keyRotateCommand) Run(ctx context.Context, env *Env, args []string) (er
 		return err
 	}
 	c.ensureDefaults()
-	if mode != consentNone {
+	if planAnswer(mode) {
 		return c.planned(ctx, env, instance, mode, digest, &meta)
 	}
 	keyring, raw, err := keyringAndBytesOf(env, instance)
 	if err != nil {
 		return err
+	}
+	m, lerr := env.ConfigDir.LoadInstanceMetadata(instance)
+	if lerr == nil {
+		if err := recordNamed(m, instance); err != nil {
+			return err
+		}
+	}
+	// With a keyholder deployed the rotation reads and writes the pin as the
+	// writer: one this machine could not open is refused first, in the words
+	// its open would give (writerReadyHere: the recorded endpoint, the
+	// record and cluster-ca.crt as the writer's open checks them, the
+	// writer's route, and, by a stat, its key), before the reader's gate,
+	// the question and anything opened, in every run but --plan and
+	// --confirm, --yes included (ADR 0024 M3b.8), where until M3b.8 the
+	// rotation went on without the pin it could not reach. Without a
+	// keyholder no writer is opened, and nothing is refused.
+	if lerr == nil && pinMeta(m) {
+		if err := writerReadyHere(env, m); err != nil {
+			return err
+		}
+	}
+	// A run with no terminal and no --yes is refused here, after the keyring
+	// and the record were read and, with a keyholder, writerReadyHere's
+	// checks, and before any writer, reader or keyholder is opened (ADR 0024
+	// M3b.8): the pin's writer opens only after a consent. The scope warning
+	// still comes first, as it always has.
+	if mode == consentAsk && !isInteractive(env) {
+		fprintf(env.Err, "%s\n", rotationScopeWarning)
+		return usagef(msgRotateYes)
 	}
 	// The pin is read before anything is minted, and before the question
 	// (ADR 0023 M2.6c, A23-51 item 3). A keyring that lacks a key the pin
@@ -555,58 +646,187 @@ func (c *keyRotateCommand) Run(ctx context.Context, env *Env, args []string) (er
 	// unfinished rotation left held on one machine only, which no replica
 	// holds — the randomized model found exactly that split.
 	//
-	// The pin is reached as the instance's writer (ADR 0023 M2.5). A writer
-	// that cannot open — no installer key on this machine, say — is a pin
-	// not reached, and the rotation goes on without it, as documented: in
-	// an interactive or --yes run only (A23-45).
+	// --yes reads it as the instance's writer (ADR 0023 M2.5), opened with
+	// its consent. An interactive run reads it as the reader, as --plan does
+	// (ADR 0024 M3b.8, N1; asked), and opens the writer only after its yes;
+	// with no reader route, or a reader the gate refuses or that cannot read
+	// it, the pin is read as the writer after the yes instead. On those two
+	// paths, --yes and an interactive run whose pin no reader read, a writer
+	// that cannot open — an installer key on this machine that does not
+	// parse, say — is a pin not reached, and the rotation goes on without
+	// it, as documented (A23-45). After a yes to a plan the reader read, the
+	// run goes on as --confirm does, and such a writer refuses it before
+	// anything is minted. The tolerance does not cover what writerReadyHere
+	// refused above: a record with no endpoint, or an endpoint the rule
+	// refuses, a record the writer refuses, a cluster-ca.crt that cannot be
+	// read, a route this machine does not open and a key this machine does
+	// not hold.
+	if mode == consentAsk && lerr == nil && pinMeta(m) {
+		return c.asked(ctx, env, m, keyring, raw, &meta)
+	}
 	var ps pinStore
 	var pinErr error
-	m, lerr := env.ConfigDir.LoadInstanceMetadata(instance)
-	if lerr == nil {
-		if err := recordNamed(m, instance); err != nil {
-			return err
-		}
-	}
 	if lerr == nil && pinMeta(m) {
-		ref := clusterRef{Dir: env.ConfigDir, Meta: m, Identity: kube.Writer, Warn: env.Err}
-		if ps, pinErr = pinStoreFor(c.newPinStore, ref, nil); pinErr == nil {
-			cur, present, _, invalid, err := readPin(ctx, ps)
-			switch {
-			case err != nil:
-				pinErr = err
-			case present && invalid == nil:
-				if b := pinVerdict(cur, keyring); b != nil && len(b.Missing) > 0 {
-					return rotateBehind(b, instance)
-				}
-			}
+		ps, pinErr, err = c.writerPin(ctx, env, m, keyring, writerConsent(mode, true))
+		if err != nil {
+			return err
 		}
 	}
 	// The scope warning goes before the confirmation, not after the result: a
 	// warning printed once the deed is done is read by nobody who was already
 	// sure they knew what rotation did.
 	fprintf(env.Err, "%s\n", rotationScopeWarning)
-	if !c.assumeYes {
-		if env.Printer.Mode != output.ModeHuman || !isTerminal(env.In) {
-			return usagef(msgRotateYes)
-		}
-		ok, err := newPrompter(env.In, env.Err).yesNo("Add new key-encryption keys")
-		if err != nil {
+	if mode == consentAsk {
+		if ok, err := askRotate(env); err != nil || !ok {
 			return err
-		}
-		if !ok {
-			fprintln(env.Err, "Aborted.")
-			return nil
 		}
 	}
 	return c.rotate(ctx, env, instance, keyring, raw, ps, pinErr, nil, &meta)
 }
 
-// rotateBehind is the refusal of a keyring that lacks a key the instance's
-// pin requires: nothing was rotated. Under --plan and --confirm it is the
-// plan's block (A23-18).
-func rotateBehind(b *pinBehind, instance string) error {
+// askRotate is rotate's question. A no prints "Aborted." and is no error.
+func askRotate(env *Env) (bool, error) {
+	ok, err := newPrompter(env.In, env.Err).yesNo("Add new key-encryption keys")
+	if err == nil && !ok {
+		fprintln(env.Err, "Aborted.")
+	}
+	return ok, err
+}
+
+// writerPin opens the pin as meta's writer, with consent, and reads it
+// before anything is minted (A23-51 item 3): a keyring that lacks a key the
+// pin requires is refused (rotateBehind), the returned error. A pin not
+// reached, the writer refused or the read failed, is pinErr, which the
+// rotation tolerates (A23-45).
+func (c *keyRotateCommand) writerPin(ctx context.Context, env *Env, meta *config.InstanceMetadata, keyring datasphere.Keyring, consent roleConsent) (pinStore, error, error) {
+	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: consent}
+	ps, pinErr := pinStoreFor(c.newPinStore, ref, nil)
+	if pinErr != nil {
+		return ps, pinErr, nil
+	}
+	cur, present, _, invalid, err := readPin(ctx, ps)
+	switch {
+	case err != nil:
+		return ps, err, nil
+	case present && invalid == nil:
+		if b := pinVerdict(cur, keyring); b != nil && len(b.Missing) > 0 {
+			return nil, nil, rotateBehind(b, meta)
+		}
+	}
+	return ps, nil, nil
+}
+
+// asked is an interactive rotation with a keyholder deployed (ADR 0024
+// M3b.8, N1): the plan, then the question, then the writer.
+//
+// Its plan is read as the instance's reader, as --plan reads it, and a block
+// is refused as the error it always was; the scope warning, then the
+// question; then the writer (ConsentAnswered), whose farcast-system must be
+// the plan's and whose pin must be where the plan read it; then, as
+// --confirm does, the wait past the newest key and the rotation from the
+// plan's decisions, each pin written once as the plan listed it, a change
+// refused in an interactive run's words.
+//
+// Where no reader reads it — the instance has no reader route (askSummary),
+// or the reader's gate refuses it, or its read fails — the pin is not read
+// before the question (A23-45's tolerance): it says so (msgRotatePinUnread,
+// a reader the gate refuses told by its state and remedy alone), or prints
+// the summary, asks, and only after the yes reads the pin as the writer,
+// which refuses a keyring behind it before anything is minted, and rotates
+// as an interactive run always did, a pin it cannot reach tolerated.
+func (c *keyRotateCommand) asked(ctx context.Context, env *Env, meta *config.InstanceMetadata, keyring datasphere.Keyring, raw []byte,
+	metaOut **config.InstanceMetadata) error {
+	instance := meta.Name
+	*metaOut = meta
+	// The reader's gate, as requireGrantedReader makes it for an
+	// interactive run with a reader route: a reader it refuses is told by
+	// its state and remedy (msgRotateReaderState); a state that could not
+	// be told, a reader that does not open and a read that fails, by their
+	// own words.
+	var unread string
+	if askSummary(meta) {
+		saySummary(env, meta, rotationSummary(meta, keyring))
+	} else if state, err := ungrantedReader(env.ConfigDir, meta); err != nil {
+		unread = output.ErrorText(err.Error())
+	} else if state != "" {
+		unread = output.ErrorText(fmt.Sprintf(msgRotateReaderState, instance, strings.ReplaceAll(state, "_", " "), readerRemedy(state, meta)))
+	} else {
+		ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
+		rd, err := c.newPlanReader(ref)
+		if err == nil {
+			var p preparedRotate
+			var b plan.Bound
+			if p, b, err = c.plan(ctx, meta, keyring, rd, kube.Reader); err == nil {
+				return c.askedPlan(ctx, env, meta, keyring, raw, p, b, metaOut)
+			}
+		}
+		unread = output.ErrorText(err.Error())
+	}
+	if unread != "" {
+		fprintf(env.Err, msgRotatePinUnread+"\n", unread)
+	}
+	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	if ok, err := askRotate(env); err != nil || !ok {
+		return err
+	}
+	ps, pinErr, err := c.writerPin(ctx, env, meta, keyring, writerConsent(consentAsk, true))
+	if err != nil {
+		return err
+	}
+	return c.rotate(ctx, env, instance, keyring, raw, ps, pinErr, nil, metaOut)
+}
+
+// askedPlan is asked with the plan read as the reader: a block refused, the
+// warning and the question, then the writer and the checks --confirm makes,
+// and the rotation from the plan (A23-45), in an interactive run's words.
+func (c *keyRotateCommand) askedPlan(ctx context.Context, env *Env, meta *config.InstanceMetadata, keyring datasphere.Keyring, raw []byte,
+	p preparedRotate, b plan.Bound, metaOut **config.InstanceMetadata) error {
+	if len(b.Blocked) > 0 {
+		return refuseBlocked(b)
+	}
+	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	if ok, err := askRotate(env); err != nil || !ok {
+		return err
+	}
+	p.asked = true
+	ps, err := c.confirmedPin(ctx, env, meta, keyring, p, b, consentAsk)
+	if err != nil {
+		return err
+	}
+	return inAskWords(consentAsk, c.rotate(ctx, env, meta.Name, keyring, raw, ps, nil, &p, metaOut))
+}
+
+// rotationSummary is what an interactive rotation on an instance with no
+// reader route says it will do before its question (ADR 0024 M3b.8, N1;
+// askSummary), from the record and this keyring alone: the rotation, a key
+// minted for the instance's key space and for each scope, and the hand-over
+// notice, the pin itself read only after the yes.
+func rotationSummary(meta *config.InstanceMetadata, keys datasphere.Keyring) []plan.Fact {
+	lists := kekLists(keys)
+	handover := 0
+	if len(lists) > 0 {
+		handover = replicaCount(meta)
+	}
+	facts := []plan.Fact{
+		plan.RotationFact{Type: plan.TypeRotation, NewKeys: 1 + len(lists), HandoverReplicas: handover},
+		plan.MintFact{Type: plan.TypeMint, What: plan.MintKey, Subject: ""},
+	}
+	for _, s := range lists {
+		facts = append(facts, plan.MintFact{Type: plan.TypeMint, What: plan.MintKey, Subject: s.Name})
+	}
+	if len(lists) > 0 {
+		facts = append(facts, noticeFact(msgRotateHandOver))
+	}
+	return facts
+}
+
+// rotateBehind is the refusal of a keyring that lacks a key the pin of the
+// instance meta records requires: nothing was rotated. Under --plan and
+// --confirm it is the plan's block (A23-18). Its rotation from here is keyed
+// on the writer's route (keyringBehindFor, ADR 0024 M3b.8).
+func rotateBehind(b *pinBehind, meta *config.InstanceMetadata) error {
 	return fmt.Errorf("%v, so nothing was rotated: %w", b,
-		keyringBehind(0, behindKey, "is held to keys this machine's keyring lacks by the instance's key pin", instance))
+		keyringBehindFor(0, behindKey, "is held to keys this machine's keyring lacks by the instance's key pin", meta))
 }
 
 // planned is a run under --plan or --confirm (ADR 0023 M2.6c, A23-45). It
@@ -646,7 +866,7 @@ func (c *keyRotateCommand) planned(ctx context.Context, env *Env, instance strin
 			return err
 		}
 	}
-	p, b, err := c.plan(ctx, meta, keyring, rd, mode)
+	p, b, err := c.plan(ctx, meta, keyring, rd, kube.Reader)
 	if err != nil {
 		return err
 	}
@@ -658,31 +878,49 @@ func (c *keyRotateCommand) planned(ctx context.Context, env *Env, instance strin
 	}
 	// What the plan says, once, right after the comparison (A23-26).
 	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	ps, err := c.confirmedPin(ctx, env, meta, keyring, p, b, mode)
+	if err != nil {
+		return err
+	}
+	return c.rotate(ctx, env, instance, keyring, raw, ps, nil, &p, metaOut)
+}
+
+// confirmedPin is what a rotation whose plan was confirmed (--confirm) or
+// answered (an interactive run's yes, ADR 0024 M3b.8) does before anything
+// is minted, saved, opened or handed over (A23-23, A23-45): with a
+// keyholder (p.reads) the writer, opened with the consent m gives, whose
+// farcast-system must be the plan's and, with the pins, whose pin must be
+// where the plan read it; then, with the pins, the wait until this
+// machine's clock is past the newest key (A23-32). It returns the pin store,
+// nil with no keyholder. A change is refused in m's words.
+func (c *keyRotateCommand) confirmedPin(ctx context.Context, env *Env, meta *config.InstanceMetadata, keyring datasphere.Keyring,
+	p preparedRotate, b plan.Bound, m consentMode) (pinStore, error) {
 	var ps pinStore
 	if p.reads {
-		ref.Identity = kube.Writer
+		ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(m, true)}
+		var err error
 		if ps, err = pinStoreFor(c.newPinStore, ref, nil); err != nil {
-			return fmt.Errorf("the key pin could not be reached: %w", err)
+			return nil, fmt.Errorf("the key pin could not be reached: %w", err)
 		}
 		uid, err := preflightUID(ctx, ps)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := confirmedCluster(meta, b, uid); err != nil {
-			return err
+		if err := confirmedCluster(m, meta, b, uid); err != nil {
+			return nil, err
 		}
 		if p.pins {
 			if err := checkPlannedPin(ctx, ps, p.hold); err != nil {
-				return err
+				return nil, inAskWords(m, err)
 			}
 		}
 	}
 	if p.pins {
 		if err := waitPastNewestKey(ctx, c.now, c.sleep, kekLists(keyring)); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return c.rotate(ctx, env, instance, keyring, raw, ps, nil, &p, metaOut)
+	return ps, nil
 }
 
 // preparedRotate is every decision storage key rotate's --confirm executes,
@@ -708,10 +946,23 @@ type preparedRotate struct {
 	// hold-stage write produces: each over the placeholder ids of the new
 	// keys.
 	hold, final pinDecision
+	// asked: the plan was shown in a terminal and answered (ADR 0024
+	// M3b.8), not confirmed by its digest, so what changed after it is
+	// refused in an interactive run's words (answer).
+	asked bool
+}
+
+// answer is whose consent the plan was given: an interactive run's, or
+// --confirm's, in whose words a change after it is refused.
+func (p preparedRotate) answer() consentMode {
+	if p.asked {
+		return consentAsk
+	}
+	return consentConfirm
 }
 
 // plan is storage key rotate's plan (design §9.4, A23-45). With a keyholder
-// deployed it reads the pin, then farcast-system's uid, through rd — the
+// deployed it reads the pin, then farcast-system's uid, through rd, as — the
 // reader, its errors the reader's (planRead) — and binds that uid; a keyring
 // that lacks a key the pin requires blocks it. Without one it reads no
 // cluster, and its cluster_identity is none. Its facts are the rotation, a
@@ -723,8 +974,7 @@ type preparedRotate struct {
 // which no replica would take blocks it; then its notices. It reads no
 // terminal, mints nothing, and reads no key material: the keyring's ids and
 // times only (A23-25).
-func (c *keyRotateCommand) plan(ctx context.Context, meta *config.InstanceMetadata, keys datasphere.Keyring, rd pinPlanReader, m consentMode) (preparedRotate, plan.Bound, error) {
-	name := meta.Name
+func (c *keyRotateCommand) plan(ctx context.Context, meta *config.InstanceMetadata, keys datasphere.Keyring, rd pinPlanReader, as kube.Identity) (preparedRotate, plan.Bound, error) {
 	p := preparedRotate{reads: pinMeta(meta)}
 	if meta.Keyholder != nil {
 		p.keyholderDeployed, p.replicas = meta.Keyholder.Deployed, meta.Keyholder.Replicas
@@ -735,16 +985,16 @@ func (c *keyRotateCommand) plan(ctx context.Context, meta *config.InstanceMetada
 	if p.reads {
 		cur, present, read, invalid, err := readPin(ctx, rd)
 		if err != nil {
-			return p, plan.Bound{}, planRead(m, err, meta)
+			return p, plan.Bound{}, planRead(as, err, meta)
 		}
 		uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 		if err != nil {
-			return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
+			return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 		}
 		b = newBound("storage key rotate", meta, "reader", uid)
 		if present && invalid == nil {
 			if behind := verdictOf(cur, lists); behind != nil && len(behind.Missing) > 0 {
-				b.Blocked = []plan.Block{blockOf(rotateBehind(behind, name))}
+				b.Blocked = []plan.Block{blockOf(rotateBehind(behind, meta))}
 				return preparedRotate{}, b, nil
 			}
 		}
@@ -798,7 +1048,7 @@ func (c *keyRotateCommand) plan(ctx context.Context, meta *config.InstanceMetada
 		facts = append(facts, noticeFact(msgRotateHandOver))
 	}
 	b.Facts = facts
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // sameRecord is --confirm's check of the record rotate reads again once its
@@ -813,7 +1063,7 @@ func (p preparedRotate) sameRecord(name string, fresh *config.InstanceMetadata) 
 		deployed, replicas = fresh.Keyholder.Deployed, fresh.Keyholder.Replicas
 	}
 	if deployed != p.keyholderDeployed || replicas != p.replicas {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgRotateRecordChanged, name, "keyholder"))
+		return changedAfterPlan(p.answer(), fmt.Sprintf(msgRotateRecordChanged, name, "keyholder"))
 	}
 	return nil
 }
@@ -826,16 +1076,17 @@ func (p preparedRotate) sameRecord(name string, fresh *config.InstanceMetadata) 
 // is written, and it is plan_changed (msgRotateHoldUnplanned).
 func (p preparedRotate) writeHold(ctx context.Context, ps pinStore, held *datasphere.Keyring, planned map[datasphere.KeyID]datasphere.KeyID) (pinWrite, error) {
 	if held == nil {
-		return pinWrite{}, changedAfterPlan(consentConfirm, msgRotateHoldUnplanned)
+		return pinWrite{}, changedAfterPlan(p.answer(), msgRotateHoldUnplanned)
 	}
 	dec, err := decidePin(p.cur, p.present, p.hold.rv, p.invalid, kekLists(*held), false, false)
 	if err != nil {
 		return pinWrite{}, err
 	}
 	if !dec.writes() || !mappedBack(dec.pin, planned).Equal(p.hold.pin) {
-		return pinWrite{}, changedAfterPlan(consentConfirm, msgRotateHoldUnplanned)
+		return pinWrite{}, changedAfterPlan(p.answer(), msgRotateHoldUnplanned)
 	}
-	return writePinOnce(ctx, ps, dec.pin, dec.rv)
+	w, err := writePinOnce(ctx, ps, dec.pin, dec.rv)
+	return w, inAskWords(p.answer(), err)
 }
 
 // rotate mints the new keys, saves them, hands them to the keyholder and
@@ -989,7 +1240,7 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 						return unwrittenHold{err}
 					}
 					holdPin = &w.Pin
-					warnUnraised(env, raisePins(ctx, client, replicaCount(meta), w.Pin, false, instance, heldKeys(*pushedHeld)))
+					warnUnraised(env, raisePins(ctx, client, replicaCount(meta), w.Pin, false, meta, heldKeys(*pushedHeld)))
 					return save(rotated)
 				}
 				if ps != nil && pinErr == nil && pushedHeld != nil {
@@ -1001,7 +1252,7 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 					case err != nil:
 						pinErr = err
 					default:
-						warnUnraised(env, raisePins(ctx, client, replicaCount(meta), w.Pin, false, instance, heldKeys(*pushedHeld)))
+						warnUnraised(env, raisePins(ctx, client, replicaCount(meta), w.Pin, false, meta, heldKeys(*pushedHeld)))
 					}
 				}
 				return save(rotated)
@@ -1149,10 +1400,10 @@ func (c *keyRotateCommand) finishPin(ctx context.Context, env *Env, meta *config
 		if errors.As(err, &behind) {
 			// Ahead, not behind: the pin already refuses what this rotation
 			// would have it refuse, and this keyring is what it is ahead of.
-			line := fmt.Sprintf("NOT moved: %v. %s", behind, behindRemedy(behind, meta.Name))
-			return line, rotationUnfinished("the key pin is ahead of this keyring; " + behindRemedy(behind, meta.Name))
+			line := fmt.Sprintf("NOT moved: %v. %s", behind, behindRemedyFor(behind, meta))
+			return line, rotationUnfinished("the key pin is ahead of this keyring; " + behindRemedyFor(behind, meta))
 		}
-		return pinNotWrittenLine(err, meta.Name), rotationUnfinished("the key pin was not written; " + pinRemedy(meta.Name) + " writes it")
+		return pinNotWrittenLine(err, meta), rotationUnfinished("the key pin was not written; " + pinStep(meta, "writes it"))
 	}
 	if ps == nil || pinErr != nil {
 		if pinErr == nil {
@@ -1168,10 +1419,16 @@ func (c *keyRotateCommand) finishPin(ctx context.Context, env *Env, meta *config
 }
 
 // pinNotWrittenLine is the result's pin line when the pin could not be
-// written, quoting why as it is built (A21-7).
-func pinNotWrittenLine(err error, instance string) string {
-	return fmt.Sprintf("NOT written (%s): a replica that restarts may still admit a bundle from before this rotation. Run %s, then 'farcast storage key rekey %s'",
-		terminalText(err.Error()), pinRemedy(instance), instance)
+// written, quoting why as it is built (A21-7), then what is left to run:
+// storage key pin, said by the writer's route (ADR 0024 M3b.8, pinStep),
+// then the rekey.
+func pinNotWrittenLine(err error, meta *config.InstanceMetadata) string {
+	name := meta.Name
+	next := fmt.Sprintf("Run %s, then 'farcast storage key rekey %s'", pinRemedy(name), name)
+	if !writerOpensHere(meta) {
+		next = fmt.Sprintf("%s; then 'farcast storage key rekey %s'", pinStep(meta, "writes it"), name)
+	}
+	return fmt.Sprintf("NOT written (%s): a replica that restarts may still admit a bundle from before this rotation. %s", terminalText(err.Error()), next)
 }
 
 // finishPlannedPin is finishPin under --confirm (ADR 0023 M2.6, A23-45 step
@@ -1190,18 +1447,18 @@ func (c *keyRotateCommand) finishPlannedPin(ctx context.Context, env *Env, meta 
 	hold *dskeyholder.Pin, activated bool, k datasphere.Keyring, planned map[datasphere.KeyID]datasphere.KeyID, outcome string) (string, error) {
 	name := meta.Name
 	unplanned := func() (string, error) {
-		return fmt.Sprintf(msgRotateUnplanned, outcome, terminalText(name)),
-			rotationUnfinished("the key pin was not moved: the rotation ended in a state its plan did not describe; " + pinRemedy(name) + " writes it once the keys settle")
+		return fmt.Sprintf(msgRotateUnplanned, outcome, pinStep(meta, "writes it once the keys settle")),
+			rotationUnfinished("the key pin was not moved: the rotation ended in a state its plan did not describe; " + pinStep(meta, "writes it once the keys settle"))
 	}
 	if hold == nil || !activated {
 		return unplanned()
 	}
 	cur, present, rv, invalid, err := readPin(ctx, ps)
 	if err != nil {
-		return pinNotWrittenLine(err, name), err
+		return pinNotWrittenLine(err, meta), err
 	}
 	if !present || invalid != nil || !cur.Equal(*hold) {
-		return fmt.Sprintf(msgRotateFinalPinChanged, pinRemedy(terminalText(name)), terminalText(name)), withKind(kindPlanChanged, errors.New(msgPinChanged))
+		return fmt.Sprintf(msgRotateFinalPinChanged, pinRemedy(terminalText(name)), terminalText(name)), inAskWords(p.answer(), withKind(kindPlanChanged, errors.New(msgPinChanged)))
 	}
 	dec, err := decidePin(cur, present, rv, invalid, kekLists(k), true, false)
 	if err != nil || !dec.writes() || !mappedBack(dec.pin, planned).Equal(p.final.pin) {
@@ -1210,9 +1467,9 @@ func (c *keyRotateCommand) finishPlannedPin(ctx context.Context, env *Env, meta 
 	w, err := writePinOnce(ctx, ps, dec.pin, dec.rv)
 	if err != nil {
 		if kindOf(err) == kindPlanChanged {
-			return fmt.Sprintf(msgRotateFinalPinChanged, pinRemedy(terminalText(name)), terminalText(name)), err
+			return fmt.Sprintf(msgRotateFinalPinChanged, pinRemedy(terminalText(name)), terminalText(name)), inAskWords(p.answer(), err)
 		}
-		return pinNotWrittenLine(err, name), err
+		return pinNotWrittenLine(err, meta), err
 	}
 	return c.handPin(ctx, env, meta, w.Pin, k), nil
 }
@@ -1227,7 +1484,7 @@ func (c *keyRotateCommand) handPin(ctx context.Context, env *Env, meta *config.I
 	}
 	defer done()
 	raised := 0
-	for _, row := range raisePins(ctx, client, replicaCount(meta), pin, false, meta.Name, heldKeys(k)) {
+	for _, row := range raisePins(ctx, client, replicaCount(meta), pin, false, meta, heldKeys(k)) {
 		if row.Raised {
 			raised++
 		} else {
@@ -1473,7 +1730,7 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 
 	fprintf(env.Err, "%s\n", rotationScopeWarning)
 	if !c.assumeYes {
-		if env.Printer.Mode != output.ModeHuman || !isTerminal(env.In) {
+		if !isInteractive(env) {
 			return usagef("refusing to rekey %d object(s) without confirmation; pass --yes", len(entries))
 		}
 		fprintf(env.Err, "This reads and rewrites %d object(s), %s in total.\n", len(entries), humanBytes(bytes))

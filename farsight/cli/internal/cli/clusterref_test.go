@@ -246,7 +246,9 @@ func TestOpenClusterRefusesInOrder(t *testing.T) {
 // A cluster-ca.crt that exists and cannot be read is refused as the
 // endpoint (A18-8), never read as absent: a loopback endpoint is trusted on
 // its own CA alone, and a Google endpoint with a CA beside it is refused. The
-// record is otherwise one that reads.
+// record is otherwise one that reads. Since ADR 0024 M3b.8 (fix round 4,
+// V6) the refusal carries the system's error alone, never the read's own
+// text, which quotes the absolute path.
 func TestAnUnreadableClusterCAIsRefusedAsTheEndpoint(t *testing.T) {
 	s := kubetest.New(t)
 	dir, meta := readerInstance(t, s, "atlas", true)
@@ -259,19 +261,193 @@ func TestAnUnreadableClusterCAIsRefusedAsTheEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, readErr := os.ReadFile(ca)
-	if readErr == nil {
-		t.Fatal("a directory read as a file")
+	var pe *fs.PathError
+	if !errors.As(readErr, &pe) {
+		t.Fatalf("reading a directory = %v; want a path error", readErr)
 	}
 	c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Reader, Warn: &bytes.Buffer{}})
-	want := fmt.Sprintf("instance %q's cluster-ca.crt exists and cannot be read (%v); nothing was sent", "atlas", readErr)
+	want := fmt.Sprintf("instance %q's cluster-ca.crt exists and cannot be read (%v); nothing was sent", "atlas", pe.Err)
 	if c != nil || err == nil || err.Error() != want {
-		t.Fatalf("openCluster = %v, %v; want %q", c, err, want)
+		// The read's own text quotes the absolute path, which no failure
+		// message quotes (m3b8dSaid).
+		t.Fatalf("openCluster opened a client %t, = %s; want %q", c != nil, m3b8dSaid(dir, err), want)
 	}
 	if !errors.Is(err, kube.ErrEndpointRefused) || errors.Is(err, errCredentialMissing) {
 		t.Errorf("%v does not match kube.ErrEndpointRefused alone", err)
 	}
 	if got := s.Requests(); len(got) != 0 {
 		t.Errorf("the refusal sent %d requests", len(got))
+	}
+}
+
+// ADR 0024 M3b.8 (fix round 4, V4, V6): openCluster's refusals at steps 1 to
+// 3 (clusterEndpoint) end "; nothing was sent" for the reader alone. The
+// reader's open comes before any request; the writer's may follow a
+// command's reads, a plan's reads as the reader, or the registry's ensure, a
+// Google write, under --yes and --confirm, so its texts say nothing of what
+// was sent, as identityStoreRefused's do not for the writer. For each role,
+// on a record that otherwise opens (readerInstance: the reader granted, the
+// writer's credentials.yaml beside it, the writer asked for with a
+// terminal's consent), each state is refused at its step in the same words
+// but for that tail, kind endpoint_refused, matching kube.ErrEndpointRefused
+// and not errCredentialMissing:
+//   - a record that names no endpoint (step 1);
+//   - a cluster-ca.crt that exists and cannot be read (step 2): a directory
+//     in its place, which no one reads, and, but as root, a file at mode
+//     000. The refusal (V6) names the instance and cluster-ca.crt, relative
+//     to the instance, and carries the system's error alone: it holds
+//     neither the config directory nor "/instances/";
+//   - an endpoint kube.ParseEndpoint refuses (step 3), an IP literal outside
+//     the loopback ranges: kube's text, its tail trimmed for the writer
+//     alone.
+func TestTheEndpointsRefusalsSayNothingWasSentForTheReaderAlone(t *testing.T) {
+	const name = "atlas"
+	caPath := func(dir config.Dir) string { return filepath.Join(dir.InstancePath(name), "cluster-ca.crt") }
+	// caRefused is step 2's refusal of the CA as it now stands, with the
+	// system's error a read of it gives.
+	caRefused := func(t *testing.T, dir config.Dir) string {
+		t.Helper()
+		_, err := os.ReadFile(caPath(dir))
+		var pe *fs.PathError
+		if !errors.As(err, &pe) {
+			t.Fatal("cluster-ca.crt was read, or failed without a path error")
+		}
+		return fmt.Sprintf(`instance "atlas"'s cluster-ca.crt exists and cannot be read (%v)`, pe.Err)
+	}
+	for _, row := range []struct {
+		state string
+		ca    bool // the state is cluster-ca.crt's, step 2
+		set   func(t *testing.T, dir config.Dir, meta *config.InstanceMetadata) (want string)
+	}{
+		{"no recorded endpoint", false, func(_ *testing.T, _ config.Dir, m *config.InstanceMetadata) string {
+			m.Endpoint = ""
+			return `instance "atlas" records no cluster endpoint; 'farcast install' records one`
+		}},
+		{"a cluster-ca.crt that is a directory", true, func(t *testing.T, dir config.Dir, _ *config.InstanceMetadata) string {
+			if err := os.Remove(caPath(dir)); err != nil {
+				t.Fatal("cluster-ca.crt could not be removed")
+			}
+			if err := os.Mkdir(caPath(dir), 0o700); err != nil {
+				t.Fatal("a directory could not be made in cluster-ca.crt's place")
+			}
+			return caRefused(t, dir)
+		}},
+		{"a cluster-ca.crt at mode 000", true, func(t *testing.T, dir config.Dir, _ *config.InstanceMetadata) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file of any mode")
+			}
+			if err := os.Chmod(caPath(dir), 0); err != nil {
+				t.Fatal("cluster-ca.crt's mode could not be changed")
+			}
+			t.Cleanup(func() { _ = os.Chmod(caPath(dir), 0o600) })
+			return caRefused(t, dir)
+		}},
+		{"an endpoint the rule refuses", false, func(_ *testing.T, _ config.Dir, m *config.InstanceMetadata) string {
+			m.Endpoint = "10.0.0.5:443"
+			return `the instance records the endpoint "10.0.0.5:443", an IP literal outside 127.0.0.0/8 and ::1`
+		}},
+	} {
+		for _, id := range []kube.Identity{kube.Writer, kube.Reader} {
+			t.Run(string(id)+", "+row.state, func(t *testing.T) {
+				s := kubetest.New(t)
+				dir, meta := readerInstance(t, s, name, true)
+				want := row.set(t, dir, meta)
+				if id == kube.Reader {
+					want += "; nothing was sent"
+				}
+				ref := clusterRef{Dir: dir, Meta: meta, Identity: id, Warn: &bytes.Buffer{}}
+				if id == kube.Writer {
+					ref.Consent = writerConsent(consentAsk, true)
+				}
+				c, err := openCluster(ref)
+				if c != nil || err == nil {
+					t.Fatalf("the %s with %s: openCluster opened a client %t, = %s; want %q", id, row.state, c != nil, m3b8dSaid(dir, err), want)
+				}
+				if err.Error() != want {
+					t.Errorf("the %s with %s: openCluster = %s; want %q", id, row.state, m3b8dSaid(dir, err), want)
+				}
+				if said := strings.HasSuffix(err.Error(), "; nothing was sent"); said != (id == kube.Reader) {
+					t.Errorf("the %s with %s: the refusal says nothing was sent %t; want %t", id, row.state, said, id == kube.Reader)
+				}
+				if !errors.Is(err, kube.ErrEndpointRefused) || errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindEndpointRefused {
+					t.Errorf("the %s with %s: kind %s; want endpoint_refused, matching kube.ErrEndpointRefused alone", id, row.state, kindOf(classified(err)))
+				}
+				if row.ca {
+					msg := err.Error()
+					if strings.Contains(msg, dir.Path()) || strings.Contains(msg, "/instances/") || !strings.Contains(msg, `"atlas"`) || !strings.Contains(msg, "cluster-ca.crt") {
+						t.Errorf("the %s with %s: the refusal names a path, or not the instance and cluster-ca.crt", id, row.state)
+					}
+				}
+			})
+		}
+	}
+}
+
+// ADR 0024 M3b.8 (fix round 5, W5): the record's own refusals of its
+// identity, msgNoIdentityRoute and msgIdentityRefused, say nothing of what
+// was sent, for either role. Every command gives them first at the
+// record's load, before anything is sent, but recordNamed also runs on a
+// record re-read after writes (sameRecord: storage deploy's after the
+// bucket is minted, rotate's under --confirm), where "nothing was sent"
+// would be false. A record that names no identity, one whose identity
+// names no roles, and one whose identity config refuses (the writer's role
+// named twice) are each refused credential_missing in the record's words
+// alone, word for word: by checkRecordIdentity, by identityRecordRefused
+// with config's own error, and by openCluster's step 1 as the writer and
+// as the reader.
+func TestTheRecordsIdentityRefusalsSayNothingOfWhatWasSent(t *testing.T) {
+	const (
+		name    = "atlas"
+		noRoute = `instance "atlas"'s record names no identity route; a farcast before M3b.7 wrote it, and that is not supported`
+	)
+	twice := &config.Identity{Roles: []config.DeviceRole{
+		{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
+		{Role: config.RoleWriter, Route: config.RouteNone},
+	}}
+	_, refusal := config.CheckedIdentity(&config.InstanceMetadata{Name: name, Identity: twice})
+	if refusal == nil || errors.Is(refusal, config.ErrNoIdentity) {
+		t.Fatal("config accepts an identity that names the writer twice, or takes it for none; the row tests nothing")
+	}
+	for _, row := range []struct {
+		label    string
+		identity *config.Identity
+		want     string
+	}{
+		{"a record that names no identity", nil, noRoute},
+		{"a record whose identity names no roles", &config.Identity{}, noRoute},
+		{"a record whose identity config refuses", twice, fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s)`, refusal)},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			meta := &config.InstanceMetadata{Name: name, Provider: "gke", Project: "proj-test1", Region: "us-central1",
+				Endpoint: "uid.us-central1.gke.goog", Identity: row.identity}
+			refusedAlone := func(what string, err error) {
+				t.Helper()
+				switch {
+				case err == nil:
+					t.Errorf("%s accepted %s; want %q", what, row.label, row.want)
+				case err.Error() != row.want:
+					t.Errorf("%s refused %s\n got %q\nwant %q", what, row.label, printable(err.Error()), row.want)
+				case strings.Contains(err.Error(), "nothing was sent"):
+					t.Errorf("%s: the refusal of %s says nothing was sent", what, row.label)
+				case !errors.Is(err, errCredentialMissing) || errors.Is(err, kube.ErrEndpointRefused) || kindOf(classified(err)) != kindCredentialMissing:
+					t.Errorf("%s refused %s as kind %s; want credential_missing alone", what, row.label, kindOf(classified(err)))
+				}
+			}
+			refusedAlone("checkRecordIdentity", checkRecordIdentity(name, meta))
+			_, cerr := config.CheckedIdentity(meta)
+			refusedAlone("identityRecordRefused", identityRecordRefused(name, cerr))
+			for _, id := range []kube.Identity{kube.Writer, kube.Reader} {
+				ref := clusterRef{Dir: config.Dir(t.TempDir()), Meta: meta, Identity: id, Warn: &bytes.Buffer{}}
+				if id == kube.Writer {
+					ref.Consent = writerConsent(consentAsk, true)
+				}
+				c, err := openCluster(ref)
+				if c != nil {
+					t.Errorf("openCluster as the %s built a client on %s", id, row.label)
+				}
+				refusedAlone("openCluster as the "+string(id), err)
+			}
+		})
 	}
 }
 
@@ -538,6 +714,12 @@ func keyBytesIn(msg string, keyPEM []byte) bool {
 // which quotes the source lines; and a key that is not a service-account key
 // keeps kube's text, which names the field. A name install would refuse is
 // refused before any path is built from it, so nothing is read at all.
+// Since ADR 0024 M3b.8 (fix round 3, U1) the writer's refusals of
+// credentials.yaml say nothing of what was sent, as the certificate
+// writer's do not: they are loadInstallerKey's, which say nothing of it
+// for Google either. Since fix round 4 (V4) neither does the writer's
+// refusal of a record that names no endpoint (clusterEndpoint), which a
+// command's reads or the registry's ensure may precede.
 func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 	s := kubetest.New(t)
 	const name = "atlas"
@@ -582,11 +764,11 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 	}{
 		{"1, no endpoint", "", savedCreds(""), kube.ErrEndpointRefused,
 			func(config.Dir) string {
-				return `instance "atlas" records no cluster endpoint; 'farcast install' records one; nothing was sent`
+				return `instance "atlas" records no cluster endpoint; 'farcast install' records one`
 			}},
 		{"4, no credentials.yaml", s.Endpoint(), nil, errCredentialMissing,
 			func(config.Dir) string {
-				return `instances/atlas/credentials.yaml is missing; this machine holds no installer key for instance "atlas"; nothing was sent`
+				return `instances/atlas/credentials.yaml is missing; this machine holds no installer key for instance "atlas"`
 			}},
 		{"4, a credentials.yaml that cannot be read", s.Endpoint(), func(t *testing.T, dir config.Dir) {
 			if err := os.Mkdir(credsFile(dir), 0o700); err != nil {
@@ -599,7 +781,7 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 				if !errors.As(err, &pe) {
 					t.Fatalf("reading a directory = %v", err)
 				}
-				return fmt.Sprintf(`instance "atlas"'s credentials.yaml cannot be read (%v); nothing was sent`, pe.Err)
+				return fmt.Sprintf(`instance "atlas"'s credentials.yaml cannot be read (%v)`, pe.Err)
 			}},
 		{"4, a credentials.yaml that does not parse", s.Endpoint(), corrupt, errCredentialMissing,
 			func(dir config.Dir) string {
@@ -608,7 +790,7 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 				if !ok {
 					t.Fatalf("ParseFault(%v) found no fault", err)
 				}
-				return fmt.Sprintf(`instance "atlas"'s credentials.yaml does not parse (%s); nothing was sent`, fault)
+				return fmt.Sprintf(`instance "atlas"'s credentials.yaml does not parse (%s)`, fault)
 			}},
 		{"4, a blank key (Application Default Credentials)", s.Endpoint(), savedCreds(""), errCredentialMissing,
 			func(config.Dir) string {
@@ -637,7 +819,7 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 		if row.creds != nil {
 			row.creds(t, dir)
 		}
-		c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}})
+		c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}, Consent: writerConsent(consentYes, true)})
 		if c != nil || err == nil {
 			t.Errorf("step %s: openCluster = %v, %v; want a refusal", row.step, c, err)
 			continue
@@ -674,7 +856,7 @@ func TestOpenClusterRefusesTheWriterInOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		meta := &config.InstanceMetadata{Name: bad, Provider: "gke", Project: "proj-test1", Region: "us-central1", Endpoint: s.Endpoint()}
-		c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}})
+		c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}, Consent: writerConsent(consentYes, true)})
 		want := fmt.Sprintf(msgUnsafeRecord, bad, "name", bad)
 		if c != nil || err == nil || err.Error() != want || !errors.Is(err, errCredentialMissing) {
 			t.Errorf("the name %q: openCluster = %v, %v; want %q", bad, c, err, want)
@@ -758,7 +940,11 @@ func refusesNoIdentityFirst(t *testing.T, s *kubetest.Server, identity kube.Iden
 // installer's key, for the writer and for what a plan reads from Google with
 // it, so each of its refusals is the writer's, word for word, with the same
 // sentinel, and holds no byte of the key. A usable key is returned as it is
-// stored.
+// stored. Since ADR 0024 M3b.8 (fix round 3, U1) the two are one text
+// again, and none of them says anything of what was sent, since a plan's
+// reader may have read before the load: the missing, unreadable and
+// unparsable files' refusals no longer end "; nothing was sent", and the
+// writer's credential gives the identical text.
 func TestLoadInstallerKeyRefusesAsTheWriterDoes(t *testing.T) {
 	s := kubetest.New(t)
 	const name = "atlas"
@@ -807,12 +993,19 @@ func TestLoadInstallerKeyRefusesAsTheWriterDoes(t *testing.T) {
 			if creds != nil || err == nil {
 				t.Fatalf("loadInstallerKey returned credentials (%v), or no refusal", creds != nil)
 			}
-			_, werr := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}})
-			if werr == nil || err.Error() != werr.Error() {
-				t.Errorf("loadInstallerKey refused with\n %q\nthe writer with\n %q", err, werr)
+			if strings.Contains(err.Error(), "nothing was sent") || strings.Contains(err.Error(), "was sent") {
+				t.Errorf("loadInstallerKey refused with\n %q\nwhich says what was sent; a plan's reader may have read before it", err)
+			}
+			_, werr := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}, Consent: writerConsent(consentYes, true)})
+			want := err.Error()
+			if werr == nil || werr.Error() != want {
+				t.Errorf("loadInstallerKey refused with\n %q\nthe writer with\n %q; want\n %q", err, werr, want)
 			}
 			if !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing {
 				t.Errorf("%v is not credential_missing", err)
+			}
+			if !errors.Is(werr, errCredentialMissing) || kindOf(classified(werr)) != kindCredentialMissing {
+				t.Errorf("the writer's %v is not credential_missing", werr)
 			}
 			if keyBytesIn(err.Error(), writer.PrivateKeyPEM) || strings.Contains(err.Error(), "PRIVATE KEY") {
 				t.Error("the refusal holds the key")
@@ -852,7 +1045,7 @@ func TestAWriterOpensAsTheInstallerKey(t *testing.T) {
 	dir, meta := readerInstance(t, s, "atlas", true)
 	reads := observeConfigReads(t)
 
-	c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}})
+	c, err := openCluster(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Warn: &bytes.Buffer{}, Consent: writerConsent(consentYes, true)})
 	if err != nil {
 		t.Fatal(err)
 	}

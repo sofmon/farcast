@@ -439,8 +439,11 @@ func runWithoutAReaderIsRefused(t *testing.T) {
 						t.Errorf("run --plan printed the plan of stage %q as %q; want the fetch plan, reading no cluster", b.Stage, b.ClusterIdentity)
 					}
 				} else {
+					// ADR 0024 M3b.8: --yes, which reads as the writer, gets past
+					// the gate on the Google-made-key route; a terminal run reads
+					// as the reader too, and is refused alike.
 					want := fmt.Sprintf("'farcast run --confirm' computes the deploy plan as instance %q's reader, whose state is %s; %s, "+
-						"or run 'farcast run' in a terminal. Nothing was written.", writeName, tc.state, tc.remedy)
+						"or run it with --yes. Nothing was written.", writeName, tc.state, tc.remedy)
 					opened := 0
 					if tc.remedy == "" {
 						// openCluster's own refusal of a reader that is not the
@@ -488,7 +491,7 @@ func runPlanReadErrorsNameTheReader(t *testing.T, status kube.Status, sentence s
 	if kind := kindOf(classified(err)); err == nil || kind != kindForbidden {
 		t.Fatalf("run --confirm <D> = %v (kind %s); want forbidden", err, kind)
 	}
-	if msg := err.Error(); strings.Count(msg, sentence) != 1 || strings.Contains(msg, "installer service account") {
+	if msg := err.Error(); strings.Count(msg, sentence) != 1 || strings.Contains(msg, "writer service account") {
 		t.Errorf("run --confirm <D> = %q;\nwant %q once and the installer's account never", msg, sentence)
 	}
 	if out.Len() != 0 || row.fakes.writers != 0 {

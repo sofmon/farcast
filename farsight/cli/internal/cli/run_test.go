@@ -1080,7 +1080,7 @@ func TestEnsureAppScopesMapsEachNewKeyToItsPlaceholder(t *testing.T) {
 	saveKeyring(t, dir, "p43", k)
 
 	c := runCmd(newFakeRun(twoAppManifest))
-	scopes, minted, ids, err := c.ensureAppScopes(env, "p43", "my-platform", *m, consentNone, nil)
+	scopes, minted, ids, err := c.ensureAppScopes(env, "p43", "my-platform", *m, consentAsk, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1101,7 +1101,7 @@ func TestEnsureAppScopesMapsEachNewKeyToItsPlaceholder(t *testing.T) {
 		t.Errorf("the saved keyring's pin, mapped back, requires %v; want web's placeholder, not its real id, beside api's key", pin.Require)
 	}
 
-	_, minted, ids, err = c.ensureAppScopes(env, "p43", "my-platform", *m, consentNone, nil)
+	_, minted, ids, err = c.ensureAppScopes(env, "p43", "my-platform", *m, consentAsk, nil)
 	if err != nil || len(minted) != 0 || len(ids) != 0 {
 		t.Errorf("a second run minted %q with ids %v (%v); want nothing", minted, ids, err)
 	}

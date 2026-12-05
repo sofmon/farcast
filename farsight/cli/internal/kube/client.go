@@ -37,9 +37,11 @@ const (
 //
 // The trade-off: with cloud-platform, a leaked cluster token works for every
 // Google API the account's IAM allows, not only the cluster. For the reader
-// that is roles/container.clusterViewer; for the writer, everything the
-// installer holds. The token is held in memory only, one per client, and is
-// sent as a bearer only to the endpoint's own host (apiTransport,
+// that is roles/container.clusterViewer; for the writer, everything its
+// account holds: on fallback 3 everything the installer holds, and on the
+// certificate route the writer service account's roles (ADR 0024 M3b.8).
+// The token is held in memory only, one per client, and is sent as a
+// bearer only to the endpoint's own host (apiTransport,
 // TestAuthorizationOnlyToTheEndpointHost); the token endpoint is sent none.
 func TokenScopes() []string {
 	return []string{ScopeCloudPlatform, ScopeUserinfoEmail}

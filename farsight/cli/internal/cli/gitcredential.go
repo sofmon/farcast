@@ -118,8 +118,8 @@ type gitCredentialCluster interface {
 var _ gitCredentialCluster = (*cluster.Client)(nil)
 
 // gitCredentialWriterDefault is gitCredentialCommand.newCluster's default:
-// the instance's writer (openWriter), the installer's stored service-account
-// key. Opening it sends nothing. A variable, so the package's tests reach no
+// the instance's writer (openWriter), on the route the record names, with
+// the consent the ref carries. Opening it sends nothing. A variable, so the package's tests reach no
 // cluster through it but one they started (refusingdefaults_test.go).
 var gitCredentialWriterDefault = func(r clusterRef) (gitCredentialCluster, error) {
 	// A refusal returns a nil writer, never a nil *cluster.Client inside a
@@ -213,10 +213,15 @@ git-credential), deleting nothing. It deletes on the uid it read, so a Secret
 replaced since that read is not deleted, and is said to be. A Secret that is
 not there is no error.
 
-In a terminal it asks first. --yes is refused. --plan prints the delete and
-reads nothing; --confirm <digest> does exactly that plan, asking nothing. The
-delete runs in-process as the installer service account (the key 'farcast
-install --credentials' stored).`)
+In a terminal it asks first, and opens the instance's writer only after the
+yes. --yes is refused. --plan prints the delete and reads nothing; --confirm
+<digest> does exactly that plan, asking nothing. The read and the delete run
+in-process as the instance's writer, on the route its record names: on
+fallback 3 the installer's key in credentials.yaml (the key 'farcast install
+--credentials' stored); on the certificate route this machine's writer
+certificate, an mTLS exchange at Google's STS and then generateAccessToken
+as the writer's account. The writer opens only after consent, and opening
+it on the certificate route may renew its leaf on this machine.`)
 	}
 	return strings.TrimSpace(`
 Usage: farcast git-credential set <instance> --name <secret> --username <user> --token-file <path|-> [--plan | --confirm <digest>]
@@ -239,8 +244,9 @@ the question and in the confirm line, and nowhere else. A plan names the
 Secret by its namespace and name only, and binds neither the username nor
 the token, nor any hash of either.
 
-In a terminal it asks first, naming the username. --yes is refused: it
-writes a credential every build and fetch can read. --plan prints what it
+In a terminal it asks first, naming the username, and opens the instance's
+writer only after the yes. --yes is refused: it writes a credential every
+build and fetch can read. --plan prints what it
 would write, and reads neither the token nor the cluster. --confirm <digest>
 writes exactly that plan, asking nothing, the token read from --token-file.
 --token-file - is refused where stdin is a terminal, and so is a
@@ -252,8 +258,13 @@ that carries farcast's two labels for a Git credential
 (app.kubernetes.io/managed-by: farcast and app.kubernetes.io/component:
 git-credential), or none at all. The read and the apply are two calls: a
 Secret another writer puts there between them is written over. The apply is
-a forced server-side apply, in-process as the installer service account (the
-key 'farcast install --credentials' stored).`)
+a forced server-side apply, in-process as the instance's writer, on the
+route its record names: on fallback 3 the installer's key in
+credentials.yaml (the key 'farcast install --credentials' stored); on the
+certificate route this machine's writer certificate, an mTLS exchange at
+Google's STS and then generateAccessToken as the writer's account. The
+writer opens only after consent, and opening it on the certificate route may
+renew its leaf on this machine.`)
 }
 
 func (c *gitCredentialCommand) SetFlags(fs *flag.FlagSet) {
@@ -495,7 +506,7 @@ func (c *gitCredentialCommand) plan(meta *config.InstanceMetadata) (plan.Bound, 
 	if c.action == plan.GitCredentialRm {
 		b.Facts = append(b.Facts, plan.WriteFact{Type: plan.TypeWrite, API: "v1", Kind: "Secret",
 			Namespace: gitCredentialNamespace, Name: c.name, Method: plan.WriteDelete})
-		return b, nil
+		return withIdentityRoute(b, meta), nil
 	}
 	username, token := gitCredentialPlaceholders(c.name)
 	stream, err := renderGitCredential(c.name, username, token)
@@ -507,15 +518,20 @@ func (c *gitCredentialCommand) plan(meta *config.InstanceMetadata) (plan.Bound, 
 		return plan.Bound{}, err
 	}
 	b.Facts = append(b.Facts, writes...)
-	return b, nil
+	return withIdentityRoute(b, meta), nil
 }
 
 // Run is A33-30's order: the answer; --yes refused; the usage checks; a run
-// with no terminal and no answer refused; --token-file - from a terminal, or
-// a path that names a character device, refused; the record, then the plan;
-// --plan prints it and --confirm compares it; the writer opens, which sends
-// nothing; the question; the Secret's read, the first call to the cluster;
-// and set's token, read then, and given up if the context is done first.
+// with no terminal and no answer refused, in the words of a writer this
+// machine could not open when the record loads and says so
+// (writerReadyHere, ADR 0024 M3b.8), and otherwise as a usage error;
+// --token-file - from a terminal, or a path that names a character device,
+// refused; the record, then the plan; --plan prints it and --confirm
+// compares it; in a terminal, a writer this machine could not open refused
+// (writerReadyHere), then the question; the writer opens, which sends
+// nothing, only after the consent (ADR 0024 M3b.8); the Secret's read, the
+// first call to the cluster; and set's token, read then, and given up if
+// the context is done first.
 func (c *gitCredentialCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// 1. The answers are counted first, so --yes beside --plan or --confirm
 	// is the three-way usage error, not the --yes refusal (A23-16).
@@ -537,8 +553,19 @@ func (c *gitCredentialCommand) Run(ctx context.Context, env *Env, args []string)
 	}
 	name := args[0]
 	c.ensureDefaults()
-	// 4.
-	if mode == consentNone && !c.interactive(env) {
+	// 4. The record is read here when it loads, locally and to no other
+	// end: a writer this machine could not open (writerReadyHere: the
+	// recorded endpoint, the record and cluster-ca.crt as the writer's open
+	// checks them, the writer's route, and, by a stat, its key) is refused
+	// in the words its open would give, since neither a terminal's yes nor
+	// --confirm would get past it. A record that does not load leaves the
+	// usage error.
+	if mode == consentAsk && !c.interactive(env) {
+		if meta, err := env.ConfigDir.LoadInstanceMetadata(name); err == nil && recordNamed(meta, name) == nil {
+			if err := writerReadyHere(env, meta); err != nil {
+				return err
+			}
+		}
 		return usagef(msgGitCredentialTerminal)
 	}
 	// 5. isInteractive is not the test: a --confirm or -o json run whose
@@ -582,15 +609,17 @@ func (c *gitCredentialCommand) Run(ctx context.Context, env *Env, args []string)
 		}
 	}
 
-	// 9. Opening the writer is local and sends nothing, so an instance this
-	// machine cannot write as is refused before anything is asked.
-	cl, err := c.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
-	if err != nil {
-		return err
-	}
-
-	// 10. --confirm is the consent: the operator read the plan this one is.
-	if mode == consentNone {
+	// 9. --confirm is the consent: the operator read the plan this one is.
+	// In a terminal, a writer this machine could not open is refused first,
+	// in the words its open would give (writerReadyHere: the recorded
+	// endpoint, the record and cluster-ca.crt as the writer's open checks
+	// them, the writer's route, and, by a stat, its key), before the
+	// question and before anything is opened (ADR 0024 M3b.8): the yes
+	// could not be carried out.
+	if mode == consentAsk {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
 		question := fmt.Sprintf(msgGitCredentialRmPrompt, gitCredentialNamespace, c.name, name)
 		if c.action == plan.GitCredentialSet {
 			question = fmt.Sprintf(msgGitCredentialSetPrompt, gitCredentialNamespace, c.name, terminalText(c.username), name)
@@ -603,6 +632,15 @@ func (c *gitCredentialCommand) Run(ctx context.Context, env *Env, args []string)
 			fprintln(env.Err, "Aborted.")
 			return nil
 		}
+	}
+
+	// 10. The writer opens only now, after the consent (ADR 0024 M3b.8).
+	// Opening it sends nothing, so an instance this machine cannot write as
+	// is refused before the cluster is called; on the certificate route it
+	// opens this machine's writer keys, which may renew the writer's leaf.
+	cl, err := c.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(mode, true)})
+	if err != nil {
+		return err
 	}
 
 	// 11.

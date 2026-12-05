@@ -1267,9 +1267,11 @@ func TestSourceBuildWithoutCarriedComponentsStillCompiles(t *testing.T) {
 		asSourceBuild(&c.fatlineDeployer, "dev")
 		c.findSource = func(d string) (string, error) { asked = append(asked, d); return "/work/farcast", nil }
 	}
-	// Without --yes, unattended: the build confirmation is what answers.
+	// Without --yes, unattended: the build confirmation is what answers. Such
+	// a run ensures no registry (ADR 0024 M3b.8), so the record names one.
 	fb := &fakeBuilder{}
-	r := redeployProd(t, output.ModeHuman, fb, nil, func(c *redeployCommand) { source(c); c.assumeYes = false })
+	registered := func(meta *config.InstanceMetadata) { recordRegistry(meta, derivedRegistry(registrySpec(meta))) }
+	r := redeployProd(t, output.ModeHuman, fb, registered, func(c *redeployCommand) { source(c); c.assumeYes = false })
 	var ue *usageError
 	if !errors.As(r.err, &ue) || !strings.Contains(r.err.Error(), "/work/farcast") || !strings.Contains(r.err.Error(), "--yes") {
 		t.Fatalf("err = %v, want the build confirmation's refusal", r.err)
@@ -1297,11 +1299,14 @@ func TestSourceBuildWithoutCarriedComponentsStillCompiles(t *testing.T) {
 // components (rule 5). A farcast built from source carries none, so it
 // compiles over an image another farcast version deployed, with its build
 // confirmation as the only gate (rule 6), which --yes answers. The documents
-// say so (review finding DOC2-3); this pins it.
+// say so (review finding DOC2-3); this pins it. The record names its
+// registry: the run without --yes or a terminal ensures none (ADR 0024
+// M3b.8).
 func TestSourceBuildReplacesAReleaseImageAfterItsBuildConfirmation(t *testing.T) {
 	setup := func(meta *config.InstanceMetadata) {
 		embeddedBy("v0.8.0", "go1.27.3")(meta)
 		shrikeEmbeddedBy("v0.8.0", "go1.27.3")(meta)
+		recordRegistry(meta, derivedRegistry(registrySpec(meta)))
 	}
 	source := func(c *redeployCommand) {
 		asSourceBuild(&c.fatlineDeployer, "dev")
@@ -2194,9 +2199,13 @@ func TestConfirmCoversTheReplacementItsPlanListed(t *testing.T) {
 }
 
 // ADR 0023 M2.6 (§9.5): --yes never implies --embedded. A --yes run, and a
-// run with no answer and no terminal, refuse to replace a component another
-// farcast version deployed, version_skew, before anything is asked, minted,
-// ensured, pushed or applied; --yes --embedded replaces it.
+// redeploy with no answer and no terminal, refuse to replace a component
+// another farcast version deployed, version_skew, before anything is asked,
+// minted, ensured, pushed or applied; --yes --embedded replaces it. A
+// connect with no answer and no terminal is refused before that, from the
+// record, by its cost question's own refusal (ADR 0024 M3b.8: it asks
+// before its writer opens), a usage error, with nothing said, minted,
+// ensured, pushed or applied either.
 func TestYesNeverReplacesAnotherVersionWithoutEmbedded(t *testing.T) {
 	// The version tag as the registry answers it. The refusal comes before
 	// anything is said or asked (review C-F1): not the replacement note,
@@ -2224,8 +2233,17 @@ func TestYesNeverReplacesAnotherVersionWithoutEmbedded(t *testing.T) {
 					r := dr.rig(t, recorded(embeddedBy("v0.8.0", "go1.27.3")))
 					r.fb.resolveFn = tag.resolve
 					before := r.files(t)
+					refusal := ""
+					if dr.name == "connect" && flags == nil {
+						refusal = unansweredConnect(r.meta(t)).Error()
+					}
 					_, errb, err := r.run(t, output.ModeHuman, flags...)
-					if kindOf(err) != kindVersionSkew || !strings.Contains(err.Error(), "Pass --embedded to replace it.") {
+					switch {
+					case refusal != "":
+						if err == nil || err.Error() != refusal || exitCodeOf(err) != 2 {
+							t.Fatalf("connect with no answer and no terminal = %v (exit %d); want its cost question's refusal, %q", err, exitCodeOf(err), refusal)
+						}
+					case kindOf(err) != kindVersionSkew || !strings.Contains(err.Error(), "Pass --embedded to replace it."):
 						t.Fatalf("%s %q over another version's image = %v (kind %s); want version_skew", dr.name, flags, err, kindOf(err))
 					}
 					if len(r.fb.embedded)+len(r.fb.built)+len(r.fc.applied)+len(r.fp.ensured)+r.dials != 0 {

@@ -144,7 +144,7 @@ func TestReaderHelpersKnowTheCertificateRoute(t *testing.T) {
 			if cerr == nil {
 				t.Fatal("config accepts a certificate-route reader with no account")
 			}
-			if _, _, _, err := checkedReader(&m); err == nil || err.Error() != fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s); nothing was sent`, cerr) {
+			if _, _, _, err := checkedReader(&m); err == nil || err.Error() != fmt.Sprintf(`instance "atlas"'s record of its identity is refused (%s)`, cerr) {
 				t.Errorf("checkedReader of a refused identity: %q", printable(fmt.Sprint(err)))
 			}
 		})

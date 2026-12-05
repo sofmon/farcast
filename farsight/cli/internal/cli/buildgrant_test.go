@@ -654,6 +654,9 @@ func TestPushGrantIsNeverApplied(t *testing.T) {
 		env.In = devNullTerminal(t)
 		fj := &fakeJobs{accounts: fixtureAccounts()}
 		c.newCluster = func(clusterRef) (jobWaiter, error) { return fj, nil }
+		// ADR 0024 M3b.8 (N1): in a terminal the plan is read as the
+		// granted reader, as under --plan, before the question.
+		c.newPlanReader = func(clusterRef) (buildPlanReader, error) { return &fakeJobs{accounts: fixtureAccounts()}, nil }
 		// Its question reads a closed input: nothing is applied.
 		if err := c.Run(t.Context(), env, []string{"p42"}); err == nil || len(fj.applied) != 0 {
 			t.Fatalf("build in a terminal, its input closed = %v, applying %d streams", err, len(fj.applied))

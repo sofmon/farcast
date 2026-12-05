@@ -511,12 +511,17 @@ func TestSystemComponentsHaveDistinctImagePaths(t *testing.T) {
 // storageDeployRefusalNamesThePlan is TestNonInteractiveRefusalsNameThePlan's
 // row for storage deploy (ADR 0023 M2.6c): with no terminal and no --yes its
 // cost question is refused in exact cents, naming the plan's route, before
-// anything is created, ensured, pushed, applied or recorded. On a record
-// that names no registry such a run gives none first: only a run that can
-// pass the gate ensures before its plan, so it is refused in planRegistry's
-// words, the provider never opened and the record as it was. --grant-bucket
-// with no terminal and no answer is refused before anything is read (ADR
-// 0023 M2.8, design §33, A33-24).
+// anything is created, ensured, pushed, applied or recorded. Since ADR 0024
+// M3b.8 that refusal comes from the record alone, before the registry is
+// read and before the writer opens, so a record that names no registry is
+// refused too, the provider never opened and the record as it was: in the
+// same words but for the plan's route, which it does not name
+// (msgKeyholderCostYesUnregistered, fix round 4, V1), since a plan of that
+// record is refused. --grant-bucket with no terminal and no answer is
+// refused before anything but the record is read (ADR 0023 M2.8, design
+// §33, A33-24; the record since ADR 0024 M3b.8's fix round 5, W3): naming
+// the plan's route (msgGrantBucketTerminal), and on a record that names no
+// registry the terminal alone (m3b8t1iGrantBucketTerminalAlone).
 func storageDeployRefusalNamesThePlan(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -526,8 +531,9 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 		exit     int
 	}{
 		{"the cost", true, nil, fmt.Sprintf(msgKeyholderCostYes, amount(cents(keyholderMonthlyUSD)), keyholderReplicas), 2},
-		{"no registry recorded", false, nil, fmt.Sprintf(msgNoRegistryRecorded, "p41", "p41"), 1},
+		{"no registry recorded", false, nil, fmt.Sprintf(msgKeyholderCostYesUnregistered, amount(cents(keyholderMonthlyUSD)), keyholderReplicas), 2},
 		{"--grant-bucket", true, []string{"--grant-bucket"}, msgGrantBucketTerminal, 2},
+		{"--grant-bucket, no registry recorded", false, []string{"--grant-bucket"}, m3b8t1iGrantBucketTerminalAlone, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := config.Dir(t.TempDir())
@@ -554,7 +560,7 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 			}
 			env, _ := testEnv(dir, output.ModeHuman) // stdin is no terminal
 			err := c.Run(t.Context(), env, []string{"p41"})
-			if err == nil || err.Error() != tc.want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && !strings.HasSuffix(tc.want, consentSuffix)) {
+			if err == nil || err.Error() != tc.want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && strings.HasSuffix(tc.want, consentSuffix) != tc.registry) {
 				t.Errorf("storage deploy with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), tc.want)
 			}
 			if minted+len(fp.ensured)+len(fb.embedded)+len(fb.built)+len(fc.applied) != 0 || (!tc.registry && opened != 0) {

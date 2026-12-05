@@ -218,9 +218,9 @@ func TestReaderGrantVerifiesAsTheReader(t *testing.T) {
 			t.Fatalf("grant = %v; want the 403 that outlasted 8 minutes", err)
 		}
 		// The 403 is the reader's: reader grant's writer makes no in-process
-		// call, so its error never names the installer service account
+		// call, so its error never names the writer service account
 		// (A20-9 is for the writer's own 403s; M-F8).
-		if strings.Contains(err.Error(), "installer service account") {
+		if strings.Contains(err.Error(), "writer service account") {
 			t.Errorf("reader grant's 403 names the installer: %q", err)
 		}
 		want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
@@ -499,7 +499,9 @@ func TestReaderGrantRefusesYes(t *testing.T) {
 
 // Without a terminal, and with no flag, 'reader grant' is a usage error that
 // names the route without one, --plan and then --confirm (A23-41): nothing
-// is applied or sent.
+// is applied or sent. Since ADR 0024 M3b.8 (fix round 3, U3) that is so on
+// a machine that holds the writer's key; one that does not is refused in
+// the writer's own words first.
 func TestReaderGrantNeedsATerminal(t *testing.T) {
 	const want = "reader grant needs a terminal to confirm, or --plan and then --confirm <digest>"
 	dir := readerRecordFor(t, grantName, "proj-test1")
@@ -507,6 +509,9 @@ func TestReaderGrantNeedsATerminal(t *testing.T) {
 		m.Reader = &config.Reader{Email: readerEmail(grantName, "proj-test1"), KeyID: readerTestKeyID}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.SaveInstanceCredentials(grantName, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatal(err)
 	}
 	before := instanceFiles(t, dir, grantName)
@@ -607,24 +612,29 @@ func TestReaderGrantWithNoKernelNamesFarcastSystem(t *testing.T) {
 // anything: openCluster refuses only on local state and sends nothing, so a
 // reader that could never verify the grant (reader.key gone, or an endpoint
 // the rule refuses) is refused with openCluster's own words before a Google
-// identity is given RBAC. Nothing is asked, applied, sent or changed.
+// identity is given RBAC. Nothing is asked, applied, sent or changed. Since
+// ADR 0024 M3b.8 (fix round 4, V3) an endpoint the rule refuses is refused
+// first by writerReadyHere, before the reader opens, in the writer's
+// words: those of openCluster for the writer, which say nothing of what
+// was sent.
 func TestReaderGrantOpensTheReaderBeforeItAsks(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		edit     func(t *testing.T, dir config.Dir, m *config.InstanceMetadata)
 		sentinel error
+		as       kube.Identity // whose open's refusal reader grant gives
 	}{
 		{"reader.key is missing", func(t *testing.T, dir config.Dir, _ *config.InstanceMetadata) {
 			if err := os.Remove(filepath.Join(dir.InstancePath(grantName), "reader.key")); err != nil {
 				t.Fatal(err)
 			}
-		}, errCredentialMissing},
+		}, errCredentialMissing, kube.Reader},
 		// The derived Google email, so that the email check, which holds
 		// an endpoint it cannot classify to the Google rule, passes.
 		{"an endpoint the rule refuses", func(_ *testing.T, _ config.Dir, m *config.InstanceMetadata) {
 			m.Endpoint = "https://evil.example.com"
 			m.Reader.Email = readerEmail(grantName, "proj-test1")
-		}, kube.ErrEndpointRefused},
+		}, kube.ErrEndpointRefused, kube.Writer},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newGrantFixture(t, false, grantRBAC(t))
@@ -638,9 +648,10 @@ func TestReaderGrantOpensTheReaderBeforeItAsks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, want := openCluster(clusterRef{Dir: f.dir, Meta: meta, Identity: kube.Reader, Warn: &bytes.Buffer{}, Verifying: true})
+			_, want := openCluster(clusterRef{Dir: f.dir, Meta: meta, Identity: row.as, Warn: &bytes.Buffer{}, Verifying: true,
+				Consent: writerConsent(consentAsk, true)})
 			if want == nil || !errors.Is(want, row.sentinel) {
-				t.Fatalf("the fixture's reader opens (%v); want a refusal matching %v", want, row.sentinel)
+				t.Fatalf("the fixture's %s opens (%v); want a refusal matching %v", row.as, want, row.sentinel)
 			}
 			before := instanceFiles(t, f.dir, grantName)
 			err = f.run(t)
@@ -790,7 +801,7 @@ func TestReaderGrantPlanReadsNoClusterAndNeedsNoTerminal(t *testing.T) {
 				Namespaces: grantMetered, Resources: []string{"deployments", "statefulsets", "pods", "pods/log", "jobs"},
 				ConfigMaps:      []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin"},
 				ServiceAccounts: []string{"datasphered", "farcast-builder"},
-			}}, wantWrites(t, stream)...)
+			}}, append(wantWrites(t, stream), fallbackRouteFact)...)
 			if mode == output.ModeHuman {
 				for _, line := range []string{
 					"farcast reader grant atlas, stage -, reading the cluster as none\n",

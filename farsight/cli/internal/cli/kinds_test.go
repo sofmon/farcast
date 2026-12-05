@@ -471,7 +471,16 @@ func iamProviderRead(t *testing.T, viewer bool, provider string, dead bool, opts
 // cluster sections, while its tunnel sections read, and in the envelopes of
 // ps and costs. Nothing is sent.
 func TestAMissingEndpointIsEndpointRefused(t *testing.T) {
-	f := newWorldFixture(t) // a connected instance that records no cluster endpoint
+	f := newWorldFixture(t)
+	// A connected instance that records no cluster endpoint: the fixture's
+	// install records one (since ADR 0024 M3b.8, fix round 4), so it is
+	// cleared here.
+	if _, err := f.dir.UpdateInstanceMetadata("atlas", func(m *config.InstanceMetadata) error {
+		m.Endpoint = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if m, err := f.dir.LoadInstanceMetadata("atlas"); err != nil || m.Endpoint != "" {
 		t.Fatalf("guard: the fixture records the endpoint %q (%v)", m.Endpoint, err)
 	}

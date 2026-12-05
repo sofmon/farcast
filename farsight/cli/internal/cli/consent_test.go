@@ -23,7 +23,6 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/planck"
-	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 )
 
 // sampleDigest is a well-formed plan digest.
@@ -52,18 +51,18 @@ func TestConsentAnswersAreExclusive(t *testing.T) {
 		digest string
 		err    string
 	}{
-		{nil, consentNone, "", ""},
+		{nil, consentAsk, "", ""},
 		{[]string{"--plan"}, consentPlan, "", ""},
 		{[]string{"-plan"}, consentPlan, "", ""},
 		{[]string{"--confirm", sampleDigest}, consentConfirm, sampleDigest, ""},
 		{[]string{"--confirm=" + sampleDigest}, consentConfirm, sampleDigest, ""},
-		{[]string{"--yes"}, consentNone, "", ""},
-		{[]string{"-y"}, consentNone, "", ""},
-		{[]string{"--yes", "-y"}, consentNone, "", ""},
+		{[]string{"--yes"}, consentYes, "", ""},
+		{[]string{"-y"}, consentYes, "", ""},
+		{[]string{"--yes", "-y"}, consentYes, "", ""},
 		{[]string{"--yes=false", "--plan"}, consentPlan, "", ""},
 		{[]string{"-y=false", "--confirm", sampleDigest}, consentConfirm, sampleDigest, ""},
 		{[]string{"--plan=false", "--confirm", sampleDigest}, consentConfirm, sampleDigest, ""},
-		{[]string{"--plan=false", "--yes"}, consentNone, "", ""},
+		{[]string{"--plan=false", "--yes"}, consentYes, "", ""},
 
 		{[]string{"--plan", "--yes"}, 0, "", msgConsentExclusive},
 		{[]string{"--plan", "-y"}, 0, "", msgConsentExclusive},
@@ -823,37 +822,52 @@ func planFlagOfATopLevelCommand(t *testing.T) {
 // redeploy's (its change question, and that build question), build's (its
 // cost question), run's (its review), kernel deploy's (its cost question,
 // below the floor or not, and the build question), storage deploy's (its
-// cost question, and the build question), storage key pin's (lowering the
-// pin with --replace), storage key rotate's (its question) and
-// git-credential set's and rm's (M2.8, design §33, A33-30: their
-// questions): kernel meter and kernel
-// confirm ask nothing, so a run without a terminal is not refused (A23-9).
+// cost question, and the build question), storage key pin's (its run, with
+// or without --replace, and the lowering it asks about), storage key
+// rotate's (its question) and git-credential set's and rm's (M2.8, design
+// §33, A33-30: their questions). Since ADR 0024 M3b.8 connect's resume asks
+// a question of its own, and kernel meter and kernel confirm ask too, so
+// each is refused without a terminal; the build question connect shared
+// is now reached from redeploy's rows, since connect's own question
+// refuses first. Their report, no-op and empty window ask nothing, and
+// are not refused (TestWriterNeverOpensBeforeConsent).
 //
 // The gates are derived, not only listed (design §28's step 9b): every
 // usage error in this package's source that names the route
 // (suffixedRefusals) must be a gate here, with the rows that reach it, and
-// every gate here must be one; every command with a plan is gated here or
-// asks nothing; and a method of a command with a plan that asks for --yes
-// without naming the route fails. run's refusal of --yes at the limit
+// every gate here must be one; every command with a plan is gated here
+// (ADR 0024 M3b.8: each asks before its writer opens); and a method of a
+// command with a plan that asks for --yes without naming the route fails. run's refusal of --yes at the limit
 // (A28-1) is no refusal for want of a terminal: it names --plan in its own
-// words, which TestYesNeverDeploysAtTheLimit pins.
+// words, which TestYesNeverDeploysAtTheLimit pins. Nor is a refusal on a
+// record whose plan is itself refused, one that names no registry (ADR 0024
+// M3b.8, fix round 3, U4; fix round 4, V1 and V5; fix round 5, W3):
+// connect's, redeploy's, kernel deploy's and storage deploy's name --yes
+// alone there, and storage deploy --grant-bucket's, which --yes never
+// covers, the terminal alone, chosen in package functions
+// (unansweredConnect, unansweredRedeploy, kernelCostUsage,
+// keyholderCostUsage and grantBucketTerminalUsage) that suffixedRefusals'
+// scan of methods leaves out by design; each is pinned by its own tests.
+// The gates' texts here are the ones on a record that names a registry.
 func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 	gates := []struct {
 		command string
 		texts   []string // its refusals' formats
 		rows    func(t *testing.T)
 	}{
-		{"connect", []string{msgConnectCostYes, msgBuildYes + consentSuffix}, connectRefusalsNameThePlan},
-		{"redeploy", []string{msgRedeployYes}, redeployRefusalsNameThePlan},
+		{"connect", []string{msgConnectCostYes, msgConnectResumeYes}, connectRefusalsNameThePlan},
+		{"redeploy", []string{msgRedeployYes, msgBuildYes + consentSuffix}, redeployRefusalsNameThePlan},
 		{"build", []string{msgBuildCostYes}, buildRefusalNamesThePlan},
 		{"run", []string{msgRunYes}, runRefusalNamesThePlan},
 		{"kernel deploy", []string{msgKernelCostYes, msgKernelBelowFloorYes}, kernelDeployRefusalsNameThePlan},
 		{"storage deploy", []string{msgKeyholderCostYes, msgGrantBucketTerminal}, storageDeployRefusalNamesThePlan},
-		{"storage key pin", []string{msgKeyPinLowerYes}, keyPinRefusalNamesThePlan},
+		{"storage key pin", []string{msgKeyPinYes}, keyPinRefusalNamesThePlan},
 		{"storage key rotate", []string{msgRotateYes}, rotateRefusalNamesThePlan},
 		{"reader grant", []string{msgReaderGrantTerminal}, readerGrantRefusalNamesThePlan},
 		{"git-credential set", []string{msgGitCredentialTerminal}, gitCredentialRefusalNamesThePlan("git-credential set")},
 		{"git-credential rm", []string{msgGitCredentialTerminal}, gitCredentialRefusalNamesThePlan("git-credential rm")},
+		{"kernel meter", []string{msgKernelMeterYes}, m3b8cKernelMeterRefusalNamesThePlan},
+		{"kernel confirm", []string{msgKernelConfirmYes}, m3b8cKernelConfirmRefusalNamesThePlan},
 	}
 	planned := consentCommands(t)
 	gated := map[string]bool{}
@@ -886,40 +900,26 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 	}
 
 	for _, wc := range wiredCommands(t) {
-		if gated[wc.name] {
-			continue
+		if !gated[wc.name] {
+			t.Errorf("%s has a plan and no gate here: every command with a plan asks before its writer opens (ADR 0024 M3b.8)", wc.name)
 		}
-		t.Run(wc.name+" asks nothing", func(t *testing.T) {
-			dir := config.Dir(t.TempDir())
-			var c Command
-			fc := &fakeCluster{}
-			switch wc.name {
-			case "kernel meter":
-				meteredInstance(t, dir, writeName, tcdeploy.DefaultNamespace)
-				c = meterCmd(fc)
-			case "kernel confirm":
-				kernelInstance(t, dir, writeName)
-				c = withFlags(t, confirmCmd(fc), wc.flags...)
-			default:
-				t.Fatalf("%s has a plan and is in no row here", wc.name)
-			}
-			env, _, errb := testEnvBoth(dir, output.ModeHuman) // stdin is no terminal
-			if err := c.Run(t.Context(), env, wc.args); err != nil || len(fc.applied) != 1 || strings.Contains(errb.String(), "[y/N]") {
-				t.Errorf("%s without a terminal = %v, applying %d streams, saying %q; want it done, unasked", wc.name, err, len(fc.applied), errb)
-			}
-		})
 	}
 }
 
 // readerGrantRefusalNamesThePlan is TestNonInteractiveRefusalsNameThePlan's
 // row for reader grant: with no terminal it refuses, exit 2, naming the
-// plan's route, through the router.
+// plan's route, through the router, on a machine that holds the writer's
+// key (since ADR 0024 M3b.8, fix round 3, U3, one that does not is refused
+// in the writer's own words first).
 func readerGrantRefusalNamesThePlan(t *testing.T) {
 	dir := readerRecordFor(t, grantName, "proj-test1")
 	if _, err := dir.UpdateInstanceMetadata(grantName, func(m *config.InstanceMetadata) error {
 		m.Reader = &config.Reader{Email: readerEmail(grantName, "proj-test1"), KeyID: readerTestKeyID}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.SaveInstanceCredentials(grantName, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatal(err)
 	}
 	if _, stderr, code := farcastIn(t, dir, "reader", "grant", grantName); code != 2 ||
@@ -931,7 +931,12 @@ func readerGrantRefusalNamesThePlan(t *testing.T) {
 // gitCredentialRefusalNamesThePlan is TestNonInteractiveRefusalsNameThePlan's
 // row for git-credential set or rm (ADR 0023 M2.8, design §33, A33-30 step
 // 4): with no terminal and no answer it refuses, exit 2, naming the plan's
-// route, through the router, before it reads the record or sends anything.
+// route, through the router, before it reads anything of the instance but
+// its record or sends anything. Since ADR 0024 M3b.8 (fix round 2, Q6) step
+// 4 reads the record, to refuse a writer this machine could not open in its
+// own words (writerReadyHere): this record's writer opens here. Since fix
+// round 4 (V3) writerReadyHere also reads the public cluster-ca.crt, as the
+// writer's open checks it, and nothing else of the instance.
 func gitCredentialRefusalNamesThePlan(name string) func(t *testing.T) {
 	return func(t *testing.T) {
 		s := kubetest.New(t)
@@ -942,9 +947,11 @@ func gitCredentialRefusalNamesThePlan(name string) func(t *testing.T) {
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "farcast git-credential: "+msgGitCredentialTerminal+"\n") {
 			t.Errorf("%s without a terminal: exit %d, %q %q", name, code, stdout, stderr)
 		}
+		record := filepath.Join(dir.InstancePath(writeName), "metadata.yaml")
+		ca := filepath.Join(dir.InstancePath(writeName), "cluster-ca.crt")
 		for _, p := range reads() {
-			if strings.HasPrefix(p, dir.InstancePath(writeName)) {
-				t.Errorf("%s without a terminal read %s", name, p)
+			if strings.HasPrefix(p, dir.InstancePath(writeName)) && p != record && p != ca {
+				t.Errorf("%s without a terminal read %s", name, filepath.Base(p))
 			}
 		}
 		if got := s.Requests(); len(got) != 0 {

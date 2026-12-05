@@ -111,10 +111,16 @@ An instance's read-only identity (ADR 0023 M2): a Google service account of
 its own, farcast-reader- and 8 hex characters of the instance name's SHA-256.
 The cluster reads of 'world', 'ps', 'costs', 'usage' and 'logs' run as it, so
 they never mint a token for the installer, which can write; without a reader
-that 'reader grant' has verified read-only they read nothing. The commands
-that write read and write the cluster in-process as the installer's stored
-service-account key. The 'storage' and 'secret' reads use the installer's
-key too.
+that 'reader grant' has verified read-only they read nothing. The plans of
+the commands that write read the cluster as it too, under --plan and
+--confirm, and in a terminal once 'reader grant' has verified it. Those
+commands write the cluster in-process as the instance's writer, on the route
+its record names: on the Google-made-key route the installer's stored
+service-account key, on the certificate route this machine's writer
+certificate, opened only after the command's consent. --yes, and a terminal
+run on an instance with no reader route, read as that writer after the
+consent. The 'storage' and 'secret' reads use the installer's key, on the
+Google-made-key route only.
 
 Setting it up takes four steps, one of them yours in Cloud Shell:
 

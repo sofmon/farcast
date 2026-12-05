@@ -1658,7 +1658,7 @@ func (c *keeperRevokeCommand) Run(_ context.Context, env *Env, args []string) er
 	}
 	return env.Printer.Print(keeperRevokeResult{
 		Instance: name, Device: device, Expires: found.Expires, Remaining: remaining,
-		Remedy: revokeRemedy(name),
+		Remedy: revokeRemedy(name), pinStep: writerStep(meta),
 	})
 }
 
@@ -1698,6 +1698,10 @@ type keeperRevokeResult struct {
 	// result rather than only in the prose, so a script that revokes a device
 	// is told the same thing a person is.
 	Remedy []string `json:"remedy"`
+	// pinStep is writerStep's clause for the instance (ADR 0024 M3b.8):
+	// after the key pin's restore, which opens the instance's writer, when
+	// this machine does not open it; "" where it does.
+	pinStep string
 }
 
 func (r keeperRevokeResult) Human(w io.Writer) error {
@@ -1725,7 +1729,7 @@ func (r keeperRevokeResult) Human(w io.Writer) error {
 	fprintln(w, "    (below-pin), and its leaf binds that one bundle, so it has no other to push.")
 	fprintln(w, "  - the pin protects only while a replica has loaded it; one that starts without")
 	fprintf(w, "    it checks nothing. 'farcast storage state %s' reports that as \"none loaded\",\n", r.Instance)
-	fprintf(w, "    and 'farcast storage key pin %s' restores it.\n", r.Instance)
+	fprintf(w, "    and 'farcast storage key pin %s' restores it%s.\n", r.Instance, r.pinStep)
 	if !r.Expires.IsZero() {
 		fprintf(w, "  - until its certificate expires (%s), the device can still reach the\n", r.Expires.UTC().Format("2006-01-02"))
 	} else {

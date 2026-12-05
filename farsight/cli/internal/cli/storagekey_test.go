@@ -201,9 +201,12 @@ func newStorageEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.
 		t.Fatalf("CreateInstance: %v", err)
 	}
 	stamp := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	// The endpoint install records: since ADR 0024 M3b.8 (fix round 4, V3)
+	// the pin's writer is checked against it before a rotation's question
+	// (writerReadyHere).
 	meta := &config.InstanceMetadata{
 		Name: "prod", Provider: "gke", Project: "proj-1", Region: "us-central1",
-		Cluster: "farcast-prod", Status: config.InstanceRunning,
+		Cluster: "farcast-prod", Endpoint: "uid.us-central1.gke.goog", Status: config.InstanceRunning,
 		Storage: &config.Storage{
 			Bucket: testBucket, Location: "us-central1", Provider: provider,
 			RecordedAt: stamp, CreatedAt: stamp.Add(time.Second),
@@ -1654,7 +1657,7 @@ func TestRotateConfirmPutBackWritesNoUnplannedPin(t *testing.T) {
 				t.Fatal("guard: this machine writes under a new key no replica uses")
 			}
 			res := rotated(t, stdout)
-			if want := fmt.Sprintf(msgRotateUnplanned, tc.outcome, writeName); res.Pin != want {
+			if want := fmt.Sprintf(msgRotateUnplanned, tc.outcome, pinRemedy(writeName)+" writes it once the keys settle"); res.Pin != want {
 				t.Errorf("the pin line is %q;\nwant %q", res.Pin, want)
 			}
 			if len(r.writes) != tc.writes || (tc.writes == 1 && !r.ps.pin(t).Equal(r.writes[0].pin)) || (tc.writes == 0 && r.ps.exists) {
@@ -1808,21 +1811,38 @@ func TestRotateWaitsForTheClockPastTheNewestKey(t *testing.T) {
 
 // ADR 0023 M2.6c (A23-51 item 3): an interactive or --yes rotate reads the
 // pin before it warns and asks, so a keyring behind the pin is refused
-// first, with nothing minted.
+// first, with nothing minted. Since ADR 0024 M3b.8 --yes reads it as the
+// writer, which is its consent, and an interactive run as the granted
+// reader, as --plan does, its block refused before the question.
 func TestRotateReadsThePinBeforeItAsks(t *testing.T) {
-	r := newRotateRig(t, backdatedApps)
-	r.ps.set(pinRequiringForeign)
-	before := keyringBytes(t, r.dir, writeName)
-	env, _, errb := testEnvBoth(r.dir, output.ModeHuman) // stdin is no terminal
-	err := r.cmd(t).Run(t.Context(), env, []string{writeName})
-	if _, usage := errors.AsType[*usageError](err); err == nil || usage || !strings.Contains(err.Error(), "so nothing was rotated") {
-		t.Fatalf("rotate from behind the pin, with no terminal = %v; want the keyring refused before the question", err)
-	}
-	if strings.Contains(errb.String(), rotationScopeWarning) {
-		t.Errorf("the warning came before the pin was read:\n%s", errb)
-	}
-	if !bytes.Equal(before, keyringBytes(t, r.dir, writeName)) || r.keyholders != 0 {
-		t.Errorf("a refused rotation changed keys.yaml, or opened the keyholder %d times", r.keyholders)
+	for _, row := range []struct {
+		name  string
+		flags []string
+		ask   bool
+	}{{"--yes", []string{"--yes"}, false}, {"in a terminal", nil, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRotateRig(t, backdatedApps)
+			r.ps.set(pinRequiringForeign)
+			before := keyringBytes(t, r.dir, writeName)
+			env, _, errb := testEnvBoth(r.dir, output.ModeHuman)
+			if row.ask {
+				setInteractive(t, true)
+				env.In = strings.NewReader("y\n")
+			}
+			err := r.cmd(t, row.flags...).Run(t.Context(), env, []string{writeName})
+			if _, usage := errors.AsType[*usageError](err); err == nil || usage || !strings.Contains(err.Error(), "so nothing was rotated") {
+				t.Fatalf("rotate from behind the pin = %v; want the keyring refused before the question", err)
+			}
+			if strings.Contains(errb.String(), rotationScopeWarning) || strings.Contains(errb.String(), "[y/N]") {
+				t.Errorf("the warning or the question came before the pin was read:\n%s", errb)
+			}
+			if !bytes.Equal(before, keyringBytes(t, r.dir, writeName)) || r.keyholders != 0 {
+				t.Errorf("a refused rotation changed keys.yaml, or opened the keyholder %d times", r.keyholders)
+			}
+			if row.ask && r.writers != 0 {
+				t.Errorf("an interactive rotation refused before its question opened the writer %d times", r.writers)
+			}
+		})
 	}
 }
 
@@ -1863,7 +1883,7 @@ func TestRotateHoldWritesOnlyThePlannedPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _, err := (&keyRotateCommand{}).plan(t.Context(), meta, keys, reader, consentConfirm)
+	p, _, err := (&keyRotateCommand{}).plan(t.Context(), meta, keys, reader, kube.Reader)
 	if err != nil || !p.pins {
 		t.Fatalf("the plan = %+v, %v; want one that writes the pins", p, err)
 	}
@@ -1943,4 +1963,25 @@ func TestRotateWithNoKeyholderNeedsNoReader(t *testing.T) {
 			t.Errorf("printed %q, or changed keys.yaml", out)
 		}
 	})
+}
+
+// ADR 0024 M3b.8 (fix round 3, U5): storage key import into an instance
+// whose keys.yaml cannot be stat'ed for another reason than its absence, its
+// datasphere directory unsearchable, is refused in fixed words naming the
+// instance and datasphere/keys.yaml relative to it, with the system's error
+// alone, kind internal: never os.Stat's text, which quotes the absolute path
+// and with it this machine's home directory. It merges nothing.
+func TestStorageKeyImportKeyringStatQuotesNoPath(t *testing.T) {
+	env, _, _, dir := newKeyringEnv(t, output.ModeHuman)
+	path := filepath.Join(t.TempDir(), "prod-keys.enc")
+	exportKeyring(t, env, "prod", path, testPassphrase)
+	before := keyringBytes(t, dir, "prod")
+	t.Run("the datasphere directory unsearchable", func(t *testing.T) {
+		m3b8t1hUnsearchable(t, dir, "prod")
+		err := importKeyring(t, env, "prod", path, testPassphrase)
+		m3b8t1hKeyringUnchecked(t, "storage key import", dir, err, "prod")
+	})
+	if after := keyringBytes(t, dir, "prod"); !bytes.Equal(after, before) {
+		t.Error("storage key import changed keys.yaml before refusing")
+	}
 }

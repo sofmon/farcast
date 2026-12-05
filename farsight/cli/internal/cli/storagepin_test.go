@@ -469,7 +469,9 @@ func TestKeyPinCommandRefusesToLowerWithoutReplace(t *testing.T) {
 	ps.set(pinFor(rotated).Marshal())
 	stored := ps.value
 
-	c := &keyPinCommand{newKeyholder: openerFor(&fakeStateKeyholder{phase: "unsealed"})}
+	// --yes, the writer's consent (ADR 0024 M3b.8): it answers the raise,
+	// and never a lowering without --replace.
+	c := &keyPinCommand{assumeYes: true, newKeyholder: openerFor(&fakeStateKeyholder{phase: "unsealed"})}
 	err = c.Run(context.Background(), env, []string{"p300"})
 	if err == nil || !strings.Contains(err.Error(), "behind the instance's key pin") || ps.value != stored {
 		t.Fatalf("pin from a keyring behind the pin = %v, stored %s; want refused and unchanged", err, ps.value)
@@ -498,7 +500,9 @@ func TestKeyPinCommandRefusesToLowerWithoutReplace(t *testing.T) {
 // keyPinRefusalNamesThePlan is TestNonInteractiveRefusalsNameThePlan's row
 // for storage key pin (ADR 0023 M2.6c): lowering the pin with --replace,
 // with no terminal and no --yes, is refused naming the plan's route, and the
-// pin is left as it was.
+// pin is left as it was. Since ADR 0024 M3b.8 the raise itself is a write
+// the writer makes only after a consent, so such a run is refused before
+// anything is opened, in msgKeyPinYes's words, --replace or not.
 func keyPinRefusalNamesThePlan(t *testing.T) {
 	dir, _, env, _ := handOverInstance(t, "p321")
 	keys := scopedKeyring(t, dir, "p321", "apps", "web")
@@ -512,8 +516,8 @@ func keyPinRefusalNamesThePlan(t *testing.T) {
 	c := withFlags(t, &keyPinCommand{}, "--replace")
 	c.newKeyholder = openerFor(&fakeStateKeyholder{phase: "unsealed"})
 	err = c.Run(t.Context(), env, []string{"p321"})
-	if err == nil || err.Error() != msgKeyPinLowerYes || exitCodeOf(err) != 2 || !strings.HasSuffix(msgKeyPinLowerYes, consentSuffix) {
-		t.Errorf("storage key pin --replace with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), msgKeyPinLowerYes)
+	if err == nil || err.Error() != msgKeyPinYes || exitCodeOf(err) != 2 || !strings.HasSuffix(msgKeyPinYes, consentSuffix) {
+		t.Errorf("storage key pin --replace with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), msgKeyPinYes)
 	}
 	if ps.value != stored {
 		t.Errorf("a refused lowering wrote the pin %s", ps.value)
@@ -848,7 +852,11 @@ func TestStorageDeployFromBehindThePinRefusesBeforeSpending(t *testing.T) {
 	}
 	pinStoreOf(dir, "prod").set(pinFor(elsewhere).Marshal())
 	fc := &fakeCluster{}
-	c := testStorageDeploy(&fakeProvider{}, &fakeBuilder{}) // no --yes: the cost gate would refuse too
+	// --yes reads the pin as the writer before the cost is agreed (ADR 0024
+	// M3b.8: with no terminal and no --yes it is refused before anything is
+	// opened; in a terminal the reader reads it, m3b8b_storage_test.go).
+	c := testStorageDeploy(&fakeProvider{}, &fakeBuilder{})
+	c.deployer.assumeYes = true
 	c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
 	env, _ := testEnv(dir, output.ModeHuman)
 	err = c.Run(context.Background(), env, []string{"prod"})
@@ -1066,7 +1074,7 @@ func TestKeyPinReplaceLowersAReplicaAboveTheConfigMap(t *testing.T) {
 	// Without --replace it is reported, not claimed as enforced.
 	out := &bytes.Buffer{}
 	env.Out, env.Printer.Out = out, out
-	if err := (&keyPinCommand{newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p312"}); err != nil {
+	if err := (&keyPinCommand{assumeYes: true, newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p312"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "still enforces a pin above this keyring's") {
@@ -1134,7 +1142,7 @@ func TestKeyPinReportsARecreatedPinAsWritten(t *testing.T) {
 	out := &bytes.Buffer{}
 	env.Out, env.Printer.Out = out, out
 	kh := &fakeStateKeyholder{phase: "unsealed"}
-	if err := (&keyPinCommand{newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p320"}); err != nil {
+	if err := (&keyPinCommand{assumeYes: true, newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p320"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `wrote the key pin of "p320" from this keyring; there was none`) || strings.Contains(out.String(), "raised") {
@@ -1148,7 +1156,7 @@ func TestKeyPinReportsARecreatedPinAsWritten(t *testing.T) {
 	}
 	pinStoreOf(dir, "p320").set(dskeyholder.Pin{Require: full.Require[:1]}.Marshal())
 	out.Reset()
-	if err := (&keyPinCommand{newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p320"}); err != nil {
+	if err := (&keyPinCommand{assumeYes: true, newKeyholder: openerFor(kh)}).Run(context.Background(), env, []string{"p320"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `raised the key pin of "p320"`) || strings.Contains(out.String(), "there was none") {

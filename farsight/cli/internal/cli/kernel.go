@@ -63,16 +63,19 @@ type kernelDeployCommand struct {
 	cooldown optionalDuration
 
 	// newPlanReader opens what the plan reads the cluster through under
-	// --plan and --confirm: the instance's reader (ADR 0023 M2.6, A23-20),
-	// openReaderDefault when unset, and never the writer. An interactive or
-	// --yes run reads through the writer it opened instead (design §7.3).
+	// --plan, --confirm and in a terminal (ADR 0024 M3b.8, N1): the
+	// instance's reader (ADR 0023 M2.6, A23-20), openReaderDefault when
+	// unset, and never the writer. A --yes run, and an interactive one on an
+	// instance with no reader route after its yes, read through the writer
+	// they opened instead (design §7.3).
 	newPlanReader func(clusterRef) (kernelPlanReader, error)
 }
 
 // kernelPlanReader is what kernel deploy's plan reads the cluster through
 // (A23-20): the namespaces the instance has, and farcast-system's uid, which
-// the plan binds as its target. The reader is it under --plan and --confirm,
-// and the writer, a clusterApplier, in an interactive or --yes run.
+// the plan binds as its target. The reader is it under --plan, --confirm
+// and in a terminal, and the writer, a clusterApplier, under --yes and on
+// the summary path after its yes (ADR 0024 M3b.8).
 type kernelPlanReader interface {
 	Namespaces(ctx context.Context) ([]string, error)
 	preflighter
@@ -189,10 +192,17 @@ in minutes. A plan refuses a recorded duration that is not whole seconds,
 which an earlier farcast could record; either flag replaces it.
 
 It reads the namespaces the instance has and decides the image before it
-asks anything: it reads the instance's recorded registry with the
+asks anything with a reader route, and after the yes on an instance with
+none (install's record): it reads the instance's recorded registry with the
 installer's key, and ensures the registry, pushes and builds only once the
-deploy is confirmed. On an instance that records no registry, an interactive
-or --yes run ensures it first.
+deploy is confirmed. On an instance that records no registry, a --yes run
+ensures it first, and an interactive one before it asks with a reader
+route, and after the yes with none.
+
+` + askUsage + `
+` + googleRouteUsage + `
+
+` + writerUsage + `
 
 --plan prints what the deploy would do, and changes nothing: its cost
 against the cost limit and the instance's floor, the image and where it
@@ -226,9 +236,16 @@ version deployed; --yes never is, and never implies --embedded.`)
 // route, and the lines the plan carries as notices.
 const (
 	// msgKernelBelowFloorYes is the limit, its period and the floor.
-	msgKernelBelowFloorYes = "the cost limit %s/%s is below this instance's floor of ~%s/mo; pass --yes to deploy the kernel anyway" + consentSuffix
+	msgKernelBelowFloorYes = msgKernelBelowFloorYesUnregistered + consentSuffix
 	// msgKernelCostYes is the kernel's monthly cost.
-	msgKernelCostYes = "deploying the kernel adds ~$%s/month of standing compute; pass --yes to confirm" + consentSuffix
+	msgKernelCostYes = msgKernelCostYesUnregistered + consentSuffix
+	// msgKernelBelowFloorYesUnregistered and msgKernelCostYesUnregistered
+	// are the two refusals on a record that names no registry (ADR 0024
+	// M3b.8, kernelCostUsage): they name --yes alone, since a plan of such
+	// a record is refused (msgNoRegistryRecorded), so consentSuffix's route
+	// could not work there, and --yes ensures the registry first.
+	msgKernelBelowFloorYesUnregistered = "the cost limit %s/%s is below this instance's floor of ~%s/mo; pass --yes to deploy the kernel anyway"
+	msgKernelCostYesUnregistered       = "deploying the kernel adds ~$%s/month of standing compute; pass --yes to confirm"
 	// msgNoSuchNamespace is the block of a plan that would meter namespaces
 	// the instance does not have, joined by ", ".
 	msgNoSuchNamespace = "cannot meter %s: no such namespace in this instance.\n" +
@@ -252,7 +269,7 @@ func (c *kernelDeployCommand) SetFlags(fs *flag.FlagSet) {
 	fs.Var(&c.adapt, "adapt", "let the kernel resize applications to what they actually use (off by default; recorded)")
 	fs.Var(&c.cooldown, "adapt-cooldown", "how long a resized application is left alone (default 6h; 0 restores it; recorded)")
 	fs.Var(&c.interval, "interval", "how often the kernel reconciles (default 30s; 0 restores it; recorded)")
-	c.deployer.setYesFlag(fs, "skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded")
+	c.deployer.setYesFlag(fs, "the writer's consent: skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded")
 	c.deployer.consent.register(fs)
 }
 
@@ -335,7 +352,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if err != nil {
 		return err
 	}
-	if mode != consentNone {
+	if planAnswer(mode) {
 		if err := wholeSecondKnobs(name, knobs); err != nil {
 			return err
 		}
@@ -352,22 +369,64 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// said so. One API call settles it instead, before anything is asked,
 	// built or written.
 	//
-	// An interactive or --yes run reads it as the writer (ADR 0023 M2.5): the
-	// first in-process call, so no cost is asked, image pushed or kernel
-	// recorded for a deploy whose writer the cluster refuses. --plan and
-	// --confirm read it as the instance's reader, which must be one 'reader
-	// grant' has verified (A23-21): the writer is never opened for a plan,
-	// and under --confirm only after the comparison (A23-23).
+	// Who reads it, and when the writer opens (ADR 0024 M3b.8): the plan,
+	// then the question, then the writer.
+	//
+	// --plan and --confirm read it as the instance's reader, which must be
+	// one 'reader grant' has verified (A23-21): the writer is never opened
+	// for a plan, and under --confirm only after the comparison (A23-23).
+	// So does an interactive run (N1): its plan is printed, asked, and only
+	// then is the writer opened, its preflight compared with the plan's
+	// farcast-system as --confirm compares it. On an instance with no reader
+	// route it prints a summary from the record instead, asks, and reads as
+	// the writer after the yes (askSummary). One with no terminal is refused
+	// before anything is opened. A --yes run opens the writer first and
+	// reads as it (ADR 0023 M2.5).
+	//
+	// Every run but --plan and --confirm, in a terminal or not and --yes
+	// alike, is refused first, before the reader's gate, any question and
+	// anything opened, where the record's writer may not make the plan's
+	// Google calls (googleAPIRefused; on the certificate route until M3b.9
+	// to M3b.11): no question is asked that its yes could not carry out.
+	// --plan and --confirm meet the same refusal at the registry their plan
+	// reads, having read the cluster as the reader.
+	if !planAnswer(mode) {
+		if err := googleAPIRefused(name, meta); err != nil {
+			return err
+		}
+	}
+	// In a terminal, a writer this machine could not open is refused next
+	// (writerReadyHere), before the reader's gate, its reads, the summary
+	// and the question, on both interactive paths: one whose recorded
+	// endpoint, record or cluster-ca.crt the writer's open refuses, one on a
+	// route this machine does not open, and one whose key this machine does
+	// not hold, told by a stat. So no question is asked that its yes could
+	// not carry out for those reasons; a key present but unusable is found
+	// only when the writer opens, after the yes.
+	if mode == consentAsk && isInteractive(env) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
 	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
 	var cl clusterApplier
 	var rd kernelPlanReader
-	if mode == consentNone {
-		ref.Identity = kube.Writer
+	as := kube.Reader
+	switch {
+	case mode == consentAsk && !isInteractive(env):
+		return c.costRefusal(env, meta, kernelCost(meta))
+	case mode == consentYes:
+		ref.Identity, ref.Consent = kube.Writer, writerConsent(mode, true)
 		if cl, err = c.deployer.newCluster(ref); err != nil {
 			return err
 		}
-		rd = cl
-	} else {
+		rd, as = cl, kube.Writer
+	case mode == consentAsk && askSummary(meta):
+		if cl, err = c.summarized(ctx, env, meta, knobs); err != nil || cl == nil {
+			return err
+		}
+		rd, as = cl, kube.Writer
+	default:
 		if err := requireGrantedReader(env.ConfigDir, meta, "kernel deploy", mode); err != nil {
 			return err
 		}
@@ -379,11 +438,13 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 
 	// Only a run that can pass the cost gate ensures a registry the record
 	// does not name before its plan (A23-24's exception): one with no
-	// terminal and no --yes is refused, and writes nothing.
-	ensure := mode == consentNone && (c.deployer.assumeYes || isInteractive(env))
-	p, b, err := c.plan(ctx, env, meta, rd, knobs, mode, ensure)
+	// terminal and no --yes was refused above, and wrote nothing. On the
+	// summary path the gate was passed, and the plan read as the writer
+	// ensures it after the yes.
+	ensure := !planAnswer(mode)
+	p, b, err := c.plan(ctx, env, meta, rd, knobs, as, ensure)
 	if err != nil {
-		if mode == consentNone {
+		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
 		}
 		return err
@@ -407,17 +468,38 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if err := p.say(env, c.deployer.embedded || mode == consentConfirm); err != nil {
 		return err
 	}
-	if mode == consentConfirm {
-		if cl, err = openConfirmed(ctx, env, meta, b, c.deployer.newCluster); err != nil {
+	switch {
+	case mode == consentConfirm:
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.deployer.newCluster); err != nil {
 			return err
 		}
-	} else if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
-		return err
+	case mode == consentYes:
+		if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
+			return err
+		}
+	case cl != nil:
+		// The summary path, whose cost was asked before the writer opened:
+		// what is left to ask is the build, asked from the real plan.
+		if err := c.deployer.buildConsent(env, p.image); err != nil {
+			return err
+		}
+	default:
+		// An interactive run's plan, read as the reader and printed: its
+		// questions, then the writer, whose cluster must be the one the
+		// plan read.
+		if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
+			return err
+		}
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.deployer.newCluster); err != nil {
+			return err
+		}
 	}
 
 	// After consent: the registry ensure the plan bound, then the image the
 	// plan decided, pushed or built and never looked up again (A23-34).
-	reg, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, mode)
+	// A registry that moved since the plan is refused in the words of who
+	// was shown the plan (answeredIn): none on the summary path.
+	reg, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, answeredIn(mode, as == kube.Reader))
 	if err != nil {
 		return err
 	}
@@ -599,26 +681,28 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // cloud facts; each document of the stream it would apply, rendered over the
 // image it names; and its notices.
 //
-// Under --plan and --confirm, rd is the reader, and its errors are the
-// reader's (planRead). Outside them rd is the writer, and, with ensure (an
-// interactive or --yes run, decided by the caller), a record that names no
-// registry is first given one (A23-24's exception), after the block, so a
-// namespace that does not exist is still refused before any Google write.
+// rd is what it reads the cluster through, as (ADR 0024 M3b.8): under
+// --plan, --confirm and in a terminal the reader, and its errors are the
+// reader's (planRead); under --yes and on the summary path after its yes,
+// the writer. With ensure (an interactive or --yes run, decided by the
+// caller), a record that names no registry is first given one (A23-24's
+// exception), after the block, so a namespace that does not exist is still
+// refused before any Google write.
 // It reads no terminal, and, but for that ensure, writes nothing.
 //
 // On an error the prepared decisions hold what was decided before it, so an
 // interactive or --yes run says what it always said first (refusal).
 func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd kernelPlanReader,
-	knobs kernelKnobs, m consentMode, ensure bool) (preparedKernelDeploy, plan.Bound, error) {
+	knobs kernelKnobs, as kube.Identity, ensure bool) (preparedKernelDeploy, plan.Bound, error) {
 	name := meta.Name
 	p := preparedKernelDeploy{knobs: knobs}
 	present, err := existingNamespaces(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, err, meta)
+		return p, plan.Bound{}, planRead(as, err, meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
+		return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("kernel deploy", meta, "reader", uid)
 	b.Options = c.options()
@@ -696,7 +780,7 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 		facts = append(facts, noticeFact(p.readerWarning))
 	}
 	b.Facts = append(facts, sourceNotices(p.image)...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // options are kernel deploy's behaviour flags as its plan binds them
@@ -914,7 +998,9 @@ func kernelCostQuestion(name string, f plan.CostFact, namespaces []string) strin
 
 // confirmCost is kernel deploy's cost gate, asked from the plan's cost fact
 // f. --yes proceeds; a session with no terminal and no --yes is a usage
-// error, which names the plan's route.
+// error (kernelCostUsage), which names the plan's route on a record that
+// names a registry and --yes alone on one that names none (costRefusal,
+// which refuses such a run before anything is opened).
 func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, f plan.CostFact, namespaces []string) (bool, error) {
 	// The floor is shown whether or not the operator is being prompted: a
 	// limit that cannot be met is a configuration mistake, and the moment the
@@ -925,13 +1011,79 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 		return true, nil
 	}
 	if !isInteractive(env) {
-		if f.BelowFloor {
-			return false, usagef(msgKernelBelowFloorYes, money(f.Currency, f.LimitCents), terminalText(f.Period), money(f.Currency, f.FloorMonthCents))
-		}
-		return false, usagef(msgKernelCostYes, amount(f.Standing[0].MonthCents))
+		return false, kernelCostUsage(meta, f)
 	}
 	fprintln(env.Err, kernelCostQuestion(meta.Name, f, namespaces))
 	return newPrompter(env.In, env.Err).yesNo("Deploy it?")
+}
+
+// costRefusal is the refusal of a run with no terminal and no --yes (ADR
+// 0024 M3b.8): the floor's warning, then the cost gate's usage error
+// (kernelCostUsage), from the cost fact f and the record, which alone give
+// it, before anything is opened, read or sent; the writer is opened only
+// after a consent.
+func (c *kernelDeployCommand) costRefusal(env *Env, meta *config.InstanceMetadata, f plan.CostFact) error {
+	warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned")
+	return kernelCostUsage(meta, f)
+}
+
+// kernelCostUsage is the cost gate's usage error without a terminal and
+// without --yes, from the cost fact f: below the floor or not. On a record
+// that names no registry (registryPrefix(meta) == "") it names --yes alone
+// (msgKernelBelowFloorYesUnregistered, msgKernelCostYesUnregistered; ADR
+// 0024 M3b.8), as connect's unansweredConnect does: a plan of that record
+// is refused, so the plan's route is not offered. It is a function, not a
+// method of kernel deploy, so TestNonInteractiveRefusalsNameThePlan's scan
+// (suffixedRefusals), which asks consentSuffix of a method's refusal,
+// leaves those two to the tests that pin them.
+func kernelCostUsage(meta *config.InstanceMetadata, f plan.CostFact) error {
+	unregistered := registryPrefix(meta) == ""
+	if f.BelowFloor {
+		limit, period, floor := money(f.Currency, f.LimitCents), terminalText(f.Period), money(f.Currency, f.FloorMonthCents)
+		if unregistered {
+			return usagef(msgKernelBelowFloorYesUnregistered, limit, period, floor)
+		}
+		return usagef(msgKernelBelowFloorYes, limit, period, floor)
+	}
+	if unregistered {
+		return usagef(msgKernelCostYesUnregistered, amount(f.Standing[0].MonthCents))
+	}
+	return usagef(msgKernelCostYes, amount(f.Standing[0].MonthCents))
+}
+
+// summarized is an interactive run on an instance with no reader route
+// (ADR 0024 M3b.8, N1; askSummary). Run has refused a writer whose key
+// this machine does not hold before it, by a stat (writerReadyHere). It
+// prints what the deploy will do from
+// the record and the flags alone (saySummary): its cost, and the kernel's
+// settings over the namespaces asked for and recorded, none of them checked
+// against the cluster, which was not read. Then it asks the cost question,
+// and opens the writer only after the yes (ConsentAnswered), returning it;
+// Run computes the plan as the writer then, and refuses a block found there
+// with nothing written. A no is no error, and returns no writer, having
+// opened nothing and sent nothing, Google included: the registry ensure, if
+// any, runs in the plan after the yes.
+func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *config.InstanceMetadata, knobs kernelKnobs) (clusterApplier, error) {
+	namespaces := parseNamespaces(c.namespaces)
+	if meta.Kernel != nil {
+		namespaces = unionNamespaces(namespaces, meta.Kernel.Namespaces)
+	}
+	reader, _ := meteredReaderNote(env, meta.Name, meta)
+	cost := kernelCost(meta)
+	saySummary(env, meta, []plan.Fact{cost, plan.KernelSettingsFact{
+		Type: plan.TypeKernelSettings, Adapt: knobs.Adapt,
+		AdaptCooldownS: int64(knobs.AdaptCooldown / time.Second), IntervalS: int64(knobs.Interval / time.Second),
+		Namespaces: namespaces, Reader: reader, ReaderBindingsCreated: readerBindingsFor(reader, namespaces),
+	}})
+	ok, err := c.confirmCost(env, meta, cost, namespaces)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil, nil
+	}
+	return c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(consentAsk, true)})
 }
 
 type kernelDeployResult struct {

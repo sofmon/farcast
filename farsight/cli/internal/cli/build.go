@@ -24,7 +24,7 @@ const (
 
 // jobWaiter is the slice of the cluster client a build needs (injectable):
 // its applies, its wait and its log, its preflight, and, as the writer, the
-// builder's ServiceAccount, whose uid an interactive or --yes plan and the
+// builder's ServiceAccount, whose uid a plan the writer read and the
 // printed push grant name (ADR 0023 M2.8, design §33 A33-18, A33-22).
 type jobWaiter interface {
 	Apply(ctx context.Context, manifests []byte) error
@@ -59,9 +59,11 @@ type buildCommand struct {
 	// Seams, overridable in tests.
 	newCluster func(clusterRef) (jobWaiter, error)
 	// newPlanReader opens what the plan reads the cluster through under
-	// --plan and --confirm: the instance's reader (design §33, A33-21),
-	// openReaderDefault when unset, and never the writer. An interactive or
-	// --yes run reads through the writer it opened instead.
+	// --plan, --confirm and in a terminal (ADR 0024 M3b.8, N1): the
+	// instance's reader (design §33, A33-21), openReaderDefault when unset,
+	// and never the writer. A --yes run, and an interactive one on an
+	// instance with no reader route after its yes, read through the writer
+	// they opened instead.
 	newPlanReader func(clusterRef) (buildPlanReader, error)
 	// openProvider opens the cloud provider the plan reads the project
 	// number and the repository's IAM policy through, as the installer key,
@@ -134,6 +136,11 @@ was made is such a change. It recomputes the plan as the reader, and opens
 the writer only after the comparison, refusing if the writer reaches
 another cluster than the one the plan read.
 
+` + askUsage + `
+` + googleRouteUsage + `
+
+` + writerUsage + `
+
 'farcast run' reads a repository's manifest and builds every application in it;
 this builds one, with its Containerfile given explicitly.`)
 }
@@ -147,8 +154,8 @@ func (c *buildCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.gitSecret, "git-secret", "", "Secret holding a read-only Git credential (private repositories)")
 	fs.StringVar(&c.builderImage, "builder-image", "", "digest-pinned Kaniko image")
 	fs.StringVar(&c.tag, "tag", "", "tag to push (default: the git ref)")
-	fs.BoolVar(&c.assumeYes, "yes", false, "skip the cost confirmation")
-	fs.BoolVar(&c.assumeYes, "y", false, "skip the cost confirmation")
+	fs.BoolVar(&c.assumeYes, "yes", false, "the writer's consent: skip the cost confirmation")
+	fs.BoolVar(&c.assumeYes, "y", false, "the writer's consent: skip the cost confirmation")
 	c.consent.register(fs)
 }
 
@@ -217,11 +224,12 @@ type preparedBuild struct {
 // build, its Job's cost against the instance's limit, the builder image as
 // named or recorded, the builder's push grant, the three documents the
 // build applies (its ServiceAccount, NetworkPolicy and Job), and the push
-// grant's notice when it is due. rd is what it reads the cluster through:
-// the reader under --plan and --confirm, its errors the reader's
-// (planRead), and in an interactive or --yes run (m) the writer, whose
-// preflight read farcast-system's uid, writerUID, which the plan binds
-// rather than read it again.
+// grant's notice when it is due. rd is what it reads the cluster through,
+// as (ADR 0024 M3b.8): the reader, under --plan, --confirm and in a
+// terminal, its errors the reader's (planRead), which reads farcast-system's
+// uid itself; or the writer, under --yes and on the summary path after its
+// yes, whose preflight read that uid, writerUID, which the plan binds rather
+// than read it again.
 //
 // It reads, in order: farcast-system's uid; the builder image, a tag only
 // to refuse it, anonymously; the render; farcast-builder's uid
@@ -229,12 +237,12 @@ type preparedBuild struct {
 // and the repository's IAM policy (readPushGrant). It reads no terminal and
 // writes nothing. build has no block: a push grant that is not present is a
 // notice.
-func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd buildPlanReader, m consentMode, writerUID string) (preparedBuild, plan.Bound, error) {
+func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd buildPlanReader, as kube.Identity, writerUID string) (preparedBuild, plan.Bound, error) {
 	uid := writerUID
-	if m != consentNone {
+	if as == kube.Reader {
 		var err error
 		if uid, err = rd.NamespaceUID(ctx, tcdeploy.DefaultNamespace); err != nil {
-			return preparedBuild{}, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
+			return preparedBuild{}, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", tcdeploy.DefaultNamespace, err), meta)
 		}
 	}
 	b := newBound("build", meta, "reader", uid)
@@ -253,12 +261,9 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 	if err != nil {
 		return preparedBuild{}, plan.Bound{}, err
 	}
-	p := preparedBuild{builder: builder, tag: c.tag}
+	p := preparedBuild{builder: builder}
 	deployment := meta.Name
-	if p.tag == "" {
-		p.tag = imageTag(refTag(c.ref))
-	}
-	p.destination = fmt.Sprintf("%s/app/%s/%s:%s", meta.Registry.Prefix, deployment, c.app, p.tag)
+	p.tag, p.destination = c.destinationOf(meta)
 
 	p.manifest, err = pbuild.Render(pbuild.Config{
 		Instance:       meta.Name,
@@ -281,7 +286,7 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 		return preparedBuild{}, plan.Bound{}, err
 	}
 	p.cost = buildCost(meta)
-	builderUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
+	builderUID, err := readServiceAccountUID(ctx, rd, as, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 	if err != nil {
 		return preparedBuild{}, plan.Bound{}, err
 	}
@@ -294,10 +299,7 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 		return preparedBuild{}, plan.Bound{}, err
 	}
 	b.Facts = append([]plan.Fact{
-		plan.BuildFact{
-			Type: plan.TypeBuild, Repository: c.repo, Ref: c.ref, App: c.app,
-			Containerfile: c.containerfile, Context: c.contextPath, Tag: p.tag, Destination: p.destination,
-		},
+		c.buildFact(p.tag, p.destination),
 		p.cost,
 		toolchainImageFact(meta, builderKind, builder, source),
 		grant,
@@ -305,7 +307,27 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 	if notice != "" {
 		b.Facts = append(b.Facts, noticeFact(notice))
 	}
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
+}
+
+// destinationOf is the tag the build pushes, --tag or the git ref's, and the
+// tagged reference it pushes to, in the registry meta records, under the
+// instance's deployment and the app: the record and the flags alone.
+func (c *buildCommand) destinationOf(meta *config.InstanceMetadata) (tag, destination string) {
+	tag = c.tag
+	if tag == "" {
+		tag = imageTag(refTag(c.ref))
+	}
+	return tag, fmt.Sprintf("%s/app/%s/%s:%s", meta.Registry.Prefix, meta.Name, c.app, tag)
+}
+
+// buildFact is the build's fact, as its plan binds it: the flags, and the
+// tag and destination (destinationOf).
+func (c *buildCommand) buildFact(tag, destination string) plan.BuildFact {
+	return plan.BuildFact{
+		Type: plan.TypeBuild, Repository: c.repo, Ref: c.ref, App: c.app,
+		Containerfile: c.containerfile, Context: c.contextPath, Tag: tag, Destination: destination,
+	}
 }
 
 // buildCost is the build's cost fact (A23-33): its one Job, with the vCPU,
@@ -357,48 +379,95 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	if err := requireKernel(name, meta, "this build"); err != nil {
 		return err
 	}
-	// The plan reads the cluster as the reader under --plan and --confirm,
-	// with no fallback to the writer (design §33, A33-21).
+	// Who reads the plan, and when the writer opens (ADR 0024 M3b.8): the
+	// plan, then the question, then the writer.
+	//
+	// Every run but --plan and --confirm, in a terminal or not and --yes
+	// alike, is refused first, before the reader's gate, any question and
+	// anything opened, where the record's writer may not make the plan's
+	// Google calls (googleAPIRefused; on the certificate route until M3b.9
+	// to M3b.11): no question is asked that its yes could not carry out.
+	// --plan and --confirm meet the same refusal at the plan's Google reads,
+	// having read the cluster as the reader.
+	//
+	// A run with no terminal and no --yes is refused before anything is
+	// opened. --yes opens the writer first, and reads once as it, before the
+	// builder image is resolved (ADR 0023 M2.5, A20-10 and A20-11): an
+	// instance this machine cannot write as is refused with nothing spent;
+	// its plan reads through it, and binds the uid its preflight read.
+	// --plan never opens it, --confirm right after the comparison (A23-23,
+	// A23-37), and an interactive run right after its yes (N1), its
+	// preflight compared with the plan's as --confirm's is; all three read
+	// through the reader, with no fallback to the writer (design §33,
+	// A33-21), but an interactive run on an instance with no reader route,
+	// which asks from a summary of the record and reads as the writer after
+	// the yes (askSummary).
+	if !planAnswer(mode) {
+		if err := googleAPIRefused(name, meta); err != nil {
+			return err
+		}
+	}
+	if mode == consentAsk && !isInteractive(env) {
+		job := buildCost(meta).OneOff[0]
+		return usagef(msgBuildCostYes, job.CPUMilli/1000, job.MemMiB)
+	}
+	// In a terminal, a writer this machine could not open is refused next
+	// (writerReadyHere), before the reader's gate, its reads, the summary
+	// and the question, on both interactive paths: one whose recorded
+	// endpoint, record or cluster-ca.crt the writer's open refuses, one on a
+	// route this machine does not open, and one whose key this machine does
+	// not hold, told by a stat. So no question is asked that its yes could
+	// not carry out for those reasons; a key present but unusable is found
+	// only when the writer opens, after the yes.
+	if mode == consentAsk && isInteractive(env) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
 	if err := requireGrantedReader(env.ConfigDir, meta, "build", mode); err != nil {
 		return err
 	}
-
-	// An interactive or --yes run opens the writer, and reads once as it,
-	// before the builder image is resolved and before anything is asked (ADR
-	// 0023 M2.5, A20-10 and A20-11): an instance this machine cannot write as
-	// is refused with nothing spent, and an endpoint that refuses the
-	// installer's key refuses it before anything is applied. Its plan reads
-	// through it, and binds the uid its preflight read. --plan never opens
-	// it, and --confirm right after the comparison (A23-23, A23-37); both
-	// read through the reader.
 	var cl jobWaiter
 	var rd buildPlanReader
 	var uid string
-	if mode == consentNone {
-		if cl, uid, err = openReadyAt(ctx, env, meta, c.newCluster); err != nil {
+	as := kube.Reader
+	switch {
+	case mode == consentYes:
+		if cl, uid, err = openReadyAt(ctx, env, meta, writerConsent(mode, true), c.newCluster); err != nil {
 			return err
 		}
-		rd = cl
-	} else if rd, err = c.newPlanReader(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}); err != nil {
-		return err
+		rd, as = cl, kube.Writer
+	case mode == consentAsk && askSummary(meta):
+		if cl, uid, err = c.summarized(ctx, env, meta); err != nil || cl == nil {
+			return err
+		}
+		rd, as = cl, kube.Writer
+	default:
+		if rd, err = c.newPlanReader(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}); err != nil {
+			return err
+		}
 	}
 
-	p, b, err := c.plan(ctx, env, meta, rd, mode, uid)
+	p, b, err := c.plan(ctx, env, meta, rd, as, uid)
 	if err != nil {
 		return err
 	}
-	switch mode {
-	case consentPlan:
+	switch {
+	case mode == consentPlan:
 		return printPlan(env, b, c.now())
-	case consentConfirm:
+	case mode == consentConfirm:
 		if err := confirmPlan(b, given); err != nil {
 			return err
 		}
 		// What the plan says, once, right after the comparison (A23-26).
 		printNotices(env.Err, b)
-		if cl, err = openConfirmed(ctx, env, meta, b, c.newCluster); err != nil {
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.newCluster); err != nil {
 			return err
 		}
+	case cl != nil:
+		// --yes, and the summary path, whose question was asked before the
+		// writer opened: the plan's notices, read as the writer, once.
+		printNotices(env.Err, b)
 	default:
 		ok, err := c.confirm(env, meta, p, b)
 		if err != nil {
@@ -407,6 +476,9 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 		if !ok {
 			fprintln(env.Err, "Aborted.")
 			return nil
+		}
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.newCluster); err != nil {
+			return err
 		}
 	}
 	deployment, builder, tag, destination := meta.Name, p.builder, p.tag, p.destination
@@ -511,11 +583,47 @@ func (c *buildCommand) confirm(env *Env, meta *config.InstanceMetadata, p prepar
 	if c.assumeYes {
 		return true, nil
 	}
+	return askBuild(env, meta, p.cost, p.destination)
+}
+
+// askBuild is the build's question, from its cost fact f and the reference
+// it pushes to: the Job's requests and deadline, and where it pushes.
+func askBuild(env *Env, meta *config.InstanceMetadata, f plan.CostFact, destination string) (bool, error) {
+	job := f.OneOff[0]
 	fprintf(env.Err, "Building inside %q runs a Job requesting %dm CPU and %dMi, bounded by a %d-minute deadline.\n",
 		meta.Name, job.CPUMilli, job.MemMiB, job.DeadlineS/60)
-	fprintf(env.Err, "It pushes to %s.\n", p.destination)
+	fprintf(env.Err, "It pushes to %s.\n", destination)
 	fprintf(env.Err, "The instance clones the repository itself; this machine never sees the source.\n")
 	return newPrompter(env.In, env.Err).yesNo("Build it?")
+}
+
+// summarized is an interactive build on an instance with no reader route
+// (ADR 0024 M3b.8, N1; askSummary). Run has refused a writer whose key
+// this machine does not hold before it, by a stat (writerReadyHere). It
+// prints what the build will do from the record and
+// the flags alone (saySummary): the build and its cost, neither the builder
+// image, the uids nor the push grant, which are read only after the yes,
+// and says so of the push grant (msgPushGrantAfterYes): its notice follows
+// the question here (A33-22, amended for build alone: build asks nothing
+// after its plan), and a grant found missing then does not stop the build.
+// It asks the build's question, and only after the yes opens the writer
+// (ConsentAnswered) and reads farcast-system's uid as it (openReadyAt),
+// returning both: Run computes the plan as the writer then. A no is no
+// error, and returns no writer, having opened and sent nothing.
+func (c *buildCommand) summarized(ctx context.Context, env *Env, meta *config.InstanceMetadata) (jobWaiter, string, error) {
+	tag, destination := c.destinationOf(meta)
+	cost := buildCost(meta)
+	saySummary(env, meta, []plan.Fact{c.buildFact(tag, destination), cost})
+	fprintln(env.Err, msgPushGrantAfterYes)
+	ok, err := askBuild(env, meta, cost, destination)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil, "", nil
+	}
+	return openReadyAt(ctx, env, meta, writerConsent(consentAsk, true), c.newCluster)
 }
 
 type buildResult struct {

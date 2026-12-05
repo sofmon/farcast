@@ -65,10 +65,11 @@ type storageDeployCommand struct {
 	newPinStore pinStoreOpener
 	// newPlanReader opens what the plan reads the pin, farcast-system's uid
 	// and the keyholder's ServiceAccount through under --plan and
-	// --confirm: the instance's reader (ADR 0023 M2.6, A23-20; M2.8,
-	// A33-18), openKeyholderPlanReader when unset, and never the writer. An
-	// interactive or --yes run reads through the pin store and the writer
-	// it opened instead (design §7.3).
+	// --confirm, and in a terminal (ADR 0024 M3b.8, N1): the instance's
+	// reader (ADR 0023 M2.6, A23-20; M2.8, A33-18), openKeyholderPlanReader
+	// when unset, and never the writer. A --yes run, and an interactive one
+	// on an instance with no reader route after its yes, read through the
+	// pin store and the writer they opened instead (design §7.3).
 	newPlanReader func(clusterRef) (keyholderPlanReader, error)
 	// openBucketGrants opens the instance's bucket IAM with the installer's
 	// key (A33-14): what the plan reads the keyholder's grant through, in
@@ -88,8 +89,9 @@ type keyholderPlanReader interface {
 	serviceAccountReader
 }
 
-// keyholderReader is an interactive or --yes run's plan reader: the pin
-// store it opened as the writer, and the writer itself for the account.
+// keyholderReader is the plan reader of a run that read as the writer
+// (--yes, and the summary path after its yes): the pin store it opened as
+// the writer, and the writer itself for the account.
 type keyholderReader struct {
 	pinPlanReader
 	serviceAccountReader
@@ -207,13 +209,22 @@ survives a single pod's OOM, one node's repair, a rollout and an eviction; it
 does not survive every node being replaced at once.
 
 It reads the key pin, decides the pin it writes and the image, and checks
-the instance's mTLS material before it asks anything: it reads the
+the instance's mTLS material before it asks anything with a reader route,
+and after the yes on an instance with none (install's record): it reads the
 keyholder's ServiceAccount farcast-system/datasphered, and, with the
 installer's key in every mode, the instance's recorded registry, the
 project's number, and the bucket's labels and IAM policy. It creates the
 bucket and keyring, ensures the registry, pushes and builds only once the
-deploy is confirmed. On an instance that records no registry, an
-interactive or --yes run ensures it first.
+deploy is confirmed. On an instance that records no registry, a --yes run
+ensures it first, and an interactive one before it asks with a reader
+route, and after the yes with none.
+
+` + askUsage + ` On an instance with no reader route the
+questions the plan decides, the build's and --grant-bucket's, are asked once
+the writer has read it.
+` + googleRouteUsage + `
+
+` + writerUsage + `
 
 The keyholder reads and writes the bucket under its own cloud identity:
 its ServiceAccount, named by the uid the API server gave it, since the
@@ -267,7 +278,7 @@ func (c *storageDeployCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.image, "datasphered-image", "", imageFlagUsage("keyholder", components.Datasphered))
 	fs.StringVar(&c.deployer.sourceDir, "source", "", "farcast checkout to build the keyholder's image from with this machine's Go; recorded as operator-built")
 	c.deployer.setEmbeddedFlag(fs)
-	c.deployer.setYesFlag(fs, "skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded")
+	c.deployer.setYesFlag(fs, "the writer's consent: skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded")
 	fs.BoolVar(&c.grantBucket, "grant-bucket", false, "apply the keyholder's bucket grant, by its ServiceAccount's uid, under --confirm or this terminal's question (never with --yes)")
 	c.deployer.consent.register(fs)
 }
@@ -276,13 +287,20 @@ func (c *storageDeployCommand) SetFlags(fs *flag.FlagSet) {
 const (
 	// msgKeyholderCostYes is the cost gate's refusal without a terminal:
 	// the keyholder's monthly cost, and its replicas.
-	msgKeyholderCostYes = "deploying the keyholder adds ~$%s/month of standing compute (%d replicas); pass --yes to confirm" + consentSuffix
+	msgKeyholderCostYes = msgKeyholderCostYesUnregistered + consentSuffix
+	// msgKeyholderCostYesUnregistered is that refusal on a record that
+	// names no registry (ADR 0024 M3b.8, keyholderCostUsage): it names
+	// --yes alone, since a plan of such a record is refused
+	// (msgNoRegistryRecorded), so consentSuffix's route could not work
+	// there, and --yes ensures the registry first.
+	msgKeyholderCostYesUnregistered = "deploying the keyholder adds ~$%s/month of standing compute (%d replicas); pass --yes to confirm"
 	// msgDeployBehindPin is the block of a keyring behind the pin.
 	msgDeployBehindPin = "%v. Deploying restarts every replica, and none of them could be unsealed from here afterwards, so nothing was deployed. " +
 		"Bring this keyring up to date ('farcast storage key import'), or deploy from the machine that rotated"
 	// msgDeployPinUnwritten is a pin the deploy could not write, or would
-	// not: the cause, and the command that writes it.
-	msgDeployPinUnwritten = "the key pin could not be written, so nothing was deployed: %w. %s re-arms it"
+	// not: the cause, and that storage key pin re-arms it, said by the
+	// writer's route (pinStep, ADR 0024 M3b.8).
+	msgDeployPinUnwritten = "the key pin could not be written, so nothing was deployed: %w. %s"
 	// msgStorageRecordChanged is --confirm's refusal of a record that
 	// changed while the deploy ran (A23-43): the instance, and what of it.
 	msgStorageRecordChanged = "instance %q's record changed while the command ran (its %s is not what the plan read); " +
@@ -296,7 +314,12 @@ const (
 	msgGrantBucketYes = "--grant-bucket cannot be run with --yes: it changes the IAM policy of instance %q's bucket; " +
 		"confirm it in a terminal, or review 'farcast storage deploy %s --plan --grant-bucket' and pass --confirm <digest>"
 	// msgGrantBucketTerminal is its refusal with no terminal and no answer.
-	msgGrantBucketTerminal = "--grant-bucket needs a terminal to confirm" + consentSuffix
+	msgGrantBucketTerminal = msgGrantBucketTerminalUnregistered + consentSuffix
+	// msgGrantBucketTerminalUnregistered is that refusal on a record that
+	// names no registry (ADR 0024 M3b.8, grantBucketTerminalUsage): it
+	// names the terminal alone, since a plan of such a record is refused
+	// (msgNoRegistryRecorded) and --yes never covers --grant-bucket.
+	msgGrantBucketTerminalUnregistered = "--grant-bucket needs a terminal to confirm"
 	// msgBucketGrantUnreadable is the block of --grant-bucket where the
 	// stored credential may not read the bucket's policy: the bucket.
 	msgBucketGrantUnreadable = "the stored credential may not read gs://%s's IAM policy, so --grant-bucket cannot apply the keyholder's grant; " +
@@ -355,7 +378,11 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	c.ensureDefaults()
 	// --grant-bucket changes a bucket's IAM policy, so --yes never covers it,
 	// and it needs --plan, --confirm or this terminal's own question: refused
-	// otherwise, before anything is read (A33-2, A33-24).
+	// otherwise (A33-2, A33-24). --yes is refused before anything is read.
+	// With no terminal the record alone is read first, locally and to no
+	// other end, as git-credential's step 4 reads it, so a record that names
+	// no registry is told of the terminal alone (grantBucketTerminalUsage,
+	// ADR 0024 M3b.8); nothing else is read, and no writer is opened.
 	if c.grantBucket {
 		switch {
 		case c.deployer.assumeYes:
@@ -364,8 +391,14 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 				shown = "<instance>"
 			}
 			return usagef(msgGrantBucketYes, shown, shown)
-		case mode == consentNone && !c.isInteractive(env):
-			return usagef(msgGrantBucketTerminal)
+		case mode == consentAsk && !c.isInteractive(env):
+			var rec *config.InstanceMetadata
+			if validateInstanceName(name) == nil {
+				if m, lerr := env.ConfigDir.LoadInstanceMetadata(name); lerr == nil && recordNamed(m, name) == nil {
+					rec = m
+				}
+			}
+			return grantBucketTerminalUsage(rec)
 		}
 	}
 	c.deployer.component = components.Datasphered
@@ -401,28 +434,66 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	// pin: from a keyring the pin already refuses, nothing here could unseal
 	// them afterwards.
 	//
-	// An interactive or --yes run reads it as the writer (ADR 0023 M2.5,
-	// A20-10): one writer serves the pin and the apply, opened here, before
-	// the cost is asked or anything is created or recorded, so an instance
-	// this machine cannot write as is refused with nothing changed, and no
-	// second open after the keyholder is recorded can fail. --plan and
-	// --confirm read it as the instance's reader, which must be one 'reader
-	// grant' has verified (A23-21): the writer is never opened for a plan,
-	// and under --confirm only after the comparison (A23-23).
+	// Who reads it, and when the writer opens (ADR 0024 M3b.8): the plan,
+	// then the question, then the writer. --plan and --confirm read it as
+	// the instance's reader, which must be one 'reader grant' has verified
+	// (A23-21): the writer is never opened for a plan, and under --confirm
+	// only after the comparison (A23-23). So does an interactive run (N1):
+	// its plan is printed and asked, then the writer opens, its preflight
+	// compared with the plan's and its read of the pin with the plan's, and
+	// the deploy writes what the plan decided. On an instance with no reader
+	// route it asks from a summary of the record instead, and reads as the
+	// writer after the yes (askSummary). One with no terminal is refused
+	// before anything is opened. A --yes run reads it as the writer (ADR
+	// 0023 M2.5, A20-10): one writer serves the pin and the apply, opened
+	// here, before anything is created or recorded, so an instance this
+	// machine cannot write as is refused with nothing changed.
+	//
+	// Every run but --plan and --confirm, in a terminal or not and --yes
+	// alike, is refused first, before the reader's gate, any question and
+	// anything opened, where the record's writer may not make the plan's
+	// Google calls (googleAPIRefused; on the certificate route until M3b.9
+	// to M3b.11): no question is asked that its yes could not carry out.
+	// --plan and --confirm meet the same refusal at the plan's Google reads,
+	// having read the cluster as the reader.
+	if !planAnswer(mode) {
+		if err := googleAPIRefused(name, meta); err != nil {
+			return err
+		}
+	}
+	// In a terminal, a writer this machine could not open is refused next
+	// (writerReadyHere), before the reader's gate, its reads, the summary
+	// and the question, on both interactive paths: one whose recorded
+	// endpoint, record or cluster-ca.crt the writer's open refuses, one on a
+	// route this machine does not open, and one whose key this machine does
+	// not hold, told by a stat. So no question is asked that its yes could
+	// not carry out for those reasons; a key present but unusable is found
+	// only when the writer opens, after the yes.
+	if mode == consentAsk && c.isInteractive(env) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
 	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
 	var cl clusterApplier
 	var ps pinStore
 	var rd keyholderPlanReader
-	if mode == consentNone {
-		ref.Identity = kube.Writer
-		if cl, err = c.deployer.newCluster(ref); err != nil {
-			return fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
-		}
-		if ps, err = c.pinStoreOf(ref, cl); err != nil {
-			return fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
+	as := kube.Reader
+	switch {
+	case mode == consentAsk && !c.isInteractive(env):
+		return keyholderCostUsage(meta, keyholderCost(meta))
+	case mode == consentYes:
+		ref.Identity, ref.Consent, as = kube.Writer, writerConsent(mode, true), kube.Writer
+		if cl, ps, err = c.openWriter(ref); err != nil {
+			return err
 		}
 		rd = keyholderReader{ps, cl}
-	} else {
+	case mode == consentAsk && askSummary(meta):
+		if cl, ps, err = c.summarized(env, meta); err != nil || cl == nil {
+			return err
+		}
+		rd, as = keyholderReader{ps, cl}, kube.Writer
+	default:
 		if err := requireGrantedReader(env.ConfigDir, meta, "storage deploy", mode); err != nil {
 			return err
 		}
@@ -434,11 +505,11 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 
 	// Only a run that can pass the cost gate ensures a registry the record
 	// does not name before its plan (A23-24's exception): one with no
-	// terminal and no --yes is refused, and writes nothing.
-	ensure := mode == consentNone && (c.deployer.assumeYes || c.isInteractive(env))
-	p, b, err := c.plan(ctx, env, meta, rd, mode, ensure)
+	// terminal and no --yes was refused above, and wrote nothing.
+	ensure := !planAnswer(mode)
+	p, b, err := c.plan(ctx, env, meta, rd, as, ensure)
 	if err != nil {
-		if mode == consentNone {
+		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
 		}
 		return err
@@ -462,30 +533,131 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	if err := p.image.say(env, c.deployer.embedded || mode == consentConfirm); err != nil {
 		return err
 	}
-	if mode == consentConfirm {
-		// The writer, after the comparison and before anything irreversible
-		// (A23-23): its preflight must read the cluster the plan read, and
-		// its read of the pin must find it where the plan did. No bucket,
-		// keyring, registry or image is touched before.
-		if cl, err = openConfirmed(ctx, env, meta, b, c.deployer.newCluster); err != nil {
+	planned := false
+	switch {
+	case mode == consentYes:
+		if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
 			return err
 		}
-		ref.Identity = kube.Writer
+	case cl != nil:
+		// The summary path, whose cost was asked before the writer opened:
+		// what is left to ask is asked from the real plan, the build's
+		// question and --grant-bucket's, with the uid the writer read. No
+		// plan was shown, so the pin is written as an interactive run
+		// always wrote it.
+		if proceed, err := c.remainingQuestions(env, p); err != nil || !proceed {
+			return err
+		}
+	default:
+		// --confirm, after the comparison, and an interactive run's plan,
+		// read as the reader and printed, after its questions: the writer,
+		// before anything irreversible (A23-23). Its preflight must read
+		// the cluster the plan read, and its read of the pin must find it
+		// where the plan did. No bucket, keyring, registry or image is
+		// touched before. The deploy writes the plan's pin, once.
+		if mode == consentAsk {
+			if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
+				return err
+			}
+		}
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.deployer.newCluster); err != nil {
+			return err
+		}
+		ref.Identity, ref.Consent = kube.Writer, writerConsent(mode, true)
 		if ps, err = c.pinStoreOf(ref, cl); err != nil {
 			return fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
 		}
 		if err := checkPlannedPin(ctx, ps, p.pin); err != nil {
-			return err
+			return inAskWords(mode, err)
 		}
-	} else if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
-		return err
+		planned = true
 	}
-	return c.deploy(ctx, env, meta, cl, ps, p, mode)
+	return c.deploy(ctx, env, meta, cl, ps, p, mode, planned)
+}
+
+// openWriter is the writer storage deploy reads and writes the pin and the
+// cluster through once it has a consent (ref.Consent): one writer for both
+// (A20-10), its refusals said as a pin not reached.
+func (c *storageDeployCommand) openWriter(ref clusterRef) (clusterApplier, pinStore, error) {
+	cl, err := c.deployer.newCluster(ref)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
+	}
+	ps, err := c.pinStoreOf(ref, cl)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
+	}
+	return cl, ps, nil
+}
+
+// summarized is an interactive deploy on an instance with no reader route
+// (ADR 0024 M3b.8, N1; askSummary). Run has refused a writer whose key
+// this machine does not hold before it, by a stat (writerReadyHere). It
+// prints what the deploy will do from the record and
+// the local files alone (saySummary), in plan's order: its cost; the bucket
+// a first deploy creates, under its placeholder name; the keyholder's leaf
+// it mints; the instance's keyring it mints, on a first deploy where this
+// machine holds no keys.yaml (a stat, as plan decides it); and a restart of
+// the replicas a deployed keyholder runs. Neither the pin, the uids, the
+// registry, the image nor the bucket grant, which are read only after the
+// yes. It asks the cost question, and only after the yes opens the writer
+// (ConsentAnswered) and the pin through it, returning both: Run computes
+// the plan as the writer then, and refuses a block found there with nothing
+// written. A no is no error, and returns no writer, having opened and sent
+// nothing.
+func (c *storageDeployCommand) summarized(env *Env, meta *config.InstanceMetadata) (clusterApplier, pinStore, error) {
+	name := meta.Name
+	cost := keyholderCost(meta)
+	facts := []plan.Fact{cost}
+	mintsStorage := meta.Storage == nil || meta.Storage.Bucket == ""
+	if mintsStorage {
+		facts = append(facts, plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudStorage, Action: plan.CloudCreateBucket, Target: placeholderBucket(name)})
+	}
+	facts = append(facts, plan.MintFact{Type: plan.TypeMint, What: plan.MintKeyholderLeaf, Subject: identity.KeyholderServerName(name)})
+	if mintsStorage {
+		exists, err := instanceKeyringExists(env, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !exists {
+			facts = append(facts, plan.MintFact{Type: plan.TypeMint, What: plan.MintKeyring, Subject: name})
+		}
+	}
+	if meta.Keyholder != nil && meta.Keyholder.Deployed {
+		facts = append(facts, plan.RestartFact{Type: plan.TypeRestart, Component: components.Datasphered.Name, Because: plan.RestartBecause})
+	}
+	saySummary(env, meta, facts)
+	ok, err := c.confirmCost(env, meta, cost)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil, nil, nil
+	}
+	return c.openWriter(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(consentAsk, true)})
+}
+
+// remainingQuestions are the questions the summary path asks once the
+// writer's plan is made (ADR 0024 M3b.8): the build's, when the image is
+// built from source, and --grant-bucket's, from the grant the writer read.
+// The cost was asked before (summarized). A declined grant is no error, as
+// in consented; a declined build is.
+func (c *storageDeployCommand) remainingQuestions(env *Env, p preparedStorageDeploy) (bool, error) {
+	if err := c.deployer.buildConsent(env, p.image); err != nil {
+		return false, err
+	}
+	return c.grantQuestion(env, p)
 }
 
 // deploy executes the plan's decisions, after consent or, under --confirm,
-// after the comparison and the writer's checks (A23-43, A33-26), in this
-// order in every mode:
+// after the comparison and the writer's checks (A23-43, A33-26). planned is
+// a plan read as the reader and then consented to, by --confirm or by an
+// interactive run's yes (ADR 0024 M3b.8): its record is checked again after
+// the mint (sameRecord), and its pin written once, as it decided (pinOnce);
+// a plan the writer read, under --yes or on the summary path, writes the pin
+// as an interactive run always wrote it (pinOnDeploy). In this order in
+// every mode:
 //
 //  1. the bucket and the keyring, minted and then read back;
 //  2. the Namespace and the keyholder's ServiceAccount, applied (2a); the
@@ -502,8 +674,13 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 //
 // Every refusal from 2a on says what was written before it (writtenSoFar).
 func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *config.InstanceMetadata, cl clusterApplier, ps pinStore,
-	p preparedStorageDeploy, m consentMode) error {
+	p preparedStorageDeploy, m consentMode, planned bool) error {
 	name := meta.Name
+	// What changed after the plan is refused in the words of who was shown
+	// it (answeredIn): a plan the writer read, on the summary path, was
+	// shown to no one, and is refused as --yes's is. m is used for nothing
+	// else here.
+	m = answeredIn(m, planned)
 	var written []string
 	// refused is a refusal from 2a on, with the clause of what was written;
 	// stopped is an apply's own failure, whose stream may be part-applied.
@@ -539,8 +716,8 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 		if err != nil {
 			return fmt.Errorf("re-read instance %q after creating its storage: %w", name, err)
 		}
-		if m == consentConfirm {
-			if err := p.sameRecord(name, fresh); err != nil {
+		if planned {
+			if err := p.sameRecord(name, fresh, m); err != nil {
 				return err
 			}
 		}
@@ -564,7 +741,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 
 	// 2b. Its uid, as the writer: a plan that bound one requires it still,
 	// and one that bound the placeholder adopts it (A33-19).
-	uid, err := readServiceAccountUID(ctx, cl, consentNone, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
+	uid, err := readServiceAccountUID(ctx, cl, kube.Writer, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
 	switch {
 	case err != nil:
 		return refused(err)
@@ -645,22 +822,23 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	// Before the replicas exist, and always: TechnoCore may create ConfigMaps
 	// in this namespace, so the pin is this machine's only if this machine
 	// created it. No apply touches it afterwards — an apply is
-	// last-writer-wins, and could move it backwards. Under --confirm the
-	// plan's pin is written once, at the version the plan read (A23-42).
+	// last-writer-wins, and could move it backwards. Under --confirm, and
+	// after an interactive run's yes to a plan it showed (ADR 0024 M3b.8),
+	// the plan's pin is written once, at the version the plan read (A23-42).
 	var pinned pinWrite
-	if m == consentConfirm {
+	if planned {
 		if pinned, err = pinOnce(ctx, ps, p.pin); err != nil {
 			if kindOf(err) == kindPlanChanged {
-				return refused(err)
+				return refused(inAskWords(m, err))
 			}
-			return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinRemedy(name)))
+			return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it")))
 		}
 	} else if pinned, err = pinOnDeploy(ctx, ps, env, name); err != nil {
 		var behind *pinBehind
 		if errors.As(err, &behind) {
 			return refused(fmt.Errorf("%v; nothing was deployed", behind))
 		}
-		return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinRemedy(name)))
+		return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it")))
 	}
 	if pinned.Changed {
 		written = append(written, "the key pin was written")
@@ -798,17 +976,18 @@ func writtenSoFar(written []string, stopped bool) string {
 }
 
 // withWritten is err with clause, the one writtenSoFar made: before the
-// closing "run the same command with --plan…" of a plan_changed refusal,
-// and at its end otherwise. err's kind and chain are kept, so whose refusal
+// closing "run the same command with --plan…" of a plan_changed refusal, or
+// an interactive run's "run the command again…" (msgAskAgain, ADR 0024
+// M3b.8), and at its end otherwise. err's kind and chain are kept, so whose refusal
 // it was is still found.
 func withWritten(err error, clause string) error {
 	msg := err.Error()
-	if base, ok := strings.CutSuffix(msg, "; "+msgPlanAgain); ok {
-		msg = base + "; " + clause + "; " + msgPlanAgain
-	} else {
-		msg += "; " + clause
+	for _, tail := range []string{msgPlanAgain, msgAskAgain} {
+		if base, ok := strings.CutSuffix(msg, "; "+tail); ok {
+			return &writtenError{msg: base + "; " + clause + "; " + tail, err: err}
+		}
 	}
-	return &writtenError{msg: msg, err: err}
+	return &writtenError{msg: msg + "; " + clause, err: err}
 }
 
 // writtenError is an error with what was written before it.
@@ -888,8 +1067,10 @@ func (p preparedStorageDeploy) refusal(env *Env, embedded bool, err error) error
 // the plan read, its bucket is the one the plan rendered (or, for the bucket
 // the plan said it would create, one), and its storage provider and location
 // are the planned ones. Otherwise the command refuses, plan_changed, having
-// written nothing but the bucket and the keyring.
-func (p preparedStorageDeploy) sameRecord(name string, fresh *config.InstanceMetadata) error {
+// written nothing but the bucket and the keyring. An interactive run that
+// showed its plan checks it too (ADR 0024 M3b.8), and m says in whose words
+// it refuses (changedAfterPlan).
+func (p preparedStorageDeploy) sameRecord(name string, fresh *config.InstanceMetadata, m consentMode) error {
 	if err := recordNamed(fresh, name); err != nil {
 		return err
 	}
@@ -910,7 +1091,7 @@ func (p preparedStorageDeploy) sameRecord(name string, fresh *config.InstanceMet
 	default:
 		return nil
 	}
-	return changedAfterPlan(consentConfirm, fmt.Sprintf(msgStorageRecordChanged, name, what))
+	return changedAfterPlan(m, fmt.Sprintf(msgStorageRecordChanged, name, what))
 }
 
 // placeholderBucket is the bucket a first deploy's plan renders and names
@@ -928,9 +1109,10 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 
 // plan is storage deploy's plan (design §9.4, A23-43, A33-25). It reads the
 // key pin, then farcast-system's uid, which it binds as its target, through
-// rd — the reader under --plan and --confirm, its errors the reader's
-// (planRead), and in an interactive or --yes run the writer's pin store and
-// the writer — and the keyring's key ids. It decides the pin the deploy
+// rd — the reader under --plan, --confirm and in a terminal, its errors the
+// reader's (planRead), and under --yes and on the summary path after its
+// yes the writer's pin store and the writer (ADR 0024 M3b.8) — and the
+// keyring's key ids. It decides the pin the deploy
 // writes (decidePin, or the empty pin with no keyring here): a keyring
 // behind the pin blocks it, as does a pin that refuses the keyring itself or
 // that no replica could read, and nothing more is read, Google included
@@ -958,7 +1140,7 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // that names no registry is first given one (A23-24's exception), after the
 // pin, the uid, the blocks and the mTLS check. It reads no terminal and, but
 // for that ensure, writes nothing.
-func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, m consentMode, ensure bool) (preparedStorageDeploy, plan.Bound, error) {
+func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity, ensure bool) (preparedStorageDeploy, plan.Bound, error) {
 	name := meta.Name
 	var p preparedStorageDeploy
 	if meta.Keyholder != nil {
@@ -966,11 +1148,11 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	}
 	cur, present, rv, invalid, err := readPin(ctx, rd)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("%w; nothing was deployed", err), meta)
+		return p, plan.Bound{}, planRead(as, fmt.Errorf("%w; nothing was deployed", err), meta)
 	}
 	uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 	if err != nil {
-		return p, plan.Bound{}, planRead(m, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
+		return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("storage deploy", meta, "reader", uid)
 	b.Options = sortedOptions(append(c.deployer.imageOptions(), plan.Option{Flag: "grant-bucket", Value: strconv.FormatBool(c.grantBucket)}))
@@ -982,7 +1164,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	p.mintsStorage = meta.Storage == nil || meta.Storage.Bucket == ""
 	mintsKeyring := false
 	if p.mintsStorage {
-		exists, err := env.ConfigDir.InstanceKeyringExists(name)
+		exists, err := instanceKeyringExists(env, name)
 		if err != nil {
 			return p, plan.Bound{}, err
 		}
@@ -996,7 +1178,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 		} else {
 			k, err := datasphere.ParseKeyring(raw)
 			if err != nil {
-				return p, plan.Bound{}, fmt.Errorf(msgDeployPinUnwritten, err, pinRemedy(name))
+				return p, plan.Bound{}, fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it"))
 			}
 			lists = kekLists(k)
 		}
@@ -1012,7 +1194,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 		b.Blocked = []plan.Block{blockOf(fmt.Errorf(msgDeployBehindPin, behind))}
 		return p, b, nil
 	case err != nil:
-		b.Blocked = []plan.Block{blockOf(fmt.Errorf(msgDeployPinUnwritten, err, pinRemedy(name)))}
+		b.Blocked = []plan.Block{blockOf(fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it")))}
 		return p, b, nil
 	}
 
@@ -1026,7 +1208,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	}
 	// The keyholder's ServiceAccount, before any Google read (A33-25 step 1):
 	// its uid, which the grant names, or "" when this deploy creates it.
-	accountUID, err := readServiceAccountUID(ctx, rd, m, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
+	accountUID, err := readServiceAccountUID(ctx, rd, as, meta, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, plan.GrantBucket)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -1125,7 +1307,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 		facts = append(facts, noticeFact(line))
 	}
 	b.Facts = append(facts, sourceNotices(p.image)...)
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // readBucketGrant is the plan's read of the keyholder's bucket grant
@@ -1228,10 +1410,17 @@ func (c *storageDeployCommand) consented(env *Env, meta *config.InstanceMetadata
 	if err := c.deployer.buildConsent(env, p.image); err != nil {
 		return false, err
 	}
+	return c.grantQuestion(env, p)
+}
+
+// grantQuestion is --grant-bucket's own question, when the plan's grant
+// writes the bucket's policy (A33-24); true with nothing asked otherwise. A
+// declined grant prints "Aborted." and is no error.
+func (c *storageDeployCommand) grantQuestion(env *Env, p preparedStorageDeploy) (bool, error) {
 	if !p.grant.writes() {
 		return true, nil
 	}
-	ok, err = newPrompter(env.In, env.Err).yesNo(p.grant.question(p.mintsStorage))
+	ok, err := newPrompter(env.In, env.Err).yesNo(p.grant.question(p.mintsStorage))
 	if err != nil {
 		return false, err
 	}
@@ -1272,16 +1461,50 @@ func keyholderCostQuestion(name string, f plan.CostFact) string {
 
 // confirmCost is storage deploy's cost gate, asked from the plan's cost fact
 // f. --yes proceeds; a session with no terminal and no --yes is a usage
-// error, which names the plan's route.
+// error (keyholderCostUsage), which names the plan's route on a record that
+// names a registry and --yes alone on one that names none. Run refuses such
+// a run first, before anything is opened, from the same function; this is
+// the same refusal, in the same words.
 func (c *storageDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, f plan.CostFact) (bool, error) {
 	if c.deployer.assumeYes {
 		return true, nil
 	}
 	if !c.isInteractive(env) {
-		return false, usagef(msgKeyholderCostYes, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas)
+		return false, keyholderCostUsage(meta, f)
 	}
 	fprintln(env.Err, keyholderCostQuestion(meta.Name, f))
 	return newPrompter(env.In, env.Err).yesNo("Deploy it?")
+}
+
+// grantBucketTerminalUsage is --grant-bucket's usage error without a
+// terminal and without an answer, from the record as it loaded (nil for one
+// that does not load, or that recordNamed refuses). On a record that names
+// no registry (registryPrefix(meta) == "") it names the terminal alone
+// (msgGrantBucketTerminalUnregistered; ADR 0024 M3b.8): a plan of that
+// record is refused, and --yes never covers --grant-bucket, so neither
+// route is offered. Otherwise it is msgGrantBucketTerminal. It is a
+// function, not a method of storage deploy, as keyholderCostUsage is.
+func grantBucketTerminalUsage(meta *config.InstanceMetadata) error {
+	if meta != nil && registryPrefix(meta) == "" {
+		return usagef(msgGrantBucketTerminalUnregistered)
+	}
+	return usagef(msgGrantBucketTerminal)
+}
+
+// keyholderCostUsage is the cost gate's usage error without a terminal and
+// without --yes, from the cost fact f. On a record that names no registry
+// (registryPrefix(meta) == "") it names --yes alone
+// (msgKeyholderCostYesUnregistered; ADR 0024 M3b.8), as connect's
+// unansweredConnect does: a plan of that record is refused, so the plan's
+// route is not offered. It is a function, not a method of storage deploy,
+// so TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
+// asks consentSuffix of a method's refusal, leaves it to the tests that pin
+// it.
+func keyholderCostUsage(meta *config.InstanceMetadata, f plan.CostFact) error {
+	if registryPrefix(meta) == "" {
+		return usagef(msgKeyholderCostYesUnregistered, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas)
+	}
+	return usagef(msgKeyholderCostYes, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas)
 }
 
 // What a deploy reports of the bucket grant (A33-28).

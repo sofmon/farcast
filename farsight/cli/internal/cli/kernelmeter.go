@@ -39,7 +39,7 @@ func (*kernelMeterCommand) Synopsis() string {
 
 func (*kernelMeterCommand) Usage() string {
 	return strings.TrimSpace(`
-Usage: farcast kernel meter <instance> [namespace...] [--remove] [--plan | --confirm <digest>]
+Usage: farcast kernel meter <instance> [namespace...] [--remove] [-y] [--plan | --confirm <digest>]
 
 With no namespace, report what the kernel is metering.
 
@@ -71,13 +71,39 @@ what it would print, with the plan's digest. It reads no cluster.
 having written nothing, if anything the plan binds has changed since. Both
 need namespaces: with none, the command only reports.
 
-The command asks nothing, so --yes is unused. It is accepted so scripts can
-pass it uniformly, except beside --plan or --confirm, which are answers too.`)
+In a terminal it asks before it changes anything, and opens the instance's
+writer only after the yes. --yes is the writer's consent, given up front: a
+script or a scheduled run passes it, or --plan and then --confirm <digest>.
+With neither a terminal nor an answer it is refused. A report, and a request
+to meter only namespaces already metered, ask nothing and need no answer;
+--remove always writes the list and asks, even when it stops metering none
+of the namespaces it names.
+
+The writer applies as the route the instance's record names: on fallback 3
+the installer's key in credentials.yaml (the key 'farcast install
+--credentials' stored); on the certificate route this machine's writer
+certificate, an mTLS exchange at Google's STS and then generateAccessToken
+as the writer's account. Opening it on the certificate route may renew its
+leaf on this machine.`)
 }
 
-// yesUnusedUsage is the help of the --yes that kernel meter and kernel
-// confirm accept and never read: they ask nothing (A23-9).
-const yesUnusedUsage = "unused; accepted so scripts can pass it uniformly, except beside --plan or --confirm"
+// The texts of kernel meter's question (ADR 0024 M3b.8): the writer opens
+// only after a consent, and kernel meter asked none before.
+const (
+	// msgKernelMeterYes is the refusal with no terminal and no answer.
+	msgKernelMeterYes = "'farcast kernel meter' needs a terminal to confirm, or --yes" + consentSuffix
+	// msgMeterQuestion and msgUnmeterQuestion are the question, phrased
+	// from the plan: the namespaces it starts metering, or, with --remove,
+	// stops metering, joined by ", ", and the instance; msgMeterBindsReader
+	// ends the first when the plan binds the reader beside the kernel, which
+	// it does in those namespaces alone. msgUnmeterNoneQuestion is --remove's
+	// question when the instance meters none of the namespaces given: the
+	// instance, and those namespaces.
+	msgMeterQuestion       = "Meter namespace(s) %s on instance %q%s?"
+	msgUnmeterQuestion     = "Stop metering namespace(s) %s on instance %q?"
+	msgMeterBindsReader    = " and bind its reader there"
+	msgUnmeterNoneQuestion = "Instance %q meters none of %s; write its metered list again, unchanged?"
+)
 
 // The texts of kernel meter's plan (A23-8, A23-39).
 const (
@@ -97,7 +123,7 @@ const (
 
 func (c *kernelMeterCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.remove, "remove", false, "stop metering the named namespaces")
-	c.deployer.setYesFlag(fs, yesUnusedUsage)
+	c.deployer.setYesFlag(fs, "the writer's consent: skip the question, as a script or a scheduled run does")
 	c.deployer.consent.register(fs)
 }
 
@@ -112,7 +138,7 @@ func (c *kernelMeterCommand) Run(ctx context.Context, env *Env, args []string) (
 	if err != nil {
 		return err
 	}
-	if mode != consentNone && len(args) == 1 {
+	if planAnswer(mode) && len(args) == 1 {
 		return usagef(msgMeterPlanNeedsNamespaces)
 	}
 	name := args[0]
@@ -171,13 +197,36 @@ func (c *kernelMeterCommand) Run(ctx context.Context, env *Env, args []string) (
 	if p.noop {
 		return env.Printer.Print(meterResult{Instance: name, Metered: p.next})
 	}
+	// A writer this machine could not open is refused in the words its open
+	// would give (writerReadyHere: the recorded endpoint, the record and
+	// cluster-ca.crt as the writer's open checks them, the writer's route,
+	// and, by a stat, its key), before the question and before anything is
+	// opened (ADR 0024 M3b.8): its yes could not be carried out. The report
+	// and the no-op above open no writer, and are not refused.
+	if !planAnswer(mode) {
+		if err := writerReadyHere(env, meta); err != nil {
+			return err
+		}
+	}
+	// The question, from the plan, before anything of the writer is opened
+	// (ADR 0024 M3b.8). --yes and --confirm are their own answers.
+	if mode == consentAsk {
+		ok, err := c.ask(env, name, p, requested)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return nil
+		}
+	}
 
-	// The writer is opened before the record changes (ADR 0023 M2.5,
-	// A20-10): opening sends nothing, so an instance this machine cannot
-	// write as is refused with its record as it was, and never left naming
-	// namespaces the cluster was not told to meter. Under --confirm it opens
-	// only after the comparison.
-	cl, err := c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err})
+	// The writer is opened only after the consent, and before the record
+	// changes (ADR 0023 M2.5, A20-10): opening sends nothing, so an instance
+	// this machine cannot write as is refused with its record as it was, and
+	// never left naming namespaces the cluster was not told to meter. Under
+	// --confirm it opens only after the comparison.
+	cl, err := c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(mode, true)})
 	if err != nil {
 		return err
 	}
@@ -207,6 +256,33 @@ func (c *kernelMeterCommand) Run(ctx context.Context, env *Env, args []string) (
 		ReaderBindingMayStay: c.remove && meta.Reader != nil,
 		Reader:               p.reader, ReaderBindings: readerBindingsFor(p.reader, p.added),
 	})
+}
+
+// ask is kernel meter's question in a terminal (ADR 0024 M3b.8), phrased
+// from the plan p: the namespaces it starts metering (p.added), never one
+// requested that is metered already, and whether it binds the reader in
+// them (p.reader); with --remove, the namespaces it stops metering, never
+// one requested that is not metered, or, when it stops metering none of
+// those requested, that it writes the list unchanged
+// (msgUnmeterNoneQuestion). With no terminal it is msgKernelMeterYes.
+func (c *kernelMeterCommand) ask(env *Env, name string, p preparedKernelMeter, requested []string) (bool, error) {
+	if !isInteractive(env) {
+		return false, usagef(msgKernelMeterYes)
+	}
+	var question string
+	switch removed := removedFrom(p.previous, p.next); {
+	case !c.remove:
+		binds := ""
+		if p.reader != "" {
+			binds = msgMeterBindsReader
+		}
+		question = fmt.Sprintf(msgMeterQuestion, strings.Join(p.added, ", "), name, binds)
+	case len(removed) > 0:
+		question = fmt.Sprintf(msgUnmeterQuestion, strings.Join(removed, ", "), name)
+	default:
+		question = fmt.Sprintf(msgUnmeterNoneQuestion, name, strings.Join(requested, ", "))
+	}
+	return newPrompter(env.In, env.Err).yesNo(question)
 }
 
 // preparedKernelMeter is every decision kernel meter executes, made once by
@@ -252,7 +328,7 @@ func (c *kernelMeterCommand) plan(_ context.Context, env *Env, meta *config.Inst
 		already := fmt.Sprintf(msgAlreadyMetering, joined)
 		p.printed = []string{already}
 		b.Facts = []plan.Fact{meter, noticeFact(already)}
-		return p, b, nil
+		return p, withIdentityRoute(b, meta), nil
 	}
 
 	// The reader is bound beside the kernel in each namespace metered from
@@ -284,7 +360,7 @@ func (c *kernelMeterCommand) plan(_ context.Context, env *Env, meta *config.Inst
 		b.Facts = append(b.Facts, noticeFact(warning))
 		p.printed = append(p.printed, warning)
 	}
-	return p, b, nil
+	return p, withIdentityRoute(b, meta), nil
 }
 
 // meterManifest is one apply stream: a RoleBinding for each newly metered

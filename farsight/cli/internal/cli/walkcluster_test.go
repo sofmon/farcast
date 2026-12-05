@@ -139,7 +139,10 @@ func (w *walk) target() walkTarget {
 	tg := walkTarget{scrub: sc}
 	switch id := os.Getenv("FARCAST_WALK_IDENTITY"); id {
 	case "writer", "reader":
-		r := clusterRef{Dir: w.env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: io.Discard}
+		// The walk's operator chose the writer by FARCAST_WALK_IDENTITY, an
+		// answer given on the command line, as --yes is (ADR 0024 M3b.8):
+		// the probe opens it with that consent.
+		r := clusterRef{Dir: w.env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: io.Discard, Consent: writerConsent(consentYes, true)}
 		if id == "reader" {
 			r.Identity, r.Verifying = kube.Reader, true
 		}

@@ -8,7 +8,8 @@ package plan
 // time a string written by Time.
 //
 // M2.7 added MigrateFact (A30-12), which M2.9a removed; M2.8 added GrantFact
-// (design §33, A33-11) and GitCredentialFact (A33-29).
+// (design §33, A33-11) and GitCredentialFact (A33-29); ADR 0024 M3b.8 added
+// IdentityRouteFact.
 
 // The type words, one per fact type.
 const (
@@ -31,6 +32,7 @@ const (
 	TypeNotice           = "notice"
 	TypeGrant            = "grant"
 	TypeGitCredential    = "git_credential"
+	TypeIdentityRoute    = "identity_route"
 )
 
 // ------------------------------------------------------------------ cost
@@ -559,3 +561,19 @@ const (
 	GitCredentialSet = "set"
 	GitCredentialRm  = "rm"
 )
+
+// ------------------------------------------------------------------ identity_route
+
+// IdentityRouteFact is the route the command's writer opens on (ADR 0024
+// M3b.8, S10d): the writer's route as the instance's record names it, a
+// config.Route word ("certificate", "google_made_key", and so on, "none" for
+// a record that names no writer). It names the writer alone, since the
+// consent a plan gives is to the writer; the reader's route is in the
+// read documents from M3b.12. A record edited to another route changes the
+// digest.
+type IdentityRouteFact struct {
+	Type   string `json:"type"`
+	Writer string `json:"writer"`
+}
+
+func (IdentityRouteFact) FactType() string { return TypeIdentityRoute }

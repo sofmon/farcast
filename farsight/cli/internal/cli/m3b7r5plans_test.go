@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
@@ -30,11 +33,12 @@ import (
 // installer's key (the registry, the project number and the IAM policies)
 // refuse there, with the M3b.9 text, having read the cluster, and nothing
 // reaches the provider, the registry or the bucket's IAM; storage key pin's
-// and rotate's plans complete, and their --confirm stops at the writer,
-// which on the certificate route opens from M3b.8, with nothing of the
-// writer's opened. With the reader on the certificate route and the writer
-// on any route but the Google-made-key route (Q1), the plans that read
-// Google refuse there too, in that route's words.
+// and rotate's plans complete, and their --confirm opens the writer only
+// after the comparison, with --confirm's consent (ADR 0024 M3b.8), and
+// writes as the federated writer.
+// With the reader on the certificate route and the writer on any route but
+// the Google-made-key route (Q1), the plans that read Google refuse there
+// too, in that route's words.
 //
 // The remedies a plan names that open the writer (round 3's P-b and P-c)
 // are held here too: a plan's refusal of a reader that may not read a
@@ -43,14 +47,40 @@ import (
 // meter's warning that no reader binding is added (meteredReaderNote). Each
 // names 'reader grant' or 'kernel meter' as a step to run only where this
 // machine opens the writer, on the Google-made-key route, and otherwise says
-// what the command does and when the writer opens (writerStep).
+// what the command does and when the writer opens (writerStep); run's block
+// is reached only on the Google-made-key route since ADR 0024 M3b.8.
 
-// The certificate route's refusals these plans meet, as farcast prints them
+// The certificate route's refusal these plans meet, as farcast prints it
 // for writeName.
-const (
-	r5GoogleFromM3b9 = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
-	r5WriterFromM3b8 = `instance "atlas"'s writer on the certificate route opens from M3b.8`
-)
+const r5GoogleFromM3b9 = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
+
+// r5ReadThenTheWriter fails t unless run read the cluster as the reader
+// first, its keys opened once for a plan after a stat of its state, and
+// then, only after that, opened the writer's keys once, with --confirm's
+// consent, and called the cluster as the federated writer alone (ADR 0024
+// M3b.8): the reader's exchange and impersonation, then the writer's, one
+// of each, each role's leaf at its own audience impersonating its own
+// account, and no request of the writer's before the reader's last.
+func r5ReadThenTheWriter(t *testing.T, what string, fx r5Fixture, run r5PlanRun) {
+	t.Helper()
+	want := append(append(r5StateCalls(), r5Calls(purposePlan)...),
+		identityCall{Op: "Open", Role: kube.Writer, Purpose: purposeWrite},
+		identityCall{Op: "OpenForWrite", Role: kube.Writer, Purpose: purposeWrite, Consent: devicekey.ConsentConfirmed})
+	if !slices.Equal(run.calls, want) {
+		t.Errorf("%s: the identity store saw %+v; want %+v", what, run.calls, want)
+	}
+	first := slices.IndexFunc(run.cluster, func(r kubetest.Request) bool { return r.As != "reader" })
+	if first <= 0 {
+		t.Errorf("%s sent the cluster %d requests, the reader's first and then the writer's at %d; want the reader's, then the writer's", what, len(run.cluster), first)
+	} else {
+		for _, r := range run.cluster[first:] {
+			if r.As != fedWriterLabel {
+				t.Errorf("%s: %s %s after the reader's as an account other than the federated writer's", what, r.Method, r.Path)
+			}
+		}
+	}
+	m3b8dFederatedRoles(t, what, fx.cert, run.fed, []kube.Identity{kube.Reader, kube.Writer})
+}
 
 // r5WriteRecord is what writeInstance records beside the reader, for
 // meta: a registry, a kernel metering farcast-system and a cost limit,
@@ -249,15 +279,21 @@ func r5NothingToGoogle(t *testing.T, row planCommand, fx r5Fixture, reads []stri
 
 // r5RealPinWriter sets a storage key pin's or rotate's pin store to the
 // writer farcast opens, openPinStore (openWriter), in place of the row's
-// counting refusal: on the certificate route openRole refuses it, from
-// M3b.8, before anything of the writer's is opened.
-func r5RealPinWriter(t *testing.T) func(Command) {
+// counting refusal: on the certificate route openRole opens it after the
+// comparison, with --confirm's consent (ADR 0024 M3b.8). Its keyholder is
+// a fake whose replicas are serving, each open counted on the row's fakes,
+// so the hand-over, over FatLine's tunnel, completes.
+func r5RealPinWriter(t *testing.T, f *planFakes) func(Command) {
+	keyholder := func(ctx context.Context, env *Env, name string) (sealStateClient, func(), error) {
+		f.keyholders++
+		return openerFor(&fakeStateKeyholder{phase: "unsealed"})(ctx, env, name)
+	}
 	return func(cmd Command) {
 		switch c := cmd.(type) {
 		case *keyPinCommand:
-			c.newPinStore = openPinStore
+			c.newPinStore, c.newKeyholder = openPinStore, keyholder
 		case *keyRotateCommand:
-			c.newPinStore = openPinStore
+			c.newPinStore, c.newKeyholder = openPinStore, keyholder
 		default:
 			t.Fatalf("%T has no pin store", cmd)
 		}
@@ -279,16 +315,19 @@ func r5RealPinWriter(t *testing.T) func(Command) {
 //     bucket's IAM, credentials.yaml is never read, and the writer's seam is
 //     never asked for.
 //   - storage key pin and storage key rotate with a keyholder read no Google:
-//     --plan prints the plan, and --confirm of its digest computes it again,
-//     compares, and stops at the writer, which openRole refuses from M3b.8
-//     before anything of the writer's is opened.
+//     --plan prints the plan, with identity/writer/ at mode 000, and
+//     --confirm of its digest, the writer's keys readable again, computes it
+//     again as the reader, compares, and only then opens the writer, with
+//     --confirm's consent (ADR 0024 M3b.8), and writes as the federated
+//     writer, its leaf exchanged at the writer's audience; the keyholder is
+//     reached over FatLine's tunnel, for the hand-over.
 //   - run's deploy plan is printed by --confirm with the fetch plan's digest
 //     and computed by --confirm of any other: its fetch plan, under --plan,
-//     opens nothing and reads no cluster; --confirm of another digest reads
-//     the fetch Job and computes the deploy plan as the reader, then refuses
-//     with the M3b.9 text at the push grant; and --confirm of the fetch
-//     plan's digest reads as the reader, then stops at the writer, from
-//     M3b.8, before the fetch Job is applied.
+//     opens nothing and reads no cluster; and since its deploy plan would
+//     need the installer's key at the push grant, --confirm of either digest
+//     is refused in the M3b.9 text first (ADR 0024 M3b.8), before the reader
+//     or the writer is opened, before the fetch Job a deploy digest names is
+//     read and before the fetch Job, which bills, is applied.
 func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, shape string
@@ -321,15 +360,29 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 					t.Fatalf("%s --plan refused (kind %s)", row, kindOf(classified(planned.err)))
 				}
 				digest := r5Digest(t, row.String()+" --plan", planned.out)
-				confirmed := r5RunPlan(t, fx, row, r5RealPinWriter(t), "--confirm", digest)
-				r5ReadAsTheReader(t, row.String()+" --confirm", fx, confirmed)
-				if confirmed.err == nil || confirmed.err.Error() != "the key pin could not be reached: "+r5WriterFromM3b8 ||
-					kindOf(classified(confirmed.err)) != kindCredentialMissing {
-					t.Errorf("%s --confirm of its plan's digest was not refused at the writer, from M3b.8 (kind %s)", row, kindOf(classified(confirmed.err)))
+				if err := os.Chmod(filepath.Join(fx.cert.Dir, "writer"), 0o700); err != nil {
+					t.Fatal("identity/writer/ could not be made readable again")
 				}
-				if len(confirmed.out) != 0 {
-					t.Errorf("%s --confirm printed %d bytes", row, len(confirmed.out))
+				confirmed := r5RunPlan(t, fx, row, r5RealPinWriter(t, row.fakes), "--confirm", digest)
+				if confirmed.err != nil {
+					t.Fatalf("%s --confirm of its plan's digest failed (kind %s)", row, kindOf(classified(confirmed.err)))
 				}
+				r5ReadThenTheWriter(t, row.String()+" --confirm", fx, confirmed)
+				var written bool
+				for _, r := range confirmed.cluster {
+					if r.As == fedWriterLabel && r.Method != http.MethodGet && strings.HasSuffix(r.Path, "/configmaps/"+dsdeploy.PinConfigMapName("")) ||
+						r.As == fedWriterLabel && r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/configmaps") {
+						written = true
+					}
+				}
+				if !written {
+					t.Errorf("%s --confirm wrote no key pin as the federated writer", row)
+				}
+				if row.fakes.keyholders == 0 {
+					t.Errorf("%s --confirm never opened the keyholder; want it reached for the hand-over", row)
+				}
+				// The hand-over goes over FatLine's tunnel, not to Google.
+				row.fakes.keyholders = 0
 			}
 			if len(row.fakes.readers) == 0 || slices.ContainsFunc(row.fakes.readers, func(id kube.Identity) bool { return id != kube.Reader }) {
 				t.Errorf("%s opened its reader seam as %v; want the reader", row, row.fakes.readers)
@@ -357,26 +410,20 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 		}
 		fetchDigest := r5Digest(t, "run --plan", fetch.out)
 
-		computed := r5RunPlan(t, fx, row, nil, "--confirm", zeroDigest)
-		r5ReadAsTheReader(t, "run --confirm of another digest", fx, computed)
-		r5Refused(t, "run --confirm of another digest", computed, r5GoogleFromM3b9)
-		if row.fakes.writers != 0 {
-			t.Errorf("run's deploy plan asked for the writer %d times", row.fakes.writers)
-		}
-
-		read := r5RunPlan(t, fx, row, nil, "--confirm", fetchDigest)
-		r5ReadAsTheReader(t, "run --confirm of the fetch plan's digest", fx, read)
-		r5Refused(t, "run --confirm of the fetch plan's digest", read, r5WriterFromM3b8)
-		for _, r := range read.cluster {
-			if r.Method != "GET" {
-				t.Errorf("run --confirm of the fetch plan's digest sent %s %s; the fetch Job was not to be applied", r.Method, r.Path)
+		for _, c := range []struct{ what, digest string }{
+			{"run --confirm of another digest", zeroDigest},
+			{"run --confirm of the fetch plan's digest", fetchDigest},
+		} {
+			run := r5RunPlan(t, fx, row, nil, "--confirm", c.digest)
+			r5Refused(t, c.what, run, r5GoogleFromM3b9)
+			if len(run.calls)+len(run.cluster)+len(run.fed)+len(run.tokens) != 0 {
+				t.Errorf("%s opened the identity store %d times and sent %d requests to the cluster and %d to the federation; want none",
+					c.what, len(run.calls), len(run.cluster), len(run.fed))
 			}
 		}
-		if row.fakes.writers != 1 {
-			t.Errorf("run --confirm of the fetch plan's digest asked for the writer %d times; want once, which openRole refuses", row.fakes.writers)
-		}
-		if len(row.fakes.readers) == 0 || slices.ContainsFunc(row.fakes.readers, func(id kube.Identity) bool { return id != kube.Reader }) {
-			t.Errorf("run opened its reader seam as %v; want the reader", row.fakes.readers)
+		if row.fakes.writers != 0 || len(row.fakes.readers) != 0 {
+			t.Errorf("run --confirm asked for the writer %d times and the reader %d times; want neither",
+				row.fakes.writers, len(row.fakes.readers))
 		}
 		r5NothingToGoogle(t, row, fx, reads())
 	})
@@ -451,7 +498,11 @@ func r5ForbidServiceAccount(s *kubetest.Server, account string) string {
 // nothing was written. The account was read, as the reader alone, through
 // the reader's keys opened once for a plan; the writer was never asked for,
 // nothing reached Google, credentials.yaml was never read, and nothing was
-// applied.
+// applied. Since ADR 0024 M3b.8 run --confirm, of either digest, reaches
+// that read only with the writer on the Google-made-key route: on every
+// other it is refused first, in googleAPIRefused's words for that route,
+// before anything is opened, since its deploy plan would need the
+// installer's key.
 func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T) {
 	const (
 		another = "another digest"
@@ -485,7 +536,7 @@ func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T)
 				fx := r5PlanFixtureOn(t, row, w.writer)
 				reads := observeConfigReads(t)
 				remedy := "run 'farcast reader grant atlas' again, which adds that read, then plan again"
-				if w.writer != config.RouteGoogleMadeKey {
+				if !w.opens() {
 					remedy = "'farcast reader grant atlas' adds that read" + w.step
 				}
 				want := "the instance's reader may not read the ServiceAccount " + tcdeploy.DefaultNamespace + "/" + tc.account +
@@ -503,6 +554,21 @@ func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T)
 					args = []string{"--confirm", r5Digest(t, "run --plan", fetch.out)}
 					want += " Nothing was written."
 				}
+				// run's deploy plan would need the installer's key at the
+				// push grant: on every writer route but the Google-made-key
+				// route --confirm of either digest is refused in that
+				// route's words before anything is opened (ADR 0024
+				// M3b.8), so the account is never read.
+				if refused := googleAPIRefused(writeName, fx.meta); tc.name == "run" && refused != nil {
+					run := r5RunPlan(t, fx, row, nil, args...)
+					r5Refused(t, what, run, refused.Error())
+					if len(run.calls)+len(run.cluster)+len(run.fed) != 0 || row.fakes.writers != 0 || len(row.fakes.readers) != 0 {
+						t.Errorf("%s opened the identity store %d times, sent %d requests to the cluster and %d to the federation, and asked for the writer %d times and the reader %d times; want none",
+							what, len(run.calls), len(run.cluster), len(run.fed), row.fakes.writers, len(row.fakes.readers))
+					}
+					r5NothingToGoogle(t, row, fx, reads())
+					return
+				}
 				path := r5ForbidServiceAccount(fx.s, tc.account)
 				run := r5RunPlan(t, fx, row, nil, args...)
 
@@ -516,7 +582,7 @@ func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T)
 						t.Errorf("%s's refusal names 'reader grant' %d times, and the reader's email %t; want once, and no email",
 							what, strings.Count(msg, "reader grant"), strings.Contains(msg, fx.cert.ReaderEmail))
 					}
-					if w.writer != config.RouteGoogleMadeKey && strings.Contains(msg, "run 'farcast reader grant") {
+					if !w.opens() && strings.Contains(msg, "run 'farcast reader grant") {
 						t.Errorf("%s's refusal says to run 'farcast reader grant', which opens the writer on %s", what, w.writer)
 					}
 				}
@@ -544,30 +610,39 @@ func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T)
 // ADR 0024 M3b.7, round 3's P-b (msgUnmeteredNamespace): run's deploy plan
 // into my-platform, which exists and which the kernel does not meter, on a
 // record whose reader is on the certificate route, granted, is blocked,
-// forbidden. --confirm of another digest computes it as the reader and is
-// refused at the comparison, plan_changed, naming it; --confirm of that
-// digest computes it again and is refused with its block, kind forbidden,
-// having printed nothing, in exactly these words: with the writer on the
-// Google-made-key route "run 'farcast kernel meter atlas my-platform'
-// first", as before M3b.7; on every other writer route (certificate,
-// uploaded_key, public_key, none) "'farcast kernel meter atlas my-platform'
-// meters it" and when the writer opens (writerStep), never "run 'farcast
-// kernel meter", and never 'reader grant'.
-// Both read as the reader alone, the writer is never asked for, nothing
-// reaches Google, and nothing is applied.
+// forbidden. Since ADR 0024 M3b.8 that block is reached only with the
+// writer on the Google-made-key route, where this machine opens the writer:
+// --confirm of another digest computes it as the reader and is refused at
+// the comparison, plan_changed, naming it; --confirm of that digest
+// computes it again and is refused with its block, kind forbidden, having
+// printed nothing, in exactly these words: "run 'farcast kernel meter atlas
+// my-platform' first", as before M3b.7, and never 'reader grant'. Both
+// read as the reader alone, the writer is never asked for, nothing reaches
+// Google, and nothing is applied. On every other writer route
+// (certificate, uploaded_key, public_key, none), whose deploy plan would
+// need the installer's key at the push grant, --confirm of any digest is
+// refused first, in googleAPIRefused's words for that route, before
+// anything is opened or read (fix round 2, Q10: the route-keyed block
+// msgUnmeteredNamespaceOnly could no longer be reached, and went).
 func TestRunsUnmeteredNamespaceNamesKernelMeterByTheWritersRoute(t *testing.T) {
 	const lead = `namespace "` + runTarget + `" exists and is not metered, so its reader cannot read it; `
+	const remedy = "run 'farcast kernel meter " + writeName + " " + runTarget + "' first"
 	for _, w := range readerRemedyRows {
 		t.Run("the writer on "+string(w.writer), func(t *testing.T) {
 			row := runDeployRowNamed(t, "deploy into an unmetered namespace")
 			fx := r5PlanFixtureOn(t, row, w.writer)
 			reads := observeConfigReads(t)
-			remedy := "run 'farcast kernel meter " + writeName + " " + runTarget + "' first"
-			if w.writer != config.RouteGoogleMadeKey {
-				remedy = "'farcast kernel meter " + writeName + " " + runTarget + "' meters it" + w.step
-			}
 
 			computed := r5RunPlan(t, fx, row, nil, "--confirm", zeroDigest)
+			if refused := googleAPIRefused(writeName, fx.meta); refused != nil {
+				r5Refused(t, "run --confirm of another digest", computed, refused.Error())
+				if len(computed.calls)+len(computed.cluster)+len(computed.fed) != 0 || row.fakes.writers != 0 || len(row.fakes.readers) != 0 {
+					t.Errorf("run --confirm of another digest opened the identity store %d times, sent %d requests to the cluster and %d to the federation, and asked for the writer %d times and the reader %d times; want none",
+						len(computed.calls), len(computed.cluster), len(computed.fed), row.fakes.writers, len(row.fakes.readers))
+				}
+				r5NothingToGoogle(t, row, fx, reads())
+				return
+			}
 			var m []string
 			if computed.err != nil {
 				m = planChangedNaming.FindStringSubmatch(computed.err.Error())
@@ -582,9 +657,6 @@ func TestRunsUnmeteredNamespaceNamesKernelMeterByTheWritersRoute(t *testing.T) {
 				if strings.Count(msg, "kernel meter") != 1 || strings.Contains(msg, "reader grant") {
 					t.Errorf("the block names kernel meter %d times and reader grant %t; want kernel meter once and no reader grant",
 						strings.Count(msg, "kernel meter"), strings.Contains(msg, "reader grant"))
-				}
-				if w.writer != config.RouteGoogleMadeKey && strings.Contains(msg, "run 'farcast kernel meter") {
-					t.Errorf("the block says to run 'farcast kernel meter', which opens the writer on %s", w.writer)
 				}
 			}
 			for _, run := range []struct {
@@ -635,7 +707,7 @@ func TestKernelMetersReaderWarningNamesTheGrantByTheWritersRoute(t *testing.T) {
 				t.Fatal("the record could not be saved")
 			}
 			want := lead + "'farcast reader grant atlas' binds the reader in every metered namespace once the record is fixed."
-			if w.writer != config.RouteGoogleMadeKey {
+			if !w.opens() {
 				want = lead + "Once the record is fixed, 'farcast reader grant atlas' binds the reader in every metered namespace" + w.step + "."
 			}
 

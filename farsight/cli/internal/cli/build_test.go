@@ -617,7 +617,7 @@ func TestBuildPlanBindsTheBuildItRuns(t *testing.T) {
 					ServiceAccount: "farcast-system/farcast-builder", Principal: member, Roles: []string{"roles/artifactregistry.writer"},
 					State: plan.GrantPresent, SharedPrincipal: "principal://iam.googleapis.com/projects/123456789012/locations/global/" +
 						"workloadIdentityPools/proj-1.svc.id.goog/subject/ns/farcast-system/sa/farcast-builder", Shared: plan.GrantMissing},
-			}, wantWrites(t, stream)...)
+			}, append(wantWrites(t, stream), fallbackRouteFact)...)
 			if !reflect.DeepEqual(b.Facts, want) {
 				t.Errorf("the plan binds\n%#v\nwant\n%#v", b.Facts, want)
 			}

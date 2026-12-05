@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -294,11 +295,17 @@ func TestRedeployReappliesAnUnchangedImage(t *testing.T) {
 // it is still consent — an unattended session that never asked for the change
 // must not get it, and the refusal has to name what it would have changed and
 // both routes that need no terminal: --yes, and --plan then --confirm (ADR
-// 0023 M2.6, A23-16). The images were decided, and nothing was pushed.
+// 0023 M2.6, A23-16). The images were decided, and nothing was pushed. The
+// record names its registry: a run with no terminal and no --yes ensures
+// none (ADR 0024 M3b.8), and decides its images from the one recorded.
 func TestRedeployNonInteractiveRequiresYes(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
-	connectedInstance(t, dir, name)
+	meta := connectedInstance(t, dir, name)
+	recordRegistry(meta, derivedRegistry(registrySpec(meta)))
+	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
+		t.Fatal(err)
+	}
 	const previous = "us-central1-docker.pkg.dev/proj-1/farcast-prod/system/fatline@sha256:" +
 		"0000000000000000000000000000000000000000000000000000000000000000"
 	recordRunningImage(t, dir, name, previous)
@@ -322,9 +329,77 @@ func TestRedeployNonInteractiveRequiresYes(t *testing.T) {
 	if len(fc.applied) != 0 || len(fb.embedded)+len(fb.built) != 0 {
 		t.Fatalf("applied %d, pushed %d and built %d without confirmation", len(fc.applied), len(fb.embedded), len(fb.built))
 	}
-	meta, _ := dir.LoadInstanceMetadata(name)
+	meta, _ = dir.LoadInstanceMetadata(name)
 	if deployedImage(meta) != previous {
 		t.Fatalf("recorded image = %q, want it untouched by a refused redeploy", deployedImage(meta))
+	}
+}
+
+// A redeploy with no terminal and no --yes, on a record that names no
+// registry, is refused before its registry is read or ensured (ADR 0024
+// M3b.8, fix round 2, Q7), from the record alone, as connect's first
+// deploy is: a usage error in msgRedeployYes's form, exit 2, naming no
+// image without --fatline-image (msgRedeployNoRegistry) and, with it, that
+// image. Since fix round 3 (U4) it ends "; pass --yes to confirm" without
+// consentSuffix (msgRedeployYesUnregistered): a plan of this record is
+// refused, so the plan's route is not offered. It says nothing of the
+// registry it lacks (no "Continuing:" line), and neither ensures the
+// registry, records one, opens the writer, pushes, builds nor applies. Nor
+// does it read the registry: the provider is never opened, no image is
+// looked up and credentials.yaml is never read.
+func TestRedeployWithNoTerminalAndNoRegistryIsRefusedFromTheRecord(t *testing.T) {
+	const name = "prod"
+	for _, explicit := range []string{"", testNamedImage} {
+		t.Run(fmt.Sprintf("--fatline-image %q", explicit), func(t *testing.T) {
+			setInteractive(t, false)
+			dir := config.Dir(t.TempDir())
+			connectedInstance(t, dir, name)
+			before := treeFiles(t, string(dir))
+			p := &fakeProvider{}
+			fb := &fakeBuilder{resolveFn: notFoundForTags}
+			c := testRedeploy(p, fb)
+			c.fatlineImage = explicit
+			writers := 0
+			c.newCluster = func(clusterRef) (clusterApplier, error) { writers++; return &fakeCluster{}, nil }
+			opened, open := 0, c.openProvider
+			c.openProvider = func(m *config.InstanceMetadata, cr *config.InstanceCredentials) (planck.Provider, error) {
+				opened++
+				return open(m, cr)
+			}
+			reads := observeConfigReads(t)
+			env, _, errb := testEnvBoth(dir, output.ModeHuman)
+			err := c.Run(context.Background(), env, []string{name})
+			readKey := slices.Contains(reads(), installerKeyPath(dir, name))
+			change := fmt.Sprintf(msgRedeployNoRegistry, name)
+			if explicit != "" {
+				meta, lerr := dir.LoadInstanceMetadata(name)
+				if lerr != nil {
+					t.Fatal(lerr)
+				}
+				change = describeRedeploy(name, deployedImage(meta), imageDecision{action: plan.ImageNamed, target: explicit})
+				if !strings.Contains(change, explicit) {
+					t.Fatalf("the change %q does not name --fatline-image's image", change)
+				}
+			}
+			want := fmt.Sprintf(msgRedeployYesUnregistered, change)
+			var ue *usageError
+			if err == nil || err.Error() != want || !errors.As(err, &ue) || exitCodeOf(err) != 2 ||
+				!strings.HasSuffix(err.Error(), "; pass --yes to confirm") || strings.Contains(err.Error(), "--plan") {
+				t.Errorf("redeploy with no terminal and no registry = %s (exit %d); want the usage error %q, exit 2", m3b8dSaid(dir, err), exitCodeOf(err), want)
+			}
+			if strings.Contains(errb.String(), "Continuing:") || strings.Contains(errb.String(), "Warning:") {
+				t.Errorf("redeploy with no terminal and no registry said:\n%s\nwant no warning and no \"Continuing:\" line", errb)
+			}
+			if len(p.ensured) != 0 || writers != 0 || len(fb.embedded)+len(fb.built) != 0 {
+				t.Errorf("with no terminal: %d registries ensured, the writer asked for %d times, %d pushed and %d built; want none",
+					len(p.ensured), writers, len(fb.embedded), len(fb.built))
+			}
+			if opened != 0 || len(fb.resolved) != 0 || readKey {
+				t.Errorf("with no terminal: the provider opened %d times, %d images looked up, credentials.yaml read %t; want the registry not read",
+					opened, len(fb.resolved), readKey)
+			}
+			sameFiles(t, "redeploy with no terminal", before, treeFiles(t, string(dir)))
+		})
 	}
 }
 

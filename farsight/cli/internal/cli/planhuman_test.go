@@ -445,6 +445,22 @@ func renderRows() []renderRow {
 		factRow("git_credential, another action", plan.GitCredentialFact{Type: plan.TypeGitCredential, Action: "f-gcaction",
 			Namespace: "f-gcns3", Name: "f-gcname3"},
 			map[string][]string{"action": {"git credential: f-gcaction Secret f-gcns3/f-gcname3\n"}}),
+		// The writer's route (ADR 0024 M3b.8): fallback 3, the certificate
+		// route, none (naming the plan's instance in its remedy), and a
+		// route this farcast has no words for, which still shows.
+		factRow("identity_route", plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: "google_made_key"},
+			map[string][]string{
+				"type": {"the writer: "},
+				"writer": {"the writer: google_made_key, the installer's key in credentials.yaml (fallback 3); " +
+					"Google made this key; it does not expire\n"},
+			}),
+		factRow("identity_route, certificate", plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: "certificate"},
+			map[string][]string{"writer": {"the writer: certificate, this machine's writer certificate\n"}}),
+		factRow("identity_route, none", plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: "none"},
+			map[string][]string{"writer": {"the writer: none on this machine (the record names no writer; " +
+				"'farcast device add h-instance --role writer' adds it, from M3b.16)\n"}}),
+		factRow("identity_route, another route", plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: "f-route"},
+			map[string][]string{"writer": {"the writer: the f-route route\n"}}),
 		factRow("grant, with no project number", plan.GrantFact{Type: plan.TypeGrant, Name: plan.GrantPush, Target: "f-gtarget5",
 			ServiceAccount: "f-gsa5", Roles: []string{"f-grole5"}, State: plan.GrantUnknown, Shared: plan.GrantUnknown},
 			map[string][]string{
@@ -552,8 +568,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 19 {
-		t.Errorf("the plan package has %d fact types, %v; ADR 0023 M2.9a has 19", len(names), names)
+	if len(names) != 20 {
+		t.Errorf("the plan package has %d fact types, %v; ADR 0024 M3b.8 has 20", len(names), names)
 	}
 	for _, n := range names {
 		if _, ok := planTypes[n]; !ok {

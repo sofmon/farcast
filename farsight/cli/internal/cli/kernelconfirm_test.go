@@ -32,9 +32,14 @@ func kernelInstance(t *testing.T, dir config.Dir, name string) *config.InstanceM
 	return meta
 }
 
+// confirmCmd is kernel confirm writing to fc, with --yes, the writer's
+// consent a scheduled push gives (ADR 0024 M3b.8): run outside a terminal it
+// asks nothing. Parsing flags (withFlags) clears --yes, as the router's parse
+// would leave it unless given.
 func confirmCmd(fc *fakeCluster) *kernelConfirmCommand {
 	c := &kernelConfirmCommand{}
 	c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
+	c.deployer.assumeYes = true
 	return c
 }
 
@@ -388,7 +393,8 @@ func TestKernelConfirmPlanChangesAcrossUTCMidnight(t *testing.T) {
 
 // ADR 0023 M2.6 (A23-40, mutation 79a): a confirmation is dated the UTC day
 // it is made, in the record and in the ConfigMap the kernel reads, on every
-// path: interactive, and --confirm.
+// path: interactive (answered yes in a terminal since ADR 0024 M3b.8), and
+// --confirm.
 func TestKernelConfirmAsOfIsTheUTCDay(t *testing.T) {
 	// 01:30 on the 17th east of Greenwich, 20:30 on the 16th in UTC.
 	now := time.Date(2026, 11, 17, 1, 30, 45, 123, time.FixedZone("east", 5*3600))
@@ -411,6 +417,10 @@ func TestKernelConfirmAsOfIsTheUTCDay(t *testing.T) {
 			}
 			fc := &fakeCluster{}
 			env, _ := testEnv(dir, output.ModeHuman)
+			if path == "interactive" {
+				setInteractive(t, true)
+				env.In = strings.NewReader("y\n")
+			}
 			if err := confirmAt(t, fc, now, flags...).Run(t.Context(), env, []string{"p41"}); err != nil {
 				t.Fatal(err)
 			}
@@ -590,7 +600,10 @@ func TestKernelConfirmPlanStatesTheAmountItPushes(t *testing.T) {
 
 // ADR 0023 M2.6 (A23-8, A23-33): an empty window's plan writes nothing and
 // still binds the windows the record keeps, which stay confirmed: a daily
-// push run twice on one day says what is confirmed, never "none".
+// push run twice on one day says what is confirmed, never "none". Its facts
+// are the confirmation, the writer's route (ADR 0024 M3b.8, decision 7,
+// every unblocked plan; fix round 2, TS-7) and the notice that the window is
+// empty, in that order.
 func TestKernelConfirmEmptyWindowBindsTheRecordedWindows(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	kernelInstance(t, dir, "p41")
@@ -609,8 +622,14 @@ func TestKernelConfirmEmptyWindowBindsTheRecordedWindows(t *testing.T) {
 	}
 	b := decodedBound(t, printedDocument(t, out.Bytes()))
 	want := []plan.ConfirmationWindow{{From: "2026-11-01", To: "2026-11-02", AmountCents: 150}}
-	if c, ok := b.Facts[0].(plan.ConfirmationFact); !ok || !slices.Equal(c.WindowsAfter, want) {
+	c, ok := b.Facts[0].(plan.ConfirmationFact)
+	if !ok || !slices.Equal(c.WindowsAfter, want) {
 		t.Errorf("the empty window's confirmation is %+v; want the record's window, %+v", b.Facts[0], want)
+	}
+	// The confirmation holds a slice, so the facts are compared one by one.
+	notice := plan.Fact(noticeFact(fmt.Sprintf(msgNothingToConfirm, c.From, c.To)))
+	if !ok || len(b.Facts) != 3 || b.Facts[1] != fallbackRouteFact || b.Facts[2] != notice {
+		t.Errorf("the empty window's facts are %+v; want the confirmation, then %+v and %+v", b.Facts, fallbackRouteFact, notice)
 	}
 	if len(writeTargets(b)) != 0 {
 		t.Errorf("the empty window's plan writes %q", writeTargets(b))
