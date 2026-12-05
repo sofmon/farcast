@@ -453,9 +453,11 @@ scope keys from before the rotation, and opens nothing written afterwards.
 
 The in-cluster key pin follows the rotation: it requires the new keys as soon
 as every replica is about to hold them, and retires the old ones once the new
-ones are in use. From then on a replica that restarts refuses any bundle from
-before the rotation — a keeper's included — even with no serving replica left
-to compare it against. The pin is written as the instance's writer.
+ones are in use on some replica. From then on a replica that restarts refuses
+any bundle from before the rotation — a keeper's included — even with no
+serving replica left to compare it against. A rotation whose new keys no
+replica uses retires nothing, in every run: the pin moves no further than
+the one that holds them. The pin is written as the instance's writer.
 ` + writerUsage + `
 
 With a keyholder deployed, an interactive run reads the pin as --plan does,
@@ -510,8 +512,10 @@ it computes the plan again as the reader, opens the writer only after the
 comparison and, with an application scope, checks that the pin is where the
 plan read it, and waits, at most a second, until this machine's clock is
 past the newest key. Each pin is written once, and only as the plan listed
-it. A rotation the replicas did not take as planned leaves the new keys
-held, writes no further pin, and exits non-zero, as an interactive one does.
+it. A rotation the replicas did not take as planned writes no further pin,
+reading none, and exits non-zero, as an interactive one does: the new keys
+stay held, and in use on this machine only where it could not go back to the
+old ones, which the result says.
 A pin another writer moved before the hold is written is plan_changed, with
 the keys held and not in use; one moved after it, once the new keys are in
 use, is plan_changed with the final pin not written, which 'farcast storage
@@ -576,13 +580,27 @@ const (
 		"a replica that restarts may still admit a bundle from before this rotation. Run %s once the keys settle, then 'farcast storage key rekey %s'"
 )
 
-// The outcomes of a hand-over that its plan did not describe, as A23-11
-// names them. --confirm writes no further pin after one.
+// The outcomes of a hand-over that left the new keys in use on no replica,
+// as A23-11 names them, and the two it did not name (design §21): a push
+// that put them in use on none, where this machine stays on them
+// (outcomeStayed), and keys every replica held that this machine could not
+// record as in use (outcomeUnrecorded), which A23-11 named a refusal.
+// No run writes a further pin after one (unplannedOutcome).
 const (
 	outcomeNeverHeld = "the replicas never took the held keys"
 	outcomePutBack   = "this machine was put back on its old keys"
 	outcomeRefused   = "a replica refused the new keys"
+	outcomeStayed    = "no replica writes under the new keys, and this machine stays on them"
+	// outcomeUnrecorded is heldUnrecorded's: every replica held the new
+	// keys, and this machine could not record them as in use (design §21).
+	outcomeUnrecorded = "every replica held the new keys, and this machine could not record them as in use"
 )
+
+// msgRotateNotInUse is the pin line of an interactive or --yes rotation
+// whose new keys no replica uses (finishPin; design §21): the outcome, and
+// that storage key pin writes it once the keys settle, said by the writer's
+// route (pinStep). --confirm's is msgRotateUnplanned.
+const msgRotateNotInUse = "not moved: the new keys are in use on no replica (%s), so the old ones are not retired; %s"
 
 func (c *keyRotateCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// A 403 the writer met says whose it was, once (A20-9); one a plan's
@@ -1178,12 +1196,14 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 		}
 	}
 	// Under --confirm: the hold stage's failure, which the command returns
-	// once the result is printed (A23-45 step 5); the pin the hold stage
-	// wrote; and, when the hand-over ends where the plan did not say, which
-	// way (A23-11).
+	// once the result is printed (A23-45 step 5), and the pin the hold stage
+	// wrote. On every path: whether this machine was put back on its old
+	// keys, and, when the hand-over leaves the new keys in use on no replica,
+	// which way it ended (A23-11), which the pin line names.
 	var holdErr error
 	var holdPin *dskeyholder.Pin
-	activated, outcome := false, outcomeNeverHeld
+	putBack := false
+	outcome := outcomeNeverHeld
 	switch {
 	case len(scopes) == 0:
 		// Nothing a keyholder holds changed.
@@ -1258,18 +1278,19 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 				return save(rotated)
 			},
 		})
-		activated, outcome = res.Activated, unplannedOutcome(res, holdPin != nil)
 		// The pin follows only a hand-over that checked this keyring against
 		// the fleet. One that never reached the replicas, or found this
 		// keyring behind them, has nothing to say about what the instance's
 		// keys are.
 		checked = res.Problem == "" && res.Behind == ""
-		result.Keyholder = describeRotation(res, instance)
 		// In use means some replica writes under the new keys. A push that
 		// reached none leaves this machine alone on them — beside replicas
 		// that may all restart into a keeper's older keys — so it goes back
-		// to what the replicas use.
+		// to what the replicas use. Where it stays on them, stays says why,
+		// and the keyholder line says so in place of the new keys being
+		// unused here.
 		result.Active = res.Activated && len(res.Loaded) > 0
+		var stays string
 		switch {
 		case !res.Activated || len(res.Loaded) > 0 || pushedHeld == nil:
 		case len(res.Unconfirmed) > 0:
@@ -1277,16 +1298,20 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 			// said: putting this machine back could leave it behind its own
 			// fleet. Every replica holds the new keys, so leaving it on them
 			// splits nothing.
-			result.Keyholder += ". This machine's keyring stays on the new keys: a replica that refused them did not say afterwards what it holds"
+			stays = "No replica uses the applications' new keys, and this machine's keyring stays on them: a replica that refused them did not say afterwards what it holds"
 		case ps != nil && pinVerdictAt(ctx, ps, *pushedHeld) != nil:
 			// Another machine finished a rotation meanwhile and retired the
 			// keys this one would go back to; the replicas would refuse them.
-			result.Keyholder += ". This machine's keyring stays on the new keys: the instance's key pin has retired the ones it would go back to"
+			stays = "No replica uses the applications' new keys, and this machine's keyring stays on them: the instance's key pin has retired the ones it would go back to"
 		default:
 			if err := save(*pushedHeld); err != nil {
-				result.Keyholder += fmt.Sprintf(". This machine's keyring could NOT be put back (%s): it writes under the new keys, which no replica uses", output.ErrorText(err.Error()))
+				stays = fmt.Sprintf("This machine's keyring could NOT be put back (%s): it writes under the applications' new keys, which no replica uses", output.ErrorText(err.Error()))
+			} else {
+				putBack = true
 			}
 		}
+		result.Keyholder = describeRotation(res, instance, stays)
+		outcome = unplannedOutcome(res, putBack)
 		switch {
 		case !result.Active && res.Cause == heldNoneServing:
 			// Two steps: the unseal hands over the keys held, and only a
@@ -1326,8 +1351,11 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 	if merr == nil && len(scopes) > 0 {
 		result.Reenrol = keepersToReenrol(meta)
 	}
-	// The pin follows what this machine now writes under, and only now
-	// retires: whatever was put back has been put back.
+	// The final pin, which retires the old keys, needs a replica writing
+	// under the new ones (the operator's rule of 2026-12-05, design §21):
+	// with the new keys in use on none, this machine put back on its old
+	// keys or not, no run writes it, and nothing of it is read. With them in
+	// use it follows what this machine now writes under.
 	var pinUnwritten error
 	switch {
 	case merr != nil || !pinMeta(meta) || len(scopes) == 0:
@@ -1336,9 +1364,9 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 	case conf != nil && holdErr != nil:
 		result.Pin = "not written: " + terminalText(holdErr.Error())
 	case conf != nil:
-		result.Pin, pinUnwritten = c.finishPlannedPin(ctx, env, meta, ps, *conf, holdPin, activated, lastK, planned, outcome)
+		result.Pin, pinUnwritten = c.finishPlannedPin(ctx, env, meta, ps, *conf, holdPin, result.Active, lastK, planned, outcome)
 	default:
-		result.Pin, pinUnwritten = c.finishPin(ctx, env, meta, ps, pinErr, lastK)
+		result.Pin, pinUnwritten = c.finishPin(ctx, env, meta, ps, pinErr, lastK, result.Active, outcome)
 	}
 	if err := env.Printer.Print(result); err != nil {
 		return err
@@ -1365,16 +1393,27 @@ func (c *keyRotateCommand) rotate(ctx context.Context, env *Env, instance string
 	return nil
 }
 
-// unplannedOutcome is which of A23-11's outcomes a hand-over that its plan
-// did not describe ended in: the keys were put in use and then this machine
-// went back to its old ones; the hold was written, or a replica refused the
-// held push, and the keys were never put in use; or the replicas never took
-// the held keys.
-func unplannedOutcome(res handOverResult, holdWritten bool) string {
+// unplannedOutcome is which of A23-11's outcomes a hand-over that left the
+// new keys in use on no replica ended in: this machine went back to its old
+// keys (putBack, set only where that save landed); no replica took the push
+// that would put them in use, and this machine stays on them; every replica
+// held them and this machine could not record them as in use
+// (heldUnrecorded); a replica refused the held push; or the replicas never
+// took the held keys. An activated hand-over is not a put-back for having
+// been activated: putting this machine back is a save of its own, which a
+// replica that refused and then did not answer, or a pin that retired the
+// old keys, or a failed save, leaves undone. Nor is heldUnrecorded a
+// refusal: until 2026-12-05 a written hold that was not activated, which is
+// only ever that, was named a replica's refusal (design §21).
+func unplannedOutcome(res handOverResult, putBack bool) string {
 	switch {
-	case res.Activated:
+	case putBack:
 		return outcomePutBack
-	case holdWritten || (res.Held != nil && len(res.Held.Refused) > 0):
+	case res.Activated:
+		return outcomeStayed
+	case res.Cause == heldUnrecorded:
+		return outcomeUnrecorded
+	case res.Held != nil && len(res.Held.Refused) > 0:
 		return outcomeRefused
 	}
 	return outcomeNeverHeld
@@ -1391,10 +1430,19 @@ func warnUnraised(env *Env, rows []pinRaise) {
 }
 
 // finishPin writes the pin from the keyring this rotation left saved, retiring
-// what it replaced, and hands it to every replica now. It never blocks the
-// rotation: the keys moved whether or not the pin did, and the error it returns
-// is printed after the result.
-func (c *keyRotateCommand) finishPin(ctx context.Context, env *Env, meta *config.InstanceMetadata, ps pinStore, pinErr error, k datasphere.Keyring) (string, error) {
+// what it replaced, and hands it to every replica now, once some replica
+// writes under the new keys (inUse). With them in use on none it writes and
+// reads nothing, and the line says so, naming the outcome (unplannedOutcome)
+// and storage key pin for once the keys settle (msgRotateNotInUse): a final
+// pin then would retire the keys every replica still writes under. It never
+// blocks the rotation: the keys moved whether or not the pin did, and the
+// error it returns is printed after the result.
+func (c *keyRotateCommand) finishPin(ctx context.Context, env *Env, meta *config.InstanceMetadata, ps pinStore, pinErr error, k datasphere.Keyring,
+	inUse bool, outcome string) (string, error) {
+	if !inUse {
+		return fmt.Sprintf(msgRotateNotInUse, outcome, pinStep(meta, "writes it once the keys settle")),
+			rotationUnfinished("the key pin was not moved: the new keys are in use on no replica; " + pinStep(meta, "writes it once the keys settle"))
+	}
 	unwritten := func(err error) (string, error) {
 		var behind *pinBehind
 		if errors.As(err, &behind) {
@@ -1432,25 +1480,28 @@ func pinNotWrittenLine(err error, meta *config.InstanceMetadata) string {
 }
 
 // finishPlannedPin is finishPin under --confirm (ADR 0023 M2.6, A23-45 step
-// 6, A23-11). After a hand-over that put the new keys in use, with the hold
-// written, it reads the pin again, which must be exactly the hold-stage pin —
-// another writer since, or a conflict on the write, is plan_changed, nothing
-// is written over it, and the line names the pin and the rekey still to do
-// (msgRotateFinalPinChanged), the keys being in use — and
-// writes the pin from the keyring this rotation left saved, k, once, at the
-// version just read, only when it is, its new keys mapped back to their
-// placeholders, the final pin the plan listed. After any other ending
-// (outcome) it writes no pin: the keys stay as the hand-over left them, the
-// line says so, and the rotation is unfinished, internal, as an interactive
-// one's is. Any other failure to read or write keeps its own kind.
+// 6, A23-11). After a hand-over that put the new keys in use on some replica
+// (inUse), with the hold written, it reads the pin again, which must be
+// exactly the hold-stage pin — another writer since, or a conflict on the
+// write, is plan_changed, nothing is written over it, and the line names the
+// pin and the rekey still to do (msgRotateFinalPinChanged), the keys being in
+// use — and writes the pin from the keyring this rotation left saved, k,
+// once, at the version just read, only when it is, its new keys mapped back
+// to their placeholders, the final pin the plan listed. After any other
+// ending (outcome) it reads and writes no pin: the keys stay as the hand-over
+// left them, the line says so, and the rotation is unfinished, internal, as
+// an interactive one's is. That includes every ending whose new keys no
+// replica uses, this machine put back on its old keys or not, so a pin
+// unread or moved after a put-back is never NOT written or plan_changed.
+// Any other failure to read or write keeps its own kind.
 func (c *keyRotateCommand) finishPlannedPin(ctx context.Context, env *Env, meta *config.InstanceMetadata, ps pinStore, p preparedRotate,
-	hold *dskeyholder.Pin, activated bool, k datasphere.Keyring, planned map[datasphere.KeyID]datasphere.KeyID, outcome string) (string, error) {
+	hold *dskeyholder.Pin, inUse bool, k datasphere.Keyring, planned map[datasphere.KeyID]datasphere.KeyID, outcome string) (string, error) {
 	name := meta.Name
 	unplanned := func() (string, error) {
 		return fmt.Sprintf(msgRotateUnplanned, outcome, pinStep(meta, "writes it once the keys settle")),
 			rotationUnfinished("the key pin was not moved: the rotation ended in a state its plan did not describe; " + pinStep(meta, "writes it once the keys settle"))
 	}
-	if hold == nil || !activated {
+	if hold == nil || !inUse {
 		return unplanned()
 	}
 	cur, present, rv, invalid, err := readPin(ctx, ps)
@@ -1523,7 +1574,10 @@ func keepersToReenrol(meta *config.InstanceMetadata) []string {
 }
 
 // describeRotation says, in one line, where the new keys are and what is left.
-func describeRotation(res handOverResult, instance string) string {
+// stays is why this machine stays on the new keys after a push that put them
+// in use on no replica, and "" when it is not on them; it then takes the
+// place of their being unused here.
+func describeRotation(res handOverResult, instance, stays string) string {
 	again := fmt.Sprintf("'farcast storage key rotate %s'", instance)
 	unused := "The applications' new keys are held and unused everywhere, this machine included (the instance key space's new key is in use here already)"
 	switch {
@@ -1552,6 +1606,9 @@ func describeRotation(res handOverResult, instance string) string {
 			"Run %s again once every replica is serving and answers; the keys minted now stay held and unused",
 			len(res.Loaded), res.Total, res.Reason, instance, unused, again)
 	case len(res.Loaded) == 0:
+		if stays != "" {
+			unused = stays
+		}
 		return fmt.Sprintf("every replica that answered took the new keys to hold, but the push that would have them use the keys reached none "+
 			"(see 'farcast storage state %s'). %s. Run %s again once every replica is serving and answers", instance, unused, again)
 	case res.Complete():

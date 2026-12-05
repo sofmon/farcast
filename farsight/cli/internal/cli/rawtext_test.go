@@ -86,7 +86,7 @@ func quotedOnTheTerminal(t *testing.T, want string, texts map[string]string) {
 func rotationShown(t *testing.T, res handOverResult) string {
 	t.Helper()
 	var b bytes.Buffer
-	if err := (keyRotateResult{Instance: "p", Keyholder: describeRotation(res, "p")}).Human(&b); err != nil {
+	if err := (keyRotateResult{Instance: "p", Keyholder: describeRotation(res, "p", "")}).Human(&b); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
