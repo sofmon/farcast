@@ -38,9 +38,10 @@ type RegistryProvider interface {
 	// the cluster's nodes read access to it. Safe to call repeatedly.
 	//
 	// Repeatable by design: `farcast install` ensures the registry once, and
-	// every later `farcast connect` re-ensures it defensively, so an instance
-	// created before it had a registry converges on the next reconnect instead
-	// of breaking.
+	// every later deploying command re-ensures it after its consent (ADR 0024
+	// M3b.9), so an instance whose record names no registry converges on its
+	// next consented deploy instead of breaking; a reconnect does not ensure
+	// it.
 	EnsureRegistry(ctx context.Context, spec RegistrySpec) (*Registry, error)
 
 	// DeleteRegistry removes the registry and everything in it. Deleting an

@@ -37,7 +37,9 @@ import (
 // two (identity.go): the opener of an instance's identity store
 // (identityOpener), which devicekey's reads bypass ObserveReads for, and the
 // federation its credentials exchange through (newFederation), Google's
-// hosts by default; neither is reached on a fallback route. Their defaults refuse here, as defaultPinStore's does
+// hosts by default; neither is reached on a fallback route. And since ADR
+// 0024 M3b.9, toolchain's builder (mirrorBuilderDefault), when its provider
+// opener became the deployer's default too. Their defaults refuse here, as defaultPinStore's does
 // (storagepin_test.go), so no test reaches a real provider, registry,
 // carrier, cluster, bucket, bucket policy, keyholder, identity store or
 // Google's STS, runs this machine's Go, or binds
@@ -51,10 +53,11 @@ import (
 var errRefusingDefault = errors.New("test: a seam was left at its default, which no test may reach; set it to a fake")
 
 func init() {
-	openProviderDefault = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	openProviderDefault = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return nil, errRefusingDefault
 	}
 	newBuilderDefault = func(func(string)) imageBuilder { return refusingBuilder{} }
+	mirrorBuilderDefault = func(func(string)) mirroringBuilder { return refusingBuilder{} }
 	connectDialDefault = func(context.Context, string, tunnel.ClientIdentity) (tunnelConn, error) {
 		return nil, errRefusingDefault
 	}
@@ -100,6 +103,12 @@ func (refusingBuilder) PushEmbedded(context.Context, image.EmbeddedOptions, stri
 	return image.Pushed{}, errRefusingDefault
 }
 
+// Mirror is toolchain's push (mirroringBuilder, ADR 0024 M3b.9): it refuses
+// too, and nothing is mirrored.
+func (refusingBuilder) Mirror(context.Context, string, string, string, string) (string, error) {
+	return "", errRefusingDefault
+}
+
 // TestUnsetSeamsRefuseInTests: every command whose provider, builder, dial,
 // checkout, Go, plan reader, storage mint, bucket IAM or keyholder seam is left unset
 // gets the refusing default, never the real one; git-credential's
@@ -108,10 +117,11 @@ func (refusingBuilder) PushEmbedded(context.Context, image.EmbeddedOptions, stri
 func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	var d fatlineDeployer
 	d.ensureDefaults()
-	// A provider no adapter registers, so that even the real opener would
-	// refuse it at once, before any credential is looked for.
+	// A provider no adapter registers, and a role source of no kind (ADR
+	// 0024 M3b.9), so that even the real opener would refuse it at once,
+	// before any credential is looked for.
 	meta := &config.InstanceMetadata{Name: "atlas", Provider: "unregistered-test-provider"}
-	if _, err := d.openProvider(meta, &config.InstanceCredentials{Provider: meta.Provider, ServiceAccountKey: "{}"}); !errors.Is(err, errRefusingDefault) {
+	if _, err := d.openProvider(meta, roleSource{}); !errors.Is(err, errRefusingDefault) {
 		t.Errorf("fatlineDeployer's default provider opener = %v, want the refusing default", err)
 	}
 
@@ -193,10 +203,27 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	if rd, err := build.newPlanReader(readerRef); !errors.Is(err, errRefusingDefault) || rd != nil {
 		t.Errorf("build's default plan reader = %v, %v; want the refusing default", rd, err)
 	}
-	// build's and run's provider opener, since ADR 0023 M2.8 (A33-22): the
-	// deployer's default.
-	for name, open := range map[string]providerOpener{"build": build.openProvider, "run": run.openProvider} {
-		if _, err := open(meta, &config.InstanceCredentials{Provider: meta.Provider, ServiceAccountKey: "{}"}); !errors.Is(err, errRefusingDefault) {
+	// toolchain's, since ADR 0024 M3b.9: its provider opener, the
+	// deployer's default, and its builder (mirrorBuilderDefault), whose
+	// Resolve and Mirror refuse.
+	tc := &toolchainCommand{}
+	tc.ensureDefaults()
+	mb := tc.newBuilder(nil)
+	if _, ok := mb.(refusingBuilder); !ok {
+		t.Errorf("toolchain's default builder is a %T, not the refusing default", mb)
+	} else {
+		if _, err := mb.Resolve(t.Context(), "example.invalid/x:1", "", ""); !errors.Is(err, errRefusingDefault) {
+			t.Errorf("toolchain's default builder Resolve = %v, want the refusing default", err)
+		}
+		if _, err := mb.Mirror(t.Context(), "example.invalid/x@sha256:0", "example.invalid/y:0", "", ""); !errors.Is(err, errRefusingDefault) {
+			t.Errorf("toolchain's default builder Mirror = %v, want the refusing default", err)
+		}
+	}
+
+	// build's, run's and, since ADR 0024 M3b.9, toolchain's provider
+	// opener, since ADR 0023 M2.8 (A33-22): the deployer's default.
+	for name, open := range map[string]providerOpener{"build": build.openProvider, "run": run.openProvider, "toolchain": tc.openProvider} {
+		if _, err := open(meta, roleSource{}); !errors.Is(err, errRefusingDefault) {
 			t.Errorf("%s's default provider opener = %v, want the refusing default", name, err)
 		}
 	}

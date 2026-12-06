@@ -447,17 +447,9 @@ func TestOlderRawTextsAreQuoted(t *testing.T) {
 		quotedOnTheTerminal(t, "  image  \"img", map[string]string{"stdout": b.String()})
 	})
 
-	// connect: the reconnect's warning, the warning of a record that could
-	// not be saved after the deploy, and the record's values in the result.
-	t.Run("connect: the reconnect's warning", func(t *testing.T) {
-		r := newConnectRig(t, reconnected)
-		r.fp.ensureErr = refused
-		stdout, stderr, err := r.run(t, output.ModeHuman, "--yes")
-		if err != nil {
-			t.Fatalf("a reconnect whose ensure failed: %v", err)
-		}
-		quotedOnTheTerminal(t, "Warning: ensure the image registry", map[string]string{"stdout": stdout, "stderr": stderr})
-	})
+	// connect: the warning of a record that could not be saved after the
+	// deploy, and the record's values in the result. (The reconnect's
+	// warning of a failed ensure went with the ensure, ADR 0024 M3b.9.)
 	t.Run("connect: recording the deploy", func(t *testing.T) {
 		r := newConnectRigIn(t, hostileConfigDir(t))
 		r.fc.onApply = func() { breakRecord(t, r.dir, prodName) }

@@ -467,7 +467,7 @@ func TestPushGrantRefusesARegistryRecordedWithoutItsRepository(t *testing.T) {
 				c.newBuilder = func(func(string)) imageBuilder { return &fakeBuilder{} }
 				c.newCluster = func(clusterRef) (jobWaiter, error) { opens++; return &fakeJobs{}, nil }
 				c.newPlanReader = func(clusterRef) (buildPlanReader, error) { opens++; return &fakeJobs{}, nil }
-				c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+				c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 					opens++
 					return &fakeProvider{}, nil
 				}

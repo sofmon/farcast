@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
@@ -18,20 +19,23 @@ import (
 
 // ADR 0024 M3b.7, for the commands that would call Google's APIs with the
 // installer's key outside a plan: the storage and secret commands (through
-// storage.Open), toolchain's registry ensure, and connect's re-ensure of the
-// registry on a reconnect. The installer's key serves a writer on the
-// Google-made-key route alone, the one writer route M3b.7 opens; on every
-// other each of them refuses, credential_missing, before credentials.yaml is
-// read, though one holding a key sits beside the record, and nothing of
-// Google's is opened; a reconnect, whose failed ensure is a warning, says so
-// in the same words. On the certificate route the registry's writes are made
-// as the writer from M3b.9, storage's and secrets' from M3b.10 and their
-// reads as the reader from M3b.11, and the refusal names M3b.9; on the
-// uploaded-key route it names M3b.17, on the public-key route M3b.18, and a
-// record that names no writer, or leaves the writer's entry out, is one
-// whose Google API calls are not made with the installer's key at all. The
-// plans that read Google are held to it in m3b7r5plans_test.go, and release
-// in m3b7records_test.go.
+// storage.Open) and toolchain's registry ensure (connect's re-ensure of the
+// registry on a reconnect was one until ADR 0024 M3b.9, which made the
+// reconnect make no Google call on any route). The installer's key serves a
+// writer on the Google-made-key route alone, the one writer route M3b.7
+// opens; on every other each of them refuses, credential_missing, before
+// credentials.yaml is read, though one holding a key sits beside the record,
+// and nothing of Google's is opened. On the certificate route, since ADR 0024
+// M3b.9, toolchain's ensure and pushes are the federated writer's, after the
+// writer's consent, so it is not refused there; storage's and secrets' calls
+// are made from M3b.10 and refused until then in googleAPIRefused's words,
+// which name M3b.10, and a plan's Google reads are the reader's from M3b.11,
+// refused until then in googlePlanRefused's; on the uploaded-key route the
+// refusal names M3b.17, on the public-key route M3b.18, and a record that
+// names no writer, or leaves the writer's entry out, is one whose Google API
+// calls are not made with the installer's key at all. The plans that read
+// Google are held to it in m3b7r5plans_test.go, and release in
+// m3b7records_test.go.
 //
 // No failure message here quotes an email, a role ID, the project number or a
 // path: what a command said, when it is not what is wanted, is shown through
@@ -39,10 +43,13 @@ import (
 
 // The certificate route's refusals these commands meet, in full, for the two
 // instances the fixtures name: "atlas" (googleRouteRecord) and "prod" (the
-// connect and redeploy rigs).
+// connect and redeploy rigs). Since ADR 0024 M3b.9 they are two: storage's,
+// secrets' and release's calls (googleAPIRefused), made from M3b.10, and a
+// plan's Google reads (googlePlanRefused), made as the reader from M3b.11.
 const (
-	googleFromM3b9Atlas = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
-	googleFromM3b9Prod  = `instance "prod"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
+	googleFromM3b10Atlas    = `instance "atlas"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read`
+	googleFromM3b10Prod     = `instance "prod"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read`
+	googlePlanFromM3b11Prod = `instance "prod"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
 )
 
 // writerLeftOut stands, as a writer's route in these tests, for a record
@@ -213,7 +220,7 @@ func refusedThroughTheRouter(t *testing.T, dir config.Dir, what string, args []s
 
 // S1, C1, T2: every storage and secret command, through the router, on a
 // record whose writer is on the certificate route, with credentials.yaml
-// and the keyring present, is refused with the M3b.9 text, kind
+// and the keyring present, is refused with the M3b.10 text, kind
 // credential_missing, exit 1, and the envelope alone on stdout; nothing is
 // printed on stderr, credentials.yaml is never read, and the config
 // directory is as it was (refusedThroughTheRouter). Both of the storage
@@ -221,14 +228,14 @@ func refusedThroughTheRouter(t *testing.T, dir config.Dir, what string, args []s
 // for a command here to pass the route; each is held on its own by
 // TestStorageRefusesTheCertificateRouteAtBothLayers and by the storage
 // package's TestOpenRefusesTheCertificateRouteBeforeTheCredentials.
-func TestStorageAndSecretCommandsOnTheCertificateRouteAreMadeFromM3b9(t *testing.T) {
+func TestStorageAndSecretCommandsOnTheCertificateRouteAreMadeFromM3b10(t *testing.T) {
 	value := filepath.Join(t.TempDir(), "value")
 	if err := os.WriteFile(value, []byte("v"), 0o600); err != nil {
 		t.Fatal("the value file could not be written")
 	}
-	const want = `{"error":{"message":"instance \"atlas\"'s Google API calls on the certificate route are not made before M3b.9; ` +
+	const want = `{"error":{"message":"instance \"atlas\"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; ` +
 		`the installer's key was not read","code":1,"kind":"credential_missing"}}`
-	if got := credentialMissingEnvelope(t, googleFromM3b9Atlas); got != want {
+	if got := credentialMissingEnvelope(t, googleFromM3b10Atlas); got != want {
 		t.Fatalf("the envelope this test builds is not the one farcast prints\n got %s\nwant %s", got, want)
 	}
 	for _, row := range []struct {
@@ -246,7 +253,7 @@ func TestStorageAndSecretCommandsOnTheCertificateRouteAreMadeFromM3b9(t *testing
 		{"secret rm", []string{"secret", "rm", "atlas", "default/app", "NAME", "-y"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			refusedThroughTheRouter(t, googleRouteRecord(t, config.RouteCertificate), row.name, row.args, googleFromM3b9Atlas)
+			refusedThroughTheRouter(t, googleRouteRecord(t, config.RouteCertificate), row.name, row.args, googleFromM3b10Atlas)
 		})
 	}
 }
@@ -289,7 +296,7 @@ func TestStorageAndSecretCommandsRefuseEveryOtherWriterRoute(t *testing.T) {
 // S1, C4, F3: the storage commands refuse the certificate route at two
 // layers, and each is held here on its own. storageRefused, the cli's, which
 // every storage and secret command runs before storage.Open, refuses first,
-// with the cli's own sentinel (errCredentialMissing), in the M3b.9 text;
+// with the cli's own sentinel (errCredentialMissing), in the M3b.10 text;
 // storage.Open, beneath it, refuses the same record with
 // storage.ErrCertificateRoute, in the same words for the same instance,
 // which classified kinds credential_missing. Neither reads credentials.yaml.
@@ -303,8 +310,8 @@ func TestStorageRefusesTheCertificateRouteAtBothLayers(t *testing.T) {
 	switch {
 	case first == nil:
 		t.Fatal("storageRefused passed a record whose writer is on the certificate route")
-	case first.Error() != googleFromM3b9Atlas:
-		t.Errorf("storageRefused refused in other words\n got %q\nwant %q", printable(first.Error()), googleFromM3b9Atlas)
+	case first.Error() != googleFromM3b10Atlas:
+		t.Errorf("storageRefused refused in other words\n got %q\nwant %q", printable(first.Error()), googleFromM3b10Atlas)
 	case !errors.Is(first, errCredentialMissing) || errors.Is(first, storage.ErrCertificateRoute):
 		t.Error("storageRefused's refusal is not the cli's own (errCredentialMissing)")
 	}
@@ -427,20 +434,26 @@ func TestStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
 }
 
 // toolchainRefused runs toolchain with flag naming ref against "atlas" in
-// dir, in JSON mode, and fails t unless it settled the image and then, where
-// it would ensure the registry with the installer's key, was refused with
-// want, credential_missing: the provider is never opened, nothing is
+// dir, in JSON mode with no terminal and no --yes, and fails t unless it was
+// refused with want, word for word, credential_missing: since ADR 0024
+// M3b.9 from the record alone (googleWriterRefused, Run's step 4), before it
+// settles the image (step 5), so with ref a tag, which settling would
+// resolve upstream and refuse as a tag, nothing is resolved (its builder
+// counts each Resolve); and before the consent's mode is asked for (step 6),
+// so not msgToolchainYes. The provider is never opened, nothing is
 // mirrored, credentials.yaml is never read, nothing is printed and the
 // config directory is as it was.
 func toolchainRefused(t *testing.T, dir config.Dir, flag, ref, want string) {
 	t.Helper()
 	f := &fakeMirror{}
+	m := &m3b9cMirror{fakeMirror: f}
 	c := withFlags(t, toolchainCmd(f), flag, ref)
+	c.newBuilder = func(func(string)) mirroringBuilder { return m }
 	opened := 0
 	open := c.openProvider
-	c.openProvider = func(meta *config.InstanceMetadata, creds *config.InstanceCredentials) (planck.Provider, error) {
+	c.openProvider = func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
 		opened++
-		return open(meta, creds)
+		return open(meta, src)
 	}
 	before := treeOf(t, dir.Path())
 	reads := observeConfigReads(t)
@@ -456,8 +469,8 @@ func toolchainRefused(t *testing.T, dir config.Dir, flag, ref, want string) {
 	case !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
 		t.Errorf("toolchain %s was refused with kind %s; want %s", flag, kindOf(classified(err)), kindCredentialMissing)
 	}
-	if opened != 0 || len(f.mirrored) != 0 {
-		t.Errorf("toolchain %s opened the provider %d times and mirrored %d images", flag, opened, len(f.mirrored))
+	if opened != 0 || len(f.mirrored) != 0 || m.resolved != 0 {
+		t.Errorf("toolchain %s opened the provider %d times, mirrored %d images and resolved %d tags; want none", flag, opened, len(f.mirrored), m.resolved)
 	}
 	if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
 		t.Errorf("toolchain %s read credentials.yaml", flag)
@@ -475,48 +488,85 @@ var (
 	gitRef    = "cgr.dev/chainguard/git@sha256:" + strings.Repeat("b", 64)
 )
 
-// C2, T3: toolchain with --builder or --fetcher, on a record whose writer is
-// on the certificate route and whose registry is recorded, settles the image
-// and then, where it would ensure the registry with the installer's key, is
-// refused with the M3b.9 text, credential_missing: the provider is never
-// opened, nothing is mirrored, credentials.yaml is never read, nothing is
-// printed and the config directory is as it was (toolchainRefused).
-// toolchain's registry ensure has no second refusal behind this one.
-func TestToolchainOnTheCertificateRouteIsMadeFromM3b9(t *testing.T) {
+// C2, T3, since ADR 0024 M3b.9 (N2): toolchain with --builder or --fetcher,
+// on a record whose writer is on the certificate route and whose registry is
+// recorded, is no longer refused in Google's words: its ensure and pushes are
+// the federated writer's, after the writer's consent. It settles the image
+// and, with no terminal and no --yes, is refused, a usage error, exit 2
+// (msgToolchainYes), before the identity store is opened, even for the
+// writer's state: the provider is never opened, nothing is mirrored,
+// credentials.yaml is never read, nothing is printed and the config directory
+// is as it was. Its run as the federated writer after a yes is
+// m3b9c_toolchain_test.go's.
+func TestToolchainOnTheCertificateRouteAsksForTheWritersConsent(t *testing.T) {
 	for _, row := range []struct{ flag, ref string }{
 		{"--builder", kanikoRef},
 		{"--fetcher", gitRef},
 	} {
 		t.Run(row.flag, func(t *testing.T) {
-			toolchainRefused(t, googleRouteRecord(t, config.RouteCertificate), row.flag, row.ref, googleFromM3b9Atlas)
+			dir := googleRouteRecord(t, config.RouteCertificate)
+			log := useCertificateSeams(t, kubetest.NewFederation(t))
+			f := &fakeMirror{}
+			c := withFlags(t, toolchainCmd(f), row.flag, row.ref)
+			opened := 0
+			open := c.openProvider
+			c.openProvider = func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
+				opened++
+				return open(meta, src)
+			}
+			before := treeOf(t, dir.Path())
+			reads := observeConfigReads(t)
+			env, out, errb := testEnvBoth(dir, output.ModeJSON)
+			err := c.Run(t.Context(), env, []string{"atlas"})
+			if err == nil || err.Error() != m3b9cToolchainYes || exitCodeOf(err) != 2 {
+				t.Errorf("toolchain %s with no terminal and no --yes = %v (exit %d); want %q, exit 2", row.flag, err, exitCodeOf(err), m3b9cToolchainYes)
+			}
+			if opened != 0 || len(f.mirrored) != 0 || len(log.Calls()) != 0 {
+				t.Errorf("toolchain %s opened the provider %d times, mirrored %d images and opened the identity store %d times", row.flag, opened, len(f.mirrored), len(log.Calls()))
+			}
+			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
+				t.Errorf("toolchain %s read credentials.yaml", row.flag)
+			}
+			if out.Len()+errb.Len() != 0 {
+				t.Errorf("toolchain %s printed %d bytes and, on stderr, %q", row.flag, out.Len(), printable(errb.String()))
+			}
+			sameTree(t, "toolchain "+row.flag, before, treeOf(t, dir.Path()))
 		})
 	}
 }
 
 // ADR 0024 M3b.7, Q1: toolchain --builder, on a record whose writer is on
 // none, whose writer's entry is left out, or whose writer is on the
-// public-key or the uploaded-key route, is refused at its registry ensure in
-// Q1's words for that route, credential_missing, having opened no provider,
+// public-key or the uploaded-key route, is refused in Q1's words for that
+// route, word for word, credential_missing, having opened no provider,
 // mirrored nothing, read no credentials.yaml and printed nothing
-// (toolchainRefused).
+// (toolchainRefused): since ADR 0024 M3b.9 from the record alone, before it
+// settles the image or asks for the writer's consent, with no terminal and
+// no --yes. A digest-pinned builder and a tagged one are refused alike: the
+// tag is never resolved, so the refusal came before settling (ADR 0024
+// M3b.9 fix round 1, S-1), and is the route's, not the tag's.
 func TestToolchainRefusesEveryOtherWriterRoute(t *testing.T) {
 	for _, w := range otherWriterRoutes() {
-		t.Run(w.String(), func(t *testing.T) {
-			toolchainRefused(t, googleRouteRecord(t, w.route), "--builder", kanikoRef, w.refusalOf("atlas"))
-		})
+		for _, ref := range []struct{ name, ref string }{
+			{"a digest", kanikoRef},
+			{"a tag", "cgr.dev/chainguard/kaniko:latest"},
+		} {
+			t.Run(w.String()+", "+ref.name, func(t *testing.T) {
+				toolchainRefused(t, googleRouteRecord(t, w.route), "--builder", ref.ref, w.refusalOf("atlas"))
+			})
+		}
 	}
 }
 
-// reconnectWarns runs connect, answered by answer (--yes, or --confirm of its
-// plan's digest), on "prod" reconnected and changed by edit, and fails t
-// unless its re-ensure of the registry was refused with want before
-// credentials.yaml was read or the provider opened: under --yes the warning
-// carries want, the status is read through the tunnel and printed, and the
-// command succeeds; under --confirm, whose plan bound the ensure, the same,
-// and the command then fails, exit 1, credential_missing, with want in its
-// error. Neither opens the provider, ensures a registry or opens the writer,
-// and neither reads credentials.yaml, its plan included.
-func reconnectWarns(t *testing.T, edit rigEdit, answer, want string) {
+// reconnectSaysNothingOfGoogle runs connect, answered by answer (--yes, or
+// --confirm of its plan's digest), on "prod" reconnected and changed by edit,
+// and fails t unless the reconnect, which since ADR 0024 M3b.9 makes no
+// Google call on any route, warned of nothing, read the status through the
+// tunnel and printed it, and succeeded: it neither opens the provider,
+// ensures a registry nor opens the writer, and neither it nor its plan reads
+// credentials.yaml. want, the route's Google refusal, which the reconnect's
+// failed ensure warned with until M3b.9, is not said.
+func reconnectSaysNothingOfGoogle(t *testing.T, edit rigEdit, answer, want string) {
 	t.Helper()
 	r := newConnectRig(t, reconnected, edit)
 	opened := countProviderOpens(r)
@@ -527,27 +577,14 @@ func reconnectWarns(t *testing.T, edit rigEdit, answer, want string) {
 	}
 
 	stdout, errb, err := r.run(t, output.ModeJSON, flags...)
-	if !strings.Contains(errb, "Warning: "+want+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
-		t.Errorf("connect %s did not warn with the refusal's words:\n%s", answer, printable(errb))
+	if strings.Contains(errb, "Warning:") || strings.Contains(errb, "Continuing:") || strings.Contains(errb, want) {
+		t.Errorf("connect %s warned:\n%s", answer, printable(errb))
 	}
 	if r.dials != 1 || !strings.Contains(stdout, `"connected":true`) {
 		t.Errorf("connect %s dialled %d times and printed %q; want the status read and printed", answer, r.dials, printable(stdout))
 	}
-	if answer == "--yes" {
-		if err != nil {
-			t.Errorf("connect --yes failed for its ensure (kind %s): %q", kindOf(classified(err)), printable(err.Error()))
-		}
-	} else {
-		full := "the registry ensure this plan bound did not succeed: " + want +
-			"; the connection status above was read, and nothing else was written"
-		switch {
-		case err == nil:
-			t.Error("connect --confirm succeeded though the ensure its plan bound was refused")
-		case err.Error() != full || exitCodeOf(err) != 1:
-			t.Errorf("connect --confirm (exit %d)\n got %q\nwant %q", exitCodeOf(err), printable(err.Error()), full)
-		case !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
-			t.Errorf("connect --confirm failed with kind %s; want %s", kindOf(classified(err)), kindCredentialMissing)
-		}
+	if err != nil {
+		t.Errorf("connect %s failed (kind %s): %q", answer, kindOf(classified(err)), printable(err.Error()))
 	}
 	if *opened != 0 || len(r.fp.ensured) != 0 || r.writers != 0 {
 		t.Errorf("connect %s opened the provider %d times, ensured %d registries and opened the writer %d times",
@@ -558,23 +595,23 @@ func reconnectWarns(t *testing.T, edit rigEdit, answer, want string) {
 	}
 }
 
-// C2, T3: a reconnect opens no writer, and its re-ensure of the registry is
-// the one place on its path that would read the installer's key, so on a
-// connected record whose writer is on the certificate route that ensure is
-// refused with the M3b.9 text, before credentials.yaml is read or the
-// provider opened. A failed ensure is a reconnect's warning: under --yes the
-// warning carries the M3b.9 words and the command succeeds; under --confirm,
-// whose plan bound the ensure, it then fails, credential_missing, with the
-// M3b.9 words in its error (reconnectWarns). redeploy --yes, which would
-// re-ensure the registry with the installer's key, is refused before its
-// writer opens (ADR 0024 M3b.8, decision 5): on the certificate route in
-// the M3b.9 words, credential_missing, so no writer is asked for and
+// C2, T3: a reconnect opens no writer, and until ADR 0024 M3b.9 its
+// re-ensure of the registry was the one place on its path that would read
+// the installer's key, refused on the certificate route with a warning.
+// Since M3b.9 (the operator's decision of 2026-12-05) a reconnect makes no
+// Google call in any mode: on a connected record whose writer is on the
+// certificate route, under --yes and under --confirm of its plan's digest,
+// it warns of nothing, opens no provider, reads no credentials.yaml and
+// succeeds (reconnectSaysNothingOfGoogle). redeploy --yes, whose plan reads
+// the registry, is refused before its writer opens (ADR 0024 M3b.8, decision
+// 5): on the certificate route in the M3b.11 words of a plan's Google reads
+// (googlePlanRefused), credential_missing, so no writer is asked for and
 // nothing is opened, ensured, built, pushed, applied or printed,
 // credentials.yaml is never read and no file changes.
-func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
+func TestReconnectOnTheCertificateRouteMakesNoGoogleCall(t *testing.T) {
 	for _, answer := range []string{"--yes", "--confirm"} {
 		t.Run("connect "+answer, func(t *testing.T) {
-			reconnectWarns(t, onTheCertificateRoute, answer, googleFromM3b9Prod)
+			reconnectSaysNothingOfGoogle(t, onTheCertificateRoute, answer, googleFromM3b10Prod)
 		})
 	}
 
@@ -587,9 +624,9 @@ func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
 			writers++
 			return writer(ref)
 		}
-		c.openProvider = func(meta *config.InstanceMetadata, creds *config.InstanceCredentials) (planck.Provider, error) {
+		c.openProvider = func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
 			opened++
-			return open(meta, creds)
+			return open(meta, src)
 		}
 		before := r.files(t)
 		reads := observeConfigReads(t)
@@ -599,8 +636,8 @@ func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
 		switch {
 		case err == nil:
 			t.Error("redeploy --yes was not refused")
-		case err.Error() != googleFromM3b9Prod || !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
-			t.Errorf("redeploy --yes was refused otherwise than in the M3b.9 words (kind %s): %q",
+		case err.Error() != googlePlanFromM3b11Prod || !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
+			t.Errorf("redeploy --yes was refused otherwise than in the M3b.11 words (kind %s): %q",
 				kindOf(classified(err)), printable(err.Error()))
 		}
 		if writers != 0 {
@@ -622,15 +659,16 @@ func TestReconnectOnTheCertificateRouteWarnsWithM3b9(t *testing.T) {
 
 // ADR 0024 M3b.7, Q1: a reconnect of a record whose writer is on none, whose
 // writer's entry is left out, or whose writer is on the public-key or the
-// uploaded-key route, its reader on the certificate route, warns at its
-// re-ensure of the registry in Q1's words for that route, under --yes and
-// under --confirm, before credentials.yaml is read or the provider opened
-// (reconnectWarns).
-func TestReconnectWarnsForEveryOtherWriterRoute(t *testing.T) {
+// uploaded-key route, its reader on the certificate route, warned at its
+// re-ensure of the registry in Q1's words for that route until ADR 0024
+// M3b.9; since then it makes no Google call, so under --yes and under
+// --confirm it warns of nothing, opens no provider, reads no
+// credentials.yaml and succeeds (reconnectSaysNothingOfGoogle).
+func TestReconnectOnEveryOtherWriterRouteMakesNoGoogleCall(t *testing.T) {
 	for _, w := range otherWriterRoutes() {
 		for _, answer := range []string{"--yes", "--confirm"} {
 			t.Run(w.String()+", connect "+answer, func(t *testing.T) {
-				reconnectWarns(t, onTheWriterRoute(w.route), answer, w.refusalOf(prodName))
+				reconnectSaysNothingOfGoogle(t, onTheWriterRoute(w.route), answer, w.refusalOf(prodName))
 			})
 		}
 	}

@@ -115,7 +115,8 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// ADR 0024 M3b.7: release reaches Google with the installer's key, only
 	// with the writer on the Google-made-key route (googleAPIRefused); on
 	// the certificate route release's calls are made as the writer from
-	// M3b.10.
+	// M3b.10, refused until then in msgGoogleFromM3b10's words (since
+	// M3b.9).
 	if err := googleAPIRefused(name, meta); err != nil {
 		return err
 	}

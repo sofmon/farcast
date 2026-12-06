@@ -31,7 +31,8 @@ import (
 // cluster as the federated reader under --plan and --confirm, and opens
 // only the reader's keys. The four that then read Google with the
 // installer's key (the registry, the project number and the IAM policies)
-// refuse there, with the M3b.9 text, having read the cluster, and nothing
+// refuse there, since ADR 0024 M3b.9 in googlePlanRefused's words (a plan's
+// Google reads are the reader's from M3b.11), having read the cluster, and nothing
 // reaches the provider, the registry or the bucket's IAM; storage key pin's
 // and rotate's plans complete, and their --confirm opens the writer only
 // after the comparison, with --confirm's consent (ADR 0024 M3b.8), and
@@ -51,8 +52,9 @@ import (
 // is reached only on the Google-made-key route since ADR 0024 M3b.8.
 
 // The certificate route's refusal these plans meet, as farcast prints it
-// for writeName.
-const r5GoogleFromM3b9 = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
+// for writeName: since ADR 0024 M3b.9 a plan's Google reads'
+// (googlePlanRefused), made as the reader from M3b.11.
+const r5GooglePlanFromM3b11 = `instance "atlas"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
 
 // r5ReadThenTheWriter fails t unless run read the cluster as the reader
 // first, its keys opened once for a plan after a stat of its state, and
@@ -309,7 +311,8 @@ func r5RealPinWriter(t *testing.T, f *planFakes) func(Command) {
 // impersonation alone.
 //
 //   - kernel deploy, storage deploy and build read the cluster, then refuse
-//     with the M3b.9 text where they would read Google with the installer's
+//     in the M3b.11 words of a plan's Google reads (googlePlanRefused, since
+//     ADR 0024 M3b.9) where they would read Google with the installer's
 //     key, under --plan and under --confirm of any digest, which computes
 //     the plan again; nothing reaches the provider, the registry or the
 //     bucket's IAM, credentials.yaml is never read, and the writer's seam is
@@ -325,7 +328,7 @@ func r5RealPinWriter(t *testing.T, f *planFakes) func(Command) {
 //     and computed by --confirm of any other: its fetch plan, under --plan,
 //     opens nothing and reads no cluster; and since its deploy plan would
 //     need the installer's key at the push grant, --confirm of either digest
-//     is refused in the M3b.9 text first (ADR 0024 M3b.8), before the reader
+//     is refused in those M3b.11 words first (ADR 0024 M3b.8), before the reader
 //     or the writer is opened, before the fetch Job a deploy digest names is
 //     read and before the fetch Job, which bills, is applied.
 func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
@@ -351,10 +354,10 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 			planned := r5RunPlan(t, fx, row, nil, "--plan")
 			r5ReadAsTheReader(t, row.String()+" --plan", fx, planned)
 			if tc.google {
-				r5Refused(t, row.String()+" --plan", planned, r5GoogleFromM3b9)
+				r5Refused(t, row.String()+" --plan", planned, r5GooglePlanFromM3b11)
 				confirmed := r5RunPlan(t, fx, row, nil, "--confirm", zeroDigest)
 				r5ReadAsTheReader(t, row.String()+" --confirm", fx, confirmed)
-				r5Refused(t, row.String()+" --confirm", confirmed, r5GoogleFromM3b9)
+				r5Refused(t, row.String()+" --confirm", confirmed, r5GooglePlanFromM3b11)
 			} else {
 				if planned.err != nil {
 					t.Fatalf("%s --plan refused (kind %s)", row, kindOf(classified(planned.err)))
@@ -415,7 +418,7 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 			{"run --confirm of the fetch plan's digest", fetchDigest},
 		} {
 			run := r5RunPlan(t, fx, row, nil, "--confirm", c.digest)
-			r5Refused(t, c.what, run, r5GoogleFromM3b9)
+			r5Refused(t, c.what, run, r5GooglePlanFromM3b11)
 			if len(run.calls)+len(run.cluster)+len(run.fed)+len(run.tokens) != 0 {
 				t.Errorf("%s opened the identity store %d times and sent %d requests to the cluster and %d to the federation; want none",
 					c.what, len(run.calls), len(run.cluster), len(run.fed))
@@ -558,8 +561,9 @@ func TestAPlansServiceAccountRefusalNamesTheGrantByTheWritersRoute(t *testing.T)
 				// push grant: on every writer route but the Google-made-key
 				// route --confirm of either digest is refused in that
 				// route's words before anything is opened (ADR 0024
-				// M3b.8), so the account is never read.
-				if refused := googleAPIRefused(writeName, fx.meta); tc.name == "run" && refused != nil {
+				// M3b.8; since M3b.9 in googlePlanRefused's words), so the
+				// account is never read.
+				if refused := googlePlanRefused(writeName, fx.meta); tc.name == "run" && refused != nil {
 					run := r5RunPlan(t, fx, row, nil, args...)
 					r5Refused(t, what, run, refused.Error())
 					if len(run.calls)+len(run.cluster)+len(run.fed) != 0 || row.fakes.writers != 0 || len(row.fakes.readers) != 0 {
@@ -634,7 +638,7 @@ func TestRunsUnmeteredNamespaceNamesKernelMeterByTheWritersRoute(t *testing.T) {
 			reads := observeConfigReads(t)
 
 			computed := r5RunPlan(t, fx, row, nil, "--confirm", zeroDigest)
-			if refused := googleAPIRefused(writeName, fx.meta); refused != nil {
+			if refused := googlePlanRefused(writeName, fx.meta); refused != nil {
 				r5Refused(t, "run --confirm of another digest", computed, refused.Error())
 				if len(computed.calls)+len(computed.cluster)+len(computed.fed) != 0 || row.fakes.writers != 0 || len(row.fakes.readers) != 0 {
 					t.Errorf("run --confirm of another digest opened the identity store %d times, sent %d requests to the cluster and %d to the federation, and asked for the writer %d times and the reader %d times; want none",

@@ -181,8 +181,8 @@ after the first yes. Without a terminal it is refused before anything is
 opened. --yes is the writer's consent: it opens the writer first, applies
 the read and reads as the writer. Unless the writer is on the
 Google-made-key route, every run but --plan is refused before anything is
-opened or fetched: the deploy plan's Google calls are made on the
-certificate route from M3b.9 to M3b.11.
+opened or fetched: on the certificate route the deploy plan's Google reads
+are made, as the reader, from M3b.11.
 
 ` + writerUsage + `
 
@@ -359,8 +359,12 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 	if err := recordNamed(meta, name); err != nil {
 		return err
 	}
+	// A record that names no registry: 'farcast connect' creates it on an
+	// instance not yet connected, and on a connected one, whose reconnect
+	// creates none since ADR 0024 M3b.9, the deploys that do
+	// (registryRemedy).
 	if meta.Registry == nil || meta.Registry.Prefix == "" {
-		return fmt.Errorf("instance %q has no image registry recorded; run 'farcast connect %s' first", name, name)
+		return fmt.Errorf("instance %q has no image registry recorded; %s", name, registryRemedy(name, meta))
 	}
 	// The deploy plan reads the repository's IAM policy by the repository
 	// the record names, and prints commands from the record's project, its
@@ -382,11 +386,12 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 		return blocked
 	}
 	// Refused before anything is opened, resolved or fetched (ADR 0024
-	// M3b.8): a run whose deploy plan needs Google calls the record's
-	// writer may not make (until M3b.9 to M3b.11), so no fetch bills that
+	// M3b.8): a run whose deploy plan needs Google reads the record's
+	// writer may not make (googlePlanRefused; on the certificate route
+	// until M3b.11, whose reads are the reader's), so no fetch bills that
 	// cannot lead to a deploy, and a run with no terminal and no --yes.
 	if !planAnswer(mode) {
-		if err := googleAPIRefused(name, meta); err != nil {
+		if err := googlePlanRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -600,8 +605,8 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	// Before anything is opened, whichever plan's digest was given (ADR 0024
 	// M3b.8): a deploy plan that needs Google calls the record's writer may
 	// not make is refused before the fetch bills, and before the reader
-	// reads the fetch Job a deploy digest names.
-	if err := googleAPIRefused(meta.Name, meta); err != nil {
+	// reads the fetch Job a deploy digest names (googlePlanRefused).
+	if err := googlePlanRefused(meta.Name, meta); err != nil {
 		return err
 	}
 	reader := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
@@ -839,8 +844,9 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 // only where the kernel meters, so it could read nothing there. It names
 // 'kernel meter', which opens the writer, as a step to run: since ADR 0024
 // M3b.8 run's deploy plan is computed only where the record's writer is on
-// the Google-made-key route (googleAPIRefused refuses every other run
-// first), and this machine opens the writer there (writerOpensHere).
+// the Google-made-key route (googlePlanRefused refuses every other run
+// first, since ADR 0024 M3b.9), and this machine opens the writer there
+// (writerOpensHere).
 const msgUnmeteredNamespace = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
 
 // msgRunHandOver is the notice of a deploy plan that hands new scopes to the

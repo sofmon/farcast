@@ -63,7 +63,7 @@ This is the step every later runbook means by "toolchain mirrored". Both images 
 farcast toolchain "$INSTANCE" --builder gcr.io/kaniko-project/executor:v1.23.2 --fetcher cgr.dev/chainguard/git:latest-dev
 ```
 
-It refuses both tags, copies nothing, and prints the `…@sha256:…` reference each resolves to today. Run it again with exactly those two references:
+It refuses both tags, copies nothing, and prints the `…@sha256:…` reference each resolves to today. Run it again with exactly those two references: *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: that run now asks before it writes, naming each push and saying the instance's repository and its pull grant are converged first, and mirrors only after a yes; a run whose stdin is not a terminal, or under `--output json`, is refused, a usage error, exit 2, unless it passes `--yes`, the writer's consent. The refusal of the tags above and the report with no flags need neither.)*
 
 ```bash
 farcast toolchain "$INSTANCE" --builder '<the builder reference it printed>' --fetcher '<the fetcher reference it printed>'

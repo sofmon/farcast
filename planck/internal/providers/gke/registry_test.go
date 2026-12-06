@@ -200,9 +200,8 @@ func TestEnsureRegistryUsesSpecLocation(t *testing.T) {
 	}
 }
 
-// TestEnsureRegistryIdempotent is the defensive-ensure path `farcast connect`
-// runs on every reconnect: the repository is already there and already carries
-// the grant, so nothing is written.
+// TestEnsureRegistryIdempotent: the repository is already there and already
+// carries the grant, so a second EnsureRegistry writes nothing.
 func TestEnsureRegistryIdempotent(t *testing.T) {
 	api := &fakeRegistryClient{
 		number: 42,

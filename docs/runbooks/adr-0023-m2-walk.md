@@ -62,7 +62,7 @@ Since [ADR 0023](../adr/0023-one-download-farcast.md) M2.7, `farcast` starts no 
     (cd <the walk directory> && env -i HOME="$HOME" TMPDIR="$TMPDIR" INSTANCE=<name> PROJECT=<the project id> \
       FARCAST_CONFIG_HOME="$PWD/config" PATH="$PWD/bin:/usr/bin:/bin" zsh -f ./step.zsh </dev/null)
     ```
-    Stdin is `/dev/null` unless a line pipes into a command. The name and the project id are typed by value and never recorded. farcast counts `/dev/null` as a terminal, since it is a character device (`isTerminal`) [read], so a line that would ask a question reads end of input and stops. Every agent line here passes `--yes` or `--confirm`, or asks nothing.
+    Stdin is `/dev/null` unless a line pipes into a command. The name and the project id are typed by value and never recorded. farcast counts `/dev/null` as a terminal, since it is a character device (`isTerminal`) [read], so a line that would ask a question reads end of input and stops. Every agent line here passes `--yes` or `--confirm`, or asks nothing. *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: but for W4.11's mirroring run, which asks since M3b.9, and so takes `--yes` on a re-walk (W4.11's note).)*
   - Every farcast line writes its stdout and stderr to the step's own files and echoes its exit: `> <step>.out 2> <step>.err; echo "exit $?"`. Never `2>&1 >/dev/null |`, which zsh's MULTIOS still pipes.
   - The agent prints only exits, kinds, counts and states, through `walk.zsh`'s helpers (WP.2).
   - Every `-o json` document is one line (`output.Printer`) [read]. So a count is `grep -o … | sort | uniq -c` or `grep -o … | wc -l`, never `grep -c` on a JSON document.
@@ -267,7 +267,7 @@ grep -c '^registry:' "config/instances/$INSTANCE/metadata.yaml"
 ```
 - **Expect:** exit 0 after about 4 to 5 minutes, one endpoint and one registry recorded.
 - **Record:** the exit, the minutes, and the two counts.
-- **If no registry is recorded,** `install` warned that it could not create it. `connect --plan` then refuses (it needs the registry recorded). Record it as a finding, and run W4.4 as `farcast connect "$INSTANCE" --yes`, which ensures it.
+- **If no registry is recorded,** `install` warned that it could not create it. `connect --plan` then refuses (it needs the registry recorded). Record it as a finding, and run W4.4 as `farcast connect "$INSTANCE" --yes`, which ensures it. *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: `connect --plan` no longer refuses such a record. Its plan names the registry to be created, with `create_repository`, `set_pull_grant` and the pushes under the registry's location and the instance's name, and says so in a notice; `--confirm` creates it, as the writer, after the comparison. So W4.4 runs as written, and the missing registry is still a finding.)*
 - **Why:** an instance written by M2 alone (§37). `--cost-limit 100` is above the model's floor, as on the M1 and probe walks. The refusal without `--credentials` was walked 2026-11-16 (the probe walk's P1.1), and is not repeated.
 
 **W4.2, `world` before a reader (agent).** This is W1's first check.
@@ -417,7 +417,7 @@ cmp -s w-a.bin w-a.back && echo same
   ```
   **Expect** exit 2: both tags refused, each with the digest it resolves to today. The count is 2.
 - **Operator,** in the walk terminal: `cat w4-11a.err`. Read the two references, and accept them or not.
-- **Agent,** once accepted:
+- **Agent,** once accepted: *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: this run now asks before it mirrors, naming each push, so from the agent's subshell, whose stdin is `/dev/null`, which farcast counts as a terminal (the conventions above), it reads end of input at the question and stops, exit 1, on `input closed`, with nothing mirrored or recorded [read]. A re-walk adds `--yes`, the writer's consent, once the operator has accepted the two references. Where stdin is not a terminal, or under `--output json`, it is refused instead, a usage error, exit 2, "'farcast toolchain' needs a terminal to confirm, or --yes". The first command's refusal of the tags needs neither, and still exits 2 with both digests.)*
   ```bash
   farcast toolchain "$INSTANCE" --builder "$(grep -oE '^  [^ ]+@sha256:[0-9a-f]{64}$' w4-11a.err | sed -n 1p | tr -d ' ')" \
     --fetcher "$(grep -oE '^  [^ ]+@sha256:[0-9a-f]{64}$' w4-11a.err | sed -n 2p | tr -d ' ')" > w4-11b.out 2> w4-11b.err; echo "exit $?"

@@ -138,13 +138,16 @@ type pushGrant struct {
 // did not exist when the plan read it.
 func (g pushGrant) pending() bool { return g.uid == "" }
 
-// readPushGrant is the push grant's read (A33-22), as the installer key, in
-// every mode: uid is farcast-builder's as the plan read it, "" when it does
-// not exist. In order: the record's values, checked (pushGrantRecord); the
-// installer's key, a blank one refused before the provider opens
-// (loadInstallerKey); the provider, whose optional planck.GrantReader, when
-// it has none, leaves both principals "" and both states unknown with
-// nothing read (MS-6); the project number; the two principals (A33-10); and
+// readPushGrant is the push grant's read (A33-22), as the plan's role source
+// (sourcePlan, ADR 0024 M3b.9; the installer's key on the Google-made-key
+// route), in every mode: uid is farcast-builder's as the plan read it, ""
+// when it does not exist. In order: the record's values, checked
+// (pushGrantRecord); the plan's source, refused on the certificate route
+// until M3b.11 (googlePlanRefused), and a blank installer's key refused
+// before the provider opens (loadInstallerKey); the provider, opened as that
+// source, whose optional planck.GrantReader, when it has none, leaves both
+// principals "" and both states unknown with nothing read (MS-6); the
+// project number; the two principals (A33-10); and
 // one read of the repository's IAM policy, which observes both. With the
 // uid placeholder no binding can hold the principal, so its state is
 // missing, and the shared principal is still read: the match is local, and
@@ -161,11 +164,11 @@ func readPushGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata,
 			Roles: []string{pushRole}, State: plan.GrantUnknown, Shared: plan.GrantUnknown,
 		},
 	}
-	creds, err := loadGoogleKey(env.ConfigDir, meta.Name, meta)
+	src, err := planSource(env.ConfigDir, meta)
 	if err != nil {
 		return pushGrant{}, plan.GrantFact{}, err
 	}
-	p, err := open(meta, creds)
+	p, err := open(meta, src)
 	if err != nil {
 		return pushGrant{}, plan.GrantFact{}, err
 	}

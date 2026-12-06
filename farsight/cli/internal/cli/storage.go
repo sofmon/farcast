@@ -258,9 +258,11 @@ func openSession(ctx context.Context, env *Env, instance string, mint bool) (*st
 // route, or whose identity config refuses (checkRecordIdentity), and a
 // writer on any route but the Google-made-key route (googleAPIRefused: on
 // the certificate route storage's and secrets' writes are made as the
-// writer from M3b.10 and their reads as the reader from M3b.11), are
-// refused, and nothing is opened or sent. A record that does not load is
-// left to storage.Open, which says why in its own words.
+// writer from M3b.10 and their reads as the reader from M3b.11, refused
+// until then in msgGoogleFromM3b10's words, since M3b.9, which
+// storage.ErrCertificateRoute repeats), are refused, and nothing is opened
+// or sent. A record that does not load is left to storage.Open, which says
+// why in its own words.
 func storageRefused(dir config.Dir, instance string) error {
 	meta, err := dir.LoadInstanceMetadata(instance)
 	if err != nil {

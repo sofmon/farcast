@@ -65,8 +65,9 @@ func m3b8dFederatedRoles(t *testing.T, what string, cert *certificateFixture, re
 type m3b8dRow struct {
 	name, shape string
 	// google: the command calls Google with the installer's key (its plan
-	// or its run), so on the certificate route it is refused in
-	// googleAPIRefused's words, before its question, until M3b.9 to M3b.11.
+	// or its run), so on the certificate route it is refused, before its
+	// question, in googlePlanRefused's words since ADR 0024 M3b.9 (a
+	// plan's Google reads are the reader's from M3b.11).
 	google bool
 	// d5: on fallback 3, a read with the installer's key (the registry's)
 	// precedes its question: credentials.yaml may be read before the answer.
@@ -334,18 +335,23 @@ func m3b8dMeta(t *testing.T, dir config.Dir) *config.InstanceMetadata {
 	return meta
 }
 
-// m3b8dGoogleRefused reports whether err is googleAPIRefused's refusal of
-// the record in dir, credential_missing.
+// m3b8dGoogleRefused reports whether err is googlePlanRefused's refusal of
+// the record in dir, credential_missing: the commands that call Google
+// (row.google) are those whose plans read it, refused in its words since
+// ADR 0024 M3b.9.
 func m3b8dGoogleRefused(t *testing.T, dir config.Dir, err error) bool {
 	t.Helper()
-	want := googleAPIRefused(writeName, m3b8dMeta(t, dir))
+	want := googlePlanRefused(writeName, m3b8dMeta(t, dir))
 	return err != nil && want != nil && err.Error() == want.Error() && kindOf(classified(err)) == kindCredentialMissing
 }
 
-// readsCredentials reports whether reads hold the instance's
-// credentials.yaml, the installer's key.
-func readsCredentials(dir config.Dir, reads []string) bool {
-	return slices.Contains(reads, installerKeyPath(dir, writeName))
+// readsCredentials reports whether reads hold the credentials.yaml, the
+// installer's key, of the instance name in dir: each caller names the
+// instance its fixture runs on (writeName for the atlas fixtures, prodName
+// for the connect and redeploy rigs), so a read of that instance's key is
+// seen and not another's.
+func readsCredentials(dir config.Dir, name string, reads []string) bool {
+	return slices.Contains(reads, installerKeyPath(dir, name))
 }
 
 // m3b8dMovedUID is farcast-system's uid once m3b8dMoveSystem has replaced
@@ -521,7 +527,7 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 				if strings.Count(run.errb, "[y/N]") > 1 {
 					t.Errorf("%s asked again after its no", r.name)
 				}
-				if (!r.d5 || route == m3b8dSummary) && readsCredentials(fx.dir, reads()) {
+				if (!r.d5 || route == m3b8dSummary) && readsCredentials(fx.dir, writeName, reads()) {
 					t.Errorf("%s read credentials.yaml before its question, or after its no", r.name)
 				}
 				if f := row.fakes; f != nil && f.writers+f.storages+f.keyholders+len(f.builder.built)+len(f.builder.embedded) != 0 {
@@ -577,10 +583,11 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 
 	// A certificate-route writer and no reader route (fix round 1, P1): the
 	// three whose plans read the cluster and call Google would take the
-	// summary path, whose yes could never be carried out before M3b.9 to
-	// M3b.11. Answered yes, each is refused in googleAPIRefused's words
-	// before its question and before anything is opened: nothing of the
-	// writer, no identity store, federation or cluster.
+	// summary path, whose yes could not be carried out before M3b.11, when
+	// a plan's Google reads are the reader's. Answered yes, each is refused
+	// in googlePlanRefused's words (since ADR 0024 M3b.9) before its
+	// question and before anything is opened: nothing of the writer, no
+	// identity store, federation or cluster.
 	for _, r := range m3b8dRowsWhere(func(r m3b8dRow) bool { return r.google && r.summary && r.name != "run" }) {
 		t.Run(r.name+", a certificate writer and no reader route, answered yes", func(t *testing.T) {
 			row := planCommandNamed(t, r.name, r.shape)
@@ -600,7 +607,7 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 				t.Errorf("%s reached its writer: %+v", r.name, run.end)
 			}
 			m3b8t2fNothingOpened(t, r.name, fx, row)
-			if readsCredentials(fx.dir, reads()) {
+			if readsCredentials(fx.dir, writeName, reads()) {
 				t.Errorf("%s read credentials.yaml", r.name)
 			}
 			sameFiles(t, r.name, before, treeFiles(t, string(fx.dir)))
@@ -661,7 +668,7 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 					if n := len(r5.fed.Requests()); n != 0 {
 						t.Errorf("%s sent the federation %d requests; want none", r.name, n)
 					}
-					if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, reads()) {
+					if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 						t.Errorf("%s reached the installer's key %d times, or read credentials.yaml", r.name, len(keys.Kinds()))
 					}
 					sameFiles(t, r.name, before, treeFiles(t, string(fx.dir)))
@@ -810,7 +817,7 @@ func TestYesIsWriterConsent(t *testing.T) {
 				if !errors.As(run.err, &ue) && !google {
 					t.Errorf("%s %v = %s; want --yes refused", tc.name, tc.flags, m3b8dSaid(fx.dir, run.err))
 				}
-				if len(keys.Kinds())+len(fx.s.Requests()) != 0 || (fx.log != nil && len(fx.log.Calls()) != 0) || readsCredentials(fx.dir, reads()) {
+				if len(keys.Kinds())+len(fx.s.Requests()) != 0 || (fx.log != nil && len(fx.log.Calls()) != 0) || readsCredentials(fx.dir, writeName, reads()) {
 					t.Errorf("%s %v opened the installer's key %d times, sent %d requests, called the identity store, or read credentials.yaml",
 						tc.name, tc.flags, len(keys.Kinds()), len(fx.s.Requests()))
 				}
@@ -1386,7 +1393,7 @@ func TestAWritersKeyThisMachineLacksIsRefusedBeforeTheQuestion(t *testing.T) {
 					t.Errorf("%s = %s, exit %d, a usage error %t; want exit 1, not a usage error", r.name, m3b8dSaid(fx.dir, run.err), exitCodeOf(run.err), usage)
 				}
 				m3b8t2fNothingOpened(t, r.name, fx, row)
-				if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, reads()) {
+				if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 					t.Errorf("%s reached the installer's key %d times, or read credentials.yaml", r.name, len(keys.Kinds()))
 				}
 				if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "reader.key" }) {
@@ -1562,7 +1569,7 @@ func TestReaderGrantWithNoTerminalAndTheWritersKeyIsAUsageError(t *testing.T) {
 				t.Errorf("reader grant with no terminal, the writer's key held = %s (exit %d); want the usage error %q, exit 2",
 					m3b8dSaid(fx.dir, run.err), exitCodeOf(run.err), msgReaderGrantTerminal)
 			}
-			if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, reads()) {
+			if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 				t.Errorf("reader grant with no terminal reached the installer's key %d times, or read credentials.yaml", len(keys.Kinds()))
 			}
 			if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "reader.key" }) {
@@ -1664,7 +1671,7 @@ func TestConnectAndRedeployRefuseAWritersMissingKeyBeforeTheRegistry(t *testing.
 				t.Errorf("%s opened the provider %d times, ensured %d registries, looked up %d images, pushed %d and built %d; want none",
 					what, f.opened, len(f.provider.ensured), len(f.builder.resolved), len(f.builder.embedded), len(f.builder.built))
 			}
-			if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, reads()) {
+			if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 				t.Errorf("%s reached the writer's key %d times, or read credentials.yaml for Google", what, len(keys.Kinds()))
 			}
 			if n := len(fx.s.Requests()); n != 0 {

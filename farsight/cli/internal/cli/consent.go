@@ -38,15 +38,11 @@ const (
 
 // consentSuffix ends every non-interactive refusal of a command that has a
 // plan, after its "pass --yes …" clause where it has one: the route that
-// needs no terminal and no --yes (A23-16). The exception (ADR 0024 M3b.8):
-// a refusal on a record whose plan is itself refused, one that names no
-// registry (msgNoRegistryRecorded, msgPlanNeedsShrike), names --yes alone,
-// since that route could not work there; storage deploy's --grant-bucket,
-// which --yes never covers, names the terminal alone there. Those refusals
-// are chosen in package functions, not in a command's methods: connect's
-// (unansweredConnect), redeploy's (unansweredRedeploy), kernel deploy's
-// (kernelCostUsage) and storage deploy's (keyholderCostUsage, and
-// grantBucketTerminalUsage for --grant-bucket).
+// needs no terminal and no --yes (A23-16). It has no exception since ADR
+// 0024 M3b.9: a record that names no registry, whose plan M3b.8 refused, is
+// planned with a registry to be created, so the route works there too, and
+// the refusals that named --yes or the terminal alone on such a record are
+// gone.
 const consentSuffix = ", or --plan and then --confirm <digest>"
 
 // The help of the two flags.
@@ -181,7 +177,7 @@ const (
 //
 // askUsage's first refusals are writerReadyHere's. It names the installer
 // key, and no other writer route, because for the three commands that carry
-// it (build, kernel deploy and storage deploy) googleAPIRefused refuses
+// it (build, kernel deploy and storage deploy) googlePlanRefused refuses
 // every route but the Google-made key first (googleRouteUsage).
 const (
 	writerUsage = `The writer is opened in-process, and only after the command's consent: on
@@ -205,8 +201,8 @@ yes. Without a terminal it is refused before anything is opened. --yes is
 the writer's consent: it opens the writer first and reads as it.`
 	googleRouteUsage = `Unless the writer is on the Google-made-key route, every run but --plan and
 --confirm is refused before anything is opened, in a terminal or not and with
---yes alike: the plan's Google calls are made on the certificate route from
-M3b.9 to M3b.11.`
+--yes alike: on the certificate route the plan's Google reads are made, as
+the reader, from M3b.11.`
 )
 
 // msgNoReaderRoute ends the record-only summary an interactive run prints
@@ -294,15 +290,17 @@ func readerGateClause(command string, meta *config.InstanceMetadata, inTerminal 
 // after a terminal's yes, gets past what its reader gate refused (ADR 0024
 // M3b.8): storage key pin's and storage key rotate's, which call the
 // cluster alone, where this machine opens the writer (writerOpensHere); and
-// the others' (kernel deploy, storage deploy, build and run), which also
-// call Google with the installer's key, where googleAPIRefused does not
-// refuse the record (until M3b.9 to M3b.11).
+// the others' (kernel deploy, storage deploy, build and run), whose plans
+// also read Google, where googlePlanRefused, which refuses every run but
+// --plan and --confirm before anything is opened, does not refuse the
+// record: on the Google-made-key route alone (until M3b.11, where the
+// reader makes those reads on the certificate route).
 func yesGetsPast(command string, meta *config.InstanceMetadata) bool {
 	switch command {
 	case "storage key pin", "storage key rotate":
 		return writerOpensHere(meta)
 	}
-	return googleAPIRefused(meta.Name, meta) == nil
+	return googlePlanRefused(meta.Name, meta) == nil
 }
 
 // printFacts writes facts on w in a plan's words (factLines), and nothing

@@ -149,9 +149,17 @@ instance's record names: on fallback 3 the installer's key in
 credentials.yaml (the key 'farcast install --credentials' stored); on the
 certificate route this machine's writer certificate, an mTLS exchange at
 Google's STS and then generateAccessToken as the writer's account. A first
-connect and a resume also call Google, for the registry and the pushes, with
-the installer's key, so on a record whose writer is not on fallback 3 they
-are refused before the writer opens (on the certificate route until M3b.9).
+connect and a resume also call Google: their plan reads the registry the
+record names with the installer's key, and the registry's ensure and the
+pushes are the writer's, made only after the yes. So on a record whose
+writer is not on fallback 3 they are refused before the writer opens (on
+the certificate route until M3b.11, where the reader makes the plan's
+reads). A record that names no registry is planned with one to be created:
+nothing is looked up, the images are pushed or built, and the registry is
+created after the yes, before anything is pushed. A reconnect makes no
+Google call: on a record that names no registry it says so, and the next
+'farcast redeploy', 'farcast kernel deploy' or 'farcast storage deploy'
+creates it.
 
 A farcast built from source carries no images. With no --source, it keeps an
 operator or development build recorded for this instance, and compiles any
@@ -187,9 +195,11 @@ Flags:
                     its registry calls, each document it would apply, and what
                     it would print, with the plan's digest. It reads the
                     instance's recorded registry with the installer's key, and
-                    no cluster; a reconnect's plan, the registry ensure alone,
-                    reads neither. It needs the registry recorded, and never
-                    plans FatLine without Shrike
+                    no cluster; on a record that names no registry it plans
+                    the registry's creation and reads none. A reconnect's
+                    plan reads neither; it states the writer's route and,
+                    on a record that names no registry, that it names none.
+                    It never plans FatLine without Shrike
   --confirm <digest>
                     Do exactly the plan with that digest, asking nothing, and
                     refuse, having written nothing, if anything it binds has
@@ -208,19 +218,14 @@ const (
 	// msgStatusHasNoPlan refuses --status beside --plan or --confirm.
 	msgStatusHasNoPlan = "--status only dials the bound carrier and reports; it writes nothing, so it has no plan to print or confirm"
 	// msgConnectCostYes is the cost gate's refusal without a terminal and
-	// without --yes: the carrier's and FatLine's monthly cost.
-	msgConnectCostYes = msgConnectCostYesUnregistered + consentSuffix
+	// without --yes: the carrier's and FatLine's monthly cost. Since ADR
+	// 0024 M3b.9 a record that names no registry has a plan too (a registry
+	// to be created), so it is refused in the same words.
+	msgConnectCostYes = "connecting provisions a public load balancer (~$%s/mo) and runs FatLine continuously (~$%s/mo); pass --yes to confirm" + consentSuffix
 	// msgConnectResumeYes is a resume's refusal without a terminal and
 	// without --yes (ADR 0024 M3b.8): a resume asks before its writer opens,
 	// as a first deploy asks its cost.
 	msgConnectResumeYes = "'farcast connect' needs a terminal to confirm, or --yes" + consentSuffix
-	// msgConnectCostYesUnregistered and msgConnectResumeYesUnregistered are
-	// the two refusals on a record that names no registry (ADR 0024 M3b.8,
-	// unansweredConnect): they name --yes alone, since a plan of such a
-	// record is refused (msgNoRegistryRecorded; with --fatline-image,
-	// msgPlanNeedsShrike), so consentSuffix's route could not work there.
-	msgConnectCostYesUnregistered   = "connecting provisions a public load balancer (~$%s/mo) and runs FatLine continuously (~$%s/mo); pass --yes to confirm"
-	msgConnectResumeYesUnregistered = "'farcast connect' needs a terminal to ask before it resumes; pass --yes to confirm"
 	// msgConnectResumeQuestion is a resume's question, and
 	// msgConnectResumeMints the line before it when the resume mints the
 	// instance's mTLS material again, which restarts FatLine (the plan's
@@ -230,10 +235,11 @@ const (
 	// msgMaterialAppeared refuses a mint over mTLS material that appeared
 	// after the plan, which said mint, was made.
 	msgMaterialAppeared = "instance %q's mTLS material appeared after the plan was made, and its plan would mint over it; nothing was written"
-	// msgReconnectEnsureFailed is a reconnect's --confirm when the registry
-	// ensure its plan bound failed: the status was printed, and the command
-	// fails.
-	msgReconnectEnsureFailed = "the registry ensure this plan bound did not succeed: %w; the connection status above was read, and nothing else was written"
+	// msgReconnectNoRegistry is a reconnect's notice on a record that names
+	// no image registry (ADR 0024 M3b.9): the instance, and what creates
+	// the registry (registryRemedy). A reconnect asks nothing and makes no
+	// Google call, so it creates none; its plan carries the notice.
+	msgReconnectNoRegistry = "Instance %q's record names no image registry, and a reconnect creates none: %s."
 )
 
 func (c *connectCommand) SetFlags(fs *flag.FlagSet) {
@@ -255,7 +261,8 @@ const (
 	// first deploy's steps without its cost question, asking its own (ADR
 	// 0024 M3b.8).
 	connectResume
-	// connectAgain is a reconnect: the registry ensure, then the dial.
+	// connectAgain is a reconnect: the dial alone (since ADR 0024 M3b.9 it
+	// makes no registry ensure).
 	connectAgain
 )
 
@@ -371,15 +378,17 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 		if err := c.precheck(); err != nil {
 			return err
 		}
-		// A first deploy and a resume call Google (the registry, the pushes)
-		// with the installer's key, so a record whose writer is on any other
-		// route is refused here, in googleAPIRefused's words, before the
-		// writer opens (ADR 0024 M3b.8; on the certificate route from M3b.9):
-		// --yes opens the writer next, and a run in a terminal would open it
-		// after a break-glass question that deploys FatLine alone. --plan and
-		// --confirm meet the same refusal at the registry their plan reads.
+		// A first deploy and a resume call Google (the registry's reads, the
+		// ensure, the pushes), so a record whose writer is on a route whose
+		// plan reads farcast does not make is refused here, in
+		// googlePlanRefused's words, before the writer opens (ADR 0024 M3b.8;
+		// on the certificate route until M3b.11, whose plan reads are the
+		// reader's): --yes opens the writer next, and a run in a terminal
+		// would open it after a break-glass question that deploys FatLine
+		// alone. --plan and --confirm meet the same refusal at the registry
+		// their plan reads.
 		if !planAnswer(mode) {
-			if err := googleAPIRefused(name, meta); err != nil {
+			if err := googlePlanRefused(name, meta); err != nil {
 				return err
 			}
 		}
@@ -397,24 +406,25 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	// The identity is decided before the registry is taken, as redeploy
 	// decides it: a trust root that is refused (a CA certificate that cannot
 	// be read, or is not P-256, or material missing one of its six files)
-	// refuses the connect before a record that names no registry is given
-	// one, a Google write. Deciding reads the CA certificate alone (A23-25)
-	// and looks for the other five files without opening them (A26-2).
+	// refuses the connect before the registry is read. Deciding reads the
+	// CA certificate alone (A23-25) and looks for the other five files
+	// without opening them (A26-2).
 	id, err := decideIdentity(env, name, connected)
 	if err != nil {
 		return err
 	}
 	// With no terminal and no answer, a first deploy or a resume is refused
 	// now, from the record and the files on this machine alone, before the
-	// registry is read or ensured and before anything of the writer is
-	// opened (ADR 0024 M3b.8): its question could not be asked, and the
-	// writer opens only after it. A reconnect asks nothing, and goes on.
+	// registry is read and before anything of the writer is opened (ADR
+	// 0024 M3b.8): its question could not be asked, and the writer opens
+	// only after it. A reconnect asks nothing, writes nothing to Google, and
+	// goes on.
 	if !connected && mode == consentAsk && !isInteractive(env) {
 		return unansweredConnect(meta)
 	}
 	// In a terminal, a first deploy or a resume, each of which opens the
 	// writer after its questions, refuses now a writer this machine could
-	// not open (writerReadyHere), before the registry is read or ensured:
+	// not open (writerReadyHere), before the registry is read:
 	// one whose recorded endpoint, record or cluster-ca.crt the writer's
 	// open refuses, one on a route this machine does not open, and one whose
 	// key this machine does not hold, told by a stat. No "Warning:" or
@@ -497,13 +507,16 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 // plan is connect's plan (design §9.4, A23-35), in one of three states. A
 // first deploy binds its cost, FatLine's and Shrike's images, what it mints
 // when the instance has no mTLS material, the registry's cloud facts, each
-// document of FatLine's workload rendered over placeholders, and its notices.
-// A resume binds the same without the cost, and a restart of FatLine when it
-// mints over the deployed one. A reconnect binds the registry ensure alone.
-// It reads the record, through id the instance's CA certificate (never
-// ca.key, decided by Run before the registry is taken), and, through reg,
-// the registry; it writes nothing, and reads no cluster and no terminal.
-// connect has no block.
+// document of FatLine's workload rendered over placeholders, and its notices,
+// the registry's own on a record that names none (a registry to be created,
+// ADR 0024 M3b.9). A resume binds the same without the cost, and a restart
+// of FatLine when it mints over the deployed one. A reconnect binds no
+// registry call (ADR 0024 M3b.9): on a record that names no registry, the
+// notice that says so (msgReconnectNoRegistry), and otherwise nothing but
+// the writer's route. It reads the record, through id the instance's CA
+// certificate (never ca.key, decided by Run before the registry is taken),
+// and, through reg, the registry; it writes nothing, and reads no cluster
+// and no terminal. connect has no block.
 //
 // On an error the prepared decisions hold what was decided before it, so an
 // interactive or --yes run says what it always said first (refusal).
@@ -518,7 +531,10 @@ func (c *connectCommand) plan(ctx context.Context, env *Env, meta *config.Instan
 
 	var err error
 	if p.state == connectAgain {
-		b.Facts = registryFacts(meta)
+		if registryPrefix(meta) == "" {
+			p.notice = fmt.Sprintf(msgReconnectNoRegistry, name, registryRemedy(name, meta))
+			b.Facts = []plan.Fact{noticeFact(p.notice)}
+		}
 		return p, withIdentityRoute(b, meta), nil
 	}
 
@@ -603,25 +619,12 @@ func (c *connectCommand) confirmResume(env *Env, name string, p preparedConnect)
 // unansweredConnect is a first deploy's or a resume's refusal with no
 // terminal and no answer (ADR 0024 M3b.8), in the words its question would
 // be refused in, from the record alone: the first deploy's cost
-// (connectCostRefusal), or msgConnectResumeYes. On a record that names no
-// registry each names --yes alone (msgConnectCostYesUnregistered,
-// msgConnectResumeYesUnregistered): a plan of that record is refused, so
-// the plan's route, consentSuffix, is not offered. It is a function, not a
-// method of connect, as redeploy's unansweredRedeploy is, so
-// TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
-// asks consentSuffix of a method's refusal, leaves those two to the tests
-// that pin them.
+// (connectCostRefusal), or msgConnectResumeYes. Each names the plan's
+// route, consentSuffix, on every record: since ADR 0024 M3b.9 one that
+// names no registry has a plan too (a registry to be created).
 func unansweredConnect(meta *config.InstanceMetadata) error {
-	unregistered := registryPrefix(meta) == ""
 	if connectStateOf(meta) == connectFirst {
-		f := connectCost(meta)
-		if unregistered {
-			return usagef(msgConnectCostYesUnregistered, amount(f.Standing[0].MonthCents), amount(f.Standing[1].MonthCents))
-		}
-		return connectCostRefusal(f)
-	}
-	if unregistered {
-		return usagef(msgConnectResumeYesUnregistered)
+		return connectCostRefusal(connectCost(meta))
 	}
 	return usagef(msgConnectResumeYes)
 }
@@ -632,36 +635,24 @@ func connectCostRefusal(f plan.CostFact) error {
 	return usagef(msgConnectCostYes, amount(f.Standing[0].MonthCents), amount(f.Standing[1].MonthCents))
 }
 
-// reconnect re-ensures the registry and dials what is already running
-// (A23-35). It opens no writer. An ensure that fails is a warning — a
-// stored installer credential that predates ADR 0007's role must not break
-// a working reconnect — except under --confirm, whose plan bound that
-// ensure: the status still prints, and the command then fails. An instance
-// installed with Application Default Credentials is such a failure,
-// credential_missing: the deployer's ensure refuses its blank key before
-// the provider opens, so a reconnect never ensures as this machine's ADC
-// (A26-1). Its plan reads no key; only this ensure does.
+// reconnect dials what is already running (A23-35). It opens no writer,
+// reads no key and makes no Google call (ADR 0024 M3b.9, a departure from
+// ADR 0007 decision 1's defensive ensure, the operator's decision of
+// 2026-12-05): a reconnect asks nothing, so it writes nothing to Google. A
+// record that names no registry is said from the record alone, by the
+// plan's notice (msgReconnectNoRegistry), which Run has printed; the next
+// consented redeploy, kernel deploy or storage deploy creates it. A
+// repository deleted at Google behind a recorded registry is not noticed
+// here; the next deploy's ensure recreates it, after its consent.
 func (c *connectCommand) reconnect(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, p preparedConnect, m consentMode) error {
 	mtls, err := realizeIdentity(env, name, p.identity, m)
 	if err != nil {
 		return err
 	}
-	// The instance's own registry (ADR 0007), re-ensured defensively.
-	_, ensureErr := c.ensureRegistry(ctx, env, name, meta)
-	if ensureErr != nil {
-		fprintf(env.Err, "Warning: %s\n", output.ErrorText(ensureErr.Error()))
-		fprintln(env.Err, "Continuing: this connect deploys nothing, so it needs no image from the registry.")
-	}
 	// `--status` and a re-connect do NOT retry: there the carrier has been up
 	// for a while, so a timeout is real news and waiting two minutes to
 	// report it would be the wrong answer.
-	if err := c.report(ctx, env, name, meta, mtls, false); err != nil {
-		return err
-	}
-	if ensureErr != nil && m == consentConfirm {
-		return fmt.Errorf(msgReconnectEnsureFailed, ensureErr)
-	}
-	return nil
+	return c.report(ctx, env, name, meta, mtls, false)
 }
 
 // report dials the bound carrier and prints the connection status. warmup
@@ -982,8 +973,9 @@ func (c *connectCommand) confirmCost(env *Env, name string, f plan.CostFact) (bo
 	return newPrompter(env.In, env.Err).yesNo("Provision it and connect?")
 }
 
-// Registry plumbing shared by install (creates), connect (re-ensures) and
-// release (deletes), so all three name the instance's registry identically.
+// Registry plumbing shared by install (creates), the deploying commands
+// (ensure, after their consent) and release (deletes), so all of them name
+// the instance's registry identically.
 
 // registrySpec describes the registry Planck should ensure. The cluster is named
 // because the pull grant lands on that cluster's node identity, and the labels
@@ -1043,6 +1035,19 @@ func registryPrefix(meta *config.InstanceMetadata) string {
 		return ""
 	}
 	return meta.Registry.Prefix
+}
+
+// registryRemedy is what creates the image registry of an instance whose
+// record names none (ADR 0024 M3b.9), as a command that needs one says it:
+// on an instance not yet connected, or whose first connect stopped before
+// its carrier was recorded, 'farcast connect', which plans the registry's
+// creation and creates it after its consent; on a connected one, whose
+// reconnect creates none, the deploys that do.
+func registryRemedy(name string, meta *config.InstanceMetadata) string {
+	if meta.FatLineDeployed && meta.Carrier != nil {
+		return fmt.Sprintf("run 'farcast redeploy %s', 'farcast kernel deploy %s' or 'farcast storage deploy %s', which creates it after its consent", name, name, name)
+	}
+	return fmt.Sprintf("run 'farcast connect %s' first", name)
 }
 
 func deployedImage(meta *config.InstanceMetadata) string {

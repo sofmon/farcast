@@ -101,7 +101,7 @@ func m3b8t2hEndpointRefusedBefore(t *testing.T, what string, fx m3b8dFixture, ro
 	if run.err != nil && strings.Contains(run.err.Error(), "nothing was sent") {
 		t.Errorf("%s: the writer's refusal says nothing was sent", what)
 	}
-	if n := len(keys.Kinds()); n != 0 || readsCredentials(fx.dir, reads) {
+	if n := len(keys.Kinds()); n != 0 || readsCredentials(fx.dir, writeName, reads) {
 		t.Errorf("%s reached the installer's key %d times, or read credentials.yaml", what, n)
 	}
 	if f := row.fakes; f != nil && len(f.readers)+f.writers+f.keyholders+f.opened != 0 {
@@ -376,7 +376,7 @@ func TestReaderGrantRefusesTheWritersClusterCAFirstWithATerminalAndWithout(t *te
 					kindOf(classified(r.err)) != kindCredentialMissing || usage || exitCodeOf(r.err) != 1 {
 					t.Errorf("%s = %s (exit %d, a usage error %t); want %q, credential_missing, exit 1", what, m3b8dSaid(fx.dir, r.err), exitCodeOf(r.err), usage, want)
 				}
-				if n := len(keys.Kinds()); n != 0 || readsCredentials(fx.dir, reads) {
+				if n := len(keys.Kinds()); n != 0 || readsCredentials(fx.dir, writeName, reads) {
 					t.Errorf("%s reached the installer's key %d times, or read credentials.yaml", what, n)
 				}
 			})
@@ -417,12 +417,15 @@ func m3b8t2hWritersCARefusal(t *testing.T, what string, fx m3b8dFixture, keys *m
 // at its open's step 2, says nothing of what was sent, since Google requests
 // made with the installer's key may precede it; on fallback 3:
 //   - connect's first deploy and redeploy in a terminal, on a record that
-//     names no registry: the registry is ensured before the question (a
-//     Google write, recorded in the instance's record), with cluster-ca.crt
-//     still readable, so writerReadyHere passes; cluster-ca.crt is made
-//     unreadable when the question is answered, yes; the writer, opened
-//     after the yes, refuses it in the writer's text, with no "; nothing was
-//     sent" (R4-2's case);
+//     names no registry: until ADR 0024 M3b.9 the registry was ensured
+//     before the question (a Google write, recorded in the instance's
+//     record); since then nothing is ensured or recorded before the answer,
+//     the plan read with the installer's key alone (a registry to be
+//     created), with cluster-ca.crt still readable, so writerReadyHere
+//     passes; cluster-ca.crt is made unreadable when the question is
+//     answered, yes; the writer, opened after the yes, refuses it in the
+//     writer's text, with no "; nothing was sent" (R4-2's case), and the
+//     registry is not ensured;
 //   - connect --confirm of its plan's digest, on a record that names a
 //     registry, cluster-ca.crt unreadable throughout: the provider is opened
 //     and the registry read again (its lookups) before the comparison, and
@@ -436,7 +439,7 @@ func m3b8t2hWritersCARefusal(t *testing.T, what string, fx m3b8dFixture, keys *m
 func TestTheWritersEndpointRefusalAfterGoogleSaysNothingOfWhatWasSent(t *testing.T) {
 	fakeDeployDefaults(t)
 	for _, r := range []struct{ name, shape string }{{"connect", "first deploy"}, {"redeploy", "the carried images"}} {
-		what := r.name + " in a terminal, the registry ensured, cluster-ca.crt unreadable at the yes"
+		what := r.name + " in a terminal, no registry recorded, cluster-ca.crt unreadable at the yes"
 		t.Run(what, func(t *testing.T) {
 			row := planCommandNamed(t, r.name, r.shape)
 			fp := row.fakes.provider
@@ -450,8 +453,8 @@ func TestTheWritersEndpointRefusalAfterGoogleSaysNothingOfWhatWasSent(t *testing
 				ensuredAtAnswer = len(fp.ensured)
 				sysErr = unread()
 			})
-			if !run.read || !run.atAnswer.asked || ensuredAtAnswer != 1 || m3b8dMeta(t, fx.dir).Registry == nil {
-				t.Fatalf("%s: asked %t, with %d registries ensured before the answer, recorded %t; want asked, after one ensure, recorded; it returned %s",
+			if !run.read || !run.atAnswer.asked || ensuredAtAnswer != 0 || len(fp.ensured) != 0 || registryPrefix(m3b8dMeta(t, fx.dir)) != "" {
+				t.Fatalf("%s: asked %t, with %d registries ensured before the answer, recorded %t; want asked, nothing ensured or recorded; it returned %s",
 					what, run.read && run.atAnswer.asked, ensuredAtAnswer, m3b8dMeta(t, fx.dir).Registry != nil, m3b8dSaid(fx.dir, run.err))
 			}
 			m3b8t2hWritersCARefusal(t, what, fx, keys, run, m3b8t2hCARefused(sysErr))

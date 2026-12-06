@@ -365,8 +365,12 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	if c.repo == "" || c.app == "" {
 		return usagef("--repo and --app are required")
 	}
+	// A record that names no registry: 'farcast connect' creates it on an
+	// instance not yet connected, and on a connected one, whose reconnect
+	// creates none since ADR 0024 M3b.9, the deploys that do
+	// (registryRemedy).
 	if meta.Registry == nil || meta.Registry.Prefix == "" {
-		return fmt.Errorf("instance %q has no image registry recorded; run 'farcast connect %s' first", name, name)
+		return fmt.Errorf("instance %q has no image registry recorded; %s", name, registryRemedy(name, meta))
 	}
 	// The push grant's read and its commands take the record's project, its
 	// repository and its location, checked before anything is read (design
@@ -385,8 +389,9 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
 	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googleAPIRefused; on the certificate route until M3b.9
-	// to M3b.11): no question is asked that its yes could not carry out.
+	// Google calls (googlePlanRefused; on the certificate route until
+	// M3b.11, whose reads are the reader's): no question is asked that its
+	// yes could not carry out.
 	// --plan and --confirm meet the same refusal at the plan's Google reads,
 	// having read the cluster as the reader.
 	//
@@ -403,7 +408,7 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	// which asks from a summary of the record and reads as the writer after
 	// the yes (askSummary).
 	if !planAnswer(mode) {
-		if err := googleAPIRefused(name, meta); err != nil {
+		if err := googlePlanRefused(name, meta); err != nil {
 			return err
 		}
 	}

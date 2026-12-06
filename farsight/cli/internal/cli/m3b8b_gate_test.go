@@ -190,10 +190,12 @@ func TestM3b8bUsageSaysWhenTheWriterOpens(t *testing.T) {
 	if strings.Contains(pinUsage, "asked after the write,") || strings.Contains(pinUsage, "the writer reads and raises the pin after the yes") {
 		t.Error("storage key pin's usage keeps a sentence review rounds 10 and 11 found false")
 	}
-	// Fix round 2 (Q11): what kernel deploy and storage deploy read, and the
-	// registry they ensure, before they ask with a reader route and after the
-	// yes on an instance with none; and an interactive run prints its usual
-	// lines, the gate's and the plan's, and asks.
+	// Fix round 2 (Q11): what kernel deploy and storage deploy read before
+	// they ask with a reader route and after the yes on an instance with
+	// none; and an interactive run prints its usual lines, the gate's and
+	// the plan's, and asks. Since ADR 0024 M3b.9 the registry a record does
+	// not name is created only after consent, in every run, where M3b.8 said
+	// a --yes run ensured it first and an interactive one before it asked.
 	for _, c := range []struct {
 		name string
 		cmd  Command
@@ -201,7 +203,7 @@ func TestM3b8bUsageSaysWhenTheWriterOpens(t *testing.T) {
 		usage := strings.Join(strings.Fields(c.cmd.Usage()), " ")
 		for _, want := range []string{
 			"before it asks anything with a reader route, and after the yes on an instance with none (install's record)",
-			"On an instance that records no registry, a --yes run ensures it first, and an interactive one before it asks with a reader route, and after the yes with none.",
+			"On an instance that records no registry, its plan names one to be created: nothing is looked up, the image is pushed or built, and the registry is created only once the deploy is confirmed, in every run",
 			"prints its usual lines and asks",
 		} {
 			if !strings.Contains(usage, want) {

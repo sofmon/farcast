@@ -12,7 +12,6 @@ import (
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
-	"github.com/sofmon/farcast/planck"
 )
 
 // ADR 0024 M3b.2: config's pending store and identity paths check a name by
@@ -92,40 +91,10 @@ func TestReleaseRefusesABlankInstallerKey(t *testing.T) {
 	}
 }
 
-// ADR 0024 M3b.2: the package-level ensureRegistry, which toolchain calls,
-// reads the installer's key through config.LoadInstanceCredentials too, so a
-// blank key is refused there under its own words, and the provider is never
-// opened with it.
-func TestEnsureRegistryRefusesABlankInstallerKey(t *testing.T) {
-	for _, key := range []string{"", " \n\t"} {
-		env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-		recordInstance(t, dir, "prod", "gke")
-		installedBlank(t, dir, "prod", key)
-		meta, err := dir.LoadInstanceMetadata("prod")
-		if err != nil {
-			t.Fatal(err)
-		}
-		opened := 0
-		open := func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
-			opened++
-			return nil, errors.New("not reached")
-		}
-		access, err := ensureRegistry(context.Background(), env, "prod", meta, open)
-		if access != nil || !errors.Is(err, config.ErrNoServiceAccountKey) || !strings.HasPrefix(err.Error(), `load credentials for "prod": `) {
-			t.Errorf("key %q: ensureRegistry = %v, %v; want the blank key refused under its words", key, access != nil, err)
-		}
-		if kind := kindOf(classified(err)); kind != kindCredentialMissing {
-			t.Errorf("key %q: ensureRegistry's refusal is kind %s; want %s, as loadInstallerKey's", key, kind, kindCredentialMissing)
-		}
-		if opened != 0 {
-			t.Errorf("key %q: the provider was opened %d times with no key", key, opened)
-		}
-	}
-}
-
 // ADR 0024 M3b.2 (the fix round's S3): a credentials.yaml that does not
-// parse is refused by release and by the package-level ensureRegistry in
-// words that quote no byte of it, as loadInstallerKey's own refusal does:
+// parse is refused by release in words that quote no byte of it, as
+// loadInstallerKey's own refusal does (and, until ADR 0024 M3b.9 removed
+// it, by the package-level ensureRegistry toolchain called):
 // config.LoadInstanceCredentials names the file and the fault alone, where
 // the YAML library's text quotes the lines around the fault, which hold the
 // installer's private key. Nothing is deleted and no provider opened.
@@ -164,27 +133,6 @@ func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ensureRegistry", func(t *testing.T) {
-		env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-		recordInstance(t, dir, "prod", "gke")
-		write(t, dir)
-		meta, err := dir.LoadInstanceMetadata("prod")
-		if err != nil {
-			t.Fatal(err)
-		}
-		opened := 0
-		open := func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
-			opened++
-			return nil, errors.New("not reached")
-		}
-		access, err := ensureRegistry(context.Background(), env, "prod", meta, open)
-		if access != nil || quotes(err) || !strings.HasPrefix(err.Error(), `load credentials for "prod": parse `) {
-			t.Errorf("ensureRegistry = %v, %v; want the fault refused, quoting none of the file", access != nil, err)
-		}
-		if opened != 0 {
-			t.Errorf("the provider was opened %d times", opened)
-		}
-	})
 	t.Run("loadInstallerKey", func(t *testing.T) {
 		_, _, _, dir := newInstallEnv(t, output.ModeHuman)
 		recordInstance(t, dir, "prod", "gke")

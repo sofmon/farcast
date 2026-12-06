@@ -208,34 +208,74 @@ func TestM3b8bKernelDeployAsksBeforeTheWriter(t *testing.T) {
 	// cost's on both paths, asked from the plan: on the summary path after
 	// the writer opened and read it, and with a granted reader from the
 	// reader's plan, before the writer. A no to it is refused, with nothing
-	// built, pushed or applied.
+	// built, pushed or applied. ADR 0024 M3b.9 fix round 3 (R3I-1): and with
+	// no registry ensured, none when the cost's answer was read, none when
+	// the build's was, and none after; on a record that names a registry and
+	// on one that names none, whose reloaded record still names none. Fix
+	// round 5 (W5-2): the reloaded record's kernel is as it was before the
+	// run: recorded or not, and its image, deployed and applied.
 	for _, summary := range []bool{true, false} {
-		t.Run(m3b8t1fPaths(summary)+", a source build declined", func(t *testing.T) {
-			r := newKernelRig(t, nil)
-			want := []string{"reader", "asked", "asked"}
-			if summary {
-				m3b8bNoReaderRoute(t, r.dir, writeName)
-				want = []string{"asked", m3b8bWriter, "asked"}
+		for _, registry := range []bool{true, false} {
+			name := m3b8t1fPaths(summary) + ", a source build declined"
+			if !registry {
+				name += ", no registry recorded"
 			}
-			log := &m3b8bLog{}
-			env, _, errb := m3b8bAsk(t, r.dir, log, "y", "n")
-			c := m3b8bKernel(t, r, log)
-			m3b8t1fFromSource(&c.deployer)
-			err := c.Run(t.Context(), env, []string{writeName})
-			if err == nil || err.Error() != m3b8t1fSourceDeclined("technocore") {
-				t.Fatalf("kernel deploy whose build was declined = %v; want %q\n%s", err, m3b8t1fSourceDeclined("technocore"), errb)
-			}
-			if got := log.Events(); !slices.Equal(got, want) {
-				t.Errorf("kernel deploy reached %q; want %q", got, want)
-			}
-			said := errb.String()
-			if cost, build := strings.Index(said, "Deploy it? [y/N]"), strings.Index(said, "Build and push it now? [y/N]"); cost < 0 || build < cost {
-				t.Errorf("the cost and then the build were not asked:\n%s", said)
-			}
-			if len(r.fb.built)+len(r.fb.embedded)+len(r.fc.applied) != 0 {
-				t.Errorf("it built %d, pushed %d and applied %d streams", len(r.fb.built), len(r.fb.embedded), len(r.fc.applied))
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				r := newKernelRig(t, nil)
+				if !registry {
+					m3b8t1gNoRegistry(t, r.dir, writeName)
+				}
+				want := []string{"reader", "asked", "asked"}
+				if summary {
+					m3b8bNoReaderRoute(t, r.dir, writeName)
+					want = []string{"asked", m3b8bWriter, "asked"}
+				}
+				before, lerr := r.dir.LoadInstanceMetadata(writeName)
+				if lerr != nil {
+					t.Fatal("the record did not load")
+				}
+				log := &m3b8bLog{}
+				env, _, errb := m3b8bAsk(t, r.dir, log, "y", "n")
+				// ensuredAt[n] is how many registries had been ensured when
+				// the n-th answer was read: 1 the cost's, 2 the build's.
+				ensuredAt := map[int]int{}
+				env.In.(*m3b8bAnswers).onAnswer = func(n int) { ensuredAt[n] = len(r.fp.ensured) }
+				c := m3b8bKernel(t, r, log)
+				m3b8t1fFromSource(&c.deployer)
+				err := c.Run(t.Context(), env, []string{writeName})
+				if err == nil || err.Error() != m3b8t1fSourceDeclined("technocore") {
+					t.Fatalf("kernel deploy whose build was declined = %q; want %q\n%s",
+						m3b9dSaid(err), printable(m3b8t1fSourceDeclined("technocore")), printable(errb.String()))
+				}
+				if got := log.Events(); !slices.Equal(got, want) {
+					t.Errorf("kernel deploy reached %q; want %q", got, want)
+				}
+				said := errb.String()
+				if cost, build := strings.Index(said, "Deploy it? [y/N]"), strings.Index(said, "Build and push it now? [y/N]"); cost < 0 || build < cost {
+					t.Errorf("the cost and then the build were not asked:\n%s", printable(said))
+				}
+				if ensuredAt[1] != 0 || ensuredAt[2] != 0 || len(r.fp.ensured) != 0 {
+					t.Errorf("it had ensured %d registries when the cost question's answer was read, %d when the build question's was, and %d in all; want none",
+						ensuredAt[1], ensuredAt[2], len(r.fp.ensured))
+				}
+				if len(r.fb.built)+len(r.fb.embedded)+len(r.fc.applied) != 0 {
+					t.Errorf("it built %d, pushed %d and applied %d streams", len(r.fb.built), len(r.fb.embedded), len(r.fc.applied))
+				}
+				after, lerr := r.dir.LoadInstanceMetadata(writeName)
+				if lerr != nil {
+					t.Fatal("the record did not load")
+				}
+				if !registry && registryPrefix(after) != "" {
+					t.Error("the record that named no registry names one after the declined build; want none still")
+				}
+				if was, is := before.Kernel, after.Kernel; (was == nil) != (is == nil) ||
+					(is != nil && (is.Image != was.Image || is.Deployed != was.Deployed || is.Applied != was.Applied)) {
+					t.Errorf("the record's kernel changed with the build declined (recorded, deployed, applied: %t %t %t before, %t %t %t after; its image changed: %t); want it as it was",
+						was != nil, was != nil && was.Deployed, was != nil && was.Applied,
+						is != nil, is != nil && is.Deployed, is != nil && is.Applied, (was == nil) != (is == nil) || (is != nil && is.Image != was.Image))
+				}
+			})
+		}
 	}
 	// Fix round 1 (P11): a registry the ensure answers other than the plan's
 	// is refused before anything is pushed, in the words of who was shown the
@@ -269,20 +309,19 @@ func TestM3b8bKernelDeployAsksBeforeTheWriter(t *testing.T) {
 			}
 		})
 	}
-	// Fix round 2 (TS-1): on a record that names no registry an
-	// interactive run ensures it (departure 7, until M3b.9): with a granted
-	// reader before the question, in the reader's plan; with no reader route
-	// only after the yes, in the writer's, nothing ensured at the question.
-	// Either way it ensures twice in all, the plan's and the realize step's,
-	// and deploys.
+	// Fix round 2 (TS-1), inverted by ADR 0024 M3b.9 (decision 4, ending
+	// departure 7): on a record that names no registry an interactive run
+	// ensures nothing before the question, on the granted path and the
+	// summary path alike: its plan creates the registry after the yes, so
+	// it ensures it once in all, the realize step's, and deploys.
 	for _, summary := range []bool{false, true} {
 		t.Run(m3b8t1fPaths(summary)+", no registry recorded", func(t *testing.T) {
 			r := newKernelRig(t, nil)
 			m3b8t1gNoRegistry(t, r.dir, writeName)
-			want, atTheQuestion := []string{"reader", "asked", m3b8bWriter}, 1
+			want := []string{"reader", "asked", m3b8bWriter}
 			if summary {
 				m3b8bNoReaderRoute(t, r.dir, writeName)
-				want, atTheQuestion = []string{"asked", m3b8bWriter}, 0
+				want = []string{"asked", m3b8bWriter}
 			}
 			log := &m3b8bLog{}
 			env, _, errb := m3b8bAsk(t, r.dir, log, "y")
@@ -294,9 +333,9 @@ func TestM3b8bKernelDeployAsksBeforeTheWriter(t *testing.T) {
 			if got := log.Events(); !slices.Equal(got, want) {
 				t.Errorf("kernel deploy on a record with no registry reached %q; want %q", got, want)
 			}
-			if ensured != atTheQuestion || len(r.fp.ensured) != 2 || len(r.fc.applied) == 0 {
-				t.Errorf("it ensured %d registries at the question and %d in all, and applied %d streams; want %d, 2 (the plan's and the realize step's), and a deploy",
-					ensured, len(r.fp.ensured), len(r.fc.applied), atTheQuestion)
+			if ensured != 0 || len(r.fp.ensured) != 1 || len(r.fc.applied) == 0 {
+				t.Errorf("it ensured %d registries at the question and %d in all, and applied %d streams; want none, 1 (the realize step's), and a deploy",
+					ensured, len(r.fp.ensured), len(r.fc.applied))
 			}
 		})
 	}

@@ -78,11 +78,14 @@ func redeployProd(t *testing.T, mode output.Mode, fb *fakeBuilder, setup func(*c
 	t.Helper()
 	dir := config.Dir(t.TempDir())
 	meta := connectedInstance(t, dir, prodName)
+	// The registry a connect records (ADR 0024 M3b.9: no plan ensures
+	// one, so the images it records are in a registry the record names).
+	recordRegistry(meta, derivedRegistry(registrySpec(meta)))
 	if setup != nil {
 		setup(meta)
-		if err := dir.SaveInstanceMetadata(prodName, meta); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if err := dir.SaveInstanceMetadata(prodName, meta); err != nil {
+		t.Fatal(err)
 	}
 	fc, fp := &fakeCluster{}, &fakeProvider{}
 	c := testRedeploy(fp, fb)
@@ -621,6 +624,7 @@ func TestEmbeddedOverAnotherVersionNeedsTheFlag(t *testing.T) {
 				t.Run(fmt.Sprintf("%s, %s, --embedded=%v", tc.component, tag.name, embedded), func(t *testing.T) {
 					dir := config.Dir(t.TempDir())
 					meta := deployableInstance(t, dir, prodName)
+					recordRegistry(meta, derivedRegistry(registrySpec(meta)))
 					old := imageIn(tc.component, "1")
 					tc.record(meta, old)
 					recordSystemImage(meta, tc.component, config.SystemImage{Image: old, Origin: config.OriginEmbedded, Go: "go1.27.3", Farcast: "v0.8.0"})
@@ -997,7 +1001,7 @@ func TestEmbeddedFlagRefusals(t *testing.T) {
 		fb := &fakeBuilder{}
 		c := testKernelDeploy(&fakeCluster{}, fb)
 		opened := false
-		c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+		c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 			opened = true
 			return &fakeProvider{}, nil
 		}
@@ -1125,16 +1129,19 @@ func TestEmbeddedWithFatlineImageGovernsShrikeOnly(t *testing.T) {
 	// With no registry, --embedded has nothing to take Shrike's image from:
 	// refused before anything is applied or pushed, and no record moves
 	// (review findings SEC2-1, CON2-2). Without it, FatLine deploys alone
-	// (TestShrikeRecordIsDroppedWhenFatLineDeploysAlone).
+	// (TestShrikeRecordIsDroppedWhenFatLineDeploysAlone). The registry the
+	// record names could not be read, which is what the refusal says, word
+	// for word: no plan ensures a registry since ADR 0024 M3b.9, so none
+	// could fail to be ensured (fix round 1, R-1, T-2).
 	noRegistry := func(t *testing.T, r deployRun) {
 		t.Helper()
 		if r.err == nil {
 			t.Fatalf("--embedded beside --fatline-image with no registry was accepted\nstderr:\n%s", r.stderr)
 		}
-		for _, want := range []string{"--embedded governs Shrike's image", "drop --embedded to deploy FatLine alone", "permission denied"} {
-			if !strings.Contains(r.err.Error(), want) {
-				t.Errorf("the refusal does not say %q: %v", want, r.err)
-			}
+		const refusal = "--embedded governs Shrike's image, which is pushed to the instance registry, and the instance's registry could not be read; " +
+			"drop --embedded to deploy FatLine alone: permission denied"
+		if got := r.err.Error(); got != refusal {
+			t.Errorf("the refusal is\n got %q\nwant %q", got, refusal)
 		}
 		if len(r.fc.applied) != 0 || len(r.fb.embedded) != 0 || len(r.fb.built) != 0 {
 			t.Errorf("applied %d, pushed %d and built %d before refusing", len(r.fc.applied), len(r.fb.embedded), len(r.fb.built))
@@ -1150,8 +1157,8 @@ func TestEmbeddedWithFatlineImageGovernsShrikeOnly(t *testing.T) {
 			t.Errorf("FatLine's record is %+v, want it unchanged", got)
 		}
 	}
-	permissionDenied := func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
-		return &fakeProvider{ensureErr: errors.New("permission denied")}, nil
+	permissionDenied := func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+		return nil, errors.New("permission denied")
 	}
 
 	t.Run("redeploy", func(t *testing.T) {
@@ -1181,12 +1188,16 @@ func TestEmbeddedWithFatlineImageGovernsShrikeOnly(t *testing.T) {
 		t.Helper()
 		dir := config.Dir(t.TempDir())
 		meta := installedInstance(t, dir, prodName)
+		recordRegistry(meta, derivedRegistry(registrySpec(meta)))
 		setup(meta)
 		if err := dir.SaveInstanceMetadata(prodName, meta); err != nil {
 			t.Fatal(err)
 		}
 		fb, fc := &fakeBuilder{resolveFn: notFoundForTags}, &fakeCluster{ip: "203.0.113.1"}
 		c := testConnect(fp, fb)
+		if fp.ensureErr != nil {
+			c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return nil, fp.ensureErr }
+		}
 		c.assumeYes = true
 		c.fatlineImage, c.embedded = given, embedded
 		c.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
@@ -1376,8 +1387,8 @@ func TestShrikeRecordIsDroppedWhenFatLineDeploysAlone(t *testing.T) {
 		recordSystemImage(meta, "shrike", config.SystemImage{Image: carriedRef("shrike"), Origin: config.OriginEmbedded, Go: carriedGo, Farcast: testVersion})
 	}, func(c *redeployCommand) {
 		c.fatlineImage = namedFatLine
-		c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
-			return &fakeProvider{ensureErr: errors.New("permission denied")}, nil
+		c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+			return nil, errors.New("permission denied")
 		}
 	})
 	noErr(t, r)

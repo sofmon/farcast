@@ -852,7 +852,10 @@ func TestRefusalAfterTheGrantNamesThePolicyChange(t *testing.T) {
 		r.mintsBucket(nil)
 		planned := r.fp.registry.Prefix
 		doc := r.plan(t, "--grant-bucket")
-		moved := &planck.Registry{Ref: planck.RegistryRef{Name: "farcast-moved", Location: "us-central1"}, Prefix: "us-central1-docker.pkg.dev/proj-test1/farcast-moved"}
+		// The registry asked for, under another project's prefix (ADR 0024
+		// M3b.9 fix round 1: an answer that is not the registry asked for
+		// is refused before it is recorded).
+		moved := &planck.Registry{Ref: planck.RegistryRef{Name: "farcast-" + writeName, Location: "us-central1"}, Prefix: "us-central1-docker.pkg.dev/proj-moved/farcast-" + writeName}
 		r.onWriter = func() { r.fp.registry = moved }
 		_, _, err := r.run(t, "--grant-bucket", "--confirm", doc.Digest)
 		want := fmt.Sprintf(msgRegistryMoved, writeName, moved.Prefix, planned) + "; " + minted + ", " + account +

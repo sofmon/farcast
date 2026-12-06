@@ -253,10 +253,13 @@ func m3b8t1fSourceDeclined(component string) string {
 }
 
 // m3b8t1fMoved is a registry other than the one the kernel and storage rigs
-// record: what an ensure that moved it answers.
+// record: what an ensure that moved it answers. It is the registry asked
+// for, the instance's, in its location (ADR 0024 M3b.9 fix round 1: an
+// answer that is not is refused before it is recorded, ensureRegistryAs),
+// under another project's prefix.
 var m3b8t1fMoved = &planck.Registry{
-	Ref:    planck.RegistryRef{Name: "farcast-moved", Location: "us-central1"},
-	Prefix: "us-central1-docker.pkg.dev/proj-1/farcast-moved",
+	Ref:    planck.RegistryRef{Name: "farcast-" + writeName, Location: "us-central1"},
+	Prefix: "us-central1-docker.pkg.dev/proj-moved/farcast-" + writeName,
 	Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com",
 }
 

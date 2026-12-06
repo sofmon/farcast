@@ -135,9 +135,12 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 			}
 		})
 	}
+	// Fix round 5 (W5-2, the storage half): the pin is as it was too, there
+	// or not and its value.
 	t.Run("no reader route, --grant-bucket declined after the writer's plan", func(t *testing.T) {
 		r := newStorageRig(t, nil)
 		m3b8bNoReaderRoute(t, r.dir, writeName)
+		pinned, pin := r.ps.exists, r.ps.value
 		log := &m3b8bLog{}
 		env, _, errb := m3b8bAsk(t, r.dir, log, "y", "n")
 		if err := m3b8bStorage(t, r, log, "--grant-bucket").Run(t.Context(), env, []string{writeName}); err != nil {
@@ -150,6 +153,10 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 			t.Errorf("the grant's question was not asked:\n%s", errb)
 		}
 		r.wroteNothing(t)
+		if r.ps.exists != pinned || r.ps.value != pin {
+			t.Errorf("the pin was there %t before the run and %t after it, its value changed %t; want it as it was, the grant being declined",
+				pinned, r.ps.exists, r.ps.value != pin)
+		}
 	})
 	t.Run("--yes, a writer that may not call Google", func(t *testing.T) {
 		r := newStorageRig(t, nil)
@@ -354,20 +361,19 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 			r.accountOnly(t)
 		})
 	}
-	// Fix round 2 (TS-1): on a record that names no registry an
-	// interactive run ensures it (departure 7, until M3b.9): with a granted
-	// reader before the question, in the reader's plan; with no reader route
-	// only after the yes, in the writer's, nothing ensured at the question.
-	// Either way it ensures twice in all, the plan's and the realize step's,
-	// and deploys.
+	// Fix round 2 (TS-1), inverted by ADR 0024 M3b.9 (decision 4, ending
+	// departure 7): on a record that names no registry an interactive run
+	// ensures nothing before the question, on the granted path and the
+	// summary path alike: its plan creates the registry after the yes, so
+	// it ensures it once in all, the realize step's, and deploys.
 	for _, summary := range []bool{false, true} {
 		t.Run(m3b8t1fPaths(summary)+", no registry recorded", func(t *testing.T) {
 			r := newStorageRig(t, nil)
 			m3b8t1gNoRegistry(t, r.dir, writeName)
-			want, atTheQuestion := []string{"reader", "asked", m3b8bWriter}, 1
+			want := []string{"reader", "asked", m3b8bWriter}
 			if summary {
 				m3b8bNoReaderRoute(t, r.dir, writeName)
-				want, atTheQuestion = []string{"asked", m3b8bWriter}, 0
+				want = []string{"asked", m3b8bWriter}
 			}
 			log := &m3b8bLog{}
 			env, _, errb := m3b8bAsk(t, r.dir, log, "y")
@@ -379,9 +385,9 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 			if got := log.Events(); !slices.Equal(got, want) {
 				t.Errorf("storage deploy on a record with no registry reached %q; want %q", got, want)
 			}
-			if ensured != atTheQuestion || len(r.fp.ensured) != 2 || len(r.fc.applied) != 2 {
-				t.Errorf("it ensured %d registries at the question and %d in all, and applied %d streams; want %d, 2 (the plan's and the realize step's), and a deploy",
-					ensured, len(r.fp.ensured), len(r.fc.applied), atTheQuestion)
+			if ensured != 0 || len(r.fp.ensured) != 1 || len(r.fc.applied) != 2 {
+				t.Errorf("it ensured %d registries at the question and %d in all, and applied %d streams; want none, 1 (the realize step's), and a deploy",
+					ensured, len(r.fp.ensured), len(r.fc.applied))
 			}
 		})
 	}

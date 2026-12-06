@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
@@ -101,9 +102,12 @@ func m3b8cDeployRows() []m3b8cDeployRow {
 // a resume, which asks a question of its own now) and redeploy print their
 // plan's lines and ask, and their writer opens only after the yes, with a
 // terminal's consent, ConsentAnswered: when the answer is read, no writer
-// has been asked for. A "no" opens no writer and writes nothing; a yes opens
-// it once and deploys. A resume that mints the instance's material again
-// says FatLine restarts before it asks.
+// has been asked for. A "no" opens no writer, applies, pushes and builds
+// nothing, and leaves the rig's configuration directory as it was, file
+// for file (ADR 0024 M3b.9 fix round 5: so a resume that mints leaves no
+// material behind its no); a yes opens it once and deploys. A resume
+// that mints the instance's material again says FatLine restarts before it
+// asks.
 func TestM3b8cConnectAndRedeployAskBeforeTheWriter(t *testing.T) {
 	setInteractive(t, true)
 	for _, row := range m3b8cDeployRows() {
@@ -115,6 +119,7 @@ func TestM3b8cConnectAndRedeployAskBeforeTheWriter(t *testing.T) {
 				r.in = func(*testing.T) io.Reader {
 					return m3b8cAnswering(answer+"\n", func() { atAnswer = r.writers })
 				}
+				before := r.files(t)
 				_, errb, err := r.run(t, output.ModeHuman)
 				if atAnswer != 0 {
 					t.Errorf("%s asked for its writer %d times before its question was answered; want none", row.name, atAnswer)
@@ -133,6 +138,7 @@ func TestM3b8cConnectAndRedeployAskBeforeTheWriter(t *testing.T) {
 						t.Errorf("%s answered no: %d writers, %d applies, %d pushes, %d builds; want none",
 							row.name, r.writers, len(r.fc.applied), len(r.fb.embedded), len(r.fb.built))
 					}
+					sameFiles(t, row.name+" answered no", before, r.files(t))
 					return
 				}
 				if err != nil {
@@ -202,17 +208,14 @@ func TestM3b8cConnectAndRedeployRefuseWithNoTerminalBeforeTheWriter(t *testing.T
 // m3b8t2hUnregistered is a record that names no image registry.
 var m3b8t2hUnregistered = recorded(func(m *config.InstanceMetadata) { m.Registry = nil })
 
-// ADR 0024 M3b.8 (fix round 3, U4): with no terminal and no answer, on a
-// record that names no image registry, connect's first deploy and resume and
-// redeploy, each with and without --fatline-image, are refused in words that
-// name --yes alone, ending "; pass --yes to confirm", a usage error, exit 2:
-// a plan of that record is refused (msgNoRegistryRecorded; with
-// --fatline-image, msgPlanNeedsShrike), so consentSuffix's route, --plan
-// and then --confirm, is not offered (msgConnectCostYesUnregistered,
-// msgConnectResumeYesUnregistered, msgRedeployYesUnregistered). On a record
-// that names one, the same runs keep consentSuffix. Neither asks for its
-// writer, ensures a registry, pushes, builds, applies or changes a file.
-func TestM3b8cWithNoRegistryTheRefusalNamesYesAlone(t *testing.T) {
+// ADR 0024 M3b.9 (M3b.8's fix round 3, U4, inverted): with no terminal and
+// no answer, on a record that names no image registry, connect's first
+// deploy and resume and redeploy, each with and without --fatline-image,
+// are refused in the words they use on a record that names one, ending with
+// consentSuffix's route, a usage error, exit 2: a plan of that record is
+// made, with a registry to be created. Neither asks for its writer, ensures
+// a registry, pushes, builds, applies or changes a file.
+func TestM3b8cWithNoRegistryTheRefusalNamesThePlan(t *testing.T) {
 	setInteractive(t, false)
 	costs := func(t *testing.T, r *deployRig) (string, string) {
 		cost := connectCost(r.meta(t))
@@ -231,22 +234,24 @@ func TestM3b8cWithNoRegistryTheRefusalNamesYesAlone(t *testing.T) {
 		{"connect, a first deploy", newConnectRig, nil,
 			func(t *testing.T, r *deployRig, _ string) string {
 				lb, fl := costs(t, r)
-				return fmt.Sprintf(msgConnectCostYesUnregistered, lb, fl)
+				return fmt.Sprintf(msgConnectCostYes, lb, fl)
 			},
 			func(t *testing.T, r *deployRig) string {
 				lb, fl := costs(t, r)
 				return fmt.Sprintf(msgConnectCostYes, lb, fl)
 			}},
 		{"connect, a resume", newConnectRig, []rigEdit{resumed, withMaterial},
-			func(*testing.T, *deployRig, string) string { return msgConnectResumeYesUnregistered },
+			func(*testing.T, *deployRig, string) string { return msgConnectResumeYes },
 			func(*testing.T, *deployRig) string { return msgConnectResumeYes }},
 		{"redeploy", newRedeployRig, nil,
 			func(t *testing.T, r *deployRig, named string) string {
 				if named == "" {
-					return fmt.Sprintf(msgRedeployYesUnregistered, fmt.Sprintf(msgRedeployNoRegistry, prodName))
+					return fmt.Sprintf(msgRedeployYes, describeRedeploy(prodName, deployedImage(r.meta(t)), imageDecision{
+						component: components.FatLine, action: plan.ImagePush, unregistered: true, art: components.Artifact{Manifest: sha(tagDigest)},
+					}))
 				}
 				change := describeRedeploy(prodName, deployedImage(r.meta(t)), imageDecision{action: plan.ImageNamed, target: named})
-				return fmt.Sprintf(msgRedeployYesUnregistered, change)
+				return fmt.Sprintf(msgRedeployYes, change)
 			}, nil},
 	} {
 		for _, named := range []string{"", testNamedImage} {
@@ -271,9 +276,8 @@ func TestM3b8cWithNoRegistryTheRefusalNamesYesAlone(t *testing.T) {
 						}
 						switch {
 						case !registry:
-							if want := row.unregistered(t, r, named); err.Error() != want ||
-								!strings.HasSuffix(err.Error(), "; pass --yes to confirm") || strings.Contains(err.Error(), "--plan") || strings.Contains(err.Error(), "--confirm") {
-								t.Errorf("%s with no terminal = %s; want %q, ending \"; pass --yes to confirm\" and naming no --plan or --confirm", what, m3b8dSaid(r.dir, err), want)
+							if want := row.unregistered(t, r, named); err.Error() != want || !strings.HasSuffix(err.Error(), consentSuffix) {
+								t.Errorf("%s with no terminal = %s; want %q, ending with the plan's route", what, m3b8dSaid(r.dir, err), want)
 							}
 						default:
 							if !strings.HasSuffix(err.Error(), ", or --plan and then --confirm <digest>") {
@@ -338,7 +342,9 @@ func TestM3b8cYesOpensTheWriterAtTheStart(t *testing.T) {
 // ADR 0024 M3b.8 (decision 5, departure 3): connect's first deploy and
 // resume and redeploy call Google with the installer's key, so on a record
 // whose writer is on the certificate route they are refused in
-// googleAPIRefused's words before anything of the writer is asked for:
+// googleAPIRefused's words before anything of the writer is asked for
+// (since ADR 0024 M3b.9 googlePlanRefused's, the M3b.11 words of a plan's
+// Google reads):
 // under --yes, which would open the writer at the start, and in a terminal,
 // where a break-glass --fatline-image would otherwise deploy FatLine alone
 // as the federated writer after its question. Nothing is asked, read with
@@ -364,8 +370,8 @@ func TestM3b8cGoogleIsRefusedBeforeTheWriter(t *testing.T) {
 			opened := countProviderOpens(r)
 			reads := observeConfigReads(t)
 			_, errb, err := r.run(t, output.ModeHuman, row.flags...)
-			if err == nil || err.Error() != googleFromM3b9Prod || kindOf(classified(err)) != kindCredentialMissing {
-				t.Errorf("%s on the certificate route = %v (kind %s); want %q, credential_missing", row.name, err, kindOf(classified(err)), googleFromM3b9Prod)
+			if err == nil || err.Error() != googlePlanFromM3b11Prod || kindOf(classified(err)) != kindCredentialMissing {
+				t.Errorf("%s on the certificate route = %v (kind %s); want %q, credential_missing", row.name, err, kindOf(classified(err)), googlePlanFromM3b11Prod)
 			}
 			if r.writers != 0 || *opened != 0 || strings.Contains(errb, "[y/N]") {
 				t.Errorf("%s asked for its writer %d times, opened the provider %d times, and asked: %q", row.name, r.writers, *opened, printable(errb))
@@ -392,23 +398,26 @@ func (m *m3b8cResolveCounter) Resolve(ctx context.Context, ref, user, pass strin
 	return m.fakeMirror.Resolve(ctx, ref, user, pass)
 }
 
-// ADR 0024 M3b.8 (decision 5): toolchain opens no writer, and on a record
-// whose writer is on the certificate route it is refused in
-// googleAPIRefused's words before it resolves a tag it was given against
-// the source registry, so it sends nothing at all; its report, which reads
-// the record alone, still answers.
-func TestM3b8cToolchainRefusesBeforeItResolves(t *testing.T) {
+// ADR 0024 M3b.8 (decision 5), and since M3b.9 (N2): toolchain is no longer
+// refused on the certificate route before it resolves a tag: its ensure and
+// pushes are the federated writer's, after the writer's consent. Settling
+// comes first, and writes nothing: a tag it was given is resolved against the
+// source registry, anonymously, once, and refused with the digest it resolves
+// to, a usage error, exit 2, with no terminal and no --yes, mirroring nothing
+// and opening no provider; its report, which reads the record alone, still
+// answers.
+func TestM3b8cToolchainSettlesATagBeforeItAsks(t *testing.T) {
 	dir := googleRouteRecord(t, config.RouteCertificate)
 	m := &m3b8cResolveCounter{fakeMirror: &fakeMirror{}}
 	c := withFlags(t, &toolchainCommand{}, "--builder", "cgr.dev/chainguard/kaniko:latest")
 	c.newBuilder = func(func(string)) mirroringBuilder { return m }
 	env, _ := testEnv(dir, output.ModeJSON)
 	err := c.Run(t.Context(), env, []string{"atlas"})
-	if err == nil || err.Error() != googleFromM3b9Atlas || kindOf(classified(err)) != kindCredentialMissing {
-		t.Errorf("toolchain --builder <tag> on the certificate route = %v; want %q, credential_missing", err, googleFromM3b9Atlas)
+	if err == nil || !strings.Contains(err.Error(), "is a tag, not a digest") || exitCodeOf(err) != 2 {
+		t.Errorf("toolchain --builder <tag> on the certificate route = %v (exit %d); want the tag refused, exit 2", err, exitCodeOf(err))
 	}
-	if m.resolved != 0 || len(m.mirrored) != 0 {
-		t.Errorf("toolchain resolved %d tags and mirrored %d images before its refusal; want none", m.resolved, len(m.mirrored))
+	if m.resolved != 1 || len(m.mirrored) != 0 {
+		t.Errorf("toolchain resolved %d tags and mirrored %d images; want the one tag resolved, nothing mirrored", m.resolved, len(m.mirrored))
 	}
 	env, out := testEnv(dir, output.ModeJSON)
 	if err := withFlags(t, &toolchainCommand{}, []string{}...).Run(t.Context(), env, []string{"atlas"}); err != nil || !strings.Contains(out.String(), `"instance":"atlas"`) {

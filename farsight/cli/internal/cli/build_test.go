@@ -138,7 +138,7 @@ func loopbackBuildReader(r clusterRef) (buildPlanReader, error) {
 
 // providerOf is a provider seam that opens p.
 func providerOf(p planck.Provider) providerOpener {
-	return func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) { return p, nil }
+	return func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return p, nil }
 }
 
 func succeeded(digest string) cluster.JobResult {

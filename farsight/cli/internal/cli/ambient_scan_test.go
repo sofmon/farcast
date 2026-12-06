@@ -17,9 +17,9 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// The role token sources M3b.3 built are what M3b.9 and M3b.10 hand planck
-// and datasphere (ADR 0024, D6's wiring); M3b.4's neutral interfaces must
-// take them as they are.
+// The role token sources M3b.3 built are what farcast hands planck since
+// ADR 0024 M3b.9 (role sources, googlecreds.go) and datasphere from M3b.10
+// (D6's wiring); M3b.4's neutral interfaces must take them as they are.
 var (
 	_ planck.TokenSource     = kube.RoleTokens{}
 	_ datasphere.TokenSource = kube.RoleTokens{}

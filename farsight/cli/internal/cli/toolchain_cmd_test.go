@@ -40,10 +40,14 @@ func (f *fakeMirror) Mirror(_ context.Context, src, dst, user, _ string) (string
 	return base + "@" + digest, nil
 }
 
+// toolchainCmd is toolchain with f as its builder and a provider that
+// answers as fakeProvider does. It gives no --yes (ADR 0024 M3b.9, N2): a
+// test that mirrors sets assumeYes, or passes --yes through withFlags, which
+// sets every flag again.
 func toolchainCmd(f *fakeMirror) *toolchainCommand {
 	c := &toolchainCommand{}
 	c.newBuilder = func(func(string)) mirroringBuilder { return f }
-	c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return &fakeProvider{token: planck.RegistryToken{Username: "oauth2accesstoken", Password: "tok"}}, nil
 	}
 	return c
@@ -60,6 +64,7 @@ func TestMirroringKeepsTheReviewedDigest(t *testing.T) {
 	c := toolchainCmd(f)
 	c.builder = "cgr.dev/chainguard/kaniko@sha256:" + strings.Repeat("a", 64)
 	c.fetcher = "cgr.dev/chainguard/git@sha256:" + strings.Repeat("b", 64)
+	c.assumeYes = true
 
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
@@ -91,7 +96,8 @@ func TestMirroringKeepsTheReviewedDigest(t *testing.T) {
 }
 
 // Mirroring an unreviewed tag would copy whatever it points at today into the
-// one registry the instance runs code from.
+// one registry the instance runs code from. The refusal writes nothing, so it
+// needs no consent (ADR 0024 M3b.9): it comes with no terminal and no --yes.
 func TestMirroringRefusesATag(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	buildableInstance(t, dir, "p43")
@@ -201,6 +207,7 @@ func TestAFailedMirrorRecordsNothing(t *testing.T) {
 	f := &fakeMirror{err: errors.New("registry said no")}
 	c := toolchainCmd(f)
 	c.builder = "cgr.dev/chainguard/kaniko@sha256:" + strings.Repeat("a", 64)
+	c.assumeYes = true
 
 	if err := c.Run(context.Background(), env, []string{"p43"}); err == nil {
 		t.Fatal("a failed mirror was reported as success")

@@ -321,15 +321,22 @@ func readerRouteRefused(name string, meta *config.InstanceMetadata) error {
 // run's block of a namespace the kernel does not meter
 // (msgUnmeteredNamespace) is not keyed on it: since M3b.8 run's deploy plan
 // is computed only with the writer on the Google-made-key route
-// (googleAPIRefused), where this machine opens it. The remedies of the
-// writer's own workflows (kernel
-// deploy, connect, storage deploy, redeploy, release, storage key pin and
-// rekey, and the registry refusals' run interactively or with --yes) are
-// not keyed on it: such a record is made only by a fixture or a hand edit
-// until M3b.14, and M3b.8 to M3b.11, the steps at which each of those
-// commands works with the writer on the certificate route (M3b.8 for the
-// cluster alone, M3b.9 to M3b.11 for those that also call Google), rewrite
-// those paths and key their remedies on the route.
+// (googleAPIRefused, and since M3b.9 googlePlanRefused), where this machine
+// opens it. The remedies of the writer's own workflows (kernel deploy,
+// connect, storage deploy, redeploy, release, storage key pin and rekey,
+// toolchain, and the break-glass refusal's run interactively or with --yes,
+// msgPlanNeedsShrike) are not keyed on it: such a record is made only by a
+// fixture or a hand edit until M3b.14, and the steps at which each of those
+// commands works with the writer on the certificate route rewrite those
+// paths and key their remedies on the route: M3b.8 for the cluster alone,
+// M3b.10 for storage's, secrets' and release's, and M3b.11 for the deploys,
+// whose plans read Google as the reader. toolchain works there from M3b.9,
+// its Google calls being the writer's alone, and its remedy for a record
+// that names no registry (registryRemedy), which build's and run's share,
+// is not keyed on the route either: it names the deploys that create the
+// registry, which are refused there until M3b.11, and no certificate-route
+// record exists before M3b.14, by which time M3b.11 has opened those
+// deploys there.
 func writerOpensHere(meta *config.InstanceMetadata) bool {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey, config.RouteCertificate:
@@ -411,17 +418,21 @@ func writerRouteRefused(meta *config.InstanceMetadata) error {
 //   - run at the top of its interactive path (asked), before the reader's
 //     gate and reads, the summary and the fetch question;
 //   - connect's first deploy and resume, in a terminal, and redeploy, in a
-//     terminal or not, before the registry is read or ensured, so no
-//     "Warning:" or "Continuing:" line and no question comes before the
-//     refusal, nor, with no terminal, redeploy's usage refusal of the change
-//     (msgRedeployYes); its refusal of a record that names no registry
-//     (unansweredRedeploy), from the record alone, comes first. connect's
-//     --status and reconnect open no writer, and never call it.
+//     terminal or not, before the registry is read, so no question comes
+//     before the refusal, nor, with no terminal, redeploy's usage refusal of
+//     the change (msgRedeployYes). connect's --status and reconnect open no
+//     writer, and never call it.
 //
 // kernel deploy, storage deploy, build, run, connect and redeploy do not
 // call it under --yes, where the writer opens at once and refuses in the
 // same words. kernel deploy, storage deploy, build, run and connect do not
 // call it with no terminal either, where their usage refusals stand.
+//
+// toolchain, which reaches no cluster, makes its third step alone
+// (writerKeyHere), in a terminal and under --yes alike, after its refusal
+// with neither (ADR 0024 M3b.9): its first two are the cluster's, and its
+// writer's route it has refused before, in Google's words
+// (googleWriterRefused).
 func writerReadyHere(env *Env, meta *config.InstanceMetadata) error {
 	if _, err := clusterEndpoint(env.ConfigDir, meta, kube.Writer); err != nil {
 		return err
@@ -429,19 +440,32 @@ func writerReadyHere(env *Env, meta *config.InstanceMetadata) error {
 	if err := writerRouteRefused(meta); err != nil {
 		return err
 	}
-	name := meta.Name
+	return writerKeyHere(env.ConfigDir, meta.Name, meta)
+}
+
+// writerKeyHere is writerReadyHere's third step, the writer's key told by a
+// stat alone (ADR 0024 M3b.8, factored at M3b.9 so toolchain shares its
+// texts): on the Google-made-key route credentials.yaml is stat'ed, never
+// read, and a missing one refused in loadInstallerKey's own words
+// (msgInstallerKeyMissing); on the certificate route the instance's
+// identity store is opened for the state (identityOpener, purposeState,
+// which stats only) and the writer role's RoleState asked, which opens no
+// key, each refusal in identityStoreRefused's words for the writer. Every
+// other route passes it: its callers have refused those first. name is the
+// instance the command was given, whose files it stats.
+func writerKeyHere(dir config.Dir, name string, meta *config.InstanceMetadata) error {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey:
-		ok, err := env.ConfigDir.InstanceCredentialsExist(name)
+		ok, err := dir.InstanceCredentialsExist(name)
 		if err == nil && !ok {
 			return refuse(errCredentialMissing, msgInstallerKeyMissing, name, name)
 		}
 	case config.RouteCertificate:
-		dir, err := env.ConfigDir.InstanceIdentityDir(name)
+		idDir, err := dir.InstanceIdentityDir(name)
 		if err != nil {
 			return identityStoreRefused(name, config.RoleWriter, stepIdentityDir, err)
 		}
-		store, err := identityOpener(dir, kube.Writer, purposeState)
+		store, err := identityOpener(idDir, kube.Writer, purposeState)
 		if err != nil {
 			return identityStoreRefused(name, config.RoleWriter, stepStoreOpen, err)
 		}
@@ -460,7 +484,9 @@ func writerReadyHere(env *Env, meta *config.InstanceMetadata) error {
 // appended to the reader flow's remedies writerOpensHere lists, each of
 // which names a command that opens the writer for the cluster alone; a
 // writer workflow's command that also calls Google works on the certificate
-// route only from a later step (M3b.9 to M3b.11), which that step names.
+// route from its own step (toolchain from M3b.9; storage, secrets and
+// release from M3b.10; the deploys, whose plans read Google, from M3b.11),
+// which that step names.
 func writerStep(meta *config.InstanceMetadata) string {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey, config.RouteCertificate:

@@ -131,7 +131,7 @@ func TestIntegrationRegistryLifecycle(t *testing.T) {
 		t.Errorf("puller = %q, want the node service account principal", reg.Puller)
 	}
 
-	// The defensive ensure `farcast connect` runs on every reconnect must be a
+	// A second ensure, as each consented deploying command repeats, must be a
 	// no-op, not an error.
 	again, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{Name: instance, Location: location})
 	if err != nil {

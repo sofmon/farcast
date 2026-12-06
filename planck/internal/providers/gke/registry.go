@@ -191,7 +191,8 @@ func (p *provider) registryClient() (registryAPI, error) {
 
 // EnsureRegistry creates the instance's Docker repository if it is missing and
 // makes sure the cluster's nodes can pull from it. Both halves are idempotent,
-// so `install` and every later defensive `connect` converge on the same state.
+// so `install` and every later deploying command, which re-ensures after its
+// consent (ADR 0024 M3b.9), converge on the same state.
 //
 // The IAM grant is repository-scoped on purpose (ADR 0007 decision 3): the node
 // service account is the *shared* Compute Engine default account, so a
@@ -398,9 +399,9 @@ func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput
 // keeps the project's default compute account, whose email needs the number.
 //
 // The write is skipped when the binding is already there. That keeps the
-// defensive ensure on every `connect` free of pointless policy churn, and — more
-// importantly — the read-modify-write preserves every other binding on the
-// repository instead of replacing the policy with our own.
+// ensure each consented deploying command repeats free of pointless policy
+// churn, and — more importantly — the read-modify-write preserves every other
+// binding on the repository instead of replacing the policy with our own.
 func (p *provider) grantPull(ctx context.Context, api registryAPI, ref planck.RegistryRef, nodeAccount string) (string, error) {
 	member := "serviceAccount:" + nodeAccount
 	if nodeAccount == "" {
@@ -610,6 +611,10 @@ var newRegistryClient = func(cfg planck.Config) (registryAPI, error) {
 // author's choosing. Only Ambient falls back to Application Default
 // Credentials, matching the cluster client's behaviour; cfg.Check refuses a
 // Config that names none, so a blank key never reaches them.
+//
+// Since ADR 0024 M3b.9 farcast hands this adapter a role's token source for
+// its registry calls (the plan's reads, the writer's ensure and pushes); it
+// hands it a key only for install, until M3b.14, and release, until M3b.10.
 func registryCredentials(cfg planck.Config) (*auth.Credentials, error) {
 	if err := cfg.Check(); err != nil {
 		return nil, err

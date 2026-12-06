@@ -881,7 +881,7 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 			dir, meta := writeInstance(t, s, false)
 			fp, fb := &fakeProvider{}, &fakeBuilder{}
 			opened := 0
-			open := func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			open := func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				opened++
 				return fp, nil
 			}
@@ -1532,7 +1532,7 @@ func TestNoCommandHelpNamesKubectl(t *testing.T) {
 type offline struct{ opened, built, storage int }
 
 func (o *offline) wire(cmd Command) Command {
-	provider := func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	provider := func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		o.opened++
 		return &fakeProvider{}, nil
 	}
@@ -1793,7 +1793,7 @@ func fakeDeployDefaults(t *testing.T) (*fakeProvider, *fakeBuilder) {
 	savedOpen, savedBuild := openProviderDefault, newBuilderDefault
 	savedSource, savedToolchain := findSourceDefault, findToolchainDefault
 	savedReader, savedGrants := openReaderDefault, openBucketGrantsDefault
-	openProviderDefault = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) { return fp, nil }
+	openProviderDefault = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 	newBuilderDefault = func(func(string)) imageBuilder { return fb }
 	findSourceDefault = func(dir string) (string, error) {
 		if dir == "" {
@@ -1866,7 +1866,7 @@ func planCommands() []planCommand {
 	// fake components, its every seam a fake that counts.
 	deployer := func(d *fatlineDeployer, f *planFakes) {
 		asRelease(d, nil)
-		d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+		d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 			f.opened++
 			return f.provider, nil
 		}
@@ -1921,7 +1921,7 @@ func planCommands() []planCommand {
 				}
 				return cl, nil
 			}
-			c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				f.opened++
 				return f.provider, nil
 			}
@@ -3076,7 +3076,7 @@ func planNoticeInstance(t *testing.T, dir config.Dir, name string) *config.Insta
 // checkout and Go fakes, and its writer fc.
 func noticeDeployer(d *fatlineDeployer, fc *fakeCluster) {
 	asRelease(d, nil)
-	d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return &fakeProvider{}, nil
 	}
 	d.newBuilder = func(func(string)) imageBuilder { return &fakeBuilder{} }
@@ -3110,15 +3110,14 @@ func TestPlanNeverDeploysFatLineWithoutShrike(t *testing.T) {
 		configure func(d *fatlineDeployer)
 		kind      string
 	}{
-		{"no registry recorded", recorded(func(m *config.InstanceMetadata) { m.Registry = nil }), nil, kindInternal},
 		{"an install without a key", adcInstall, nil, kindCredentialMissing},
 		{"the provider refused", nil, func(d *fatlineDeployer) {
-			d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				return nil, errors.New("permission denied")
 			}
 		}, kindInternal},
 		{"a provider with no registry", nil, func(d *fatlineDeployer) {
-			d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				return clusterOnlyProvider{&fakeProvider{}}, nil
 			}
 		}, kindInternal},
@@ -3156,37 +3155,41 @@ func TestPlanNeverDeploysFatLineWithoutShrike(t *testing.T) {
 	}
 }
 
-// ADR 0023 M2.6 (A23-24), mutation 73b: a plan reads the instance's registry
-// and never ensures one. On a record that names none, --plan and --confirm
-// refuse with A23-24's text, kind internal, having ensured, written and
-// looked up nothing. Outside them, a record that names no registry is
-// ensured first, as before, and the command goes on: a first connect after
-// a failed install ensure still works.
-func TestPlanNeedsARecordedRegistry(t *testing.T) {
+// ADR 0023 M2.6 (A23-24), mutation 73b, and ADR 0024 M3b.9: a plan reads
+// the instance's registry and never ensures one. On a record that names
+// none, --plan plans a registry to be created, having ensured, written and
+// looked up nothing; --confirm of another plan's digest refuses it as a
+// changed plan, having ensured nothing. --yes ensures it once, after its
+// consent, records it, and deploys.
+func TestAPlanOfARecordWithNoRegistryCreatesIt(t *testing.T) {
 	unregistered := recorded(func(m *config.InstanceMetadata) { m.Registry = nil })
 	for _, dr := range deployRigs() {
-		for _, answer := range [][]string{{"--plan"}, {"--confirm", sampleDigest}} {
-			t.Run(dr.name+"/"+answer[0], func(t *testing.T) {
-				r := dr.rig(t, unregistered)
-				before := r.files(t)
-				stdout, _, err := r.run(t, output.ModeJSON, answer...)
-				want := fmt.Sprintf(msgNoRegistryRecorded, prodName, prodName)
-				if err == nil || err.Error() != want || kindOf(classified(err)) != kindInternal {
-					t.Fatalf("%s %s with no registry recorded = %v; want %q", dr.name, answer[0], err, want)
-				}
-				if stdout != "" || len(r.fp.ensured)+len(r.fb.resolved)+r.writers != 0 {
-					t.Errorf("printed %q, ensured %d registries, looked up %v and opened the writer %d times", stdout, len(r.fp.ensured), r.fb.resolved, r.writers)
-				}
-				sameFiles(t, "a plan with no registry recorded", before, r.files(t))
-			})
-		}
-		t.Run(dr.name+"/--yes ensures it first", func(t *testing.T) {
+		t.Run(dr.name+"/--plan", func(t *testing.T) {
+			r := dr.rig(t, unregistered)
+			before := r.files(t)
+			stdout, _, err := r.run(t, output.ModeJSON, "--plan")
+			if err != nil || !strings.Contains(stdout, "create_repository") {
+				t.Fatalf("%s --plan with no registry recorded = %v\n%s; want a plan that creates it", dr.name, err, stdout)
+			}
+			if len(r.fp.ensured)+len(r.fb.resolved)+r.writers != 0 {
+				t.Errorf("ensured %d registries, looked up %v and opened the writer %d times", len(r.fp.ensured), r.fb.resolved, r.writers)
+			}
+			sameFiles(t, "a plan with no registry recorded", before, r.files(t))
+		})
+		t.Run(dr.name+"/--confirm of another digest", func(t *testing.T) {
+			r := dr.rig(t, unregistered)
+			_, _, err := r.run(t, output.ModeJSON, "--confirm", sampleDigest)
+			if kindOf(classified(err)) != kindPlanChanged || len(r.fp.ensured)+r.writers != 0 {
+				t.Fatalf("%s --confirm with no registry recorded = %v; ensured %d, opened the writer %d times; want plan_changed, nothing ensured", dr.name, err, len(r.fp.ensured), r.writers)
+			}
+		})
+		t.Run(dr.name+"/--yes ensures it once, after consent", func(t *testing.T) {
 			r := dr.rig(t, unregistered)
 			if _, errb, err := r.run(t, output.ModeHuman, "--yes"); err != nil {
 				t.Fatalf("%s --yes with no registry recorded: %v\n%s", dr.name, err, errb)
 			}
-			if len(r.fp.ensured) == 0 || registryPrefix(r.meta(t)) != repoPrefix(prodName) || len(r.fc.applied) != 1 {
-				t.Errorf("ensured %d times, recorded %q, applied %d; want the registry ensured and recorded, then the deploy", len(r.fp.ensured), registryPrefix(r.meta(t)), len(r.fc.applied))
+			if len(r.fp.ensured) != 1 || registryPrefix(r.meta(t)) != repoPrefix(prodName) || len(r.fc.applied) != 1 {
+				t.Errorf("ensured %d times, recorded %q, applied %d; want the registry ensured once and recorded, then the deploy", len(r.fp.ensured), registryPrefix(r.meta(t)), len(r.fc.applied))
 			}
 		})
 	}
@@ -3199,12 +3202,20 @@ func TestPlanNeedsARecordedRegistry(t *testing.T) {
 // terminal (ADR 0024 M3b.8, fix round 2, TS-4), connect's first deploy and
 // redeploy, whose plan was shown and answered yes, refuse it plan_changed in
 // an interactive run's words, ending with msgAskAgain.
+//
+// The registry it answers is the one asked for, the instance's, in its
+// location (ADR 0024 M3b.9 fix round 1: an answer that is not is refused
+// before it is recorded, ensureRegistryAs), under another prefix: another
+// project's.
 func TestConfirmRefusesAMovedRegistry(t *testing.T) {
-	moved := &planck.Registry{
-		Ref:    planck.RegistryRef{Name: "farcast-moved", Location: "us-central1"},
-		Prefix: "us-central1-docker.pkg.dev/proj-1/farcast-moved",
-		Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com",
+	movedFor := func(name string) *planck.Registry {
+		return &planck.Registry{
+			Ref:    planck.RegistryRef{Name: "farcast-" + name, Location: "us-central1"},
+			Prefix: "us-central1-docker.pkg.dev/proj-moved/farcast-" + name,
+			Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com",
+		}
 	}
+	moved := movedFor(prodName)
 	for _, dr := range deployRigs() {
 		t.Run(dr.name+"/in a terminal, answered yes", func(t *testing.T) {
 			setInteractive(t, true)
@@ -3259,6 +3270,7 @@ func TestConfirmRefusesAMovedRegistry(t *testing.T) {
 	for _, sc := range singleImageCommands() {
 		for _, answer := range []string{"--confirm", "--yes"} {
 			t.Run(sc.name+"/"+answer, func(t *testing.T) {
+				moved := movedFor(writeName)
 				r := sc.rig(t, nil)
 				planned := registryPrefix(r.meta(t))
 				flags := []string{answer}
@@ -3301,7 +3313,7 @@ func TestPlanOfANonReleaseIsRefusedBeforeAnyPlan(t *testing.T) {
 			opened := 0
 			r.configure = func(d *fatlineDeployer) {
 				d.build = devBuild
-				d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+				d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 					opened++
 					return r.fp, nil
 				}
@@ -3560,6 +3572,7 @@ func TestConfirmWritesThePlannedDocumentsExceptTheirSecrets(t *testing.T) {
 	}
 
 	t.Run("storage deploy", confirmWritesTheKeyholderAsPlanned)
+	t.Run("a record that names no registry", confirmWritesAnUnregisteredRecordAsPlanned)
 	t.Run("the key pin", confirmWritesThePinAsPlanned)
 	t.Run("storage key rotate", confirmWritesRotatesPinsAsPlanned)
 	t.Run("run", confirmWritesRunsDocumentsAsPlanned)
@@ -3651,7 +3664,7 @@ func confirmWritesTheKeyholderAsPlanned(t *testing.T) {
 			run := func(flags ...string) (string, string, error) {
 				c := withFlags(t, &storageDeployCommand{}, flags...)
 				asRelease(&c.deployer, nil)
-				c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) { return fp, nil }
+				c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 				c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
 				c.newPlanReader = func(r clusterRef) (keyholderPlanReader, error) {
 					cl, err := loopbackReader(r)
@@ -4204,7 +4217,7 @@ func TestConfirmChecksTheWritersClusterIsThePlans(t *testing.T) {
 			kernelDeploy := func(flags ...string) *kernelDeployCommand {
 				c := withFlags(t, &kernelDeployCommand{}, flags...)
 				asRelease(&c.deployer, nil)
-				c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) { return fp, nil }
+				c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 				c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
 				c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
 					opened = append(opened, r.Identity)
@@ -4398,7 +4411,7 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 		kernelDeploy := func(flags ...string) *kernelDeployCommand {
 			c := withFlags(t, &kernelDeployCommand{}, flags...)
 			asRelease(&c.deployer, nil)
-			c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) { return fp, nil }
+			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 			c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
 			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
 				readers = append(readers, r.Identity)

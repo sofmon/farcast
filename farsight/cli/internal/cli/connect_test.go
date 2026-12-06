@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -356,7 +355,7 @@ func pinnedRef(ref, hexDigit string) string {
 // build says so with asSourceBuild.
 func testConnect(p planck.Provider, b imageBuilder) *connectCommand {
 	c := newConnectCommand()
-	c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return p, nil
 	}
 	c.newBuilder = func(func(string)) imageBuilder { return b }
@@ -515,7 +514,10 @@ var testNamedImage = "registry.example/fatline@" + sha("c")
 func TestConnectBootstrapsAndReports(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
-	installedInstance(t, dir, name)
+	// Its registry recorded, as install records it: since ADR 0024 M3b.9
+	// a record that names none has no lookups to make (a registry to be
+	// created), which TestM3b9bAPlanOfARecordWithNoRegistryCreatesIt holds.
+	registeredInstance(t, dir, name)
 
 	fc := &fakeCluster{ip: "203.0.113.1"}
 	fb := &fakeBuilder{}
@@ -647,17 +649,19 @@ func TestConnectReconnectSkipsBootstrap(t *testing.T) {
 	if dialed != "https://192.0.2.10:8443" {
 		t.Fatalf("dialed=%q, want the stored endpoint", dialed)
 	}
-	// The registry is still re-ensured (ADR 0007), so an instance installed
-	// before it existed converges — but nothing is preflighted or built.
-	if len(fp.ensured) != 1 {
-		t.Fatalf("EnsureRegistry called %d times on reconnect, want 1", len(fp.ensured))
+	// Since ADR 0024 M3b.9 the registry is not re-ensured (the operator's
+	// decision of 2026-12-05, departing from ADR 0007 decision 1): a
+	// reconnect asks nothing, so it writes nothing to Google, and the next
+	// consented deploy ensures it. Nothing is preflighted or built.
+	if len(fp.ensured) != 0 {
+		t.Fatalf("EnsureRegistry called %d times on reconnect, want none", len(fp.ensured))
 	}
 	if len(fb.resolved) != 0 || len(fb.built) != 0 {
 		t.Fatalf("a reconnect must not touch images: resolved=%v built=%v", fb.resolved, fb.built)
 	}
 	meta, _ := dir.LoadInstanceMetadata(name)
-	if meta.Registry == nil || meta.Registry.Prefix == "" {
-		t.Fatalf("the re-ensured registry was not recorded: %+v", meta.Registry)
+	if registryPrefix(meta) != "" {
+		t.Fatalf("a reconnect recorded a registry: %+v", meta.Registry)
 	}
 }
 
@@ -702,7 +706,10 @@ func TestConnectDeploysShrikeBesideFatLine(t *testing.T) {
 func TestConnectDefaultsImageToTheInstanceRegistry(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
-	installedInstance(t, dir, name)
+	// Its registry recorded, as install records it: since ADR 0024 M3b.9
+	// a record that names none has no lookups to make (a registry to be
+	// created), which TestM3b9bAPlanOfARecordWithNoRegistryCreatesIt holds.
+	registeredInstance(t, dir, name)
 
 	fc := &fakeCluster{ip: "203.0.113.1"}
 	fp := &fakeProvider{}
@@ -789,7 +796,10 @@ func TestConnectBuildsTheImageWhenTheRegistryHasNone(t *testing.T) {
 func TestConnectMissingImageWithoutCheckoutFails(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
-	installedInstance(t, dir, name)
+	// Its registry recorded, as install records it: since ADR 0024 M3b.9
+	// a record that names none has no lookups to make (a registry to be
+	// created), which TestM3b9bAPlanOfARecordWithNoRegistryCreatesIt holds.
+	registeredInstance(t, dir, name)
 
 	fc := &fakeCluster{ip: "203.0.113.1"}
 	fb := &fakeBuilder{resolveErr: image.ErrNotFound}
@@ -824,8 +834,9 @@ func TestConnectMissingImageWithoutCheckoutFails(t *testing.T) {
 // a question of its own before its writer opens, so with no terminal and no
 // --yes it is refused in that question's words, before the build it would
 // ask about is even decided: nothing is built, deployed or opened. This
-// record names no registry, so the words name --yes alone (fix round 3, U4;
-// msgConnectResumeYesUnregistered): a plan of it is refused.
+// record names no registry; since ADR 0024 M3b.9 a plan of it is made (a
+// registry to be created), so the words name the plan's route too
+// (msgConnectResumeYes), where M3b.8 named --yes alone.
 func TestConnectMissingImageNonInteractiveRequiresYes(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
@@ -852,8 +863,8 @@ func TestConnectMissingImageNonInteractiveRequiresYes(t *testing.T) {
 	if !errors.As(err, &ue) {
 		t.Fatalf("err=%v, want a usageError (the resume not confirmed, non-interactive)", err)
 	}
-	if err.Error() != msgConnectResumeYesUnregistered || !strings.HasSuffix(err.Error(), "; pass --yes to confirm") {
-		t.Errorf("usage error %q; want %q, naming how to allow it", err, msgConnectResumeYesUnregistered)
+	if err.Error() != msgConnectResumeYes || !strings.HasSuffix(err.Error(), consentSuffix) {
+		t.Errorf("usage error %q; want %q, naming how to allow it", err, msgConnectResumeYes)
 	}
 	if len(fb.built) != 0 || len(fc.applied) != 0 || writers != 0 {
 		t.Fatal("must not build, deploy or open the writer without confirmation")
@@ -872,7 +883,7 @@ func TestConnectStatusDoesNoRegistryWork(t *testing.T) {
 	c.dial = connectedDial()
 	// A status probe must work with no registry access at all: no provider is
 	// opened, so no credential is read and no cloud API is called.
-	c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		t.Error("--status must not open the cloud provider")
 		return nil, errors.New("unreachable")
 	}
@@ -916,13 +927,15 @@ func TestConnectStatusNamesTheRelayingReplicasNode(t *testing.T) {
 	}
 }
 
+// A registry the stored installer credential may not ensure never breaks a
+// reconnect: since ADR 0024 M3b.9 a reconnect makes no registry call at all
+// (TestM3b9bAReconnectMakesNoGoogleCall), so it warns of nothing, and on a
+// record that names no registry it says what creates it.
 func TestConnectRegistryFailureDoesNotBreakReconnect(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
 	connectedInstance(t, dir, name)
 
-	// The stored installer credential predates ADR 0007's role, so the
-	// defensive ensure is refused — a working reconnect must survive it.
 	fp := &fakeProvider{ensureErr: errors.New("permission denied on artifactregistry.repositories.create")}
 	fc := &fakeCluster{}
 	c := testConnect(fp, &fakeBuilder{})
@@ -937,19 +950,19 @@ func TestConnectRegistryFailureDoesNotBreakReconnect(t *testing.T) {
 		t.Fatalf("output missing the connected line:\n%s", out.String())
 	}
 	errb := env.Err.(*bytes.Buffer)
-	if !strings.Contains(errb.String(), "Warning") || !strings.Contains(errb.String(), "permission denied") {
-		t.Errorf("expected a warning naming the refusal:\n%s", errb.String())
+	if strings.Contains(errb.String(), "Warning") || strings.Contains(errb.String(), "permission denied") || len(fp.ensured) != 0 {
+		t.Errorf("a reconnect ensured the registry %d times, or warned:\n%s", len(fp.ensured), errb.String())
 	}
-	if !strings.Contains(errb.String(), "Continuing: this connect deploys nothing") {
-		t.Errorf("expected the reconnect to say it deploys nothing:\n%s", errb.String())
+	if !strings.Contains(errb.String(), m3b9bReconnectNotice()) {
+		t.Errorf("expected the reconnect to say its record names no registry:\n%s", errb.String())
 	}
 }
 
 // A first deploy needs the instance's registry for its images, so a registry
-// it cannot have stops it before anything is deployed: the ensure an
-// interactive or --yes run makes first when no registry is recorded, and the
-// ensure after consent, the plan's own (ADR 0023 M2.6, A23-24), which is
-// refused with nothing pushed.
+// it cannot have stops it before anything is deployed: the ensure after
+// consent, the plan's own (ADR 0023 M2.6, A23-24), which is refused with
+// nothing pushed, whether the record names the registry or the plan creates
+// it (ADR 0024 M3b.9).
 func TestConnectRegistryFailureStopsBootstrap(t *testing.T) {
 	denied := errors.New("permission denied on artifactregistry.repositories.create")
 	for _, tc := range []struct {
@@ -957,9 +970,9 @@ func TestConnectRegistryFailureStopsBootstrap(t *testing.T) {
 		rig  func(t *testing.T) *deployRig
 		want string
 	}{
-		{"no registry recorded, its ensure refused", func(t *testing.T) *deployRig {
+		{"no registry recorded, its ensure after consent refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t, recorded(func(m *config.InstanceMetadata) { m.Registry = nil }))
-		}, "ensure the image registry"},
+		}, "ensure the image registry for \"prod\": " + denied.Error() + "; nothing was pushed or deployed"},
 		{"the registry read, the ensure after consent refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t)
 		}, "ensure the image registry for \"prod\": " + denied.Error() + "; nothing was pushed or deployed"},
@@ -982,18 +995,19 @@ func TestConnectRegistryFailureStopsBootstrap(t *testing.T) {
 }
 
 // --fatline-image names an image the operator vouches for, so outside --plan
-// and --confirm a registry that cannot be read deploys FatLine alone, saying
-// so (the break-glass path): with the ensure an interactive or --yes run
-// makes first refused, and with the registry recorded and its read refused.
-// A plan that read the registry and decided Shrike's image is another thing:
-// its ensure after consent failing refuses the command, with nothing pushed
-// or deployed, in every mode, and no image the plan listed is dropped
-// (A23-5, A23-24).
+// and --confirm a recorded registry that cannot be read deploys FatLine
+// alone, saying so (the break-glass path). A plan that read the registry and
+// decided Shrike's image is another thing: its ensure after consent failing
+// refuses the command, with nothing pushed or deployed, in every mode, and
+// no image the plan listed is dropped (A23-5, A23-24). Since ADR 0024 M3b.9
+// a record that names no registry has no break-glass path: its plan decides
+// Shrike's image under the registry to be created, whose ensure after
+// consent stops the command when it fails
+// (TestM3b9bTheBreakGlassNeedsARecordedRegistry).
 func TestConnectExplicitImageSurvivesRegistryFailure(t *testing.T) {
 	named := "registry.example/fatline@sha256:" + strings.Repeat("c", 64)
-	unregistered := recorded(func(m *config.InstanceMetadata) { m.Registry = nil })
 	refusingProvider := func(d *fatlineDeployer) {
-		d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+		d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 			return nil, errors.New("permission denied")
 		}
 	}
@@ -1005,18 +1019,12 @@ func TestConnectExplicitImageSurvivesRegistryFailure(t *testing.T) {
 		in        func(t *testing.T) io.Reader
 		flags     []string
 	}{
-		{"--yes, no registry recorded, its ensure refused", func(t *testing.T) *deployRig {
-			return newConnectRig(t, unregistered)
-		}, nil, output.ModeHuman, nil, []string{"--yes"}},
 		{"--yes, the registry's read refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t)
 		}, refusingProvider, output.ModeHuman, nil, []string{"--yes"}},
 		// A resume asks no cost question, and a named FatLine and a Shrike
 		// left out ask no build question: interactive, it asks only the
 		// resume's own question (ADR 0024 M3b.8), answered yes.
-		{"interactive, no registry recorded, its ensure refused", func(t *testing.T) *deployRig {
-			return newConnectRig(t, unregistered, resumed)
-		}, nil, output.ModeHuman, m3b8cAnsweredYes, nil},
 		{"interactive, the registry's read refused", func(t *testing.T) *deployRig {
 			return newConnectRig(t, resumed)
 		}, refusingProvider, output.ModeHuman, m3b8cAnsweredYes, nil},
@@ -1517,9 +1525,9 @@ func countProviderOpens(r *deployRig) *int {
 			configure(d)
 		}
 		open := d.openProvider
-		d.openProvider = func(meta *config.InstanceMetadata, creds *config.InstanceCredentials) (planck.Provider, error) {
+		d.openProvider = func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
 			*opened++
-			return open(meta, creds)
+			return open(meta, src)
 		}
 	}
 	return opened
@@ -1843,104 +1851,12 @@ func TestConfirmRefusesACAMintedAfterThePlan(t *testing.T) {
 	}
 }
 
-// ADR 0023 M2.6 (A23-35), mutation 91f: a reconnect's plan is the registry
-// ensure alone. Under --confirm, an ensure that fails still prints its
-// warning and the connection status, and then fails the command, exit 1,
-// saying so; an interactive or --yes reconnect warns and succeeds. No
-// reconnect opens a writer. M2.6c (A26-1) adds the ensure an instance
-// installed with Application Default Credentials refuses, before the
-// provider opens: credential_missing, exit 1, the status printed.
-func TestReconnectConfirmFailsWhenItsEnsureFails(t *testing.T) {
-	denied := errors.New("permission denied on artifactregistry.repositories.create")
-	for _, answer := range []string{"--confirm", "--yes", ""} {
-		t.Run("answer "+answer, func(t *testing.T) {
-			r := newConnectRig(t, reconnected)
-			var flags []string
-			switch answer {
-			case "--confirm":
-				doc := r.plan(t)
-				b := decodedBound(t, doc)
-				want := []plan.Fact{
-					plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudArtifactRegistry, Action: plan.CloudCreateRepository, Target: repoPrefix(prodName)},
-					plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudArtifactRegistry, Action: plan.CloudSetPullGrant, Target: repoPrefix(prodName)},
-					fallbackRouteFact,
-				}
-				if !reflect.DeepEqual(b.Facts, want) {
-					t.Fatalf("a reconnect's plan binds %#v; want the registry ensure alone, and the writer's route", b.Facts)
-				}
-				flags = []string{"--confirm", doc.Digest}
-			case "--yes":
-				flags = []string{"--yes"}
-			}
-			r.fp.ensureErr = denied
-			stdout, errb, err := r.run(t, output.ModeJSON, flags...)
-			if !strings.Contains(errb, "Warning: ensure the image registry for \"prod\": "+denied.Error()) ||
-				!strings.Contains(errb, "Continuing: this connect deploys nothing") {
-				t.Errorf("the reconnect did not warn:\n%s", errb)
-			}
-			if r.dials != 1 || !strings.Contains(stdout, `"connected":true`) {
-				t.Errorf("dialled %d times and printed %q; want the status read and printed", r.dials, stdout)
-			}
-			if r.writers != 0 {
-				t.Errorf("a reconnect opened the writer %d times", r.writers)
-			}
-			if answer != "--confirm" {
-				if err != nil {
-					t.Errorf("a reconnect %q failed for its ensure: %v", answer, err)
-				}
-				return
-			}
-			want := "the registry ensure this plan bound did not succeed: ensure the image registry for \"prod\": " + denied.Error() +
-				"; the connection status above was read, and nothing else was written"
-			if err == nil || err.Error() != want || exitCodeOf(err) != 1 {
-				t.Errorf("--confirm = %v (exit %d); want exit 1, %q", err, exitCodeOf(err), want)
-			}
-		})
-	}
-
-	// M2.6c (A26-1): an instance installed with Application Default
-	// Credentials. Its reconnect's plan reads no key, so it is made; under
-	// --confirm the ensure refuses the blank key before the provider opens,
-	// the warning and the status print, and the command fails, exit 1, with
-	// the refusal's kind, credential_missing.
-	t.Run("ADC/--confirm", func(t *testing.T) {
-		r := newConnectRig(t, reconnected, installedWithADC)
-		opened := countProviderOpens(r)
-		reads := observeConfigReads(t)
-		doc := r.plan(t)
-		credentials := filepath.Join(r.dir.InstancePath(prodName), "credentials.yaml")
-		if slices.Contains(reads(), credentials) {
-			t.Errorf("a reconnect's plan read the installer's key: %v", reads())
-		}
-		stdout, errb, err := r.run(t, output.ModeJSON, "--confirm", doc.Digest)
-		if _, adc := loadInstallerKey(r.dir, prodName); adc == nil || adc.Error() != msgProdADCRefused {
-			t.Fatalf("the fixture's key is refused as %v; want %q", adc, msgProdADCRefused)
-		}
-		want := "the registry ensure this plan bound did not succeed: " + msgProdADCRefused +
-			"; the connection status above was read, and nothing else was written"
-		if err == nil || err.Error() != want || exitCodeOf(err) != 1 ||
-			!errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing {
-			t.Errorf("--confirm on an ADC instance = %v (exit %d, kind %s); want exit 1, credential_missing, %q",
-				err, exitCodeOf(err), kindOf(classified(err)), want)
-		}
-		if !strings.Contains(errb, "Warning: "+msgProdADCRefused+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
-			t.Errorf("the reconnect did not warn with the installer key's refusal:\n%s", errb)
-		}
-		if r.dials != 1 || !strings.Contains(stdout, `"connected":true`) {
-			t.Errorf("dialled %d times and printed %q; want the status read and printed", r.dials, stdout)
-		}
-		if *opened != 0 || len(r.fp.ensured) != 0 || r.writers != 0 {
-			t.Errorf("opened the provider %d times, ensured %d times and opened the writer %d times", *opened, len(r.fp.ensured), r.writers)
-		}
-	})
-}
-
-// msgProdADCRefused is the installer key's refusal of an instance installed
-// with Application Default Credentials, its whole text (msgInstallerKeyNone,
-// since ADR 0024 M3b.7): it says nothing of what was sent, since a reconnect
-// meets it after its read through the tunnel.
-const msgProdADCRefused = `instance "prod"'s record names a Google-made key for its writer, and credentials.yaml holds none ` +
-	`(a blank key, Application Default Credentials), which farcast does not use`
+// ADR 0023 M2.6 (A23-35), mutation 91f, and M2.6c (A26-1), mutation
+// A26-1m: a reconnect's plan was the registry ensure alone, and its ensure
+// refused an instance installed with Application Default Credentials. Since
+// ADR 0024 M3b.9 a reconnect makes no registry call, in any mode, so neither
+// can fail it: TestM3b9bAReconnectMakesNoGoogleCall holds it, an ADC
+// instance among its rows.
 
 // installedWithADC is an instance installed with Application Default
 // Credentials: its credentials.yaml holds no service-account key.
@@ -1948,67 +1864,6 @@ func installedWithADC(t *testing.T, dir config.Dir, meta *config.InstanceMetadat
 	t.Helper()
 	if err := dir.SaveInstanceCredentials(meta.Name, &config.InstanceCredentials{Provider: "gke"}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// ADR 0023 M2.6c (A26-1), mutation A26-1m: a reconnect never ensures the
-// registry as this machine's Application Default Credentials. On an
-// instance installed without a key, an interactive, --yes or unanswered
-// reconnect warns with the installer key's refusal, says it goes on, prints
-// the status and succeeds, and the provider is never opened; with a key the
-// ensure runs once, as it always has. (Under --confirm the same refusal
-// fails the command: TestReconnectConfirmFailsWhenItsEnsureFails.)
-func TestReconnectNeverEnsuresAsADC(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		adc   bool
-		flags []string
-		mode  output.Mode
-		in    func(t *testing.T) io.Reader
-		// status is what the printed status holds.
-		status string
-	}{
-		{"ADC/interactive", true, nil, output.ModeHuman, devNullTerminal, `connected to "prod"`},
-		{"ADC/--yes", true, []string{"--yes"}, output.ModeJSON, nil, `"connected":true`},
-		{"ADC/no answer", true, nil, output.ModeJSON, nil, `"connected":true`},
-		{"a stand-in key/interactive", false, nil, output.ModeHuman, devNullTerminal, `connected to "prod"`},
-		{"a stand-in key/--yes", false, []string{"--yes"}, output.ModeJSON, nil, `"connected":true`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			edits := []rigEdit{reconnected}
-			if tc.adc {
-				edits = append(edits, installedWithADC)
-			}
-			r := newConnectRig(t, edits...)
-			r.in = tc.in
-			opened := countProviderOpens(r)
-			stdout, errb, err := r.run(t, tc.mode, tc.flags...)
-			if err != nil {
-				t.Fatalf("a reconnect %q failed: %v\n%s", tc.flags, err, errb)
-			}
-			if r.dials != 1 || !strings.Contains(stdout, tc.status) {
-				t.Errorf("dialled %d times and printed %q; want the status read and printed", r.dials, stdout)
-			}
-			if r.writers != 0 {
-				t.Errorf("a reconnect opened the writer %d times", r.writers)
-			}
-			if !tc.adc {
-				if *opened != 1 || len(r.fp.ensured) != 1 || strings.Contains(errb, "Warning:") {
-					t.Errorf("with a key: opened the provider %d times and ensured %d times, and said %q; want one ensure, no warning", *opened, len(r.fp.ensured), errb)
-				}
-				return
-			}
-			_, adc := loadInstallerKey(r.dir, prodName)
-			if !errors.Is(adc, errCredentialMissing) || adc.Error() != msgProdADCRefused {
-				t.Fatalf("the fixture's key is not refused as ADC: %v", adc)
-			}
-			if !strings.Contains(errb, "Warning: "+msgProdADCRefused+"\n") || !strings.Contains(errb, "Continuing: this connect deploys nothing") {
-				t.Errorf("the reconnect did not warn with the installer key's refusal:\n%s", errb)
-			}
-			if *opened != 0 || len(r.fp.ensured) != 0 {
-				t.Errorf("an ADC reconnect opened the provider %d times and ensured the registry %d times", *opened, len(r.fp.ensured))
-			}
-		})
 	}
 }
 
@@ -2090,7 +1945,7 @@ func connectRefusalsNameThePlan(t *testing.T) {
 		env, _ := testEnv(config.Dir(t.TempDir()), output.ModeHuman)
 		dec := imageDecision{component: components.Datasphered, action: plan.ImageBuildSource, repo: repoOf("datasphered"), source: imageSource{dir: "/work/farcast"}}
 		_, err := d.confirmBuild(env, dec)
-		if want := fmt.Sprintf(msgBuildYes, "datasphered", "/work/farcast", repoOf("datasphered")); err == nil || err.Error() != want {
+		if want := fmt.Sprintf(msgBuildYes, "datasphered", "/work/farcast", repoOf("datasphered")+":source-…"); err == nil || err.Error() != want {
 			t.Errorf("an unregistered deployer's build question with no terminal = %v; want %q, which names no plan", err, want)
 		}
 	})

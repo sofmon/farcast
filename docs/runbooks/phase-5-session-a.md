@@ -86,7 +86,7 @@ Its header ([`walkprobe_test.go`](../../farsight/cli/internal/cli/walkprobe_test
   ```
   Record what it answers. FatLine's status, or a TLS error naming the client certificate, are both results. The second answers ADR 0020's Consequences ("curl may work again", to be confirmed on the next walk, not assumed) in the negative; it is not a failure of this step, and `/usr/bin/curl`'s LibreSSL is not macOS's platform TLS stack, which FarSightKit's regression tests.
 
-**S3.** Mirror the toolchain and apply the builder's push grant **before** any build:
+**S3.** Mirror the toolchain and apply the builder's push grant **before** any build: *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: the run with the `@sha256:` references now asks before it mirrors, naming each push; answer y, or pass `--yes` where stdin is not a terminal or the output is JSON, which are refused otherwise.)*
 ```bash
 farcast toolchain "$INSTANCE" --builder gcr.io/kaniko-project/executor:v1.23.2 --fetcher cgr.dev/chainguard/git:latest-dev
 # it refuses the tags and prints the digests; run it again with the @sha256: references

@@ -1249,7 +1249,9 @@ func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 // remedy says when 'reader grant' verifies the reader. The clause beside it
 // (ADR 0024 M3b.8, readerGateClause) offers --yes only with the writer on
 // google_made_key, the one writer that makes these commands' Google calls
-// before M3b.9, and a run in a terminal beside it only where the reader's
+// before M3b.11 (their plans' Google reads, which since ADR 0024 M3b.9 are
+// refused on the certificate route until they are the reader's), and a run
+// in a terminal beside it only where the reader's
 // route is none, whose terminal run reads as the writer after its yes; each
 // for a certificate-route reader not granted and for an uploaded-key or none
 // reader in state none, not_uploaded or not_granted.
@@ -1361,8 +1363,9 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		}, `'farcast run --confirm' computes the deploy plan as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run it with --yes. Nothing was written.`},
 		// The writer on the certificate route: from ADR 0024 M3b.8 this
 		// machine opens it, so reader grant is a step to run; but build's
-		// and run's Google calls are not made on that route before M3b.9,
-		// so --yes, which would make them, is not offered.
+		// and run's plans' Google reads are not made on that route before
+		// M3b.11 (googlePlanRefused, since ADR 0024 M3b.9), so --yes, which
+		// would make them, is not offered.
 		{"not granted, the writer on the certificate route", func() error {
 			return requireGrantedReader(dir, notGrantedCert, "build", consentConfirm)
 		}, `'farcast build --confirm' reads the cluster as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert'`},
@@ -1458,7 +1461,8 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 					}
 					if w.route != config.RouteGoogleMadeKey && err != nil {
 						// Each makes the commands' Google calls, which only
-						// the installer's key makes before M3b.9.
+						// the installer's key makes before M3b.11 (a plan's
+						// Google reads, since ADR 0024 M3b.9).
 						for _, google := range []string{"terminal", "--yes"} {
 							if strings.Contains(err.Error(), google) {
 								t.Errorf("the remedy offers %q, which the writer's Google refusal stops", google)
@@ -1593,7 +1597,8 @@ func gateRecord(t *testing.T, dir config.Dir, name string, writer, reader config
 // (opens) or opens at step: only where it opens is 'reader grant' a step to
 // run. --yes is offered (ADR 0024 M3b.8, readerGateClause) only where the
 // writer is on the Google-made-key route (google), the one route whose
-// writer makes these commands' Google calls before M3b.9; and a run in a
+// writer makes these commands' Google calls before M3b.11 (their plans'
+// Google reads, since ADR 0024 M3b.9); and a run in a
 // terminal beside it only where the reader's route is none (summary), whose
 // interactive run reads as the writer after its yes.
 func gateRefusals(name string, opens, google, summary bool, step, state string) (plan, run string) {
@@ -1671,9 +1676,10 @@ func TestAnExpiredAnchorIsCredentialRefused(t *testing.T) {
 }
 
 // release reaches Google, so on the certificate route it refuses with the
-// M3b.9 words before credentials.yaml is read, whatever the reader's route:
-// nothing is deleted and the record stays.
-func TestReleaseOnTheCertificateRouteIsMadeFromM3b9(t *testing.T) {
+// M3b.10 words (googleAPIRefused's since ADR 0024 M3b.9) before
+// credentials.yaml is read, whatever the reader's route: nothing is deleted
+// and the record stays.
+func TestReleaseOnTheCertificateRouteIsMadeFromM3b10(t *testing.T) {
 	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
 	if err := dir.CreateInstance("atlas"); err != nil {
 		stepFailed(t, "dir.CreateInstance", err)
@@ -1690,7 +1696,7 @@ func TestReleaseOnTheCertificateRouteIsMadeFromM3b9(t *testing.T) {
 	before := treeOf(t, dir.Path())
 	reads := observeConfigReads(t)
 	out, _, code := farcastIn(t, dir, "-o", "json", "release", "atlas", "--yes")
-	want := `{"error":{"message":"instance \"atlas\"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read","code":1,"kind":"credential_missing"}}`
+	want := `{"error":{"message":"instance \"atlas\"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read","code":1,"kind":"credential_missing"}}`
 	if code != 1 || strings.TrimSpace(out) != want {
 		t.Errorf("release: exit %d\n got %s\nwant %s", code, printable(out), want)
 	}
@@ -2291,8 +2297,9 @@ func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
 		}
 		// The writer on the certificate route opens on this machine from
 		// ADR 0024 M3b.8 (writerOpensHere), so the remedy is a step to run;
-		// its Google calls are not made before M3b.9, so --yes is not
-		// offered for these commands.
+		// these commands' plans' Google reads are not made on that route
+		// before M3b.11 (since ADR 0024 M3b.9), so --yes is not offered for
+		// them.
 		planWant, runWant := gateRefusals("atlas", true, false, false, "", readerNotGranted)
 		for _, g := range []struct {
 			name string

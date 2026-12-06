@@ -159,17 +159,29 @@ func (packageCarried) Base() string                                { return comp
 func (packageCarried) Revision() string                            { return components.Revision() }
 func (packageCarried) Modified() bool                              { return components.Modified() }
 
-// providerOpener opens the cloud provider for an instance. It is a named type
-// so the seam is the same one in every command that needs it.
-type providerOpener func(meta *config.InstanceMetadata, creds *config.InstanceCredentials) (planck.Provider, error)
+// providerOpener opens the cloud provider for an instance as the Google
+// identity src names (ADR 0024 M3b.9): the plan's reads (sourcePlan) or the
+// writer's calls (sourceWriter). It is a named type so the seam is the same
+// one in every command that needs it. Every refusal of the record and of
+// this machine was made when src was built, before the opener; only the
+// real opener resolves it into a token source, and a test's opener never
+// does.
+type providerOpener func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error)
 
 // defaultProviderOpener opens the real provider from the instance's recorded
-// project, region and service-account key.
-func defaultProviderOpener(meta *config.InstanceMetadata, creds *config.InstanceCredentials) (planck.Provider, error) {
+// project and region, with src resolved now into a token source (ADR 0024
+// M3b.9, S8d): planck is never handed a service-account key or an empty
+// credential by it. A provider's clients fix its identity when first used,
+// so a command that plans and then writes opens one provider for each.
+func defaultProviderOpener(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
+	tokens, err := src.tokens()
+	if err != nil {
+		return nil, err
+	}
 	return planck.Open(meta.Provider, planck.Config{
-		Project:     meta.Project,
-		Location:    meta.Region,
-		Credentials: []byte(creds.ServiceAccountKey),
+		Project:  meta.Project,
+		Location: meta.Region,
+		Tokens:   tokens,
 	})
 }
 
@@ -213,16 +225,26 @@ var (
 // that actually push or pull: it lives in memory for one registry call and is
 // never written anywhere (ADR 0007 decision 5), because a push credential for
 // the instance's registry is a supply-chain foothold on everything the cluster
-// runs. Not minting one on a reconnect also means one less cloud call and one
-// less way for a reconnect to fail.
+// runs.
+//
+// A plan's access to a record that names no registry yet is a registry to
+// be created (ADR 0024 M3b.9): create is set, registry is nil, and base is
+// the location and name the plan states its ensure for (registryTarget),
+// which its images are decided under, with nothing minted or looked up; the
+// ensure after consent creates the registry, and the planned decisions are
+// rebased onto the prefix it answers (realizeRegistry). provider is the
+// plan's still, for the plan's other reads.
 type registryAccess struct {
 	provider planck.RegistryProvider
 	registry *planck.Registry
+	create   bool
+	base     string
 }
 
 // credentials mints the short-lived push/pull credential. For Artifact Registry
 // the username is a fixed literal and the password is a ~60-minute OAuth2 token
-// derived in-process from the stored service-account key.
+// of the identity the provider was opened as (ADR 0024 M3b.9): the plan's for
+// a plan's lookups, the writer's for a push.
 func (a *registryAccess) credentials(ctx context.Context) (user, pass string, err error) {
 	tok, err := a.provider.RegistryToken(ctx)
 	if err != nil {
@@ -500,28 +522,31 @@ func checkCarried(carried carriedComponents, build func() buildinfo.Info) error 
 // ensureRegistry ensures the instance's image registry and returns a handle able
 // to mint a credential for it, recording the result locally.
 //
-// Every deploying command re-ensures on every run instead of trusting install
-// to have done it (ADR 0007 decision 1): an instance installed before instances
-// had registries converges here, rather than failing later as an unexplained
-// ImagePullBackOff inside the cluster. The ensure is idempotent, and it is not
-// cost-gated — the registry is cents at most (decision 8), unlike connect's load
-// balancer.
+// Every deploying command re-ensures on every deploy instead of trusting
+// install to have done it (ADR 0007 decision 1): an instance installed before
+// instances had registries converges here, rather than failing later as an
+// unexplained ImagePullBackOff inside the cluster. The ensure is idempotent,
+// and it is not cost-gated — the registry is cents at most (decision 8),
+// unlike connect's load balancer. Since ADR 0024 M3b.9 it is a Google write
+// made only after the command's consent (realizeRegistry), once per run,
+// and a reconnect, which asks nothing, makes none.
 //
-// The installer's key is read by loadInstallerKey, before the provider is
-// opened (ADR 0023 M2.6c, A26-1): one that is missing, unreadable, does not
-// parse or is blank, an instance installed with Application Default
-// Credentials, is refused with errCredentialMissing in the writer's words,
-// and the provider is never opened with it. So no deploying command, a
-// reconnect included, ensures a registry as this machine's ADC. The
-// package-level ensureRegistry, which toolchain calls, reads the key through
-// config.LoadInstanceCredentials, which refuses a blank key too (ADR 0024
-// M3b.2, config.ErrNoServiceAccountKey), in its own words.
-func (d *fatlineDeployer) ensureRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (*registryAccess, error) {
-	creds, err := loadGoogleKey(env.ConfigDir, name, meta)
+// It ensures as the instance's writer with the consent c (ADR 0024 M3b.9,
+// writerSource): a writer route whose Google calls farcast does not make is
+// refused from the record before the provider opens, and the writer itself,
+// the installer's key on the Google-made-key route or the federated writer
+// on the certificate route, is opened only when the provider is (openRole):
+// a key that is missing, unreadable, does not parse or is blank, an
+// instance installed with Application Default Credentials, is refused with
+// errCredentialMissing in loadInstallerKey's words, and the provider is
+// never opened with it (ADR 0023 M2.6c, A26-1). So no deploying command
+// ensures a registry as this machine's ADC.
+func (d *fatlineDeployer) ensureRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, c roleConsent) (*registryAccess, error) {
+	src, err := writerSource(env.ConfigDir, meta, c)
 	if err != nil {
 		return nil, err
 	}
-	return ensureRegistryAs(ctx, env, name, meta, creds, d.openProvider)
+	return ensureRegistryAs(ctx, env, name, meta, src, d.openProvider)
 }
 
 // registryRequired reports whether this deploy cannot go on without the
@@ -533,9 +558,12 @@ func (d *fatlineDeployer) registryRequired() bool {
 	return d.fatlineImage == "" || d.embedded
 }
 
-// registryFailed is a failed ensure as the command reports it when
-// registryRequired holds: beside --fatline-image it names --embedded as what
-// needed the registry, and the way to deploy FatLine alone.
+// registryFailed is a registry the plan could not read, as the command
+// reports it when registryRequired holds: beside --fatline-image it names
+// --embedded as what needed the registry, and the way to deploy FatLine
+// alone. Since ADR 0024 M3b.9 no plan ensures a registry, so what failed is
+// always a read (planRegistry); the ensure after consent fails in
+// realizeRegistry's own words.
 func (d *fatlineDeployer) registryFailed(err error) error {
 	if d.fatlineImage != "" && d.embedded {
 		return embeddedNeedsRegistry(err)
@@ -544,32 +572,29 @@ func (d *fatlineDeployer) registryFailed(err error) error {
 }
 
 // embeddedNeedsRegistry is the refusal when --embedded is given beside
-// --fatline-image and there is no registry to take Shrike's image from.
+// --fatline-image and there is no registry to take Shrike's image from: the
+// instance's registry could not be read, as msgPlanNeedsShrike says it.
 func embeddedNeedsRegistry(err error) error {
-	return fmt.Errorf("--embedded governs Shrike's image, which is pushed to the instance registry, and the registry could not be ensured; "+
+	return fmt.Errorf("--embedded governs Shrike's image, which is pushed to the instance registry, and the instance's registry could not be read; "+
 		"drop --embedded to deploy FatLine alone: %w", err)
 }
 
-// ensureRegistry is the deployer's body, lifted out so a command that only
+// ensureRegistryAs is the ensure's body, lifted out so a command that only
 // needs to push into the instance's registry — mirroring a toolchain image,
-// say — does not have to construct a FatLine deployer to get at it.
-func ensureRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, open providerOpener) (*registryAccess, error) {
-	if err := googleAPIRefused(name, meta); err != nil {
-		return nil, err
-	}
-	creds, err := env.ConfigDir.LoadInstanceCredentials(name)
-	if err != nil {
-		return nil, fmt.Errorf("load credentials for %q: %w", name, err)
-	}
-	return ensureRegistryAs(ctx, env, name, meta, creds, open)
-}
-
-// ensureRegistryAs is ensureRegistry with the installer's credentials
-// already read: it opens the provider with them, ensures the registry and
-// records it.
+// say — does not have to construct a FatLine deployer to get at it: it opens
+// the provider as src, the writer's role source (writerSource), ensures the
+// registry and records it.
+//
+// The registry the ensure answered is checked before it is recorded
+// (answeredAsAsked): one that is not the registry the ensure asked for, in
+// its location, under its name, or whose prefix is not an image path a push
+// can name, is refused, kind internal, nothing recorded, in
+// msgRegistryAnswered's words, which name what was asked and nothing of the
+// answer. Every caller refuses before its first push, with what its own
+// wrap says was not pushed or deployed.
 func ensureRegistryAs(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata,
-	creds *config.InstanceCredentials, open providerOpener) (*registryAccess, error) {
-	p, err := open(meta, creds)
+	src roleSource, open providerOpener) (*registryAccess, error) {
+	p, err := open(meta, src)
 	if err != nil {
 		return nil, err
 	}
@@ -577,9 +602,13 @@ func ensureRegistryAs(ctx context.Context, env *Env, name string, meta *config.I
 	if !ok {
 		return nil, fmt.Errorf("provider %q has no image registry: %w", meta.Provider, planck.ErrRegistryUnsupported)
 	}
-	reg, err := rp.EnsureRegistry(ctx, registrySpec(meta))
+	spec := registrySpec(meta)
+	reg, err := rp.EnsureRegistry(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("ensure the image registry for %q: %w", name, err)
+	}
+	if !answeredAsAsked(spec, reg) {
+		return nil, withKind(kindInternal, fmt.Errorf(msgRegistryAnswered, name, spec.Location, spec.Name))
 	}
 	recordRegistry(meta, reg)
 	meta.UpdatedAt = time.Now().UTC()
@@ -589,11 +618,56 @@ func ensureRegistryAs(ctx context.Context, env *Env, name string, meta *config.I
 	return &registryAccess{provider: rp, registry: reg}, nil
 }
 
+// msgRegistryAnswered is ensureRegistryAs's refusal of a registry the
+// ensure answered that is not the one it asked for: the instance, and the
+// location and name asked for (registrySpec), never the answered prefix,
+// project or host.
+const msgRegistryAnswered = "the image registry the ensure answered for %q is not the one asked for (location %q, name %q); nothing was recorded"
+
+// registryNamePrefix is the prefix planck's Google adapter names an
+// instance's repository with (gke's repositoryName: farcast-<instance>, or
+// an instance name that already carries it, as it is). The registry an
+// ensure asks for is named for the instance (planck.RegistrySpec.Name),
+// and registryRefFor relies on the provider deriving the same repository
+// from either form.
+const registryNamePrefix = "farcast-"
+
+// answeredAsAsked reports whether reg, the registry an ensure of spec
+// answered, is the one spec asked for: named for the instance (spec.Name,
+// or it under registryNamePrefix); in spec.Location, where spec names one;
+// and under a prefix that is an image path a push can name: not empty, not
+// ending in "/", with no "//", and with prefix+"/x" an image reference that
+// names a registry host and reads back as itself (oci.ParseReference).
+func answeredAsAsked(spec planck.RegistrySpec, reg *planck.Registry) bool {
+	switch {
+	case reg == nil:
+		return false
+	case reg.Ref.Name != spec.Name && reg.Ref.Name != registryNamePrefix+spec.Name:
+		return false
+	case spec.Location != "" && reg.Ref.Location != spec.Location:
+		return false
+	case reg.Prefix == "" || strings.HasSuffix(reg.Prefix, "/") || strings.Contains(reg.Prefix, "//"):
+		return false
+	}
+	path := reg.Prefix + "/x"
+	ref, err := oci.ParseReference(path)
+	return err == nil && ref.Registry+"/"+ref.Repository == path
+}
+
 // The texts of the registry a plan reads (A23-5, A23-24).
 const (
-	// msgNoRegistryRecorded is planRegistry's refusal of a record that names
-	// no registry: a plan reads the registry, and never creates one.
-	msgNoRegistryRecorded = "instance %q has no image registry recorded; run 'farcast connect %s' interactively or with --yes, which ensures it"
+	// msgRegistryToCreate is the plan's notice on a record that names no
+	// image registry (ADR 0024 M3b.9): the instance, and the location and
+	// name its images are planned under (registryTarget). Every run prints
+	// it before its question, or with the summary an instance with no
+	// reader route asks from, and a plan carries it.
+	msgRegistryToCreate = "Instance %q's record names no image registry: it is created, with its pull grant for the instance's cluster, and any image this deploy pushes is pushed to it, " +
+		"only after the yes, or under --confirm after the comparison; until then the plan names its images under %s, the registry's location and the instance's name."
+	// msgRegistryRebase is the refusal of a planned decision that is not
+	// under the registry its plan said it would create, found once the
+	// registry was (realizeRegistry): the component, and what of it.
+	msgRegistryRebase = "cli: %s's planned image %s is not under the registry this command planned to create; " +
+		"the registry was ensured, and nothing was pushed or deployed"
 	// msgPlanNeedsShrike is connect's and redeploy's refusal, under --plan
 	// and --confirm, of a plan that would deploy FatLine without its Shrike
 	// monitor (A23-5): with the instance, and the registry's failure.
@@ -606,29 +680,36 @@ const (
 )
 
 // planRegistry is the instance's registry as a plan reads it (ADR 0023 M2.6,
-// A23-24): the one the record names, with the installer's key, read by
-// loadInstallerKey, to mint the registry token its lookups use. It reads,
-// and writes nothing: it never ensures the registry, records it or saves the
-// record, and a record that names none is refused. Its steps, in order: the
-// recorded prefix; the key, a blank one (Application Default Credentials)
-// refused before the provider opens; then the provider, which must have a
-// registry.
+// A23-24), with a provider opened as the plan's role source (sourcePlan, ADR
+// 0024 M3b.9), whose registry token its lookups use: the installer's key on
+// the Google-made-key route, read by loadInstallerKey; on the certificate
+// route refused until M3b.11 (googlePlanRefused), whether or not the record
+// names a registry. It reads, and writes nothing: it never ensures the
+// registry, records it or saves the record. Its steps, in order: the plan's
+// source, the route and the key, a blank one (Application Default
+// Credentials) refused before the provider opens; the provider, which must
+// have a registry; then the registry the record names, or, on a record that
+// names none, a registry to be created (ADR 0024 M3b.9): no prefix and no
+// lookups, its images decided under registryTarget's location and name, and
+// the plan's provider kept for the plan's other reads (storage deploy's
+// project number). The ensure that creates it comes after consent
+// (realizeRegistry).
 func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string, meta *config.InstanceMetadata) (*registryAccess, error) {
-	prefix := registryPrefix(meta)
-	if prefix == "" {
-		return nil, fmt.Errorf(msgNoRegistryRecorded, name, name)
-	}
-	creds, err := loadGoogleKey(env.ConfigDir, name, meta)
+	src, err := planSource(env.ConfigDir, meta)
 	if err != nil {
 		return nil, err
 	}
-	p, err := d.openProvider(meta, creds)
+	p, err := d.openProvider(meta, src)
 	if err != nil {
 		return nil, err
 	}
 	rp, ok := p.(planck.RegistryProvider)
 	if !ok {
 		return nil, fmt.Errorf("provider %q has no image registry: %w", meta.Provider, planck.ErrRegistryUnsupported)
+	}
+	prefix := registryPrefix(meta)
+	if prefix == "" {
+		return &registryAccess{provider: rp, create: true, base: registryTarget(meta)}, nil
 	}
 	return &registryAccess{provider: rp, registry: &planck.Registry{Ref: registryRefFor(meta), Prefix: prefix, Puller: meta.Registry.Puller}}, nil
 }
@@ -637,44 +718,40 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 // (A23-24), or nil when FatLine deploys alone. command names the command in
 // the break-glass line.
 //
-// An interactive or --yes run on a record that names no registry first
-// ensures one, as these commands always have, and then plans, so a first
-// connect after a failed install ensure still works outside --plan; a plan
-// never ensures (planRegistry). A run with no terminal and no --yes, which
-// its question refuses, never ensures either (ADR 0024 M3b.8): connect's
-// first deploy and resume (unansweredConnect) are refused before this is
-// called, and so is a redeploy on a record that names no registry
-// (unansweredRedeploy: msgRedeployNoRegistry, or the --fatline-image it
-// names), each from the record alone. Before this is called, connect's
-// first deploy and resume in a terminal, and redeploy in a terminal or not,
-// refuse a writer this machine could not open (writerReadyHere: the
-// endpoint, the record and cluster-ca.crt as the writer's open checks
-// them, the writer's route, and the writer's key by a stat), so no
-// break-glass line comes before that refusal. A redeploy with no terminal
-// on a record that names a registry then reads it with the installer's
-// key, for the change its refusal names, and writes nothing. A registry
-// that cannot be had refuses the command when it needs the registry
-// (registryRequired); under --plan and --confirm it refuses it too when
-// FatLine would deploy alone (A23-5), so no plan deploys the boundary
+// It never ensures (ADR 0024 M3b.9): a record that names no registry is
+// planned with a registry to be created (planRegistry), which the ensure
+// after consent creates, in every mode. A run with no terminal and no --yes
+// on connect's first deploy or resume is refused before this is called
+// (unansweredConnect), from the record alone. Before this is called,
+// connect's first deploy and resume in a terminal, and redeploy in a
+// terminal or not, refuse a writer this machine could not open
+// (writerReadyHere: the endpoint, the record and cluster-ca.crt as the
+// writer's open checks them, the writer's route, and the writer's key by a
+// stat), so no break-glass line comes before that refusal. A redeploy with
+// no terminal on a record that names a registry then reads it with the
+// installer's key, for the change its refusal names, and writes nothing.
+//
+// A registry that cannot be read refuses the command when it needs the
+// registry (registryRequired), and on a record that names none whatever
+// its flags: the break-glass path, which deploys FatLine alone, covers only
+// a registry the record names (ADR 0024 M3b.9), since the ensure of one to
+// be created runs after consent and its failure stops the command before
+// anything is pushed or deployed. Under --plan and --confirm it refuses too
+// when FatLine would deploy alone (A23-5), so no plan deploys the boundary
 // without its monitor. Otherwise, in an interactive or --yes run, it says
-// why and returns nil: the break-glass path, which deploys FatLine alone.
-// So does a redeploy --fatline-image, without --embedded, with no terminal,
-// on a record that names a registry that cannot be had for another reason
-// than a missing key (a key present and unusable, or the provider's
-// refusal): it prints
+// why and returns nil: the break-glass path. So does a redeploy
+// --fatline-image, without --embedded, with no terminal, on a record that
+// names a registry that cannot be had for another reason than a missing
+// key (a key present and unusable, or the provider's refusal): it prints
 // withoutRegistry's lines, then gives its usage refusal (msgRedeployYes),
 // which deploys nothing. That case is recorded, and not changed.
 func (d *fatlineDeployer) registryForPlan(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, m consentMode, command string) (*registryAccess, error) {
-	ensure := m == consentYes || (m == consentAsk && isInteractive(env))
-	if ensure && registryPrefix(meta) == "" {
-		if _, err := d.ensureRegistry(ctx, env, name, meta); err != nil {
-			return nil, d.withoutRegistry(env, err, command)
-		}
-	}
 	reg, err := d.planRegistry(ctx, env, name, meta)
 	switch {
 	case err == nil:
 		return reg, nil
+	case registryPrefix(meta) == "":
+		return nil, err
 	case planAnswer(m) && !d.registryRequired():
 		return nil, fmt.Errorf(msgPlanNeedsShrike, name, err)
 	}
@@ -696,44 +773,95 @@ func (d *fatlineDeployer) withoutRegistry(env *Env, err error, command string) e
 
 // realizeRegistry is the registry ensure as a realize step (ADR 0023 M2.6,
 // A23-24): after consent, in every mode, given the registry the plan was
-// made with. It ensures and records the registry, as ensureRegistry always
-// has, and refuses before anything is pushed: an ensure that failed, with
-// its own error and kind, and one that answered with another registry than
-// the planned one (plan_changed under --confirm). It never drops an image
-// the plan listed. With no planned registry, a break-glass plan that
-// deploys FatLine alone, it ensures nothing.
-func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, planned *registryAccess, m consentMode) (*registryAccess, error) {
+// made with and the decisions it made, decs. It ensures and records the
+// registry, as ensureRegistry always has, as the writer with the consent c
+// the command's writer was opened with (ADR 0024 M3b.9), and refuses before
+// anything is pushed: an ensure that failed, with its own error and kind;
+// one whose answer is not the registry it asked for (ensureRegistryAs's
+// check), internal, nothing recorded; and one that answered with another
+// registry than the planned one (plan_changed under --confirm), in the
+// words of m. It never drops an image the plan listed. With no planned
+// registry, a break-glass plan that deploys FatLine alone, it ensures
+// nothing, and returns decs as they are. The
+// registry it returns is the writer's, and every push mints from it; the
+// planned access is never used after consent.
+//
+// It returns the decisions the caller realizes: decs as planned, or, on a
+// plan made with a registry to be created (ADR 0024 M3b.9), each rebased
+// onto the prefix the ensure answered (imageDecision.rebased), so every
+// push and every image deployed names the registry that now exists. A
+// decision whose image is not under the registry the plan said it would
+// create is refused, the registry ensured and nothing pushed or deployed.
+func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, planned *registryAccess, m consentMode, c roleConsent,
+	decs ...imageDecision) (*registryAccess, []imageDecision, error) {
 	if planned == nil {
-		return nil, nil
+		return nil, decs, nil
 	}
-	reg, err := d.ensureRegistry(ctx, env, name, meta)
+	reg, err := d.ensureRegistry(ctx, env, name, meta, c)
 	if err != nil {
-		return nil, fmt.Errorf("%w; nothing was pushed or deployed", err)
+		return nil, nil, fmt.Errorf("%w; nothing was pushed or deployed", err)
 	}
-	if now, want := reg.registry.Prefix, planned.registry.Prefix; now != want {
-		return nil, changedAfterPlan(m, fmt.Sprintf(msgRegistryMoved, name, now, want))
+	if !planned.create {
+		if now, want := reg.registry.Prefix, planned.registry.Prefix; now != want {
+			return nil, nil, changedAfterPlan(m, fmt.Sprintf(msgRegistryMoved, name, now, want))
+		}
+		return reg, decs, nil
 	}
-	return reg, nil
-}
-
-// deployRegistry is the instance's registry as kernel deploy's and storage
-// deploy's plans read it (A23-24): the one the record names (planRegistry),
-// in every plan, an image named by the command's image flag included,
-// because the deploy ensures it whatever its image. With ensure — an
-// interactive or --yes run, the only runs that can pass the command's gate
-// (A23-24's exception) — a record that names none is first given one, and
-// then read; a plan never ensures, and nor does a run with no terminal and
-// no --yes, which planRegistry then refuses with nothing written (ADR 0023
-// M2.6c). Before M2.6c these two commands ensured only after the cost was
-// agreed; the caller decides ensure outside the plan, which reads no
-// terminal (A23-38).
-func (d *fatlineDeployer) deployRegistry(ctx context.Context, env *Env, meta *config.InstanceMetadata, ensure bool) (*registryAccess, error) {
-	if ensure && registryPrefix(meta) == "" {
-		if _, err := d.ensureRegistry(ctx, env, meta.Name, meta); err != nil {
-			return nil, err
+	rebased := make([]imageDecision, len(decs))
+	for i, dec := range decs {
+		if rebased[i], err = dec.rebased(planned.base, reg.registry.Prefix); err != nil {
+			return nil, nil, err
 		}
 	}
-	return d.planRegistry(ctx, env, meta.Name, meta)
+	return reg, rebased, nil
+}
+
+// rebased is a decision planned under a registry to be created, base (the
+// location and name registryTarget gave it), with its registry part
+// replaced by prefix, the registry the ensure answered (ADR 0024 M3b.9): its
+// repository, the version tag it pushes and the image it deploys, and the
+// image its record names. Only the registry part may change: each of them
+// must be the planned repository, base and the component's image path, or
+// that repository followed by its tag or its digest, or the decision is
+// refused, kind internal (msgRegistryRebase). A decision that names no
+// image in the registry (a named image, or Shrike's when FatLine deploys
+// alone) is returned as it is.
+func (dec imageDecision) rebased(base, prefix string) (imageDecision, error) {
+	if dec.repo == "" {
+		return dec, nil
+	}
+	refuse := func(what string) (imageDecision, error) {
+		return imageDecision{}, withKind(kindInternal, fmt.Errorf(msgRegistryRebase, dec.component.Name, terminalText(what)))
+	}
+	planned := base + "/" + dec.component.ImagePath
+	if base == "" || prefix == "" || dec.repo != planned {
+		return refuse(dec.repo)
+	}
+	repo := prefix + "/" + dec.component.ImagePath
+	move := func(ref string) (string, bool) {
+		if ref == "" {
+			return "", true
+		}
+		rest, ok := strings.CutPrefix(ref, planned)
+		if !ok || len(rest) < 2 || (rest[0] != ':' && rest[0] != '@') {
+			return "", false
+		}
+		return repo + rest, true
+	}
+	out := dec
+	out.repo = repo
+	var ok bool
+	if out.tagRef, ok = move(dec.tagRef); !ok {
+		return refuse(dec.tagRef)
+	}
+	if out.target, ok = move(dec.target); !ok {
+		return refuse(dec.target)
+	}
+	if out.record.Image, ok = move(dec.record.Image); !ok {
+		return refuse(dec.record.Image)
+	}
+	out.unregistered = false
+	return out, nil
 }
 
 // readyWriter is openReady through the deployer's writing seam.
@@ -840,9 +968,9 @@ func uidText(uid string) string {
 
 // registryTarget is the instance's registry as a plan's cloud facts name it:
 // the recorded image-path prefix, which names its location, project and
-// repository; or, for a record that names none (a reconnect's plan, which
-// reads no registry), the repository the ensure would make, by location and
-// name.
+// repository; or, for a record that names none, the registry the ensure
+// after consent creates, by location and name, which the plan's images are
+// decided under too (ADR 0024 M3b.9: a registry to be created).
 func registryTarget(meta *config.InstanceMetadata) string {
 	if p := registryPrefix(meta); p != "" {
 		return p
@@ -911,6 +1039,12 @@ type imageDecision struct {
 	// repo is the component's repository in the instance's registry, "" for
 	// a named image.
 	repo string
+	// unregistered is a decision made under a registry to be created (ADR
+	// 0024 M3b.9): repo, target and tagRef name it by the location and name
+	// the ensure after consent creates it with (registryTarget), none of
+	// them an image reference, until realizeRegistry rebases them onto the
+	// prefix it answers. Nothing was looked up for it.
+	unregistered bool
 	// target is the image the cluster is told to run: the flag's (named),
 	// the kept one (keep_*), or repo@<the carried manifest> (reuse, push,
 	// push_over_foreign). A build's is known once it is pushed, so it is "".
@@ -1099,6 +1233,16 @@ func currentImage(meta *config.InstanceMetadata, name string) *plan.ImageCurrent
 // what was decided before it, its notices and a skew refusal among them, so
 // a caller that prints them first says what it always said.
 //
+// Under a registry to be created (reg.create, ADR 0024 M3b.9) there is
+// nothing to look up: no token is minted and nothing is resolved. A named
+// image (rule 1) stays named; --source and a farcast that carries nothing
+// build (rules 3 and 6); a farcast that carries the image pushes it (rule
+// 5, never reused or pushed over a tag it read); and rule 4 keeps nothing,
+// since no image recorded as pushed or built can be in a registry the
+// record does not name (provenance). The decision names the registry by the
+// location and name it is created with (unregistered), and is rebased onto
+// its prefix after the ensure (realizeRegistry).
+//
 // Every deploy is pinned by digest: a Deployment that names a tag can be
 // redirected by whoever can write that tag (ADR 0007 decision 4).
 func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (imageDecision, error) {
@@ -1119,10 +1263,15 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 	if reg == nil { // guarded by each command's needs-the-registry rule; belt and braces
 		return dec, fmt.Errorf("no image registry for this instance and no %s given", d.imageFlag())
 	}
-	dec.repo = reg.registry.Prefix + "/" + c.ImagePath
-	user, pass, err := reg.credentials(ctx)
-	if err != nil {
-		return dec, err
+	var user, pass string
+	if reg.create {
+		dec.repo, dec.unregistered = reg.base+"/"+c.ImagePath, true
+	} else {
+		dec.repo = reg.registry.Prefix + "/" + c.ImagePath
+		var err error
+		if user, pass, err = reg.credentials(ctx); err != nil {
+			return dec, err
+		}
 	}
 	// Lookups only: progress belongs to the push or the build.
 	b := d.newBuilder(nil)
@@ -1133,7 +1282,7 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 		return d.decideBuild(ctx, dec, config.OriginOperator)
 	}
 
-	prov, hasProv, ignored := d.provenance(meta, dec.repo)
+	prov, hasProv, ignored := d.provenance(meta, dec.repo, dec.unregistered)
 	if ignored != "" {
 		dec.notices = append(dec.notices, ignored)
 	}
@@ -1229,9 +1378,16 @@ func (d *fatlineDeployer) decideCarried(ctx context.Context, dec imageDecision, 
 		dec.replacesOther, dec.skew = true, withKind(kindVersionSkew, errors.New(msg))
 	}
 
-	// c. The version tag holds only the image this farcast carries.
+	// c. The version tag holds only the image this farcast carries. A
+	// registry to be created holds nothing to look up (ADR 0024 M3b.9): the
+	// carried image is pushed.
 	dec.tagRef = dec.repo + ":" + imageTag(info.Version)
-	switch t, err := b.Resolve(ctx, dec.tagRef, user, pass); {
+	var t string
+	err := image.ErrNotFound
+	if !dec.unregistered {
+		t, err = b.Resolve(ctx, dec.tagRef, user, pass)
+	}
+	switch {
 	case errors.Is(err, image.ErrNotFound):
 		dec.action = plan.ImagePush
 	case err != nil:
@@ -1263,8 +1419,15 @@ func (d *fatlineDeployer) decideBuild(ctx context.Context, dec imageDecision, or
 		if origin == config.OriginOperator {
 			return dec, fmt.Errorf("--source %s is not a farcast checkout to build %s's image from: %w", d.sourceDir, c.Name, err)
 		}
-		return dec, fmt.Errorf("%s's image is not in the instance's registry %s yet and there is no farcast checkout to build it from "+
-			"(run the command from a farcast checkout, or pass --source <dir>; a release farcast needs no checkout: it carries its components): %w", c.Name, dec.repo, err)
+		// On a record that names no registry the image is in none yet: the
+		// registry it would be pushed to is created after the yes (ADR 0024
+		// M3b.9), and dec.repo names it relative to that registry.
+		where := "is not in the instance's registry " + dec.repo + " yet"
+		if dec.unregistered {
+			where = "is in no registry yet (the instance's registry is created after the yes),"
+		}
+		return dec, fmt.Errorf("%s's image %s and there is no farcast checkout to build it from "+
+			"(run the command from a farcast checkout, or pass --source <dir>; a release farcast needs no checkout: it carries its components): %w", c.Name, where, err)
 	}
 	dec.action = plan.ImageBuildDevelopment
 	if origin == config.OriginOperator {
@@ -1386,7 +1549,12 @@ func (d *fatlineDeployer) realizeAndNote(ctx context.Context, env *Env, reg *reg
 // record naming another host must never reach it. A record that fails is
 // ignored, and the command continues as if there were none; ignored is the
 // line that says so, which the caller prints (a notice, never printed here).
-func (d *fatlineDeployer) provenance(meta *config.InstanceMetadata, repo string) (rec config.SystemImage, ok bool, ignored string) {
+//
+// Under a registry to be created (unregistered, ADR 0024 M3b.9) no image
+// FarCast pushed or built can be in this instance's registry, which the
+// record does not name: such a record is ignored, and said to be, whatever
+// the image it names. A named image's record is used as it is.
+func (d *fatlineDeployer) provenance(meta *config.InstanceMetadata, repo string, unregistered bool) (rec config.SystemImage, ok bool, ignored string) {
 	c := d.component
 	rec, ok = meta.SystemImages[c.Name]
 	if !ok || rec.Image == "" {
@@ -1397,6 +1565,9 @@ func (d *fatlineDeployer) provenance(meta *config.InstanceMetadata, repo string)
 	}
 	switch rec.Origin {
 	case config.OriginEmbedded, config.OriginOperator, config.OriginDevelopment:
+		if unregistered {
+			return config.SystemImage{}, false, fmt.Sprintf("%s: ignoring the recorded origin of %s: this instance's record names no image registry", c.Name, rec.Image)
+		}
 		digest, found := strings.CutPrefix(rec.Image, repo+"@")
 		if !found || !isSHA256(digest) {
 			return config.SystemImage{}, false, fmt.Sprintf("%s: ignoring the recorded origin of %s: it is not in this instance's registry %s", c.Name, rec.Image, repo)
@@ -1522,7 +1693,8 @@ func (d *fatlineDeployer) sidecar() *fatlineDeployer {
 func (d *fatlineDeployer) decideSidecarImage(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (imageDecision, error) {
 	// --embedded asked for Shrike's carried image, which only the registry can
 	// supply: refused rather than dropped. Each command refuses it at the
-	// ensure, before anything is resolved; this is belt and braces.
+	// plan's read of the registry (registryForPlan), before anything is
+	// resolved; this is belt and braces.
 	if d.fatlineImage != "" && reg == nil && d.embedded {
 		return imageDecision{component: components.Shrike}, embeddedNeedsRegistry(errors.New("no image registry for this instance"))
 	}
@@ -1567,11 +1739,17 @@ type workloadImages struct {
 	reg             *registryAccess
 	fatline, shrike imageDecision
 	printed         []string
+	// notice is msgRegistryToCreate when the plan's registry is one to be
+	// created (ADR 0024 M3b.9), said and carried after the decisions'
+	// lines, and "" otherwise. A reconnect, which decides no image, carries
+	// msgReconnectNoRegistry here instead, on a record that names none.
+	notice string
 }
 
 // decideWorkloadImages decides FatLine's image, then Shrike's, which ships
 // with the boundary, not after it. On an error the images hold what was
-// decided, and said, before it (refusal).
+// decided, and said, before it (refusal). Once both are decided under a
+// registry to be created, the plan's notice says so (msgRegistryToCreate).
 func (d *fatlineDeployer) decideWorkloadImages(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (workloadImages, error) {
 	im := workloadImages{reg: reg}
 	var err error
@@ -1582,7 +1760,31 @@ func (d *fatlineDeployer) decideWorkloadImages(ctx context.Context, env *Env, re
 	}
 	im.shrike, err = d.decideSidecarImage(ctx, env, reg, meta)
 	im.printed = append(im.printed, im.shrike.said()...)
+	if err == nil {
+		im.notice = reg.toCreateNotice(meta)
+	}
 	return im, err
+}
+
+// toCreateNotice is the plan's notice on a registry to be created
+// (msgRegistryToCreate, ADR 0024 M3b.9), and "" for any other, nil
+// included.
+func (a *registryAccess) toCreateNotice(meta *config.InstanceMetadata) string {
+	if a == nil || !a.create {
+		return ""
+	}
+	return fmt.Sprintf(msgRegistryToCreate, meta.Name, a.base)
+}
+
+// summaryRegistryNotice is msgRegistryToCreate as a record-only summary
+// says it before its question (ADR 0024 M3b.9; askSummary), from the record
+// alone: one notice fact on a record that names no registry, which the plan
+// the writer makes after the yes plans to create, and none otherwise.
+func summaryRegistryNotice(meta *config.InstanceMetadata) []plan.Fact {
+	if registryPrefix(meta) != "" {
+		return nil
+	}
+	return []plan.Fact{noticeFact(fmt.Sprintf(msgRegistryToCreate, meta.Name, registryTarget(meta)))}
 }
 
 // writeFacts are FatLine's workload as a plan binds it: rendered for carrier
@@ -1616,12 +1818,16 @@ func (im workloadImages) cloudFacts(meta *config.InstanceMetadata) []plan.Fact {
 	return registryFacts(meta, im.fatline, im.shrike)
 }
 
-// noticeFacts are what deciding the images said, then the source builds'
-// notices, which only a plan carries (A23-13).
+// noticeFacts are what deciding the images said, then the registry's
+// notice when the plan has one (notice), as say prints them, then the
+// source builds' notices, which only a plan carries (A23-13).
 func (im workloadImages) noticeFacts() []plan.Fact {
 	var facts []plan.Fact
 	for _, line := range im.printed {
 		facts = append(facts, noticeFact(line))
+	}
+	if im.notice != "" {
+		facts = append(facts, noticeFact(im.notice))
 	}
 	return append(facts, sourceNotices(im.fatline, im.shrike)...)
 }
@@ -1649,7 +1855,9 @@ func (im workloadImages) skewRefusal(embedded bool) error {
 // a foreign tag, that it then refuses (ADR 0023 decision 4; --yes never
 // implies --embedded). embedded is --embedded, or true under --confirm,
 // whose plan is the consent to the replacement (§9.5), so there every line
-// prints, right after the comparison.
+// prints, right after the comparison. The registry's notice (notice), when
+// the plan has one, comes last, so it is said before any question (ADR 0024
+// M3b.9).
 func (im workloadImages) say(env *Env, embedded bool) error {
 	for _, dec := range []imageDecision{im.fatline, im.shrike} {
 		if skew := dec.skewRefusal(embedded); skew != nil {
@@ -1658,6 +1866,9 @@ func (im workloadImages) say(env *Env, embedded bool) error {
 		for _, line := range dec.said() {
 			fprintln(env.Err, terminalText(line))
 		}
+	}
+	if im.notice != "" {
+		fprintln(env.Err, terminalText(im.notice))
 	}
 	return nil
 }
@@ -1685,28 +1896,48 @@ func (d *fatlineDeployer) buildConsents(env *Env, im workloadImages) error {
 }
 
 // realizeWorkloadImages makes the decisions real, after consent: the
-// registry ensure the plan bound, refused before any push when it fails or
-// answers with another registry (realizeRegistry); then FatLine's image,
-// then Shrike's, pushed or built where the plan said so, and nothing looked
-// up again. It returns what the cluster is told to run and records.
+// registry ensure the plan bound, as the writer with the consent the
+// command's writer opened with (writerConsent(m, true)), refused before any
+// push when it fails or answers with another registry (realizeRegistry);
+// then FatLine's image, then Shrike's, as realizeRegistry returned them
+// (rebased onto a registry the plan created, ADR 0024 M3b.9), pushed or
+// built where the plan said so, and nothing looked up again. It returns
+// what the cluster is told to run and records.
 func (d *fatlineDeployer) realizeWorkloadImages(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata,
 	im workloadImages, m consentMode) (fl, sh resolvedImage, err error) {
-	reg, err := d.realizeRegistry(ctx, env, name, meta, im.reg, m)
+	reg, decs, err := d.realizeRegistry(ctx, env, name, meta, im.reg, m, writerConsent(m, true), im.fatline, im.shrike)
 	if err != nil {
 		return resolvedImage{}, resolvedImage{}, err
 	}
-	if fl, err = d.realizeImage(ctx, env, reg, im.fatline); err != nil {
+	if fl, err = d.realizeImage(ctx, env, reg, decs[0]); err != nil {
 		return resolvedImage{}, resolvedImage{}, err
 	}
-	if sh, err = d.realizeSidecarImage(ctx, env, reg, im.shrike); err != nil {
+	if sh, err = d.realizeSidecarImage(ctx, env, reg, decs[1]); err != nil {
 		return resolvedImage{}, resolvedImage{}, err
 	}
 	return fl, sh, nil
 }
 
 // msgBuildYes is confirmBuild's refusal without a terminal and without
-// --yes. A command that has a plan adds consentSuffix (consentFlags.suffix).
-const msgBuildYes = "%s's image would be compiled from %s with this machine's Go and pushed to %s:source-…; pass --yes to build it"
+// --yes: the component, the checkout, and where the build is pushed
+// (buildDestination). A command that has a plan adds consentSuffix
+// (consentFlags.suffix).
+const msgBuildYes = "%s's image would be compiled from %s with this machine's Go and pushed to %s; pass --yes to build it"
+
+// msgBuildToCreate is where a build is pushed under a registry to be
+// created (ADR 0024 M3b.9), in place of its repository, which no registry
+// has yet.
+const msgBuildToCreate = "the instance's registry, created after the yes"
+
+// buildDestination is where confirmBuild says a build is pushed: its
+// repository under its source tag, or, under a registry to be created,
+// msgBuildToCreate (ADR 0024 M3b.9).
+func (dec imageDecision) buildDestination() string {
+	if dec.unregistered {
+		return msgBuildToCreate
+	}
+	return dec.repo + ":source-…"
+}
 
 // confirmBuild gates compiling a component's image from source. It is not a
 // cost gate — registry storage is ~$0 (ADR 0007 decision 8) — it is a consent
@@ -1725,7 +1956,7 @@ func (d *fatlineDeployer) confirmBuild(env *Env, dec imageDecision) (bool, error
 	}
 	c, source := dec.component.Name, dec.source.dir
 	if !isInteractive(env) {
-		return false, usagef(msgBuildYes+d.consent.suffix(), c, source, dec.repo)
+		return false, usagef(msgBuildYes+d.consent.suffix(), c, source, dec.buildDestination())
 	}
 	goLine := fmt.Sprintf("%s (%s)", dec.source.goPath, dec.source.goVersion)
 	if dec.source.goErr != nil {
@@ -1737,7 +1968,11 @@ func (d *fatlineDeployer) confirmBuild(env *Env, dec imageDecision) (bool, error
 		recorded = "recorded as a development build, which a release farcast replaces"
 	}
 	fprintf(env.Err, "%s's image would be compiled from %s by %s, with no container engine,\n", c, source, goLine)
-	fprintf(env.Err, "pushed to the instance's registry as %s:source-…, and %s.\n", dec.repo, recorded)
+	if dec.unregistered {
+		fprintf(env.Err, "pushed to %s, and %s.\n", msgBuildToCreate, recorded)
+	} else {
+		fprintf(env.Err, "pushed to the instance's registry as %s, and %s.\n", dec.buildDestination(), recorded)
+	}
 	return newPrompter(env.In, env.Err).yesNo("Build and push it now?")
 }
 

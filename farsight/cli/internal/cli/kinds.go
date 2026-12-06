@@ -101,13 +101,16 @@ func classified(err error) error {
 		return withKind(kindNotFound, err)
 	}
 	if errors.Is(err, config.ErrNoServiceAccountKey) || errors.Is(err, storage.ErrCertificateRoute) || errors.Is(err, storage.ErrWriterRoute) {
-		// ADR 0024 M3b.2: release, the storage and secret commands and
-		// toolchain's registry ensure load the key themselves, under their own
-		// words; the kind is the one loadInstallerKey's refusal of it names.
+		// ADR 0024 M3b.2: release and the storage and secret commands load
+		// the key themselves, under their own words; the kind is the one
+		// loadInstallerKey's refusal of it names. (toolchain's registry
+		// ensure loaded it too until ADR 0024 M3b.9, when it became the
+		// writer's role source, refused in loadInstallerKey's words.)
 		// ADR 0024 M3b.7: storage.Open's refusal of a writer on any route but
 		// the Google-made-key route is the kind googleAPIRefused's names: on
 		// the certificate route storage's writes are made as the writer from
-		// M3b.10 and its reads as the reader from M3b.11 (design D5).
+		// M3b.10 and its reads as the reader from M3b.11 (design D5), in
+		// googleAPIRefused's words since M3b.9 (msgGoogleFromM3b10).
 		return withKind(kindCredentialMissing, err)
 	}
 	if kind := clusterKind(err); kind != "" {

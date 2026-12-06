@@ -1327,7 +1327,7 @@ func (r *storageRig) cmd(t *testing.T, flags ...string) *storageDeployCommand {
 	t.Helper()
 	c := withFlags(t, &storageDeployCommand{}, flags...)
 	asRelease(&c.deployer, nil)
-	c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		r.opened++
 		if r.fpOpen != nil {
 			return r.fpOpen, nil

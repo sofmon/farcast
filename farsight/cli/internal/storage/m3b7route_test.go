@@ -80,13 +80,13 @@ func observeReads(t *testing.T) func() []string {
 // certificate route, where storage's writes are made as the writer from
 // M3b.10 and its reads as the reader from M3b.11: ErrCertificateRoute, in
 // the words the cli's own refusal of the same instance uses (its
-// msgGoogleFromM3b9), for every kind of open, a read, one without the
+// msgGoogleFromM3b10, since ADR 0024 M3b.9), for every kind of open, a read, one without the
 // keyring, and a mint, before credentials.yaml is read. The record holds no credentials.yaml, so an Open
 // that went past the route would fail at the credentials' load instead, and
 // the read log would show the attempt; nothing is recorded and no keyring is
 // minted. On the Google-made-key route the same record goes on to that load.
 func TestOpenRefusesTheCertificateRouteBeforeTheCredentials(t *testing.T) {
-	const want = `instance "atlas"'s Google API calls on the certificate route are not made before M3b.9; the installer's key was not read`
+	const want = `instance "atlas"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read`
 	for _, row := range []struct {
 		name string
 		opt  Options

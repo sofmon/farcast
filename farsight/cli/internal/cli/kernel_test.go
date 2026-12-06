@@ -29,7 +29,7 @@ import (
 func testKernelDeploy(fc *fakeCluster, b imageBuilder) *kernelDeployCommand {
 	c := &kernelDeployCommand{}
 	c.deployer.assumeYes = true
-	c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return &fakeProvider{}, nil
 	}
 	c.deployer.newBuilder = func(func(string)) imageBuilder { return b }
@@ -517,9 +517,10 @@ func TestAFailedKernelApplyKeepsRunAndBuildRefused(t *testing.T) {
 // or --yes passes. Since ADR 0024 M3b.8 that refusal comes from the record
 // alone, before the writer opens and before the registry is read, so a
 // record that names no registry is refused too, the provider never opened
-// and the record as it was: in the same words but for the plan's route,
-// which it does not name (msgKernelCostYesUnregistered, fix round 4, V1),
-// since a plan of that record is refused.
+// and the record as it was. Since ADR 0024 M3b.9 it is refused in the same
+// words, the plan's route among them, where M3b.8 named --yes alone (fix
+// round 4, V1): a plan of that record is made, with a registry to be
+// created.
 func kernelDeployRefusalsNameThePlan(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -535,7 +536,7 @@ func kernelDeployRefusalsNameThePlan(t *testing.T) {
 			return fmt.Sprintf(msgKernelBelowFloorYes, "USD 50.00", "monthly", money("USD", cents(floorFull(meta).Total)))
 		}, 2},
 		{"no registry recorded", 500, false, func(*config.InstanceMetadata) string {
-			return fmt.Sprintf(msgKernelCostYesUnregistered, amount(cents(kernelMonthlyUSD)))
+			return fmt.Sprintf(msgKernelCostYes, amount(cents(kernelMonthlyUSD)))
 		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -552,14 +553,14 @@ func kernelDeployRefusalsNameThePlan(t *testing.T) {
 			c := testKernelDeploy(fc, fb)
 			c.deployer.assumeYes = false
 			fp, opened := &fakeProvider{}, 0
-			c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				opened++
 				return fp, nil
 			}
 			env, _ := testEnv(dir, output.ModeHuman) // stdin is no terminal
 			err := c.Run(t.Context(), env, []string{"p41"})
 			want := tc.want(meta)
-			if err == nil || err.Error() != want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && strings.HasSuffix(want, consentSuffix) != tc.registry) {
+			if err == nil || err.Error() != want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && !strings.HasSuffix(want, consentSuffix)) {
 				t.Errorf("kernel deploy with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), want)
 			}
 			if len(fp.ensured)+len(fb.embedded)+len(fb.built)+len(fc.applied) != 0 || (!tc.registry && opened != 0) {
@@ -703,7 +704,7 @@ func (r *kernelRig) cmd(t *testing.T, flags ...string) *kernelDeployCommand {
 	t.Helper()
 	c := withFlags(t, &kernelDeployCommand{}, flags...)
 	asRelease(&c.deployer, nil)
-	c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		r.opened++
 		return r.fp, nil
 	}

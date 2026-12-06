@@ -839,16 +839,16 @@ func planFlagOfATopLevelCommand(t *testing.T) {
 // (ADR 0024 M3b.8: each asks before its writer opens); and a method of a
 // command with a plan that asks for --yes without naming the route fails. run's refusal of --yes at the limit
 // (A28-1) is no refusal for want of a terminal: it names --plan in its own
-// words, which TestYesNeverDeploysAtTheLimit pins. Nor is a refusal on a
-// record whose plan is itself refused, one that names no registry (ADR 0024
-// M3b.8, fix round 3, U4; fix round 4, V1 and V5; fix round 5, W3):
-// connect's, redeploy's, kernel deploy's and storage deploy's name --yes
-// alone there, and storage deploy --grant-bucket's, which --yes never
-// covers, the terminal alone, chosen in package functions
-// (unansweredConnect, unansweredRedeploy, kernelCostUsage,
-// keyholderCostUsage and grantBucketTerminalUsage) that suffixedRefusals'
-// scan of methods leaves out by design; each is pinned by its own tests.
-// The gates' texts here are the ones on a record that names a registry.
+// words, which TestYesNeverDeploysAtTheLimit pins. M3b.8's refusals on a
+// record whose plan was itself refused, one that names no registry (fix
+// round 3, U4; fix round 4, V1 and V5; fix round 5, W3), which named --yes
+// alone, or the terminal alone for --grant-bucket, are gone since ADR 0024
+// M3b.9: such a record has a plan, with a registry to be created, and its
+// refusals name the plan's route as every other record's do. Those chosen
+// in package functions (unansweredConnect, kernelCostUsage and
+// keyholderCostUsage), which suffixedRefusals' scan of methods leaves out by
+// design, are pinned by their own tests. The gates' texts here are the same
+// on every record.
 func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 	gates := []struct {
 		command string

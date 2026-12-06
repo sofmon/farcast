@@ -24,7 +24,7 @@ import (
 // with.
 func testRedeploy(p planck.Provider, b imageBuilder) *redeployCommand {
 	c := newRedeployCommand()
-	c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return p, nil
 	}
 	c.newBuilder = func(func(string)) imageBuilder { return b }
@@ -112,7 +112,14 @@ func TestRedeployRefusesADeletingInstance(t *testing.T) {
 func TestRedeployDeploysAnExplicitImageAsGiven(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	const name = "prod"
-	connectedInstance(t, dir, name)
+	meta := connectedInstance(t, dir, name)
+	// Its registry recorded, as a connect records it: Shrike's image is
+	// looked up there (ADR 0024 M3b.9: a record that names none has no
+	// lookups to make).
+	recordRegistry(meta, derivedRegistry(registrySpec(meta)))
+	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
+		t.Fatal(err)
+	}
 
 	const explicit = "registry.example/fatline@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	fc := &fakeCluster{}
@@ -136,7 +143,7 @@ func TestRedeployDeploysAnExplicitImageAsGiven(t *testing.T) {
 	if len(shrikeRefs(fb.resolved)) == 0 {
 		t.Errorf("the Shrike sidecar's image was never resolved: %v", fb.resolved)
 	}
-	meta, _ := dir.LoadInstanceMetadata(name)
+	meta, _ = dir.LoadInstanceMetadata(name)
 	if deployedImage(meta) != explicit {
 		t.Fatalf("recorded image = %q, want the deployed reference", deployedImage(meta))
 	}
@@ -336,18 +343,19 @@ func TestRedeployNonInteractiveRequiresYes(t *testing.T) {
 }
 
 // A redeploy with no terminal and no --yes, on a record that names no
-// registry, is refused before its registry is read or ensured (ADR 0024
-// M3b.8, fix round 2, Q7), from the record alone, as connect's first
-// deploy is: a usage error in msgRedeployYes's form, exit 2, naming no
-// image without --fatline-image (msgRedeployNoRegistry) and, with it, that
-// image. Since fix round 3 (U4) it ends "; pass --yes to confirm" without
-// consentSuffix (msgRedeployYesUnregistered): a plan of this record is
-// refused, so the plan's route is not offered. It says nothing of the
-// registry it lacks (no "Continuing:" line), and neither ensures the
-// registry, records one, opens the writer, pushes, builds nor applies. Nor
-// does it read the registry: the provider is never opened, no image is
-// looked up and credentials.yaml is never read.
-func TestRedeployWithNoTerminalAndNoRegistryIsRefusedFromTheRecord(t *testing.T) {
+// registry, is refused as one on a record that names a registry is (ADR
+// 0024 M3b.9; M3b.8's fix round 2, Q7, refused it from the record alone, and
+// fix round 3, U4, named --yes alone): since M3b.9 its plan is made, with a
+// registry to be created, so the refusal is msgRedeployYes, naming the
+// change and the plan's route, exit 2. The change names the image this
+// farcast carries by its path and digest, in the registry created after the
+// yes, or with --fatline-image that image. The plan read the record and the
+// installer's key, as the plan's source (sourcePlan), and opened its
+// provider once, but looked nothing up: nothing is in a registry not yet
+// created. It says nothing of a registry it lacks but the plan's notice (no
+// "Warning:" and no "Continuing:" line), and neither ensures the registry,
+// records one, opens the writer, pushes, builds nor applies.
+func TestRedeployWithNoTerminalAndNoRegistryNamesThePlan(t *testing.T) {
 	const name = "prod"
 	for _, explicit := range []string{"", testNamedImage} {
 		t.Run(fmt.Sprintf("--fatline-image %q", explicit), func(t *testing.T) {
@@ -361,16 +369,15 @@ func TestRedeployWithNoTerminalAndNoRegistryIsRefusedFromTheRecord(t *testing.T)
 			c.fatlineImage = explicit
 			writers := 0
 			c.newCluster = func(clusterRef) (clusterApplier, error) { writers++; return &fakeCluster{}, nil }
-			opened, open := 0, c.openProvider
-			c.openProvider = func(m *config.InstanceMetadata, cr *config.InstanceCredentials) (planck.Provider, error) {
-				opened++
-				return open(m, cr)
+			var opened []roleSourceKind
+			open := c.openProvider
+			c.openProvider = func(m *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
+				opened = append(opened, src.Kind())
+				return open(m, src)
 			}
-			reads := observeConfigReads(t)
 			env, _, errb := testEnvBoth(dir, output.ModeHuman)
 			err := c.Run(context.Background(), env, []string{name})
-			readKey := slices.Contains(reads(), installerKeyPath(dir, name))
-			change := fmt.Sprintf(msgRedeployNoRegistry, name)
+			change := fmt.Sprintf("this redeploys %q with system/fatline@%s in %s; local state does not record what it runs today", name, sha(tagDigest), msgBuildToCreate)
 			if explicit != "" {
 				meta, lerr := dir.LoadInstanceMetadata(name)
 				if lerr != nil {
@@ -381,22 +388,24 @@ func TestRedeployWithNoTerminalAndNoRegistryIsRefusedFromTheRecord(t *testing.T)
 					t.Fatalf("the change %q does not name --fatline-image's image", change)
 				}
 			}
-			want := fmt.Sprintf(msgRedeployYesUnregistered, change)
+			want := fmt.Sprintf(msgRedeployYes, change)
 			var ue *usageError
-			if err == nil || err.Error() != want || !errors.As(err, &ue) || exitCodeOf(err) != 2 ||
-				!strings.HasSuffix(err.Error(), "; pass --yes to confirm") || strings.Contains(err.Error(), "--plan") {
+			if err == nil || err.Error() != want || !errors.As(err, &ue) || exitCodeOf(err) != 2 || !strings.HasSuffix(err.Error(), consentSuffix) {
 				t.Errorf("redeploy with no terminal and no registry = %s (exit %d); want the usage error %q, exit 2", m3b8dSaid(dir, err), exitCodeOf(err), want)
 			}
 			if strings.Contains(errb.String(), "Continuing:") || strings.Contains(errb.String(), "Warning:") {
 				t.Errorf("redeploy with no terminal and no registry said:\n%s\nwant no warning and no \"Continuing:\" line", errb)
 			}
+			if notice := fmt.Sprintf(msgRegistryToCreate, name, "us-central1/"+name); !strings.Contains(errb.String(), notice) {
+				t.Errorf("redeploy with no terminal and no registry did not say %q:\n%s", notice, errb)
+			}
 			if len(p.ensured) != 0 || writers != 0 || len(fb.embedded)+len(fb.built) != 0 {
 				t.Errorf("with no terminal: %d registries ensured, the writer asked for %d times, %d pushed and %d built; want none",
 					len(p.ensured), writers, len(fb.embedded), len(fb.built))
 			}
-			if opened != 0 || len(fb.resolved) != 0 || readKey {
-				t.Errorf("with no terminal: the provider opened %d times, %d images looked up, credentials.yaml read %t; want the registry not read",
-					opened, len(fb.resolved), readKey)
+			if !slices.Equal(opened, []roleSourceKind{sourcePlan}) || len(fb.resolved) != 0 {
+				t.Errorf("with no terminal: the provider opened as %v and %d images looked up; want the plan's source once and nothing looked up",
+					opened, len(fb.resolved))
 			}
 			sameFiles(t, "redeploy with no terminal", before, treeFiles(t, string(dir)))
 		})
@@ -420,7 +429,7 @@ func redeployRefusalsNameThePlan(t *testing.T) {
 		r := newRedeployRig(t)
 		r.configure = func(d *fatlineDeployer) { d.findSource = func(dir string) (string, error) { return dir, nil } }
 		_, _, err := r.run(t, output.ModeHuman, "--source", "/work/farcast")
-		want := fmt.Sprintf(msgBuildYes, "fatline", "/work/farcast", repoOf("fatline")) + consentSuffix
+		want := fmt.Sprintf(msgBuildYes, "fatline", "/work/farcast", repoOf("fatline")+":source-…") + consentSuffix
 		if err == nil || err.Error() != want || exitCodeOf(err) != 2 {
 			t.Errorf("a source build with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), want)
 		}

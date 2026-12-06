@@ -54,7 +54,7 @@ func TestM3b8bAWriterKeyMissingHereIsRefusedBeforeTheReader(t *testing.T) {
 					}
 				}
 				m3b8t2fNothingOpened(t, r.name, fx, row)
-				if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, reads()) {
+				if len(keys.Kinds()) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 					t.Errorf("%s opened the installer's key as the writer %d times, or read credentials.yaml", r.name, len(keys.Kinds()))
 				}
 				if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "reader.key" }) {

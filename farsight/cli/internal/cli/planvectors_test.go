@@ -120,7 +120,7 @@ func vectorDeployer(d *fatlineDeployer) {
 		return buildinfo.Info{Version: vectorStamp.Version, Commit: vectorStamp.Commit, Date: "2026-11-01T09:00:00Z", Revision: vectorRevision}
 	}
 	d.now = vectorClock
-	d.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return &fakeProvider{}, nil
 	}
 	d.newBuilder = func(func(string)) imageBuilder { return &fakeBuilder{resolveFn: notFoundForTags} }
@@ -144,6 +144,14 @@ func vectorFirstConnect(m *config.InstanceMetadata) {
 	m.FatLineDeployed, m.Carrier, m.Registry.FatLineDigest = false, nil, ""
 	delete(m.SystemImages, "fatline")
 	delete(m.SystemImages, "shrike")
+}
+
+// vectorFirstConnectUnregistered is the atlas record before its first
+// connect, naming no image registry, as one whose install's ensure failed
+// does: since ADR 0024 M3b.9 its plan creates the registry after consent.
+func vectorFirstConnectUnregistered(m *config.InstanceMetadata) {
+	vectorFirstConnect(m)
+	m.Registry = nil
 }
 
 // vectorRedeployed is the atlas record as a redeploy over another release
@@ -477,7 +485,7 @@ func vectorRegistryNamed(m *config.InstanceMetadata) {
 // grant through (A33-40): the fixture number, and a repository policy that
 // holds the principals of states, each by its member, any other missing.
 func vectorPushProvider(states map[string]planck.GrantState) providerOpener {
-	return func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	return func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return &fakeProvider{grantStates: states}, nil
 	}
 }
@@ -518,6 +526,18 @@ func planVectors() []planVector {
 		// connect's first deploy: the material minted, the carried images
 		// pushed, the load balancer's cost.
 		{"connect_first", vectorFirstConnect, func(t *testing.T, flags ...string) Command {
+			c := withFlags(t, newConnectCommand(), flags...)
+			vectorDeployer(&c.fatlineDeployer)
+			c.dial = func(context.Context, string, tunnel.ClientIdentity) (tunnelConn, error) {
+				return nil, errors.New("test: a plan dialled the carrier")
+			}
+			return c
+		}, []string{"atlas"}, nil, vectorKey, false},
+		// connect's first deploy on a record that names no registry (ADR
+		// 0024 M3b.9, decision 7): the registry to be created, by location
+		// and name, its notice, and the carried images pushed under it,
+		// nothing looked up.
+		{"connect_first_unregistered", vectorFirstConnectUnregistered, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, newConnectCommand(), flags...)
 			vectorDeployer(&c.fatlineDeployer)
 			c.dial = func(context.Context, string, tunnel.ClientIdentity) (tunnelConn, error) {

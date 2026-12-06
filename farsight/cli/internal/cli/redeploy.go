@@ -61,8 +61,10 @@ roll out a FatLine fix without destroying the instance.
 
 It decides both images before it asks anything, reading the instance's
 recorded registry with the installer's key, and ensures the registry, pushes
-and builds only once the change is confirmed. On an instance that records no
-registry, an interactive or --yes run ensures it first, as connect does.
+and builds only once the change is confirmed, as the writer. On an instance
+that records no registry it plans one to be created: nothing is looked up,
+the images are pushed or built, and the registry is created only once the
+change is confirmed, before anything is pushed.
 
 In a terminal the instance's writer opens only once the change is confirmed;
 --yes is the writer's consent, given up front. The writer applies the
@@ -70,9 +72,11 @@ workload as the route the instance's record names: on fallback 3 the
 installer's key in credentials.yaml (the key 'farcast install --credentials'
 stored); on the certificate route this machine's writer certificate, an mTLS
 exchange at Google's STS and then generateAccessToken as the writer's
-account. The registry and the pushes call Google with the installer's key,
-so on a record whose writer is not on fallback 3 a redeploy is refused
-before the writer opens (on the certificate route until M3b.9).
+account. The plan reads the registry with the installer's key, and the
+registry's ensure and the pushes are the writer's, so on a record whose
+writer is not on fallback 3 a redeploy is refused before the writer opens
+(on the certificate route until M3b.11, where the reader makes the plan's
+reads).
 
 A release farcast keeps an operator-built image (--source) recorded for this
 instance until --embedded or --source is passed, and an image another farcast
@@ -83,15 +87,16 @@ not keep from a farcast checkout on this machine with its Go, after its build
 confirmation (which --yes answers), recording it as a development build.
 
 --fatline-image deploys FatLine's image exactly as given, with nothing looked
-up or pushed for it. When the instance's registry cannot be had (none
-recorded and its ensure failing, the installer's key refused, or the
-provider not opened), Shrike is then not deployed, and the command says so.
-That is a break-glass step, taken interactively or with --yes only: --plan
-and --confirm never deploy FatLine without Shrike. A registry that is read
-but then fails its ensure after the change is confirmed refuses the
-redeploy, with nothing pushed or deployed. Otherwise Shrike's image is still
-resolved as above, so --embedded beside it replaces Shrike's alone, and
-needs the registry.
+up or pushed for it. When the registry the instance records cannot be read
+(the installer's key refused, or the provider not opened), Shrike is then
+not deployed, and the command says so. That is a break-glass step, taken
+interactively or with --yes only: --plan and --confirm never deploy FatLine
+without Shrike, and on an instance that records no registry it is no step
+at all, since that registry is created only once the change is confirmed.
+A registry whose ensure fails after the change is confirmed, recorded or
+to be created, refuses the redeploy, with nothing pushed or deployed.
+Otherwise Shrike's image is still resolved as above, so --embedded beside
+it replaces Shrike's alone, and needs the registry.
 
 It never provisions a carrier and never mints an mTLS identity — those stay
 'farcast connect's job — so nothing new becomes billable and the public
@@ -121,8 +126,9 @@ Flags:
                     each document it would apply, and what it would print,
                     with the plan's digest. It reads the instance's recorded
                     registry with the installer's key, the CA certificate on
-                    this machine (never its key), and no cluster. It needs the
-                    registry recorded, and never plans FatLine without Shrike
+                    this machine (never its key), and no cluster; on a record
+                    that names no registry it plans the registry's creation
+                    and reads none. It never plans FatLine without Shrike
   --confirm <digest>
                     Do exactly the plan with that digest, asking nothing, and
                     refuse, having written nothing, if anything it binds has
@@ -148,21 +154,9 @@ const msgInspectFatline = "Inspect it with: farcast logs %s fatline --previous"
 
 // msgRedeployYes is redeploy's refusal without a terminal and without --yes:
 // the change it would make (describeRedeploy), and the two routes that need
-// no terminal. msgRedeployYesUnregistered is the same refusal on a record
-// that names no registry (ADR 0024 M3b.8, unansweredRedeploy): it names
-// --yes alone, since a plan of such a record is refused
-// (msgNoRegistryRecorded; with --fatline-image, msgPlanNeedsShrike), so
-// consentSuffix's route could not work there.
-const (
-	msgRedeployYes             = msgRedeployYesUnregistered + consentSuffix
-	msgRedeployYesUnregistered = "%s; pass --yes to confirm"
-)
-
-// msgRedeployNoRegistry is the change msgRedeployYesUnregistered names for
-// a record that names no registry and no --fatline-image (ADR 0024 M3b.8):
-// the instance. No image is named: none is decided before the registry is
-// ensured, which a run with no terminal and no --yes never does.
-const msgRedeployNoRegistry = "this redeploys %q, whose record names no image registry, so its images are decided only once the registry is ensured"
+// no terminal. Since ADR 0024 M3b.9 a record that names no registry has a
+// plan too (a registry to be created), so it is refused in the same words.
+const msgRedeployYes = "%s; pass --yes to confirm" + consentSuffix
 
 // preparedRedeploy is every decision a redeploy executes, made once by its
 // plan (ADR 0023 M2.6, A23-36): interactive runs, --yes and --confirm all
@@ -230,15 +224,16 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
-	// A redeploy calls Google (the registry, the pushes) with the installer's
-	// key, so a record whose writer is on any other route is refused here,
-	// in googleAPIRefused's words, before the writer opens (ADR 0024 M3b.8;
-	// on the certificate route from M3b.9): --yes opens the writer next, and
-	// a run in a terminal would open it after a break-glass question that
-	// deploys FatLine alone. --plan and --confirm meet the same refusal at
-	// the registry their plan reads.
+	// A redeploy calls Google (the registry's reads, the ensure, the
+	// pushes), so a record whose writer is on a route whose plan reads
+	// farcast does not make is refused here, in googlePlanRefused's words,
+	// before the writer opens (ADR 0024 M3b.8; on the certificate route
+	// until M3b.11, whose plan reads are the reader's): --yes opens the
+	// writer next, and a run in a terminal would open it after a
+	// break-glass question that deploys FatLine alone. --plan and --confirm
+	// meet the same refusal at the registry their plan reads.
 	if !planAnswer(mode) {
-		if err := googleAPIRefused(name, meta); err != nil {
+		if err := googlePlanRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -259,8 +254,8 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 
 	// The instance's mTLS material is loaded, never minted: deciding as a
 	// connected instance keeps this on the load-or-explain path, so a lost
-	// trust root is reported as unrecoverable, before the registry is read or
-	// ensured, instead of being replaced by a CA the running FatLine has
+	// trust root is reported as unrecoverable, before the registry is read,
+	// instead of being replaced by a CA the running FatLine has
 	// never heard of. Deciding reads the CA certificate alone (A23-25), and
 	// looks for the other five files without opening them, so material
 	// missing one, ca.key or a leaf's key, is refused here too (A26-2).
@@ -269,20 +264,8 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
-	// With no terminal and no answer, a record that names no registry is
-	// refused now, from the record alone, before the registry is read or
-	// ensured and before anything of the writer is opened (ADR 0024 M3b.8),
-	// as connect's first deploy is (unansweredConnect): its question could
-	// not be asked, and only an answer ensures a registry. The change it
-	// names is the record's: with --fatline-image that image, and without
-	// it no image, since none is decided before the registry is ensured.
-	// It names --yes alone (unansweredRedeploy): a plan of this record is
-	// refused, so the plan's route is not offered.
-	if mode == consentAsk && !isInteractive(env) && registryPrefix(meta) == "" {
-		return unansweredRedeploy(c.unregisteredChange(name, meta))
-	}
 	// In a terminal or not, a writer this machine could not open is refused
-	// now (writerReadyHere), before the registry is read or ensured: one
+	// now (writerReadyHere), before the registry is read: one
 	// whose recorded endpoint, record or cluster-ca.crt the writer's open
 	// refuses, one on a route this machine does not open, and one whose key
 	// this machine does not hold, told by a stat. No Google load, no
@@ -298,12 +281,14 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 			return err
 		}
 	}
-	// The registry the plan reads (A23-24). A failure stops a redeploy that
-	// needs it; with an explicit --fatline-image nothing is looked up or
-	// pushed for FatLine, so an interactive or --yes run on an instance whose
-	// stored credential predates ADR 0007's role can still be repaired,
-	// FatLine alone. --embedded beside it needs the registry for Shrike's
-	// image, and no plan deploys FatLine without Shrike (A23-5).
+	// The registry the plan reads (A23-24), or, on a record that names
+	// none, one to be created, ensured only after consent (ADR 0024 M3b.9).
+	// A failure stops a redeploy that needs it; with an explicit
+	// --fatline-image nothing is looked up or pushed for FatLine, so an
+	// interactive or --yes run on an instance whose recorded registry cannot
+	// be read can still be repaired, FatLine alone. --embedded beside it
+	// needs the registry for Shrike's image, and no plan deploys FatLine
+	// without Shrike (A23-5).
 	reg, err := c.registryForPlan(ctx, env, name, meta, mode, "redeploy")
 	if err != nil {
 		return err
@@ -336,11 +321,13 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	// them is pushed or built: the operator, or the plan, is asked about
 	// what the apply will make the boundary run — the digest each image is
 	// pinned to, or, for a source build, the checkout it is compiled from —
-	// and nothing reaches the registry before the answer. A push changes
-	// nothing the instance runs, but it is a write to the one place the
-	// instance runs code from, so it waits for consent like the apply. With
-	// no terminal and no answer the questions refuse, having read the
-	// registry the change's line names and opened nothing of the writer.
+	// and nothing reaches the registry before the answer: not the ensure,
+	// which creates a registry the record does not name (ADR 0024 M3b.9),
+	// nor a push. A push changes nothing the instance runs, but it is a write
+	// to the one place the instance runs code from, so it waits for consent
+	// like the apply. With no terminal and no answer the questions refuse,
+	// having read the registry the change's line names, if the record names
+	// one, and opened nothing of the writer.
 	switch mode {
 	case consentConfirm:
 		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
@@ -504,30 +491,6 @@ func (c *redeployCommand) confirm(env *Env, name string, p preparedRedeploy) (bo
 	return newPrompter(env.In, env.Err).yesNo("Re-apply FatLine's workload now?")
 }
 
-// unansweredRedeploy is a redeploy's refusal with no terminal and no answer
-// on a record that names no registry (ADR 0024 M3b.8), from the record
-// alone: the change (unregisteredChange) and --yes, the one route that
-// needs no terminal there (msgRedeployYesUnregistered). It is a function,
-// not a method of redeploy, as connect's unansweredConnect is, so
-// TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
-// asks consentSuffix of a method's refusal, leaves it to the tests that pin
-// it.
-func unansweredRedeploy(change string) error {
-	return usagef(msgRedeployYesUnregistered, change)
-}
-
-// unregisteredChange is the change unansweredRedeploy names for a run with
-// no terminal and no answer on a record that names no registry (ADR 0024
-// M3b.8): with --fatline-image, describeRedeploy's line for that image, as
-// the plan would decide it (named); without it, msgRedeployNoRegistry,
-// which names no image.
-func (c *redeployCommand) unregisteredChange(name string, meta *config.InstanceMetadata) string {
-	if c.fatlineImage == "" {
-		return fmt.Sprintf(msgRedeployNoRegistry, name)
-	}
-	return describeRedeploy(name, deployedImage(meta), imageDecision{action: plan.ImageNamed, target: c.fatlineImage})
-}
-
 // describeRedeploy states what the redeploy will do, from FatLine's image as
 // the plan decided it, in one line used both by the prompt and by the usage
 // error that stands in for it when nobody is there to answer.
@@ -544,6 +507,10 @@ func (c *redeployCommand) unregisteredChange(name string, meta *config.InstanceM
 //
 // The images and the checkout are the record's and argv's, so each goes
 // through terminalText: printable text is unchanged.
+//
+// Under a registry to be created (ADR 0024 M3b.9) the image has no
+// reference yet: the line names it by its path and digest, in the
+// instance's registry created after the yes (msgBuildToCreate).
 func describeRedeploy(name, previous string, fl imageDecision) string {
 	was := terminalText(previous)
 	if fl.builds() {
@@ -553,14 +520,17 @@ func describeRedeploy(name, previous string, fl imageDecision) string {
 		}
 		return fmt.Sprintf("this replaces the image %q runs: %s → a source build of %s, pushed once it is built", name, was, dir)
 	}
-	img := fl.target
+	img, shown := fl.target, terminalText(fl.target)
+	if fl.unregistered {
+		img, shown = "", fmt.Sprintf("%s@%s in %s", fl.component.ImagePath, terminalText(fl.art.Manifest), msgBuildToCreate)
+	}
 	switch previous {
 	case "":
-		return fmt.Sprintf("this redeploys %q with %s; local state does not record what it runs today", name, terminalText(img))
+		return fmt.Sprintf("this redeploys %q with %s; local state does not record what it runs today", name, shown)
 	case img:
-		return fmt.Sprintf("%q already runs %s — image unchanged; re-applying the workload template", name, terminalText(img))
+		return fmt.Sprintf("%q already runs %s — image unchanged; re-applying the workload template", name, shown)
 	default:
-		return fmt.Sprintf("this replaces the image %q runs: %s → %s", name, was, terminalText(img))
+		return fmt.Sprintf("this replaces the image %q runs: %s → %s", name, was, shown)
 	}
 }
 

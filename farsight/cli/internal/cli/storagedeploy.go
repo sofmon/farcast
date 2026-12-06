@@ -215,9 +215,12 @@ keyholder's ServiceAccount farcast-system/datasphered, and, with the
 installer's key in every mode, the instance's recorded registry, the
 project's number, and the bucket's labels and IAM policy. It creates the
 bucket and keyring, ensures the registry, pushes and builds only once the
-deploy is confirmed. On an instance that records no registry, a --yes run
-ensures it first, and an interactive one before it asks with a reader
-route, and after the yes with none.
+deploy is confirmed, the ensure and the pushes as the writer. On an
+instance that records no registry, its plan names one to be created:
+nothing is looked up, the image is pushed or built, and the registry is
+created only once the deploy is confirmed, in every run, after the bucket,
+the keyring, the keyholder's ServiceAccount and any bucket grant, before
+anything is pushed.
 
 ` + askUsage + ` On an instance with no reader route the
 questions the plan decides, the build's and --grant-bucket's, are asked once
@@ -287,13 +290,7 @@ func (c *storageDeployCommand) SetFlags(fs *flag.FlagSet) {
 const (
 	// msgKeyholderCostYes is the cost gate's refusal without a terminal:
 	// the keyholder's monthly cost, and its replicas.
-	msgKeyholderCostYes = msgKeyholderCostYesUnregistered + consentSuffix
-	// msgKeyholderCostYesUnregistered is that refusal on a record that
-	// names no registry (ADR 0024 M3b.8, keyholderCostUsage): it names
-	// --yes alone, since a plan of such a record is refused
-	// (msgNoRegistryRecorded), so consentSuffix's route could not work
-	// there, and --yes ensures the registry first.
-	msgKeyholderCostYesUnregistered = "deploying the keyholder adds ~$%s/month of standing compute (%d replicas); pass --yes to confirm"
+	msgKeyholderCostYes = "deploying the keyholder adds ~$%s/month of standing compute (%d replicas); pass --yes to confirm" + consentSuffix
 	// msgDeployBehindPin is the block of a keyring behind the pin.
 	msgDeployBehindPin = "%v. Deploying restarts every replica, and none of them could be unsealed from here afterwards, so nothing was deployed. " +
 		"Bring this keyring up to date ('farcast storage key import'), or deploy from the machine that rotated"
@@ -314,12 +311,7 @@ const (
 	msgGrantBucketYes = "--grant-bucket cannot be run with --yes: it changes the IAM policy of instance %q's bucket; " +
 		"confirm it in a terminal, or review 'farcast storage deploy %s --plan --grant-bucket' and pass --confirm <digest>"
 	// msgGrantBucketTerminal is its refusal with no terminal and no answer.
-	msgGrantBucketTerminal = msgGrantBucketTerminalUnregistered + consentSuffix
-	// msgGrantBucketTerminalUnregistered is that refusal on a record that
-	// names no registry (ADR 0024 M3b.8, grantBucketTerminalUsage): it
-	// names the terminal alone, since a plan of such a record is refused
-	// (msgNoRegistryRecorded) and --yes never covers --grant-bucket.
-	msgGrantBucketTerminalUnregistered = "--grant-bucket needs a terminal to confirm"
+	msgGrantBucketTerminal = "--grant-bucket needs a terminal to confirm" + consentSuffix
 	// msgBucketGrantUnreadable is the block of --grant-bucket where the
 	// stored credential may not read the bucket's policy: the bucket.
 	msgBucketGrantUnreadable = "the stored credential may not read gs://%s's IAM policy, so --grant-bucket cannot apply the keyholder's grant; " +
@@ -378,11 +370,11 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	c.ensureDefaults()
 	// --grant-bucket changes a bucket's IAM policy, so --yes never covers it,
 	// and it needs --plan, --confirm or this terminal's own question: refused
-	// otherwise (A33-2, A33-24). --yes is refused before anything is read.
-	// With no terminal the record alone is read first, locally and to no
-	// other end, as git-credential's step 4 reads it, so a record that names
-	// no registry is told of the terminal alone (grantBucketTerminalUsage,
-	// ADR 0024 M3b.8); nothing else is read, and no writer is opened.
+	// otherwise (A33-2, A33-24), before anything is read and with no writer
+	// opened. --yes is refused first. Since ADR 0024 M3b.9 a record that
+	// names no registry has a plan too (a registry to be created), so the
+	// refusal with no terminal names the plan's route on every record and
+	// reads none.
 	if c.grantBucket {
 		switch {
 		case c.deployer.assumeYes:
@@ -392,13 +384,7 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 			}
 			return usagef(msgGrantBucketYes, shown, shown)
 		case mode == consentAsk && !c.isInteractive(env):
-			var rec *config.InstanceMetadata
-			if validateInstanceName(name) == nil {
-				if m, lerr := env.ConfigDir.LoadInstanceMetadata(name); lerr == nil && recordNamed(m, name) == nil {
-					rec = m
-				}
-			}
-			return grantBucketTerminalUsage(rec)
+			return usagef(msgGrantBucketTerminal)
 		}
 	}
 	c.deployer.component = components.Datasphered
@@ -452,12 +438,13 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
 	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googleAPIRefused; on the certificate route until M3b.9
-	// to M3b.11): no question is asked that its yes could not carry out.
+	// Google calls (googlePlanRefused; on the certificate route until
+	// M3b.11, whose reads are the reader's, and storage's own calls until
+	// M3b.10): no question is asked that its yes could not carry out.
 	// --plan and --confirm meet the same refusal at the plan's Google reads,
 	// having read the cluster as the reader.
 	if !planAnswer(mode) {
-		if err := googleAPIRefused(name, meta); err != nil {
+		if err := googlePlanRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -481,7 +468,7 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	as := kube.Reader
 	switch {
 	case mode == consentAsk && !c.isInteractive(env):
-		return keyholderCostUsage(meta, keyholderCost(meta))
+		return keyholderCostUsage(keyholderCost(meta))
 	case mode == consentYes:
 		ref.Identity, ref.Consent, as = kube.Writer, writerConsent(mode, true), kube.Writer
 		if cl, ps, err = c.openWriter(ref); err != nil {
@@ -503,11 +490,10 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		}
 	}
 
-	// Only a run that can pass the cost gate ensures a registry the record
-	// does not name before its plan (A23-24's exception): one with no
-	// terminal and no --yes was refused above, and wrote nothing.
-	ensure := !planAnswer(mode)
-	p, b, err := c.plan(ctx, env, meta, rd, as, ensure)
+	// No plan ensures a registry (ADR 0024 M3b.9): a record that names none
+	// is planned with one to be created, which the ensure after consent
+	// creates (deploy), in every mode.
+	p, b, err := c.plan(ctx, env, meta, rd, as)
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
@@ -530,7 +516,7 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	// --confirm, right after the comparison (A23-26). An interactive or
 	// --yes run refuses a version skew there, before the image's own lines
 	// (A25-23); under --confirm the plan is the consent to the replacement.
-	if err := p.image.say(env, c.deployer.embedded || mode == consentConfirm); err != nil {
+	if err := p.say(env, c.deployer.embedded || mode == consentConfirm); err != nil {
 		return err
 	}
 	planned := false
@@ -597,8 +583,10 @@ func (c *storageDeployCommand) openWriter(ref clusterRef) (clusterApplier, pinSt
 // the local files alone (saySummary), in plan's order: its cost; the bucket
 // a first deploy creates, under its placeholder name; the keyholder's leaf
 // it mints; the instance's keyring it mints, on a first deploy where this
-// machine holds no keys.yaml (a stat, as plan decides it); and a restart of
-// the replicas a deployed keyholder runs. Neither the pin, the uids, the
+// machine holds no keys.yaml (a stat, as plan decides it); a restart of
+// the replicas a deployed keyholder runs; and on a record that names no
+// image registry the notice that it is created after the yes
+// (msgRegistryToCreate, ADR 0024 M3b.9). Neither the pin, the uids, the
 // registry, the image nor the bucket grant, which are read only after the
 // yes. It asks the cost question, and only after the yes opens the writer
 // (ConsentAnswered) and the pin through it, returning both: Run computes
@@ -626,7 +614,7 @@ func (c *storageDeployCommand) summarized(env *Env, meta *config.InstanceMetadat
 	if meta.Keyholder != nil && meta.Keyholder.Deployed {
 		facts = append(facts, plan.RestartFact{Type: plan.TypeRestart, Component: components.Datasphered.Name, Because: plan.RestartBecause})
 	}
-	saySummary(env, meta, facts)
+	saySummary(env, meta, append(facts, summaryRegistryNotice(meta)...))
 	ok, err := c.confirmCost(env, meta, cost)
 	if err != nil {
 		return nil, nil, err
@@ -666,16 +654,25 @@ func (c *storageDeployCommand) remainingQuestions(env *Env, p preparedStorageDep
 //  3. under --grant-bucket, the one policy write that grants the uid
 //     principal and removes the shared one (3b), before the image pushes,
 //     so IAM propagates meanwhile, and before any replica exists;
-//  4. the registry ensure and the image the plan decided, pushed or built
-//     and never looked up again; the keyholder's server leaf, issued from
-//     the instance's CA; the pin, before the replicas exist; the record;
+//  4. the registry ensure, as the writer, and the image the plan decided,
+//     as the ensure returned it (rebased onto a registry the plan created,
+//     ADR 0024 M3b.9), pushed or built and never looked up again; the
+//     keyholder's server leaf, issued from the instance's CA; the pin,
+//     before the replicas exist; the record;
 //  5. the grant's lines, when it is not applied; and the rest of the
 //     stream, each document applied once.
 //
 // Every refusal from 2a on says what was written before it (writtenSoFar).
+// On a record that names no registry the ensure creates it here, after the
+// bucket, the keyring, the ServiceAccount and any bucket grant (ADR 0024
+// M3b.9): an ensure that fails leaves those in place, and its refusal names
+// them.
 func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *config.InstanceMetadata, cl clusterApplier, ps pinStore,
 	p preparedStorageDeploy, m consentMode, planned bool) error {
 	name := meta.Name
+	// The writer's consent, as the command's writer was opened with it: the
+	// registry ensure is the writer's (ADR 0024 M3b.9).
+	consent := writerConsent(m, true)
 	// What changed after the plan is refused in the words of who was shown
 	// it (answeredIn): a plan the writer read, on the summary path, was
 	// shown to no one, and is refused as --yes's is. m is used for nothing
@@ -787,13 +784,13 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	}
 
 	// The registry ensure the plan bound, then the image the plan decided
-	// (A23-34).
-	reg, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, m)
+	// (A23-34), as the ensure returned it.
+	reg, decs, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, m, consent, p.image)
 	if err != nil {
 		return refused(err)
 	}
 	written = append(written, "the instance's registry was ensured and recorded")
-	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, p.image)
+	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, decs[0])
 	if err != nil {
 		return refused(err)
 	}
@@ -1041,9 +1038,11 @@ type preparedStorageDeploy struct {
 	// identity is the instance's CA, read as its certificate alone.
 	identity identityDecision
 	// reg is the registry the plan read; image is the keyholder's image as
-	// it decided it.
-	reg   *registryAccess
-	image imageDecision
+	// it decided it; registryNotice is msgRegistryToCreate when the registry
+	// is one to be created (ADR 0024 M3b.9), said after the image's lines.
+	reg            *registryAccess
+	image          imageDecision
+	registryNotice string
 	// pin is the key pin the deploy writes, or the one it keeps.
 	pin pinDecision
 	// cost is the plan's cost fact, which the question is asked from.
@@ -1056,10 +1055,24 @@ type preparedStorageDeploy struct {
 // make: a version skew the image decision stands for, before anything is
 // said, or what it said up to the error, then the error.
 func (p preparedStorageDeploy) refusal(env *Env, embedded bool, err error) error {
-	if skew := p.image.say(env, embedded); skew != nil {
+	if skew := p.say(env, embedded); skew != nil {
 		return skew
 	}
 	return err
+}
+
+// say prints, outside a plan, what the plan says before anything is asked
+// (A23-26): the image's lines, a version skew it stands for ending them
+// (imageDecision.say, A25-23); then the registry's notice when the
+// registry is to be created (ADR 0024 M3b.9), each through terminalText.
+func (p preparedStorageDeploy) say(env *Env, embedded bool) error {
+	if err := p.image.say(env, embedded); err != nil {
+		return err
+	}
+	if p.registryNotice != "" {
+		fprintln(env.Err, terminalText(p.registryNotice))
+	}
+	return nil
 }
 
 // sameRecord is --confirm's check of the record it read again after minting
@@ -1120,7 +1133,8 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // keyholder's ServiceAccount through rd (its uid, or the placeholder when it
 // does not exist), checks the instance's mTLS material, reading the CA
 // certificate alone (decideIdentity), reads the registry the record names
-// with the installer's key (deployRegistry), decides the keyholder's image
+// with the installer's key (planRegistry), or plans one to be created on a
+// record that names none (ADR 0024 M3b.9), decides the keyholder's image
 // (decideImage), and reads the bucket grant with the installer's key
 // (readBucketGrant): the project's number and, with a bucket recorded, the
 // bucket's labels and IAM policy. --grant-bucket where that policy cannot be
@@ -1134,13 +1148,12 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // and its write; each other document of the workload it would apply,
 // rendered over the image it names, the placeholder leaf and, on a first
 // deploy, the placeholder bucket; and its notices, the bucket grant's among
-// them.
+// them, and the registry's own when it is to be created
+// (msgRegistryToCreate).
 //
-// With ensure (an interactive or --yes run, decided by the caller) a record
-// that names no registry is first given one (A23-24's exception), after the
-// pin, the uid, the blocks and the mTLS check. It reads no terminal and, but
-// for that ensure, writes nothing.
-func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity, ensure bool) (preparedStorageDeploy, plan.Bound, error) {
+// It reads no terminal and writes nothing: no plan ensures a registry (ADR
+// 0024 M3b.9).
+func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity) (preparedStorageDeploy, plan.Bound, error) {
 	name := meta.Name
 	var p preparedStorageDeploy
 	if meta.Keyholder != nil {
@@ -1218,12 +1231,13 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	if p.identity, err = decideIdentity(env, name, true); err != nil {
 		return p, plan.Bound{}, err
 	}
-	if p.reg, err = c.deployer.deployRegistry(ctx, env, meta, ensure); err != nil {
+	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.image, err = c.deployer.decideImage(ctx, env, p.reg, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
+	p.registryNotice = p.reg.toCreateNotice(meta)
 
 	// What the keyholder serves: the record's storage, or on a first deploy
 	// what the mint will record — the provider for the instance's cloud, in
@@ -1305,6 +1319,9 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	}
 	for _, line := range p.image.said() {
 		facts = append(facts, noticeFact(line))
+	}
+	if p.registryNotice != "" {
+		facts = append(facts, noticeFact(p.registryNotice))
 	}
 	b.Facts = append(facts, sourceNotices(p.image)...)
 	return p, withIdentityRoute(b, meta), nil
@@ -1461,8 +1478,7 @@ func keyholderCostQuestion(name string, f plan.CostFact) string {
 
 // confirmCost is storage deploy's cost gate, asked from the plan's cost fact
 // f. --yes proceeds; a session with no terminal and no --yes is a usage
-// error (keyholderCostUsage), which names the plan's route on a record that
-// names a registry and --yes alone on one that names none. Run refuses such
+// error (keyholderCostUsage), which names the plan's route. Run refuses such
 // a run first, before anything is opened, from the same function; this is
 // the same refusal, in the same words.
 func (c *storageDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, f plan.CostFact) (bool, error) {
@@ -1470,40 +1486,17 @@ func (c *storageDeployCommand) confirmCost(env *Env, meta *config.InstanceMetada
 		return true, nil
 	}
 	if !c.isInteractive(env) {
-		return false, keyholderCostUsage(meta, f)
+		return false, keyholderCostUsage(f)
 	}
 	fprintln(env.Err, keyholderCostQuestion(meta.Name, f))
 	return newPrompter(env.In, env.Err).yesNo("Deploy it?")
 }
 
-// grantBucketTerminalUsage is --grant-bucket's usage error without a
-// terminal and without an answer, from the record as it loaded (nil for one
-// that does not load, or that recordNamed refuses). On a record that names
-// no registry (registryPrefix(meta) == "") it names the terminal alone
-// (msgGrantBucketTerminalUnregistered; ADR 0024 M3b.8): a plan of that
-// record is refused, and --yes never covers --grant-bucket, so neither
-// route is offered. Otherwise it is msgGrantBucketTerminal. It is a
-// function, not a method of storage deploy, as keyholderCostUsage is.
-func grantBucketTerminalUsage(meta *config.InstanceMetadata) error {
-	if meta != nil && registryPrefix(meta) == "" {
-		return usagef(msgGrantBucketTerminalUnregistered)
-	}
-	return usagef(msgGrantBucketTerminal)
-}
-
 // keyholderCostUsage is the cost gate's usage error without a terminal and
-// without --yes, from the cost fact f. On a record that names no registry
-// (registryPrefix(meta) == "") it names --yes alone
-// (msgKeyholderCostYesUnregistered; ADR 0024 M3b.8), as connect's
-// unansweredConnect does: a plan of that record is refused, so the plan's
-// route is not offered. It is a function, not a method of storage deploy,
-// so TestNonInteractiveRefusalsNameThePlan's scan (suffixedRefusals), which
-// asks consentSuffix of a method's refusal, leaves it to the tests that pin
-// it.
-func keyholderCostUsage(meta *config.InstanceMetadata, f plan.CostFact) error {
-	if registryPrefix(meta) == "" {
-		return usagef(msgKeyholderCostYesUnregistered, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas)
-	}
+// without --yes, from the cost fact f. It names the plan's route on every
+// record: since ADR 0024 M3b.9 one that names no registry has a plan too (a
+// registry to be created).
+func keyholderCostUsage(f plan.CostFact) error {
 	return usagef(msgKeyholderCostYes, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas)
 }
 

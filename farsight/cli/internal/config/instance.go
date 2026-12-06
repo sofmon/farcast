@@ -417,9 +417,10 @@ type InstanceMetadata struct {
 	Carrier         *Carrier `yaml:"carrier,omitempty"`
 
 	// Registry is the instance's own image registry (ADR 0007). It is a pointer
-	// so metadata written before instances had one still loads — such an
-	// instance converges on its next `farcast connect`, which re-ensures the
-	// registry and fills this in.
+	// so a record that names none still loads: a first `farcast connect`, or
+	// on a connected instance the next consented `farcast redeploy`, `kernel
+	// deploy` or `storage deploy`, ensures the registry after its consent and
+	// fills this in (ADR 0024 M3b.9); a reconnect creates none.
 	Registry *Registry `yaml:"registry,omitempty"`
 
 	// Storage is the instance's DataSphere bucket (3.3), pointer-typed for the

@@ -234,7 +234,7 @@ func runWithFakes(f *planFakes) func() Command {
 			return cl, nil
 		}
 		c.newBuilder = func(func(string)) imageBuilder { return f.builder }
-		c.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+		c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 			f.opened++
 			return f.provider, nil
 		}

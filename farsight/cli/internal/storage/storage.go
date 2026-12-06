@@ -84,9 +84,9 @@ type Options struct {
 // writer from M3b.10 and its reads as the reader from M3b.11 (design D5),
 // and credentials.yaml is not read. Open returns it as "instance %q's " and
 // this text, which is the cli's own refusal of the same instance word for
-// word (its msgGoogleFromM3b9), so either layer refusing reads the same. The
-// cli kinds it credential_missing.
-var ErrCertificateRoute = errors.New("Google API calls on the certificate route are not made before M3b.9; the installer's key was not read")
+// word (its msgGoogleFromM3b10, since ADR 0024 M3b.9), so either layer
+// refusing reads the same. The cli kinds it credential_missing.
+var ErrCertificateRoute = errors.New("Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read")
 
 // ErrWriterRoute is Open's refusal of an instance whose writer is on any
 // route but the certificate route and the Google-made-key route, a record

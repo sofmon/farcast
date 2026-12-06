@@ -195,9 +195,10 @@ It reads the namespaces the instance has and decides the image before it
 asks anything with a reader route, and after the yes on an instance with
 none (install's record): it reads the instance's recorded registry with the
 installer's key, and ensures the registry, pushes and builds only once the
-deploy is confirmed. On an instance that records no registry, a --yes run
-ensures it first, and an interactive one before it asks with a reader
-route, and after the yes with none.
+deploy is confirmed, as the writer. On an instance that records no
+registry, its plan names one to be created: nothing is looked up, the image
+is pushed or built, and the registry is created only once the deploy is
+confirmed, in every run, before anything is pushed.
 
 ` + askUsage + `
 ` + googleRouteUsage + `
@@ -210,7 +211,8 @@ comes from, the kernel's settings, the registry calls, each document it
 would apply, and what it would print, with the plan's digest. It reads the
 cluster as the instance's reader, which 'farcast reader grant' must have
 verified read-only (there is no fallback to the installer's account), and
-the registry with the installer's key; it opens no writer. A namespace that
+the registry the record names with the installer's key; it opens no
+writer. A namespace that
 does not exist is a block: the plan says so, and its --confirm refuses it.
 A limit below the floor is no block: the plan states it, and confirming the
 plan consents to it, as --yes does.
@@ -236,16 +238,9 @@ version deployed; --yes never is, and never implies --embedded.`)
 // route, and the lines the plan carries as notices.
 const (
 	// msgKernelBelowFloorYes is the limit, its period and the floor.
-	msgKernelBelowFloorYes = msgKernelBelowFloorYesUnregistered + consentSuffix
+	msgKernelBelowFloorYes = "the cost limit %s/%s is below this instance's floor of ~%s/mo; pass --yes to deploy the kernel anyway" + consentSuffix
 	// msgKernelCostYes is the kernel's monthly cost.
-	msgKernelCostYes = msgKernelCostYesUnregistered + consentSuffix
-	// msgKernelBelowFloorYesUnregistered and msgKernelCostYesUnregistered
-	// are the two refusals on a record that names no registry (ADR 0024
-	// M3b.8, kernelCostUsage): they name --yes alone, since a plan of such
-	// a record is refused (msgNoRegistryRecorded), so consentSuffix's route
-	// could not work there, and --yes ensures the registry first.
-	msgKernelBelowFloorYesUnregistered = "the cost limit %s/%s is below this instance's floor of ~%s/mo; pass --yes to deploy the kernel anyway"
-	msgKernelCostYesUnregistered       = "deploying the kernel adds ~$%s/month of standing compute; pass --yes to confirm"
+	msgKernelCostYes = "deploying the kernel adds ~$%s/month of standing compute; pass --yes to confirm" + consentSuffix
 	// msgNoSuchNamespace is the block of a plan that would meter namespaces
 	// the instance does not have, joined by ", ".
 	msgNoSuchNamespace = "cannot meter %s: no such namespace in this instance.\n" +
@@ -386,12 +381,12 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
 	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googleAPIRefused; on the certificate route until M3b.9
-	// to M3b.11): no question is asked that its yes could not carry out.
-	// --plan and --confirm meet the same refusal at the registry their plan
-	// reads, having read the cluster as the reader.
+	// Google calls (googlePlanRefused; on the certificate route until
+	// M3b.11, whose reads are the reader's): no question is asked that its
+	// yes could not carry out. --plan and --confirm meet the same refusal at
+	// the registry their plan reads, having read the cluster as the reader.
 	if !planAnswer(mode) {
-		if err := googleAPIRefused(name, meta); err != nil {
+		if err := googlePlanRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -436,13 +431,10 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		}
 	}
 
-	// Only a run that can pass the cost gate ensures a registry the record
-	// does not name before its plan (A23-24's exception): one with no
-	// terminal and no --yes was refused above, and wrote nothing. On the
-	// summary path the gate was passed, and the plan read as the writer
-	// ensures it after the yes.
-	ensure := !planAnswer(mode)
-	p, b, err := c.plan(ctx, env, meta, rd, knobs, as, ensure)
+	// No plan ensures a registry (ADR 0024 M3b.9): a record that names none
+	// is planned with one to be created, which the ensure after consent
+	// creates, below, in every mode.
+	p, b, err := c.plan(ctx, env, meta, rd, knobs, as)
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
@@ -495,15 +487,17 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		}
 	}
 
-	// After consent: the registry ensure the plan bound, then the image the
-	// plan decided, pushed or built and never looked up again (A23-34).
-	// A registry that moved since the plan is refused in the words of who
-	// was shown the plan (answeredIn): none on the summary path.
-	reg, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, answeredIn(mode, as == kube.Reader))
+	// After consent: the registry ensure the plan bound, as the writer, then
+	// the image the plan decided, as the ensure returned it (rebased onto a
+	// registry the plan created, ADR 0024 M3b.9), pushed or built and never
+	// looked up again (A23-34). A registry that moved since the plan is
+	// refused in the words of who was shown the plan (answeredIn): none on
+	// the summary path.
+	reg, decs, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, answeredIn(mode, as == kube.Reader), writerConsent(mode, true), p.image)
 	if err != nil {
 		return err
 	}
-	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, p.image)
+	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, decs[0])
 	if err != nil {
 		return err
 	}
@@ -675,25 +669,24 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // binds as its target. A requested namespace the instance does not have
 // blocks it, and nothing more is read, Google included (A23-18). Otherwise
 // it reads the registry the record names, with the installer's key
-// (planRegistry, A23-24), and decides TechnoCore's image (decideImage). Its
+// (planRegistry, A23-24), or plans one to be created on a record that names
+// none (ADR 0024 M3b.9), and decides TechnoCore's image (decideImage). Its
 // facts are the cost, with whether the limit is below the instance's floor
 // (a fact, never a block); the image; the kernel's settings; the registry's
 // cloud facts; each document of the stream it would apply, rendered over the
-// image it names; and its notices.
+// image it names; and its notices, the registry's own when it is to be
+// created (msgRegistryToCreate).
 //
 // rd is what it reads the cluster through, as (ADR 0024 M3b.8): under
 // --plan, --confirm and in a terminal the reader, and its errors are the
 // reader's (planRead); under --yes and on the summary path after its yes,
-// the writer. With ensure (an interactive or --yes run, decided by the
-// caller), a record that names no registry is first given one (A23-24's
-// exception), after the block, so a namespace that does not exist is still
-// refused before any Google write.
-// It reads no terminal, and, but for that ensure, writes nothing.
+// the writer. It reads no terminal, and writes nothing: no plan ensures a
+// registry (ADR 0024 M3b.9).
 //
 // On an error the prepared decisions hold what was decided before it, so an
 // interactive or --yes run says what it always said first (refusal).
 func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd kernelPlanReader,
-	knobs kernelKnobs, as kube.Identity, ensure bool) (preparedKernelDeploy, plan.Bound, error) {
+	knobs kernelKnobs, as kube.Identity) (preparedKernelDeploy, plan.Bound, error) {
 	name := meta.Name
 	p := preparedKernelDeploy{knobs: knobs}
 	present, err := existingNamespaces(ctx, rd)
@@ -743,11 +736,14 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 		p.notices = append(p.notices, msgValidationValues)
 	}
 
-	if p.reg, err = c.deployer.deployRegistry(ctx, env, meta, ensure); err != nil {
+	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.image, err = c.deployer.decideImage(ctx, env, p.reg, meta); err != nil {
 		return p, plan.Bound{}, err
+	}
+	if notice := p.reg.toCreateNotice(meta); notice != "" {
+		p.notices = append(p.notices, notice)
 	}
 
 	// The reader is bound in every metered namespace too, when 'reader grant'
@@ -998,9 +994,8 @@ func kernelCostQuestion(name string, f plan.CostFact, namespaces []string) strin
 
 // confirmCost is kernel deploy's cost gate, asked from the plan's cost fact
 // f. --yes proceeds; a session with no terminal and no --yes is a usage
-// error (kernelCostUsage), which names the plan's route on a record that
-// names a registry and --yes alone on one that names none (costRefusal,
-// which refuses such a run before anything is opened).
+// error (kernelCostUsage), which names the plan's route (costRefusal, which
+// refuses such a run before anything is opened).
 func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, f plan.CostFact, namespaces []string) (bool, error) {
 	// The floor is shown whether or not the operator is being prompted: a
 	// limit that cannot be met is a configuration mistake, and the moment the
@@ -1011,7 +1006,7 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 		return true, nil
 	}
 	if !isInteractive(env) {
-		return false, kernelCostUsage(meta, f)
+		return false, kernelCostUsage(f)
 	}
 	fprintln(env.Err, kernelCostQuestion(meta.Name, f, namespaces))
 	return newPrompter(env.In, env.Err).yesNo("Deploy it?")
@@ -1024,29 +1019,16 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 // after a consent.
 func (c *kernelDeployCommand) costRefusal(env *Env, meta *config.InstanceMetadata, f plan.CostFact) error {
 	warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned")
-	return kernelCostUsage(meta, f)
+	return kernelCostUsage(f)
 }
 
 // kernelCostUsage is the cost gate's usage error without a terminal and
-// without --yes, from the cost fact f: below the floor or not. On a record
-// that names no registry (registryPrefix(meta) == "") it names --yes alone
-// (msgKernelBelowFloorYesUnregistered, msgKernelCostYesUnregistered; ADR
-// 0024 M3b.8), as connect's unansweredConnect does: a plan of that record
-// is refused, so the plan's route is not offered. It is a function, not a
-// method of kernel deploy, so TestNonInteractiveRefusalsNameThePlan's scan
-// (suffixedRefusals), which asks consentSuffix of a method's refusal,
-// leaves those two to the tests that pin them.
-func kernelCostUsage(meta *config.InstanceMetadata, f plan.CostFact) error {
-	unregistered := registryPrefix(meta) == ""
+// without --yes, from the cost fact f: below the floor or not. Each names
+// the plan's route on every record: since ADR 0024 M3b.9 one that names no
+// registry has a plan too (a registry to be created).
+func kernelCostUsage(f plan.CostFact) error {
 	if f.BelowFloor {
-		limit, period, floor := money(f.Currency, f.LimitCents), terminalText(f.Period), money(f.Currency, f.FloorMonthCents)
-		if unregistered {
-			return usagef(msgKernelBelowFloorYesUnregistered, limit, period, floor)
-		}
-		return usagef(msgKernelBelowFloorYes, limit, period, floor)
-	}
-	if unregistered {
-		return usagef(msgKernelCostYesUnregistered, amount(f.Standing[0].MonthCents))
+		return usagef(msgKernelBelowFloorYes, money(f.Currency, f.LimitCents), terminalText(f.Period), money(f.Currency, f.FloorMonthCents))
 	}
 	return usagef(msgKernelCostYes, amount(f.Standing[0].MonthCents))
 }
@@ -1057,12 +1039,14 @@ func kernelCostUsage(meta *config.InstanceMetadata, f plan.CostFact) error {
 // prints what the deploy will do from
 // the record and the flags alone (saySummary): its cost, and the kernel's
 // settings over the namespaces asked for and recorded, none of them checked
-// against the cluster, which was not read. Then it asks the cost question,
+// against the cluster, which was not read, and on a record that names no
+// image registry the notice that it is created after the yes
+// (msgRegistryToCreate, ADR 0024 M3b.9). Then it asks the cost question,
 // and opens the writer only after the yes (ConsentAnswered), returning it;
 // Run computes the plan as the writer then, and refuses a block found there
 // with nothing written. A no is no error, and returns no writer, having
-// opened nothing and sent nothing, Google included: the registry ensure, if
-// any, runs in the plan after the yes.
+// opened nothing and sent nothing, Google included: the registry ensure
+// runs after the plan, after the yes.
 func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *config.InstanceMetadata, knobs kernelKnobs) (clusterApplier, error) {
 	namespaces := parseNamespaces(c.namespaces)
 	if meta.Kernel != nil {
@@ -1070,11 +1054,11 @@ func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *co
 	}
 	reader, _ := meteredReaderNote(env, meta.Name, meta)
 	cost := kernelCost(meta)
-	saySummary(env, meta, []plan.Fact{cost, plan.KernelSettingsFact{
+	saySummary(env, meta, append([]plan.Fact{cost, plan.KernelSettingsFact{
 		Type: plan.TypeKernelSettings, Adapt: knobs.Adapt,
 		AdaptCooldownS: int64(knobs.AdaptCooldown / time.Second), IntervalS: int64(knobs.Interval / time.Second),
 		Namespaces: namespaces, Reader: reader, ReaderBindingsCreated: readerBindingsFor(reader, namespaces),
-	}})
+	}}, summaryRegistryNotice(meta)...))
 	ok, err := c.confirmCost(env, meta, cost, namespaces)
 	if err != nil {
 		return nil, err

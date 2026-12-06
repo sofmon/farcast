@@ -514,14 +514,14 @@ func TestSystemComponentsHaveDistinctImagePaths(t *testing.T) {
 // anything is created, ensured, pushed, applied or recorded. Since ADR 0024
 // M3b.8 that refusal comes from the record alone, before the registry is
 // read and before the writer opens, so a record that names no registry is
-// refused too, the provider never opened and the record as it was: in the
-// same words but for the plan's route, which it does not name
-// (msgKeyholderCostYesUnregistered, fix round 4, V1), since a plan of that
-// record is refused. --grant-bucket with no terminal and no answer is
-// refused before anything but the record is read (ADR 0023 M2.8, design
-// §33, A33-24; the record since ADR 0024 M3b.8's fix round 5, W3): naming
-// the plan's route (msgGrantBucketTerminal), and on a record that names no
-// registry the terminal alone (m3b8t1iGrantBucketTerminalAlone).
+// refused too, the provider never opened and the record as it was. Since
+// ADR 0024 M3b.9 it is refused in the same words, the plan's route among
+// them, where M3b.8 named --yes alone (fix round 4, V1): a plan of that
+// record is made, with a registry to be created. --grant-bucket with no
+// terminal and no answer is refused before anything is read (ADR 0023 M2.8,
+// design §33, A33-24), naming the plan's route (msgGrantBucketTerminal) on
+// every record: since M3b.9 it reads no record to choose its words, where
+// M3b.8's fix round 5 (W3) named the terminal alone on one with no registry.
 func storageDeployRefusalNamesThePlan(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -531,9 +531,9 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 		exit     int
 	}{
 		{"the cost", true, nil, fmt.Sprintf(msgKeyholderCostYes, amount(cents(keyholderMonthlyUSD)), keyholderReplicas), 2},
-		{"no registry recorded", false, nil, fmt.Sprintf(msgKeyholderCostYesUnregistered, amount(cents(keyholderMonthlyUSD)), keyholderReplicas), 2},
+		{"no registry recorded", false, nil, fmt.Sprintf(msgKeyholderCostYes, amount(cents(keyholderMonthlyUSD)), keyholderReplicas), 2},
 		{"--grant-bucket", true, []string{"--grant-bucket"}, msgGrantBucketTerminal, 2},
-		{"--grant-bucket, no registry recorded", false, []string{"--grant-bucket"}, m3b8t1iGrantBucketTerminalAlone, 2},
+		{"--grant-bucket, no registry recorded", false, []string{"--grant-bucket"}, msgGrantBucketTerminal, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := config.Dir(t.TempDir())
@@ -548,7 +548,7 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 			fp := &fakeProvider{}
 			c := withFlags(t, testStorageDeploy(fp, fb), tc.flags...)
 			opened := 0
-			c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				opened++
 				return fp, nil
 			}
@@ -560,7 +560,7 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 			}
 			env, _ := testEnv(dir, output.ModeHuman) // stdin is no terminal
 			err := c.Run(t.Context(), env, []string{"p41"})
-			if err == nil || err.Error() != tc.want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && strings.HasSuffix(tc.want, consentSuffix) != tc.registry) {
+			if err == nil || err.Error() != tc.want || exitCodeOf(err) != tc.exit || (tc.exit == 2 && !strings.HasSuffix(tc.want, consentSuffix)) {
 				t.Errorf("storage deploy with no terminal = %v (exit %d); want %q", err, exitCodeOf(err), tc.want)
 			}
 			if minted+len(fp.ensured)+len(fb.embedded)+len(fb.built)+len(fc.applied) != 0 || (!tc.registry && opened != 0) {
@@ -636,7 +636,7 @@ func deployableInstance(t *testing.T, dir config.Dir, name string) *config.Insta
 
 func testStorageDeploy(fp *fakeProvider, fb *fakeBuilder) *storageDeployCommand {
 	c := &storageDeployCommand{openBucketGrants: (&fakeBucketGrants{}).open}
-	c.deployer.openProvider = func(*config.InstanceMetadata, *config.InstanceCredentials) (planck.Provider, error) {
+	c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return fp, nil
 	}
 	c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
