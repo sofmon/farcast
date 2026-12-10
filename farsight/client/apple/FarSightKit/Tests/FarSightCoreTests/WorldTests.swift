@@ -110,7 +110,7 @@ struct WorldTests {
         }.isEmpty)
     }
 
-    @Test("one system group, one app per role, Shrike watching FatLine, no loops")
+    @Test("one system group, named farcast-system, one app per role, Shrike watching FatLine, no loops")
     func systemShape() throws {
         let twoRoles = try problems { world in
             world.instances[0].groups[0].apps[1].system = .kernel
@@ -121,6 +121,12 @@ struct WorldTests {
             for i in world.instances[0].groups[1].apps.indices { world.instances[0].groups[1].apps[i].system = .monitor }
         }
         #expect(twoGroups.contains("2 system groups"))
+        let renamed = try problems { world in
+            let g = world.instances[0].groups.firstIndex(where: \.isSystem)!
+            world.instances[0].groups[g].namespace = "farcast"
+            world.instances[0].groups[g].id = "atlas/farcast"
+        }
+        #expect(renamed.contains("atlas's system group is atlas/farcast, not atlas/farcast-system"))
         let watch = try problems { world in
             world.connections[world.connections.firstIndex { $0.id == "e9" }!].from = .app("atlas/home/notes")
         }

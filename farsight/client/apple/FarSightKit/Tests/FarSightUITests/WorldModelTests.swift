@@ -350,15 +350,15 @@ struct WorldModelTests {
         let screen = CGSize(width: 3840, height: 2160)
         let model = WorldModel(world: try Fixtures.world())
         model.viewportChanged(to: screen)
-        let repo = try #require(model.fitted(.group("borealis/lab")))
-        let instance = try #require(model.fitted(.instance("borealis")))
+        let repo = try #require(model.fitted(.group("atlas/shop")))
+        let instance = try #require(model.fitted(.instance("atlas")))
         #expect(repo.scale == CameraBounds.fitMaxScale && instance.scale == repo.scale && instance != repo)
-        model.focus(on: "borealis/lab/wiki")
+        model.focus(on: "atlas/shop/web")
         var goals: [Camera] = []
         for _ in 0..<3 {
             model.escape()
             goals.append(model.camera)
-            if goals.count == 1 { #expect(!model.showsWhole(.instance("borealis")), "the repo's view shows its whole instance") }
+            if goals.count == 1 { #expect(!model.showsWhole(.instance("atlas")), "the repo's view shows its whole instance") }
         }
         #expect(goals == [repo, instance, model.fitted(.world)])
         model.escape()
@@ -371,14 +371,14 @@ struct WorldModelTests {
         let model = WorldModel(world: try Fixtures.world())
         model.viewportFrame = CGRect(origin: .zero, size: screen)
         model.viewportChanged(to: screen)
-        model.show(.group("borealis/lab"))
+        model.show(.group("atlas/shop"))
         let repo = model.camera
         let point = CGPoint(x: 1920, y: 1047)
         #expect(model.scrolled(by: CGSize(width: 0, height: 0.3), at: point, precise: false, zoom: true))
         #expect(model.scrolled(by: CGSize(width: 0, height: -0.3), at: point, precise: false, zoom: true))
         #expect(model.camera.scale < repo.scale && model.rests(at: repo), "\(model.camera), from \(repo)")
-        let instance = try #require(model.view(of: .instance("borealis")))
-        #expect(instance.scale == repo.scale && !model.showsWhole(.instance("borealis")))
+        let instance = try #require(model.view(of: .instance("atlas")))
+        #expect(instance.scale == repo.scale && !model.showsWhole(.instance("atlas")))
         model.escape()
         #expect(model.camera == instance)
     }
@@ -387,8 +387,8 @@ struct WorldModelTests {
     func escapingAfterTheLevelMoved() throws {
         let screen = CGSize(width: 3840, height: 2160)
         let cases: [(change: String, world: World, app: String, instance: String)] = [
-            ("HUD", try Fixtures.world(), "borealis/lab/wiki", "borealis"),
-            ("drop", try Fixtures.world(), "borealis/lab/wiki", "borealis"),
+            ("HUD", try Fixtures.world(), "atlas/shop/web", "atlas"),
+            ("drop", try Fixtures.world(), "atlas/shop/web", "atlas"),
             ("live read", Self.generated(1), "i2/g0/a0", "i2"),
         ]
         for (change, world, app, instance) in cases {
@@ -515,12 +515,12 @@ struct WorldModelTests {
         let model = WorldModel(world: try Fixtures.world())
         model.viewportFrame = CGRect(origin: .zero, size: screen)
         model.viewportChanged(to: screen)
-        model.focus(on: "borealis/lab/wiki")
+        model.focus(on: "atlas/shop/web")
         model.escape()
-        model.show(.group("borealis/lab"))
+        model.show(.group("atlas/shop"))
         #expect(model.scrolled(by: CGSize(width: 40, height: 0), at: CGPoint(x: 1920, y: 1080), precise: true, zoom: false))
-        #expect(model.showsWhole(.group("borealis/lab")) && !model.showsWhole(.instance("borealis")))
-        #expect(model.view(of: .instance("borealis"))?.scale == model.camera.scale)
+        #expect(model.showsWhole(.group("atlas/shop")) && !model.showsWhole(.instance("atlas")))
+        #expect(model.view(of: .instance("atlas"))?.scale == model.camera.scale)
         model.escape()
         #expect(model.camera == model.view(of: .world))
     }
@@ -562,9 +562,11 @@ struct WorldModelTests {
         let screen = CGSize(width: 200, height: 150)
         for (world, app, expected) in [
             // The app's view and its repo's are drawn at the same scale.
-            (try Fixtures.world(), "atlas/dev/forge", WorldModel.Target.group("atlas/dev")),
-            (try Fixtures.world(), "atlas/farcast-system/shrike", .group("atlas/farcast-system")),
-            // The app's view is its repo's: Esc goes on past both.
+            (try Fixtures.world(), "atlas/home/notes", WorldModel.Target.group("atlas/home")),
+            // The app's view is its repo's: Esc goes on past both. dev has
+            // one app, and on this viewport both views are brought to one
+            // camera.
+            (try Fixtures.world(), "atlas/dev/forge", .instance("atlas")),
             (Self.tallWorld(), "big/g0/a", .instance("big")),
         ] {
             let model = WorldModel(world: world)
@@ -581,16 +583,16 @@ struct WorldModelTests {
         let screen = CGSize(width: 3840, height: 2160)
         let model = WorldModel(world: try Fixtures.world())
         model.viewportChanged(to: screen)
-        model.show(.group("borealis/lab"))
-        let start = model.position(of: .group("atlas/home"))
+        model.show(.group("atlas/shop"))
+        let start = model.position(of: .group("borealis/lab"))
         let point = CGPoint(x: 1920, y: 1080)
-        #expect(model.beginMove(.group("atlas/home"), at: point))
-        // Down into borealis: the drop is refused.
-        model.move(.group("atlas/home"), to: CGPoint(x: point.x, y: point.y + 4800 * model.camera.scale))
+        #expect(model.beginMove(.group("borealis/lab"), at: point))
+        // Up into atlas: the drop is refused.
+        model.move(.group("borealis/lab"), to: CGPoint(x: point.x, y: point.y - 2400 * model.camera.scale))
         #expect(model.arrangement.hasConflicts(for: model.world))
         model.escape()
-        #expect(model.position(of: .group("atlas/home")) == start)
-        #expect(model.camera == model.view(of: .instance("borealis")))
+        #expect(model.position(of: .group("borealis/lab")) == start)
+        #expect(model.camera == model.view(of: .instance("atlas")))
     }
 
     @Test("with an app focused, Esc goes to its repo and its instance wherever the camera has been moved")
@@ -654,16 +656,19 @@ struct WorldModelTests {
         #expect(model.camera == model.fitted(.instance(nearest)))
     }
 
-    @Test("alerts come critical first, and Space walks through them")
+    @Test("alerts come critical first, and Space walks through them: the first, about DataSphere, opens its card and leaves the focus as it was")
     func alerts() throws {
         let model = try model()
         #expect(model.alerts.map(\.severity) == [.critical, .warning, .warning])
+        let sealed = WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true)
         model.openNextAlert()
-        #expect(model.focus == model.alerts[0].subject.appID)
+        #expect(model.farcastSurface == sealed)
+        #expect(model.focus == nil)
         model.openNextAlert()
         model.openNextAlert()
         model.openNextAlert()
-        #expect(model.focus == model.alerts[0].subject.appID)
+        #expect(model.farcastSurface == sealed)
+        #expect(model.focus == "atlas/dev/forge")
     }
 
     @Test("dragging a group moves its apps, and the arrangement is kept")
@@ -678,15 +683,16 @@ struct WorldModelTests {
         model.viewportChanged(to: viewport)
         let before = model.geometry.apps["atlas/home/notes"]!
         let scale = model.camera.scale
-        // Take home by its header and drag it 300 world units right.
+        // Take home by its header and drag it 300 world units left: dev
+        // stands to its right.
         let grab = model.camera.screen(model.geometry.groups["atlas/home"]!.header.origin, in: viewport)
         let point = CGPoint(x: grab.x + 10, y: grab.y + 5)
         #expect(model.beginMove(.group("atlas/home"), at: point))
-        model.move(.group("atlas/home"), to: CGPoint(x: point.x + 100 * scale, y: point.y))
-        model.move(.group("atlas/home"), to: CGPoint(x: point.x + 300 * scale, y: point.y))
+        model.move(.group("atlas/home"), to: CGPoint(x: point.x - 100 * scale, y: point.y))
+        model.move(.group("atlas/home"), to: CGPoint(x: point.x - 300 * scale, y: point.y))
         model.endMove(.group("atlas/home"))
         let after = model.geometry.apps["atlas/home/notes"]!
-        #expect(abs(after.minX - before.minX - 300) <= Metrics.snap)
+        #expect(abs(before.minX - after.minX - 300) <= Metrics.snap)
         #expect(after.minY == before.minY)
 
         let reopened = WorldModel(world: world, store: store)
@@ -719,13 +725,22 @@ struct WorldModelTests {
         #expect(model.flight?.path.style == .glide)
     }
 
-    @Test("the palette finds apps, repos and instances by any word")
+    @Test("the palette finds apps, repos, instances and FarCast's cards by any word, and FarCast's group is not a repo")
     func searching() throws {
         let model = try model()
         #expect(model.search("pho").map(\.title) == ["photos"])
         #expect(model.search("borealis wiki").map(\.title) == ["wiki"])
         #expect(model.search("forge").contains { $0.target == .group("atlas/dev") })
-        #expect(model.search("").allSatisfy { if case .app = $0.target { true } else { false } })
+        for result in model.search("") {
+            switch result.target {
+            case .app, .farcast: break
+            default: Issue.record("the empty query shows \(result.id)")
+            }
+        }
+        #expect(model.search("datasphere").filter { if case .card = $0.target { true } else { false } }.count == 2)
+        for query in ["", "farcast", "atlas", "borealis"] {
+            #expect(!model.search(query).contains { $0.target == .group("atlas/farcast-system") || $0.target == .group("borealis/farcast-system") }, "\(query)")
+        }
         #expect(model.search("nothing-is-called-this").isEmpty)
     }
 
@@ -899,11 +914,10 @@ struct WorldModelTests {
         #expect(model.camera == goal)
     }
 
-    @Test("only web tiles are budgeted: FarCast's surfaces and sketches never take a live slot")
+    @Test("only web tiles are budgeted: sketches never take a live slot, and FarCast's components have no panel to take one")
     func budgetIsForTiles() throws {
         let model = try model()
         model.show(.instance("atlas"))
-        model.show(.group("atlas/farcast-system"))
         let live = model.liveApps(at: model.camera)
         #expect(live.allSatisfy { !$0.contains("farcast-system") && !$0.contains("/shop/") })
         model.show(.app("atlas/home/notes"))
@@ -963,8 +977,9 @@ struct WorldModelTests {
             model.viewportChanged(to: screen)
             var targets: [WorldModel.Target] = [.world]
             targets += model.world.instances.map { .instance($0.id) }
-            targets += model.index.groups.keys.map { .group($0) }
-            targets += model.index.apps.keys.map { .app($0) }
+            // FarCast's own group and components have no place.
+            targets += model.index.groups.keys.filter { model.geometry.groups[$0] != nil }.map { .group($0) }
+            targets += model.index.apps.keys.filter { model.geometry.apps[$0] != nil }.map { .app($0) }
             targets += model.world.devices.map { .device($0.id) }
             let whole = try #require(model.fitted(.world))
             for target in targets {
@@ -1220,5 +1235,715 @@ struct WorldModelTests {
         model.fly(to: .world)
         model.move(.group("atlas/home"), to: CGPoint(x: point.x + 400, y: point.y + 400))
         #expect(model.position(of: .group("atlas/home")) == dropped)
+    }
+}
+
+/// FarCast's menu on the map as `WorldModel` keeps it (the spec's §14.7 to
+/// §14.9): opening and closing, the camera's reach while it is open, the
+/// cards' and the sheet's cameras, every way it closes, and a refresh. The
+/// cards' reference heights are the fixture's of §14.2, so the numbers are
+/// the spec's.
+@Suite("FarCast's menu on the map")
+struct FarCastMenuTests {
+    static let mac = CGSize(width: 1440, height: 900)
+    static let phone = CGSize(width: 393, height: 852)
+    static let shrike = "borealis/farcast-system/shrike"
+
+    /// The fixture's reference heights, in layout points (§14.2).
+    static let heights: [String: CGFloat] = [
+        "atlas/farcast-system/technocore": 386, "atlas/farcast-system/datasphere": 335,
+        "atlas/farcast-system/fatline": 271, "atlas/farcast-system/shrike": 181,
+        "borealis/farcast-system/technocore": 407, "borealis/farcast-system/datasphere": 375,
+        "borealis/farcast-system/fatline": 271, "borealis/farcast-system/shrike": 181,
+    ]
+
+    static func model(
+        _ viewport: CGSize = mac, compact: Bool = false, heights: [String: CGFloat] = heights, world: World? = nil
+    ) throws -> WorldModel {
+        let model = WorldModel(world: try world ?? Fixtures.world())
+        model.measureCard = { heights[$0.id] ?? 200 }
+        model.layoutChanged(compact: compact)
+        model.viewportChanged(to: viewport)
+        model.viewportFrame = CGRect(origin: .zero, size: viewport)
+        return model
+    }
+
+    /// borealis's menu open, the camera on its Shrike card, which hangs
+    /// past the world's foot.
+    static func onShrike(_ model: WorldModel) throws -> Camera {
+        model.toggleFarCast("borealis")
+        model.show(.card(shrike))
+        let camera = model.camera
+        try #require(model.bounds.clamped(camera) != camera, "the card is inside the world's limits")
+        try #require(model.reach.clamped(camera) == camera)
+        return camera
+    }
+
+    @Test("the button toggles, and another instance's opens it and closes the first")
+    func toggling() throws {
+        let model = try Self.model()
+        #expect(model.farcastSurface == nil && model.farcastSheet == nil)
+        model.toggleFarCast("atlas")
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: nil, viaAlert: false))
+        #expect(model.farcastSheet?.instance == "atlas")
+        #expect(Set(model.farcastCards.keys) == Set(SystemGlance.order))
+        // The fixture's sheet (§14.2): two columns, 2520 × 2680.
+        #expect(model.farcastSheet?.frame.size == CGSize(width: 2520, height: 2680))
+        model.toggleFarCast("borealis")
+        #expect(model.farcastSurface?.instance == "borealis")
+        #expect(model.farcastSheet?.instance == "borealis")
+        #expect(model.farcastSheet?.frame.size == CGSize(width: 2520, height: 2760))
+        model.toggleFarCast("borealis")
+        #expect(model.farcastSurface == nil && model.farcastSheet == nil && model.farcastCards.isEmpty)
+    }
+
+    @Test("opening and closing leave the camera where it was; a close made below the world's foot glides back inside the world")
+    func cameraStays() throws {
+        let model = try Self.model()
+        model.show(.instance("atlas"))
+        let atlas = model.camera
+        model.toggleFarCast("atlas")
+        #expect(model.camera == atlas && model.flight == nil)
+        model.toggleFarCast("atlas")
+        #expect(model.camera == atlas && model.flight == nil)
+
+        let onCard = try Self.onShrike(model)
+        model.closeFarCast()
+        let flight = try #require(model.flight)
+        #expect(flight.path.style == .glide)
+        #expect(flight.path.to == model.bounds.clamped(onCard))
+        #expect(model.camera == model.bounds.clamped(onCard))
+    }
+
+    @Test("it stays open through a pan, a pinch, a scroll, a zoom step and the minimap, its card still targeted by its alert, and none of them pulls a camera on a hanging card back into the world")
+    func staysOpen() throws {
+        let model = try Self.model()
+        let centre = CGPoint(x: Self.mac.width / 2, y: Self.mac.height / 2)
+        let targeted = WorldModel.FarCastOpen(instance: "borealis", target: .monitor, viaAlert: true)
+        model.openFarCast("borealis", at: .monitor, viaAlert: true)
+        model.show(.card(Self.shrike))
+        try #require(model.bounds.clamped(model.camera) != model.camera, "the card is inside the world's limits")
+        try #require(model.farcastSurface == targeted)
+        let lifted = try #require(model.liftedLines), outlined = model.liftedApps
+        let card = try #require(model.frame(of: .card(Self.shrike)))
+        let outside = { (camera: Camera) in model.bounds.clamped(camera) != camera }
+        let moves: [(String, () -> Void)] = [
+            ("pan", {
+                model.panChanged(CGSize(width: 30, height: -20))
+                model.panEnded(CGSize(width: 30, height: -20), predicted: CGSize(width: 30, height: -20))
+            }),
+            ("pinch", {
+                model.magnifyChanged(1.2, at: centre)
+                model.magnifyEnded()
+            }),
+            ("scroll", { _ = model.scrolled(by: CGSize(width: 0, height: -10), at: centre, precise: true, zoom: false) }),
+            ("wheel", { _ = model.scrolled(by: CGSize(width: 0, height: 2), at: centre, precise: false, zoom: true) }),
+            ("minimap", { model.look(at: CGPoint(x: card.midX, y: card.midY), animated: false) }),
+        ]
+        for (name, move) in moves {
+            model.show(.card(Self.shrike))
+            move()
+            #expect(model.farcastSurface == targeted, "\(name)")
+            #expect(model.liftedLines == lifted && model.liftedApps == outlined, "\(name)")
+            #expect(outside(model.camera), "\(name): \(model.camera)")
+            #expect(model.reach.clamped(model.camera) == model.camera, "\(name)")
+        }
+        // A zoom step, the double tap on the ground among them, flies to a
+        // goal still past the world's foot.
+        model.show(.card(Self.shrike))
+        model.zoomStep(2, at: model.camera.screen(CGPoint(x: card.midX, y: card.midY), in: Self.mac))
+        let goal = try #require(model.flight).path.to
+        #expect(outside(goal))
+        #expect(model.reach.clamped(goal) == goal)
+        #expect(model.farcastSurface == targeted)
+        #expect(model.liftedLines == lifted && model.liftedApps == outlined)
+    }
+
+    @Test("it closes on Esc first, with the camera unchanged; on F; on a tap on the ground; on focusing an app; on flying to an instance or the world")
+    func closing() throws {
+        let model = try Self.model()
+        model.show(.instance("atlas"))
+        let atlas = model.camera
+        model.toggleFarCast("atlas")
+        model.escape()
+        #expect(model.farcastSurface == nil)
+        #expect(model.camera == atlas && model.flight == nil)
+
+        model.toggleFarCast("atlas")
+        #expect(model.currentInstanceID == "atlas")
+        model.toggleFarCast(try #require(model.currentInstanceID))
+        #expect(model.farcastSurface == nil)
+
+        model.toggleFarCast("atlas")
+        model.focus = "atlas/home/notes"
+        model.tapGround()
+        #expect(model.farcastSurface == nil && model.focus == nil)
+
+        model.toggleFarCast("atlas")
+        model.focus(on: "atlas/home/notes")
+        #expect(model.farcastSurface == nil && model.focus == "atlas/home/notes")
+
+        for target in [WorldModel.Target.instance("borealis"), .world, .group("atlas/home"), .device("pixel-phone")] {
+            model.toggleFarCast("atlas")
+            model.fly(to: target)
+            #expect(model.farcastSurface == nil, "\(target)")
+        }
+        // Shown, not flown: the first frame and the tests' own cameras.
+        model.toggleFarCast("atlas")
+        model.show(.world)
+        #expect(model.farcastSurface?.instance == "atlas")
+        // To a card or the sheet: it stays.
+        model.fly(to: .farcast("atlas"))
+        model.fly(to: .card("atlas/farcast-system/fatline"))
+        #expect(model.farcastSurface?.instance == "atlas")
+    }
+
+    @Test("a tapped card is framed full: a Mac 1440 × 900 and an iPhone 393 × 852, and at the floor's TechnoCore on the iPhone, by its head")
+    func framingCards() throws {
+        // The whole card, as an app is fitted.
+        for (screen, compact, scale) in [(Self.mac, false, 0.472), (Self.phone, true, 0.315)] as [(CGSize, Bool, CGFloat)] {
+            let model = try Self.model(screen, compact: compact)
+            model.toggleFarCast("atlas")
+            model.frameCard(.kernel)
+            #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: .kernel, viaAlert: false))
+            #expect(model.flight != nil)
+            let card = try #require(model.frame(of: .card("atlas/farcast-system/technocore")))
+            let drawn = model.camera.screen(card, in: screen)
+            #expect(drawn.width >= model.fullPanelWidth, "\(screen)")
+            #expect(model.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "\(screen): \(drawn)")
+            #expect(abs(model.camera.scale - scale) < 0.001, "\(screen): \(model.camera.scale)")
+        }
+        // At the floor, TechnoCore's card is 2160 units tall: whole, it
+        // would be 298 points wide, a glance, so its head, 12 points under
+        // the free area's top.
+        var floor = Self.heights
+        floor["atlas/farcast-system/technocore"] = 614
+        let model = try Self.model(Self.phone, compact: true, heights: floor)
+        model.toggleFarCast("atlas")
+        model.frameCard(.kernel)
+        let card = try #require(model.frame(of: .card("atlas/farcast-system/technocore")))
+        #expect(card.height == 2160)
+        let drawn = model.camera.screen(card, in: Self.phone)
+        let free = model.bounds.free
+        #expect(drawn.width >= model.fullPanelWidth)
+        #expect(abs(model.camera.scale - 0.315) < 0.001)
+        #expect(abs(drawn.minY - (free.minY + 12)) < 1e-6)
+        #expect(abs(drawn.midX - free.midX) < 1e-6)
+        #expect(drawn.maxY > free.maxY)
+    }
+
+    @Test("F toggles the menu of the instance in view, and over a hanging sheet closes that one")
+    func fKey() throws {
+        // Tall cards, as at the floor, so atlas's sheet hangs over
+        // borealis.
+        var tall = Self.heights
+        for role in ["technocore", "datasphere", "fatline", "shrike"] { tall["atlas/farcast-system/\(role)"] = 614 }
+        let model = try Self.model(heights: tall)
+        model.show(.instance("atlas"))
+        let atlas = model.camera
+        model.toggleFarCast(try #require(model.currentInstanceID))
+        #expect(model.farcastSurface?.instance == "atlas")
+        model.toggleFarCast(try #require(model.currentInstanceID))
+        #expect(model.farcastSurface == nil)
+        #expect(model.camera == atlas)
+
+        model.toggleFarCast("atlas")
+        let sheet = try #require(model.farcastSheet).frame
+        // A point on atlas's sheet that borealis is nearest to.
+        let over = try #require(stride(from: sheet.maxY - 10, to: sheet.minY, by: -40).lazy
+            .map { CGPoint(x: sheet.midX, y: $0) }
+            .first { model.geometry.instance(nearest: $0) == "borealis" })
+        model.look(at: over, animated: false)
+        #expect(model.camera.center == over)
+        #expect(model.currentInstanceID == "atlas")
+        model.toggleFarCast(try #require(model.currentInstanceID))
+        #expect(model.farcastSurface == nil)
+        #expect(model.currentInstanceID == "borealis")
+    }
+
+    @Test("the reach: a camera on borealis's Shrike card is inside the reach and outside the world's bounds, and the wallpaper moves by the world's bounds, not the reach, so opening moves it not")
+    func reach() throws {
+        let model = try Self.model()
+        let bounds = model.bounds
+        #expect(model.reach == bounds)
+        let onCard = try Self.onShrike(model)
+        #expect(model.reach != bounds)
+        #expect(model.reach.world == model.geometry.bounds.union(try #require(model.farcastSheet).frame))
+        #expect(model.bounds == bounds)
+        // What the wallpaper is given (`WorldViewport`), with the sheet
+        // open, is what the world's bounds give, where the reach would give
+        // another parallax: the sheet hangs past the world's foot.
+        let motion = model.wallpaperMotion(at: onCard)
+        #expect(motion.parallax == bounds.parallax(for: onCard) && motion.depth == bounds.depth(for: onCard))
+        #expect(model.reach.parallax(for: onCard) != bounds.parallax(for: onCard))
+        #expect(model.reach.clamped(onCard) == onCard && bounds.clamped(onCard) != onCard)
+        model.closeFarCast()
+        #expect(model.reach == bounds)
+    }
+
+    @Test("a refresh keeps the target by role and lays the sheet out again; an instance gone closes it")
+    func refresh() throws {
+        let world = try Fixtures.world()
+        let model = WorldModel(world: world)
+        var measured: [String] = []
+        var extra: CGFloat = 0
+        model.measureCard = { app in
+            measured.append(app.id)
+            return (Self.heights[app.id] ?? 200) + extra
+        }
+        model.viewportChanged(to: Self.mac)
+        model.openFarCast("borealis", at: .storage, viaAlert: true)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true))
+        #expect(measured.count == 4)
+        let before = try #require(model.farcastSheet)
+        // Measured once while open: retargeting a card, or opening the same
+        // sheet again, measures nothing again.
+        model.frameCard(.monitor)
+        model.openFarCast("borealis", at: .storage, viaAlert: true)
+        #expect(measured.count == 4)
+
+        // A refresh that changes the content lays it out again under a
+        // still camera.
+        extra = 100
+        var next = world
+        next.alerts.reverse()
+        let camera = model.camera
+        model.update(world: next)
+        #expect(model.camera == camera)
+        #expect(measured.count == 8)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true))
+        let after = try #require(model.farcastSheet)
+        #expect(after.frame.height > before.frame.height)
+        #expect(after.frame.minY == before.frame.minY)
+
+        next.instances.removeAll { $0.id == "borealis" }
+        next.connections.removeAll { model.index.instanceID(of: $0) == "borealis" }
+        next.alerts.removeAll { alert in
+            switch alert.subject {
+            case .app(let id): id.hasPrefix("borealis/")
+            case .instance(let id): id == "borealis"
+            case .device: false
+            }
+        }
+        next.hosts.removeAll { $0.instanceID == "borealis" }
+        model.update(world: next)
+        #expect(model.index.instances["borealis"] == nil)
+        #expect(model.farcastSurface == nil && model.farcastSheet == nil)
+    }
+
+    @Test("a refresh that grows the open sheet over the camera's centre puts the camera over its instance, and one that shrinks it off puts it over the instance below, the camera still")
+    func refreshUnderTheCamera() throws {
+        // At the floor's heights atlas's sheet hangs over borealis.
+        var tall = Self.heights
+        for role in ["technocore", "datasphere", "fatline", "shrike"] { tall["atlas/farcast-system/\(role)"] = 614 }
+        let probe = try Self.model(heights: tall)
+        probe.toggleFarCast("atlas")
+        let grown = try #require(probe.farcastSheet).frame
+
+        let world = try Fixtures.world()
+        let model = try Self.model(world: world)
+        var heights = Self.heights
+        model.measureCard = { heights[$0.id] ?? 200 }
+        model.toggleFarCast("atlas")
+        let sheet = try #require(model.farcastSheet).frame
+        // Just below the sheet's foot, over borealis, where the grown sheet
+        // will lie.
+        let below = try #require(stride(from: sheet.maxY + 10, to: grown.maxY, by: 40).lazy
+            .map { CGPoint(x: sheet.midX, y: $0) }
+            .first { model.geometry.instance(nearest: $0) == "borealis" })
+        model.show(.instance("borealis"))
+        model.look(at: below, animated: false)
+        try #require(model.camera.center == below)
+        #expect(model.currentInstanceID == "borealis")
+        let camera = model.camera
+
+        heights = tall
+        model.update(world: world)
+        #expect(try #require(model.farcastSheet).frame == grown)
+        #expect(model.camera == camera)
+        #expect(model.currentInstanceID == "atlas")
+
+        heights = Self.heights
+        model.update(world: world)
+        #expect(try #require(model.farcastSheet).frame == sheet)
+        #expect(model.camera == camera)
+        #expect(model.currentInstanceID == "borealis")
+    }
+
+    @Test("a hovered card a refresh keeps stays hovered; one a refresh takes off the sheet lifts nothing more")
+    func hoverAcrossARefresh() throws {
+        let world = try Fixtures.world()
+        let model = try Self.model(world: world)
+        model.toggleFarCast("borealis")
+        model.hoveredCard = .monitor
+        model.update(world: world)
+        #expect(model.hoveredCard == .monitor)
+
+        // borealis's Shrike gone, and its watch on FatLine with it.
+        var next = world
+        let shrike = Self.shrike
+        let instance = try #require(next.instances.firstIndex { $0.id == "borealis" })
+        let group = try #require(next.instances[instance].groups.firstIndex { $0.isSystem })
+        next.instances[instance].groups[group].apps.removeAll { $0.id == shrike }
+        next.connections.removeAll { $0.from == .app(shrike) || $0.to == .app(shrike) }
+        try next.validate()
+        model.update(world: next)
+        #expect(model.farcastSurface?.instance == "borealis")
+        #expect(model.farcastCards[.monitor] == nil)
+        #expect(model.hoveredCard == nil)
+        #expect(model.liftedLines == [])
+    }
+
+    @Test("each targeting asks for VoiceOver's focus, though the role is the one targeted before: another instance's card in that role, or the same card again; the button and a FarCast row ask for none")
+    func focusRequests() throws {
+        let model = try Self.model()
+        var asked = model.farcastFocusRequests
+        func expectAsked(_ times: Int, _ comment: Comment) {
+            #expect(model.farcastFocusRequests == asked + times, comment)
+            asked = model.farcastFocusRequests
+        }
+        // The button targets nothing.
+        model.toggleFarCast("atlas")
+        expectAsked(0, "the button")
+        // ⌘K's atlas DataSphere row, then the sealed alert: borealis's
+        // DataSphere card, the same role.
+        let row = try #require(model.search("datasphere").first { $0.target == .card("atlas/farcast-system/datasphere") })
+        model.go(to: row)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: .storage, viaAlert: false))
+        expectAsked(1, "⌘K's row")
+        let sealed = try #require(model.alerts.first { $0.id == "sealed-borealis" })
+        model.open(sealed)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true))
+        expectAsked(1, "the sealed alert, after atlas's DataSphere card")
+        // The same card again, the sheet unchanged.
+        model.open(sealed)
+        expectAsked(1, "the sealed alert again")
+        model.go(to: row)
+        model.go(to: row)
+        expectAsked(2, "the same row twice")
+        // The button's menu, and a tap on a card, twice.
+        model.openFarCast("borealis", at: .storage, viaAlert: false)
+        expectAsked(1, "the button's menu")
+        model.frameCard(.storage)
+        model.frameCard(.storage)
+        expectAsked(2, "a tap on the same card twice")
+        // A FarCast row frames the sheet, and the button closes and opens
+        // it: nothing is targeted.
+        let menu = try #require(model.search("").first { $0.target == .farcast("atlas") })
+        model.go(to: menu)
+        model.toggleFarCast("atlas")
+        model.toggleFarCast("atlas")
+        expectAsked(0, "a FarCast row and the button")
+    }
+
+    @Test("a drag lays the open sheet out again as its wall moves, from the heights measured once; a close during a drag leaves the glide back inside to the drop")
+    func dragging() throws {
+        let model = try Self.model()
+        var measured = 0
+        model.measureCard = { app in
+            measured += 1
+            return Self.heights[app.id] ?? 200
+        }
+        model.toggleFarCast("atlas")
+        #expect(measured == 4)
+        // The sheet's right edge is the content's, its top the header row's
+        // foot (§14.2).
+        func onItsWall(_ comment: Comment) throws {
+            let wall = try #require(model.geometry.territories["atlas"]).frame
+            let sheet = try #require(model.farcastSheet).frame
+            #expect(sheet.maxX == wall.maxX - Metrics.territoryInset.side, comment)
+            #expect(sheet.minY == wall.minY + Metrics.territoryInset.top, comment)
+        }
+        try onItsWall("open")
+        let before = try #require(model.geometry.territories["atlas"]).frame
+        let header = try #require(model.geometry.groups["atlas/dev"]).header.origin
+        let grab = model.camera.screen(header, in: Self.mac)
+        let point = CGPoint(x: grab.x + 10, y: grab.y + 5)
+        #expect(model.beginMove(.group("atlas/dev"), at: point))
+        var widest = before.maxX
+        for step in 1...3 {
+            model.move(.group("atlas/dev"), to: CGPoint(x: point.x + CGFloat(step) * 1000 * model.camera.scale, y: point.y))
+            widest = max(widest, try #require(model.geometry.territories["atlas"]).frame.maxX)
+            try onItsWall("move \(step)")
+        }
+        #expect(widest > before.maxX, "the drag did not widen atlas's wall")
+        model.endMove(.group("atlas/dev"))
+        try onItsWall("dropped")
+        #expect(measured == 4)
+
+        // Closed during a drag, on a card hanging past the world's foot: the
+        // camera stays until the drop, which glides it inside.
+        let held = try Self.model()
+        let onCard = try Self.onShrike(held)
+        let lab = try #require(held.geometry.groups["borealis/lab"]).header.origin
+        #expect(held.beginMove(.group("borealis/lab"), at: held.camera.screen(lab, in: Self.mac)))
+        held.closeFarCast()
+        #expect(held.farcastSurface == nil)
+        #expect(held.flight == nil && held.camera == onCard)
+        held.endMove(.group("borealis/lab"))
+        let glide = try #require(held.flight)
+        #expect(glide.path.style == .glide)
+        #expect(glide.path.to == held.bounds.clamped(onCard))
+        #expect(held.camera == held.bounds.clamped(onCard))
+    }
+
+    @Test("opening changes no geometry and no route")
+    func noGeometry() throws {
+        let model = try Self.model()
+        let geometry = model.geometry, routes = model.routes, arrangement = model.arrangement
+        for instance in ["atlas", "borealis"] {
+            model.toggleFarCast(instance)
+            #expect(model.geometry == geometry && model.routes == routes && model.arrangement == arrangement, "\(instance)")
+        }
+        model.closeFarCast()
+        #expect(model.geometry == geometry && model.routes == routes)
+    }
+
+    @Test("the title row frames the sheet at the scale its cards turn full, with the header row in view, where it fits")
+    func titleRow() throws {
+        // A large display: borealis's sheet with its header row fits at
+        // the full scale.
+        let large = CGSize(width: 2560, height: 1440)
+        let model = try Self.model(large)
+        model.toggleFarCast("borealis")
+        model.fly(to: .farcast("borealis"))
+        #expect(model.farcastSurface?.instance == "borealis")
+        #expect(abs(model.camera.scale - model.fullPanelWidth / Metrics.panel.width) < 1e-12)
+        let sheet = try #require(model.farcastSheet)
+        let header = try #require(model.geometry.territories["borealis"]).header
+        let row = CGRect(x: sheet.frame.minX, y: header.minY, width: sheet.frame.width, height: header.height)
+        let free = model.bounds.free
+        #expect(free.contains(model.camera.screen(row, in: large)))
+        #expect(free.contains(model.camera.screen(sheet.frame, in: large)))
+        // Each card is drawn full there.
+        for card in sheet.cards.values {
+            #expect(PanelLevel(width: model.camera.screen(card, in: large).width, fullWidth: model.fullPanelWidth) == .full)
+        }
+
+        // On a Mac 1440 × 900 it does not fit there, and is fitted as a
+        // group is, header row and all.
+        let mac = try Self.model()
+        mac.toggleFarCast("borealis")
+        mac.fly(to: .farcast("borealis"))
+        let frame = try #require(mac.farcastSheet).frame
+        let both = frame.union(CGRect(x: frame.minX, y: header.minY, width: frame.width, height: header.height))
+        #expect(mac.camera == mac.reach.clamped(CameraBounds.fitting(both, in: Self.mac, insets: WorldModel.regularInsets)))
+        #expect(mac.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(mac.camera.screen(both, in: Self.mac)))
+    }
+
+    @Test("⌘K opens the palette over the open sheet: presenting it keeps the sheet; Esc closes the palette first, then the sheet")
+    func palette() throws {
+        let model = try Self.model()
+        model.toggleFarCast("atlas")
+        model.isPalettePresented = true
+        #expect(model.farcastSurface?.instance == "atlas")
+        model.escape()
+        #expect(!model.isPalettePresented)
+        #expect(model.farcastSurface?.instance == "atlas")
+        model.escape()
+        #expect(model.farcastSurface == nil)
+    }
+
+    @Test("the sealed alert opens borealis's menu at DataSphere, by an alert, and flies to its card, leaving the focus as it was; Space walks the fixture: sealed, then the cost alert frames borealis and closes it, then forge is focused, then sealed again opens the menu with forge still focused")
+    func fromAnAlert() throws {
+        let sealed = WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true)
+        let model = try Self.model()
+        model.focus = "atlas/home/notes"
+        let alert = try #require(model.alerts.first)
+        #expect(alert.id == "sealed-borealis")
+        model.open(alert)
+        #expect(model.farcastSurface == sealed)
+        #expect(model.focus == "atlas/home/notes")
+        #expect(model.flight != nil)
+        let card = try #require(model.fitted(.card("borealis/farcast-system/datasphere")))
+        #expect(model.camera == model.reach.clamped(card))
+
+        let walk = try Self.model()
+        walk.openNextAlert()
+        #expect(walk.farcastSurface == sealed && walk.focus == nil)
+        walk.openNextAlert()
+        #expect(walk.farcastSurface == nil && walk.focus == nil)
+        #expect(walk.camera == walk.fitted(.instance("borealis")))
+        walk.openNextAlert()
+        #expect(walk.farcastSurface == nil && walk.focus == "atlas/dev/forge")
+        walk.openNextAlert()
+        #expect(walk.farcastSurface == sealed && walk.focus == "atlas/dev/forge")
+    }
+
+    @Test("an alert about an app, an instance or a device closes the menu as it flies")
+    func alertsElsewhere() throws {
+        var world = try Fixtures.world()
+        world.alerts.append(WorldAlert(id: "key", kind: .keeper, severity: .warning, title: "pixel-phone: leaf expired", subject: .device("pixel-phone")))
+        try world.validate()
+        let model = try Self.model(world: world)
+        for id in ["denied-forge", "cost-borealis", "key"] {
+            model.toggleFarCast("borealis")
+            model.open(try #require(model.alerts.first { $0.id == id }))
+            #expect(model.farcastSurface == nil && model.farcastSheet == nil, "\(id)")
+            #expect(model.flight != nil, "\(id)")
+        }
+    }
+
+    @Test("focusing a component opens its card instead, and focus stays")
+    func focusingAComponent() throws {
+        let model = try Self.model()
+        model.focus(on: "atlas/home/notes")
+        model.focus(on: "atlas/farcast-system/fatline")
+        #expect(model.focus == "atlas/home/notes")
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: .boundary, viaAlert: false))
+        let card = try #require(model.fitted(.card("atlas/farcast-system/fatline")))
+        #expect(model.camera == model.reach.clamped(card))
+    }
+
+    @Test("⌘K: empty, the applications and one FarCast row per instance, the applications cut to leave the FarCast rows room in the palette's eight; 'datasphere' and 'kernel' find their cards; choosing one opens its card; any other row closes the menu")
+    func palettesRows() throws {
+        let model = try Self.model()
+        let empty = model.search("")
+        let apps = model.world.instances.flatMap(\.groups).filter { !$0.isSystem }.flatMap(\.apps).map(\.id)
+        // The fixture has eight applications: all of them would fill the
+        // palette.
+        try #require(apps.count >= WorldModel.paletteRows)
+        #expect(empty.count == WorldModel.paletteRows)
+        #expect(empty.dropLast(2).map(\.target) == apps.prefix(WorldModel.paletteRows - 2).map(WorldModel.Target.app))
+        let menus = empty.suffix(2)
+        #expect(menus.map(\.target) == [.farcast("atlas"), .farcast("borealis")])
+        #expect(menus.map(\.title) == ["FarCast", "FarCast"])
+        #expect(menus.map(\.detail) == ["atlas · 4 of 4 running", "borealis · storage sealed"])
+        #expect(menus.allSatisfy { $0.symbol == "gearshape.2.fill" })
+
+        let storage = model.search("datasphere")
+        #expect(storage.map(\.target) == [.card("atlas/farcast-system/datasphere"), .card("borealis/farcast-system/datasphere")])
+        #expect(storage.map(\.title) == ["DataSphere", "DataSphere"])
+        #expect(storage.last?.detail == "borealis · FarCast · storage and keys · storage sealed")
+        #expect(storage.allSatisfy { $0.symbol == "cylinder.split.1x2" })
+        #expect(model.search("kernel").map(\.target) == [.card("atlas/farcast-system/technocore"), .card("borealis/farcast-system/technocore")])
+        // Typed, no more than the palette draws either: "farcast" finds two
+        // FarCast rows and eight cards.
+        #expect(model.search("farcast").count == WorldModel.paletteRows)
+
+        model.isPalettePresented = true
+        model.go(to: try #require(storage.last))
+        #expect(!model.isPalettePresented)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: false))
+        model.go(to: try #require(menus.first))
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: nil, viaAlert: false))
+        #expect(model.camera == model.reach.clamped(try #require(model.fitted(.farcast("atlas")))))
+        model.go(to: try #require(model.search("photos").first))
+        #expect(model.farcastSurface == nil && model.focus == "atlas/home/photos")
+        model.go(to: try #require(menus.last))
+        model.go(to: try #require(model.search("atlas").first { $0.target == .instance("atlas") }))
+        #expect(model.farcastSurface == nil)
+    }
+
+    @Test("a card's lines are lifted and the rest dimmed while it is targeted; TechnoCore lifts none and outlines its stopped apps; on close the focus's emphasis is back")
+    func liftedLines() throws {
+        let model = try Self.model()
+        model.focus = "atlas/home/notes"
+        #expect(model.liftedLines == nil && model.liftedApps.isEmpty)
+        model.toggleFarCast("borealis")
+        // Open, with no card targeted: every line as it is.
+        #expect(model.liftedLines == [])
+        let glance = try #require(model.glances["borealis"])
+        let borealis = model.world.connections.filter { model.index.instanceID(of: $0) == "borealis" }
+
+        model.frameCard(.boundary)
+        let lifted = try #require(model.liftedLines)
+        #expect(lifted == Set(borealis.filter { [.tunnel, .keeper, .egress].contains($0.kind) }.map(\.id)))
+        #expect(!lifted.isEmpty)
+        for connection in model.world.connections {
+            #expect(Emphasis(connection, lifting: lifted) == (lifted.contains(connection.id) ? .lifted : .dimmed), "\(connection.id)")
+        }
+        #expect(model.liftedApps.isEmpty)
+        // A hovered card lifts its own lines over the targeted card's.
+        model.hoveredCard = .storage
+        #expect(model.liftedLines == glance.lifted(.storage).lines)
+        #expect(model.liftedLines == Set(borealis.filter { $0.kind == .keeper }.map(\.id)))
+        model.hoveredCard = nil
+
+        model.frameCard(.kernel)
+        #expect(model.liftedLines == [])
+        #expect(model.liftedApps == ["borealis/lab/renderer"])
+        for connection in model.world.connections {
+            #expect(Emphasis(connection, lifting: []) == .normal)
+        }
+
+        model.closeFarCast()
+        #expect(model.liftedLines == nil && model.liftedApps.isEmpty)
+        #expect(model.focus == "atlas/home/notes")
+    }
+
+    @Test("a link closes the menu and focuses its app, or frames its device; a link that names neither does nothing")
+    func links() throws {
+        let model = try Self.model()
+        model.toggleFarCast("atlas")
+        let storage = try #require(model.farcastCards[.storage])
+        let notes = try #require(storage.links.first { $0.name == "notes" })
+        #expect(model.follow(notes.url))
+        #expect(model.farcastSurface == nil && model.farcastSheet == nil)
+        #expect(model.focus == "atlas/home/notes")
+        #expect(model.camera == model.reach.clamped(try #require(model.fitted(.app("atlas/home/notes")))))
+
+        model.toggleFarCast("atlas")
+        let keeper = try #require(storage.links.first { $0.name == "ubuntu-vm" })
+        #expect(model.follow(keeper.url))
+        #expect(model.farcastSurface == nil && model.farcastSheet == nil)
+        #expect(model.camera == model.reach.clamped(try #require(model.fitted(.device("ubuntu-vm")))))
+
+        // Not a link a note makes, or one to nothing in the world: the menu
+        // stays open and the camera where it is.
+        model.toggleFarCast("atlas")
+        let camera = model.camera
+        for text in ["https://example.test/atlas", "farsight://host/github.com", "farsight://app/atlas/home/gone", "farsight://device/gone"] {
+            #expect(!model.follow(try #require(URL(string: text))), "\(text)")
+        }
+        #expect(model.farcastSurface?.instance == "atlas" && model.camera == camera)
+    }
+
+    @Test("the strip's FarCast chip toggles the menu of the instance in view, tinted by its worst problem and in focus blue while open, and the strip lists no FarCast group")
+    func strip() throws {
+        let model = try Self.model()
+        let palette = Palette.standard
+        model.show(.instance("borealis"))
+        #expect(model.currentInstanceID == "borealis")
+        #expect(AppStrip.groups(model).map(\.id) == ["borealis/lab"])
+        let borealis = try #require(model.glances["borealis"])
+        #expect(AppStrip.farcastTint(borealis, isOpen: false, palette: palette) == palette.critical.opacity(0.4))
+        let camera = model.camera
+        AppStrip.toggleFarCast(model)
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: nil, viaAlert: false))
+        #expect(model.camera == camera && model.flight == nil)
+        #expect(AppStrip.farcastTint(borealis, isOpen: true, palette: palette) == palette.focus.opacity(0.55))
+        AppStrip.toggleFarCast(model)
+        #expect(model.farcastSurface == nil)
+
+        model.show(.instance("atlas"))
+        #expect(model.currentInstanceID == "atlas")
+        let groups = try #require(model.world.instances.first { $0.id == "atlas" }).groups
+        #expect(AppStrip.groups(model).map(\.id) == groups.filter { !$0.isSystem }.map(\.id))
+        #expect(groups.contains(where: \.isSystem) && !AppStrip.groups(model).contains(where: \.isSystem))
+        // atlas's FarCast has no problem ranked 1 to 5: no tint.
+        let atlas = try #require(model.glances["atlas"])
+        #expect(AppStrip.farcastTint(atlas, isOpen: false, palette: palette) == nil)
+        AppStrip.toggleFarCast(model)
+        #expect(model.farcastSurface?.instance == "atlas")
+    }
+
+    @Test("an app wholly under the open sheet is not live")
+    func underTheSheet() throws {
+        let model = try Self.model()
+        model.toggleFarCast("atlas")
+        let sheet = try #require(model.farcastSheet).frame
+        model.closeFarCast()
+        let under = try #require(model.geometry.apps.keys.sorted().first { id in
+            guard let app = model.index.apps[id], app.state == .running, !app.isIllustrative,
+                  let rect = model.geometry.apps[id] else { return false }
+            return sheet.contains(rect)
+        }, "no running app wholly under atlas's sheet")
+        model.show(.app(under))
+        #expect(model.liveApps(at: model.camera).contains(under))
+        model.toggleFarCast("atlas")
+        #expect(!model.liveApps(at: model.camera).contains(under))
+        model.closeFarCast()
+        #expect(model.liveApps(at: model.camera).contains(under))
     }
 }

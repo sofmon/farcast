@@ -31,13 +31,19 @@ public final class WorldModel {
     private(set) var alertByDevice: [String: WorldAlert] = [:]
     /// Instances the operator has a tunnel into.
     private(set) var tunnelled: Set<String> = []
+    /// Each instance's FarCast button as values (`SystemGlance`): its dots,
+    /// its ranked signals, and what each of its cards lifts.
+    private(set) var glances: [String: SystemGlance] = [:]
 
     /// Where the camera rests — or will rest, once a flight lands. Only
-    /// `place(_:)` sets it, always inside `bounds`.
+    /// `place(_:)` sets it, always inside `reach`: the world's bounds, and
+    /// the open FarCast sheet's frame.
     public private(set) var camera = Camera(center: .zero, scale: 0.05)
-    /// The instance the camera is over, or nearest to. Stored, and changed
-    /// only when that changes, so the HUD does not redraw on every frame of a
-    /// pan.
+    /// The instance the camera is over, or nearest to: while FarCast's
+    /// menu is open and the camera's centre is on its sheet, the sheet's,
+    /// so F over a sheet hanging over the next instance closes it. Stored,
+    /// and changed only when that changes, so the HUD does not redraw on
+    /// every frame of a pan.
     private(set) var currentInstanceID: String?
     private(set) var flight: Flight?
     public private(set) var viewport: CGSize = .zero
@@ -45,16 +51,75 @@ public final class WorldModel {
     private(set) var hudInsets = WorldModel.regularInsets
 
     /// The app the operator is looking at: its connections are lifted, every
-    /// other line dims.
+    /// other line dims, unless FarCast's menu is open (`liftedLines`).
+    /// `focus(on:)` never focuses one of FarCast's components.
     public var focus: String?
     public var filter: ConnectionFilter = .all
     var isPalettePresented = false
 
+    /// FarCast's menu on the map (the spec's §14.7): whose sheet of cards
+    /// is open, at which card, and whether an alert targeted it. One is
+    /// open at a time; nil when none is.
+    public private(set) var farcastSurface: FarCastOpen?
+    /// The open sheet, laid out over its instance in world units. Nothing
+    /// else on the map knows it is there: the geometry and the routes are
+    /// the same with it open or closed.
+    public private(set) var farcastSheet: FarCastSheet?
+    /// What the open sheet's cards say, without colour, worked out when it
+    /// is laid out.
+    private(set) var farcastCards: [SystemRole: FarCastCardText] = [:]
+    /// The card a pointer is over, as FarCast's sheet layer reads it from
+    /// where the pointer and the cards are (`hover(_:)`,
+    /// `FarCastSheetLayer.hovered`). Cleared when its card is no longer on
+    /// the sheet, and with the sheet.
+    var hoveredCard: SystemRole?
+    /// Where the pointer is during a drag that pans the map, in the map's
+    /// points (`MapSpace`); nil when no such drag is going on. FarCast's
+    /// sheet layer follows it, since a drag carries the pointer with the
+    /// map and may get no hover on its way.
+    var panPointer: CGPoint?
+    /// Counts each time a card is targeted, by an alert, ⌘K, the button's
+    /// menu or a tap (`openFarCast`, `frameCard`), so VoiceOver's focus is
+    /// moved to it (`FarCastSheetLayer`; not yet checked with VoiceOver
+    /// running) though its role is the one targeted before: on another
+    /// instance's sheet, or the same card again. Opening the sheet by its
+    /// button targets nothing, and leaves it as it is.
+    private(set) var farcastFocusRequests = 0
+    /// Measures a card's reference height, in layout points. Nil measures
+    /// it as the card is drawn (`FarCastCard.referenceHeight`); tests set
+    /// it, so their numbers are the spec's.
+    @ObservationIgnored var measureCard: ((Application) -> CGFloat)?
+    /// The open sheet's reference heights, by app id: measured once while
+    /// it is open, and again for each new world.
+    @ObservationIgnored private var cardHeights: [String: CGFloat] = [:]
+
     /// Where the HUD's pieces are, in global coordinates, so a scroll over one
-    /// is left to it. Not observed: nothing redraws when they move.
-    @ObservationIgnored var hudRegions: [String: CGRect] = [:]
+    /// is left to it. Not observed: nothing redraws when they move, but the
+    /// header row (`headerRowHUD`).
+    @ObservationIgnored var hudRegions: [String: CGRect] = [:] {
+        didSet { noteHeaderRowHUD() }
+    }
     /// Where the map's viewport is, in global coordinates.
-    @ObservationIgnored var viewportFrame: CGRect = .zero
+    @ObservationIgnored var viewportFrame: CGRect = .zero {
+        didSet { noteHeaderRowHUD() }
+    }
+
+    /// The HUD's pieces an instance's header row stops short of
+    /// (`TerritoryLabel.visible`), in the viewport's coordinates: World and
+    /// Jump, Refresh, and a listing problem. Observed, and changed only when
+    /// one of them appears, moves or goes, or the viewport moves, so the map
+    /// redraws then, though its camera rests, and on no frame of a pan.
+    private(set) var headerRowHUD: [CGRect] = []
+
+    /// The `hudRegions` names `headerRowHUD` holds.
+    static let headerRowRegions = ["top buttons", "refresh", "listing problem"]
+
+    /// Stores `headerRowHUD` from `hudRegions`, when it changed.
+    private func noteHeaderRowHUD() {
+        let regions = Self.headerRowRegions.compactMap { hudRegions[$0] }
+            .map { $0.offsetBy(dx: -viewportFrame.minX, dy: -viewportFrame.minY) }
+        if regions != headerRowHUD { headerRowHUD = regions }
+    }
 
     /// Where this world's source keeps its arrangement: one store per
     /// source, so a live instance named like a fixture instance never
@@ -103,6 +168,21 @@ public final class WorldModel {
         case group(String)
         case app(String)
         case device(String)
+        /// A FarCast component's card on its instance's open sheet, by the
+        /// component's app id.
+        case card(String)
+        /// An instance's open FarCast sheet, with the header row over it.
+        case farcast(String)
+    }
+
+    /// Which FarCast menu is open, and at which card.
+    public struct FarCastOpen: Equatable, Sendable {
+        public let instance: String
+        /// The card it was opened at, or a tap framed; nil for none.
+        public var target: SystemRole?
+        /// Whether an alert targeted the card, which then carries the
+        /// alert's ring.
+        public var viaAlert: Bool
     }
 
     /// What the operator can drag on the map.
@@ -134,11 +214,14 @@ public final class WorldModel {
     /// What the operator arranged stays where it is, and what is new is
     /// placed around it. When the source changes, the arrangement is the new
     /// source's own, never the old one's completed into it. Focus on an app
-    /// that is gone is dropped, and a drag on something that is gone is put
-    /// back. The camera stays, except that the first world with anything in
-    /// it is framed, a change of source flies to the whole world, and a
-    /// camera the new world's bounds leave outside is brought inside; while
-    /// something is being dragged, only once it is dropped.
+    /// that is gone, or on one of FarCast's components, is dropped, and a
+    /// drag on something that is gone is put back. An open FarCast menu is
+    /// measured and laid out again, keeping its target by role, or closed
+    /// if its instance is gone. The camera stays, except that the first
+    /// world with anything in it is framed, a change of source flies to the
+    /// whole world, and a camera the new world's bounds leave outside is
+    /// brought inside; while something is being dragged, only once it is
+    /// dropped.
     public func update(world new: World) {
         let sourceChanged = new.source != world.source
         let newIndex = WorldIndex(new)
@@ -163,9 +246,18 @@ public final class WorldModel {
         }
         world = new
         index = newIndex
-        if let focus, index.apps[focus] == nil { self.focus = nil }
+        if let focus, index.apps[focus] == nil || index.apps[focus]?.system != nil { self.focus = nil }
         rebuild()
         derive()
+        if let surface = farcastSurface {
+            if index.instances[surface.instance] == nil {
+                closeFarCast()
+            } else {
+                cardHeights = [:]
+                writeCards()
+                if let hovered = hoveredCard, farcastCards[hovered] == nil { hoveredCard = nil }
+            }
+        }
         if !hasFramed, fitted(.world) != nil {
             hasFramed = true
             show(.world)
@@ -192,6 +284,10 @@ public final class WorldModel {
             case .device(let id): if alertByDevice[id] == nil { alertByDevice[id] = alert }
             }
         }
+        glances = [:]
+        for instance in world.instances {
+            glances[instance.id] = SystemGlance(instanceID: instance.id, world: world, index: index)
+        }
         tunnelled = Set(world.connections.filter { line in
             guard line.kind == .tunnel, line.evidence == .observed, !line.isStale,
                   case .device(let id) = line.from, index.devices[id]?.role == .operator else { return false }
@@ -211,31 +307,57 @@ public final class WorldModel {
 
     // MARK: - The camera
 
-    /// How far the camera may go on this screen: its zoom-out and pan
-    /// limits, from the world's bounds, the viewport and the HUD.
+    /// The camera's limits from the world alone: its zoom-out and pan
+    /// limits, from the world's bounds, the viewport and the HUD. While
+    /// FarCast's menu is open, the camera may go as far as `reach`.
     var bounds: CameraBounds {
         CameraBounds(world: geometry.bounds, viewport: viewport, insets: hudInsets)
     }
 
-    /// Sets where the camera rests, brought inside `bounds`: a pan or a
+    /// How far the camera may go now: `bounds`, joined, while FarCast's
+    /// menu is open, with its sheet's frame, so a card hanging past the
+    /// world's foot can be framed and panned to (the spec's §14.7). The
+    /// wallpaper's parallax and depth, Esc's levels and the whole world's
+    /// fit keep `bounds`, so opening the menu moves none of them.
+    var reach: CameraBounds {
+        guard let sheet = farcastSheet else { return bounds }
+        return CameraBounds(world: geometry.bounds.union(sheet.frame), viewport: viewport, insets: hudInsets)
+    }
+
+    /// How the wallpaper moves at `camera` (`WallpaperLayers`): its parallax
+    /// and its depth, from `bounds`, never `reach`, so FarCast's menu
+    /// opening or closing moves neither.
+    func wallpaperMotion(at camera: Camera) -> (parallax: CGVector, depth: CGFloat) {
+        let bounds = bounds
+        return (bounds.parallax(for: camera), bounds.depth(for: camera))
+    }
+
+    /// Sets where the camera rests, brought inside `reach`: a pan or a
     /// scroll past a limit stops at it.
     private func place(_ camera: Camera) {
-        let camera = bounds.clamped(camera)
+        let camera = reach.clamped(camera)
         self.camera = camera
         cameraEpoch += 1
-        let current = geometry.instance(nearest: camera.center)
+        noteCurrentInstance()
+    }
+
+    /// Stores the instance the camera is over (`currentInstanceID`).
+    private func noteCurrentInstance() {
+        let centre = camera.center
+        let current = farcastSheet.flatMap { $0.frame.contains(centre) ? $0.instance : nil }
+            ?? geometry.instance(nearest: centre)
         if current != currentInstanceID { currentInstanceID = current }
     }
 
-    /// Brings the camera back inside `bounds` after they changed under it: a
-    /// new viewport, a new HUD, a new world or arrangement. A camera already
-    /// inside is left alone, so nothing moves and no gesture is cut into.
-    /// A flight under way is sent on, in its own style, from where it has
-    /// got to, to its goal brought inside, so it still lands where the
-    /// camera rests. Otherwise the camera is put there at once, or, when
-    /// `gliding`, glides there.
+    /// Brings the camera back inside `reach` after it changed under it: a
+    /// new viewport, a new HUD, a new world or arrangement, FarCast's menu
+    /// closing. A camera already inside is left alone, so nothing moves and
+    /// no gesture is cut into. A flight under way is sent on, in its own
+    /// style, from where it has got to, to its goal brought inside, so it
+    /// still lands where the camera rests. Otherwise the camera is put
+    /// there at once, or, when `gliding`, glides there.
     private func keepInBounds(gliding: Bool = false) {
-        let inside = bounds.clamped(camera)
+        let inside = reach.clamped(camera)
         guard inside != camera else { return }
         if let flight {
             fly(to: inside, style: flight.path.style)
@@ -290,10 +412,9 @@ public final class WorldModel {
     /// glance: a panel is never drawn whole where its figures would be cut.
     var fullPanelWidth: CGFloat { max(min(320, focusedPanelWidth * 0.95), Self.leastFullPanelWidth) }
 
-    /// The narrowest a panel is drawn whole, anywhere: a phone on its side.
-    /// At this width the tightest arrangement of FarCast's own surfaces
-    /// keeps every figure whole and leaves the notes their least
-    /// (`PanelWordingTests.figuresFit`).
+    /// The narrowest a panel or a FarCast card is drawn full, anywhere: a
+    /// phone on its side. A card turns full there at k = 280/320 = 0.875,
+    /// where the fit guard (`FarCastCardTests`) holds it whole.
     static let leastFullPanelWidth: CGFloat = 280
 
     func frame(of target: Target) -> CGRect? {
@@ -303,30 +424,101 @@ public final class WorldModel {
         case .group(let id): geometry.groups[id]?.frame
         case .app(let id): geometry.apps[id]
         case .device(let id): geometry.devices[id]
+        case .card(let id): cardFrame(id)
+        case .farcast(let id): farcastSheet.flatMap { $0.instance == id ? $0.frame : nil }
         }
+    }
+
+    /// A component's card on the open sheet; nil where its instance's sheet
+    /// is not the one open.
+    private func cardFrame(_ appID: String) -> CGRect? {
+        guard let sheet = farcastSheet, let role = index.apps[appID]?.system,
+              index.instanceID(ofApp: appID) == sheet.instance else { return nil }
+        return sheet.cards[role]
     }
 
     /// The camera that shows `target`: an app as large as the screen
-    /// allows, up to its own size; anything else the way the whole world is
-    /// shown (`CameraBounds.fitting`). On any screen with room for the fit's
-    /// margin each one is inside `bounds`: what it shows lies inside the
-    /// world, drawn at least as large as the whole world is.
+    /// allows, up to its own size; a FarCast card (`cardView`) and an open
+    /// sheet (`sheetView`) by their own rules; anything else the way the
+    /// whole world is shown (`CameraBounds.fitting`). On any screen with
+    /// room for the fit's margin each but a card and a sheet is inside
+    /// `bounds`: what it shows lies inside the world, drawn at least as
+    /// large as the whole world is. A card and a sheet are inside `reach`.
     func fitted(_ target: Target) -> Camera? {
         guard let rect = frame(of: target), viewport.width > 0, viewport.height > 0 else { return nil }
-        if case .app = target {
+        switch target {
+        case .app:
             return Camera.fitting(rect, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
+        case .card:
+            return cardView(rect)
+        case .farcast(let id):
+            return sheetView(rect, instance: id)
+        case .world, .instance, .group, .device:
+            return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
         }
-        return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
     }
 
-    /// Flies the camera to `target`.
+    /// A card's camera (the spec's §14.7): the whole card, fitted as an app
+    /// is, where that draws it at least `fullPanelWidth` wide. Otherwise
+    /// its head: the card as wide as the free area less 12 points a side,
+    /// up to its own size, centred across it, its top 12 points under the
+    /// free area's top; the rest lies below, for the operator to pan down
+    /// to. Where even that is narrower than `fullPanelWidth`, the card
+    /// stays a glance, as a focused app does.
+    private func cardView(_ card: CGRect) -> Camera {
+        let whole = Camera.fitting(card, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
+        if card.width * whole.scale >= fullPanelWidth { return whole }
+        let free = bounds.free
+        let scale = Camera(center: .zero, scale: min(1, (free.width - 24) / max(card.width, 1))).scale
+        return Camera(
+            center: CGPoint(
+                x: card.midX - (free.midX - viewport.width / 2) / scale,
+                y: card.minY - (free.minY + 12 - viewport.height / 2) / scale
+            ),
+            scale: scale
+        )
+    }
+
+    /// An open sheet's camera, from its title row (the spec's §14.7): the
+    /// sheet with its instance's header row over it, centred in the free
+    /// area at the scale its cards turn full, where that fits the free area
+    /// less 12 points a side; otherwise fitted as a group is.
+    private func sheetView(_ sheet: CGRect, instance: String) -> Camera? {
+        guard let header = geometry.territories[instance]?.header else { return nil }
+        let rect = sheet.union(CGRect(x: sheet.minX, y: header.minY, width: sheet.width, height: header.height))
+        let free = bounds.free
+        // A hair over, where the division rounds down, so no card is drawn
+        // a glance at the scale that turns it full.
+        var full = fullPanelWidth / Metrics.panel.width
+        if Metrics.panel.width * full < fullPanelWidth { full = full.nextUp }
+        guard rect.width * full <= free.width - 24, rect.height * full <= free.height - 24 else {
+            return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
+        }
+        return Camera(
+            center: CGPoint(
+                x: rect.midX - (free.midX - viewport.width / 2) / full,
+                y: rect.midY - (free.midY - viewport.height / 2) / full
+            ),
+            scale: full
+        )
+    }
+
+    /// Flies the camera to `target`. A flight to a place by name, an app,
+    /// a repo, an instance, a device or the whole world, closes FarCast's
+    /// menu first, so what the camera flies to is never under it; one to a
+    /// card or a sheet keeps it.
     public func fly(to target: Target) {
+        switch target {
+        case .card, .farcast: break
+        case .world, .instance, .group, .app, .device: closeFarCast()
+        }
         guard let goal = fitted(target) else { return }
         fly(to: goal, style: .arc)
         sent = (target, camera)
     }
 
-    /// Puts the camera on `target` at once, without flying.
+    /// Puts the camera on `target` at once, without flying. It never closes
+    /// FarCast's menu.
     public func show(_ target: Target) {
         guard let goal = fitted(target) else { return }
         flight = nil
@@ -334,14 +526,14 @@ public final class WorldModel {
         sent = (target, camera)
     }
 
-    /// Flies to `goal` brought inside `bounds`, so a flight lands where the
-    /// camera rests. Its frames on the way are not held to the bounds: an
-    /// arc may zoom out past the limit for a moment.
+    /// Flies to `goal` brought inside `reach`, so a flight lands where the
+    /// camera rests. Its frames on the way are not held to the limits: an
+    /// arc may zoom out past them for a moment.
     private func fly(to goal: Camera, style: CameraFlight.Style) {
         // A flight ends a drag where it stands: the map is about to move out
         // from under a pointer that is holding still.
         if let active = activeMove { endMove(active.item) }
-        let goal = bounds.clamped(goal)
+        let goal = reach.clamped(goal)
         let now = Date()
         let path = CameraFlight(from: camera(at: now), to: goal, viewport: viewport, style: style)
         place(goal)
@@ -431,7 +623,7 @@ public final class WorldModel {
             zoomAnchor = (camera, point, cameraEpoch)
         }
         if let anchor = zoomAnchor {
-            place(bounds.zoomed(anchor.camera, by: magnification, keeping: anchor.point))
+            place(reach.zoomed(anchor.camera, by: magnification, keeping: anchor.point))
             zoomAnchor?.epoch = cameraEpoch
         }
     }
@@ -452,7 +644,7 @@ public final class WorldModel {
         if momentum, flight != nil { return true }
         land()
         if zoom || !precise {
-            place(bounds.zoomed(camera, by: pow(precise ? 1.006 : 1.1, delta.height), keeping: point))
+            place(reach.zoomed(camera, by: pow(precise ? 1.006 : 1.1, delta.height), keeping: point))
         } else {
             place(camera.panned(by: delta))
         }
@@ -461,7 +653,7 @@ public final class WorldModel {
 
     /// One step in or out, animated, about `point`.
     func zoomStep(_ factor: CGFloat, at point: CGPoint) {
-        fly(to: bounds.zoomed(camera(at: Date()), by: factor, keeping: point), style: .glide)
+        fly(to: reach.zoomed(camera(at: Date()), by: factor, keeping: point), style: .glide)
     }
 
     /// Centres the camera on a world point: what the minimap does.
@@ -476,12 +668,14 @@ public final class WorldModel {
     }
 
     /// The running apps that would show live at `camera`. Only web tiles
-    /// are budgeted: FarCast's own surfaces are native, and an illustrative
-    /// app has no UI to run.
+    /// are budgeted: FarCast's components have no panel, and an
+    /// illustrative app has no UI to run. An app wholly under the open
+    /// FarCast sheet is not live: nothing of it shows.
     func liveApps(at camera: Camera) -> Set<String> {
-        let running = geometry.apps.filter { id, _ in
+        let sheet = farcastSheet?.frame
+        let running = geometry.apps.filter { id, rect in
             guard let app = index.apps[id], app.state == .running, !app.isIllustrative,
-                  let group = index.groupOfApp[id], index.groups[group]?.isSystem == false else { return false }
+                  sheet?.contains(rect) != true else { return false }
             return true
         }
         return LiveBudget.live(
@@ -495,7 +689,11 @@ public final class WorldModel {
 
     // MARK: - Focus and alerts
 
+    /// Focuses an app and flies to it, which closes FarCast's menu. A
+    /// component is never focused: its card is opened on its instance's
+    /// sheet instead, and the focus stays as it was.
     public func focus(on appID: String) {
+        if openCard(appID, viaAlert: false) { return }
         focus = appID
         fly(to: .app(appID))
     }
@@ -504,7 +702,15 @@ public final class WorldModel {
         focus = nil
     }
 
-    /// Esc: with the palette open, closes it and does nothing else. Otherwise
+    /// A tap on bare map: nothing stays focused, and FarCast's menu closes.
+    func tapGround() {
+        clearFocus()
+        closeFarCast()
+    }
+
+    /// Esc: with the palette open, closes it and does nothing else. Then,
+    /// with FarCast's menu open, closes it and does nothing else, but for
+    /// gliding a camera left past the world's foot back inside. Otherwise
     /// it goes out one level, and nothing stays focused: from an app to its
     /// repo, then to its instance, then to the whole world, skipping a level
     /// the screen already shows whole. A drag under way ends first, where it
@@ -517,15 +723,21 @@ public final class WorldModel {
             isPalettePresented = false
             return
         }
+        if farcastSurface != nil {
+            closeFarCast()
+            return
+        }
         if let active = activeMove { endMove(active.item) }
         let level = escapeLevel()
         focus = nil
         fly(to: level)
     }
 
-    /// Where Esc goes. The levels form a ladder: the focused app, if there
-    /// is one, then `outerLevels()`, the whole world last. Two scales are the
-    /// same here to a part in a billion (`sameScale`).
+    /// Where Esc goes once neither the palette nor FarCast's menu is open.
+    /// The levels form a ladder: the focused app, if there is one, then
+    /// `outerLevels()`, the whole world last. A card and a sheet are never
+    /// on it. Two scales are the same here to a part in a billion
+    /// (`sameScale`).
     ///
     /// The camera is at a level where it rests at the level's own view
     /// (`view(of:)`), and where it rests where it was sent to the level
@@ -612,12 +824,16 @@ public final class WorldModel {
         return bounds.free.insetBy(dx: -2, dy: -2).contains(camera.screen(frame, in: viewport))
     }
 
-    /// Opens what an alert is about: an app is focused; an instance or a
-    /// device is framed, and nothing stays focused.
+    /// Opens what an alert is about: a component's card is opened on its
+    /// instance's sheet, ringed in the alert's colour, and the focus stays
+    /// as it was; any other app is focused; an instance or a device is
+    /// framed, and nothing stays focused. All but a component's close
+    /// FarCast's menu as they fly.
     func open(_ alert: WorldAlert) {
         alertCursor = alert.id
         switch alert.subject {
         case .app(let id):
+            if openCard(id, viaAlert: true) { return }
             focus(on: id)
         case .instance(let id):
             focus = nil
@@ -756,14 +972,179 @@ public final class WorldModel {
         }
     }
 
-    /// Where everything is drawn, again. It leaves the camera where it is:
-    /// each caller keeps the camera inside the new bounds, except a drag's
+    /// Where everything is drawn, again, the open FarCast sheet with it,
+    /// so it follows its wall. It leaves the camera where it is: each
+    /// caller keeps the camera inside the new bounds, except a drag's
     /// moves, which leave that to the drop (`endMove`).
     private func rebuild() {
         geometry = WorldGeometry(world: world, index: index, arrangement: arrangement)
         routes = Router.routes(world: world, index: index, geometry: geometry)
-        let current = geometry.instance(nearest: camera.center)
-        if current != currentInstanceID { currentInstanceID = current }
+        placeSheet()
+        noteCurrentInstance()
+    }
+
+    // MARK: - FarCast's menu on the map
+
+    /// The button, F and the strip's chip: opens `instance`'s menu, closing
+    /// any other, or closes it. The camera stays.
+    public func toggleFarCast(_ instance: String) {
+        if farcastSurface?.instance == instance {
+            closeFarCast()
+        } else {
+            openSheet(FarCastOpen(instance: instance, target: nil, viaAlert: false))
+        }
+    }
+
+    /// Opens `instance`'s menu, closing any other, targeted at `role`'s
+    /// card, and flies to that card. An alert's (`viaAlert`) gives the card
+    /// the alert's ring.
+    func openFarCast(_ instance: String, at role: SystemRole?, viaAlert: Bool) {
+        openSheet(FarCastOpen(instance: instance, target: role, viaAlert: viaAlert))
+        guard farcastSurface?.instance == instance, let role, let id = farcastCards[role]?.appID else { return }
+        farcastFocusRequests += 1
+        fly(to: .card(id))
+    }
+
+    /// Opens the card of the component `appID` on its instance's sheet
+    /// (`openFarCast`). False, and nothing done, for an app that is not one
+    /// of FarCast's components.
+    @discardableResult
+    private func openCard(_ appID: String, viaAlert: Bool) -> Bool {
+        guard let role = index.apps[appID]?.system, let instance = index.instanceID(ofApp: appID) else { return false }
+        openFarCast(instance, at: role, viaAlert: viaAlert)
+        return true
+    }
+
+    /// The lines the open sheet's card lifts on the map (the spec's §4.7):
+    /// the hovered card's, else the targeted card's. Every other line dims.
+    /// Empty, which leaves every line as it is, while no card is hovered or
+    /// targeted, or for a card that lifts none. Nil while the menu is
+    /// closed, when the focus's emphasis holds.
+    var liftedLines: Set<String>? {
+        guard let surface = farcastSurface else { return nil }
+        guard let role = hoveredCard ?? surface.target else { return [] }
+        return glances[surface.instance]?.lifted(role).lines ?? []
+    }
+
+    /// The apps the open sheet's hovered or targeted card outlines in
+    /// stopped grey: TechnoCore's, its instance's stopped applications.
+    var liftedApps: Set<String> {
+        guard let surface = farcastSurface, let role = hoveredCard ?? surface.target else { return [] }
+        return glances[surface.instance]?.lifted(role).apps ?? []
+    }
+
+    /// Sets the card a pointer is over (`FarCastSheetLayer.hovered`): only
+    /// to a card on the open sheet, nil otherwise, and only where that
+    /// differs from the one set, so a pointer moving over one card, or a
+    /// sheet moving under a still one, writes nothing.
+    func hover(_ role: SystemRole?) {
+        let role = role.flatMap { farcastCards[$0] == nil ? nil : $0 }
+        if hoveredCard != role { hoveredCard = role }
+    }
+
+    /// A tap on a card at marker or glance level: targets it, not by an
+    /// alert, and flies to it.
+    func frameCard(_ role: SystemRole) {
+        guard var surface = farcastSurface, let id = farcastCards[role]?.appID else { return }
+        surface.target = role
+        surface.viaAlert = false
+        farcastSurface = surface
+        farcastFocusRequests += 1
+        fly(to: .card(id))
+    }
+
+    /// A link in a FarCast card's notes, or its "Show <name>" (the spec's
+    /// §14.8): closes the menu, then focuses the app it names, or frames
+    /// the device. False, and nothing done, for a URL that names neither
+    /// (`SystemSummary.target(of:)`) or names something not in the world.
+    @discardableResult
+    func follow(_ url: URL) -> Bool {
+        guard let (kind, id) = SystemSummary.target(of: url) else { return false }
+        if kind == "app" {
+            guard index.apps[id] != nil else { return false }
+            closeFarCast()
+            focus(on: id)
+        } else {
+            guard index.devices[id] != nil else { return false }
+            closeFarCast()
+            fly(to: .device(id))
+        }
+        return true
+    }
+
+    /// A card's height at unit 1, in layout points, as it was measured when
+    /// the open sheet was laid out; nil for a card it does not hold.
+    func cardReference(_ role: SystemRole) -> CGFloat? {
+        farcastCards[role].flatMap { cardHeights[$0.appID] }
+    }
+
+    /// Closes the menu, its target and its hover with it. A camera that was
+    /// on the part of the sheet hanging past the world glides back inside
+    /// the world's bounds: the one camera move a close makes. During a
+    /// drag, the drop does that.
+    func closeFarCast() {
+        guard farcastSurface != nil else { return }
+        farcastSurface = nil
+        farcastSheet = nil
+        farcastCards = [:]
+        hoveredCard = nil
+        cardHeights = [:]
+        noteCurrentInstance()
+        if activeMove == nil { keepInBounds(gliding: true) }
+    }
+
+    /// Opens `surface`, closing any other; the camera stays, but for a
+    /// camera on another instance's sheet, which glides inside the new
+    /// reach.
+    private func openSheet(_ surface: FarCastOpen) {
+        guard index.instances[surface.instance] != nil else { return }
+        let switching = farcastSurface.map { $0.instance != surface.instance } ?? false
+        if switching {
+            cardHeights = [:]
+            hoveredCard = nil
+        }
+        farcastSurface = surface
+        writeCards()
+        noteCurrentInstance()
+        if switching, activeMove == nil { keepInBounds(gliding: true) }
+    }
+
+    /// The open sheet's cards: what each says, and its reference height,
+    /// measured once while the sheet is open; then the sheet laid out.
+    private func writeCards() {
+        guard let surface = farcastSurface, let glance = glances[surface.instance] else { return }
+        var cards: [SystemRole: FarCastCardText] = [:]
+        for component in glance.components {
+            guard let id = component.appID, let app = index.apps[id],
+                  let text = FarCastCardText(app: app, model: self, glance: glance) else { continue }
+            cards[component.role] = text
+            if cardHeights[id] == nil {
+                cardHeights[id] = measureCard?(app) ?? FarCastCard.referenceHeight(app: app, model: self, palette: .standard)
+            }
+        }
+        farcastCards = cards
+        placeSheet()
+    }
+
+    /// Lays the open sheet out over its instance's wall as it stands now.
+    private func placeSheet() {
+        guard let surface = farcastSurface, let territory = geometry.territories[surface.instance] else {
+            if farcastSheet != nil {
+                farcastSheet = nil
+                noteCurrentInstance()
+            }
+            return
+        }
+        var heights: [SystemRole: CGFloat] = [:]
+        for (role, card) in farcastCards {
+            heights[role] = cardHeights[card.appID]
+        }
+        let sheet = FarCastSheet(instance: surface.instance, territory: territory.frame, referenceHeights: heights)
+        guard sheet != farcastSheet else { return }
+        farcastSheet = sheet
+        // A sheet that grew over the camera's centre, or shrank off it,
+        // changes the instance the camera is over, though it rests.
+        noteCurrentInstance()
     }
 
     // MARK: - Search
@@ -776,6 +1157,17 @@ public final class WorldModel {
         let target: Target
     }
 
+    /// How many rows ⌘K's palette draws. It does not scroll.
+    static let paletteRows = 8
+
+    /// ⌘K's rows for `query`, every word of which a row's title or detail
+    /// must hold: each instance; its repos and applications; its FarCast
+    /// menu, said by its most urgent signal, else how many components run;
+    /// and each of FarCast's components, by its name, its role's words and
+    /// its own word ("storage sealed", "running"). With no query, the
+    /// applications, then each instance's FarCast menu. No more than the
+    /// palette draws (`paletteRows`): with no query, the applications are
+    /// cut first, so every FarCast row is drawn.
     func search(_ query: String) -> [SearchResult] {
         var results: [SearchResult] = []
         for instance in world.instances {
@@ -787,8 +1179,8 @@ public final class WorldModel {
                 detail: "instance · \(Format.spending(instance.spending))",
                 symbol: "square.dashed", target: .instance(instance.id)
             ))
-            for group in instance.groups {
-                let groupName = group.isSystem ? "FarCast" : Display.name(group.namespace)
+            for group in instance.groups where !group.isSystem {
+                let groupName = Display.name(group.namespace)
                 results.append(SearchResult(
                     id: "group:\(group.id)", title: groupName,
                     detail: "\(name) · \(Display.name(group.source))", symbol: "folder", target: .group(group.id)
@@ -797,24 +1189,51 @@ public final class WorldModel {
                     results.append(SearchResult(
                         id: "app:\(app.id)", title: Display.name(app.name),
                         detail: "\(name) · \(groupName) · \(Display.name(app.role))",
-                        symbol: app.system == nil ? "app" : "gearshape", target: .app(app.id)
+                        symbol: "app", target: .app(app.id)
                     ))
                 }
             }
+            guard let glance = glances[instance.id] else { continue }
+            let says = glance.top?.phrase ?? (glance.wasRead ? glance.summary : "not read yet")
+            results.append(SearchResult(
+                id: "farcast:\(instance.id)", title: "FarCast",
+                detail: "\(name) · \(says)", symbol: "gearshape.2.fill", target: .farcast(instance.id)
+            ))
+            for component in glance.components {
+                guard let appID = component.appID else { continue }
+                results.append(SearchResult(
+                    id: "card:\(appID)", title: SystemGlance.name(component.role),
+                    detail: "\(name) · FarCast · \(SystemGlance.roleLine(component.role)) · \(component.word)",
+                    symbol: SystemGlance.symbol(component.role), target: .card(appID)
+                ))
+            }
         }
         let words = query.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return results.filter { if case .app = $0.target { true } else { false } } }
-        return results.filter { result in
+        guard !words.isEmpty else {
+            let apps = results.filter { if case .app = $0.target { true } else { false } }
+            let menus = results.filter { if case .farcast = $0.target { true } else { false } }
+            return Array((apps.prefix(max(0, Self.paletteRows - menus.count)) + menus).prefix(Self.paletteRows))
+        }
+        return Array(results.filter { result in
             let text = "\(result.title) \(result.detail)".lowercased()
             return words.allSatisfy(text.contains)
-        }
+        }.prefix(Self.paletteRows))
     }
 
+    /// Goes where a ⌘K row says. A component's row opens its card on its
+    /// instance's sheet; a FarCast row opens that sheet, if it is closed,
+    /// and frames it; any other closes FarCast's menu as it flies.
     func go(to result: SearchResult) {
         isPalettePresented = false
-        if case .app(let id) = result.target {
+        switch result.target {
+        case .app(let id):
             focus(on: id)
-        } else {
+        case .card(let id):
+            openCard(id, viaAlert: false)
+        case .farcast(let id):
+            if farcastSurface?.instance != id { openSheet(FarCastOpen(instance: id, target: nil, viaAlert: false)) }
+            fly(to: .farcast(id))
+        case .world, .instance, .group, .device:
             fly(to: result.target)
         }
     }

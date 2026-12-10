@@ -40,6 +40,39 @@ struct WorldViewport: View {
         )
         #endif
     }
+
+    /// What the room of an instance with no applications says (§2.2): that
+    /// a live instance was never read, that its applications were not
+    /// read, or that it has none.
+    nonisolated static func roomNote(_ instance: Instance, source: World.Source) -> String {
+        if source == .live, instance.readAt == nil { return "Not read yet." }
+        if instance.problem(in: .apps) != nil { return "Applications not read." }
+        return "No applications yet."
+    }
+}
+
+/// The note centred in an instance's room, where it has no applications
+/// (§2.2): 13 points, in the secondary text colour, one of the map's names.
+/// Drawn only where it fits inside the room, 8 points from its sides.
+private struct RoomNote: View {
+    let text: String
+    /// The room, on screen.
+    let rect: CGRect
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ViewThatFits(in: [.horizontal, .vertical]) {
+            Text(verbatim: text)
+                .font(.system(size: 13))
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize()
+                .mapName()
+            Color.clear.frame(width: 0, height: 0)
+        }
+        .frame(width: max(rect.width - 16, 1), height: max(rect.height, 1))
+        .position(x: rect.midX, y: rect.midY)
+        .allowsHitTesting(false)
+    }
 }
 
 private struct MapContent: View {
@@ -54,6 +87,8 @@ private struct MapContent: View {
         let index = model.index
         let screen = CGRect(origin: .zero, size: viewport).insetBy(dx: -60, dy: -60)
         let live = model.liveApps(at: camera)
+        // Read once here, not by each panel.
+        let outlined = model.liftedApps
 
         let walls = geometry.territories.values.map { camera.screen($0.frame, in: viewport) }
 
@@ -61,21 +96,21 @@ private struct MapContent: View {
             if !wallpapers.isEmpty {
                 // It moves a little with this frame's camera, through
                 // flights, pans and pinches.
-                let bounds = model.bounds
+                let motion = model.wallpaperMotion(at: camera)
                 WallpaperLayers(
                     wallpapers: wallpapers,
                     viewport: viewport,
                     walls: walls,
                     scale: camera.scale,
-                    parallax: bounds.parallax(for: camera),
-                    depth: bounds.depth(for: camera),
+                    parallax: motion.parallax,
+                    depth: motion.depth,
                     reduceMotion: reduceMotion
                 )
             }
 
             Ground(camera: camera, viewport: viewport, walls: walls)
                 .onTapGesture(count: 2) { point in model.zoomStep(2, at: point) }
-                .onTapGesture { model.clearFocus() }
+                .onTapGesture { model.tapGround() }
 
             TerritoryLayer(geometry: geometry, index: index, camera: camera, viewport: viewport)
                 .allowsHitTesting(false)
@@ -113,6 +148,7 @@ private struct MapContent: View {
                             scale: camera.scale,
                             isFocused: model.focus == app.id,
                             isLive: live.contains(app.id),
+                            isOutlined: outlined.contains(app.id),
                             alert: model.alert(for: app.id),
                             fullWidth: model.fullPanelWidth,
                             model: model
@@ -121,8 +157,21 @@ private struct MapContent: View {
                 }
             }
 
+            // An instance with no applications: its room's note (§2.2).
+            ForEach(model.world.instances) { instance in
+                if let room = geometry.rooms[instance.id] {
+                    let rect = camera.screen(room, in: viewport)
+                    if rect.intersects(screen) {
+                        RoomNote(text: WorldViewport.roomNote(instance, source: model.world.source), rect: rect)
+                    }
+                }
+            }
+
             // After the group headers and the panels, so an instance's
-            // label always wins its own taps however small the map is drawn.
+            // label, and its FarCast button, always win their own taps
+            // however small the map is drawn.
+            let hud = model.headerRowHUD
+            let openSheet = model.farcastSurface?.instance
             ForEach(model.world.instances) { instance in
                 if let territory = geometry.territories[instance.id] {
                     let rect = camera.screen(territory.header, in: viewport)
@@ -133,9 +182,15 @@ private struct MapContent: View {
                             scale: camera.scale,
                             alert: model.alertByInstance[instance.id],
                             showsReadState: model.world.source == .live,
-                            visible: CGRect(x: 8, y: 0, width: max(viewport.width - 16, 1), height: viewport.height)
+                            visible: TerritoryLabel.visible(viewport: viewport, hud: hud, row: TerritoryLabel.row(rect, scale: camera.scale)),
+                            glance: model.glances[instance.id],
+                            isOpen: openSheet == instance.id
                         ) {
                             model.fly(to: .instance(instance.id))
+                        } toggle: {
+                            model.toggleFarCast(instance.id)
+                        } openCard: { role in
+                            model.openFarCast(instance.id, at: role, viaAlert: false)
                         }
                     }
                 }
@@ -154,6 +209,17 @@ private struct MapContent: View {
                 bands: TerritoryLayer.bands(geometry, world: model.world, camera: camera, viewport: viewport)
             )
             .allowsHitTesting(false)
+        }
+        // FarCast's open sheet, over every line and name on the map and
+        // under the HUD. Its top and its tail read where its own header row
+        // is drawn.
+        .overlayPreferenceValue(HeaderFrames.self) { frames in
+            GeometryReader { proxy in
+                FarCastSheetLayer(
+                    model: model, camera: camera, viewport: viewport,
+                    headers: FarCastSheetLayer.rows(frames, in: proxy), reduceMotion: reduceMotion
+                )
+            }
         }
         .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         .clipped()

@@ -17,7 +17,8 @@ struct LiveModelTests {
         return model
     }
 
-    /// Drags `group` by its header `dx` world units to the right.
+    /// Drags `group` by its header `dx` world units to the right, or left
+    /// where `dx` is negative.
     func drag(_ model: WorldModel, _ group: String, by dx: CGFloat) {
         let grab = model.camera.screen(model.geometry.groups[group]!.header.origin, in: viewport)
         let point = CGPoint(x: grab.x + 10, y: grab.y + 5)
@@ -37,7 +38,7 @@ struct LiveModelTests {
     func updateKeepsDraggedGroup() throws {
         let world = try Fixtures.world()
         let model = model(world)
-        drag(model, "atlas/home", by: 300)
+        drag(model, "atlas/home", by: -300)
         let moved = try #require(model.arrangement.groupOrigins["atlas/home"])
         #expect(moved != Arrangement.standard(for: world).groupOrigins["atlas/home"])
 
@@ -82,18 +83,21 @@ struct LiveModelTests {
         model.update(world: next)
         // Critical first, then the snapshot's order: denied-forge now comes
         // before cost-borealis. By position, Space would wrap round to
-        // sealed-borealis and focus DataSphere; by id it goes on to the
-        // alert after denied-forge, the one about borealis itself.
+        // sealed-borealis and open DataSphere's card; by id it goes on to
+        // the alert after denied-forge, the one about borealis itself.
         #expect(model.alerts.map(\.id) == ["sealed-borealis", "denied-forge", "cost-borealis"])
         model.openNextAlert()
         #expect(model.focus == nil)
         #expect(model.camera == model.fitted(.instance("borealis")))
 
-        // The one last opened is gone: Space starts again at the most urgent.
+        // The one last opened is gone: Space starts again at the most
+        // urgent, which opens DataSphere's card. The cost alert before it
+        // left nothing focused.
         next.alerts.removeAll { $0.id == "cost-borealis" }
         model.update(world: next)
         model.openNextAlert()
-        #expect(model.focus == "borealis/farcast-system/datasphere")
+        #expect(model.farcastSurface?.target == .storage)
+        #expect(model.focus == nil)
     }
 
     @Test("a drag on something that is gone is put back, unsaved")
@@ -148,7 +152,7 @@ struct LiveModelTests {
 
         let fixture = try Fixtures.world()
         let model = model(fixture, store: ArrangementStore(defaults: defaults))
-        drag(model, "atlas/home", by: 300)
+        drag(model, "atlas/home", by: -300)
         let saved = try #require(defaults.data(forKey: ArrangementStore.key(for: .fixture)))
         let dragged = model.arrangement.groupOrigins["atlas/home"]
 
@@ -171,7 +175,7 @@ struct LiveModelTests {
 
     // MARK: - Alerts about instances and devices
 
-    @Test("an alert about an instance or a device frames it, and leaves nothing focused")
+    @Test("an alert about an instance or a device frames it, and leaves nothing focused; one about a component opens its card and keeps the focus it found")
     func alertSubjects() throws {
         var world = try Worlds.liveFixture()
         world.alerts.append(WorldAlert(id: "log", kind: .loggingUnverified, severity: .warning, title: "atlas: logging unverified", subject: .instance("atlas")))
@@ -192,6 +196,11 @@ struct LiveModelTests {
         #expect(model.focus == nil)
         #expect(model.camera == model.fitted(.device("pixel-phone")))
         #expect(model.frame(of: .device("pixel-phone")) == model.geometry.devices["pixel-phone"])
+
+        model.focus(on: "atlas/home/notes")
+        model.open(try #require(model.alerts.first { $0.id == "sealed-borealis" }))
+        #expect(model.focus == "atlas/home/notes")
+        #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true))
     }
 
     // MARK: - What is drawn
@@ -205,17 +214,62 @@ struct LiveModelTests {
         var deleting = Instance.notYetRead(Worlds.listing("atlas"))
         deleting.status = .deleting
         deleting.problems = [SectionProblem(section: .read, kind: .timeout, message: "no answer within 90 seconds")]
-        let world = World(instances: [broken, deleting], source: .live)
+        // Read, with no applications; and read, its applications not.
+        var empty = Instance.notYetRead(Worlds.listing("empty"))
+        empty.readAt = Date(timeIntervalSince1970: 1_794_355_200)
+        var unread = Instance.notYetRead(Worlds.listing("unread"))
+        unread.readAt = empty.readAt
+        unread.problems = [SectionProblem(section: .apps, kind: .timeout, message: "no answer within 90 seconds")]
+        let world = World(instances: [broken, deleting, empty, unread], source: .live)
         try world.validate()
         let model = model(world)
-        #expect(model.geometry.territories.keys.sorted() == ["atlas", "broken"])
+        #expect(model.geometry.territories.keys.sorted() == ["atlas", "broken", "empty", "unread"])
+        #expect(model.geometry.rooms.keys.sorted() == ["atlas", "broken", "empty", "unread"])
         #expect(Format.readState(broken) == "not read yet · record unreadable")
         #expect(Format.readState(deleting) == "release incomplete, may still be billing · not read yet · read timed out")
         #expect(Format.spending(deleting.spending) == "spending not read · recorded limit $50.00")
+        // Each room's note (§2.2).
+        #expect(WorldViewport.roomNote(broken, source: .live) == "Not read yet.")
+        #expect(WorldViewport.roomNote(deleting, source: .live) == "Not read yet.")
+        #expect(WorldViewport.roomNote(empty, source: .live) == "No applications yet.")
+        #expect(WorldViewport.roomNote(unread, source: .live) == "Applications not read.")
 
         let renderer = ImageRenderer(content: WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)).frame(width: viewport.width, height: viewport.height))
         renderer.proposedSize = ProposedViewSize(viewport)
         #expect(renderer.cgImage != nil)
+    }
+
+    @Test("a listed live world of rooms, one read lands, and that instance keeps its band and stays in order")
+    func roomGrowsWhereItStood() throws {
+        let listed = World(instances: [.notYetRead(Worlds.listing("atlas")), .notYetRead(Worlds.listing("borealis"))], source: .live)
+        try listed.validate()
+        let model = model(listed)
+        #expect(model.geometry.rooms.keys.sorted() == ["atlas", "borealis"])
+        let atlas = try #require(model.geometry.territories["atlas"]?.frame)
+        let borealis = try #require(model.geometry.territories["borealis"]?.frame)
+        #expect(borealis.minY - atlas.maxY == Metrics.instanceGap)
+
+        // atlas's read lands: its web group, of four apps in two rows.
+        var read = Worlds.slice("atlas")
+        let web = try #require(read.instances[0].groups.firstIndex { $0.id == "atlas/web" })
+        for name in ["a", "b", "c"] {
+            read.instances[0].groups[web].apps.append(Application(id: "atlas/web/\(name)", name: name, role: "an app", state: .running))
+        }
+        read.instances.append(listed.instances[1])
+        try read.validate()
+        model.update(world: read)
+        #expect(model.geometry.rooms.keys.sorted() == ["borealis"])
+        let grown = try #require(model.geometry.territories["atlas"]?.frame)
+        let moved = try #require(model.geometry.territories["borealis"]?.frame)
+        // atlas keeps its band's top and grows down; borealis stays below
+        // it, moved down once, as far as atlas's band grew.
+        #expect(grown.minY == atlas.minY && grown.maxY > atlas.maxY)
+        var band = grown
+        for host in read.hosts where host.instanceID == "atlas" {
+            band = band.union(try #require(model.geometry.hosts[host.id]))
+        }
+        #expect(moved.minY - band.maxY == Metrics.instanceGap)
+        #expect(moved.minY - borealis.minY == band.maxY - atlas.maxY && moved.size == borealis.size)
     }
 
     @Test("spending is said in two parts against the kernel's limit, never as one total, and VoiceOver names the total")
@@ -277,7 +331,7 @@ struct LiveModelTests {
         #expect(borealis.contains("no kernel limit") && !borealis.contains("not read"))
     }
 
-    @Test("a panel says not read for every section that was not read, never 0")
+    @Test("a FarCast card says not read for every section that was not read, never 0")
     func panelsSayNotRead() throws {
         let listed = Instance.notYetRead(Worlds.listing("a"))
         let model = model(World(instances: [listed], source: .live))
@@ -348,7 +402,7 @@ struct LiveModelTests {
         #expect(storage["keeper"] == "1" && storage["keepers needing attention"] == "0")
     }
 
-    @Test("the fixture's panels draw its figures whole: it is illustrative, not unread")
+    @Test("the fixture's FarCast cards say its figures whole: it is illustrative, not unread")
     func fixturePanels() throws {
         let model = model(try Fixtures.world())
         #expect(try PanelFacts.of(model, "borealis/farcast-system/technocore")["app stopped"] == "1")

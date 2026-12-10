@@ -3,12 +3,22 @@ import FarSightCore
 
 /// The connections, drawn twice: once under the panels, for lines that stay
 /// inside an instance, and once over them, for lines that cross a wall and
-/// for everything the focused app touches. Labels are always on top, except
-/// for lines dimmed by another app's focus, which have none. On the map the
-/// over tier also draws the gates' bands again over its lines, where they
-/// are, and under their ends (`drawBands`): the walls draw the bands under
-/// everything, so a band lies over the lines that cross it, reads whole
-/// along its wall, and the lines show through it.
+/// for everything the focused app touches. While FarCast's menu is open, the
+/// lines its hovered or targeted card lifts take the focused app's place
+/// (`WorldModel.liftedLines`). Labels are always on top, except for dimmed
+/// lines, which have none. A line from a
+/// device into an instance ends past its IN gate where the map has room for
+/// its arrowhead (`arrivalEnd`, `drawn`), and its label keeps off the gate
+/// (`deviceLabelBox`). VoiceOver is given each such line that arrives as an
+/// element of the over tier, a clear 16-point square at its tip
+/// (`arrivals`). In the Mac's accessibility tree, in a test host, each has
+/// that square as its frame, and a hit test at its tip finds it
+/// (`ArrivalTests`); whether VoiceOver speaks them is not yet checked with
+/// it running. On the map the over tier also draws the gates' bands again
+/// over its lines, where they are, and under their ends (`drawBands`): the
+/// walls draw the bands under everything, so a band lies over the lines
+/// that cross it, reads whole along its wall, and the lines show through
+/// it.
 ///
 /// Every line is cased: under it runs an opaque stroke of the palette's
 /// ground, `casingWidth` wider than the line and solid where the line is
@@ -71,53 +81,63 @@ struct ConnectionLayer: View {
         let palette = self.palette
         let connections = model.world.connections
         let routes = model.routes
+        let geometry = model.geometry
+        let index = model.index
         let focus = model.focus
+        // An open FarCast menu's emphasis replaces the focus's: read here,
+        // outside the canvas, so a change to it redraws the lines.
+        let lifted = model.liftedLines
         let filter = model.filter
-        let devices = model.index.devices
+        let devices = index.devices
 
-        Canvas { context, size in
+        let canvas = Canvas { context, size in
             let screen = CGRect(origin: .zero, size: size).insetBy(dx: -20, dy: -20)
             var lines: [Line] = []
             var labels: [(Route, Connection, EdgeStyle)] = []
+            // The labels of the lines from a device that end at their IN
+            // gate, placed last, by their own rule (`deviceLabelBox`), each
+            // with its line as drawn.
+            var deviceLabels: [(Route, Connection, EdgeStyle, [[CGPoint]])] = []
+            // Every line drawn, in either tier, as it is drawn: what such a
+            // label keeps off when it leaves its own line.
+            var drawnLines: [(id: String, pieces: [[CGPoint]])] = []
 
             for connection in connections {
                 guard filter.shows(connection, focus: focus), let route = routes[connection.id] else { continue }
-                let emphasis = Emphasis(connection, focus: focus)
+                let emphasis = lifted.map { Emphasis(connection, lifting: $0) } ?? Emphasis(connection, focus: focus)
                 // With an app focused, only its own lines rise above the
                 // panels; the rest dim and sink under them, so none crosses
                 // the app the operator is looking at.
                 let over = emphasis == .lifted || (emphasis == .normal && connection.crossesWall)
                 let health: Device.Health = if case .device(let id) = connection.from { devices[id]?.health ?? .healthy } else { .healthy }
                 let style = EdgeStyle(connection, health: health, palette: palette)
+                let width = style.width * (emphasis == .lifted ? 1.4 : 1)
+                let plan = geometry.plans[connection.id]
+                let drawn = Self.drawn(
+                    route, plan: plan, territory: index.instanceID(of: connection).flatMap { geometry.territories[$0] },
+                    width: width, camera: camera, viewport: viewport
+                )
+                if tier == .over { drawnLines.append((connection.id, drawn.pieces)) }
 
                 if over == (tier == .over) {
-                    var path = Path()
-                    for (i, segment) in route.segments.enumerated() {
-                        let start = camera.screen(segment.start, in: viewport)
-                        if i == 0 { path.move(to: start) }
-                        path.addCurve(
-                            to: camera.screen(segment.end, in: viewport),
-                            control1: camera.screen(segment.control1, in: viewport),
-                            control2: camera.screen(segment.control2, in: viewport)
-                        )
-                    }
+                    let path = Self.path(drawn.pieces)
                     guard path.boundingRect.intersects(screen) else { continue }
-
-                    let end = route.segments.last.map {
-                        LineEnd(kind: route.end, tip: camera.screen($0.end, in: viewport), from: camera.screen($0.control2, in: viewport))
-                    }
                     lines.append(Line(
                         path: path,
-                        end: end,
+                        end: drawn.end,
                         style: style,
-                        width: style.width * (emphasis == .lifted ? 1.4 : 1),
+                        width: width,
                         opacity: (emphasis == .dimmed ? 0.16 : 1) * (connection.isStale ? 0.45 : 1)
                     ))
                 }
                 // Labels are fixed-size chips; below this scale they would
                 // crowd each other at the hosts, so the lines speak alone.
                 if tier == .over, emphasis != .dimmed, camera.scale > 0.1 {
-                    labels.append((route, connection, style))
+                    if case .device = connection.from, let plan, !plan.isEgress {
+                        deviceLabels.append((route, connection, style, drawn.pieces))
+                    } else {
+                        labels.append((route, connection, style))
+                    }
                 }
             }
 
@@ -142,29 +162,296 @@ struct ConnectionLayer: View {
             for (i, label) in labels.enumerated() {
                 stacks["\(label.0.labelPoint.x),\(label.0.labelPoint.y)", default: []].append(i)
             }
+            // Every label drawn, in drawing order.
+            var placed: [CGRect] = []
             for members in stacks.values {
                 let ordered = members.sorted { labels[$0].1.id < labels[$1].1.id }
                 if ordered.count > 1, CGFloat(ordered.count) * 23 > room {
                     var single = labels[ordered[0]].0
                     single.labelStack = (0, 1)
-                    Self.drawLabel("\(ordered.count) lines", single, context, camera: camera, viewport: viewport, color: palette.secondaryText, chip: palette.chip, stale: false)
+                    if let chip = Self.labelChip("\(ordered.count) lines", context, color: palette.secondaryText, stale: false) {
+                        let rect = Self.labelRect(single, size: chip.size, camera: camera, viewport: viewport)
+                        Self.drawChip(chip.text, in: rect, context, color: palette.secondaryText, chip: palette.chip)
+                        placed.append(rect)
+                    }
                     continue
                 }
                 for (position, i) in ordered.enumerated() {
                     var (route, connection, style) = labels[i]
                     route.labelStack = (position, ordered.count)
-                    Self.drawLabel(Display.name(connection.label), route, context, camera: camera, viewport: viewport, color: style.color, chip: palette.chip, stale: connection.isStale)
+                    guard let chip = Self.labelChip(Display.name(connection.label), context, color: style.color, stale: connection.isStale) else { continue }
+                    let rect = Self.labelRect(route, size: chip.size, camera: camera, viewport: viewport)
+                    Self.drawChip(chip.text, in: rect, context, color: style.color, chip: palette.chip)
+                    placed.append(rect)
                 }
             }
+
+            // Then the labels of the lines from a device that end at their
+            // IN gate, in the world's order, each clear of every label drawn
+            // before it, or not drawn.
+            guard !deviceLabels.isEmpty else { return }
+            let cards = geometry.devices.values.map { camera.screen($0, in: viewport) }
+            let near = CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40)
+            let sampled = Dictionary(drawnLines.map { ($0.id, Self.sampled($0.pieces, within: near)) }, uniquingKeysWith: { first, _ in first })
+            for (route, connection, style, pieces) in deviceLabels {
+                guard let plan = geometry.plans[connection.id],
+                      let chip = Self.labelChip(Display.name(connection.label), context, color: style.color, stale: connection.isStale) else { continue }
+                var single = route
+                single.labelStack = (0, 1)
+                let device: CGRect? = if case .device(let id) = connection.from { geometry.devices[id].map { camera.screen($0, in: viewport) } } else { nil }
+                let box = Self.deviceLabelBox(
+                    size: chip.size,
+                    origin: Self.labelRect(single, size: chip.size, camera: camera, viewport: viewport).origin,
+                    right: Self.labelLimit(wall: plan.crossing.x, camera: camera, viewport: viewport),
+                    ownLine: Self.sampled(pieces, within: near),
+                    device: device,
+                    cards: cards,
+                    names: yielding,
+                    placed: placed,
+                    others: drawnLines.filter { $0.id != connection.id }.map { sampled[$0.id] ?? [] }
+                )
+                guard let box else { continue }
+                Self.drawChip(chip.text, in: box, context, color: style.color, chip: palette.chip)
+                placed.append(box)
+            }
+        }
+
+        if tier == .over {
+            let arrivals = Self.arrivals(
+                connections.filter { filter.shows($0, focus: focus) }, routes: routes, geometry: geometry, index: index,
+                focus: focus, lifted: lifted, camera: camera, viewport: viewport
+            )
+            // Over the canvas, which is not in the tree: a clear 16-point
+            // square at each arriving line's tip, one element each, in the
+            // world's order, alone in a container of their own. They are
+            // views over the canvas: as its accessibility children, the way
+            // they were first built, they reached the Mac's tree with no
+            // frame. They draw nothing and take no tap or hover, which go to
+            // the map under them.
+            canvas.overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    ForEach(arrivals) { arrival in
+                        Color.clear
+                            .frame(width: 16, height: 16)
+                            .accessibilityElement()
+                            .accessibilityLabel(arrival.sentence)
+                            .position(arrival.tip)
+                    }
+                }
+                .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
+                .accessibilityElement(children: .contain)
+                .allowsHitTesting(false)
+            }
+        } else {
+            canvas
         }
     }
 
     /// Where a line ends and how: an arrowhead, or the cross of a refusal,
-    /// at `tip`, the line arriving from the direction of `from`.
+    /// at `tip`, the line arriving from the direction of `from`. `head` is
+    /// the arrowhead's length where it is not `headLength(width:)`: a line
+    /// into an instance shortens its head where the inset past its gate
+    /// leaves no room for the whole head (`arrivalEnd`).
     struct LineEnd {
         let kind: Route.End
         let tip: CGPoint
         let from: CGPoint
+        var head: CGFloat? = nil
+    }
+
+    /// A line into an instance as VoiceOver hears it: where its tip is drawn
+    /// on screen, and what it is.
+    struct Arrival: Identifiable {
+        let id: String
+        let tip: CGPoint
+        let sentence: String
+    }
+
+    /// Of `connections`, those drawn, each tunnel and keeper line that
+    /// arrives, its tip drawn on the screen, as VoiceOver hears it
+    /// (`arrivalSentence`), in the world's order. A refused one is not.
+    /// `lifted` is an open FarCast menu's lifted lines, whose emphasis
+    /// replaces the focus's (`WorldModel.liftedLines`).
+    static func arrivals(
+        _ connections: [Connection],
+        routes: [String: Route],
+        geometry: WorldGeometry,
+        index: WorldIndex,
+        focus: String?,
+        lifted: Set<String>? = nil,
+        camera: Camera,
+        viewport: CGSize
+    ) -> [Arrival] {
+        let screen = CGRect(origin: .zero, size: viewport)
+        return connections.compactMap { connection in
+            guard connection.kind == .tunnel || connection.kind == .keeper, connection.evidence != .denied,
+                  case .device(let deviceID) = connection.from, let device = index.devices[deviceID],
+                  let route = routes[connection.id], route.end == .arrow else { return nil }
+            let style = EdgeStyle(connection, health: device.health, palette: .standard)
+            let emphasis = lifted.map { Emphasis(connection, lifting: $0) } ?? Emphasis(connection, focus: focus)
+            let width = style.width * (emphasis == .lifted ? 1.4 : 1)
+            let drawn = Self.drawn(
+                route, plan: geometry.plans[connection.id], territory: index.instanceID(of: connection).flatMap { geometry.territories[$0] },
+                width: width, camera: camera, viewport: viewport
+            )
+            guard let tip = drawn.end?.tip, screen.contains(tip) else { return nil }
+            return Arrival(
+                id: connection.id,
+                tip: tip,
+                sentence: arrivalSentence(kind: connection.kind, device: device.name, isOperator: device.role == .operator)
+            )
+        }
+    }
+
+    /// What VoiceOver says of a line that comes in through an instance's IN
+    /// gate: the operator's tunnel, another device's, or a keeper's line.
+    /// The device's name is escaped (`Display.name`).
+    nonisolated static func arrivalSentence(kind: Connection.Kind, device: String, isOperator: Bool) -> String {
+        let name = Display.name(device)
+        if kind == .keeper {
+            return "\(name)'s keeper line: through FatLine to DataSphere's keyholder only."
+        }
+        return isOperator ? "Your tunnel: mutual TLS, ends at FatLine." : "\(name)'s tunnel: mutual TLS, ends at FatLine."
+    }
+
+    /// Where a line into an instance ends on screen, in points past its
+    /// wall's line, and how long its arrowhead is there, at `scale`, for a
+    /// line `lineWidth` wide: `want` is where its route puts its tip, and
+    /// `inset` the wall's side inset in world units, where the
+    /// applications start. The head's base clears the band by 2 points, the
+    /// tip moved on if it must be; but the tip stays 4 points short of the
+    /// applications, and never nearer the wall than the band's inner edge
+    /// and 1.5 points. Where both cannot hold, the head shrinks, to 4 points
+    /// at least, and its base enters the band. So below a scale of about
+    /// 0.12 the head does not clear the band whole, and below about 0.031,
+    /// where the band nearly fills the inset, the tip stands a fraction of
+    /// a point past the applications' edge.
+    nonisolated static func arrivalEnd(scale: CGFloat, lineWidth: CGFloat, want: CGFloat, inset: CGFloat) -> (past: CGFloat, head: CGFloat) {
+        let bandIn = TerritoryLayer.bandWidth(at: scale) / 2, head = headLength(width: lineWidth)
+        let cap = max(inset * scale - 4, bandIn + 1.5)
+        let past = min(max(want, bandIn + head + 2), cap)
+        return (past, max(4, min(head, past - bandIn - 1)))
+    }
+
+    /// `route` as the map draws it on screen, for a line `width` wide: each
+    /// piece a cubic's four points, and its end. A line into an instance
+    /// that arrives (its plan not egress, its end an arrowhead, its last
+    /// piece level from where it crosses its wall) ends where `arrivalEnd`
+    /// puts it: its last piece runs straight and level from the crossing to
+    /// there, and its end carries the head's length. Every other route is
+    /// drawn as its segments are. Where a line's end is placed on screen is
+    /// decided here and only here.
+    static func drawn(
+        _ route: Route,
+        plan: WorldGeometry.LinePlan?,
+        territory: WorldGeometry.Territory?,
+        width: CGFloat,
+        camera: Camera,
+        viewport: CGSize
+    ) -> (pieces: [[CGPoint]], end: LineEnd?) {
+        var pieces = route.segments.map { s in
+            [s.start, s.control1, s.control2, s.end].map { camera.screen($0, in: viewport) }
+        }
+        guard let last = route.segments.last, let lastPiece = pieces.last else { return (pieces, nil) }
+        if let plan, let territory, !plan.isEgress, route.end == .arrow,
+           last.start == plan.crossing, abs(last.end.y - last.start.y) < 1e-6 {
+            let start = lastPiece[0]
+            let wall = camera.screen(CGPoint(x: territory.inGate.x, y: 0), in: viewport).x
+            let end = arrivalEnd(scale: camera.scale, lineWidth: width, want: lastPiece[3].x - wall, inset: Metrics.territoryInset.side)
+            let tip = CGPoint(x: wall + end.past, y: start.y)
+            let third = CGPoint(x: start.x + (tip.x - start.x) / 3, y: start.y)
+            let twoThirds = CGPoint(x: start.x + (tip.x - start.x) * 2 / 3, y: start.y)
+            pieces[pieces.count - 1] = [start, third, twoThirds, tip]
+            return (pieces, LineEnd(kind: .arrow, tip: tip, from: twoThirds, head: end.head))
+        }
+        return (pieces, LineEnd(kind: route.end, tip: lastPiece[3], from: lastPiece[2]))
+    }
+
+    /// A path through cubic pieces of four points each.
+    static func path(_ pieces: [[CGPoint]]) -> Path {
+        var path = Path()
+        for (i, piece) in pieces.enumerated() where piece.count == 4 {
+            if i == 0 { path.move(to: piece[0]) }
+            path.addCurve(to: piece[3], control1: piece[1], control2: piece[2])
+        }
+        return path
+    }
+
+    /// Points along cubic pieces of four points each, no more than 2 points
+    /// apart along them, from each piece's start to its end. With `within`,
+    /// only the pieces whose points lie partly inside it.
+    static func sampled(_ pieces: [[CGPoint]], within: CGRect? = nil) -> [CGPoint] {
+        var points: [CGPoint] = []
+        for piece in pieces where piece.count == 4 {
+            guard piece.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
+            if let within {
+                let bounds = piece.dropFirst().reduce(CGRect(origin: piece[0], size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+                guard bounds.insetBy(dx: -1, dy: -1).intersects(within) else { continue }
+            }
+            // A point moves along a cubic at most three times its longest
+            // leg as its parameter runs from 0 to 1.
+            let legs = zip(piece, piece.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+            let steps = max(1, min(Int(((legs.max() ?? 0) * 3 / 2).rounded(.up)), 1 << 16))
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps), u = 1 - t
+                let (a, b, c, d) = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+                points.append(CGPoint(
+                    x: a * piece[0].x + b * piece[1].x + c * piece[2].x + d * piece[3].x,
+                    y: a * piece[0].y + b * piece[1].y + c * piece[2].y + d * piece[3].y
+                ))
+            }
+        }
+        return points
+    }
+
+    /// How far right a device's line's label may reach, on screen, for a
+    /// line into the instance whose wall is at `wall`: 8 points short of its
+    /// band's outer edge, so neither the band nor the line's end there is
+    /// ever under it.
+    static func labelLimit(wall: CGFloat, camera: Camera, viewport: CGSize) -> CGFloat {
+        camera.screen(CGPoint(x: wall, y: 0), in: viewport).x - TerritoryLayer.bandWidth(at: camera.scale) / 2 - 8
+    }
+
+    /// Where the label of a line from a device that ends at its IN gate, an
+    /// arrival just past it or a refusal in it, is drawn, `size` its chip's
+    /// size and `origin` where its route puts the chip: its right edge no
+    /// farther than `right`, its left no farther out than 20 points past
+    /// the screen's, and clear of every device's card (`cards`), every
+    /// gate's label (`names`) and every label drawn before it (`placed`).
+    /// On its own line, slid left as far as `right` asks, where some point
+    /// of `ownLine` lies inside it; else under its device's card, 4 points
+    /// below it, then over it, 4 points above it, its leading edge at the
+    /// card's or as far left as `right` asks, where no point of any other
+    /// line drawn (`others`) lies within 2 points of it; else nowhere, and
+    /// it is not drawn.
+    nonisolated static func deviceLabelBox(
+        size: CGSize,
+        origin: CGPoint,
+        right: CGFloat,
+        ownLine: [CGPoint],
+        device: CGRect?,
+        cards: [CGRect],
+        names: [CGRect],
+        placed: [CGRect],
+        others: [[CGPoint]]
+    ) -> CGRect? {
+        let meets = { (r: CGRect, list: [CGRect]) in
+            list.contains { q in q.minX < r.maxX && q.maxX > r.minX && q.minY < r.maxY && q.maxY > r.minY }
+        }
+        let under = { (points: [CGPoint], r: CGRect, pad: CGFloat) in
+            points.contains { q in q.x > r.minX - pad && q.x < r.maxX + pad && q.y > r.minY - pad && q.y < r.maxY + pad }
+        }
+        let clear = { (r: CGRect) in
+            r.maxX <= right + 0.5 && r.minX >= -20 && !meets(r, cards) && !meets(r, names) && !meets(r, placed)
+        }
+        let on = CGRect(x: min(origin.x, right - size.width), y: origin.y, width: size.width, height: size.height)
+        if clear(on), under(ownLine, on, 0) { return on }
+        guard let device else { return nil }
+        for y in [device.maxY + 4, device.minY - 4 - size.height] {
+            let r = CGRect(x: min(device.minX, right - size.width), y: y, width: size.width, height: size.height)
+            if clear(r), !others.contains(where: { under($0, r, 2) }) { return r }
+        }
+        return nil
     }
 
     /// One line as it is drawn: its path on screen, its end, how it looks,
@@ -333,16 +620,16 @@ struct ConnectionLayer: View {
     /// cover, is left as it is.
     static func placed(_ line: Line, among names: [CGRect]) -> Line {
         guard let end = line.end, !names.isEmpty else { return line }
-        let kind = end.kind, width = line.width
+        let kind = end.kind, width = line.width, head = end.head
         // Only the names the end could reach from anywhere along the line:
         // their own frames, and with their margins (`padded`).
-        let reach = endRadius(kind, width: width)
+        let reach = endRadius(kind, width: width, head: head)
         let near = line.path.boundingRect.insetBy(dx: -reach, dy: -reach)
         let margin = { (frame: CGRect) in frame.insetBy(dx: -knockoutPadding, dy: -knockoutPadding) }
         let names = names.filter { margin($0).intersects(near) }
         let padded = names.map(margin)
         let arriving = CGVector(dx: end.tip.x - end.from.x, dy: end.tip.y - end.from.y)
-        guard reaches(kind, width: width, tip: end.tip, along: arriving, into: padded) else { return line }
+        guard reaches(kind, width: width, head: head, tip: end.tip, along: arriving, into: padded) else { return line }
 
         var elements: [Path.Element] = []
         line.path.forEach { elements.append($0) }
@@ -394,7 +681,7 @@ struct ConnectionLayer: View {
             }
             return path
         }
-        let need = endLength(kind, width: width)
+        let need = endLength(kind, width: width, head: head)
         // Whether a point lies under a name itself, and whether it lies
         // under a name or the margin round it.
         let underName = { (p: CGPoint) in names.contains { $0.contains(p) } }
@@ -426,7 +713,7 @@ struct ConnectionLayer: View {
         let lengths = pieces.map { $0.piece.length }
         let clear = { (cut: Piece.Cut) in
             guard let along = cut.direction else { return false }
-            return !reaches(kind, width: width, tip: cut.point, along: along, into: padded)
+            return !reaches(kind, width: width, head: head, tip: cut.point, along: along, into: padded)
         }
         // Whether the walk has come out from under the names and their
         // margins: from then on, a name or a margin the line runs under lies
@@ -490,7 +777,7 @@ struct ConnectionLayer: View {
                 let from = CGPoint(x: tip.x - along.dx / length, y: tip.y - along.dy / length)
                 return Line(
                     path: upTo(k, found),
-                    end: LineEnd(kind: kind, tip: tip, from: from),
+                    end: LineEnd(kind: kind, tip: tip, from: from, head: head),
                     style: line.style,
                     width: line.width,
                     opacity: line.opacity
@@ -503,47 +790,48 @@ struct ConnectionLayer: View {
     /// The least line an end needs behind it to be drawn where
     /// `placed(_:among:)` moves it, and how far behind its tip
     /// `placed(_:among:)` looks for its line running under a name itself:
-    /// an arrowhead's length, or how far a cross's arms reach from its
-    /// middle, with their casing.
-    static func endLength(_ kind: Route.End, width: CGFloat) -> CGFloat {
+    /// an arrowhead's length, `head` where it is given, or how far a
+    /// cross's arms reach from its middle, with their casing.
+    static func endLength(_ kind: Route.End, width: CGFloat, head: CGFloat? = nil) -> CGFloat {
         switch kind {
-        case .arrow: headLength(width: width)
+        case .arrow: head ?? headLength(width: width)
         case .wall: crossArm * 2.squareRoot() + (crossWidth + casingWidth) / 2
         }
     }
 
     /// How far from its tip any of an end reaches, with its casing and the
-    /// round cap of its line's casing.
-    private static func endRadius(_ kind: Route.End, width: CGFloat) -> CGFloat {
+    /// round cap of its line's casing; an arrowhead `head` long where it is
+    /// given.
+    private static func endRadius(_ kind: Route.End, width: CGFloat, head: CGFloat? = nil) -> CGFloat {
         let cap = (width + casingWidth) / 2
         return switch kind {
-        case .arrow: max(cap, headLength(width: width) * 1.25.squareRoot() + casingWidth / 2)
+        case .arrow: max(cap, (head ?? headLength(width: width)) * 1.25.squareRoot() + casingWidth / 2)
         case .wall: max(cap, endLength(.wall, width: width))
         }
     }
 
     /// Whether an end of `kind`, on a line `width` wide, drawn at `tip` and
-    /// pointing along `along`, reaches into any of `names`: its arrowhead or
-    /// cross, the end's casing around it, or the round cap of the line's
-    /// casing around the tip. Each name is first passed over when the
-    /// bounds of all of that miss it, and every name at once when none lies
-    /// within `endRadius` of the tip.
-    private static func reaches(_ kind: Route.End, width: CGFloat, tip: CGPoint, along: CGVector, into names: [CGRect]) -> Bool {
-        let radius = endRadius(kind, width: width)
+    /// pointing along `along`, reaches into any of `names`: its arrowhead,
+    /// `head` long where it is given, or its cross, the end's casing around
+    /// it, or the round cap of the line's casing around the tip. Each name
+    /// is first passed over when the bounds of all of that miss it, and
+    /// every name at once when none lies within `endRadius` of the tip.
+    private static func reaches(_ kind: Route.End, width: CGFloat, head: CGFloat? = nil, tip: CGPoint, along: CGVector, into names: [CGRect]) -> Bool {
+        let radius = endRadius(kind, width: width, head: head)
         let around = CGRect(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
         guard names.contains(where: { $0.intersects(around) }) else { return false }
         let cap = (width + casingWidth) / 2
         var bounds = CGRect(x: tip.x - cap, y: tip.y - cap, width: cap * 2, height: cap * 2)
         let length = max(hypot(along.dx, along.dy), 0.001)
-        let head = headCorners(tip, dx: along.dx / length, dy: along.dy / length, width: width)
+        let corners = headCorners(tip, dx: along.dx / length, dy: along.dy / length, length: head ?? headLength(width: width))
         let arms = crossArms(tip)
         let edges: [(CGPoint, CGPoint)]
         let outline: CGFloat
         switch kind {
         case .arrow:
-            edges = [(head[0], head[1]), (head[1], head[2]), (head[2], head[0])]
+            edges = [(corners[0], corners[1]), (corners[1], corners[2]), (corners[2], corners[0])]
             outline = casingWidth / 2
-            for corner in head {
+            for corner in corners {
                 bounds = bounds.union(CGRect(x: corner.x - outline, y: corner.y - outline, width: outline * 2, height: outline * 2))
             }
         case .wall:
@@ -556,7 +844,7 @@ struct ConnectionLayer: View {
             if distance(tip, name) < cap { return true }
             if edges.contains(where: { distance($0.0, $0.1, name) < outline }) { return true }
             // A name wholly inside the head.
-            if kind == .arrow, inside(CGPoint(x: name.minX, y: name.minY), head) { return true }
+            if kind == .arrow, inside(CGPoint(x: name.minX, y: name.minY), corners) { return true }
         }
         return false
     }
@@ -790,8 +1078,8 @@ struct ConnectionLayer: View {
         dy /= length
         switch end.kind {
         case .arrow:
-            let size = headLength(width: width)
-            let corners = headCorners(tip, dx: dx, dy: dy, width: width)
+            let size = end.head ?? headLength(width: width)
+            let corners = headCorners(tip, dx: dx, dy: dy, length: size)
             var head = Path()
             head.move(to: corners[0])
             head.addLine(to: corners[1])
@@ -818,15 +1106,17 @@ struct ConnectionLayer: View {
         }
     }
 
-    /// How long an arrowhead is on a line `width` wide.
-    static func headLength(width: CGFloat) -> CGFloat {
+    /// How long an arrowhead is on a line `width` wide, unless its end
+    /// says otherwise (`LineEnd.head`).
+    nonisolated static func headLength(width: CGFloat) -> CGFloat {
         6 + width * 1.5
     }
 
-    /// An arrowhead's corners: its tip, and the two ends of its base, its
-    /// length back along (`dx`, `dy`), a unit vector, and half as far across.
-    private static func headCorners(_ tip: CGPoint, dx: CGFloat, dy: CGFloat, width: CGFloat) -> [CGPoint] {
-        let size = headLength(width: width)
+    /// An arrowhead's corners: its tip, and the two ends of its base,
+    /// `length` back along (`dx`, `dy`), a unit vector, and half as far
+    /// across.
+    private static func headCorners(_ tip: CGPoint, dx: CGFloat, dy: CGFloat, length: CGFloat) -> [CGPoint] {
+        let size = length
         return [
             tip,
             CGPoint(x: tip.x - dx * size - dy * size * 0.5, y: tip.y - dy * size + dx * size * 0.5),
@@ -844,33 +1134,38 @@ struct ConnectionLayer: View {
         ]
     }
 
-    private static func drawLabel(
-        _ label: String,
-        _ route: Route,
-        _ context: GraphicsContext,
-        camera: Camera,
-        viewport: CGSize,
-        color: Color,
-        chip: Color,
-        stale: Bool
-    ) {
-        guard !label.isEmpty else { return }
-        let point = camera.screen(route.labelPoint, in: viewport)
+    /// A line's label as it is drawn: its text, 11 points, in `color`,
+    /// lighter when the line is stale, and the size of the chip it is drawn
+    /// on, the text's and 6 points across and 3 down on each side. Nil for
+    /// an empty label.
+    private static func labelChip(_ label: String, _ context: GraphicsContext, color: Color, stale: Bool) -> (text: GraphicsContext.ResolvedText, size: CGSize)? {
+        guard !label.isEmpty else { return nil }
         let text = context.resolve(
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(color.opacity(stale ? 0.6 : 1))
         )
         let size = text.measure(in: CGSize(width: 320, height: 40))
-        let box = CGSize(width: size.width + 12, height: size.height + 6)
+        return (text, CGSize(width: size.width + 12, height: size.height + 6))
+    }
+
+    /// Where a label whose chip is `size` stands for `route`, on screen:
+    /// starting at its label point, or centred on it, lifted or lowered
+    /// among the labels that share the point.
+    static func labelRect(_ route: Route, size: CGSize, camera: Camera, viewport: CGSize) -> CGRect {
+        let point = camera.screen(route.labelPoint, in: viewport)
         let origin = switch route.labelPlacement {
-        case .leading: CGPoint(x: point.x, y: point.y - box.height / 2)
-        case .centered: CGPoint(x: point.x - box.width / 2, y: point.y - box.height / 2)
+        case .leading: CGPoint(x: point.x, y: point.y - size.height / 2)
+        case .centered: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
         }
         // Labels sharing a point stack in screen points, so they stay apart
         // at every zoom.
-        let lift = (CGFloat(route.labelStack.index) - CGFloat(route.labelStack.count - 1) / 2) * (box.height + 4)
-        let rect = CGRect(origin: CGPoint(x: origin.x, y: origin.y + lift), size: box)
+        let lift = (CGFloat(route.labelStack.index) - CGFloat(route.labelStack.count - 1) / 2) * (size.height + 4)
+        return CGRect(origin: CGPoint(x: origin.x, y: origin.y + lift), size: size)
+    }
+
+    /// A label's chip at `rect`, its text in the middle.
+    private static func drawChip(_ text: GraphicsContext.ResolvedText, in rect: CGRect, _ context: GraphicsContext, color: Color, chip: Color) {
         let shape = Capsule().path(in: rect)
         context.fill(shape, with: .color(chip))
         context.stroke(shape, with: .color(color.opacity(0.35)), lineWidth: 1)

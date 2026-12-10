@@ -265,6 +265,15 @@ struct WireComponent: Decodable {
     let state: String
     let ready: Int?
     let desired: Int?
+    /// The image digest, shortened, and the Go release this Mac recorded
+    /// for it (`worlddoc.go`'s `components`). The version is null where the
+    /// workloads were not read, or where the cluster runs another image
+    /// than this Mac recorded. The monitor's is the digest of FatLine's
+    /// second container, never checked against a record, and null where
+    /// FatLine has no second container or its image carries no digest. A
+    /// missing key reads as null.
+    let version: String?
+    let go: String?
 }
 
 struct WireGroup: Decodable {

@@ -3,8 +3,10 @@ import CoreGraphics
 /// Where everything is drawn, in world units, for one world and one
 /// arrangement: the panels, groups and walls, how each line that crosses a
 /// wall runs (`plans`), and the hosts and devices, which stand level with
-/// where their lines cross.
+/// where their lines cross. FarCast's own components have no place: the
+/// world keeps them, and each instance's FarCast button says them.
 public struct WorldGeometry: Sendable, Equatable {
+    /// An application group's frame. FarCast's own group has none.
     public struct GroupFrame: Sendable, Equatable {
         public var frame: CGRect
         /// The top band, where the group's name sits and where it is dragged.
@@ -39,20 +41,21 @@ public struct WorldGeometry: Sendable, Equatable {
         public var top: CGPoint { CGPoint(x: x, y: y0) }
     }
 
-    /// How one line that crosses its instance's wall runs, from its app to
+    /// How one line that crosses its instance's wall runs, from its start to
     /// the wall and on to what stands outside: its host, or the device it
     /// comes from. `Router` draws it.
     public struct LinePlan: Sendable, Equatable {
-        /// Egress leaves through its instance's OUT gate; a device's line
-        /// (the tunnel, a keeper's) comes in through the IN gate. Either is
-        /// planned from its app toward its wall.
+        /// Egress leaves through its instance's OUT gate, planned from its
+        /// app toward its wall. A device's line (the tunnel, a keeper's)
+        /// comes in through the IN gate, in a slot, and is not traced.
         public var isEgress: Bool
-        /// Where the line meets its app: on its right edge for egress, its
-        /// left for a device's line, unless its first bend leaves from the
-        /// app's top or bottom edge.
+        /// For egress, where the line meets its app: on its right edge,
+        /// unless its first bend leaves from the app's top or bottom edge.
+        /// For a device's line, where it ends: `Metrics.gateArrival` past
+        /// its wall, level with its crossing.
         public var start: CGPoint
         /// Its bends, in order from its app toward its wall. The last one
-        /// reaches the crossing's height.
+        /// reaches the crossing's height. A device's line has none.
         public var bends: [Bend]
         /// Where it crosses its wall, inside the gate's band.
         public var crossing: CGPoint
@@ -60,7 +63,8 @@ public struct WorldGeometry: Sendable, Equatable {
         /// without running nearer a panel or a group's name than
         /// `Metrics.lineClearance`. Its band spaces the lines that share it
         /// `Metrics.lineSpread` apart inside their streets where they fit,
-        /// and closer where more lines share a street than it holds.
+        /// and closer where more lines share a street than it holds. A
+        /// device's line's street is its slot's height alone.
         public var street: ClosedRange<CGFloat>
         /// Where it meets what stands outside: where it arrives at its host,
         /// or where it leaves its device.
@@ -68,7 +72,7 @@ public struct WorldGeometry: Sendable, Equatable {
 
         /// Where a line steps from one height to another: from `startX`,
         /// level at `from`, to `endX`, level at `to`. Along the line's way
-        /// from its app, so for a device's line, leftward.
+        /// from its app, rightward.
         public struct Bend: Sendable, Equatable {
             public var startX: CGFloat
             public var endX: CGFloat
@@ -91,6 +95,13 @@ public struct WorldGeometry: Sendable, Equatable {
     public private(set) var territories: [String: Territory] = [:]
     public private(set) var hosts: [String: CGRect] = [:]
     public private(set) var devices: [String: CGRect] = [:]
+    /// Instance id → its room's rect. An instance with no applications —
+    /// never read, freshly installed, or whose apps section failed — keeps
+    /// the room of one one-panel group as its content, where its room key
+    /// (`Arrangement.roomKey`) says. Its wall, gates, label and FarCast
+    /// button stand round it as round any content; inside it the map
+    /// writes one note.
+    public private(set) var rooms: [String: CGRect] = [:]
     /// Connection id → how that line runs, for every line that crosses a
     /// wall and has both its ends on the map.
     public private(set) var plans: [String: LinePlan] = [:]
@@ -106,7 +117,7 @@ public struct WorldGeometry: Sendable, Equatable {
 
         for instance in world.instances {
             var content = CGRect.null
-            for group in instance.groups {
+            for group in instance.groups where !group.isSystem {
                 let origin = arrangement.groupOrigins[group.id] ?? .zero
                 var panels = CGRect.null
                 for app in group.apps {
@@ -134,7 +145,17 @@ public struct WorldGeometry: Sendable, Equatable {
                 )
                 content = content.union(frame)
             }
-            guard !content.isNull else { continue }
+            if content.isNull {
+                // A room: one one-panel group's frame, where its key says.
+                let anchor = arrangement.groupOrigins[Arrangement.roomKey(instance.id)] ?? .zero
+                content = CGRect(
+                    x: anchor.x - groupInset.side,
+                    y: anchor.y - groupInset.top,
+                    width: Metrics.panel.width + 2 * groupInset.side,
+                    height: Metrics.panel.height + groupInset.top + groupInset.bottom
+                )
+                rooms[instance.id] = content
+            }
 
             let frame = CGRect(
                 x: content.minX - territoryInset.side,

@@ -3,7 +3,7 @@ import Testing
 @testable import FarSightUI
 import FarSightCore
 
-/// What the boundary's panel says first: which one FatLine replica counted
+/// What FatLine's card says first: which one FatLine replica counted
 /// the lines, since when, and that every count is a floor (ADR 0022 decision
 /// 9).
 @Suite("Counted by")

@@ -1,12 +1,20 @@
 import SwiftUI
 import FarSightCore
 
-/// The whole world, small, with the viewport drawn on it. Tap to go there;
-/// drag to sweep the camera across.
+/// The whole world, small, with the viewport drawn on it, and, where
+/// FarCast's most urgent problem in an instance ranks 1 to 5, a dot in its
+/// colour at the instance's top right, where its FarCast button is. Tap to
+/// go there; drag to sweep the camera across.
 struct Minimap: View {
     let model: WorldModel
     let size: CGSize
     @Environment(\.palette) private var palette
+
+    /// The FarCast dot for a territory drawn at `mapped`: 5 points across,
+    /// 3 points in from its top right corner.
+    nonisolated static func cornerDot(_ mapped: CGRect) -> CGRect {
+        CGRect(x: mapped.maxX - 3 - 5, y: mapped.minY + 3, width: 5, height: 5)
+    }
 
     var body: some View {
         let palette = self.palette
@@ -42,6 +50,12 @@ struct Minimap: View {
                 }
                 for rect in model.geometry.devices.values {
                     context.fill(Path(fit.map(rect)), with: .color(palette.focus.opacity(0.35)))
+                }
+                // Over the apps, so none covers it.
+                for (id, territory) in model.geometry.territories {
+                    if let worst = model.glances[id]?.worst {
+                        context.fill(Path(ellipseIn: Self.cornerDot(fit.map(territory.frame))), with: .color(palette.tone(worst)))
+                    }
                 }
                 let view = fit.map(camera.visibleWorld(in: model.viewport)).intersection(CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1))
                 if !view.isNull {

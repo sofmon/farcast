@@ -57,6 +57,11 @@ struct HUD: View {
             // The keyboard covers the HUD rather than shoving it up: nothing
             // moves that the operator did not move.
             .ignoresSafeArea(.keyboard)
+            // While the palette is up the rest of the HUD is hidden from
+            // accessibility: it lies under the palette's dimmed ground, as
+            // the map does (`WorldScreen`). What a window draws over the
+            // map, such as the Connected view's Refresh, stays readable.
+            .accessibilityHidden(model.isPalettePresented)
 
             if model.isPalettePresented {
                 JumpPalette(model: model)
@@ -87,7 +92,7 @@ private struct TopBar: View {
                         Button {
                             model.fly(to: .instance(instance.id))
                         } label: {
-                            InstanceChip(instance: instance, compact: compact)
+                            InstanceChip(instance: instance, compact: compact, glance: model.glances[instance.id])
                         }
                         .hudButton(prominent: model.currentInstanceID == instance.id)
                     }
@@ -101,6 +106,7 @@ private struct TopBar: View {
                             } label: {
                                 Image(systemName: AlertBar.symbol(alert.kind))
                                     .padding(8)
+                                    .hudGlassTarget()
                             }
                             .buttonStyle(.plain)
                             .hudGlass(tint: palette.severity(alert.severity).opacity(0.4), interactive: true)
@@ -145,10 +151,14 @@ private struct TopBar: View {
 /// and expected lighter against the kernel's limit, coloured by the kernel's
 /// level, and the total's share of that limit, labelled "total" on the chip
 /// itself — the figure enforcement compares. The full split is on the
-/// instance's label and in TechnoCore's panel, and VoiceOver says it here.
-private struct InstanceChip: View {
+/// instance's label and in FarCast's TechnoCore card, and VoiceOver says it
+/// here. After the share, where FarCast's most urgent problem ranks 1 to 5,
+/// a dot in its colour, which the tooltip and VoiceOver say in words.
+struct InstanceChip: View {
     let instance: Instance
     let compact: Bool
+    /// The instance's FarCast button as values; nil draws no dot.
+    var glance: SystemGlance? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -162,10 +172,39 @@ private struct InstanceChip: View {
             Text(Format.share(spending))
                 .monospacedDigit()
                 .foregroundStyle(palette.level(spending.level))
+            if let worst = glance?.worst {
+                Circle()
+                    .fill(palette.tone(worst))
+                    .frame(width: 6, height: 6)
+            }
         }
-        .help(spending.isRead ? "\(Format.spending(spending)): the total's share is what enforcement compares" : Format.spending(spending))
+        .help(Self.help(instance, glance: glance))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Display.name(instance.id)), \(Format.spendingSpoken(spending))")
+        .accessibilityLabel(Self.spoken(instance, glance: glance))
+    }
+
+    /// The tooltip: the spending, then FarCast's most urgent problem where
+    /// it ranks 1 to 5 (" · FarCast: storage sealed").
+    static func help(_ instance: Instance, glance: SystemGlance?) -> String {
+        let spending = instance.spending
+        let words = spending.isRead ? "\(Format.spending(spending)): the total's share is what enforcement compares" : Format.spending(spending)
+        return words + (glance?.hudSuffix.map { " · \($0)" } ?? "")
+    }
+
+    /// What VoiceOver says: the name and the spending, then FarCast's most
+    /// urgent problem and how bad it is, where it ranks 1 to 5 (", FarCast:
+    /// storage sealed, critical").
+    static func spoken(_ instance: Instance, glance: SystemGlance?) -> String {
+        var words = "\(Display.name(instance.id)), \(Format.spendingSpoken(instance.spending))"
+        if let suffix = glance?.hudSuffix {
+            words += ", \(suffix)"
+            switch glance?.worst {
+            case .critical?: words += ", critical"
+            case .warning?: words += ", warning"
+            default: break
+            }
+        }
+        return words
     }
 }
 
@@ -225,10 +264,14 @@ struct AlertBar: View {
                             .font(.callout.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
+                            .hudGlassTarget()
                     }
                     .buttonStyle(.plain)
                     .hudGlass(tint: palette.severity(alert.severity).opacity(0.4), interactive: true)
                     .help(Display.message(alert.title))
+                    // The label style leaves the title out of the icons'
+                    // row, and with it out of what VoiceOver is given.
+                    .accessibilityLabel(Display.message(alert.title))
                 }
             }
             .fixedSize()
@@ -267,9 +310,10 @@ private struct AlertLabelStyle: LabelStyle {
     }
 }
 
-/// The keyboard: ⌘K jumps; Esc closes the palette, or goes out one level,
-/// from an app to its repo, its instance, then the whole world; 0 shows the
-/// world; Space goes to the next alert.
+/// The keyboard: ⌘K jumps; Esc closes the palette, then FarCast's menu, or
+/// goes out one level, from an app to its repo, its instance, then the
+/// whole world; 0 shows the world; Space goes to the next alert; F opens or
+/// closes the FarCast menu of the instance in view.
 private struct KeyboardShortcuts: View {
     let model: WorldModel
 
@@ -288,6 +332,11 @@ private struct KeyboardShortcuts: View {
             Button("Next alert") { model.openNextAlert() }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(model.isPalettePresented)
+            Button("FarCast") {
+                if let id = model.currentInstanceID { model.toggleFarCast(id) }
+            }
+            .keyboardShortcut("f", modifiers: [])
+            .disabled(model.isPalettePresented)
         }
         .frame(width: 0, height: 0)
         .opacity(0)

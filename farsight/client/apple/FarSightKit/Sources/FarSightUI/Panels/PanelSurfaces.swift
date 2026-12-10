@@ -85,65 +85,10 @@ struct PageSketch: View {
     }
 }
 
-/// A FarCast component's own surface, native rather than a web tile (ADR 0021
-/// decision 6): the few facts it would lead with, drawn from the snapshot.
-///
-/// A fixed layout, never a scroll view, because the panel lies on the map
-/// and every drag on it pans the map. The figures stand at the top at their
-/// own height, whole, however much the notes under them say; a smaller
-/// panel takes a tighter arrangement of them before it would cut one. The
-/// notes — what the read could not say, then the component's own — take
-/// the space left, and when they do not fit, a "more" button opens all of
-/// it.
-struct SystemSurface: View {
-    let app: Application
-    let model: WorldModel
-    /// Points per world unit, so the surface scales with its panel.
-    let unit: CGFloat
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        let summary = SystemSummary(app: app, model: model, palette: palette)
-        let style = SurfaceStyle(unit: unit)
-        let arrangements = [(style, 2), (style.compact, 2), (style.compact, 3), (style.tight, 3)]
-        // The first arrangement whose figures fit whole, with the least the
-        // notes need under them: first with what the read could not say
-        // whole beside the figures, then with it at the head of the notes.
-        // The last is drawn whatever happens, top first.
-        ViewThatFits(in: .vertical) {
-            if !summary.problems.isEmpty {
-                ForEach(arrangements.indices, id: \.self) { i in
-                    arrangement(summary, arrangements[i].0, columns: arrangements[i].1, problemsOnTop: true)
-                }
-            }
-            // Ids apart from the first set's: ViewThatFits needs each child's
-            // to be its own.
-            ForEach(arrangements.indices.map { $0 + arrangements.count }, id: \.self) { i in
-                let (style, columns) = arrangements[i - arrangements.count]
-                arrangement(summary, style, columns: columns, problemsOnTop: false)
-            }
-        }
-        .padding(style.padding)
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.panel)
-    }
-
-    private func arrangement(_ summary: SystemSummary, _ style: SurfaceStyle, columns: Int, problemsOnTop: Bool) -> some View {
-        let title = Display.name(app.role)
-        let rest = problemsOnTop ? summary.note.map { [$0] } ?? [] : summary.lines
-        return SurfaceStack(gap: style.gap) {
-            SurfaceTop(title: title, summary: summary, style: style, columns: columns, problems: problemsOnTop ? summary.problems : [])
-            if !rest.isEmpty {
-                SurfaceNote(title: Display.name(app.name), summary: summary, problemsShown: problemsOnTop, style: style)
-                    // Asked for its ideal, the notes ask only for their
-                    // least, so an arrangement is chosen by its figures.
-                    .frame(minHeight: 0, idealHeight: SurfaceNote.least(style), maxHeight: .infinity, alignment: .topLeading)
-            }
-        }
-    }
-}
-
-/// What each FarCast component leads with, from the snapshot alone.
+/// What each FarCast component's card says, from the snapshot alone: its
+/// headline, its figures, what the read could not say, its notes, the
+/// names in them links, and its state and version line; and its dot and
+/// alerts as the FarCast button has them (`SystemGlance`).
 struct SystemSummary {
     struct Fact {
         let value: String
@@ -151,28 +96,100 @@ struct SystemSummary {
         let tone: Color
     }
 
+    /// One part of a card's headline, built only from the card's own
+    /// figures: its words and how they read. `lead` stands before `text` in
+    /// the plain text tone, never bold, as "level " stands before the
+    /// kernel's level word.
+    struct HeadlinePart: Equatable {
+        /// A meaning, never a colour: `Palette.color(_:)` maps it where it
+        /// is drawn.
+        enum Tone: Equatable {
+            case text
+            case secondary
+            case running
+            case observed
+            case denied
+            case declared
+            case storage
+            case warning
+            case critical
+            case level(Spending.Level)
+        }
+
+        let text: String
+        let tone: Tone
+        let bold: Bool
+        var lead = ""
+
+        /// Its words whole, `lead` and `text`.
+        var words: String { lead + text }
+
+        /// How urgent it is, for a glance that ranks its parts: 2 critical
+        /// (critical, denied, a level reached), 1 a warning (warning, a
+        /// level of 75% or 90%), 0 otherwise.
+        var severity: Int {
+            switch tone {
+            case .critical, .denied, .level(.reached): 2
+            case .warning, .level(.warn75), .level(.warn90): 1
+            default: 0
+            }
+        }
+    }
+
+    /// One run of a note: words, or the name of an app or a device that
+    /// links to it (`link(_:_:)`, `target(of:)`).
+    enum NotePart: Equatable {
+        case text(String)
+        case link(String, URL)
+
+        /// What it says.
+        var text: String {
+            switch self {
+            case .text(let text), .link(let text, _): text
+            }
+        }
+    }
+
     var facts: [Fact] = []
     /// What the read could not say about this component's part: one plain
     /// sentence per section that failed (`ProblemText`), never the CLI's
     /// message, which the instance's chip discloses once.
     var problems: [String] = []
-    /// The component's own notes, under the problems.
+    /// The component's own notes, under the problems: `noteParts`' lines,
+    /// each said whole, one under the other.
     var note: String?
+    /// The component's own notes, a line each, the names in them links.
+    var noteParts: [[NotePart]] = []
     /// For the kernel: spending, drawn as its two-part bar.
     var spending: Spending?
+    /// The card's headline, its parts joined " · ".
+    var headline: [HeadlinePart] = []
+    /// Its state, and live, how many replicas are ready and the image the
+    /// cluster runs: "running · 1 of 1 ready · image sha256:… · go1.27.5".
+    var stateLine = ""
+    /// The component's dot on the FarCast button (`SystemGlance`).
+    var dotTone: SystemGlance.Tone = .secondary
+    /// The alerts about the component, critical first (`SystemGlance`).
+    var alerts: [WorldAlert] = []
 
-    /// Everything under the figures, as "more" shows it: the problems, then
-    /// the notes.
+    /// The headline as one line of text.
+    var headlineText: String {
+        headline.map(\.words).joined(separator: " · ")
+    }
+
+    /// Everything under the figures: the problems, then the notes, a line
+    /// each.
     var text: String {
         lines.joined(separator: "\n")
     }
 
+    /// The problems, then the notes, a line each.
     var lines: [String] {
         problems + (note.map { [$0] } ?? [])
     }
 
-    /// Every figure, then everything under them, as VoiceOver says the
-    /// surface: what the "more" button opens, in full.
+    /// Every figure, then everything under them, as VoiceOver says a card:
+    /// every word of it.
     var spoken: String {
         (facts.map { "\($0.value) \($0.label)" } + lines).joined(separator: "\n")
     }
@@ -181,6 +198,17 @@ struct SystemSummary {
     init(app: Application, model: WorldModel, palette: Palette = .standard) {
         let index = model.index
         guard let instanceID = index.instanceID(ofApp: app.id), let instance = index.instances[instanceID] else { return }
+        // The button's view of the component: its dot, its alerts, and its
+        // state as the button draws it, Shrike's by its evidence.
+        let glance = app.system.map { _ in SystemGlance(instanceID: instanceID, world: model.world, index: index) }
+        let component = app.system.flatMap { glance?.component($0) }
+        dotTone = app.system.flatMap { glance?.dot($0)?.tone } ?? .secondary
+        alerts = component?.alerts ?? []
+        // The image is read with the workloads: not where the apps section
+        // failed, or the latest read did (`notReadNow(.apps)` below).
+        let imageRead = model.world.source == .fixture
+            || (instance.readAt != nil && instance.problem(in: .apps) == nil && instance.problem(in: .read) == nil)
+        stateLine = Self.stateLine(app, state: component?.state ?? app.state, live: model.world.source == .live, imageRead: imageRead)
         let lines = model.world.connections.filter { index.instanceID(of: $0) == instanceID }
         // The applications, without FarCast's own components: TechnoCore
         // stops applications only, and a component's state says nothing of
@@ -271,8 +299,10 @@ struct SystemSummary {
             }
             // A stopped app is counted only where every application's state
             // was read: one unknown could be stopped.
-            let stoppedCount = applications.filter { $0.state == .stopped }.count
-            let stopped: Fact = notRead(.apps) || applications.contains(where: { $0.state == .unknown })
+            let stoppedApps = applications.filter { $0.state == .stopped }
+            let stoppedCount = stoppedApps.count
+            let appsUnread = notRead(.apps) || applications.contains(where: { $0.state == .unknown })
+            let stopped: Fact = appsUnread
                 ? unreadFact("apps stopped")
                 : Fact(value: "\(stoppedCount)", label: Plural.of(stoppedCount, "app stopped", "apps stopped"), tone: palette.text)
             facts = [
@@ -306,26 +336,52 @@ struct SystemSummary {
                     ? Fact(value: "no", label: "at the instance floor", tone: palette.text)
                     : Fact(value: "not recorded", label: "at the instance floor", tone: palette.secondaryText))
             }
-            // What the kernel says now first, then what the meter does not
-            // see (ADR 0009), then what TechnoCore does at the limit.
-            var notes: [String] = []
+            // That a kernel not running stops nothing first; then what the
+            // kernel says now; the applications it stopped, and why; then
+            // what the meter does not see (ADR 0009), then what TechnoCore
+            // does at the limit.
+            var notes: [[NotePart]] = []
+            if app.state == .stopped || app.state == .notDeployed {
+                notes.append([.text("TechnoCore is what stops applications at the limit. While it is not running, it stops none.")])
+            }
             if let floor = spending.floor {
                 let since = floor.since.map { " since \(Format.day($0)) \(Format.time($0))" } ?? ""
                 let levers = floor.levers.map(Display.message).joined(separator: ", or ")
-                notes.append("At the instance floor\(since): every application is stopped and spending is still over the limit."
+                notes.append([.text("At the instance floor\(since): every application is stopped and spending is still over the limit."
                     + (levers.isEmpty ? "" : " What is left is to \(levers).")
-                    + " TechnoCore names it and leaves it to you.")
+                    + " TechnoCore names it and leaves it to you.")])
             }
             if spending.isCheckpointStale {
-                notes.append("The kernel's checkpoint is stale: these figures are older than they look.")
+                notes.append([.text("The kernel's checkpoint is stale: these figures are older than they look.")])
             }
-            notes += spending.caveats.map(Display.message)
+            if !appsUnread, !stoppedApps.isEmpty {
+                notes.append(Self.stoppedNote(stoppedApps))
+            }
+            notes += spending.caveats.map { [.text(Display.message($0))] }
             if !spending.notMetered.isEmpty {
-                notes.append("Not metered: \(spending.notMetered.map(Display.message).joined(separator: "; ")).")
+                notes.append([.text("Not metered: \(spending.notMetered.map(Display.message).joined(separator: "; ")).")])
             }
-            notes.append("At the limit, TechnoCore stops your applications, highest cost first. It stops applications only, never FarCast's own components.")
+            notes.append([.text("At the limit, TechnoCore stops your applications, highest cost first. It stops applications only, never FarCast's own components.")])
             problems = unread([.record, .read, .spend, .figures, .apps])
-            note = notes.joined(separator: "\n")
+            noteParts = notes
+            // A stale checkpoint first; then the floor, or the level, or
+            // that spending was not read; then the applications stopped.
+            if spending.isCheckpointStale {
+                headline.append(HeadlinePart(text: "checkpoint stale", tone: .critical, bold: true))
+            }
+            if let floor = spending.floor {
+                headline.append(HeadlinePart(text: "at the floor", tone: .critical, bold: true))
+                if let cents = floor.stillBurningMonthCents {
+                    headline.append(HeadlinePart(text: "\(Format.dollars(cents))/mo still burning", tone: .critical, bold: false))
+                }
+            } else if spending.isRead {
+                headline.append(HeadlinePart(text: spending.level.label, tone: .level(spending.level), bold: true, lead: "level "))
+            } else {
+                headline.append(HeadlinePart(text: "spending not read", tone: .secondary, bold: false))
+            }
+            headline.append(appsUnread
+                ? HeadlinePart(text: "apps stopped not read", tone: .secondary, bold: false)
+                : HeadlinePart(text: "\(stoppedCount) \(Plural.of(stoppedCount, "app stopped", "apps stopped"))", tone: .text, bold: false))
         case .boundary:
             // Counted lines and refusals come from the network section, a
             // declaration from the policy; devices coming in are the ones
@@ -356,9 +412,22 @@ struct SystemSummary {
                 ? []
                 : ["What this read could not draw: " + instance.caveats.map(Display.message).joined(separator: "; ")]
             problems = unread([.network, .policy, .read])
-            note = (countedBy + caveats
-                + ["Application egress and your tunnel pass here. Image pulls and calls to the provider's API do not."])
-                .joined(separator: "\n")
+            // Who is coming in, by the lines the latest read saw and those
+            // refused at the wall, after the reading they belong to.
+            let comingIn = notReadNow(.network) ? [] : Self.comingIn(current + refused, index: index)
+            noteParts = countedBy.map { [.text($0)] } + (comingIn.isEmpty ? [] : [comingIn]) + caveats.map { [.text($0)] }
+                + [[.text("Application egress and your tunnel pass here. Image pulls and calls to the provider's API do not.")]]
+            if notRead(.network) {
+                headline = [HeadlinePart(text: "network not read", tone: .secondary, bold: false)]
+            } else {
+                headline = [
+                    HeadlinePart(text: "\(counted) \(Plural.of(counted, "line out", "lines out"))", tone: .text, bold: false),
+                    HeadlinePart(text: "\(refused.count) refused", tone: refused.isEmpty ? .text : .denied, bold: !refused.isEmpty),
+                    notReadNow(.network)
+                        ? HeadlinePart(text: "devices in not read", tone: .secondary, bold: false)
+                        : HeadlinePart(text: "\(coming) \(Plural.of(coming, "device in", "devices in"))", tone: .text, bold: false),
+                ]
+            }
         case .monitor:
             // Shrike's figures are what it saw. Where the network was not
             // read, whether it watches was not read either. Where it was, a
@@ -367,10 +436,11 @@ struct SystemSummary {
             // section could say of its state; without one, Shrike is "not
             // watching" only where its state was read, and "not read" where
             // it was not — never a claim from a silence.
+            noteParts = countedBy.map { [.text($0)] }
             guard !notReadNow(.network) else {
                 facts = [unreadFact("Shrike's watch on FatLine")]
                 problems = unread([.network, .read])
-                note = countedBy.isEmpty ? nil : countedBy.joined(separator: "\n")
+                headline = [HeadlinePart(text: "watch not read", tone: .secondary, bold: false)]
                 break
             }
             let watching = current.contains { $0.kind == .watch && $0.from == .app(app.id) }
@@ -378,10 +448,11 @@ struct SystemSummary {
                 if app.state == .unknown {
                     facts = [unreadFact("Shrike's watch on FatLine")]
                     problems = unread([.apps])
+                    headline = [HeadlinePart(text: "watch not read", tone: .secondary, bold: false)]
                 } else {
                     facts = [Fact(value: "not watching", label: "no current watch on FatLine in the snapshot", tone: palette.secondaryText)]
+                    headline = [HeadlinePart(text: "not watching", tone: .secondary, bold: false)]
                 }
-                note = countedBy.isEmpty ? nil : countedBy.joined(separator: "\n")
                 break
             }
             let watched = observed.filter { $0.kind == .egress }.count
@@ -389,19 +460,32 @@ struct SystemSummary {
                 Fact(value: "\(watched)", label: Plural.of(watched, "line watched", "lines watched"), tone: palette.observed),
                 Fact(value: "\(refused.count)", label: Plural.of(refused.count, "refusal seen", "refusals seen"), tone: refused.isEmpty ? palette.text : palette.denied),
             ]
-            note = (countedBy + [refused.isEmpty ? "Nothing refused." : refused.map { line in
-                let from: String = switch line.from {
+            // Each refusal, the app or device it came from a link; a host
+            // is not one.
+            let name = { (end: Endpoint) -> String in
+                switch end {
                 case .app(let id): index.apps[id]?.name ?? id
                 case .device(let id): index.devices[id]?.name ?? id
                 case .host(let id): index.hosts[id]?.name ?? id
                 }
-                let to: String = switch line.to {
-                case .app(let id): index.apps[id]?.name ?? id
-                case .device(let id): index.devices[id]?.name ?? id
-                case .host(let id): index.hosts[id]?.name ?? id
+            }
+            noteParts += refused.isEmpty ? [[.text("Nothing refused.")]] : refused.map { line in
+                let from: NotePart = switch line.from {
+                case .app(let id): Self.part(Display.name(name(line.from)), linking: "app", id)
+                case .device(let id): Self.part(Display.name(name(line.from)), linking: "device", id)
+                case .host: .text(Display.name(name(line.from)))
                 }
-                return "\(Display.name(from)) → \(Display.name(to)): \(Display.name(line.label))"
-            }.joined(separator: "\n")]).joined(separator: "\n")
+                return [from, .text(" → \(Display.name(name(line.to))): \(Display.name(line.label))")]
+            }
+            headline = [
+                HeadlinePart(text: "watching", tone: .text, bold: false),
+                HeadlinePart(text: "\(watched) \(Plural.of(watched, "line watched", "lines watched"))", tone: .text, bold: false),
+                HeadlinePart(
+                    text: "\(refused.count) \(Plural.of(refused.count, "refusal seen", "refusals seen"))",
+                    tone: refused.isEmpty ? .text : .denied,
+                    bold: !refused.isEmpty
+                ),
+            ]
         case .storage:
             // The instance's keepers: every keeper device that is its own —
             // a live world names each `<instance>/<keeper>`, with a line or
@@ -441,8 +525,13 @@ struct SystemSummary {
             let wired = Set(storageLines.compactMap(\.from.appID))
             let storing = Set(storageLines.filter { $0.evidence == .observed }.compactMap(\.from.appID))
             // A sealed replica raises an alert. Without one, storage is "not
-            // sealed" only where the seal was read, by the latest read.
-            let sealed = model.world.alerts.contains { $0.subject == .app(app.id) && $0.kind == .sealed }
+            // sealed" only where the seal was read, by the latest read. Where
+            // the alert's title gives the seal's scope in the CLI's words,
+            // the figure says it: "sealed on 1 of 2".
+            let sealedAlert = model.world.alerts.first { $0.subject == .app(app.id) && $0.kind == .sealed }
+            let sealWord = sealedAlert.map { alert in
+                SystemGlance.sealScope(alert.title).map { "sealed on \($0.n) of \($0.of)" } ?? "sealed"
+            }
             facts = [
                 notRead(.apps)
                     ? unreadFact("apps storing here")
@@ -457,19 +546,243 @@ struct SystemSummary {
                     ? Fact(value: "\(keepers.count)", label: Plural.of(keepers.count, "keeper", "keepers"), tone: palette.text)
                     : unreadFact("keepers"),
                 needingFact,
-                sealed
-                    ? Fact(value: "sealed", label: "storage", tone: palette.critical)
-                    : notReadNow(.seal)
+                sealWord.map { Fact(value: $0, label: "storage", tone: palette.critical) }
+                    ?? (notReadNow(.seal)
                         ? Fact(value: "unknown", label: "seal not read", tone: palette.secondaryText)
-                        : Fact(value: "not sealed", label: "storage", tone: palette.text),
+                        : Fact(value: "not sealed", label: "storage", tone: palette.text)),
             ]
             if unreadKeepers > 0 {
                 facts.append(Fact(value: "\(unreadKeepers)", label: Plural.of(unreadKeepers, "keeper not read", "keepers not read"), tone: palette.secondaryText))
             }
             problems = unread([.seal, .apps, .read])
-            note = "The provider holds encrypted blobs under opaque names. It still sees how many there are, how large each one is, the shape of the tree, and when each is read and written. DataSphere's README lists the rest."
+            // The apps storing here, and those wired but not counted, in the
+            // applications' order, where the apps were read; the keepers,
+            // with their health, where the instance was read.
+            let order = applications.map(\.id)
+            let ordered = { (ids: Set<String>) in order.filter(ids.contains) + ids.subtracting(order).sorted() }
+            let appLinks = { (lead: String, ids: [String]) -> [NotePart] in
+                var parts: [NotePart] = [.text(lead)]
+                for (k, id) in ids.enumerated() {
+                    if k > 0 { parts.append(.text(", ")) }
+                    parts.append(Self.part(Display.name(index.apps[id]?.name ?? id), linking: "app", id))
+                }
+                parts.append(.text("."))
+                return Self.merged(parts)
+            }
+            var notes: [[NotePart]] = []
+            if !notRead(.apps), !storing.isEmpty {
+                notes.append(appLinks("Storing here: ", ordered(storing)))
+            }
+            if !notRead(.apps), wired != storing, !wired.subtracting(storing).isEmpty {
+                notes.append(appLinks("Wired to storage, not counted: ", ordered(wired.subtracting(storing))))
+            }
+            if wasRead, !keepers.isEmpty {
+                var parts: [NotePart] = [.text("Keepers: ")]
+                for (k, keeper) in keepers.enumerated() {
+                    if k > 0 { parts.append(.text("; ")) }
+                    parts.append(Self.part(Display.name(keeper.name), linking: "device", keeper.id))
+                    if let word = Self.healthWord(keeper.health) { parts.append(.text(", " + word)) }
+                }
+                parts.append(.text("."))
+                notes.append(Self.merged(parts))
+            }
+            notes.append([.text("The provider holds encrypted blobs under opaque names. It still sees how many there are, how large each one is, the shape of the tree, and when each is read and written. DataSphere's README lists the rest.")])
+            noteParts = notes
+            // The seal, the apps storing, then the keepers: those needing
+            // attention in place of the count when there are any.
+            headline = [
+                sealWord.map { HeadlinePart(text: $0, tone: .critical, bold: true) }
+                    ?? (notReadNow(.seal)
+                        ? HeadlinePart(text: "seal not read", tone: .secondary, bold: false)
+                        : HeadlinePart(text: "not sealed", tone: .text, bold: false)),
+                notRead(.apps)
+                    ? HeadlinePart(text: "apps storing not read", tone: .secondary, bold: false)
+                    : wired == storing
+                        ? HeadlinePart(text: "\(storing.count) \(Plural.of(storing.count, "app storing", "apps storing"))", tone: .text, bold: false)
+                        : HeadlinePart(text: "\(wired.count) wired, not counted", tone: .text, bold: false),
+                !wasRead
+                    ? HeadlinePart(text: "keepers not read", tone: .secondary, bold: false)
+                    : needing > 0
+                        ? HeadlinePart(text: "\(needing) \(Plural.of(needing, "keeper needing attention", "keepers needing attention"))", tone: .warning, bold: true)
+                        : HeadlinePart(text: "\(keepers.count) \(Plural.of(keepers.count, "keeper", "keepers"))", tone: .text, bold: false),
+            ]
         case nil:
             break
+        }
+        noteParts = noteParts.map(Self.merged)
+        note = noteParts.isEmpty ? nil : noteParts.map { $0.map(\.text).joined() }.joined(separator: "\n")
+    }
+
+    // MARK: - Words and links
+
+    /// A component's state, and live, where it is running, starting or
+    /// stopped, how many of its replicas are ready (where any is desired)
+    /// and the image the cluster runs, with its Go release: "running · 1 of
+    /// 1 ready · image sha256:… · go1.27.5". The CLI sends no version where
+    /// the workloads were not read; where they were not, or the latest read
+    /// failed (`imageRead` false), the line says the image was not read.
+    /// For TechnoCore, FatLine and DataSphere it sends none either where the
+    /// cluster runs another image than this machine recorded, and the line
+    /// says the image is not on this machine's record. Shrike's version is
+    /// the digest of FatLine's second container, never checked against a
+    /// record: without one, the line says its digest was not read. The
+    /// fixture says the state alone.
+    static func stateLine(_ app: Application, state: AppState, live: Bool, imageRead: Bool) -> String {
+        let word = switch state {
+        case .running: "running"
+        case .starting: "starting"
+        case .stopped: "stopped"
+        case .notDeployed: "not deployed"
+        case .unknown: "state not read"
+        }
+        guard live, state != .unknown, state != .notDeployed else { return word }
+        var line = word
+        if let ready = app.ready, let desired = app.desired, desired > 0 {
+            line += " · \(ready) of \(desired) ready"
+        }
+        if let version = app.version {
+            line += " · image \(Display.name(version))" + (app.go.map { " · \(Display.name($0))" } ?? " · Go release not recorded")
+        } else if !imageRead {
+            line += " · image not read"
+        } else if app.system == .monitor {
+            line += " · image digest not read"
+        } else {
+            line += " · image not on this machine's record"
+        }
+        return line
+    }
+
+    /// What a keeper's health adds after its name, where it needs saying.
+    static func healthWord(_ health: Device.Health) -> String? {
+        switch health {
+        case .healthy: nil
+        case .expired: "leaf expired"
+        case .revoked: "revoked"
+        case .unseen: "not seen through the tunnel for a day"
+        case .unknown: "health not read"
+        }
+    }
+
+    /// The link for an app's or a device's name in a note:
+    /// `farsight://app/<id>` or `farsight://device/<id>`, the id
+    /// percent-encoded where it must be.
+    static func link(_ kind: String, _ id: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "farsight"
+        components.host = kind
+        components.path = "/" + id
+        return components.url
+    }
+
+    /// What a note's link names: its kind, "app" or "device", and its id.
+    /// Nil for any other URL.
+    static func target(of url: URL) -> (kind: String, id: String)? {
+        guard url.scheme == "farsight",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let kind = components.host, kind == "app" || kind == "device",
+              components.path.hasPrefix("/") else { return nil }
+        let id = String(components.path.dropFirst())
+        return id.isEmpty ? nil : (kind, id)
+    }
+
+    /// `text` linking to an app or a device; words alone where no link can
+    /// be made.
+    static func part(_ text: String, linking kind: String, _ id: String) -> NotePart {
+        link(kind, id).map { .link(text, $0) } ?? .text(text)
+    }
+
+    /// `parts` with each run of words in one part.
+    static func merged(_ parts: [NotePart]) -> [NotePart] {
+        var out: [NotePart] = []
+        for part in parts {
+            if case .text(let next) = part, case .text(let last)? = out.last {
+                out[out.count - 1] = .text(last + next)
+            } else {
+                out.append(part)
+            }
+        }
+        return out
+    }
+
+    /// "Stopped: " and the stopped applications, each a link, in the
+    /// applications' order, grouped by why each was stopped: "Stopped:
+    /// renderer, stopped by the cost guard." or "a, b and c, each <reason>";
+    /// with no reason, "Stopped: x."
+    static func stoppedNote(_ apps: [Application]) -> [NotePart] {
+        var groups: [(reason: String, apps: [Application])] = []
+        for app in apps {
+            let reason = Display.name(app.stopReason ?? "")
+            if let i = groups.firstIndex(where: { $0.reason == reason }) {
+                groups[i].apps.append(app)
+            } else {
+                groups.append((reason, [app]))
+            }
+        }
+        var parts: [NotePart] = [.text("Stopped: ")]
+        for (g, group) in groups.enumerated() {
+            if g > 0 { parts.append(.text("; ")) }
+            for (k, app) in group.apps.enumerated() {
+                if k > 0 { parts.append(.text(k == group.apps.count - 1 ? " and " : ", ")) }
+                parts.append(part(Display.name(app.name), linking: "app", app.id))
+            }
+            if !group.reason.isEmpty {
+                parts.append(.text((group.apps.count > 1 ? ", each " : ", ") + group.reason))
+            }
+        }
+        parts.append(.text("."))
+        return merged(parts)
+    }
+
+    /// "Coming in: " and each device whose tunnel or keeper line is among
+    /// `lines`, a link, with what comes in: "your tunnel" for the
+    /// operator's, "tunnel" for another's, "keeper" with its health where
+    /// it needs saying, and ", refused at the wall" for a refused line. One
+    /// entry for each device and kind, the first line of it in `lines`
+    /// deciding; the operator's first, then by name. Empty with none.
+    static func comingIn(_ lines: [Connection], index: WorldIndex) -> [NotePart] {
+        var entries: [(device: Device, what: String)] = []
+        var seen: [(String, Connection.Kind)] = []
+        for line in lines where line.kind == .tunnel || line.kind == .keeper {
+            guard case .device(let id) = line.from, let device = index.devices[id],
+                  !seen.contains(where: { $0.0 == id && $0.1 == line.kind }) else { continue }
+            seen.append((id, line.kind))
+            var what = line.kind == .tunnel ? (device.role == .operator ? "your tunnel" : "tunnel") : "keeper"
+            if line.kind == .keeper, let word = healthWord(device.health) { what += ", " + word }
+            if line.evidence == .denied { what += ", refused at the wall" }
+            entries.append((device, what))
+        }
+        guard !entries.isEmpty else { return [] }
+        let sorted = entries.enumerated().sorted { a, b in
+            let (x, y) = (a.element.device, b.element.device)
+            if (x.role == .operator) != (y.role == .operator) { return x.role == .operator }
+            if x.name != y.name { return x.name < y.name }
+            return a.offset < b.offset
+        }.map(\.element)
+        var parts: [NotePart] = [.text("Coming in: ")]
+        for (k, entry) in sorted.enumerated() {
+            if k > 0 { parts.append(.text("; ")) }
+            parts.append(part(Display.name(entry.device.name), linking: "device", entry.device.id))
+            parts.append(.text(", " + entry.what))
+        }
+        parts.append(.text("."))
+        return merged(parts)
+    }
+}
+
+extension Palette {
+    /// A headline part's tone, drawn.
+    func color(_ tone: SystemSummary.HeadlinePart.Tone) -> Color {
+        switch tone {
+        case .text: text
+        case .secondary: secondaryText
+        case .running: running
+        case .observed: observed
+        case .denied: denied
+        case .declared: declared
+        case .storage: storage
+        case .warning: warning
+        case .critical: critical
+        case .level(let level): self.level(level)
         }
     }
 }

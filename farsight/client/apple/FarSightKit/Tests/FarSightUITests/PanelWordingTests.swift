@@ -4,11 +4,11 @@ import Testing
 @testable import FarSightUI
 import FarSightCore
 
-/// What FarCast's own panels and an instance's chip say after a read that
+/// What FarCast's own cards and an instance's chip say after a read that
 /// failed in part, as the Phase 7 rehearsal found them wanting (F1–F5, F8):
 /// Shrike's watch from its evidence, one sentence a failed section and never
 /// the CLI's message, the chip in brief, counts in the singular for one, and
-/// the figures whole at the smallest panel drawn whole.
+/// the least width at which a panel or a card is drawn full.
 @Suite("Panel wording")
 struct PanelWordingTests {
     static let readAt = Date(timeIntervalSince1970: 1_794_477_600)
@@ -89,7 +89,7 @@ struct PanelWordingTests {
 
     // MARK: - F3, F5: one sentence a section, never the CLI's message
 
-    @Test("each panel says its own failed sections in one sentence each, and none repeats the CLI's message")
+    @Test("each card says its own failed sections in one sentence each, and none repeats the CLI's message")
     func sentencesNotMessages() throws {
         let model = model(read([noReader(.spend), noReader(.apps), noReader(.policy)]))
         let notes = try ["technocore", "fatline", "datasphere", "shrike"].map { try PanelFacts.note(model, "\(system)/\($0)") }
@@ -107,7 +107,7 @@ struct PanelWordingTests {
         #expect(SystemSummary(app: shrike, model: model).problems.isEmpty)
     }
 
-    @Test("a refused read says it was refused, in every panel, and never 'read not read'")
+    @Test("a refused read says it was refused, on every card, and never 'read not read'")
     func refusedRead() throws {
         let refused = SectionProblem(section: .read, kind: .versionSkew, message: Self.raw)
         let model = model(read([refused]))
@@ -143,7 +143,7 @@ struct PanelWordingTests {
 
     // MARK: - F5: counts
 
-    @Test("a count of one is singular on every panel; any other count is plural")
+    @Test("a count of one is singular on every card; any other count is plural")
     func counts() throws {
         let one = model(read { world in
             world.instances[0].groups[1].apps[0].state = .stopped
@@ -313,9 +313,11 @@ struct PanelWordingTests {
         world.instances[0].problems = [SectionProblem(section: .read, kind: .versionSkew, message: Self.raw)]
         let model = model(world)
         let instance = model.world.instances[0]
-        let scale = try #require(model.fitted(.group("rehearsal/farcast-system"))).scale
+        let scale = try #require(model.fitted(.group("rehearsal/web"))).scale
         let label = TerritoryLabel(instance: instance, rect: CGRect(x: 0, y: 0, width: 620, height: 56), scale: scale, showsReadState: true) {}
         let size = TerritoryLabel.size(at: scale)
+        // The chip at its largest.
+        #expect(size == 28)
         func width(_ variant: TerritoryLabel.Variant, proposed: CGFloat? = nil) throws -> CGFloat {
             let renderer = ImageRenderer(content: label.chip(size: size, variant))
             renderer.scale = 1
@@ -378,17 +380,9 @@ struct PanelWordingTests {
 
     // MARK: - F2: the figures whole
 
-    @Test("no screen draws a panel whole narrower than the least width, and a Mac window no smaller than its minimum draws a focused app whole")
-    func leastWholeWidth() throws {
-        // As figuresFit's: TechnoCore with every figure it can have.
-        var world = read([noReader(.policy)])
-        world.instances[0].spending = Spending(
-            expectedCents: 1805, confirmedCents: 464, totalCents: 2269, limitCents: 2000, recordedLimitCents: 2000,
-            hasConfirmation: true, confirmedThrough: Self.readAt, level: .reached,
-            notMetered: ["data through the carrier", "bucket storage and operations"], atFloor: true,
-            floor: SpendingFloor(since: Self.readAt, stillBurningMonthCents: 5703, levers: ["drop the load-balancer carrier", "release the instance"])
-        )
-        world.devices.append(Device(id: "a/tablet", name: "tablet", role: .keeper, note: "keeper", health: .unknown))
+    @Test("no screen draws a panel or a card full narrower than the least width, and a Mac window no smaller than its minimum draws a focused app whole")
+    func leastWholeWidth() {
+        let world = read()
         // A Mac window at its minimum, with the HUD's regular insets: a
         // focused app is drawn wider than the least, so whole.
         let mac = WorldModel(world: world, store: nil)
@@ -400,22 +394,9 @@ struct PanelWordingTests {
         tiny.layoutChanged(compact: true)
         tiny.viewportChanged(to: CGSize(width: 320, height: 300))
         #expect(tiny.fullPanelWidth == WorldModel.leastFullPanelWidth)
-        // At the least width itself, every figure stays whole.
-        let unit = WorldModel.leastFullPanelWidth / Metrics.panel.width
-        let surface = CGSize(width: Metrics.panel.width * unit, height: Metrics.panel.height * unit - AppPanel.titleBarHeight)
-        let style = SurfaceStyle(unit: unit)
-        let inner = CGSize(width: surface.width - 2 * style.padding, height: surface.height - 2 * style.padding)
-        let model = model(world)
-        for component in ["technocore", "fatline", "datasphere", "shrike"] {
-            let app = try #require(model.index.apps["\(system)/\(component)"])
-            let renderer = ImageRenderer(content: SurfaceTop(title: app.role, summary: SystemSummary(app: app, model: model), style: style.tight, columns: 3))
-            renderer.proposedSize = ProposedViewSize(width: inner.width, height: nil)
-            let top = CGFloat(try #require(renderer.cgImage).height)
-            #expect(top + style.tight.gap + SurfaceNote.least(style.tight) <= inner.height, "\(component): \(top) of \(inner.height)")
-        }
     }
 
-    @Test("VoiceOver hears every figure and every word of a FarCast panel, what its 'more' opens included")
+    @Test("VoiceOver hears every figure and every word of a FarCast card")
     func spokenSurface() throws {
         var world = read([noReader(.apps)])
         world.instances[0].spending.notMetered = ["data through the carrier", "bucket storage and operations"]
@@ -429,37 +410,5 @@ struct PanelWordingTests {
         #expect(spoken.contains("apps not read · \(Self.noReaderWhy)"))
         #expect(spoken.contains("Not metered: data through the carrier; bucket storage and operations."))
         #expect(spoken.hasSuffix(summary.text))
-    }
-
-    @Test("at the smallest a panel is drawn whole, a phone on its side, the tightest arrangement leaves every figure whole and room for the notes")
-    func figuresFit() throws {
-        var world = read([noReader(.policy)])
-        world.instances[0].spending = Spending(
-            expectedCents: 1805, confirmedCents: 464, totalCents: 2269, limitCents: 2000, recordedLimitCents: 2000,
-            hasConfirmation: true, confirmedThrough: Self.readAt, level: .reached,
-            notMetered: ["data through the carrier", "bucket storage and operations"], atFloor: true,
-            floor: SpendingFloor(since: Self.readAt, stillBurningMonthCents: 5703, levers: ["drop the load-balancer carrier", "release the instance"])
-        )
-        world.devices.append(Device(id: "a/tablet", name: "tablet", role: .keeper, note: "keeper", health: .unknown))
-        let model = WorldModel(world: world, store: nil)
-        model.layoutChanged(compact: true, short: true)
-        model.viewportChanged(to: CGSize(width: 667, height: 375))
-        let unit = model.fullPanelWidth / Metrics.panel.width
-        #expect(unit > 0.2 && unit < 0.3)
-        let surface = CGSize(width: Metrics.panel.width * unit, height: Metrics.panel.height * unit - AppPanel.titleBarHeight)
-        let style = SurfaceStyle(unit: unit)
-        let inner = CGSize(width: surface.width - 2 * style.padding, height: surface.height - 2 * style.padding)
-
-        for component in ["technocore", "fatline", "datasphere", "shrike"] {
-            let app = try #require(model.index.apps["\(system)/\(component)"])
-            let summary = SystemSummary(app: app, model: model)
-            let renderer = ImageRenderer(content: SurfaceTop(title: app.role, summary: summary, style: style.tight, columns: 3))
-            renderer.proposedSize = ProposedViewSize(width: inner.width, height: nil)
-            let top = CGFloat(try #require(renderer.cgImage).height)
-            #expect(top + style.tight.gap + SurfaceNote.least(style.tight) <= inner.height, "\(component): \(top) of \(inner.height)")
-            // And the whole surface draws there.
-            let whole = ImageRenderer(content: SystemSurface(app: app, model: model, unit: unit).frame(width: surface.width, height: surface.height))
-            #expect(whole.cgImage != nil)
-        }
     }
 }

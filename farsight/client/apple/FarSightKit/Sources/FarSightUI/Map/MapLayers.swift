@@ -46,7 +46,7 @@ struct TerritoryLayer: View {
                 let unread = info?.appsProblem != nil
                 let stroke = illustrative ? palette.illustrative.opacity(0.7)
                     : unread ? palette.warning.opacity(0.6)
-                    : (info?.isSystem ?? false) ? palette.systemGroupStroke : palette.groupStroke
+                    : palette.groupStroke
                 context.stroke(frame, with: .color(stroke), style: StrokeStyle(lineWidth: 1.5, dash: illustrative || unread ? [7, 5] : []))
                 // A group whose applications were not read and that holds
                 // none a line names says so where its panels would be; one
@@ -79,10 +79,10 @@ struct TerritoryLayer: View {
     }
 
     /// An instance's two gates; only an instance the operator has a tunnel
-    /// into says so at its IN gate.
+    /// into says so at its IN gate, and where the tunnel ends.
     nonisolated static func gates(_ territory: WorldGeometry.Territory, tunnelled: Bool) -> [Gate] {
         [
-            Gate(point: territory.inGate.top, label: tunnelled ? "IN · your tunnel" : "IN", before: true),
+            Gate(point: territory.inGate.top, label: tunnelled ? "IN · your tunnel to FatLine" : "IN", before: true),
             Gate(point: territory.outGate.top, label: "OUT · FatLine egress", before: false),
         ]
     }
@@ -148,9 +148,9 @@ struct GateLabels: View {
     let screen: CGRect
 
     /// How far past its wall a gate's label may reach, and more: the widest
-    /// chip, "OUT · FatLine egress" beside the widest band, reaches about
-    /// 141 points.
-    static let reach: CGFloat = 160
+    /// chip, "IN · your tunnel to FatLine" beside the widest band, reaches
+    /// about 168 points.
+    static let reach: CGFloat = 190
 
     /// How far above its wall's top a gate's label may rise, and more: it
     /// stands above its band's top end, `Metrics.territoryInset.top` below
@@ -289,7 +289,9 @@ struct OutsideLayer: View {
 
 /// An instance's name and spending, above its wall, and — for an instance
 /// read from a live world — when it was read and, in brief, what of the read
-/// failed. Tap to frame it.
+/// failed. Tap to frame it. Given the instance's `SystemGlance`, the row
+/// also carries its FarCast button at the band's right end (the spec's
+/// §3.2): the chip and the button share one ladder of forms (`ladder`).
 ///
 /// The chip never runs past its band, nor off the screen: where the whole
 /// of it does not fit, it says less (`variants`). What failed outlives the
@@ -299,6 +301,11 @@ struct OutsideLayer: View {
 /// it keeps however small the instance is drawn — cut short, never past its
 /// band. What failed is counted, never listed; the CLI's own words for it
 /// are behind the chip's info button, once for the instance.
+///
+/// The ladder keeps three rules (§3.7): the button's word yields first; a
+/// problem's phrase outranks the full spending split but never the share,
+/// the figure enforcement compares; and the button's dots yield only at the
+/// fold, where the button folds into one dot inside the chip.
 struct TerritoryLabel: View {
     let instance: Instance
     let rect: CGRect
@@ -307,17 +314,94 @@ struct TerritoryLabel: View {
     var alert: WorldAlert? = nil
     /// Whether to say when the instance was read: only a live world is read.
     var showsReadState = false
-    /// The part of the viewport the chip may stand in.
+    /// The part of the viewport the row may stand in (`visible(viewport:hud:row:)`).
     var visible: CGRect = .infinite
+    /// The instance's FarCast button as values; nil draws the chip alone.
+    var glance: SystemGlance? = nil
+    /// Whether the instance's FarCast menu is open.
+    var isOpen = false
     let action: () -> Void
+    /// The button's tap: opens or closes the instance's FarCast menu.
+    var toggle: () -> Void = {}
+    /// Opens the instance's FarCast menu at a component's card: the
+    /// button's context menu and VoiceOver's actions.
+    var openCard: (SystemRole) -> Void = { _ in }
     @Environment(\.palette) private var palette
 
     /// One way of saying the chip: its spending and read state, either nil
-    /// when left out, and whether its name is cut short to fit.
+    /// when left out, whether its name is cut short to fit, and the facts
+    /// it says that the FarCast button would otherwise say too.
     struct Variant: Equatable {
         var spending: String?
         var readState: String?
         var truncates = false
+        /// "at the floor", "checkpoint stale": said by the spending, so
+        /// the button's phrase skips them.
+        var says: Set<SystemGlance.ChipFact> = []
+    }
+
+    /// One rung of the header row's ladder: the chip's form, by its index
+    /// in `variants`, beside the button's. A nil button is the fold: the
+    /// chip alone, cut, with the worst colour's dot inside it.
+    nonisolated struct Pair: Equatable, Sendable {
+        let chip: Int
+        let button: FarCastButton.Form?
+        /// Whether the chip takes what the band leaves and cuts its name.
+        let cut: Bool
+    }
+
+    /// The pairs the row tries, first that fits wins (§3.7). C1 is the
+    /// first of the chip's `variants`, C2 the second, `middle` the live
+    /// forms between, and C6 the last, the name alone:
+    /// - with no phrase, (C1, B1), (C1, B3), (C2, B1), (C2, B3), each middle
+    ///   form with B3, (C6, B3), (C6, B4);
+    /// - with a phrase, (C1, B1), (C1, B2), (C2, B1), (C2, B2), (C2, B3),
+    ///   each middle form with B3, (C6, B2), (C6, B3), (C6, B4);
+    /// - then C6 cut beside B4, and the fold.
+    nonisolated static func ladder(variants: Int, middle: Range<Int>, hasPhrase: Bool) -> [Pair] {
+        let last = max(variants - 1, 0)
+        let opening: [(Int, FarCastButton.Form)] = hasPhrase
+            ? [(0, .b1), (0, .b2), (1, .b1), (1, .b2), (1, .b3)]
+            : [(0, .b1), (0, .b3), (1, .b1), (1, .b3)]
+        let closing: [FarCastButton.Form] = hasPhrase ? [.b2, .b3, .b4] : [.b3, .b4]
+        return opening.map { Pair(chip: $0.0, button: $0.1, cut: false) }
+            + middle.map { Pair(chip: $0, button: .b3, cut: false) }
+            + closing.map { Pair(chip: last, button: $0, cut: false) }
+            + [Pair(chip: last, button: .b4, cut: true), Pair(chip: last, button: nil, cut: true)]
+    }
+
+    /// The part of the viewport an instance's header row may stand in
+    /// (§3.2): 8 points in from the screen's sides, and 8 points short of
+    /// each of `hud`'s regions whose height on screen overlaps `row`'s. The
+    /// regions are in viewport coordinates: the HUD's top buttons (World
+    /// and Jump), Refresh, and a listing problem, all on the right.
+    nonisolated static func visible(viewport: CGSize, hud: [CGRect], row: ClosedRange<CGFloat>) -> CGRect {
+        var maxX = viewport.width - 8
+        for region in hud where region.minY < row.upperBound && region.maxY > row.lowerBound {
+            maxX = min(maxX, region.minX - 8)
+        }
+        return CGRect(x: 8, y: 0, width: max(maxX - 8, 0), height: viewport.height)
+    }
+
+    /// The least a cut chip takes, `size` its type size, `name` the name it
+    /// draws, with its info button where it has one: as the mockup has it,
+    /// its padding and its name cut to its first character and "…", or
+    /// whole where that is narrower, measured in the name's font; and the
+    /// info button with the space before it, estimated at 1.2 × `size`.
+    /// Rounded up to the point, and held at or above the chip drawn so
+    /// (`HeaderLadderTests`). The fold stands where this, the gap and the
+    /// button's least form do not fit, so a chip beside a button always
+    /// shows at least its name's first character.
+    static func leastChip(name: String, size: CGFloat, info: Bool) -> CGFloat {
+        let whole = FarCastSheetLayer.textWidth(name, size: size, weight: .bold)
+        let cut = FarCastSheetLayer.textWidth(String(name.prefix(1)) + "…", size: size, weight: .bold)
+        return (0.9 * size + min(whole, cut)).rounded(.up) + (info ? 1.2 * size : 0)
+    }
+
+    /// Whether the chip carries its info button: a live instance whose read
+    /// failed somewhere, or saw what it could not draw.
+    private var hasInfo: Bool {
+        showsReadState && (!instance.problems.isEmpty || !instance.caveats.isEmpty)
     }
 
     /// What the chip says, roomiest first. With problems: both spending
@@ -339,6 +423,14 @@ struct TerritoryLabel: View {
             variants.append(Variant(spending: share, readState: nil))
         }
         variants.append(Variant(spending: nil, readState: nil, truncates: true))
+        // What a chip that says the spending says of the floor and the
+        // checkpoint (`Format.spending`, `Format.share`).
+        var says: Set<SystemGlance.ChipFact> = []
+        if spending.isRead, spending.floor != nil { says.insert(.atFloor) }
+        if spending.isRead, spending.isCheckpointStale { says.insert(.checkpointStale) }
+        for i in variants.indices where variants[i].spending != nil {
+            variants[i].says = says
+        }
         return variants
     }
 
@@ -347,18 +439,39 @@ struct TerritoryLabel: View {
         min(max(96 * scale, 13), 28)
     }
 
+    /// Where the row stands on screen, top to foot, `rect` its header band:
+    /// on the band's foot, at least the chip's type size and 12 points
+    /// tall, so far out it rises above the wall.
+    static func row(_ rect: CGRect, scale: CGFloat) -> ClosedRange<CGFloat> {
+        (rect.maxY - max(rect.height, size(at: scale) + 12))...rect.maxY
+    }
+
     var body: some View {
         let size = Self.size(at: scale)
         let inset = min(max(160 * scale, 10), 40)
         let height = max(rect.height, size + 12)
         let band = Self.band(rect.insetBy(dx: inset, dy: 0), within: visible)
         let variants = Self.variants(instance, showsReadState: showsReadState)
-        ViewThatFits(in: .horizontal) {
-            ForEach(variants.indices, id: \.self) { i in
-                chip(size: size, variants[i])
+        Group {
+            if let glance {
+                let pairs = Self.pairs(variants, glance: glance)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(pairs.indices, id: \.self) { i in
+                        header(pairs[i], size: size, variants: variants, glance: glance)
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    ForEach(variants.indices, id: \.self) { i in
+                        chip(size: size, variants[i])
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
+        // While its FarCast menu is open, read first, and its sheet right
+        // after it (`FarCastSheetLayer`).
+        .accessibilitySortPriority(isOpen ? 2 : 0)
         .frame(width: max(band.width, 1), height: height, alignment: .leading)
         .position(x: band.midX, y: rect.maxY - height / 2)
     }
@@ -371,7 +484,51 @@ struct TerritoryLabel: View {
         return right - left < 1 ? band : CGRect(x: left, y: band.minY, width: right - left, height: band.height)
     }
 
-    func chip(size: CGFloat, _ variant: Variant) -> some View {
+    /// The ladder for this chip's `variants` beside `glance`'s button,
+    /// leaving out a B2 that would have no phrase to say.
+    static func pairs(_ variants: [Variant], glance: SystemGlance) -> [Pair] {
+        let hasPhrase = glance.say(chipSays: variants.first?.says ?? []).phrase != nil
+        return ladder(variants: variants.count, middle: 2..<max(2, variants.count - 1), hasPhrase: hasPhrase).filter { pair in
+            pair.button != .b2 || glance.say(chipSays: variants[pair.chip].says).phrase != nil
+        }
+    }
+
+    /// One rung of the ladder as it is drawn: the chip at the band's left,
+    /// the button at its right end, at least `max(8, 0.6 × size)` apart; or
+    /// the fold. A cut chip's rung reports, as its ideal width, the least
+    /// chip (`leastChip`), the gap and the button's least form, so the fold
+    /// stands only where those do not fit.
+    @ViewBuilder
+    func header(_ pair: Pair, size: CGFloat, variants: [Variant], glance: SystemGlance) -> some View {
+        let variant = Variant(
+            spending: variants[pair.chip].spending, readState: variants[pair.chip].readState,
+            truncates: pair.cut, says: variants[pair.chip].says
+        )
+        let said = glance.say(chipSays: variant.says)
+        let gap = max(8, 0.6 * size)
+        if let form = pair.button {
+            let row = HStack(spacing: 0) {
+                chip(size: size, variant)
+                    .layoutPriority(1)
+                Spacer(minLength: gap)
+                FarCastButton(glance: glance, said: said, form: form, size: size, isOpen: isOpen, toggle: toggle, open: openCard)
+            }
+            if pair.cut {
+                let least = FarCastButton.leastWidth(
+                    size: size, badge: said.badge != nil, ringed: glance.dots.contains(where: \.ownSectionNotRead)
+                )
+                row.frame(minWidth: 0, idealWidth: Self.leastChip(name: Display.name(instance.id), size: size, info: hasInfo) + gap + least, maxWidth: .infinity, alignment: .leading)
+            } else {
+                row
+            }
+        } else {
+            chip(size: size, variant, foldDot: glance.worst.map { palette.tone($0) })
+        }
+    }
+
+    /// The chip, saying `variant`; folded, with `foldDot`, the worst
+    /// colour's 8-point dot, inside it at its trailing end.
+    func chip(size: CGFloat, _ variant: Variant, foldDot: Color? = nil) -> some View {
         let spending = instance.spending
         let hasProblems = !instance.problems.isEmpty || instance.status == .deleting
         return HStack(alignment: .center, spacing: size * 0.45) {
@@ -397,9 +554,15 @@ struct TerritoryLabel: View {
             .accessibilityLabel(([Display.name(instance.id), Format.spendingSpoken(spending)]
                 + (showsReadState ? Format.readState(instance).map { [$0] } ?? [] : [])
                 + (alert.map { [Display.message($0.title)] } ?? [])).joined(separator: ", "))
-            if showsReadState, !instance.problems.isEmpty || !instance.caveats.isEmpty {
+            if hasInfo {
                 ReadDetailsButton(instance: instance, size: size * 0.6)
                     .layoutPriority(1)
+            }
+            if let foldDot {
+                Circle()
+                    .fill(foldDot)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
             }
         }
         .lineLimit(1)
@@ -417,6 +580,9 @@ struct TerritoryLabel: View {
             }
         }
         .mapName()
+        .anchorPreference(key: HeaderFrames.self, value: .bounds) {
+            [HeaderFrames.Frame(instance: instance.id, part: .chip, bounds: $0, anchorWidth: 0)]
+        }
     }
 }
 
@@ -543,10 +709,10 @@ struct GroupHeader: View {
         let size = min(max(54 * scale, 11), 22)
         let height = min(max(rect.height, size + 10), frame.height)
         HStack(spacing: size * 0.6) {
-            Image(systemName: group.isSystem ? "gearshape.2.fill" : "shippingbox")
+            Image(systemName: "shippingbox")
                 .font(.system(size: size * 0.8))
                 .foregroundStyle(palette.secondaryText)
-            Text(group.isSystem ? "FarCast" : Display.name(group.namespace))
+            Text(Display.name(group.namespace))
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(palette.text)
             if let said = Self.notRead(group) {
@@ -555,7 +721,7 @@ struct GroupHeader: View {
                     .foregroundStyle(palette.warning)
             }
             if rect.width > 300 {
-                Text(group.isSystem ? "the OS itself, shown as apps" : Display.name(group.source))
+                Text(Display.name(group.source))
                     .font(.system(size: size * 0.72))
                     .foregroundStyle(palette.secondaryText)
             }

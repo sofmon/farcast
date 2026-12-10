@@ -146,6 +146,9 @@ extension World {
             if systemGroups.contains(where: \.isIllustrative) {
                 problems.append("instance \(instance.id)'s system group is illustrative; FarCast itself is never a sketch")
             }
+            for group in systemGroups where group.namespace != Instance.systemNamespace {
+                problems.append("instance \(instance.id)'s system group is \(group.id), not \(instance.id)/\(Instance.systemNamespace)")
+            }
             for group in instance.groups {
                 unique("group", group.id)
                 if source == .live, group.isIllustrative {

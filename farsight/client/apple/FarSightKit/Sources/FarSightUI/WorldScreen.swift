@@ -40,8 +40,8 @@ public struct WorldScreen: View {
 
     /// The smallest a Mac window drawing the map may be: with the HUD's
     /// regular insets, a focused app is still drawn whole there, at least
-    /// `WorldModel.leastFullPanelWidth` wide, every figure of FarCast's own
-    /// surfaces whole.
+    /// `WorldModel.leastFullPanelWidth` wide, and a framed FarCast card
+    /// turns full.
     public static let minimumWindow = CGSize(width: 667, height: 460)
 
     /// How a change of wallpaper is drawn: 1.2 seconds, eased in and out.
@@ -62,6 +62,13 @@ public struct WorldScreen: View {
                     viewport = size
                     need()
                 }
+                // ⌘K's palette is modal for accessibility too (`HUD`): the
+                // map lies dimmed under it, and takes no tap while it is up.
+                // An element read before the palette's rows, such as an open
+                // FarCast sheet, would otherwise be what an accessibility hit
+                // test finds on them, as it was on the Mac in a test host
+                // (`HitTestTests`).
+                .accessibilityHidden(model.isPalettePresented)
             HUD(model: model)
         }
         .task { library.start() }
@@ -122,8 +129,14 @@ struct CameraGestures: ViewModifier {
             .gesture(
                 DragGesture(minimumDistance: 3, coordinateSpace: .named(MapSpace.name))
                     .updating($panning) { _, state, _ in state = true }
-                    .onChanged { model.panChanged($0.translation) }
-                    .onEnded { model.panEnded($0.translation, predicted: $0.predictedEndTranslation) }
+                    .onChanged { value in
+                        model.panPointer = value.location
+                        model.panChanged(value.translation)
+                    }
+                    .onEnded { value in
+                        model.panPointer = nil
+                        model.panEnded(value.translation, predicted: value.predictedEndTranslation)
+                    }
             )
             .simultaneousGesture(
                 MagnifyGesture()
@@ -132,7 +145,10 @@ struct CameraGestures: ViewModifier {
                     .onEnded { _ in model.magnifyEnded() }
             )
             .onChange(of: panning) { _, active in
-                if !active { model.panCancelled() }
+                if !active {
+                    model.panPointer = nil
+                    model.panCancelled()
+                }
             }
             .onChange(of: pinching) { _, active in
                 if !active { model.magnifyEnded() }

@@ -15,15 +15,17 @@ struct ConnectionLegend: View {
         _expanded = State(initialValue: startsExpanded)
     }
 
-    private static let entries: [(String, Connection.Kind, Connection.Evidence)] = [
+    /// Each kind of line the map draws, and what it means. The tunnel's and
+    /// the keepers' lines end inside the instance, past FatLine's IN gate;
+    /// storage and the watch are not drawn, so they have no row.
+    static let entries: [(String, Connection.Kind, Connection.Evidence)] = [
         ("counted by FatLine", .egress, .observed),
         // True whether or not the network was read: a line only declared
         // has had no use counted, which is not the same as none.
         ("declared, no use counted", .egress, .declared),
         ("refused at the wall", .egress, .denied),
-        ("your tunnel, mutual TLS", .tunnel, .observed),
-        ("keeper, keyholder route only", .keeper, .observed),
-        ("storage, for the focused app", .storage, .observed),
+        ("your tunnel, mutual TLS, ends at FatLine", .tunnel, .observed),
+        ("keeper, via FatLine to DataSphere's keyholder only", .keeper, .observed),
         ("decided, not built (illustrative), e.g. app to app via FatLine", .appToApp, .planned),
     ]
 
@@ -65,11 +67,12 @@ struct ConnectionLegend: View {
                     HStack(spacing: 10) {
                         LineSwatch(style: EdgeStyle(Connection(
                             id: title, from: .app(""), to: .app(""), kind: kind, evidence: evidence, label: ""
-                        ), palette: palette), refused: evidence == .denied)
+                        ), palette: palette), refused: evidence == .denied, arrival: kind == .tunnel)
                         .frame(width: 34, height: 12)
                         Text(title)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -148,18 +151,36 @@ struct LegendColumn: Layout {
 }
 
 /// A short sample of a line style, cased as the map cases it: the casings
-/// first, then the line, then the refused cross.
+/// first, then the line, then the refused cross. An arrival's sample runs
+/// through a short band, a gate's, at 60% of its width, and ends in a small
+/// arrowhead just past it, as a line into an instance does.
 private struct LineSwatch: View {
     let style: EdgeStyle
     let refused: Bool
+    var arrival = false
     @Environment(\.palette) private var palette
+
+    /// The band's width, and how long the arrival's arrowhead is.
+    static let band: CGFloat = 3
+    static let head: CGFloat = 6
 
     var body: some View {
         let casing = palette.casing
+        let observed = palette.observed
         Canvas { context, size in
+            let y = size.height / 2
+            let bandX = size.width * 0.6
+            let tip = bandX + Self.band / 2 + 1 + Self.head
             var path = Path()
-            path.move(to: CGPoint(x: 2.5, y: size.height / 2))
-            path.addLine(to: CGPoint(x: size.width - (refused ? 6 : 2.5), y: size.height / 2))
+            path.move(to: CGPoint(x: 2.5, y: y))
+            path.addLine(to: CGPoint(x: arrival ? tip - Self.head + 1 : size.width - (refused ? 6 : 2.5), y: y))
+            var head = Path()
+            if arrival {
+                head.move(to: CGPoint(x: tip, y: y))
+                head.addLine(to: CGPoint(x: tip - Self.head, y: y - Self.head / 2))
+                head.addLine(to: CGPoint(x: tip - Self.head, y: y + Self.head / 2))
+                head.closeSubpath()
+            }
             var cross = Path()
             if refused {
                 let x = size.width - 4, y = size.height / 2
@@ -176,6 +197,9 @@ private struct LineSwatch: View {
             if refused {
                 context.stroke(cross, with: .color(casing), style: StrokeStyle(lineWidth: 2 + ConnectionLayer.casingWidth, lineCap: .round))
             }
+            if arrival {
+                context.stroke(head, with: .color(casing), style: StrokeStyle(lineWidth: ConnectionLayer.casingWidth, lineJoin: .round))
+            }
             context.stroke(
                 path,
                 with: .color(style.color),
@@ -183,6 +207,14 @@ private struct LineSwatch: View {
             )
             if refused {
                 context.stroke(cross, with: .color(style.color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            }
+            if arrival {
+                // The gate's band over the line, as the map draws it, and
+                // the head over the band.
+                let band = Capsule().path(in: CGRect(x: bandX - Self.band / 2, y: 0, width: Self.band, height: size.height))
+                context.fill(band, with: .color(observed.opacity(TerritoryLayer.bandOpacity)))
+                context.stroke(band, with: .color(observed), lineWidth: 1)
+                context.fill(head, with: .color(style.color))
             }
         }
         .accessibilityHidden(true)

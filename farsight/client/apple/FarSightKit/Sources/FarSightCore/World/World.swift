@@ -8,8 +8,9 @@ import Foundation
 /// world is illustrative. A live world arrives from the Connected view's
 /// reader, one instance at a time, when the operator asks for a read (ADR
 /// 0021 decision 9, amended 2026-11-12); the read route is to deliver it
-/// later, through FatLine. Nothing in it is hidden by the map: every app has
-/// a place, a stopped one included.
+/// later, through FatLine. Nothing that matters in it is hidden by the map:
+/// every application has a place, a stopped one included, and FarCast's own
+/// components are said on each instance's FarCast button.
 public struct World: Codable, Sendable, Equatable {
     public var instances: [Instance]
     public var devices: [Device]
@@ -454,8 +455,10 @@ public struct SpendingFloor: Codable, Sendable, Equatable {
 /// on this Mac: one Kubernetes namespace, one group that moves on the map as
 /// a unit. A repository with several manifests deploys several namespaces,
 /// so several groups (ADR 0021 decision 2, amended 2026-11-12). The system
-/// group is FarCast itself — TechnoCore, Shrike, FatLine and DataSphere,
-/// shown as apps like any other.
+/// group is FarCast itself — TechnoCore, Shrike, FatLine and DataSphere. The
+/// world keeps it; the map draws no panel for it, but each instance's
+/// FarCast button and its sheet of cards. Its id is the instance's room key
+/// (`Arrangement.roomKey`).
 public struct AppGroup: Codable, Sendable, Equatable, Identifiable {
     /// `<instance>/<namespace>`.
     public var id: String
@@ -515,6 +518,16 @@ public struct Application: Codable, Sendable, Equatable, Identifiable {
     /// Ready replicas, and the replicas wanted, when the apps were read.
     public var ready: Int?
     public var desired: Int?
+    /// For a FarCast component: its image, as the CLI names it (`sha256:`
+    /// and 12 hex), never guessed. Nil where the workloads were not read,
+    /// or where the cluster runs another image than this Mac recorded.
+    /// Shrike's is the digest of FatLine's second container, never checked
+    /// against a record, and nil where FatLine has no second container or
+    /// its image carries no digest.
+    public var version: String?
+    /// For a FarCast component: the Go release that compiled that image,
+    /// from this Mac's record; nil where none is recorded.
+    public var go: String?
 
     /// `state` defaults to `unknown`: an app built without one has nothing
     /// behind it saying it runs, and is never drawn as running.
@@ -529,7 +542,9 @@ public struct Application: Codable, Sendable, Equatable, Identifiable {
         costNote: String? = nil,
         isIllustrative: Bool = false,
         ready: Int? = nil,
-        desired: Int? = nil
+        desired: Int? = nil,
+        version: String? = nil,
+        go: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -542,6 +557,8 @@ public struct Application: Codable, Sendable, Equatable, Identifiable {
         self.isIllustrative = isIllustrative
         self.ready = ready
         self.desired = desired
+        self.version = version
+        self.go = go
     }
 }
 
@@ -577,7 +594,7 @@ public enum AppState: String, Codable, Sendable, Equatable, CaseIterable, Unknow
 }
 
 /// The FarCast component a system app is. FatLine, the boundary, is the
-/// app the operator's tunnel comes in to.
+/// component the operator's tunnel comes in to, through the IN gate.
 public enum SystemRole: String, Codable, Sendable, Equatable, CaseIterable {
     case kernel     // TechnoCore
     case monitor    // Shrike

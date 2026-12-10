@@ -5,7 +5,7 @@ import Testing
 import FarSightCore
 import FarSightFixtures
 
-/// What a FarCast component's panel says, by label.
+/// What a FarCast component's card says, by label.
 enum PanelFacts {
     static func of(_ model: WorldModel, _ appID: String) throws -> [String: String] {
         let app = try #require(model.index.apps[appID])
@@ -15,7 +15,7 @@ enum PanelFacts {
         )
     }
 
-    /// The panel's note, the lines under its facts: what the read could
+    /// The card's note, the lines under its facts: what the read could
     /// not say, then the component's own notes.
     static func note(_ model: WorldModel, _ appID: String) throws -> String {
         let app = try #require(model.index.apps[appID])
@@ -359,5 +359,59 @@ nonisolated enum Worlds {
         }
         world.hosts.removeAll { host in !world.connections.contains { $0.to == .host(host.id) } }
         return world
+    }
+}
+
+/// The live variants FarCast's cards must hold (the spec's §8), each a
+/// one-instance world named atlas: the CLI's vectors read through the real
+/// adapter (`RenderHarness.vector`), and small edits of them.
+enum Presets {
+    static let instance = "atlas"
+
+    /// The component `role`'s app id in a preset.
+    static func id(_ role: SystemRole) -> String {
+        SystemComponent.appID(role, in: instance)
+    }
+
+    /// Every preset, by name, in the spec's order, then the vectors whose
+    /// sections were not read.
+    static func all() throws -> [(name: String, world: World)] {
+        let healthy = try RenderHarness.vector("healthy")
+        let sealed = try RenderHarness.vector("sealed_replica")
+        let never = World(instances: [Instance.notYetRead(Worlds.listing(instance))], source: .live)
+        // FatLine stopped, and Shrike with it, in FatLine's Pod: the
+        // tunnel goes through FatLine, so the network and the seal were
+        // not read.
+        var fatlineStopped = try editing(healthy, .boundary) { $0.state = .stopped; $0.ready = 0; $0.desired = 0 }
+        fatlineStopped = try editing(fatlineStopped, .monitor) { $0.state = .stopped; $0.ready = 0; $0.desired = 0 }
+        fatlineStopped.instances[0].problems += [
+            SectionProblem(section: .network, kind: .tunnelUnreachable, message: "the tunnel did not answer"),
+            SectionProblem(section: .seal, kind: .tunnelUnreachable, message: "the tunnel did not answer"),
+        ]
+        var sealNotRead = healthy
+        sealNotRead.instances[0].problems.append(SectionProblem(section: .seal, kind: .tunnelUnreachable, message: "the tunnel did not answer"))
+        var notWatching = healthy
+        notWatching.connections.removeAll { $0.kind == .watch }
+        return [
+            ("never read", never),
+            ("all well", healthy),
+            ("FatLine stopped", fatlineStopped),
+            ("TechnoCore starting 1 of 2", try editing(healthy, .kernel) { $0.state = .starting; $0.ready = 1; $0.desired = 2 }),
+            ("at the floor", try RenderHarness.vector("at_floor")),
+            ("checkpoint stale", try RenderHarness.vector("stale_checkpoint")),
+            ("sealed on 1 of 2", sealed),
+            ("seal not read", sealNotRead),
+            ("Shrike not watching", notWatching),
+            ("DataSphere not deployed", try editing(healthy, .storage) { $0.state = .notDeployed; $0.ready = nil; $0.desired = nil; $0.version = nil; $0.go = nil }),
+            ("unattributed denials", try RenderHarness.vector("unattributed_denial")),
+            ("two signals", try editing(sealed, .boundary) { $0.state = .starting; $0.ready = 1; $0.desired = 2 }),
+            ("tunnel down", try RenderHarness.vector("tunnel_down")),
+            ("reader missing", try RenderHarness.vector("reader_missing")),
+        ]
+    }
+
+    /// `world` with the component `role`'s app changed by `change`.
+    static func editing(_ world: World, _ role: SystemRole, _ change: (inout Application) -> Void) throws -> World {
+        try FarCastSummaryTests.editing(world, id(role), change)
     }
 }

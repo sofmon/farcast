@@ -34,6 +34,19 @@ public enum Metrics {
     /// How far apart two lines leave the same panel edge, and cross one gate.
     public static let lineSpread: CGFloat = 70
 
+    /// How far past its wall a line into an instance ends, under the
+    /// 160-unit side inset.
+    public static let gateArrival: CGFloat = 120
+    /// Where the lines into an instance cross its IN band (`LinePlanner`):
+    /// the first this far below the band's top, a device's height, so This
+    /// Mac's card stays clear of the IN label.
+    public static let slotFirst: CGFloat = device.height
+    /// The rest a device's pitch apart, closer where the band is short.
+    public static let slotPitch: CGFloat = device.height + deviceGap
+    /// None nearer the band's foot than this; where they cannot all keep to
+    /// that, the first rises to this far below the band's top.
+    public static let slotEnd: CGFloat = 110
+
     // How a line that crosses a wall finds its way there (`LinePlanner`).
     // Several are tuned to the panel and inset sizes above.
 

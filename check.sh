@@ -405,8 +405,10 @@ vector_copy fatline/internal/crypto/testdata   "$KIT/Tests/FarSightTLSTests/Vect
 # a diagnostic group off), @preconcurrency or @safe. So attributes are held
 # to an allowlist, and every line is scanned — comments and strings included,
 # because telling them apart takes a parser and rewording a comment is cheap.
-# Every hit outside the reviewed allowlist file fails.
-ATTRIBUTES="Test Suite testable main Observable ObservationIgnored State Binding Bindable Environment GestureState FocusState Namespace ViewBuilder MainActor Sendable escaping autoclosure discardableResult available"
+# Every hit outside the reviewed allowlist file fails. AccessibilityFocusState
+# is FocusState's VoiceOver twin, a SwiftUI property wrapper with nothing
+# unsafe in it; FarCast's menu uses it to move VoiceOver to the card it frames.
+ATTRIBUTES="Test Suite testable main Observable ObservationIgnored State Binding Bindable Environment GestureState FocusState AccessibilityFocusState Namespace ViewBuilder MainActor Sendable escaping autoclosure discardableResult available"
 hits=$(apple_files -name '*.swift' -type f | xargs -0 awk -v allowed="$ATTRIBUTES" '
   BEGIN { n = split(allowed, list, " "); for (i = 1; i <= n; i++) ok[list[i]] = 1 }
   {

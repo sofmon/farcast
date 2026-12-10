@@ -26,6 +26,19 @@ extension View {
         #endif
     }
 
+    /// The label of a plain button drawn on `hudGlass`'s capsule, made to
+    /// take a tap anywhere on that capsule: a plain button takes one only
+    /// where its label draws. On an iPhone simulator (iOS 26.0) a tap on the
+    /// sealed-storage alert's lock, at the icon itself, reached the map while
+    /// the other alerts took theirs; why is not known, and with this it opens
+    /// the alert. On the Mac, in a test host, without it a click on a strip
+    /// chip's padding did nothing and one on an alert's opened nothing, nor
+    /// reached the map (`HUDTargetTests`), and an alert's accessibility frame
+    /// was only its icon and words; with it, that frame is the capsule.
+    func hudGlassTarget() -> some View {
+        contentShape(Capsule())
+    }
+
     /// Lets glass morph between places that share `id` inside one
     /// `HUDGlassGroup`, the way the focused chip slides along the app strip.
     @ViewBuilder

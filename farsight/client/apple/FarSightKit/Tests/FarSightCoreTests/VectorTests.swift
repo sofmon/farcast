@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import FarSightCore
+import FarSightFixtures
 
 /// The adapter against the CLI's own golden vectors: the documents
 /// `farcast` prints, byte for byte, decoded as the Connected view decodes
@@ -478,6 +479,34 @@ struct VectorTests {
         #expect(shop.apps.allSatisfy { $0.monthCents == nil && $0.costNote == "spending not read" })
         #expect(shop.source.hasSuffix(" · not metered"))
         #expect(instance.groups[0].apps.first { $0.system == .kernel }?.state == .notDeployed)
+    }
+
+    @Test("a component's image version and Go release come through as the CLI wrote them, and null stays nil")
+    func componentVersions() throws {
+        func component(_ vector: String, _ role: SystemRole) throws -> Application {
+            let instance = try Self.instance(Self.world(vector))
+            return try #require(instance.groups.first(where: \.isSystem)?.apps.first { $0.system == role })
+        }
+        let expected: [(vector: String, role: SystemRole, version: String?, go: String?)] = [
+            ("healthy", .kernel, "sha256:333333333333", "go1.27.5"),
+            ("healthy", .boundary, "sha256:111111111111", "go1.27.4"),
+            ("healthy", .monitor, "sha256:222222222222", "go1.27.4"),
+            ("healthy", .storage, "sha256:444444444444", "go1.27.4"),
+            // This Mac's record names no Go release for the image it runs.
+            ("drift", .boundary, "sha256:111111111111", nil),
+            // Not deployed: no image, so neither.
+            ("no_kernel", .kernel, nil, nil),
+        ]
+        for row in expected {
+            let app = try component(row.vector, row.role)
+            #expect(app.version == row.version, "\(row.vector) \(row.role)")
+            #expect(app.go == row.go, "\(row.vector) \(row.role)")
+        }
+        // The fixture carries neither, for any app.
+        let fixture = try Fixtures.world()
+        let apps = fixture.instances.flatMap(\.groups).flatMap(\.apps)
+        #expect(!apps.isEmpty)
+        #expect(apps.allSatisfy { $0.version == nil && $0.go == nil })
     }
 
     @Test("the instances vectors: an empty listing, and one with unreadable records")

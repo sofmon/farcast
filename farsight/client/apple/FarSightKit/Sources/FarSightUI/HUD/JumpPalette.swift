@@ -10,7 +10,7 @@ struct JumpPalette: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        let results = Array(model.search(query).prefix(8))
+        let results = model.search(query)
         ZStack(alignment: .top) {
             Color.black.opacity(0.2)
                 .ignoresSafeArea()

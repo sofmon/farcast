@@ -60,6 +60,8 @@ public nonisolated struct Palette: Sendable, Equatable {
     public var groupFill: Color { Color(environment.groupFill) }
     public var wall: Color { Color(environment.wall) }
     public var groupStroke: Color { Color(environment.groupStroke) }
+    /// FarCast's own: the FarCast button's resting outline and its sheet's
+    /// rim (it was the system group's frame).
     public var systemGroupStroke: Color { Color(environment.systemGroupStroke) }
     public var panel: Color { Color(environment.panel) }
     public var panelStroke: Color { Color(environment.panelStroke) }
@@ -75,8 +77,9 @@ public nonisolated struct Palette: Sendable, Equatable {
     // held to that; WallpaperTests names them.
 
     /// How much of a chip is its own colour: the least, in steps of 0.005,
-    /// at which the watch line's label (#8A93A0) keeps 4.5:1 on a chip over
-    /// any wallpaper under the cap, for every palette (4.53; 4.44 at 0.94).
+    /// at which a label in the watch colour (#8A93A0) keeps 4.5:1 on a chip
+    /// over any wallpaper under the cap, for every palette (4.53; 4.44 at
+    /// 0.94).
     public static let chipOpacity = 0.945
     /// How much of an instance's surface is its own colour.
     public static let territorySurfaceOpacity = 0.62

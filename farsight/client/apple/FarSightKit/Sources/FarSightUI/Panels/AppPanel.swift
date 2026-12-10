@@ -1,9 +1,25 @@
 import SwiftUI
 import FarSightCore
 
-/// One app's place on the map. How much it shows depends on how large it is
-/// drawn: far away, a marker; nearer, a glance — name, status, cost; close,
-/// the app itself, live or showing its last frame.
+/// How much a panel shows, by how wide it is drawn on screen: a marker
+/// under `min(120, fullWidth / 2)` points, a glance under `fullWidth`, and
+/// the full panel from there. An application's panel and a FarCast card
+/// change level at the same widths.
+nonisolated enum PanelLevel: Equatable {
+    case marker
+    case glance
+    case full
+
+    init(width: CGFloat, fullWidth: CGFloat) {
+        self = width < min(120, fullWidth * 0.5) ? .marker : width < fullWidth ? .glance : .full
+    }
+}
+
+/// One application's place on the map. How much it shows depends on how
+/// large it is drawn (`PanelLevel`): far away, a marker; nearer, a glance —
+/// name, status, cost; close, the app itself, live or showing its last
+/// frame. It draws applications only: FarCast's own components have no
+/// panel, and each instance's FarCast button says them.
 struct AppPanel: View {
     let app: Application
     let group: AppGroup
@@ -12,6 +28,10 @@ struct AppPanel: View {
     let scale: CGFloat
     let isFocused: Bool
     let isLive: Bool
+    /// Whether TechnoCore's card, targeted or hovered on its instance's
+    /// open sheet, outlines this stopped app: 2 points of stopped grey,
+    /// unless it is focused.
+    var isOutlined = false
     let alert: WorldAlert?
     /// Narrower than this on screen, the panel shows a glance, not its app.
     let fullWidth: CGFloat
@@ -20,14 +40,8 @@ struct AppPanel: View {
 
     static let titleBarHeight: CGFloat = 32
 
-    private enum Level {
-        case marker
-        case glance
-        case full
-    }
-
-    private var level: Level {
-        rect.width < min(120, fullWidth * 0.5) ? .marker : rect.width < fullWidth ? .glance : .full
+    private var level: PanelLevel {
+        PanelLevel(width: rect.width, fullWidth: fullWidth)
     }
 
     var body: some View {
@@ -42,7 +56,6 @@ struct AppPanel: View {
         .position(x: rect.midX, y: rect.midY)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
-        .accessibilityValue(spokenSurface)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.focus(on: app.id) }
     }
@@ -54,7 +67,7 @@ struct AppPanel: View {
             .fill(stateColor.opacity(app.state.isDormant ? 0.35 : 0.8))
             .overlay(
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .strokeBorder(borderColor, style: StrokeStyle(lineWidth: isFocused || alert != nil ? 2 : 0.5, dash: dash))
+                    .strokeBorder(borderColor, style: StrokeStyle(lineWidth: isFocused || isOutlined || alert != nil ? 2 : 0.5, dash: dash))
             )
             .overlay(alignment: .bottom) {
                 if rect.width >= 30 {
@@ -129,7 +142,7 @@ struct AppPanel: View {
             Text(Display.name(app.name))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.text)
-            Text(group.isSystem ? "FarCast" : Display.name(group.namespace))
+            Text(Display.name(group.namespace))
                 .font(.system(size: 11))
                 .foregroundStyle(palette.secondaryText)
             Spacer(minLength: 4)
@@ -151,13 +164,10 @@ struct AppPanel: View {
     /// The app's state, when it is anything but running; otherwise what the
     /// live budget would do with this panel. Tiles are not built, so nothing
     /// is live yet and there is no last frame: the pill says "would".
-    /// FarCast's own surfaces are native and not budgeted, so they have none.
     @ViewBuilder
     private var badge: some View {
         if app.state != .running {
             Pill(text: app.state.label, color: palette.state(app.state))
-        } else if group.isSystem {
-            EmptyView()
         } else if app.isIllustrative {
             // A sketch of decided behaviour: no deployment, no UI, nothing
             // to budget.
@@ -174,11 +184,7 @@ struct AppPanel: View {
     private var surface: some View {
         let size = CGSize(width: rect.width, height: max(rect.height - Self.titleBarHeight, 0))
         return ZStack {
-            if group.isSystem {
-                SystemSurface(app: app, model: model, unit: scale)
-            } else {
-                PageSketch(seed: app.id, illustrative: app.isIllustrative)
-            }
+            PageSketch(seed: app.id, illustrative: app.isIllustrative)
             switch app.state {
             case .stopped, .notDeployed:
                 palette.ground.opacity(0.55)
@@ -190,9 +196,9 @@ struct AppPanel: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .saturation(isLive || group.isSystem || app.isIllustrative ? 1 : 0.3)
+        .saturation(isLive || app.isIllustrative ? 1 : 0.3)
         .overlay(alignment: .bottomLeading) {
-            if !group.isSystem, size.height > 120 {
+            if size.height > 120 {
                 Text(app.isIllustrative
                     ? "illustrative · not a deployment, and it has no UI"
                     : "placeholder · \(Display.name(app.name))'s own web UI is drawn here once tiles exist")
@@ -218,13 +224,14 @@ struct AppPanel: View {
 
     private var borderColor: Color {
         if isFocused { return palette.focus }
+        if isOutlined { return palette.stopped }
         if let alert { return palette.severity(alert.severity) }
         if app.isIllustrative { return palette.illustrative }
         return palette.panelStroke
     }
 
     private var borderWidth: CGFloat {
-        isFocused ? 3 : alert != nil ? 2.5 : 1
+        isFocused ? 3 : isOutlined ? 2 : alert != nil ? 2.5 : 1
     }
 
     private var dash: [CGFloat] {
@@ -260,19 +267,10 @@ struct AppPanel: View {
         return palette.secondaryText
     }
 
-    /// What a FarCast component's surface says, every figure and every word
-    /// of its notes, for VoiceOver: the panel is one element, so its "more"
-    /// button is not one of its own, and nothing on the surface may be left
-    /// to that button alone. Empty where no surface is drawn.
-    private var spokenSurface: String {
-        guard group.isSystem, level == .full else { return "" }
-        return SystemSummary(app: app, model: model).spoken
-    }
-
     private var accessibilityText: String {
         var parts = [
             Display.name(app.name),
-            group.isSystem ? "FarCast" : Display.name(group.namespace),
+            Display.name(group.namespace),
             app.isIllustrative ? "illustrative" : app.state.label,
         ]
         if let alert { parts.append(Display.message(alert.title)) }
@@ -281,17 +279,19 @@ struct AppPanel: View {
     }
 }
 
-/// A small outlined label.
+/// A small outlined label. `unit` scales it, for a FarCast card drawn at
+/// the camera's size.
 struct Pill: View {
     let text: String
     let color: Color
+    var unit: CGFloat = 1
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 10 * unit, weight: .semibold))
             .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 7 * unit)
+            .padding(.vertical, 2 * unit)
             .background(color.opacity(0.14), in: Capsule())
     }
 }

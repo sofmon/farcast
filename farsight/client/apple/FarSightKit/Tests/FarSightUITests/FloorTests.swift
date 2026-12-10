@@ -4,7 +4,7 @@ import Testing
 @testable import FarSightUI
 import FarSightCore
 
-/// What TechnoCore's panel says about the instance floor (ADR 0009 decision
+/// What TechnoCore's card says about the instance floor (ADR 0009 decision
 /// 8): only what the kernel records, and its silence said as silence.
 @Suite("The instance floor")
 struct FloorTests {
@@ -25,7 +25,7 @@ struct FloorTests {
         )
     }
 
-    @Test("at the floor, the kernel's panel says what still burns and names the levers")
+    @Test("at the floor, TechnoCore's card says what still burns and names the levers")
     func atTheFloor() throws {
         var spending = read
         spending.atFloor = true

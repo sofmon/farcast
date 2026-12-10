@@ -560,7 +560,9 @@ private struct WorldMapping {
                 state: read.map { CLIDocuments.appState($0.state) } ?? .unknown,
                 system: component.role,
                 ready: Self.count(read?.ready),
-                desired: Self.count(read?.desired)
+                desired: Self.count(read?.desired),
+                version: read?.version,
+                go: read?.go
             )
         }
         return AppGroup(

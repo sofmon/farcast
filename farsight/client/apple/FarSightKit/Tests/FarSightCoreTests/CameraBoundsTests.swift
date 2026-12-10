@@ -196,6 +196,41 @@ struct CameraBoundsTests {
         }
     }
 
+    @Test("with a FarCast sheet over an instance, the sheet and every card are framed inside the reach on every screen with room for them, and borealis's Shrike card lies outside the world's bounds")
+    func sheetFittedInReach() throws {
+        // The fixture's reference heights, as the mockup measured them.
+        let heights: [String: [SystemRole: CGFloat]] = [
+            "atlas": [.kernel: 386, .storage: 335, .boundary: 271, .monitor: 181],
+            "borealis": [.kernel: 407, .storage: 375, .boundary: 271, .monitor: 181],
+        ]
+        for (instance, reference) in heights.sorted(by: { $0.key < $1.key }) {
+            let territory = try #require(geometry.territories[instance]?.frame)
+            let sheet = FarCastSheet(instance: instance, territory: territory, referenceHeights: reference)
+            let reach = geometry.bounds.union(sheet.frame)
+            var targets: [(String, CGRect, isCard: Bool)] = [("\(instance)'s sheet", sheet.frame, false)]
+            targets += FarCastSheet.order.compactMap { role in sheet.cards[role].map { ("\(instance)'s \(role) card", $0, true) } }
+            #expect(targets.count == 5)
+            // The tiny screen is left out, as in `fittedUnchanged`.
+            for screen in Self.screens.dropLast() {
+                let bounds = CameraBounds(world: reach, viewport: screen.viewport, insets: screen.insets)
+                let whole = CameraBounds.fitting(reach, in: screen.viewport, insets: screen.insets)
+                for (name, rect, isCard) in targets {
+                    #expect(reach.contains(rect), "\(name)")
+                    let fit = isCard
+                        ? Camera.fitting(rect, in: screen.viewport, insets: screen.insets, margin: 12, maxScale: 1)
+                        : CameraBounds.fitting(rect, in: screen.viewport, insets: screen.insets)
+                    #expect(fit.scale >= whole.scale, "\(name) in \(screen.viewport)")
+                    #expect(bounds.clamped(fit) == fit, "\(name) in \(screen.viewport): \(fit) moved to \(bounds.clamped(fit))")
+                }
+            }
+            if instance == "borealis" {
+                let shrike = try #require(sheet.cards[.monitor])
+                #expect(shrike.minY > geometry.bounds.maxY)
+                #expect(sheet.frame.maxY - territory.maxY == 1660)
+            }
+        }
+    }
+
     @Test("a zoom keeps its scale within the limits, then the point under the pointer, then the camera inside")
     func zoomKeepsAnchor() {
         var failures: [String] = []

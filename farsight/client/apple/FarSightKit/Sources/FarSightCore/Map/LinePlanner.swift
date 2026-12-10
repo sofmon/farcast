@@ -4,23 +4,27 @@ import CoreGraphics
 /// and devices from the plan. `WorldGeometry` keeps what it gives; `Router`
 /// draws it.
 ///
-/// The rule, in two sentences. Every line that crosses a wall runs level at
-/// its own app's height, and where a panel or a group's name stands in its
-/// way it bends, in the gap before it, into the street above or below whose
-/// way on to the wall is cheapest, then runs level again. Lines that share a
-/// gate's band keep the order they arrive in, spaced `Metrics.lineSpread`
-/// apart inside their own street, and each host and device stands level with
+/// The rule, in two sentences. Every egress line runs level at its own
+/// app's height, and where a panel or a group's name stands in its way it
+/// bends, in the gap before it, into the street above or below whose way on
+/// to the wall is cheapest, then runs level again. Lines that share a gate's
+/// band keep the order they arrive in, spaced `Metrics.lineSpread` apart
+/// inside their own street, and each host and device stands level with
 /// where its lines cross.
 ///
 /// A street's cost is how far it is from the line's height, with three
 /// weights: the street above costs half a panel more (so a row of panels
 /// sends its lines below, and a small drag does not flip them), the strip
-/// along the wall's foot a panel more, and each line its path would cross,
-/// inside the walls or a device's climb, a panel more. A bend narrower than
-/// a third of its climb costs three times what it lacks. A line weighs each
-/// street with the cheapest way on from it, `Metrics.lookAhead` bends ahead.
-/// Lines inside a wall are not planned: `Router.between` draws them, and the
-/// plan steers round them.
+/// along the wall's foot a panel more, and each line inside the walls its
+/// path would cross a panel more. A bend narrower than a third of its climb
+/// costs three times what it lacks. A line weighs each street with the
+/// cheapest way on from it, `Metrics.lookAhead` bends ahead. Lines inside a
+/// wall are not planned: `Router.between` draws them, and the plan steers
+/// round them.
+///
+/// A device's line, the tunnel or a keeper's, is not traced: it crosses its
+/// IN band in a slot, ordered by where its device stands, and ends
+/// `Metrics.gateArrival` past the wall.
 ///
 /// It reads the world's arrays in order, never a dictionary's, and takes the
 /// connections in order of id, and every tie breaks by name, then id, so
@@ -83,6 +87,8 @@ struct LinePlanner {
                 frame: Block(territory.frame),
                 lo: gate.y0 + pad,
                 hi: max(gate.y0 + pad, gate.y1 - pad),
+                gateTop: gate.y0,
+                gateFoot: gate.y1,
                 groups: groupsHere,
                 apps: appsHere
             ))
@@ -91,42 +97,41 @@ struct LinePlanner {
         // The connections in order of id.
         let connections = world.connections.stablySorted { Self.compare($0.id, $1.id) < 0 }
 
-        // The lines that cross a wall: egress, from an app to its host, and a
-        // device's line to an app, each in its app's own instance.
+        // The lines that cross a wall: egress, from an app to its host, in
+        // its app's own instance; and a device's line into an instance,
+        // which needs its device and the instance's wall, not its app's
+        // panel.
         var lines: [Line] = []
+        var deviceLines: [DeviceLine] = []
         for connection in connections {
-            let isEgress: Bool
             switch connection.kind {
-            case .egress: isEgress = true
-            case .tunnel, .keeper: isEgress = false
-            case .storage, .appToApp, .watch: continue
+            case .egress:
+                guard let instance = index.instanceID(of: connection), let place = placeOf[instance],
+                      let app = connection.from.appID, case .host(let id) = connection.to,
+                      let host = index.hosts[id], territories[host.instanceID] != nil,
+                      let rect = apps[app] else { continue }
+                lines.append(Line(
+                    connection: connection, place: place, app: app, appRect: Block(rect), far: id, farName: host.name
+                ))
+            case .tunnel, .keeper:
+                guard let instance = index.instanceID(of: connection), let place = placeOf[instance],
+                      case .device(let id) = connection.from, let device = index.devices[id] else { continue }
+                deviceLines.append(DeviceLine(
+                    connection: connection, place: place, device: id, deviceName: device.name,
+                    isOperatorTunnel: device.role == .operator && connection.kind == .tunnel
+                ))
+            case .storage, .appToApp, .watch:
+                continue
             }
-            guard let instance = index.instanceID(of: connection), let place = placeOf[instance] else { continue }
-            let appID: String, farID: String, farName: String
-            if isEgress {
-                guard let app = connection.from.appID, case .host(let id) = connection.to,
-                      let host = index.hosts[id], territories[host.instanceID] != nil else { continue }
-                (appID, farID, farName) = (app, id, host.name)
-            } else {
-                guard case .device(let id) = connection.from, let app = connection.to.appID,
-                      let device = index.devices[id] else { continue }
-                (appID, farID, farName) = (app, id, device.name)
-            }
-            guard index.instanceID(ofApp: appID) == instance, let rect = apps[appID] else { continue }
-            lines.append(Line(
-                connection: connection, isEgress: isEgress, place: place,
-                app: appID, appRect: Block(rect), far: farID, farName: farName
-            ))
         }
 
         // The height each line wants at its app: its middle, an app's
-        // several lines spread at the pitch of what stands at their far ends
-        // (hosts, devices), so those can stand level with them.
+        // several lines spread at the pitch of the hosts at their far ends,
+        // so those can stand level with them.
         var perApp: [[Int]] = []
         var perAppKey: [String: Int] = [:]
         for (i, line) in lines.enumerated() {
-            let key = "\(line.isEgress ? "out" : "in")|\(line.app)"
-            if let k = perAppKey[key] { perApp[k].append(i) } else { perAppKey[key] = perApp.count; perApp.append([i]) }
+            if let k = perAppKey[line.app] { perApp[k].append(i) } else { perAppKey[line.app] = perApp.count; perApp.append([i]) }
         }
         let room = panelHeight - 2 * spread
         for k in perApp.indices {
@@ -135,8 +140,7 @@ struct LinePlanner {
                 return byName != 0 ? byName < 0 : Self.compare(lines[a].id, lines[b].id) < 0
             }
             let list = perApp[k], n = list.count
-            let pitch = lines[list[0]].isEgress
-                ? Metrics.host.height + Metrics.hostGap : Metrics.device.height + Metrics.deviceGap
+            let pitch = Metrics.host.height + Metrics.hostGap
             let step = n > 1 ? min(pitch, room / CGFloat(n - 1)) : 0
             for (i, l) in list.enumerated() {
                 let place = instances[lines[l].place]
@@ -146,8 +150,7 @@ struct LinePlanner {
         }
 
         // What a street choice is weighed against: the lines inside the
-        // walls, which this does not move, and where each device's lines
-        // climb if every line ran level (a device level with their mean).
+        // walls, which this does not move.
         var inner: [Inner] = []
         for connection in connections where !connection.crossesWall {
             guard let a = connection.from.appID.flatMap({ apps[$0] }),
@@ -155,15 +158,9 @@ struct LinePlanner {
             let points = Self.sampled([Router.between(a, b)], Self.innerSamples)
             inner.append(Inner(from: connection.from, to: connection.to, points: points, box: Box(points)))
         }
-        var prelim: [String: [CGFloat]] = [:]
-        for line in lines where !line.isEgress { prelim[line.far, default: []].append(line.want) }
-        let climbs = lines.filter { !$0.isEgress }.map { line in
-            let dy = Self.mean(prelim[line.far] ?? [line.want])
-            return Climb(device: line.far, lo: min(dy, line.want), hi: max(dy, line.want))
-        }
 
         // Each line's way from its app to its wall.
-        let shared = Shared(instances: instances, inner: inner, climbs: climbs)
+        let shared = Shared(instances: instances, inner: inner)
         for i in lines.indices { Self.trace(&lines[i], shared) }
 
         // Each band orders its lines as they arrive, then spaces them a line
@@ -173,37 +170,35 @@ struct LinePlanner {
         // one that joins a street another line already runs in stays on the
         // side it comes from, so neither crosses the other.
         for (p, place) in instances.enumerated() {
-            for isEgress in [false, true] {
-                let mine = lines.indices.filter { lines[$0].place == p && lines[$0].isEgress == isEgress }
-                    .stablySorted { a, b in
-                        let one = lines[a], other = lines[b]
-                        if one.distance != other.distance { return one.distance > other.distance }
-                        if one.previous != other.previous { return one.previous < other.previous }
-                        if one.lane != other.lane { return one.lane < other.lane }
-                        return Self.compare(one.id, other.id) < 0
-                    }
-                var order: [Int] = []
-                for s in mine {
-                    let S = lines[s]
-                    let at = order.filter { f in
-                        let F = lines[f]
-                        func byLane() -> Bool { F.lane < S.lane || (F.lane == S.lane && Self.compare(F.id, S.id) < 0) }
-                        guard F.outer.lo <= S.outer.hi && S.outer.lo <= F.outer.hi else { return byLane() }
-                        // F is level in the street before S bends into it: S
-                        // stays on the side it comes from. Else both bend
-                        // together, and keep the order they had before.
-                        let height = F.distance >= S.startDistance - 1e-6 ? F.lane : F.previous
-                        if height != S.previous { return height < S.previous }
-                        return byLane()
-                    }.count
-                    order.insert(s, at: at)
+            let mine = lines.indices.filter { lines[$0].place == p }
+                .stablySorted { a, b in
+                    let one = lines[a], other = lines[b]
+                    if one.distance != other.distance { return one.distance > other.distance }
+                    if one.previous != other.previous { return one.previous < other.previous }
+                    if one.lane != other.lane { return one.lane < other.lane }
+                    return Self.compare(one.id, other.id) < 0
                 }
-                var items = order.map { l in
-                    Item(want: lines[l].lane, inner: lines[l].inner, outer: lines[l].outer)
-                }
-                Self.space(&items, gap: spread, lo: place.lo, hi: place.hi)
-                for (k, l) in order.enumerated() { lines[l].y = items[k].at }
+            var order: [Int] = []
+            for s in mine {
+                let S = lines[s]
+                let at = order.filter { f in
+                    let F = lines[f]
+                    func byLane() -> Bool { F.lane < S.lane || (F.lane == S.lane && Self.compare(F.id, S.id) < 0) }
+                    guard F.outer.lo <= S.outer.hi && S.outer.lo <= F.outer.hi else { return byLane() }
+                    // F is level in the street before S bends into it: S
+                    // stays on the side it comes from. Else both bend
+                    // together, and keep the order they had before.
+                    let height = F.distance >= S.startDistance - 1e-6 ? F.lane : F.previous
+                    if height != S.previous { return height < S.previous }
+                    return byLane()
+                }.count
+                order.insert(s, at: at)
             }
+            var items = order.map { l in
+                Item(want: lines[l].lane, inner: lines[l].inner, outer: lines[l].outer)
+            }
+            Self.space(&items, gap: spread, lo: place.lo, hi: place.hi)
+            for (k, l) in order.enumerated() { lines[l].y = items[k].at }
         }
 
         // Where each line meets its app: a line that runs level from it
@@ -213,15 +208,14 @@ struct LinePlanner {
         // `Metrics.sideExit` in from the corner, a line spread apart, the one
         // that climbs farthest outermost.
         for list in perApp {
-            let first = lines[list[0]]
-            let a = first.appRect, edge = first.isEgress ? a.maxX : a.x
+            let a = lines[list[0]].appRect, edge = a.maxX
             for side in [Bend.Side.top, .bottom] {
                 let leaving = list.filter { lines[$0].bends.first?.side == side }.stablySorted { p, q in
                     let dy = side == .top ? lines[q].y - lines[p].y : lines[p].y - lines[q].y
                     return dy != 0 ? dy < 0 : Self.compare(lines[p].id, lines[q].id) < 0
                 }
                 for (i, l) in leaving.enumerated() {
-                    lines[l].bends[0].startX = edge - lines[l].direction * min(Metrics.sideExit + CGFloat(i) * spread, a.w - spread)
+                    lines[l].bends[0].startX = edge - min(Metrics.sideExit + CGFloat(i) * spread, a.w - spread)
                 }
             }
             let level = list.filter { lines[$0].bends.first?.side == nil }
@@ -252,9 +246,9 @@ struct LinePlanner {
         // A host with no line goes below the rest. Lines to one host arrive
         // spread along it.
         var arrival = [CGFloat](repeating: 0, count: lines.count)
-        // Each host's egress lines, in the lines' order.
+        // Each host's lines, in the lines' order.
         var egressTo: [String: [Int]] = [:]
-        for l in lines.indices where lines[l].isEgress { egressTo[lines[l].far, default: []].append(l) }
+        for l in lines.indices { egressTo[lines[l].far, default: []].append(l) }
         for place in instances {
             var items: [(host: Host, item: Item)] = [], rest: [Host] = []
             for host in world.hosts where host.instanceID == place.id {
@@ -287,56 +281,21 @@ struct LinePlanner {
             }
         }
 
-        // Devices stand in the column left of every wall, each level with
-        // the mean of its lines' crossings, stacked so none overlap. A
-        // device's lines leave it a line spread apart, in the order they
-        // cross.
+        // Devices stand in the column left of every wall. Each instance's
+        // device lines cross its IN band in slots, in the order their
+        // devices stand when every line crosses at the first; then each
+        // device stands level with the mean of its lines' crossings.
         if let left = instances.map(\.frame.x).min(), let top = instances.map(\.frame.y).min() {
-            var items: [(device: Device, item: Item)] = [], rest: [Device] = []
-            for device in world.devices {
-                let ys = lines.filter { !$0.isEgress && $0.far == device.id }.map(\.y)
-                if ys.isEmpty {
-                    rest.append(device)
-                } else {
-                    items.append((device, Item(want: Self.mean(ys), lo: top + Metrics.device.height / 2, hi: .infinity)))
-                }
-            }
-            items = items.stablySorted { p, q in
-                p.item.want != q.item.want ? p.item.want < q.item.want : Self.compare(p.device.name, q.device.name) < 0
-            }
-            var stack = items.map(\.item)
-            Self.place(&stack, gap: Metrics.device.height + Metrics.deviceGap)
-            let x = left - Metrics.deviceOffset - Metrics.device.width
-            var bottom = stack.last.map { $0.at + Metrics.device.height / 2 } ?? top - Metrics.deviceGap
-            for (k, entry) in items.enumerated() {
-                devices[entry.device.id] = CGRect(origin: CGPoint(x: x, y: stack[k].at - Metrics.device.height / 2), size: Metrics.device)
-            }
-            for device in rest.stablySorted(by: Self.byName) {
-                devices[device.id] = CGRect(origin: CGPoint(x: x, y: bottom + Metrics.deviceGap), size: Metrics.device)
-                bottom += Metrics.deviceGap + Metrics.device.height
-            }
+            Self.slot(&deviceLines, instances: instances, devices: world.devices, left: left, top: top)
+            devices = Self.standDevices(Self.crossings(deviceLines), devices: world.devices, left: left, top: top)
         }
 
-        // The plans: each line from its app to its wall, the last bend
-        // reaching the height it crosses at, and where it meets its host or
-        // leaves its device.
+        // The plans: each egress line from its app to its wall, the last
+        // bend reaching the height it crosses at, and where it meets its
+        // host.
         for (l, line) in lines.enumerated() {
-            let outside: CGPoint
-            if line.isEgress {
-                guard let host = hosts[line.far] else { continue }
-                outside = CGPoint(x: host.origin.x, y: host.origin.y + host.size.height / 2 + arrival[l])
-            } else {
-                guard let device = devices[line.far] else { continue }
-                let mine = lines.indices.filter { !lines[$0].isEgress && lines[$0].far == line.far }.stablySorted { a, b in
-                    lines[a].y != lines[b].y ? lines[a].y < lines[b].y : Self.compare(lines[a].id, lines[b].id) < 0
-                }
-                let n = mine.count, k = mine.firstIndex(of: l) ?? 0
-                let step = n > 1 ? min(spread, Self.deviceExits / CGFloat(n - 1)) : 0
-                outside = CGPoint(
-                    x: device.origin.x + device.size.width,
-                    y: device.origin.y + device.size.height / 2 + (CGFloat(k) - CGFloat(n - 1) / 2) * step
-                )
-            }
+            guard let host = hosts[line.far] else { continue }
+            let outside = CGPoint(x: host.origin.x, y: host.origin.y + host.size.height / 2 + arrival[l])
             var bends = line.bends
             if !bends.isEmpty { bends[bends.count - 1].to = line.y }
             // A line that leaves its app's top or bottom edge starts where
@@ -344,7 +303,7 @@ struct LinePlanner {
             let start = bends.first.flatMap { $0.side == nil ? nil : CGPoint(x: $0.startX, y: $0.from) }
                 ?? CGPoint(x: line.edge, y: line.exit)
             plans[line.id] = WorldGeometry.LinePlan(
-                isEgress: line.isEgress,
+                isEgress: true,
                 start: start,
                 bends: bends,
                 crossing: CGPoint(x: line.wallX, y: line.y),
@@ -352,20 +311,135 @@ struct LinePlanner {
                 outside: outside
             )
         }
+
+        // Each device's line from `Metrics.gateArrival` past its wall, level
+        // to its crossing, and where it leaves its device: a device's lines
+        // leave it a line spread apart, in the order they cross.
+        for line in deviceLines {
+            guard let device = devices[line.device] else { continue }
+            let mine = deviceLines.filter { $0.device == line.device }.stablySorted { a, b in
+                a.y != b.y ? a.y < b.y : Self.compare(a.id, b.id) < 0
+            }
+            let n = mine.count, k = mine.firstIndex { $0.id == line.id } ?? 0
+            let step = n > 1 ? min(spread, Self.deviceExits / CGFloat(n - 1)) : 0
+            let wall = instances[line.place].frame.x
+            plans[line.id] = WorldGeometry.LinePlan(
+                isEgress: false,
+                start: CGPoint(x: wall + Metrics.gateArrival, y: line.y),
+                bends: [],
+                crossing: CGPoint(x: wall, y: line.y),
+                street: line.y...line.y,
+                outside: CGPoint(
+                    x: device.origin.x + device.size.width,
+                    y: device.origin.y + device.size.height / 2 + (CGFloat(k) - CGFloat(n - 1) / 2) * step
+                )
+            )
+        }
+    }
+
+    // MARK: - Lines into an instance
+
+    /// Where each instance's device lines cross its IN band (§5.3). They
+    /// take its slots in the order their devices stand when every line
+    /// crosses at the first slot; ties go to the operator's tunnel, then by
+    /// device name, then id.
+    private static func slot(_ lines: inout [DeviceLine], instances: [Place], devices: [Device], left: CGFloat, top: CGFloat) {
+        for l in lines.indices { lines[l].y = instances[lines[l].place].gateTop + Metrics.slotFirst }
+        let provisional = standDevices(crossings(lines), devices: devices, left: left, top: top)
+        for (p, place) in instances.enumerated() {
+            let mine = lines.indices.filter { lines[$0].place == p }.stablySorted { a, b in
+                let one = lines[a], other = lines[b]
+                let ya = provisional[one.device]?.midY ?? 0, yb = provisional[other.device]?.midY ?? 0
+                if ya != yb { return ya < yb }
+                if one.isOperatorTunnel != other.isOperatorTunnel { return one.isOperatorTunnel }
+                let byName = compare(one.deviceName, other.deviceName)
+                return byName != 0 ? byName < 0 : compare(one.id, other.id) < 0
+            }
+            for (k, y) in slots(mine.count, top: place.gateTop, foot: place.gateFoot).enumerated() {
+                lines[mine[k]].y = y
+            }
+        }
+    }
+
+    /// The heights `n` lines cross a band at, top to bottom: the first
+    /// `Metrics.slotFirst` below the band's top, the rest
+    /// `Metrics.slotPitch` apart. Where the last would come nearer the
+    /// band's foot than `Metrics.slotEnd`, the step shrinks to fit, never
+    /// under a line spread; where even that does not fit, the first rises
+    /// to `Metrics.slotEnd` below the top; and where that does not either,
+    /// the lines spread evenly over the band, half a line spread in from its
+    /// ends. A single line that does not fit at the first slot crosses at
+    /// the last place that keeps `Metrics.slotEnd` from the foot, never
+    /// higher than `Metrics.slotEnd` below the top.
+    static func slots(_ n: Int, top: CGFloat, foot: CGFloat) -> [CGFloat] {
+        guard n > 0 else { return [] }
+        let bottom = foot - Metrics.slotEnd
+        if n == 1 { return [min(top + Metrics.slotFirst, max(top + Metrics.slotEnd, bottom))] }
+        let gaps = CGFloat(n - 1)
+        func step(from first: CGFloat) -> CGFloat {
+            max(Metrics.lineSpread, min(Metrics.slotPitch, (bottom - first) / gaps))
+        }
+        func fits(_ first: CGFloat, _ step: CGFloat) -> Bool { first + step * gaps <= bottom + 1e-6 }
+        var first = top + Metrics.slotFirst, pitch = step(from: first)
+        if !fits(first, pitch) {
+            first = top + Metrics.slotEnd
+            pitch = step(from: first)
+        }
+        if !fits(first, pitch) {
+            first = top + Metrics.lineSpread / 2
+            pitch = max(0, (foot - Metrics.lineSpread / 2 - first) / gaps)
+        }
+        return (0..<n).map { first + pitch * CGFloat($0) }
+    }
+
+    /// Each device's lines' crossings, in the lines' order.
+    private static func crossings(_ lines: [DeviceLine]) -> [String: [CGFloat]] {
+        var ys: [String: [CGFloat]] = [:]
+        for line in lines { ys[line.device, default: []].append(line.y) }
+        return ys
+    }
+
+    /// Devices stand in the column left of every wall, each level with the
+    /// mean of its lines' crossings (`ys`, by device), stacked so none
+    /// overlap and none stands above the highest wall. A device with no
+    /// line goes below the rest.
+    private static func standDevices(_ ys: [String: [CGFloat]], devices: [Device], left: CGFloat, top: CGFloat) -> [String: CGRect] {
+        var rects: [String: CGRect] = [:]
+        var items: [(device: Device, item: Item)] = [], rest: [Device] = []
+        for device in devices {
+            if let mine = ys[device.id], !mine.isEmpty {
+                items.append((device, Item(want: mean(mine), lo: top + Metrics.device.height / 2, hi: .infinity)))
+            } else {
+                rest.append(device)
+            }
+        }
+        items = items.stablySorted { p, q in
+            p.item.want != q.item.want ? p.item.want < q.item.want : compare(p.device.name, q.device.name) < 0
+        }
+        var stack = items.map(\.item)
+        place(&stack, gap: Metrics.device.height + Metrics.deviceGap)
+        let x = left - Metrics.deviceOffset - Metrics.device.width
+        var bottom = stack.last.map { $0.at + Metrics.device.height / 2 } ?? top - Metrics.deviceGap
+        for (k, entry) in items.enumerated() {
+            rects[entry.device.id] = CGRect(origin: CGPoint(x: x, y: stack[k].at - Metrics.device.height / 2), size: Metrics.device)
+        }
+        for device in rest.stablySorted(by: Self.byName) {
+            rects[device.id] = CGRect(origin: CGPoint(x: x, y: bottom + Metrics.deviceGap), size: Metrics.device)
+            bottom += Metrics.deviceGap + Metrics.device.height
+        }
+        return rects
     }
 
     // MARK: - One line's way
 
-    /// Plans `line`'s way from its app to its wall: its bends, the street it
-    /// runs in at the wall (its lane), and the boxes it may be moved within
-    /// when its band spaces its lines.
+    /// Plans `line`'s way from its app rightward to its wall: its bends, the
+    /// street it runs in at the wall (its lane), and the boxes it may be
+    /// moved within when its band spaces its lines.
     private static func trace(_ line: inout Line, _ shared: Shared) {
         let clear = Metrics.lineClearance, spread = Metrics.lineSpread, panelHeight = Metrics.panel.height
         let place = shared.instances[line.place]
-        let a = line.appRect, isEgress = line.isEgress, appID = line.app
-        let dir: CGFloat = isEgress ? 1 : -1
-        let wallX = dir > 0 ? place.frame.maxX : place.frame.x
-        let edge = dir > 0 ? a.maxX : a.x
+        let a = line.appRect, appID = line.app
+        let wallX = place.frame.maxX, edge = a.maxX
         let xLo = min(edge, wallX), xHi = max(edge, wallX)
         func across(_ r: Block) -> Bool { r.maxX > xLo && r.x < xHi }
 
@@ -385,7 +459,6 @@ struct LinePlanner {
         let obstacles = panels + headers
         let solid = panels + names
         let lo = place.lo, hi = place.hi
-        let others = isEgress ? shared.climbs : shared.climbs.filter { $0.device != line.far }
         // Which lines inside the walls share an end with this one, where
         // they meet rather than cross. Both ends of a line inside the walls
         // are apps, and this line's only app is its own.
@@ -393,12 +466,12 @@ struct LinePlanner {
         var sharesEnd = [Bool](repeating: false, count: shared.inner.count)
         for j in shared.innerAt[appID] ?? [] { sharesEnd[j] = true }
 
-        // Along the line's way (rightward out, leftward in): a rect's near
-        // and far edges, whether it reaches past x, whether p comes before q.
-        func near(_ r: Block) -> CGFloat { dir > 0 ? r.x : r.maxX }
-        func far(_ r: Block) -> CGFloat { dir > 0 ? r.maxX : r.x }
-        func ahead(_ r: Block, _ x: CGFloat) -> Bool { dir > 0 ? r.maxX > x : r.x < x }
-        func before(_ p: CGFloat, _ q: CGFloat) -> Bool { dir > 0 ? p < q : p > q }
+        // Along the line's way, rightward: a rect's near and far edges,
+        // whether it reaches past x, whether p comes before q.
+        func near(_ r: Block) -> CGFloat { r.x }
+        func far(_ r: Block) -> CGFloat { r.maxX }
+        func ahead(_ r: Block, _ x: CGFloat) -> Bool { r.maxX > x }
+        func before(_ p: CGFloat, _ q: CGFloat) -> Bool { p < q }
         func inY(_ r: Block, _ y0: CGFloat, _ y1: CGFloat) -> Bool { r.y - clear < y1 && r.maxY + clear > y0 }
         // The first met; on a tie the higher, then the narrower.
         func first(of rects: [Block]) -> Block? {
@@ -499,7 +572,6 @@ struct LinePlanner {
                 }
                 j += 1
             }
-            if !isEgress { n += others.filter { y > $0.lo && y < $0.hi }.count }
             // The strip along the wall's foot, under the lowest groups, is a
             // last resort: a line there reads as running along the wall.
             let foot = y > place.frame.maxY - Metrics.territoryInset.bottom ? panelHeight : 0
@@ -539,7 +611,7 @@ struct LinePlanner {
                 // before the panel it avoids.
                 let atOnce = isFirst && abs(xa - edge) < 1
                 let from = atOnce ? min(max(candidate.y, a.y + spread), a.maxY - spread) : h
-                let room = (xb - xa) * dir
+                let room = xb - xa
                 if room < Metrics.leastBend - 1e-6 {
                     if let cut { limits.append(cut) }
                     continue
@@ -550,9 +622,9 @@ struct LinePlanner {
                 let steep = 3 * max(0, min(abs(candidate.y - from) / Metrics.bendSlope, Metrics.widestBend) - room)
                 if atOnce {
                     candidate.xa = xa
-                    candidate.xb = dir > 0 ? min(xb, xa + Metrics.widestBend) : max(xb, xa - Metrics.widestBend)
+                    candidate.xb = min(xb, xa + Metrics.widestBend)
                 } else {
-                    candidate.xa = dir > 0 ? max(xa, xb - Metrics.widestBend) : min(xa, xb + Metrics.widestBend)
+                    candidate.xa = max(xa, xb - Metrics.widestBend)
                     candidate.xb = xb
                 }
                 let shape = Router.bend(CGPoint(x: candidate.xa, y: from), CGPoint(x: candidate.xb, y: candidate.y))
@@ -573,7 +645,7 @@ struct LinePlanner {
             for street in streets(o, merged, k) {
                 let top = street.y < a.y
                 if !top && street.y <= a.maxY { continue }
-                let ys = top ? a.y : a.maxY, xq = edge - dir * Metrics.sideExit
+                let ys = top ? a.y : a.maxY, xq = edge - Metrics.sideExit
                 let t0 = min(ys, street.y), t1 = max(ys, street.y)
                 // The turn must be clear of the panels and names that stand
                 // between the app's edge and its wall, and the street open
@@ -581,7 +653,7 @@ struct LinePlanner {
                 // directly above or below the app, reaching no nearer the
                 // wall than the app's edge, is not, so the turn can cross
                 // one.
-                let x0 = dir > 0 ? xq - clear : edge, x1 = dir > 0 ? edge : xq + clear
+                let x0 = xq - clear, x1 = edge
                 if solid.contains(where: { $0.maxX > x0 && $0.x < x1 && $0.y - clear < t1 && $0.maxY + clear > t0 }) { continue }
                 if obstacles.contains(where: { inY($0, street.y, street.y) && !before(edge, near($0)) && ahead($0, edge) }) { continue }
                 var candidate = street
@@ -670,7 +742,6 @@ struct LinePlanner {
         // without meeting a panel or a name (outer), or a group border
         // (inner).
         let last = bends.last
-        line.direction = dir
         line.wallX = wallX
         line.edge = edge
         line.bends = bends
@@ -850,7 +921,7 @@ struct LinePlanner {
     /// `Metrics.labelScale`: names are drawn at a fixed size on screen, so
     /// this is an estimate of the header font's width, not a measurement.
     private static func nameBlock(_ group: AppGroup, header: Block) -> Block {
-        let text = group.isSystem ? "FarCast" : "\(group.namespace)  \(group.source)"
+        let text = "\(group.namespace)  \(group.source)"
         let width = (20 + CGFloat(text.utf16.count) * 12 * 0.56) / Metrics.labelScale
         return Block(x: header.x, y: header.y, w: min(width, header.w), h: header.h)
     }
@@ -925,12 +996,15 @@ private struct Box {
 }
 
 /// An instance as the planner reads it: its wall, the heights its band's
-/// lines cross at (`lo...hi`), and its groups and apps in the world's order.
+/// egress lines cross at (`lo...hi`), its gates' band (`gateTop` to
+/// `gateFoot`), and its groups and apps in the world's order.
 private struct Place {
     let id: String
     let frame: Block
     let lo: CGFloat
     let hi: CGFloat
+    let gateTop: CGFloat
+    let gateFoot: CGFloat
     let groups: [GroupPlace]
     let apps: [(id: String, rect: Block)]
 }
@@ -950,28 +1024,18 @@ private struct Inner {
     let box: Box
 }
 
-/// Where a device's line would climb in the corridor if every line ran
-/// level: from its own height to its device's, level with their mean.
-private struct Climb {
-    let device: String
-    let lo: CGFloat
-    let hi: CGFloat
-}
-
 /// What every line's trace reads.
 private struct Shared {
     let instances: [Place]
     let inner: [Inner]
-    let climbs: [Climb]
     /// The inner lines' boxes, in the same order.
     let innerBoxes: [Box]
     /// Which inner lines end at each app, by their indices.
     let innerAt: [String: [Int]]
 
-    init(instances: [Place], inner: [Inner], climbs: [Climb]) {
+    init(instances: [Place], inner: [Inner]) {
         self.instances = instances
         self.inner = inner
-        self.climbs = climbs
         innerBoxes = inner.map(\.box)
         var innerAt: [String: [Int]] = [:]
         for (j, line) in inner.enumerated() {
@@ -1016,24 +1080,20 @@ private struct Item {
     var at: CGFloat = 0
 }
 
-/// One line that crosses a wall, as it is planned.
+/// One egress line, as it is planned.
 private struct Line {
     let connection: Connection
-    let isEgress: Bool
     /// Its instance, as an index into the planner's places.
     let place: Int
     let app: String
     let appRect: Block
-    /// Its host's or device's id and name.
+    /// Its host's id and name.
     let far: String
     let farName: String
 
     var id: String { connection.id }
     /// The height it wants at its app.
     var want: CGFloat = 0
-    /// 1 for egress, traced rightward; -1 for a device's line, traced
-    /// leftward from its app.
-    var direction: CGFloat = 0
     var wallX: CGFloat = 0
     var edge: CGFloat = 0
     var bends: [WorldGeometry.LinePlan.Bend] = []
@@ -1050,9 +1110,8 @@ private struct Line {
     /// Where it meets its app's edge.
     var exit: CGFloat = 0
 
-    init(connection: Connection, isEgress: Bool, place: Int, app: String, appRect: Block, far: String, farName: String) {
+    init(connection: Connection, place: Int, app: String, appRect: Block, far: String, farName: String) {
         self.connection = connection
-        self.isEgress = isEgress
         self.place = place
         self.app = app
         self.appRect = appRect
@@ -1063,6 +1122,24 @@ private struct Line {
     /// How far its last bend ends, and starts, from its wall.
     var distance: CGFloat { abs(wallX - xe) }
     var startDistance: CGFloat { abs(wallX - xs) }
+}
+
+/// A device's line into an instance, the tunnel or a keeper's: not traced,
+/// but given a slot in its instance's IN band.
+private struct DeviceLine {
+    let connection: Connection
+    /// Its instance, as an index into the planner's places.
+    let place: Int
+    /// Its device's id and name.
+    let device: String
+    let deviceName: String
+    /// The operator's own tunnel: of two lines whose devices stand level,
+    /// it takes the higher slot.
+    let isOperatorTunnel: Bool
+
+    var id: String { connection.id }
+    /// Where it crosses its wall.
+    var y: CGFloat = 0
 }
 
 private protocol Named {

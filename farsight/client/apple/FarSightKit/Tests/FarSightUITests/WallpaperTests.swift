@@ -26,8 +26,12 @@ import FarSightFixtures
 ///   frosted wallpaper;
 /// - a host's or device's card border against its card, by health and by
 ///   alert, and an app's state colour on its card;
-/// - the text on a FarCast component's opaque panel, and in what its "more"
-///   and the instance chip's disclosure open.
+/// - the text on a panel: in what the instance chip's disclosure opens, and
+///   an app's cost and pill on its glance card;
+/// - the text on a FarCast card, on its panel bar, its state pill included,
+///   and on the sheet's title row, on its panel;
+/// - the FarCast button's glyphs on its chip, its chevron and its gear, at
+///   3:1, as a glyph.
 /// So the contract is checked against every colour under the cap and every
 /// palette, not only today's wallpaper's, and the wallpaper is checked
 /// against the cap on its own.
@@ -507,7 +511,7 @@ struct WallpaperTests {
         }
         // The whole world on a screen small enough that the lines' labels,
         // drawn over everything, are not drawn.
-        let viewport = CGSize(width: 900, height: 1200)
+        let viewport = CGSize(width: 800, height: 1200)
         let model = WorldModel(world: world)
         model.layoutChanged(compact: false)
         model.viewportChanged(to: viewport)
@@ -523,9 +527,21 @@ struct WallpaperTests {
         // The pixel wholly inside the band's 1.5-point outline at its left
         // or right edge, at a height in points.
         let outline = { (x: CGFloat, y: CGFloat) in drawn.pixels.rgb(Int((2 * x - 0.5).rounded(.down)), Int((2 * y).rounded(.down))) }
-        // Where the lines end, on screen. An end drawn over a band, as an
+        // Where the lines end, on screen, as the map draws them
+        // (`ConnectionLayer.drawn`). An end drawn over a band, as an
         // arrowhead into an app beside the wall is at this scale, hides it.
-        let tips = model.routes.values.compactMap { $0.segments.last.map { camera.screen($0.end, in: viewport) } }
+        var tips: [String: CGPoint] = [:]
+        for connection in world.connections {
+            guard let route = model.routes[connection.id] else { continue }
+            tips[connection.id] = ConnectionLayer.drawn(
+                route,
+                plan: model.geometry.plans[connection.id],
+                territory: model.index.instanceID(of: connection).flatMap { model.geometry.territories[$0] },
+                width: EdgeStyle(connection, palette: Palette.standard).width,
+                camera: camera,
+                viewport: viewport
+            ).end?.tip
+        }
 
         var crossings = 0, ends = 0
         for connection in world.connections {
@@ -544,13 +560,17 @@ struct WallpaperTests {
             // The line's casing, 2.5 points either side of a 2-point line,
             // would cut the outline where it crosses, 1.75 points off its
             // middle. Only where no other line crosses this wall within 6
-            // points, and no end lies within 20.
+            // points, and no other line's end lies within 20.
             let others = world.connections.compactMap { other -> CGFloat? in
                 guard other.id != connection.id, let q = model.geometry.plans[other.id], q.crossing.x == plan.crossing.x else { return nil }
                 return camera.screen(q.crossing, in: viewport).y
             }
-            guard others.allSatisfy({ abs($0 - p.y) > 6 }), tips.allSatisfy({ hypot($0.x - p.x, $0.y - p.y) > 20 }) else { continue }
-            for x in [band.minX, band.maxX] {
+            let otherTips = tips.filter { $0.key != connection.id }.values
+            guard others.allSatisfy({ abs($0 - p.y) > 6 }), otherTips.allSatisfy({ hypot($0.x - p.x, $0.y - p.y) > 20 }) else { continue }
+            // A line into an instance ends just past its wall, its own head
+            // over the band's inner outline: only the outer one is checked.
+            let arrival = !plan.isEgress && model.routes[connection.id]?.end == .arrow
+            for x in arrival ? [band.minX] : [band.minX, band.maxX] {
                 for dy in [-1.75, 1.75] as [CGFloat] {
                     #expect(near(outline(x, p.y + dy), observed), "\(connection.id): the band's outline at \(x), \(p.y + dy) is \(outline(x, p.y + dy))")
                 }
@@ -702,20 +722,30 @@ struct WallpaperTests {
             ("operator device", palette.focus), ("keeper device", palette.keeper), ("unhealthy device", palette.warning),
             ("warning alert", palette.severity(.warning)), ("critical alert", palette.severity(.critical)),
         ] + devices + AppState.allCases.map { ("app \($0.label)", palette.state($0)) }
-        // A FarCast component's surface, opaque on its panel: its figures in
-        // their tones, its labels and notes, what the read could not say,
-        // and the "more" that opens the rest — and the same in what "more"
-        // and the instance chip's disclosure open; and an app's cost on its
-        // glance card.
+        // Text on a panel: the sheet's title row, its phrase in its
+        // severity's colour; what the instance chip's disclosure opens, what
+        // the read could not say in the warning colour; and an app's cost
+        // and pill on its glance card, "would be live" in focus blue.
         let panelText: [(String, Color)] = [
             ("text", palette.text), ("secondary text", palette.secondaryText), ("problem", palette.warning),
-            ("more", palette.focus), ("critical", palette.critical), ("observed", palette.observed), ("declared", palette.declared),
+            ("would be live", palette.focus), ("critical", palette.critical), ("observed", palette.observed), ("declared", palette.declared),
             ("refused", palette.denied), ("storage", palette.storage), ("money", palette.money),
         ] + levels
         // An app panel's title bar: its name, its group and its cost.
         let titleBar: [(String, Color)] = [
             ("text", palette.text), ("secondary text", palette.secondaryText), ("money", palette.money),
         ]
+        // A FarCast card, on its panel bar: its name and notes, its role,
+        // where line and state and version line, its problems, alerts and
+        // figures in their tones, its links, its spending level, and its
+        // state pill's words in the state's colour.
+        let cardText: [(String, Color)] = [
+            ("text", palette.text), ("secondary text", palette.secondaryText), ("warning", palette.warning),
+            ("critical", palette.critical), ("observed", palette.observed), ("declared", palette.declared),
+            ("refused", palette.denied), ("storage", palette.storage), ("a link", palette.focus),
+            ("stopped and not deployed", palette.state(.stopped)), ("starting", palette.state(.starting)),
+            ("state not read", palette.state(.unknown)),
+        ] + levels
         return [
             ("its casing", 3.0, \Surfaces.casing, lines),
             ("a chip", 4.5, \Surfaces.chip, labels),
@@ -724,6 +754,10 @@ struct WallpaperTests {
             ("a card", 3.0, \Surfaces.panel, cardBorders),
             ("a panel", 4.5, \Surfaces.panel, panelText),
             ("a panel's title bar", 4.5, \Surfaces.panelBar, titleBar),
+            ("a FarCast card", 4.5, \Surfaces.panelBar, cardText),
+            ("a chip's glyphs", 3.0, \Surfaces.chip, [
+                ("the FarCast button's chevron", palette.tertiaryText), ("its glyph", palette.secondaryText),
+            ]),
         ]
     }
 

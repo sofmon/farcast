@@ -123,8 +123,10 @@ extension Instance {
     /// An instance listed but not read yet, or whose read never succeeded:
     /// its territory, its system group with FarCast's four components in an
     /// unknown state — or not deployed, where the record says so — and no
-    /// figure that was not read. The apps' ids are the canonical ones a full
-    /// read uses, so their places carry over when it lands.
+    /// figure that was not read. The group's and the apps' ids are the
+    /// canonical ones a full read uses, so the room's place
+    /// (`Arrangement.roomKey`) and whatever names a component carry over
+    /// when it lands.
     ///
     /// It always validates: a record limit that is not one is left out and
     /// said as a problem with the record (`InstanceListing.recordProblems`).
@@ -156,17 +158,17 @@ extension Instance {
     }
 }
 
-/// FarCast's own four components, as the map draws them in every
-/// instance's system group: one table, so an instance listed and not read
-/// and one read from `farcast world` name the same apps the same way, and
-/// their places on the map carry over from one to the other.
+/// FarCast's own four components, as every instance's system group holds
+/// them: one table, so an instance listed and not read and one read from
+/// `farcast world` name the same apps the same way, and what names one
+/// carries over from one to the other.
 public struct SystemComponent: Sendable, Equatable {
     public let role: SystemRole
     /// The last part of the app's id: technocore, shrike, fatline, datasphere.
     public let slug: String
     /// TechnoCore, Shrike, FatLine, DataSphere.
     public let name: String
-    /// The glance line under the name.
+    /// Its role, the line under its name on its card and in ⌘K.
     public let summary: String
 
     /// In the order the system group lists them.

@@ -56,7 +56,7 @@ public struct Route: Sendable, Equatable {
 public enum Router {
     public static func routes(world: World, index: WorldIndex, geometry: WorldGeometry) -> [String: Route] {
         var routes: [String: Route] = [:]
-        var deviceLines: [(id: String, label: String, climb: Route.Segment, inside: [Route.Segment])] = []
+        var deviceLines: [(id: String, label: String, climb: Route.Segment)] = []
         for connection in world.connections.stablySorted(by: { LinePlanner.compare($0.id, $1.id) < 0 }) {
             if let plan = geometry.plans[connection.id] {
                 let refused = connection.evidence == .denied
@@ -73,8 +73,8 @@ public enum Router {
                 } else {
                     // From its device the line climbs across the corridor,
                     // where no instance stands, to the height it crosses
-                    // at, and runs level into its wall; then, unless it was
-                    // refused there, on to its app.
+                    // at, runs level in through its gate and, unless it was
+                    // refused there, ends just past it.
                     let climbed = CGPoint(x: geometry.corridorX, y: plan.crossing.y)
                     let climb = run(plan.outside, climbed)
                     let inside = refused ? [] : toWall.reversed().map(backward)
@@ -84,7 +84,7 @@ public enum Router {
                         labelPoint: climb.point(at: 0.5),
                         labelPlacement: .centered
                     )
-                    deviceLines.append((connection.id, connection.label, climb, inside))
+                    deviceLines.append((connection.id, connection.label, climb))
                 }
             } else if !connection.crossesWall {
                 guard let from = connection.from.appID.flatMap({ geometry.apps[$0] }),
@@ -114,10 +114,11 @@ public enum Router {
         return routes
     }
 
-    /// A planned line from its app to its wall: level runs and bends, the
+    /// A planned line from its start to its wall: level runs and bends, the
     /// last reaching the height it crosses at, and level for at least
-    /// `Metrics.levelRun` before the wall. For a device's line, this is its
-    /// way in, backwards.
+    /// `Metrics.levelRun` before the wall. For egress the start is its app;
+    /// for a device's line, which has no bends, it is the line's end past
+    /// the wall, and this is its way in, backwards.
     private static func path(_ plan: WorldGeometry.LinePlan) -> [Route.Segment] {
         var path: [Route.Segment] = []
         var p = plan.start
@@ -150,11 +151,10 @@ public enum Router {
 
     /// A device's line's label stands at the middle of its climb across the
     /// corridor. Where another line passes under it there, judged at
-    /// `Metrics.labelScale`, it slides along its own line, along the climb
-    /// or onto a level run inside the wall, to the nearest place none does,
-    /// or else where fewest do.
+    /// `Metrics.labelScale`, it slides along its climb to the nearest place
+    /// none does, or else where fewest do.
     private static func placeDeviceLabels(
-        _ lines: [(id: String, label: String, climb: Route.Segment, inside: [Route.Segment])],
+        _ lines: [(id: String, label: String, climb: Route.Segment)],
         _ routes: inout [String: Route]
     ) {
         guard !lines.isEmpty else { return }
@@ -178,10 +178,7 @@ public enum Router {
             // estimate of its text at 11.5 points, with its chip's room.
             let w = (CGFloat(line.label.utf16.count) * 11.5 * 0.56 + 10) / Metrics.labelScale / 2 + 20
             let h = (11.5 + 7) / Metrics.labelScale / 2
-            var spots = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].map { line.climb.point(at: $0) }
-            for segment in line.inside where abs(segment.start.y - segment.end.y) < 1e-6 && abs(segment.end.x - segment.start.x) > 2 * w {
-                spots.append(CGPoint(x: (segment.start.x + segment.end.x) / 2, y: segment.start.y))
-            }
+            let spots = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].map { line.climb.point(at: $0) }
             func hidden(_ p: CGPoint) -> Int {
                 var count = 0
                 for (k, id) in ids.enumerated() where id != line.id {

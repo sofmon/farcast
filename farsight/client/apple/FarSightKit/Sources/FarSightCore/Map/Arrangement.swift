@@ -22,13 +22,23 @@ public struct Arrangement: Codable, Sendable, Equatable {
         self.appOffsets = appOffsets
     }
 
+    /// An instance's room key: the key its room's place is kept under, which
+    /// is its system group's id, `<instance>/farcast-system`. `WorldIndex`
+    /// holds every valid instance to exactly one system group with that id,
+    /// so `separated`, which moves every group of an instance, moves the room
+    /// with it.
+    public static func roomKey(_ instanceID: String) -> String {
+        "\(instanceID)/\(Instance.systemNamespace)"
+    }
+
     /// The arrangement a first look gets, already separated (`separated`), so
     /// no instance's hosts reach into the next one's rows. Instances stack top
-    /// to bottom. In
-    /// each, the system group comes first and the other groups pack into
-    /// `Metrics.columns` columns, each into the column that is shortest so
-    /// far, a wide group spanning as many as it needs. A group's apps sit in a
-    /// grid: two across for the system group, up to three for the rest.
+    /// to bottom. In each, the groups pack into `Metrics.columns` columns,
+    /// each into the column that is shortest so far, a wide group spanning as
+    /// many as it needs. A group's apps sit in a grid, up to three across.
+    /// FarCast's own components have no place. Each instance's room key
+    /// (`roomKey`) holds where its first group stands: an instance with no
+    /// applications keeps a room of one one-panel group there.
     public static func standard(for world: World) -> Arrangement {
         let panel = Metrics.panel, gap = Metrics.panelGap
         let inset = Metrics.groupInset, territory = Metrics.territoryInset
@@ -38,9 +48,14 @@ public struct Arrangement: Codable, Sendable, Equatable {
 
         for instance in world.instances {
             var bottoms = Array(repeating: top + territory.top, count: Metrics.columns)
-            let ordered = instance.groups.filter(\.isSystem) + instance.groups.filter { !$0.isSystem }
+            let ordered = instance.groups.filter { !$0.isSystem }
+            result.groupOrigins[roomKey(instance.id)] = CGPoint(x: territory.side + inset.side, y: top + territory.top + inset.top)
+            if ordered.isEmpty {
+                // The room: one one-panel group's outer height.
+                bottoms[0] = top + territory.top + inset.top + panel.height + inset.bottom + Metrics.groupGap.height
+            }
             for group in ordered {
-                let across = group.isSystem ? 2 : max(1, min(group.apps.count, 3))
+                let across = max(1, min(group.apps.count, 3))
                 let rows = max(1, (group.apps.count + across - 1) / across)
                 for (i, app) in group.apps.enumerated() {
                     result.appOffsets[app.id] = CGPoint(
@@ -87,20 +102,50 @@ public struct Arrangement: Codable, Sendable, Equatable {
     /// place taken, the world's order decides which one moves: the one later
     /// in it. Entries for groups and apps the world no longer has are kept,
     /// so a layout survives an instance being away.
+    ///
+    /// FarCast's own components have no place. An instance with no
+    /// applications keeps its room (`roomKey`), and an instance whose room
+    /// is kept is never new: when its applications arrive, they take the
+    /// fallback's packing, moved so its first group stands where the room
+    /// stood, so the instance grows down from where it was.
     public func completed(for world: World, from fallback: Arrangement) -> Arrangement {
         let panel = Metrics.panel, gap = Metrics.panelGap, inset = Metrics.groupInset
         var result = self
         var newInstances = Set<String>()
         for instance in world.instances {
-            if !instance.groups.contains(where: { result.groupOrigins[$0.id] != nil }) {
+            let groups = instance.groups.filter { !$0.isSystem }
+            let room = Self.roomKey(instance.id)
+            if !(groups.map(\.id) + [room]).contains(where: { result.groupOrigins[$0] != nil }) {
                 newInstances.insert(instance.id)
             }
+            if groups.isEmpty {
+                if result.groupOrigins[room] == nil {
+                    result.groupOrigins[room] = fallback.groupOrigins[room] ?? .zero
+                }
+                continue
+            }
             var changed = Set<String>()
-            var placed = instance.groups.compactMap { group in
+            // A former room: none of its groups has a place yet, its room
+            // has one. Its groups take the fallback's packing, shifted so
+            // the first the fallback places stands at the room's place.
+            if let anchor = result.groupOrigins[room], !groups.contains(where: { result.groupOrigins[$0.id] != nil }) {
+                let shift = groups.lazy.compactMap { fallback.groupOrigins[$0.id] }.first.map {
+                    CGPoint(x: anchor.x - $0.x, y: anchor.y - $0.y)
+                }
+                for group in groups {
+                    changed.insert(group.id)
+                    if let origin = fallback.groupOrigins[group.id], let shift {
+                        result.groupOrigins[group.id] = CGPoint(x: origin.x + shift.x, y: origin.y + shift.y)
+                    } else {
+                        result.groupOrigins[group.id] = anchor
+                    }
+                }
+            }
+            var placed = groups.compactMap { group in
                 result.groupOrigins[group.id].map { result.frame(of: group, origin: $0) }
             }.reduce(CGRect.null) { $0.union($1) }
 
-            for group in instance.groups {
+            for group in groups {
                 if result.groupOrigins[group.id] == nil {
                     changed.insert(group.id)
                     if placed.isNull {
@@ -162,12 +207,14 @@ public struct Arrangement: Codable, Sendable, Equatable {
 
     /// Moves groups of `instance` off each other: each group that overlaps
     /// one placed before it goes below all of them. Groups in `moving` are
-    /// placed last, so they are the ones that move.
+    /// placed last, so they are the ones that move. FarCast's own group has
+    /// no place, so it is left out.
     mutating func unstack(_ instance: Instance, moving: Set<String>) {
-        let order = instance.groups.filter { !moving.contains($0.id) } + instance.groups.filter { moving.contains($0.id) }
+        let groups = instance.groups.filter { !$0.isSystem }
+        let order = groups.filter { !moving.contains($0.id) } + groups.filter { moving.contains($0.id) }
         // Movers go below every group of the instance, not only those placed
         // so far, so none lands on a group that was never in the way.
-        var all = instance.groups.compactMap { group in groupOrigins[group.id].map { frame(of: group, origin: $0) } }
+        var all = groups.compactMap { group in groupOrigins[group.id].map { frame(of: group, origin: $0) } }
             .reduce(CGRect.null) { $0.union($1) }
         var frames: [CGRect] = []
         for group in order {
@@ -188,7 +235,9 @@ public struct Arrangement: Codable, Sendable, Equatable {
     /// lines run sideways between them — so an instance beside another would
     /// have lines drawn through it. Each instance whose band (its wall and
     /// its hosts) comes near an earlier one's moves down, whole, below it.
-    /// Instances in `late` give way to every other.
+    /// Instances in `late` give way to every other. Every group of a moved
+    /// instance moves, its system group included, whose id is the
+    /// instance's room key (`roomKey`), so a room moves with its instance.
     public func separated(for world: World, placingLast late: Set<String> = []) -> Arrangement {
         var result = self
         let bands = self.bands(for: world)
