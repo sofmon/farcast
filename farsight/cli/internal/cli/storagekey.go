@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1728,6 +1727,13 @@ replica up to the current keys.
 It is resumable and safe to interrupt — every object stays readable throughout,
 because the old keys remain in the keyring.
 
+The listing is read first, with the installer's key in credentials.yaml, and,
+with a keyholder deployed, the keyholder's check through FatLine; the rewrites
+are made as the instance's writer only after 'Proceed' or --yes, and
+--dry-run never opens the writer. With nothing to rewrite it asks nothing and
+opens no writer. On the certificate route rekey is refused at its listing
+until M3b.11, from which the instance's reader makes it.
+
 ` + rotationScopeWarning)
 }
 
@@ -1737,6 +1743,36 @@ func (c *keyRekeyCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.dryRun, "dry-run", false, "report what would move, change nothing")
 }
 
+// msgRekeyKeyringChanged refuses a rekey whose writer's keyring is not the
+// one its listing and its keyholder gate read (ADR 0024 M3b.10, departure
+// 15). Its values are the instance and the operand as given, prefix and
+// all, so a run over a prefix is told to rekey that prefix again, never the
+// whole bucket.
+const msgRekeyKeyringChanged = "instance %q's storage keyring changed between the listing and the writer's open; " +
+	"nothing was rewritten; run 'farcast storage key rekey %s' again"
+
+// rekeyKeyringChanged is msgRekeyKeyringChanged as the command answered in m
+// refuses it: after a terminal's yes, whose question the listing answered,
+// plan_changed; under --yes the message alone, internal, as toolchainMoved
+// maps them.
+func rekeyKeyringChanged(m consentMode, instance, operand string) error {
+	err := fmt.Errorf(msgRekeyKeyringChanged, instance, operand)
+	if m == consentAsk {
+		return withKind(kindPlanChanged, err)
+	}
+	return err
+}
+
+// Run rekeys in two sessions (ADR 0024 M3b.10, D4). The listing is read
+// first (openStorageRead), before any consent: with the installer's key on
+// the Google-made-key route, pinned until M3b.11, and refused on the
+// certificate route, --dry-run included. The keyholder gate, with a
+// keyholder deployed, is read through FatLine. With nothing to rewrite it
+// says so and returns, asking nothing and opening no writer, under --yes
+// too. Only after "Proceed", or with --yes, is the writer opened, with that
+// consent; its keyring must be the one the gate decided over, byte for
+// byte, and each object is rewritten through the writer's store of the key
+// space that named it.
 func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 1 {
 		return usagef("storage key rekey takes one <instance>[:<prefix>] argument")
@@ -1748,14 +1784,18 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
-	session, err := openSession(ctx, env, loc.Instance, false)
+	meta, err := storageRecord(env.ConfigDir, loc.Instance)
+	if err != nil {
+		return err
+	}
+	read, err := openStorageRead(ctx, env, meta, false)
 	if err != nil {
 		return err
 	}
 	// Every key space, not the master alone. Listing only the master used to
 	// drop every application object as one this keyring did not write — so
 	// rekey rewrote nothing, and said "rekeyed".
-	entries, listErr := listForRekey(ctx, session, loc.Key)
+	entries, listErr := listKeySpaces(ctx, read, loc.Key)
 	if listErr != nil {
 		// One line per object a listing could not name, each naming it as
 		// the bucket does: the lines stay, and nothing in them acts on the
@@ -1770,7 +1810,7 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 			touched[e.Scope] = true
 		}
 	}
-	gateErr := c.gate(ctx, env, loc.Instance, session.Keyring, touched)
+	gateErr := c.gate(ctx, env, loc.Instance, read.Keyring, touched)
 	if c.dryRun {
 		res := keyRekeyResult{
 			Instance: loc.Instance, Candidates: len(entries), Bytes: bytes, Scopes: len(touched),
@@ -1784,8 +1824,14 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if gateErr != nil {
 		return gateErr
 	}
+	// Nothing to rewrite: no question, and no writer opened for it, as rm
+	// opens none for nothing to delete.
+	if len(entries) == 0 {
+		return env.Printer.Print(keyRekeyResult{Instance: loc.Instance, Status: "nothing to rekey"})
+	}
 
 	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	mode := consentYes
 	if !c.assumeYes {
 		if !isInteractive(env) {
 			return usagef("refusing to rekey %d object(s) without confirmation; pass --yes", len(entries))
@@ -1799,13 +1845,44 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 			fprintln(env.Err, "Aborted.")
 			return nil
 		}
+		mode = consentAsk
+	}
+
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
+	if err != nil {
+		return err
+	}
+	// The gate decided over the listing's keyring which keys the replicas
+	// hold. A rotation landing between the two sessions would move objects
+	// onto a key no replica holds, the failure the gate exists to prevent, so
+	// the writer's keyring must be that one.
+	same, err := sameKeyring(read.Keyring, session.Keyring)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return rekeyKeyringChanged(mode, loc.Instance, terminalText(args[0]))
+	}
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return err
+	}
+	byScope := make(map[string]*datasphere.Store, len(spaces))
+	for _, space := range spaces {
+		byScope[space.Scope] = space.Store
 	}
 
 	result := keyRekeyResult{Instance: loc.Instance, Candidates: len(entries), Bytes: bytes, Scopes: len(touched), Status: "rekeyed"}
 	for _, e := range entries {
-		// Each object through the key space that NAMED it — its scope's, or
-		// the master's — and so under that space's active KEK.
-		moved, err := e.Store.Rekey(ctx, e.Key)
+		// Each object through the writer's store of the key space that NAMED
+		// it in the listing — its scope's, or the master's — and so under
+		// that space's active KEK. Never by its key: an object the master
+		// wrote under a scope's prefix is named by the master alone.
+		store, ok := byScope[e.Scope]
+		if !ok {
+			return fmt.Errorf("rekey: the writer's keyring holds no key space %q, which the listing named", e.Scope)
+		}
+		moved, err := store.Rekey(ctx, e.Key)
 		if err != nil {
 			// Report where it stopped: every object is still readable, so a
 			// re-run picks up from here rather than starting over.
@@ -1820,51 +1897,18 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 	return env.Printer.Print(result)
 }
 
-// rekeyEntry is one stored object and the key space that named it.
-type rekeyEntry struct {
-	datasphere.Entry
-	Store *datasphere.Store
-	Scope string // empty for the instance's own key space
-}
-
-// listForRekey lists every object under prefix across every key space, keeping
-// the store that named each one.
-//
-// The store has to come from the listing, not from the object's key. Routing
-// by key picks the scope whose prefix covers it — and an object the master
-// wrote before that scope existed (a `storage cp` into app/, ahead of the
-// `farcast run` that minted the scope) sits under that prefix with a name only
-// the master's name key computes. Re-deriving its store sent rekey to the scope,
-// which found nothing there, and the whole sweep stopped.
-func listForRekey(ctx context.Context, session *storage.Session, prefix string) ([]rekeyEntry, error) {
-	spaces, err := session.KeySpaces()
+// sameKeyring reports whether a and b are the same keyring, byte for byte
+// as each marshals.
+func sameKeyring(a, b datasphere.Keyring) (bool, error) {
+	ab, err := a.Marshal()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	var out []rekeyEntry
-	var errs []error
-	named := map[string]bool{}
-	scoped := scopePrefixes(session)
-	for _, space := range spaces {
-		// The instance's own space is listed whatever the prefix. A listing
-		// skips it inside a scope, but an object the master wrote before the
-		// scope existed lives exactly there, and only the master names it —
-		// so a rekey of that prefix would pass it over, count nothing, and
-		// leave it under the retired key.
-		if space.Prefix != "" && !spaceCanHold(space.Prefix, prefix, scoped) {
-			continue
-		}
-		found, err := space.Store.ListEntries(ctx, prefix)
-		if err != nil {
-			errs = append(errs, err)
-		}
-		for _, e := range found {
-			named[e.Stored] = true
-			out = append(out, rekeyEntry{Entry: e, Store: space.Store, Scope: space.Scope})
-		}
+	bb, err := b.Marshal()
+	if err != nil {
+		return false, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, unnamedOnly(errs, named)
+	return string(ab) == string(bb), nil
 }
 
 // gate refuses to move any application's objects onto a key the keyholder
@@ -2006,6 +2050,10 @@ func (r keyRekeyResult) Human(w io.Writer) error {
 			// escaped in place (ADR 0023 M2.6d, A28-3).
 			fprintf(w, "\nbut a real run would refuse: %s\n", output.ErrorText(r.Blocked))
 		}
+		return nil
+	}
+	if r.Status == "nothing to rekey" {
+		fprintln(w, "nothing to rekey")
 		return nil
 	}
 	fprintf(w, "✓ rekeyed %q\n  rewritten: %d\n  already active: %d\n", r.Instance, r.Rewritten, r.Skipped)

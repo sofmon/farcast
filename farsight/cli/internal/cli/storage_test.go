@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 )
@@ -214,15 +217,27 @@ func registerDataCloud(t *testing.T, f *dataCloud) string {
 
 // newDataEnv is an env with one instance, "prod", whose bucket is recorded and
 // already created — the state every storage command finds once the first one
-// has run. There is deliberately no keyring yet: minting it is what the first
-// command that writes does, and one test is about exactly that.
+// has run. There is deliberately no keyring yet. Since the operator's
+// decision D8 (ADR 0024 M3b.10, fix round 9) no command mints one for a
+// bucket its record names as created: an upload there is refused
+// (msgUploadNoKeyring), and so is every open that needs the keyring
+// (storage.KeyringNotHereError). A test whose command needs the keyring
+// gives this machine one first (fixtureKeyringHere), as the machine that
+// ran the instance's first write holds it; one that is about the mint
+// records the bucket without its CreatedAt, or no bucket at all.
 //
 // The storage provider is recorded explicitly, and that is also what pins
 // these tests to the fake: storage.Open prefers the recorded provider over the
 // compute-provider table, which would otherwise resolve "gke" to the real GCS
 // adapter and reach for a cloud.
+//
+// Since ADR 0024 M3b.10 every storage open resolves its role source through
+// storageTokensDefault, which the package's tests refuse, so the env sets the
+// stand-in (standInStorageTokens) for the rest of the test: every test that
+// runs a storage or secret command against it gets it here.
 func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buffer, config.Dir, *dataCloud) {
 	t.Helper()
+	standInStorageTokens(t)
 	env, out, errb, dir := newInstallEnv(t, mode)
 	f := newDataCloud("prod")
 	if err := dir.CreateInstance("prod"); err != nil {
@@ -247,10 +262,36 @@ func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buf
 	return env, out, errb, dir, f
 }
 
+// fixtureKeyringHere gives this machine instance's keyring, a fresh one,
+// when its record names a bucket that was created and this machine holds
+// none: since the operator's decision D8 (ADR 0024 M3b.10, fix round 9) no
+// storage open mints a keyring for such a bucket, and a fixture that seeds
+// or reads it holds the keyring the instance's first write left here. A
+// record whose bucket was not created is left to the open's own mint.
+func fixtureKeyringHere(t *testing.T, dir config.Dir, instance string) {
+	t.Helper()
+	meta, err := dir.LoadInstanceMetadata(instance)
+	if err != nil {
+		stepFailed(t, "dir.LoadInstanceMetadata", err)
+	}
+	if meta.Storage == nil || meta.Storage.Bucket == "" || meta.Storage.CreatedAt.IsZero() {
+		return
+	}
+	held, err := dir.InstanceKeyringExists(instance)
+	if err != nil {
+		stepFailed(t, "dir.InstanceKeyringExists", err)
+	}
+	if !held {
+		mintKeyring(t, dir, instance)
+	}
+}
+
 // dataStore resolves the instance's Store through the CLI's own composition
-// root, minting the keyring on first use exactly as cp does.
+// root, as dataSession opens it.
 // dataSession opens the instance's storage the way a command does, so a
-// fixture routes each key to the key space that owns it.
+// fixture routes each key to the key space that owns it. On a record whose
+// bucket was created it opens with the keyring fixtureKeyringHere gave this
+// machine; on one whose bucket was not, the open mints it, as cp does.
 //
 // Reading an "app/" key through the MASTER store is what these helpers used to
 // do, and it was right only while nothing owned that prefix. The application
@@ -259,8 +300,9 @@ func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buf
 // the routing tests something the CLI never does.
 func dataSession(t *testing.T, env *Env) *storage.Session {
 	t.Helper()
+	fixtureKeyringHere(t, env.ConfigDir, "prod")
 	session, err := storage.Open(context.Background(), storage.Options{
-		Dir: env.ConfigDir, Instance: "prod", Mint: true,
+		Dir: env.ConfigDir, Instance: "prod", Mint: true, Role: storage.RoleWriter, Tokens: standInTokens{},
 	})
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
@@ -280,8 +322,9 @@ func spaceFor(t *testing.T, session *storage.Session, key string) *datasphere.St
 
 func dataStore(t *testing.T, env *Env) *datasphere.Store {
 	t.Helper()
+	fixtureKeyringHere(t, env.ConfigDir, "prod")
 	session, err := storage.Open(context.Background(), storage.Options{
-		Dir: env.ConfigDir, Instance: "prod", Mint: true,
+		Dir: env.ConfigDir, Instance: "prod", Mint: true, Role: storage.RoleWriter, Tokens: standInTokens{},
 	})
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
@@ -349,11 +392,19 @@ func writeLocalFile(t *testing.T, path string, data []byte) {
 	}
 }
 
+// readLocalFile is the bytes of the file at path. On failure it names the
+// file by its base name, quoted, through printable, and the error without
+// its path: an *fs.PathError's operation and cause, anything else through
+// printable.
 func readLocalFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		said := printable(err.Error())
+		if pe, ok := errors.AsType[*fs.PathError](err); ok {
+			said = pe.Op + ": " + pe.Err.Error()
+		}
+		t.Fatalf("read %s: %s", printable(fmt.Sprintf("%q", filepath.Base(path))), said)
 	}
 	return string(data)
 }
@@ -596,6 +647,102 @@ func assertNothingInCommon(t *testing.T, logical, stored string) {
 	}
 }
 
+// storage ls of a key an application wrote holding control bytes (fix
+// round 9, P2, E9-1): alpha's scope writes the key
+// app/demo/alpha/\x1b[2K\rq3.csv, which holds ESC and CR, beside the
+// rig's objects. Through the router, `storage ls prod:`, with
+// -l, with --tokens and with -l --tokens each exits 0 with nothing on
+// stderr, and stdout is exactly the listing, every key in its place and
+// the one holding ESC and CR quoted with both spelled out, as terminalText
+// shows it; stdout holds no raw ESC or CR byte. The sizes, ages and stored
+// names the listing shows are those `-o json storage ls --tokens prod:`
+// reports. `-o json storage ls prod:` escapes the key as JSON does, with
+// no raw ESC or CR byte, and decodes to the key as written.
+func TestStorageLsQuotesAKeysControlBytes(t *testing.T) {
+	const key = "app/demo/alpha/\x1b[2K\rq3.csv"
+	const quoted = `"app/demo/alpha/\x1b[2K\rq3.csv"`
+	r := newM3b10fRig(t)
+	if err := m3b10dSpaceStore(t, r.dir, r.f, "app-demo-alpha").Write(t.Context(), key, []byte("written by app-demo-alpha")); err != nil {
+		stepFailed(t, "scope.Write", err)
+	}
+	type object struct {
+		Key         string `json:"key"`
+		StoredBytes int64  `json:"stored_bytes"`
+		Created     string `json:"created"`
+		StoredName  string `json:"stored_name"`
+	}
+	type listed struct {
+		Objects     []object `json:"objects"`
+		Count       int      `json:"count"`
+		StoredBytes int64    `json:"stored_bytes"`
+	}
+	decode := func(args ...string) (listed, string) {
+		t.Helper()
+		out, errOut, code := farcastIn(t, r.dir, args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%s: exit %d, stderr %s", strings.Join(args, " "), code, printable(fmt.Sprintf("%q", errOut)))
+		}
+		var got listed
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("%s printed no JSON: %s", strings.Join(args, " "), printable(fmt.Sprintf("%q", out)))
+		}
+		return got, out
+	}
+
+	t.Run("-o json storage ls prod:", func(t *testing.T) {
+		got, out := decode("-o", "json", "storage", "ls", "prod:")
+		if !strings.Contains(out, `"key":"app/demo/alpha/\u001b[2K\rq3.csv"`) || strings.ContainsAny(out, "\x1b\r") {
+			t.Errorf("-o json storage ls prod: printed %s; want the key escaped as JSON escapes it, and no raw ESC or CR byte",
+				printable(fmt.Sprintf("%q", out)))
+		}
+		if !slices.ContainsFunc(got.Objects, func(o object) bool { return o.Key == key }) {
+			t.Errorf("-o json storage ls prod: decodes to no object at the key as written")
+		}
+	})
+
+	listing, _ := decode("-o", "json", "storage", "ls", "--tokens", "prod:")
+	if len(listing.Objects) != 3 || listing.Objects[0].Key != key {
+		t.Fatalf("-o json storage ls --tokens prod: listed %d object(s); want 3, the key holding ESC and CR first", len(listing.Objects))
+	}
+	for _, row := range []struct {
+		name         string
+		args         []string
+		long, tokens bool
+	}{
+		{"storage ls prod:", nil, false, false},
+		{"storage ls -l prod:", []string{"-l"}, true, false},
+		{"storage ls --tokens prod:", []string{"--tokens"}, false, true},
+		{"storage ls -l --tokens prod:", []string{"-l", "--tokens"}, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var want strings.Builder
+			for _, o := range listing.Objects {
+				shown := o.Key
+				if o.Key == key {
+					shown = quoted
+				}
+				if row.long {
+					fmt.Fprintf(&want, "%10s  %-8s  ", humanBytes(o.StoredBytes), age(o.Created))
+				}
+				if row.tokens {
+					want.WriteString(o.StoredName + "\t")
+				}
+				want.WriteString(shown + "\n")
+			}
+			fmt.Fprintf(&want, "%d object(s), %s stored\n", listing.Count, humanBytes(listing.StoredBytes))
+			out, errOut, code := farcastIn(t, r.dir, append(append([]string{"storage", "ls"}, row.args...), "prod:")...)
+			if code != 0 || errOut != "" || out != want.String() {
+				t.Errorf("%s: exit %d, stdout %s, stderr %s; want exit 0, nothing on stderr and %s",
+					row.name, code, printable(fmt.Sprintf("%q", out)), printable(fmt.Sprintf("%q", errOut)),
+					printable(fmt.Sprintf("%q", want.String())))
+			}
+			if strings.ContainsAny(out, "\x1b\r") {
+				t.Errorf("%s printed a raw ESC or CR byte", row.name)
+			}
+		})
+	}
+}
+
 func TestStorageLsJSON(t *testing.T) {
 	env, out, _, _, _ := newDataEnv(t, output.ModeJSON)
 	seedData(t, dataSession(t, env), map[string][]byte{
@@ -690,14 +837,20 @@ func TestStorageAgeRendersOperatorScale(t *testing.T) {
 
 // ---------------------------------------------------------------- cp
 
+// The first write mints the keyring: on a record whose bucket is recorded
+// without its CreatedAt, since the operator's decision D8 (fix round 9) no
+// keyring is minted here for a bucket that was created.
 func TestStorageCpRoundTrip(t *testing.T) {
 	env, out, errb, dir, _ := newDataEnv(t, output.ModeHuman)
+	m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Storage.CreatedAt = time.Time{} })
 	work := t.TempDir()
 	payload := []byte("quarterly numbers\n")
 	src := filepath.Join(work, "q3.csv")
 	writeLocalFile(t, src, payload)
 
-	cmd := &storageCpCommand{}
+	// --yes, the writer's consent to the upload (ADR 0024 M3b.10, D1): the
+	// env has no terminal to ask in.
+	cmd := &storageCpCommand{assumeYes: true}
 	if err := cmd.Run(context.Background(), env, []string{src, "prod:app/reports/q3.csv"}); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
@@ -736,15 +889,17 @@ func TestStorageCpRoundTrip(t *testing.T) {
 }
 
 // A payload bigger than one frame proves cp takes the streaming path rather
-// than buffering an object it promised not to.
+// than buffering an object it promised not to. prod's keyring is here
+// (fixtureKeyringHere).
 func TestStorageCpStreamsLargePayloads(t *testing.T) {
-	env, _, _, _, f := newDataEnv(t, output.ModeHuman)
+	env, _, _, dir, f := newDataEnv(t, output.ModeHuman)
+	fixtureKeyringHere(t, dir, "prod")
 	work := t.TempDir()
 	payload := framedPayload()
 	src := filepath.Join(work, "big.bin")
 	writeLocalFile(t, src, payload)
 
-	cmd := &storageCpCommand{}
+	cmd := &storageCpCommand{assumeYes: true}
 	if err := cmd.Run(context.Background(), env, []string{src, "prod:archive/big.bin"}); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
@@ -776,7 +931,9 @@ func TestStorageCpRefusesToOverwriteRemote(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "q3.csv")
 	writeLocalFile(t, src, []byte("second"))
 
-	err := (&storageCpCommand{}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"})
+	// Each run takes --yes: since ADR 0024 M3b.10 (D1) whether the
+	// destination exists is read after the writer's consent, as the writer.
+	err := (&storageCpCommand{assumeYes: true}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"})
 	if _, ok := errors.AsType[*usageError](err); !ok {
 		t.Fatalf("err = %v, want a usageError", err)
 	}
@@ -788,7 +945,7 @@ func TestStorageCpRefusesToOverwriteRemote(t *testing.T) {
 	}
 
 	// --skip-existing leaves it alone, and says so rather than claiming a copy.
-	if err := (&storageCpCommand{skipExisting: true}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"}); err != nil {
+	if err := (&storageCpCommand{skipExisting: true, assumeYes: true}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"}); err != nil {
 		t.Fatalf("--skip-existing: %v", err)
 	}
 	if got := readStored(t, session, "app/q3.csv"); got != "first" {
@@ -799,7 +956,7 @@ func TestStorageCpRefusesToOverwriteRemote(t *testing.T) {
 	}
 
 	// --force is the one thing that replaces it.
-	if err := (&storageCpCommand{force: true}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"}); err != nil {
+	if err := (&storageCpCommand{force: true, assumeYes: true}).Run(context.Background(), env, []string{src, "prod:app/q3.csv"}); err != nil {
 		t.Fatalf("--force: %v", err)
 	}
 	if got := readStored(t, session, "app/q3.csv"); got != "second" {
@@ -856,25 +1013,25 @@ func TestStorageCpOperandUsageErrors(t *testing.T) {
 	}{
 		{
 			name: "opposite flags",
-			cmd:  &storageCpCommand{force: true, skipExisting: true},
+			cmd:  &storageCpCommand{force: true, skipExisting: true, assumeYes: true},
 			args: []string{filepath.Join(work, "a"), "prod:a"},
 			want: "opposite",
 		},
 		{
 			name: "two remote operands",
-			cmd:  &storageCpCommand{},
+			cmd:  &storageCpCommand{assumeYes: true},
 			args: []string{"prod:a", "prod:b"},
 			want: "two instances",
 		},
 		{
 			name: "two local operands",
-			cmd:  &storageCpCommand{},
+			cmd:  &storageCpCommand{assumeYes: true},
 			args: []string{filepath.Join(work, "a"), filepath.Join(work, "b")},
 			want: "names an instance",
 		},
 		{
 			name: "one operand",
-			cmd:  &storageCpCommand{},
+			cmd:  &storageCpCommand{assumeYes: true},
 			args: []string{"prod:a"},
 			want: "source and a destination",
 		},
@@ -965,8 +1122,14 @@ func TestStorageCpRecursiveDownloadStaysInsideTheDestination(t *testing.T) {
 
 	base := t.TempDir()
 	root := filepath.Join(base, "out")
+	// said is s as a failure message shows it: each path relative to the
+	// test's directory, quoted, through printable.
+	said := func(s string) string {
+		s = strings.ReplaceAll(s, base+string(filepath.Separator), "")
+		return printable(fmt.Sprintf("%q", strings.ReplaceAll(s, base, ".")))
+	}
 	if err := (&storageCpCommand{recursive: true}).Run(context.Background(), env, []string{"prod:", root}); err != nil {
-		t.Fatalf("cp -r: %v", err)
+		t.Fatalf("cp -r: %s", said(err.Error()))
 	}
 
 	// The safe keys arrive, with their structure.
@@ -988,7 +1151,7 @@ func TestStorageCpRecursiveDownloadStaysInsideTheDestination(t *testing.T) {
 	// to guess at.
 	for _, key := range escapes {
 		if !strings.Contains(errb.String(), fmt.Sprintf("%q", key)) {
-			t.Errorf("no warning names the refused key %q:\n%s", key, errb.String())
+			t.Errorf("no warning names the refused key %q:\n%s", key, said(errb.String()))
 		}
 	}
 	if !strings.Contains(out.String(), "downloaded 2 object") ||
@@ -1002,6 +1165,11 @@ func TestStorageCpRecursiveDownloadStaysInsideTheDestination(t *testing.T) {
 // exactly when the check has to hold.
 func TestStorageLocalTargetRefusesEscapes(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "out")
+	// shown is s as a failure message shows it: root named <out>, quoted,
+	// through printable.
+	shown := func(s string) string {
+		return printable(fmt.Sprintf("%q", strings.ReplaceAll(s, root, "<out>")))
+	}
 
 	for _, tc := range []struct {
 		key    string
@@ -1026,18 +1194,18 @@ func TestStorageLocalTargetRefusesEscapes(t *testing.T) {
 			got, err := localTarget(root, tc.prefix, tc.key, true)
 			if tc.want == "" {
 				if err == nil {
-					t.Fatalf("localTarget(%q) = %q, want a refusal", tc.key, got)
+					t.Fatalf("localTarget(%q) = %s, want a refusal", tc.key, shown(got))
 				}
 				if !strings.Contains(err.Error(), tc.key) {
-					t.Errorf("err = %v, want it to name the key", err)
+					t.Errorf("err = %s, want it to name the key", shown(err.Error()))
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("localTarget(%q): %v", tc.key, err)
+				t.Fatalf("localTarget(%q): %s", tc.key, shown(err.Error()))
 			}
 			if want := filepath.Join(root, tc.want); got != want {
-				t.Errorf("localTarget(%q) = %q, want %q", tc.key, got, want)
+				t.Errorf("localTarget(%q) = %s, want %s", tc.key, shown(got), shown(want))
 			}
 		})
 	}
@@ -1056,12 +1224,16 @@ func TestStorageStoreRefusesALeadingSlashKey(t *testing.T) {
 
 // ---------------------------------------------------------------- rm
 
+// Under --yes, the writer's consent as a script gives it, rm of one key
+// deletes that key, says it deleted 1 object and that the delete is final,
+// and leaves the other (ADR 0024 M3b.10, D3: every rm that finds an object
+// asks, one key's too, and --yes answers for it).
 func TestStorageRmOneKey(t *testing.T) {
 	env, out, _, _, _ := newDataEnv(t, output.ModeHuman)
 	session := dataSession(t, env)
 	seedData(t, session, map[string][]byte{"a/1": []byte("1"), "a/2": []byte("2")})
 
-	if err := (&storageRmCommand{}).Run(context.Background(), env, []string{"prod:a/1"}); err != nil {
+	if err := (&storageRmCommand{assumeYes: true}).Run(context.Background(), env, []string{"prod:a/1"}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !strings.Contains(out.String(), "deleted 1 object") || !strings.Contains(out.String(), "final") {
@@ -1075,6 +1247,7 @@ func TestStorageRmOneKey(t *testing.T) {
 // Non-interactive is the CI case, and a recursive delete that cannot ask must
 // not proceed on silence.
 func TestStorageRmRecursiveNeedsConfirmation(t *testing.T) {
+	setInteractive(t, false)
 	env, _, _, _, _ := newDataEnv(t, output.ModeHuman)
 	session := dataSession(t, env)
 	seedData(t, session, map[string][]byte{"a/1": []byte("1"), "a/2": []byte("2"), "b/1": []byte("3")})
@@ -1118,11 +1291,11 @@ func TestStorageRmRecursiveDeletesExactlyThePrefix(t *testing.T) {
 // has not read the list cannot answer it by reflex.
 func TestStorageRmConfirmRequiresTheCount(t *testing.T) {
 	env, _, errb, _, _ := newDataEnv(t, output.ModeHuman)
-	targets := []string{"a/1", "a/2"}
+	targets := []spacedEntry{{Entry: datasphere.Entry{Key: "a/1"}}, {Entry: datasphere.Entry{Key: "a/2"}}}
 	cmd := &storageRmCommand{recursive: true}
 
 	env.In = strings.NewReader("2\n")
-	ok, err := cmd.confirm(true, env, targets)
+	ok, err := cmd.confirm(true, env, "prod", targets, nil)
 	if err != nil || !ok {
 		t.Fatalf("confirm(2) = %v, %v; want true, nil", ok, err)
 	}
@@ -1134,9 +1307,59 @@ func TestStorageRmConfirmRequiresTheCount(t *testing.T) {
 	}
 
 	env.In = strings.NewReader("y\n")
-	ok, err = cmd.confirm(true, env, targets)
+	ok, err = cmd.confirm(true, env, "prod", targets, nil)
 	if err != nil || ok {
 		t.Fatalf("confirm(y) = %v, %v; want false, nil — a yes is not the count", ok, err)
+	}
+}
+
+// ADR 0024 M3b.10, fix round 1 (departure 22): rm's question names each
+// object's key space when what it lists spans more than one, the
+// instance's own or a scope, the scope's name as the terminal shows it, and
+// lists the objects as before when they span one; the keys that hold
+// nothing come before the list, one line each, in the result's words; and
+// the count asked is the number of objects listed.
+func TestStorageRmConfirmNamesEachKeySpaceWhenThereAreTwo(t *testing.T) {
+	const odd = "app-\x1b[2Jx"
+	for _, row := range []struct {
+		name    string
+		targets []spacedEntry
+		missing []string
+		want    string
+	}{
+		{"two key spaces", []spacedEntry{
+			{Entry: datasphere.Entry{Key: "app/x/k"}},
+			{Entry: datasphere.Entry{Key: "app/x/k"}, Scope: "app-x"},
+		}, []string{"app/x/gone", "b/\x1b[2J"}, "no object at prod:app/x/gone, skipped\n" +
+			"no object at " + terminalText("prod:b/\x1b[2J") + ", skipped\n" +
+			"  app/x/k  (the instance's own key space)\n" +
+			"  app/x/k  (scope app-x)\n" +
+			"Deletes are immediate and final"},
+		{"a scope whose name holds control bytes", []spacedEntry{
+			{Entry: datasphere.Entry{Key: "a/1"}},
+			{Entry: datasphere.Entry{Key: "app/y/k"}, Scope: odd},
+		}, nil, "  a/1  (the instance's own key space)\n" +
+			"  app/y/k  (scope " + terminalText(odd) + ")\n"},
+		{"one scope's key space", []spacedEntry{
+			{Entry: datasphere.Entry{Key: "app/x/1"}, Scope: "app-x"},
+			{Entry: datasphere.Entry{Key: "app/x/2"}, Scope: "app-x"},
+		}, nil, "  app/x/1\n  app/x/2\nDeletes are immediate and final"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, _, errb, _, _ := newDataEnv(t, output.ModeHuman)
+			env.In = strings.NewReader(fmt.Sprintf("%d\n", len(row.targets)))
+			ok, err := (&storageRmCommand{}).confirm(true, env, "prod", row.targets, row.missing)
+			if err != nil || !ok {
+				t.Fatalf("%s: confirm = %v, %v; want true, nil", row.name, ok, err)
+			}
+			shown := errb.String()
+			if !strings.Contains(shown, row.want) || strings.ContainsRune(shown, 0x1b) {
+				t.Errorf("%s showed\n%q\nwant it to hold\n%q", row.name, printable(shown), printable(row.want))
+			}
+			if want := fmt.Sprintf("(%d): ", len(row.targets)); !strings.Contains(shown, want) {
+				t.Errorf("%s did not ask for %d:\n%q", row.name, len(row.targets), printable(shown))
+			}
+		})
 	}
 }
 
@@ -1292,4 +1515,273 @@ func TestStorageRouterUsageErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// storageReadCell is one cell of fix round 9's dimension sweep (P4) a
+// storage or secret read's row runs in: flags added to the row's own, or an
+// edit of prod's record, or of this machine's keyring, made before the
+// row's own preparation.
+type storageReadCell struct {
+	name  string
+	flags []string
+	edit  func(t *testing.T, dir config.Dir)
+}
+
+// storageReadRecordCells are the records a read's order depends on: the
+// writer on the certificate route (setTestRoutes, its store opened through
+// useCertificateSeams), no bucket recorded (its storage naming its provider
+// and no bucket), a bucket recorded without CreatedAt, and no keyring here.
+// The first two hold no keyring; the last two are made after prod's
+// keyring is here (fixtureKeyringHere), and the last then removes it.
+func storageReadRecordCells() []storageReadCell {
+	return []storageReadCell{
+		{name: "the certificate route", edit: func(t *testing.T, dir config.Dir) {
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) {
+				setTestRoutes(t, dir, m, testRoutes{Writer: config.RouteCertificate})
+			})
+		}},
+		{name: "no bucket recorded", edit: func(t *testing.T, dir config.Dir) {
+			m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Storage.Bucket, m.Storage.CreatedAt = "", time.Time{} })
+		}},
+		{name: "a bucket recorded without CreatedAt", edit: func(t *testing.T, dir config.Dir) {
+			fixtureKeyringHere(t, dir, "prod")
+			m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Storage.CreatedAt = time.Time{} })
+		}},
+		{name: "no keyring here", edit: func(t *testing.T, dir config.Dir) {
+			fixtureKeyringHere(t, dir, "prod")
+			if err := os.Remove(dir.InstanceKeyringPath("prod")); err != nil {
+				stepFailed(t, "os.Remove", err)
+			}
+		}},
+	}
+}
+
+// storageReadRow is one row of a read's dimension sweep: its flags, which
+// the cell's are added to, its operands, what
+// prepares prod, how many storage reads it resolves (0 or 1), how it ends,
+// and the cells it runs in.
+type storageReadRow struct {
+	name    string
+	flags   []string
+	args    []string
+	prepare func(t *testing.T, dir config.Dir)
+	reads   int
+	want    func(t *testing.T, dir config.Dir, c storageReadCell, json bool) m3b10cOutcome
+	in      func(c storageReadCell) bool
+}
+
+// storageReadRows are the rows every storage and secret read shares, each
+// with args as the read's operands: a record naming another instance with
+// no identity route (not on the certificate route), one naming another
+// instance, a writer on the uploaded-key route and a missing
+// credentials.yaml (neither on the certificate route), each refused in its
+// words before anything is read; and on the certificate route a record
+// naming another instance whose identity config refuses, in
+// msgIdentityRefused's words (the identity's check before the name's), and
+// the read, refused in theirs.
+func storageReadRows(args []string) []storageReadRow {
+	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
+		return func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome { return o }
+	}
+	notCert := func(c storageReadCell) bool { return c.name != "the certificate route" }
+	isCert := func(c storageReadCell) bool { return c.name == "the certificate route" }
+	var refused error
+	return []storageReadRow{
+		{name: "a record naming staging and no identity route", args: args,
+			prepare: func(t *testing.T, dir config.Dir) { m3b10cMisnamedNoIdentity(t, dir, "prod") },
+			want:    same(m3b10cRefusal(fmt.Sprintf(msgNoIdentityRoute, "prod"), kindCredentialMissing, 1)), in: notCert},
+		{name: "a record naming staging", args: args,
+			prepare: func(t *testing.T, dir config.Dir) { m3b10cMisnamed(t, dir, "prod") },
+			want:    same(m3b10cRefusal(`instance "prod"'s record names the instance "staging"; farcast renders nothing from it`, kindCredentialMissing, 1)),
+			in:      func(storageReadCell) bool { return true }},
+		{name: "a writer on the uploaded-key route", args: args,
+			prepare: func(t *testing.T, dir config.Dir) { m3b10cWriterUploaded(t, dir, "prod") },
+			want:    same(m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "prod"), kindCredentialMissing, 1)), in: notCert},
+		{name: "no credentials.yaml", args: args,
+			prepare: func(t *testing.T, dir config.Dir) { m3b10cNoInstallerKey(t, dir, "prod") },
+			want:    same(m3b10cRefusal(fmt.Sprintf(msgInstallerKeyMissing, "prod", "prod"), kindCredentialMissing, 1)), in: notCert},
+		{name: "a record naming staging whose identity config refuses", args: args,
+			prepare: func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) {
+					m.Name = "staging"
+					m.Identity.Pool = ""
+					_, refused = config.CheckedIdentity(m)
+				})
+			},
+			want: func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
+				return m3b10cRefusal(fmt.Sprintf(msgIdentityRefused, "prod", refused), kindCredentialMissing, 1)
+			}, in: isCert},
+		{name: "the read on the certificate route", args: args,
+			want: same(m3b10cRefusal(fmt.Sprintf(msgStorageReadFromM3b11, "prod"), kindCredentialMissing, 1)), in: isCert},
+	}
+}
+
+// runStorageReadCells runs each row in each cell its in admits, in human
+// output and under -o json, each run's Run called directly on
+// newM3b10cRig's "prod" from an empty working directory, cmd making the
+// command with the row's flags and the cell's; and fails t unless the run ends as the row
+// says, no byte of the answer is read, the row's storage read alone is
+// resolved, the bucket is never called before the read is resolved, and
+// the configuration directory is as it was.
+func runStorageReadCells(t *testing.T, rows []storageReadRow, cells []storageReadCell, cmd func(t *testing.T, flags []string) Command) {
+	t.Helper()
+	for _, row := range rows {
+		for _, c := range cells {
+			if !row.in(c) {
+				continue
+			}
+			for _, json := range []bool{false, true} {
+				name := row.name + "; " + c.name
+				if json {
+					name += "; -o json"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Chdir(t.TempDir())
+					mode := output.ModeHuman
+					if json {
+						mode = output.ModeJSON
+					}
+					answers := newM3b10cAnswers("")
+					r := newM3b10cRig(t, mode, answers)
+					if c.edit != nil {
+						c.edit(t, r.dir)
+					}
+					if row.prepare != nil {
+						row.prepare(t, r.dir)
+					}
+					want := row.want(t, r.dir, c, json)
+					before := treeOf(t, r.dir.Path())
+					err := cmd(t, append(slices.Clone(row.flags), c.flags...)).Run(t.Context(), r.env, row.args)
+					m3b10cEnded(t, row.name, err, r.out, r.err, want)
+					if n := answers.bytesRead(); n != 0 {
+						t.Errorf("%s read %d bytes of the answer", row.name, n)
+					}
+					got := r.tokens.Resolutions()
+					switch {
+					case row.reads == 0 && (len(got) != 0 || len(r.cloud.seen()) != 0):
+						t.Errorf("%s resolved %v and called the bucket %v; want neither", row.name, got, r.cloud.seen())
+					case row.reads == 1 && (len(got) != 1 || got[0].Kind != sourceStorageRead):
+						t.Errorf("%s resolved %v; want the storage read alone", row.name, got)
+					}
+					sameTree(t, row.name, before, treeOf(t, r.dir.Path()))
+				})
+			}
+		}
+	}
+}
+
+// Fix round 9, P4 (the dimension sweep): storage ls checks each of its steps
+// under -l, --tokens and --explain, each alone, and on each record of
+// storageReadRecordCells (runStorageReadCells). No operand, two, a local
+// path and an operand naming no instance are refused in their words under
+// each flag; the rows of storageReadRows under each flag and in each
+// record cell; and with prod's keyring here, and with a bucket recorded
+// without CreatedAt, the listing of the empty bucket reads it once and
+// prints nothing in human output, the empty listing under -o json, and
+// under --explain (alone, with -l, with --tokens, and with a bucket recorded
+// without CreatedAt) says on stderr which key space it consulted. A listing
+// with an object whose header does not read under alpha's prefix says the
+// listing's warning last on stderr, after --explain's report where it is
+// asked for, and goes on, under each flag, with the bucket as it is and
+// recorded without CreatedAt.
+func TestStorageLsChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
+	flagCells := []storageReadCell{{name: "-l", flags: []string{"-l"}}, {name: "--tokens", flags: []string{"--tokens"}},
+		{name: "--explain", flags: []string{"--explain"}}}
+	isFlag := func(c storageReadCell) bool { return len(c.flags) > 0 }
+	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
+		return func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome { return o }
+	}
+	rows := []storageReadRow{
+		{name: "no operand", want: same(m3b10cUsage("storage ls takes one <instance>[:<prefix>] argument")), in: isFlag},
+		{name: "two operands", args: []string{"prod:", "prod:"}, want: same(m3b10cUsage("storage ls takes one <instance>[:<prefix>] argument")), in: isFlag},
+		{name: "a local path", args: []string{"./notes"}, want: same(m3b10cUsage(`storage ls takes an instance, not a local path: "./notes"`)), in: isFlag},
+		{name: "an operand naming no instance", args: []string{"nope"}, want: same(m3b10cRefusal(`no such instance "nope"`, kindInternal, 1)), in: isFlag},
+	}
+	rows = append(rows, storageReadRows([]string{"prod:"})...)
+	rows = append(rows, storageReadRow{name: "an empty bucket", args: []string{"prod:"}, reads: 1,
+		prepare: func(t *testing.T, dir config.Dir) { fixtureKeyringHere(t, dir, "prod") },
+		want: func(_ *testing.T, _ config.Dir, c storageReadCell, json bool) m3b10cOutcome {
+			var o m3b10cOutcome
+			if json {
+				o.stdout = `{"instance":"prod","bucket":"` + dataBucket + `","objects":[],"count":0,"stored_bytes":0}` + "\n"
+			}
+			if c.name == "--explain" {
+				o.stderr = "Listing \"\" across 1 key space(s):\n" +
+					fmt.Sprintf("  %-12s owns %-14s queried %-34s %d object(s) under it, %d name(s) recovered\n", "master", "(everything outside every scope)", "(whole bucket)", 0, 0) +
+					"\nIf a key space queried a prefix with 0 objects under it, that keyring does not\n" +
+					"address the data written there — compare its key ids against the writer's.\n"
+			}
+			return o
+		},
+		in: func(c storageReadCell) bool { return isFlag(c) || c.name == "a bucket recorded without CreatedAt" }})
+	explained := "Listing \"\" across 1 key space(s):\n" +
+		fmt.Sprintf("  %-12s owns %-14s queried %-34s %d object(s) under it, %d name(s) recovered\n", "master", "(everything outside every scope)", "(whole bucket)", 0, 0) +
+		"\nIf a key space queried a prefix with 0 objects under it, that keyring does not\n" +
+		"address the data written there — compare its key ids against the writer's.\n"
+	rows = append(rows, storageReadRow{name: "an empty bucket; --explain", flags: []string{"--explain"}, args: []string{"prod:"}, reads: 1,
+		prepare: func(t *testing.T, dir config.Dir) { fixtureKeyringHere(t, dir, "prod") },
+		want: func(_ *testing.T, _ config.Dir, _ storageReadCell, json bool) m3b10cOutcome {
+			o := m3b10cOutcome{stderr: explained}
+			if json {
+				o.stdout = `{"instance":"prod","bucket":"` + dataBucket + `","objects":[],"count":0,"stored_bytes":0}` + "\n"
+			}
+			return o
+		},
+		in: func(c storageReadCell) bool {
+			return c.name == "-l" || c.name == "--tokens" || c.name == "a bucket recorded without CreatedAt"
+		}})
+	cells := append(flagCells, storageReadRecordCells()...)
+	runStorageReadCells(t, rows, cells, func(t *testing.T, flags []string) Command { return withFlags(t, &storageLsCommand{}, flags...) })
+	// The listing's warning, with an object whose header does not read under
+	// alpha's prefix (m3b10gBroken), under each flag and with the bucket as
+	// it is and recorded without CreatedAt: said on stderr, after --explain's
+	// report where it is asked for, and the run goes on.
+	for _, c := range []storageReadCell{{name: "prod as it is"}, {name: "-l", flags: []string{"-l"}}, {name: "--tokens", flags: []string{"--tokens"}},
+		{name: "--explain", flags: []string{"--explain"}}, {name: "a bucket recorded without CreatedAt"}} {
+		t.Run("a listing that warns; "+c.name, func(t *testing.T) {
+			r := newM3b10dRekeyRig(t, newM3b10cAnswers(""), nil)
+			m3b10gBroken(t, r, "app/demo/alpha/broken")
+			_, _, failure := listAcrossScopes(t.Context(), dataSession(t, r.env), "")
+			if failure == nil {
+				t.Fatal("the listing reads with no failure; the row shows nothing")
+			}
+			// After dataSession, whose open would record CreatedAt again.
+			if c.name == "a bucket recorded without CreatedAt" {
+				m3b10cRecordEdit(t, r.dir, "prod", func(m *config.InstanceMetadata) { m.Storage.CreatedAt = time.Time{} })
+			}
+			warning := "Warning: " + failure.Error() + "\n"
+			err := withFlags(t, &storageLsCommand{}, c.flags...).Run(t.Context(), r.env, []string{"prod:"})
+			shown := r.err.String()
+			if err != nil || !strings.HasSuffix(shown, warning) || (c.name != "--explain" && shown != warning) ||
+				(c.name == "--explain" && !strings.HasPrefix(shown, "Listing \"\" across ")) {
+				t.Errorf("ls = %s with %q on stderr; want it through, the listing's warning %q last", m3b9dSaid(err), printable(shown), printable(warning))
+			}
+			m3b10dResolved(t, "ls", r.tokens.Resolutions(), 0, false)
+		})
+	}
+}
+
+// Fix round 9, P4 (the dimension sweep): storage usage, which takes no
+// flag, checks each of its steps on each record of storageReadRecordCells
+// (runStorageReadCells): the rows of storageReadRows, and, with a bucket
+// recorded without CreatedAt and with no keyring here, the report of the
+// empty bucket, read once without a keyring.
+func TestStorageUsageChecksItsStepsInEveryRecord(t *testing.T) {
+	rows := append(storageReadRows([]string{"prod"}), storageReadRow{name: "an empty bucket", args: []string{"prod"}, reads: 1,
+		want: func(_ *testing.T, _ config.Dir, _ storageReadCell, json bool) m3b10cOutcome {
+			if json {
+				return m3b10cOutcome{stdout: `{"instance":"prod","bucket":"` + dataBucket + `","location":"us-central1","objects":0,"stored_bytes":0,` +
+					`"monthly_usd_estimate":0,"prices_as_of":"` + priceTableAsOf + `"}` + "\n"}
+			}
+			return m3b10cOutcome{stdout: "storage for \"prod\" — " + dataBucket + " (us-central1)\n  objects   0\n  stored    0 B   ← what the provider bills\n" +
+				fmt.Sprintf("  cost      ~$%.4f / month at $%.3f/GiB-month\n", 0.0, usdPerGiBMonth) +
+				"  prices as of " + priceTableAsOf + " — verify against " + pricingReference + "\n"}
+		},
+		in: func(c storageReadCell) bool {
+			return c.name == "a bucket recorded without CreatedAt" || c.name == "no keyring here"
+		}})
+	runStorageReadCells(t, rows, storageReadRecordCells(), func(t *testing.T, flags []string) Command {
+		return withFlags(t, &storageUsageCommand{}, flags...)
+	})
 }

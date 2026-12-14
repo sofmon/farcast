@@ -268,6 +268,13 @@ func encodeMirror(sealed []byte) string { return base64.StdEncoding.EncodeToStri
 // import bytes for one call.
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 
+// ValidateKey is the check every Store applies to a logical key before it
+// derives a name from it, for a caller that has no Store yet: an upload
+// that must refuse a key no store would take before it asks anyone to
+// approve the write. It opens nothing, and like every Store refusal it
+// names the rule broken, never the key.
+func ValidateKey(key string) error { return crypto.ValidateLogicalKey(key) }
+
 // StoredName returns the opaque path a logical key is stored under.
 //
 // It is the module's transparency surface: `datasphere ls --tokens` prints it

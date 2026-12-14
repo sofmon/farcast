@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/keyholder"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/planck"
@@ -328,7 +331,7 @@ func TestDeployMintsTheBucketItNeeds(t *testing.T) {
 	// Consent first: since the Phase 4.4 walk the cost gate sits above the
 	// bucket, so a deploy that never gets past it creates nothing at all.
 	c.deployer.assumeYes = true
-	c.ensureStorage = func(_ context.Context, _ *Env, instance string) error {
+	c.ensureStorage = func(_ context.Context, _ *Env, instance string, _ roleConsent) error {
 		minted = append(minted, instance)
 		return errors.New("stop here")
 	}
@@ -371,7 +374,7 @@ func TestDeployDoesNotMintOverAnExistingBucket(t *testing.T) {
 
 	var minted []string
 	c := &storageDeployCommand{}
-	c.ensureStorage = func(_ context.Context, _ *Env, instance string) error {
+	c.ensureStorage = func(_ context.Context, _ *Env, instance string, _ roleConsent) error {
 		minted = append(minted, instance)
 		return nil
 	}
@@ -410,7 +413,7 @@ func TestDeployCreatesNothingWithoutConsent(t *testing.T) {
 
 	var minted []string
 	c := &storageDeployCommand{} // assumeYes stays false; env is non-interactive
-	c.ensureStorage = func(_ context.Context, _ *Env, instance string) error {
+	c.ensureStorage = func(_ context.Context, _ *Env, instance string, _ roleConsent) error {
 		minted = append(minted, instance)
 		return nil
 	}
@@ -554,7 +557,7 @@ func storageDeployRefusalNamesThePlan(t *testing.T) {
 			}
 			c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return fc, nil }
 			minted := 0
-			c.ensureStorage = func(context.Context, *Env, string) error {
+			c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
 				minted++
 				return nil
 			}
@@ -810,61 +813,100 @@ func TestDeployDoesNotWaitForReadiness(t *testing.T) {
 //
 // The seam above proves deploy DECIDES to mint. This proves the thing it calls
 // mints — the join between them, which a seam test cannot see and which is
-// where this kind of fix usually rots.
+// where this kind of fix usually rots. The run resolves the storage token
+// seam once, as the instance's writer, for Cloud Storage's scopes, with the
+// run's consent: --yes's under --yes, and --confirm's under --confirm of its
+// plan, whose plan resolves nothing (C-1, ADR 0024 M3b.10 fix round 1).
 func TestDeployReallyMintsTheBucket(t *testing.T) {
-	env, _, _, dir, _ := newDataEnv(t, output.ModeHuman)
+	t.Run("--yes", func(t *testing.T) {
+		env, _, _, dir, _ := newDataEnv(t, output.ModeHuman)
+		journal := recordStorageTokens(t)
 
-	// Same instance, but with the bucket name cleared: a storage record that
-	// names a provider and nothing else is the state a half-finished mint
-	// leaves, and it must be treated as no storage at all.
-	meta, err := dir.LoadInstanceMetadata("prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta.FatLineDeployed = true
-	meta.Storage.Bucket = ""
-	meta.Storage.CreatedAt = time.Time{}
-	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
-		t.Fatal(err)
-	}
-	// Connected: its material minted, and its installer key a stand-in, as
-	// the plan reads both before anything is minted (ADR 0023 M2.6c).
-	withMaterial(t, dir, meta)
-	if err := dir.SaveInstanceCredentials("prod", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
-		t.Fatal(err)
-	}
+		// Same instance, but with the bucket name cleared: a storage record that
+		// names a provider and nothing else is the state a half-finished mint
+		// leaves, and it must be treated as no storage at all.
+		meta, err := dir.LoadInstanceMetadata("prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.FatLineDeployed = true
+		meta.Storage.Bucket = ""
+		meta.Storage.CreatedAt = time.Time{}
+		if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
+			t.Fatal(err)
+		}
+		// Connected: its material minted, and its installer key a stand-in, as
+		// the plan reads both before anything is minted (ADR 0023 M2.6c).
+		withMaterial(t, dir, meta)
+		if err := dir.SaveInstanceCredentials("prod", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
+			t.Fatal(err)
+		}
 
-	c := testStorageDeploy(&fakeProvider{}, &fakeBuilder{})
-	c.deployer.assumeYes = true
-	// The writer opens first (ADR 0023 M2.5); a fake, as no cluster is here.
-	c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return &fakeCluster{}, nil }
-	// The mint itself, not a stand-in: the test's own cloud answers it.
-	c.ensureStorage = mintStorage
-	// What matters is what exists once it has run.
-	_ = c.Run(context.Background(), env, []string{"prod"})
+		c := testStorageDeploy(&fakeProvider{}, &fakeBuilder{})
+		c.deployer.assumeYes = true
+		// The writer opens first (ADR 0023 M2.5); a fake, as no cluster is here.
+		c.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return &fakeCluster{}, nil }
+		// The mint itself, not a stand-in: the test's own cloud answers it.
+		c.ensureStorage = mintStorage
+		if err := c.Run(context.Background(), env, []string{"prod"}); err != nil {
+			t.Fatalf("storage deploy --yes: %s", m3b9dSaid(err))
+		}
+		mintedAsTheWriter(t, journal.Resolutions(), devicekey.ConsentYes)
 
-	got, err := dir.LoadInstanceMetadata("prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Storage == nil || got.Storage.Bucket == "" {
-		t.Fatal("deploy did not mint the bucket it needs")
-	}
-	// And the keyring came with it, application scope and all, so the first
-	// write to app/ cannot land in the master key space.
-	raw, err := dir.LoadInstanceKeyring("prod")
-	if err != nil {
-		t.Fatalf("deploy minted no keyring: %v", err)
-	}
-	keys, err := datasphere.ParseKeyring(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Deploy mints the keyring and no scopes: an application's scope arrives
-	// with the application (ADR 0018 decision 5), so a fresh instance has a
-	// keyring that can receive them and nothing standing in their way.
-	if got := len(keys.Scopes()); got != 0 {
-		t.Errorf("the keyring deploy minted carries %d scope(s), want none", got)
+		got, err := dir.LoadInstanceMetadata("prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Storage == nil || got.Storage.Bucket == "" {
+			t.Fatal("deploy did not mint the bucket it needs")
+		}
+		// And the keyring came with it, application scope and all, so the first
+		// write to app/ cannot land in the master key space.
+		raw, err := dir.LoadInstanceKeyring("prod")
+		if err != nil {
+			t.Fatalf("deploy minted no keyring: %v", err)
+		}
+		keys, err := datasphere.ParseKeyring(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Deploy mints the keyring and no scopes: an application's scope arrives
+		// with the application (ADR 0018 decision 5), so a fresh instance has a
+		// keyring that can receive them and nothing standing in their way.
+		if got := len(keys.Scopes()); got != 0 {
+			t.Errorf("the keyring deploy minted carries %d scope(s), want none", got)
+		}
+	})
+	t.Run("--confirm of its plan", func(t *testing.T) {
+		journal := recordStorageTokens(t)
+		r := newStorageRig(t, func(m *config.InstanceMetadata) {
+			m.Storage = &config.Storage{Provider: registerDataCloud(t, newDataCloud(writeName)), Location: m.Region}
+		})
+		delete(r.accounts, dsdeploy.DefaultName)
+		doc := r.plan(t)
+		if got := journal.Resolutions(); len(got) != 0 {
+			t.Fatalf("the plan resolved %v; want nothing", got)
+		}
+		c := r.cmd(t, "--confirm", doc.Digest)
+		// The mint itself, not the rig's stand-in: the test's own cloud answers it.
+		c.ensureStorage = mintStorage
+		env, _, errb := testEnvBoth(r.dir, output.ModeJSON)
+		if err := c.Run(t.Context(), env, []string{writeName}); err != nil {
+			t.Fatalf("storage deploy --confirm: %s\n%s", m3b9dSaid(err), printable(errb.String()))
+		}
+		mintedAsTheWriter(t, journal.Resolutions(), devicekey.ConsentConfirmed)
+		if got, err := r.dir.LoadInstanceMetadata(writeName); err != nil || got.Storage == nil || got.Storage.Bucket == "" {
+			t.Fatal("deploy did not mint the bucket it needs")
+		}
+	})
+}
+
+// mintedAsTheWriter fails t unless got is one resolution of the storage
+// token seam, the writer's, with consent and Cloud Storage's scopes.
+func mintedAsTheWriter(t *testing.T, got []storageResolution, consent devicekey.ConsentKind) {
+	t.Helper()
+	if len(got) != 1 || got[0].Kind != sourceWriter || got[0].Consent != consent || got[0].Scopes != kube.ScopesStorage {
+		t.Errorf("the mint resolved %v; want the writer once, with consent %d and Cloud Storage's scopes (%d)", got, consent, kube.ScopesStorage)
 	}
 }
 

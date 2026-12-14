@@ -52,18 +52,24 @@ import (
 // answered.
 type m3b9dCall struct {
 	// what is "open", "EnsureRegistry", "RegistryToken", "ProjectNumber",
-	// "RegistryGrant", "resolve", "push", "build", "mirror", "grant" (a
-	// bucket's policy written), "mint" (the instance's storage minted),
-	// "writer" (a call of the command's writing seam, which opens the
-	// cluster as the writer, m3b9dClusterWriter) or "answer".
+	// "RegistryGrant", "resolve", "push", "build", "mirror", "grants" (an
+	// open of the bucket's IAM, as the role source it was handed: the
+	// plan's for its reads, the writer's for its write), "grant" (a
+	// bucket's policy written), "mint" (the instance's storage minted, with
+	// the consent the mint seam was handed), "writer" (a call of the
+	// command's writing seam, which opens the cluster as the writer,
+	// m3b9dClusterWriter) or "answer".
 	what string
 	// provider is the index, among the run's opens, of the provider the
 	// call was made on, or whose token a builder's call carried; -1 for
 	// none (an anonymous resolve, a grant, a mint, a writer, an answer).
 	provider int
 	// source is how that provider was opened: its role source's kind and
-	// the writer's consent's kind.
+	// the writer's consent's kind; for "grants", the bucket IAM's role
+	// source; for "mint", the consent's kind alone.
 	source m3b9aOpen
+	// scopes, for "grants", are its role source's scopes (ADR 0024 M3b.10).
+	scopes kube.Scopes
 	// answered: the run's first question had been answered when the call
 	// was made.
 	answered bool
@@ -76,7 +82,12 @@ type m3b9dCall struct {
 }
 
 func (c m3b9dCall) String() string {
-	if c.provider < 0 {
+	switch {
+	case c.what == "grants":
+		return fmt.Sprintf("grants(%s/%d)", c.source, c.scopes)
+	case c.what == "mint":
+		return fmt.Sprintf("mint(consent %d)", c.source.consent)
+	case c.provider < 0:
 		return c.what
 	}
 	return fmt.Sprintf("%s@%d(%s)", c.what, c.provider, c.source)
@@ -108,6 +119,23 @@ func (j *m3b9dJournal) add(what string, provider int) {
 		c.source = j.sources[provider]
 	}
 	j.calls = append(j.calls, c)
+}
+
+// grants records an open of the bucket's IAM as src (ADR 0024 M3b.10).
+func (j *m3b9dJournal) grants(src roleSource) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.calls = append(j.calls, m3b9dCall{what: "grants", provider: -1, answered: j.answered, at: j.answers,
+		source: m3b9aOpen{src.Kind(), src.Consent().Kind()}, scopes: src.scopes()})
+}
+
+// mint records a mint of the instance's storage with consent c, the
+// consent its seam was handed (ADR 0024 M3b.10).
+func (j *m3b9dJournal) mint(c roleConsent) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.calls = append(j.calls, m3b9dCall{what: "mint", provider: -1, answered: j.answered, at: j.answers,
+		source: m3b9aOpen{consent: c.Kind()}})
 }
 
 // writer records a call of the command's writing seam, material saying
@@ -303,7 +331,11 @@ type m3b9dWant struct {
 // only with the run's consent, after its answer when it asks, and never in a
 // run that gives none, which ensures, pushes, builds and mirrors nothing; a
 // run that gives it opens one writer and ensures once, on it; and a run that
-// opens no provider opens none.
+// opens no provider opens none. And, since ADR 0024 M3b.10 (test 38): the
+// bucket's IAM is opened as the plan's, with no consent, or as the
+// writer's, with the run's consent and after its answer when it asks, each
+// for Cloud Storage's scopes, the writer's never in a run that gives none;
+// and the instance's storage is minted only with the run's consent.
 func m3b9dHolds(t *testing.T, what string, calls []m3b9dCall, want m3b9dWant) {
 	t.Helper()
 	writers, ensures, pushes, answered := 0, 0, 0, false
@@ -347,6 +379,26 @@ func m3b9dHolds(t *testing.T, what string, calls []m3b9dCall, want m3b9dWant) {
 		case "ProjectNumber", "RegistryGrant":
 			if c.source.kind != sourcePlan {
 				t.Errorf("%s read %s on a provider opened as %s; want the plan's", what, c.what, c.source)
+			}
+		case "grants":
+			switch {
+			case c.scopes != kube.ScopesStorage:
+				t.Errorf("%s opened the bucket's IAM as %s; want Cloud Storage's scopes", what, c)
+			case c.source.kind == sourcePlan && c.source.consent != 0:
+				t.Errorf("%s opened the bucket's IAM as %s; want the plan's with no consent", what, c)
+			case c.source.kind == sourcePlan:
+			case c.source.kind != sourceWriter:
+				t.Errorf("%s opened the bucket's IAM as %s; want the plan's or the writer's", what, c)
+			case want.consent == 0:
+				t.Errorf("%s opened the bucket's IAM as the writer (%s), giving no consent", what, c)
+			case c.source.consent != want.consent:
+				t.Errorf("%s opened the bucket's IAM as %s; want the writer with consent %d", what, c, want.consent)
+			case want.asks && !c.answered:
+				t.Errorf("%s opened the bucket's IAM as the writer (%s) before its question was answered", what, c)
+			}
+		case "mint":
+			if want.consent == 0 || c.source.consent != want.consent {
+				t.Errorf("%s minted the instance's storage with consent %d; want the run's, %d", what, c.source.consent, want.consent)
 			}
 		}
 	}
@@ -485,11 +537,16 @@ type m3b9dFixture func(t *testing.T, interactive bool, in func(j *m3b9dJournal) 
 // m3b9dSubject is one command TestNoGoogleWriteBeforeConsent holds: its
 // fixture, on a record that names a registry or none, and whether it runs
 // on the summary path, a record with no reader route, where --plan and
-// --confirm, which read the cluster as the reader, are not run.
+// --confirm, which read the cluster as the reader, are not run; and the
+// flags every run of it adds, with whether --yes is refused for one of
+// them (storage deploy's --grant-bucket, which --yes never covers, A33-2),
+// so its --yes row is not run.
 type m3b9dSubject struct {
 	name    string
 	fixture func(t *testing.T, registry bool) m3b9dFixture
 	summary bool
+	flags   []string
+	noYes   bool
 }
 
 // m3b9dDeploy is connect's or redeploy's deployRig, changed by edits, as an
@@ -594,9 +651,11 @@ func m3b9dStorage(summary bool) func(t *testing.T, registry bool) m3b9dFixture {
 // record that names no bucket and a cluster that holds no keyholder's
 // ServiceAccount, whose storage mint records the bucket (mintsBucket), as
 // TestInteractiveGrantBucketAsksNamingEverything's "a first deploy". Each
-// write of the bucket's policy is journalled as "grant", each mint of the
-// instance's storage as "mint", and every call of its writing seam as
-// "writer" (m3b9dClusterWriter).
+// write of the bucket's policy is journalled as "grant", each open of the
+// bucket's IAM as "grants" with its role source, each mint of the
+// instance's storage as "mint" with the consent its seam was handed (ADR
+// 0024 M3b.10), and every call of its writing seam as "writer"
+// (m3b9dClusterWriter).
 func m3b9dStorageWith(summary, first bool, also func(d *fatlineDeployer)) func(t *testing.T, registry bool) m3b9dFixture {
 	return func(t *testing.T, registry bool) m3b9dFixture {
 		t.Helper()
@@ -615,7 +674,6 @@ func m3b9dStorageWith(summary, first bool, also func(d *fatlineDeployer)) func(t
 		if summary {
 			m3b8bNoReaderRoute(t, r.dir, writeName)
 		}
-		mint := r.mint
 		return func(t *testing.T, interactive bool, in func(*m3b9dJournal) io.Reader, mode output.Mode, flags ...string) m3b9dRun {
 			t.Helper()
 			setInteractive(t, interactive)
@@ -625,16 +683,18 @@ func m3b9dStorageWith(summary, first bool, also func(d *fatlineDeployer)) func(t
 				env.In = in(j)
 			}
 			r.bg.onEnsure = func() { j.add("grant", -1) }
-			r.mint = func(dir config.Dir) error {
-				j.add("mint", -1)
-				if mint != nil {
-					return mint(dir)
-				}
-				return nil
-			}
 			c := r.cmd(t, flags...)
 			if also != nil {
 				also(&c.deployer)
+			}
+			grants, mint := c.openBucketGrants, c.ensureStorage
+			c.openBucketGrants = func(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error) {
+				j.grants(src)
+				return grants(ctx, env, meta, src)
+			}
+			c.ensureStorage = func(ctx context.Context, env *Env, instance string, consent roleConsent) error {
+				j.mint(consent)
+				return mint(ctx, env, instance, consent)
 			}
 			c.deployer.newCluster = m3b9dClusterWriter(t, j, r.dir, writeName, c.deployer.newCluster)
 			c.deployer.openProvider = j.opener(c.deployer.openProvider)
@@ -658,13 +718,21 @@ func m3b9dAnswering(lines string) func(j *m3b9dJournal) io.Reader {
 // components, each on the paths it asks on.
 func m3b9dSubjects() []m3b9dSubject {
 	return []m3b9dSubject{
-		{"connect, a first deploy", m3b9dDeploy(newConnectRig), false},
-		{"connect, a resume", m3b9dDeploy(newConnectRig, resumed, withMaterial), false},
-		{"redeploy", m3b9dDeploy(newRedeployRig), false},
-		{"kernel deploy, the granted path", m3b9dKernel(false), false},
-		{"kernel deploy, the summary path", m3b9dKernel(true), true},
-		{"storage deploy, the granted path", m3b9dStorage(false), false},
-		{"storage deploy, the summary path", m3b9dStorage(true), true},
+		{"connect, a first deploy", m3b9dDeploy(newConnectRig), false, nil, false},
+		{"connect, a resume", m3b9dDeploy(newConnectRig, resumed, withMaterial), false, nil, false},
+		{"redeploy", m3b9dDeploy(newRedeployRig), false, nil, false},
+		{"kernel deploy, the granted path", m3b9dKernel(false), false, nil, false},
+		{"kernel deploy, the summary path", m3b9dKernel(true), true, nil, false},
+		{"storage deploy, the granted path", m3b9dStorage(false), false, nil, false},
+		{"storage deploy, the summary path", m3b9dStorage(true), true, nil, false},
+		// ADR 0024 M3b.10 (test 38): a first deploy, whose storage is minted
+		// with the run's consent, and --grant-bucket, whose bucket IAM is
+		// read as the plan's and written as the writer's.
+		{"storage deploy, a first deploy, the granted path", m3b9dStorageWith(false, true, nil), false, nil, false},
+		{"storage deploy, a first deploy, the summary path", m3b9dStorageWith(true, true, nil), true, nil, false},
+		{"storage deploy --grant-bucket, the granted path", m3b9dStorage(false), false, []string{"--grant-bucket"}, true},
+		{"storage deploy --grant-bucket, the summary path", m3b9dStorage(true), true, []string{"--grant-bucket"}, true},
+		{"storage deploy --grant-bucket, a first deploy, the granted path", m3b9dStorageWith(false, true, nil), false, []string{"--grant-bucket"}, true},
 	}
 }
 
@@ -981,14 +1049,18 @@ func m3b9dAsked(t *testing.T, what string, run m3b9dRun, qs []m3b9dQuestion, k i
 }
 
 // m3b9dGoogleWrite names what c wrote to Google, or "" for a call that is
-// none: a provider opened as the writer's role source, a registry ensured,
-// an image pushed, built or mirrored, a bucket's policy written, or the
-// instance's storage minted.
+// none: a provider or the bucket's IAM opened as the writer's role source, a
+// registry ensured, an image pushed, built or mirrored, a bucket's policy
+// written, or the instance's storage minted.
 func m3b9dGoogleWrite(c m3b9dCall) string {
 	switch c.what {
 	case "open":
 		if c.source.kind == sourceWriter {
 			return fmt.Sprintf("an open of the writer's provider (%s)", c.source)
+		}
+	case "grants":
+		if c.source.kind == sourceWriter {
+			return fmt.Sprintf("an open of the bucket's IAM as the writer (%s)", c)
 		}
 	case "EnsureRegistry", "push", "build", "mirror":
 		return c.String()
@@ -1034,6 +1106,12 @@ func m3b9dDeclined(t *testing.T, what string, run m3b9dRun, s m3b9dSeries, k int
 		if (c.what == "ProjectNumber" || c.what == "RegistryGrant") && c.source.kind != sourcePlan {
 			t.Errorf("%s read %s on a provider opened as %s; want the plan's", what, c.what, c.source)
 		}
+		// ADR 0024 M3b.10 (test 38): the bucket's IAM is read as the plan's
+		// alone, with no consent, for Cloud Storage's scopes.
+		if c.what == "grants" && (c.source.kind != sourcePlan || c.source.consent != 0 || c.scopes != kube.ScopesStorage) {
+			t.Errorf("%s opened the bucket's IAM as %s %s; want the plan's alone, question %d (%q) being declined",
+				what, c, m3b9dWhen(c.at, qs), k, qs[k-1].label)
+		}
 	}
 	if writers > 1 {
 		t.Errorf("%s opened the cluster's writer %d times; want it opened at most once, question %d (%q) being declined", what, writers, k, qs[k-1].label)
@@ -1062,7 +1140,14 @@ func m3b9dDeclined(t *testing.T, what string, run m3b9dRun, s m3b9dSeries, k int
 // before the run, is there after it when s mints it, and, when s does not,
 // is there after the run exactly when it was before, and every file under
 // the instance's fatline directory holds after the run the bytes it held
-// before it, none removed and none added.
+// before it, none removed and none added. And (ADR 0024 M3b.10, test 38),
+// the run's consent being a terminal's yes (ConsentAnswered): unless every
+// mint of the instance's storage is made with it; every open of the
+// bucket's IAM before the last answer is the plan's, with no consent and
+// Cloud Storage's scopes; and the grant's write is made through the
+// bucket's IAM opened as the writer, with that consent and Cloud Storage's
+// scopes, after the last answer, so opened once when s grants and never
+// when it does not.
 func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) {
 	t.Helper()
 	n := len(s.questions)
@@ -1091,6 +1176,37 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 		if c.at != n {
 			t.Errorf("%s made %s %s; want every Google write made after the last answer", what, w, m3b9dWhen(c.at, s.questions))
 		}
+	}
+	const consent = devicekey.ConsentAnswered
+	writerGrants := 0
+	var opened m3b9dCall // the last open of the bucket's IAM
+	for _, c := range run.calls {
+		switch c.what {
+		case "mint":
+			if c.source.consent != consent {
+				t.Errorf("%s minted the instance's storage with consent %d; want the run's, %d", what, c.source.consent, consent)
+			}
+		case "grants":
+			opened = c
+			switch {
+			case c.source.kind == sourceWriter:
+				writerGrants++
+				if c.source.consent != consent || c.scopes != kube.ScopesStorage || c.at != n {
+					t.Errorf("%s opened the bucket's IAM as %s %s; want the writer with the run's consent (%d) and Cloud Storage's scopes, after the last answer",
+						what, c, m3b9dWhen(c.at, s.questions), consent)
+				}
+			case c.at < n && (c.source.kind != sourcePlan || c.source.consent != 0 || c.scopes != kube.ScopesStorage):
+				t.Errorf("%s opened the bucket's IAM as %s %s; want the plan's, with no consent and Cloud Storage's scopes, before the last answer",
+					what, c, m3b9dWhen(c.at, s.questions))
+			}
+		case "grant":
+			if opened.what != "grants" || opened.source.kind != sourceWriter {
+				t.Errorf("%s wrote the bucket's policy through %s; want the bucket's IAM opened as the writer", what, opened)
+			}
+		}
+	}
+	if want := map[bool]int{true: 1, false: 0}[s.grants]; writerGrants != want {
+		t.Errorf("%s opened the bucket's IAM as the writer %d times; want %d", what, writerGrants, want)
 	}
 	pushed := counts["push"] + counts["build"]
 	switch {
@@ -1189,6 +1305,20 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 // writer's provider among them. In every run here of connect, redeploy,
 // kernel deploy, storage deploy and run, each call of the writing seam
 // names the writer (m3b9dClusterWriter).
+//
+// ADR 0024 M3b.10 (test 38): storage deploy's mint of the instance's
+// storage and its bucket's IAM are journaled too. The subjects gain storage
+// deploy's first deploy, whose record names no bucket, on both paths, and
+// --grant-bucket, on a record that names a bucket on both paths and on a
+// first deploy on the granted path, whose --yes row is not run (--yes never
+// covers it, A33-2). In every run the storage is minted only with the run's
+// consent (ConsentAnswered, ConsentConfirmed or ConsentYes), and the
+// bucket's IAM is opened as the plan's, with no consent and Cloud Storage's
+// scopes, or as the writer's, with the run's consent, after its answer when
+// it asks (m3b9dHolds); a run that declines a question opens it as the
+// plan's alone (m3b9dDeclined); and one that answers every question yes
+// opens it as the plan's alone before the last answer, and as the writer
+// once, after it, for the grant's write, when it grants (m3b9dAnsweredEvery).
 func TestNoGoogleWriteBeforeConsent(t *testing.T) {
 	for _, s := range m3b9dSubjects() {
 		for _, registry := range []bool{true, false} {
@@ -1227,20 +1357,20 @@ func TestNoGoogleWriteBeforeConsent(t *testing.T) {
 					want: m3b9dWant{consent: devicekey.ConsentConfirmed, pushes: true}},
 				{mode: "--yes", out: output.ModeJSON, flags: []string{"--yes"}, want: m3b9dWant{consent: devicekey.ConsentYes, pushes: true}},
 			} {
-				if row.plans && s.summary {
+				if row.plans && s.summary || s.noYes && row.mode == "--yes" {
 					continue
 				}
 				what := fmt.Sprintf("%s, a registry recorded %t, %s", s.name, registry, row.mode)
 				t.Run(what, func(t *testing.T) {
 					run := s.fixture(t, registry)
-					flags := row.flags
-					if slices.Equal(flags, []string{"--confirm"}) {
-						planned := run(t, false, nil, output.ModeJSON, "--plan")
+					flags := append(slices.Clone(s.flags), row.flags...)
+					if slices.Equal(row.flags, []string{"--confirm"}) {
+						planned := run(t, false, nil, output.ModeJSON, append(slices.Clone(s.flags), "--plan")...)
 						if planned.err != nil {
 							t.Fatalf("%s: its --plan = %s", what, printable(planned.err.Error()))
 						}
 						m3b9dHolds(t, what+" (its --plan)", planned.calls, m3b9dWant{})
-						flags = []string{"--confirm", printedDocument(t, []byte(planned.stdout)).Digest}
+						flags = append(slices.Clone(s.flags), "--confirm", printedDocument(t, []byte(planned.stdout)).Digest)
 					}
 					got := run(t, row.interactive, row.in, row.out, flags...)
 					if row.want.consent != 0 && got.err != nil {
@@ -1430,25 +1560,27 @@ const planckScanDir = "farsight/cli/"
 // planckOpenAllowed are the shipped files that may still hand planck a
 // service-account key, each until the step that moves it (ADR 0024 M3b.9,
 // decision 9 and departure 8). Each must still do so: an entry whose file
-// no longer does is stale, and the scan says so.
+// no longer does is stale, and the scan says so. release.go's went at
+// M3b.10, whose release opens planck through its provider seam with the
+// writer's token source.
 var planckOpenAllowed = map[string]string{
 	"farsight/cli/internal/cli/install.go": "until M3b.14, whose install takes the certificate route: it opens planck with the operator's --credentials key",
-	"farsight/cli/internal/cli/release.go": "until M3b.10, which makes release's Google calls as the writer: it opens planck with the installer's key",
 }
 
-// planckImportNames is the names file imports planck under, whether one is
-// a dot import, and whether it imports planck at all (a blank import names
-// nothing).
-func planckImportNames(file *ast.File) (names []string, dot, imports bool) {
+// configImportNames is the names file imports the package at importPath
+// under (its own name, the path's last element, when it is not renamed),
+// whether one is a dot import, and whether it imports the package at all (a
+// blank import names nothing).
+func configImportNames(file *ast.File, importPath string) (names []string, dot, imports bool) {
 	for _, spec := range file.Imports {
 		p, err := strconv.Unquote(spec.Path.Value)
-		if err != nil || p != planckImportPath {
+		if err != nil || p != importPath {
 			continue
 		}
 		imports = true
 		switch {
 		case spec.Name == nil:
-			names = append(names, "planck")
+			names = append(names, configPackageName(importPath))
 		case spec.Name.Name == ".":
 			dot = true
 		case spec.Name.Name != "_":
@@ -1458,32 +1590,48 @@ func planckImportNames(file *ast.File) (names []string, dot, imports bool) {
 	return names, dot, imports
 }
 
-// planckOpenSites lists each place file reaches planck.Open otherwise than
-// by a direct call whose config is a planck.Config composite literal with
-// a Tokens key and no Credentials key, and each planck.Config literal with
-// a Credentials key wherever it is (decision 9): a call whose config is not
-// such a literal (a variable, a pointer's value, a literal with no Tokens,
-// an unkeyed one, or one that carries a key), a call with another number
-// of arguments, and any reference to planck.Open that is not a call's own
-// function (a function value, a local alias, a parenthesised call). The
-// scan has no type information, so a config it cannot see is refused. It
-// returns the sites, as "<line>: <what>", and the calls that keep the rule.
-// planck is any name file imports it under, a dot import's bare names
-// included.
+// configPackageName is the name a package at importPath declares, its
+// path's last element, as planck's and datasphere's do.
+func configPackageName(importPath string) string {
+	return importPath[strings.LastIndex(importPath, "/")+1:]
+}
+
+// planckOpenSites is configOpenSites for planck (decision 9): every
+// planck.Open farcast makes hands planck a role's token source, never a key.
 func planckOpenSites(fset *token.FileSet, file *ast.File) (sites []string, calls int) {
-	names, dot, imports := planckImportNames(file)
+	return configOpenSites(fset, file, planckImportPath)
+}
+
+// configOpenSites lists each place file reaches the Open of the package at
+// importPath (planck's or datasphere's, each opened with a Config of the
+// same neutral shape) otherwise than by a direct call whose config is that
+// package's Config composite literal with a Tokens key and no Credentials
+// key, and each such Config literal with a Credentials key wherever it is
+// (ADR 0024 M3b.9 decision 9, and M3b.10 for datasphere): a call whose
+// config is not such a literal (a variable, a pointer's value, a literal
+// with no Tokens, an unkeyed one, or one that carries a key), a call with
+// another number of arguments, and any reference to Open that is not a
+// call's own function (a function value, a local alias, a parenthesised
+// call). The scan has no type information, so a config it cannot see is
+// refused. It returns the sites, as "<line>: <what>", and the calls that
+// keep the rule. The package is any name file imports it under, a dot
+// import's bare names included; its sites are named by the path's last
+// element.
+func configOpenSites(fset *token.FileSet, file *ast.File, importPath string) (sites []string, calls int) {
+	names, dot, imports := configImportNames(file, importPath)
 	if !imports {
 		return nil, 0
 	}
-	isPlanck := func(x ast.Expr) bool {
+	pkg := configPackageName(importPath)
+	isPkg := func(x ast.Expr) bool {
 		id, ok := x.(*ast.Ident)
 		return ok && slices.Contains(names, id.Name)
 	}
-	// named is planck's exported name, as file names it.
+	// named is the package's exported name, as file names it.
 	named := func(e ast.Expr, name string) bool {
 		switch e := e.(type) {
 		case *ast.SelectorExpr:
-			return e.Sel.Name == name && isPlanck(e.X)
+			return e.Sel.Name == name && isPkg(e.X)
 		case *ast.Ident:
 			return dot && e.Name == name
 		}
@@ -1505,7 +1653,7 @@ func planckOpenSites(fset *token.FileSet, file *ast.File) (sites []string, calls
 		}
 		return tokens, creds
 	}
-	called := map[ast.Expr]bool{}           // planck.Open as a call's own function
+	called := map[ast.Expr]bool{}           // Open as a call's own function
 	checked := map[*ast.CompositeLit]bool{} // a call's config, judged with its call
 	sels := map[*ast.Ident]bool{}           // every selector's name, never a dot import's Open
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -1518,27 +1666,27 @@ func planckOpenSites(fset *token.FileSet, file *ast.File) (sites []string, calls
 			}
 			called[n.Fun] = true
 			if len(n.Args) != 2 {
-				site(n, fmt.Sprintf("planck.Open with %d arguments", len(n.Args)))
+				site(n, fmt.Sprintf("%s.Open with %d arguments", pkg, len(n.Args)))
 				return true
 			}
 			lit, ok := n.Args[1].(*ast.CompositeLit)
 			if !ok || !named(lit.Type, "Config") {
-				site(n, "planck.Open with a config that is not a planck.Config literal")
+				site(n, fmt.Sprintf("%s.Open with a config that is not a %s.Config literal", pkg, pkg))
 				return true
 			}
 			checked[lit] = true
 			switch tokens, creds := keys(lit); {
 			case creds:
-				site(n, "planck.Open with a key (Credentials:)")
+				site(n, pkg+".Open with a key (Credentials:)")
 			case !tokens:
-				site(n, "planck.Open with no token source (Tokens:)")
+				site(n, pkg+".Open with no token source (Tokens:)")
 			default:
 				calls++
 			}
 		case *ast.CompositeLit:
 			if named(n.Type, "Config") && !checked[n] {
 				if _, creds := keys(n); creds {
-					site(n, "a planck.Config literal with a key (Credentials:)")
+					site(n, "a "+pkg+".Config literal with a key (Credentials:)")
 				}
 			}
 		}
@@ -1548,11 +1696,11 @@ func planckOpenSites(fset *token.FileSet, file *ast.File) (sites []string, calls
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
 			if named(n, "Open") && !called[n] {
-				site(n, "planck.Open not called directly")
+				site(n, pkg+".Open not called directly")
 			}
 		case *ast.Ident:
 			if dot && n.Name == "Open" && !sels[n] && !called[n] {
-				site(n, "planck.Open not called directly")
+				site(n, pkg+".Open not called directly")
 			}
 		}
 		return true
@@ -1604,11 +1752,12 @@ func planckScanFiles(root string) ([]string, error) {
 // name planck is imported as, to a planck.Config literal with Tokens: and
 // no Credentials:; a config it cannot see, a planck.Config literal with a
 // key anywhere, and a reference to planck.Open that is not a direct call
-// fail. Two files are allowed, each until its step (planckOpenAllowed):
-// install.go until M3b.14 and release.go until M3b.10; each must still
-// break the rule, so the entry goes when its step lands. The scan must
-// parse at least 100 files, among them fatline.go's call, which keeps the
-// rule.
+// fail. One file is allowed, until its step (planckOpenAllowed): install.go
+// until M3b.14 (release.go's entry went at M3b.10, whose release opens
+// planck through its provider seam); it must still break the rule, so the
+// entry goes when its step lands. The scan must parse at least 100 files,
+// among them fatline.go's call, which keeps the rule: release calls its
+// opener, not planck.Open.
 func TestEveryPlanckOpenHandsATokenSource(t *testing.T) {
 	root := ambientScanRoot(t)
 	files, err := planckScanFiles(root)
@@ -1954,7 +2103,7 @@ func confirmWritesAnUnregisteredRecordAsPlanned(t *testing.T) {
 				return cl, nil
 			}
 			c.openBucketGrants = grants.open
-			c.ensureStorage = func(context.Context, *Env, string) error { return nil }
+			c.ensureStorage = func(context.Context, *Env, string, roleConsent) error { return nil }
 			env, out, errb := testEnvBoth(dir, output.ModeJSON)
 			err := c.Run(t.Context(), env, []string{writeName})
 			return out.String() + errb.String(), err

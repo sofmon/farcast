@@ -613,8 +613,9 @@ var newRegistryClient = func(cfg planck.Config) (registryAPI, error) {
 // Config that names none, so a blank key never reaches them.
 //
 // Since ADR 0024 M3b.9 farcast hands this adapter a role's token source for
-// its registry calls (the plan's reads, the writer's ensure and pushes); it
-// hands it a key only for install, until M3b.14, and release, until M3b.10.
+// its registry calls (the plan's reads, the writer's ensure and pushes), and
+// since M3b.10 for release's deletes too, the writer's; it hands it a key
+// only for install, until M3b.14.
 func registryCredentials(cfg planck.Config) (*auth.Credentials, error) {
 	if err := cfg.Check(); err != nil {
 		return nil, err

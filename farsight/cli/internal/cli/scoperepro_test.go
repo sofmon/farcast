@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -123,7 +124,7 @@ func reproSession(t *testing.T) (*storage.Session, *reproProvider, config.Dir) {
 	}
 
 	provider := newReproProvider()
-	providerName := "ds-repro-" + strings.ReplaceAll(t.Name(), "/", "-")
+	providerName := fmt.Sprintf("ds-repro-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), dataCloudSeq.Add(1))
 	datasphere.Register(providerName, func(datasphere.Config) (datasphere.Provider, error) { return provider, nil })
 
 	meta := &config.InstanceMetadata{
@@ -221,9 +222,14 @@ func reproSession(t *testing.T) (*storage.Session, *reproProvider, config.Dir) {
 	}
 
 	// 5. The operator's CLI, loading keys.yaml FRESH FROM DISK, must see it.
-	session, err := openSession(ctx, env, name, false)
+	standInStorageTokens(t)
+	meta, err = storageRecord(env.ConfigDir, name)
 	if err != nil {
-		t.Fatalf("openSession: %v", err)
+		t.Fatalf("storageRecord: %v", err)
+	}
+	session, err := openStorageRead(ctx, env, meta, false)
+	if err != nil {
+		t.Fatalf("openStorageRead: %v", err)
 	}
 	return session, provider, dir
 

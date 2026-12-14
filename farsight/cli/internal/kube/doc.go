@@ -37,8 +37,12 @@
 // and from M3b.8 the writer's, after the command's consent, for every
 // cluster write; from M3b.9 the writer's, after consent, makes planck's
 // writes too (the registry ensure, its pull grant and the push token, as
-// TokenSourceFor's ScopesRegistry), and the other Google calls follow at
-// M3b.10 and M3b.11:
+// TokenSourceFor's ScopesRegistry); from M3b.10 it makes storage's and
+// secrets' writes (ScopesStorage) and release's deletes (ScopesRegistry
+// for the cluster and the registry, ScopesStorage for the bucket); and
+// storage's reads made before consent stay the installer's key's, through
+// TokenSourceFor's key route, until M3b.11 makes them the reader's, with
+// the plans' Google reads:
 //   - federated.go is its wire code: the mTLS exchange at STS,
 //     generateAccessToken at IAM Credentials, the Federation (Google's hosts,
 //     or loopback fakes through NewLoopbackFederation, which only the

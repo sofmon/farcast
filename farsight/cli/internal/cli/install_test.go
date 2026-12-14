@@ -747,7 +747,11 @@ func TestInstallRefusesAMissingCredentials(t *testing.T) {
 	// Credentials before ADR 0024 M3b.4, and refuses one since; without this
 	// an install would record an instance every writing command refuses.
 	// Each is a usage error before the provider is opened, with nothing
-	// recorded and no cluster created, and none echoes the file.
+	// recorded and no cluster created, and none echoes the file; the last two
+	// name the key a --credentials file must hold (T-6, ADR 0024 M3b.10 fix
+	// round 1).
+	const credentialsShape = "; it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, " +
+		"with its RSA private key, Google's token endpoint and Google's universe"
 	dir := t.TempDir()
 	keyFile := func(name, body string) string {
 		p := filepath.Join(dir, name)
@@ -764,15 +768,15 @@ func TestInstallRefusesAMissingCredentials(t *testing.T) {
 		{"white space", keyFile("blank.json", "  \n\t\n"), msgCredentialsEmpty},
 		{"not a service-account key", keyFile("user.json", `{"type":"authorized_user","client_id":"c","refresh_token":"planted-refresh-token"}`),
 			"--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-				"the stored service-account key is not a service-account key farcast uses (type)"},
+				"the stored service-account key is not a service-account key farcast uses (type)" + credentialsShape},
 		{"no private key", keyFile("nokey.json", `{"type":"service_account","client_email":"installer@proj-1.iam.gserviceaccount.com"}`),
 			"--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-				"the stored service-account key is not a service-account key farcast uses (private_key)"},
+				"the stored service-account key is not a service-account key farcast uses (private_key)" + credentialsShape},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := &fakeProvider{}
 			opened := 0
-			prov := "fake-" + strings.ReplaceAll(t.Name(), "/", "-")
+			prov := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
 			planck.Register(prov, func(planck.Config) (planck.Provider, error) { opened++; return f, nil })
 			for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
 				env, out, errb, cfg := newInstallEnv(t, mode)
@@ -820,4 +824,108 @@ func TestInstallRefusesAMissingCredentials(t *testing.T) {
 	if !strings.Contains(usage, "--credentials <path>   Path to a service-account key JSON (required)") || strings.Contains(usage, "ADC") {
 		t.Errorf("install's usage does not say --credentials is required, or still offers ADC:\n%s", usage)
 	}
+}
+
+// Fix round 9, P4 (the dimension sweep): install's credentials step refuses
+// each key the instance's writer could never open under --region alone (no
+// --yes, no terminal) and under --yes alone (the default region), in human
+// output and under -o json, each run's Run called directly from an empty
+// working directory: a zero-byte file, /dev/null, white space, a file that
+// is no service-account key, one with no private key, one whose token
+// endpoint is not Google's, and a directory where the file should be, each
+// in its words, the first six a usage error, exit 2, the last the read's
+// error, exit 1; planck is never opened and nothing is recorded. At the
+// prompt under --yes, a blank answer is refused in msgCredentialsRequired's
+// words after the prompt; and the prompt is all that was said when its
+// answer is read.
+func TestInstallChecksItsCredentialsInEveryFlag(t *testing.T) {
+	const shape = "; it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, " +
+		"with its RSA private key, Google's token endpoint and Google's universe"
+	const unusable = "--credentials does not hold a key the instance's writer could open, so nothing was created: "
+	write := func(t *testing.T, name, body string) string {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal("the key file could not be written")
+		}
+		return name
+	}
+	for _, row := range []struct {
+		name string
+		path func(t *testing.T) string
+		want string
+		code int
+	}{
+		{"a zero-byte file", func(t *testing.T) string { return write(t, "empty.json", "") }, msgCredentialsEmpty, 2},
+		{"/dev/null", func(*testing.T) string { return os.DevNull }, msgCredentialsEmpty, 2},
+		{"white space", func(t *testing.T) string { return write(t, "blank.json", "  \n\t\n") }, msgCredentialsEmpty, 2},
+		{"not a service-account key", func(t *testing.T) string {
+			return write(t, "user.json", `{"type":"authorized_user","client_id":"c","refresh_token":"r"}`)
+		}, unusable + "the stored service-account key is not a service-account key farcast uses (type)" + shape, 2},
+		{"no private key", func(t *testing.T) string {
+			return write(t, "nokey.json", `{"type":"service_account","client_email":"installer@proj-1.iam.gserviceaccount.com"}`)
+		}, unusable + "the stored service-account key is not a service-account key farcast uses (private_key)" + shape, 2},
+		{"another token endpoint", func(t *testing.T) string {
+			return m3b10bInstallKey(t, func(k map[string]string) { k["token_uri"] = "https://oauth2.example.com/token" })
+		}, unusable + "kube: the token source has no usable token endpoint; nothing was sent" + shape, 2},
+		{"a directory", func(t *testing.T) string {
+			if err := os.Mkdir("keydir", 0o700); err != nil {
+				t.Fatal("the directory could not be made")
+			}
+			return "keydir"
+		}, "read credentials file: read keydir: is a directory", 1},
+	} {
+		for _, cell := range []string{"--region", "--yes"} {
+			for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
+				t.Run(fmt.Sprintf("%s; %s; %v", row.name, cell, mode), func(t *testing.T) {
+					t.Chdir(t.TempDir())
+					f := &fakeProvider{}
+					prov, opened := countedProvider(t, f)
+					env, out, errb, dir := newInstallEnv(t, mode)
+					cmd := &installCommand{credentials: row.path(t), name: "prod", provider: prov, project: "proj-1", costLimit: 50}
+					if cell == "--region" {
+						cmd.region = "us-central1"
+					} else {
+						cmd.assumeYes = true
+					}
+					err := cmd.Run(t.Context(), env, nil)
+					if err == nil || err.Error() != row.want || exitCodeOf(err) != row.code {
+						t.Errorf("%s (exit %d); want %q (exit %d)", m3b9dSaid(err), exitCodeOf(err), printable(row.want), row.code)
+					}
+					if out.Len() != 0 || errb.Len() != 0 {
+						t.Errorf("printed %q and %q", printable(out.String()), printable(errb.String()))
+					}
+					if n := opened.Load(); n != 0 || f.created != nil {
+						t.Errorf("planck was opened %d times, a cluster created %t", n, f.created != nil)
+					}
+					if exists, _ := dir.InstanceExists("prod"); exists {
+						t.Error("an instance was recorded")
+					}
+				})
+			}
+		}
+	}
+	t.Run("a blank answer at the prompt; --yes", func(t *testing.T) {
+		var errb bytes.Buffer
+		c := &installCommand{name: "prod", provider: "gke", project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
+		err := c.resolveInputs(true, newPrompter(strings.NewReader("\n"), &errb))
+		if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != msgCredentialsRequired {
+			t.Errorf("err = %s; want the usage error %q", m3b9dSaid(err), msgCredentialsRequired)
+		}
+		if got := errb.String(); got != "Path to service-account key JSON: " {
+			t.Errorf("the prompt was %q", got)
+		}
+	})
+	t.Run("the prompt before its answer is read", func(t *testing.T) {
+		var errb bytes.Buffer
+		answers := newM3b10cAnswers("\n")
+		said := ""
+		answers.at = func() { said = errb.String() }
+		c := &installCommand{name: "prod", provider: "gke", project: "proj-1", region: "us-central1", costLimit: 50}
+		if err := c.resolveInputs(true, newPrompter(answers, &errb)); err == nil || err.Error() != msgCredentialsRequired {
+			t.Errorf("err = %s; want %q", m3b9dSaid(err), msgCredentialsRequired)
+		}
+		if said != "Path to service-account key JSON: " {
+			t.Errorf("said %q at the read of the answer; want the prompt", said)
+		}
+	})
 }

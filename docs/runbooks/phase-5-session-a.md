@@ -121,7 +121,7 @@ The grant is on the one repository, not the project. Apply it now: the registry 
 **S7.** `farcast run` sdk-demo.
 - 5.3 c14a: the unseal ledger shows distinct boots.
 - *Key pin raised before the hand-over:* the pin now requires the two new scopes' key IDs and retires nothing. `farcast storage state "$INSTANCE" -o json` shows `"pin_status":"current"` for every replica; the human view prints a `key pin:` line **only** when a pin is not current, so there the pass is that no replica has one.
-- Set the secrets: `farcast secret set "$INSTANCE" sdk-demo/alpha DB_PASSWORD` (and the rest from the 5.3 runbook). Quick regression of 5.3 c11/c12.
+- Set the secrets: `farcast secret set "$INSTANCE" sdk-demo/alpha DB_PASSWORD` (and the rest from the 5.3 runbook). Quick regression of 5.3 c11/c12. *(2026-12-14, ADR 0024's M3b.10, built offline, not walked: `secret set` now asks on the controlling terminal, never on stdin, before it writes; answer y there, or pass `--yes` where there is no controlling terminal or the output is JSON.)*
 - The 3.2 crux, from inside alpha with its own leaf — the corrected step 5 of [the 3.2 runbook](phase-3-2-validation.md).
 - Scale **beta** to 3 for 5.2 (`kubectl -n sdk-demo scale deploy/beta --replicas=3`), so alpha — the subject of S10 and S14 — is never rolled.
 - **The status endpoint (fixed 2026-10-08):** `farcast storage seal "$INSTANCE"` (both replicas), wait at least 20 s with `kubectl -n farcast-system get endpoints datasphered` showing none, and alpha reports `sealed`, not unavailable. Then `farcast storage unseal`.

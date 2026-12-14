@@ -1549,7 +1549,7 @@ func (o *offline) wire(cmd Command) Command {
 		c.deployer.openProvider, c.deployer.newBuilder = provider, builder
 	case *storageDeployCommand:
 		c.deployer.openProvider, c.deployer.newBuilder = provider, builder
-		c.ensureStorage = func(context.Context, *Env, string) error {
+		c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
 			o.storage++
 			return errors.New("no storage in this test")
 		}
@@ -1985,7 +1985,7 @@ func planCommands() []planCommand {
 		return func() Command {
 			c := &storageDeployCommand{}
 			deployer(&c.deployer, f)
-			c.ensureStorage = func(context.Context, *Env, string) error {
+			c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
 				f.storages++
 				return errors.New("test: a plan minted storage")
 			}
@@ -2943,7 +2943,9 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 				c.newPinStore = testDefaultPinStore
 				c.newPlanReader = testKeyholderPlanReader
 				c.openBucketGrants = grants.open
-				c.ensureStorage = func(context.Context, *Env, string) error { return errors.New("test: the bucket is recorded") }
+				c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
+					return errors.New("test: the bucket is recorded")
+				}
 				return c
 			}, []string{meta.Name}
 		}, bucketGrantText(bucketGrantLines{bucket: "farcast-p45-0a1b2c3d", project: "proj-test1",
@@ -3674,7 +3676,7 @@ func confirmWritesTheKeyholderAsPlanned(t *testing.T) {
 					return cl, nil
 				}
 				c.openBucketGrants = grants.open
-				c.ensureStorage = func(_ context.Context, env *Env, name string) error {
+				c.ensureStorage = func(_ context.Context, env *Env, name string, _ roleConsent) error {
 					minting++
 					_, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 						m.Storage = &config.Storage{Bucket: minted, Provider: "gcs", Location: m.Region}

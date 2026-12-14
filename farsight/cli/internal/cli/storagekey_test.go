@@ -192,6 +192,10 @@ var fakeObjectStoreSeq atomic.Uint64
 // provider, for the verbs that sweep objects.
 func newStorageEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buffer, config.Dir, *fakeObjectStore) {
 	t.Helper()
+	// Every storage open resolves its role source through the seam the
+	// package's tests refuse (ADR 0024 M3b.10): the stand-in, for the rest of
+	// the test.
+	standInStorageTokens(t)
 	env, out, errb, dir := newInstallEnv(t, mode)
 	f := newFakeObjectStore()
 	provider := fmt.Sprintf("ds-fake-%d-%s", fakeObjectStoreSeq.Add(1), strings.ReplaceAll(t.Name(), "/", "-"))

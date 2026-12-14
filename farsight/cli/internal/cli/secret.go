@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -114,16 +115,23 @@ func parseAppRef(operand string) (appRef, error) {
 // holds — readable by the operator, invisible to everyone else, and silently
 // wrong at exactly the moment somebody relied on it.
 func appScope(session *storage.Session, ref appRef) (datasphere.Scope, error) {
+	return appScopeIn(session.Instance, session.Keyring, ref)
+}
+
+// appScopeIn is appScope over a keyring in hand, instance's: secret set
+// resolves the scope from this machine's keyring before it asks, with
+// nothing of Google (ADR 0024 M3b.10, D2), and appScope from its session's.
+func appScopeIn(instance string, keyring datasphere.Keyring, ref appRef) (datasphere.Scope, error) {
 	name, err := datasphere.AppScopeName(ref.Namespace, ref.App)
 	if err != nil {
 		return datasphere.Scope{}, err
 	}
-	scope, ok := session.Keyring.ScopeNamed(name)
+	scope, ok := keyring.ScopeNamed(name)
 	if !ok {
 		return datasphere.Scope{}, fmt.Errorf(
 			"instance %q has no storage scope for %s, so it has nowhere to keep a secret.\n"+
 				"A scope is minted when the application is deployed: run 'farcast run %s <repository>' first.",
-			session.Instance, ref, session.Instance)
+			instance, ref, instance)
 	}
 	return scope, nil
 }
@@ -164,24 +172,45 @@ func validateAppName(app string) error {
 	return nil
 }
 
-// openSecrets is the preamble every subcommand shares. A verb that writes
-// mints the keyring if there is not one yet, exactly as `storage cp` does; a
-// verb that only reads never brings key material into existence as a side
-// effect of listing.
-func openSecrets(ctx context.Context, env *Env, instance string, mint bool) (*storage.Session, error) {
-	if _, err := env.ConfigDir.LoadInstanceMetadata(instance); err != nil {
-		return nil, fmt.Errorf("load instance %q: %w", instance, err)
-	}
-	return openSession(ctx, env, instance, mint)
-}
-
 // ------------------------------------------------------------------ set
 
 type secretSetCommand struct {
 	fromFile string
 	raw      bool
 	force    bool
+	// assumeYes is --yes, the writer's consent (ADR 0024 M3b.10, D2): the
+	// write with no question.
+	assumeYes bool
+
+	// openTerminal opens the terminal the question is asked on, this
+	// process's controlling terminal (controllingTerminalDefault), never
+	// stdin, which may carry the value.
+	openTerminal func() (io.ReadWriteCloser, error)
 }
+
+// secret set's texts (ADR 0024 M3b.10, D2).
+const (
+	// msgSecretSetYes is the refusal of a write with no controlling
+	// terminal, or under --output json, and no --yes.
+	msgSecretSetYes = "'farcast secret set' asks on the controlling terminal, never on stdin, which may carry the value; " +
+		"with no controlling terminal, or with --output json, pass --yes"
+	// msgSecretSetQuestion is the question: the application, the secret's
+	// name, the value's length, and the instance. The writer opens with a
+	// mint, so the bucket is ensured, and recreated if missing.
+	msgSecretSetQuestion = "Store %s's secret %q, %d bytes, in instance %q's storage, as the instance's writer? " +
+		"Before the write its storage bucket is ensured, and created if its record names none or it is missing at Google."
+	// msgForceReplacesSecret follows the question under --force: whether
+	// the secret exists is read after the yes.
+	msgForceReplacesSecret = " With --force, a secret of that name that already exists is replaced, and what it held cannot be recovered."
+	// msgSecretSetNoKeyring refuses, before the question, a secret set on
+	// a machine that holds no storage keyring for the instance (fix round
+	// 1, departure 25): the application's scope cannot be checked there,
+	// and appScope's words, that the instance has no scope, would say what
+	// was never read. It names the instance, the application and the
+	// instance, and the two ways a keyring comes here.
+	msgSecretSetNoKeyring = "this machine holds no storage keyring for instance %q, so %s's scope cannot be checked and nothing was created; " +
+		"copy the keyring here with 'farcast storage key import', or, if the instance's storage was never deployed, run 'farcast storage deploy %s'"
+)
 
 func (*secretSetCommand) Name() string     { return "set" }
 func (*secretSetCommand) Synopsis() string { return "Store a secret, reading the value from stdin" }
@@ -204,10 +233,23 @@ Flags:
       --from-file PATH   Read the value from a file instead of stdin
       --raw              Keep a trailing newline (by default one is removed)
       --force            Replace a secret that already exists
+  -y, --yes              The writer's consent: skip the question, as a script does
 
 A trailing newline is the shell's, not yours: 'echo x |' appends one and it
 would become part of the credential. One is removed and the removal is
 reported; --raw keeps it.
+
+The write is the instance's writer's, and only after its consent: a question
+asked on this machine's controlling terminal, never on stdin, which may carry
+the value, or --yes. --from-file only says where the value comes from; it is
+not consent. With no controlling terminal, or with --output json, it needs
+--yes. The value, the application's scope in this machine's keyring and the
+name are checked before it asks, and a run refused before the question
+creates nothing, no bucket and no keyring; whether a secret of that name
+exists is read after the yes, as the writer. The writer is the installer's
+key in credentials.yaml on an instance installed with a Google-made key, and,
+on the certificate route, this machine's writer certificate, exchanged only
+after the yes.
 
 The name may use letters, digits, '_', '-' and '.', up to 128 bytes. It is
 appended to the application's own prefix, so it carries no path separators.
@@ -221,15 +263,44 @@ func (c *secretSetCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.fromFile, "from-file", "", "read the value from a file instead of stdin")
 	fs.BoolVar(&c.raw, "raw", false, "keep a trailing newline")
 	fs.BoolVar(&c.force, "force", false, "replace a secret that already exists")
+	fs.BoolVar(&c.assumeYes, "yes", false, writerYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, writerYesUsage)
 }
 
+func (c *secretSetCommand) ensureDefaults() {
+	if c.openTerminal == nil {
+		c.openTerminal = controllingTerminalDefault
+	}
+}
+
+// Run's order (ADR 0024 M3b.10, D2), each step before anything the next one
+// does: the operands; the record, its identity and its name
+// (storageRecord); the writer's route, from the record alone
+// (googleWriterRefused); the value; the application's scope, from this
+// machine's keyring, with nothing of Google, refused in
+// msgSecretSetNoKeyring's words when this machine holds none, and the
+// secret's name; the consent's mode, refused as a usage error under
+// --output json, or with no controlling terminal, without --yes; the
+// writer's key, by a stat (writerKeyHere); the question, on the
+// controlling terminal; and only after the yes, or under --yes, the
+// writer, whose open may mint and record a bucket and ensures it, then the
+// scope and name again against the writer's keyring, whether the secret
+// exists, and the write.
 func (c *secretSetCommand) Run(ctx context.Context, env *Env, args []string) error {
+	c.ensureDefaults()
 	if len(args) != 3 {
 		return usagef("secret set takes an instance, a <namespace>/<application> and a name")
 	}
 	instance, name := args[0], args[2]
 	ref, err := parseAppRef(args[1])
 	if err != nil {
+		return err
+	}
+	meta, err := storageRecord(env.ConfigDir, instance)
+	if err != nil {
+		return err
+	}
+	if err := googleWriterRefused(instance, meta); err != nil {
 		return err
 	}
 
@@ -244,11 +315,72 @@ func (c *secretSetCommand) Run(ctx context.Context, env *Env, args []string) err
 		return fmt.Errorf("refusing to store an empty value for %q; to remove a secret use 'farcast secret rm'", name)
 	}
 
-	session, err := openSecrets(ctx, env, instance, true)
+	// The scope and the name, before anyone is asked to approve a write
+	// that would be refused: from this machine's keyring, and with none
+	// here, refused in words of their own, since a scope that was never
+	// read is not one the instance lacks.
+	held, err := instanceKeyringExists(env, instance)
 	if err != nil {
 		return err
 	}
-	scope, err := appScope(session, ref)
+	if !held {
+		return fmt.Errorf(msgSecretSetNoKeyring, instance, ref, instance)
+	}
+	keyring, err := keyringOf(env, instance)
+	if err != nil {
+		return err
+	}
+	scope, err := appScopeIn(instance, keyring, ref)
+	if err != nil {
+		return err
+	}
+	if _, err := secretKey(scope, name); err != nil {
+		return err
+	}
+
+	mode := consentYes
+	var tty io.ReadWriteCloser
+	if !c.assumeYes {
+		if env.Printer.Mode != output.ModeHuman {
+			return usagef(msgSecretSetYes)
+		}
+		tty, err = c.openTerminal()
+		if errors.Is(err, errNoControllingTerminal) {
+			return usagef(msgSecretSetYes)
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tty.Close() }()
+		mode = consentAsk
+	}
+	if err := writerKeyHere(env.ConfigDir, instance, meta); err != nil {
+		return err
+	}
+	if mode == consentAsk {
+		// Asked, and its outcome told, on the terminal it is answered on:
+		// stdin carries the value, and stderr may be redirected.
+		question := fmt.Sprintf(msgSecretSetQuestion, ref, name, len(value), instance)
+		if c.force {
+			question += msgForceReplacesSecret
+		}
+		ok, err := newPrompter(tty, tty).yesNo(question)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(tty, "Aborted.")
+			return nil
+		}
+	}
+
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{Mint: true})
+	if err != nil {
+		return err
+	}
+	// Again, against the writer's keyring, read again: a scope gone since
+	// the question is refused in appScope's words.
+	scope, err = appScope(session, ref)
 	if err != nil {
 		return err
 	}
@@ -346,7 +478,9 @@ func (*secretLsCommand) Usage() string {
 Usage: farcast secret ls <instance> [<namespace>/<app>]
 
 List which secrets exist, for one application or for all of them. Names only:
-this command never reads a value, and never decrypts one.`)
+this command never reads a value, and never decrypts one.
+
+` + storageReadUsage)
 }
 
 func (*secretLsCommand) SetFlags(*flag.FlagSet) {}
@@ -356,7 +490,11 @@ func (*secretLsCommand) Run(ctx context.Context, env *Env, args []string) error 
 		return usagef("secret ls takes an instance and an optional <namespace>/<application>")
 	}
 	instance := args[0]
-	session, err := openSecrets(ctx, env, instance, false)
+	meta, err := storageRecord(env.ConfigDir, instance)
+	if err != nil {
+		return err
+	}
+	session, err := openStorageRead(ctx, env, meta, false)
 	if err != nil {
 		return err
 	}
@@ -446,7 +584,12 @@ on the bucket by design — and an application that requires this secret will
 fail to start after its next restart.
 
 Flags:
-  -y, --yes   Skip the confirmation (required when non-interactive)`)
+  -y, --yes   Skip the confirmation (required when non-interactive)
+
+Before it asks it reads whether the secret exists, with the installer's key in
+credentials.yaml; the delete is made as the instance's writer only after the
+name is typed or --yes. On the certificate route it is refused at that read
+until M3b.11, from which the instance's reader makes it.`)
 }
 
 func (c *secretRmCommand) SetFlags(fs *flag.FlagSet) {
@@ -454,6 +597,31 @@ func (c *secretRmCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation")
 }
 
+// msgSecretRmKeyringChanged refuses a secret rm whose writer's keyring is
+// not the one its check of the secret read (ADR 0024 M3b.10, fix round 1,
+// departure 23): nothing was deleted. Its value is the instance.
+const msgSecretRmKeyringChanged = "instance %q's storage keyring changed between the secret's check and the writer's open; " +
+	"nothing was deleted; run the same 'farcast secret rm' again"
+
+// secretRmKeyringChanged is msgSecretRmKeyringChanged as the command
+// answered in m refuses it, mapped as rmKeyringChanged maps rm's: after the
+// typed name, plan_changed; under --yes the message alone, internal.
+func secretRmKeyringChanged(m consentMode, instance string) error {
+	err := fmt.Errorf(msgSecretRmKeyringChanged, instance)
+	if m == consentAsk {
+		return withKind(kindPlanChanged, err)
+	}
+	return err
+}
+
+// Run deletes in two sessions (ADR 0024 M3b.10, D3). Whether the secret
+// exists is read first (openStorageRead), before any consent: with the
+// installer's key on the Google-made-key route, pinned until M3b.11, and
+// refused on the certificate route. Only after the name is typed, or with
+// --yes, is the writer opened, with that consent. Its keyring must be the
+// one the check read, byte for byte, or nothing is deleted (fix round 1,
+// departure 23); the scope and the key are then resolved on the writer's
+// keyring, and the delete made through the writer's store of that scope.
 func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 3 {
 		return usagef("secret rm takes an instance, a <namespace>/<application> and a name")
@@ -463,11 +631,15 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
-	session, err := openSecrets(ctx, env, instance, false)
+	meta, err := storageRecord(env.ConfigDir, instance)
 	if err != nil {
 		return err
 	}
-	scope, err := appScope(session, ref)
+	read, err := openStorageRead(ctx, env, meta, false)
+	if err != nil {
+		return err
+	}
+	scope, err := appScope(read, ref)
 	if err != nil {
 		return err
 	}
@@ -475,7 +647,7 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
-	exists, err := objectExists(ctx, session, key)
+	exists, err := objectExists(ctx, read, key)
 	if err != nil {
 		return err
 	}
@@ -485,9 +657,9 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 		// still live.
 		return fmt.Errorf("%s has no secret named %q", ref, name)
 	}
+	mode := consentYes
 	if !c.assumeYes {
-		interactive := env.Printer.Mode == output.ModeHuman && isTerminal(env.In)
-		if !interactive {
+		if !isInteractive(env) {
 			return usagef("refusing to delete %s's %q without confirmation; pass --yes", ref, name)
 		}
 		fprintf(env.Err, "Deleting %s's %q is immediate and final, and it will fail to start without it.\n", ref, name)
@@ -499,10 +671,36 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 			fprintln(env.Err, "Aborted.")
 			return nil
 		}
+		mode = consentAsk
 	}
-	store, err := session.StoreFor(key)
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
 	if err != nil {
 		return err
+	}
+	same, err := sameKeyring(read.Keyring, session.Keyring)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return secretRmKeyringChanged(mode, instance)
+	}
+	// Equal keyrings resolve the scope and the key as the check did; this
+	// only makes the key space the delete goes through explicit.
+	scope, err = appScope(session, ref)
+	if err != nil {
+		return err
+	}
+	key, err = secretKey(scope, name)
+	if err != nil {
+		return err
+	}
+	byScope, err := storesByScope(session)
+	if err != nil {
+		return err
+	}
+	store, ok := byScope[scope.Name]
+	if !ok {
+		return fmt.Errorf("secret rm: the writer's keyring holds no key space %q, which it resolved; nothing was deleted", scope.Name)
 	}
 	if err := store.Delete(ctx, key); err != nil {
 		return fmt.Errorf("delete the secret: %w", err)

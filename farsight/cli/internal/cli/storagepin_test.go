@@ -1271,7 +1271,7 @@ type storageRig struct {
 	fpOpen planck.Provider
 	// openGrants, when set, is the command's bucket IAM opener in place of
 	// bg's.
-	openGrants func(context.Context, *Env, *config.InstanceMetadata) (bucketGrants, error)
+	openGrants func(context.Context, *Env, *config.InstanceMetadata, roleSource) (bucketGrants, error)
 	// minted counts the storage mints, and mint is what each does (nothing
 	// when nil).
 	minted int
@@ -1351,7 +1351,7 @@ func (r *storageRig) cmd(t *testing.T, flags ...string) *storageDeployCommand {
 	if r.openGrants != nil {
 		c.openBucketGrants = r.openGrants
 	}
-	c.ensureStorage = func(context.Context, *Env, string) error {
+	c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
 		r.minted++
 		if r.mint != nil {
 			return r.mint(r.dir)

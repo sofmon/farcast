@@ -240,7 +240,7 @@ func vectorKeyholderReader(accounts map[string]string) func(clusterRef) (keyhold
 // vectorBucketGrants is the bucket IAM the storage vectors read (A33-40):
 // a policy that grants the roles to the principal every keyholder in the
 // project shares, and not to the keyholder's uid.
-func vectorBucketGrants(context.Context, *Env, *config.InstanceMetadata) (bucketGrants, error) {
+func vectorBucketGrants(context.Context, *Env, *config.InstanceMetadata, roleSource) (bucketGrants, error) {
 	return &fakeBucketGrants{shared: datasphere.GrantPresent}, nil
 }
 
@@ -593,7 +593,9 @@ func planVectors() []planVector {
 			c.newPlanReader = vectorKeyholderReader(fixtureAccounts())
 			c.newPinStore = vectorNoPinWriter
 			c.openBucketGrants = vectorBucketGrants
-			c.ensureStorage = func(context.Context, *Env, string) error { return errors.New("test: a vector's plan minted storage") }
+			c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
+				return errors.New("test: a vector's plan minted storage")
+			}
 			return c
 		}, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
 			vectorMaterial(t, dir)
@@ -611,7 +613,9 @@ func planVectors() []planVector {
 			c.newPlanReader = vectorKeyholderReader(map[string]string{})
 			c.newPinStore = vectorNoPinWriter
 			c.openBucketGrants = vectorBucketGrants
-			c.ensureStorage = func(context.Context, *Env, string) error { return errors.New("test: a vector's plan minted storage") }
+			c.ensureStorage = func(context.Context, *Env, string, roleConsent) error {
+				return errors.New("test: a vector's plan minted storage")
+			}
 			return c
 		}, []string{"atlas"}, []string{"--grant-bucket"}, func(t *testing.T, dir config.Dir) {
 			vectorMaterial(t, dir)

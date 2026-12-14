@@ -720,7 +720,22 @@ func (w *walk) open() {
 		w.t.Fatal(err)
 	}
 	defer b.Zero()
-	session, err := storage.Open(w.ctx, storage.Options{Dir: w.env.ConfigDir, Instance: w.instance})
+	// A storage read made before any consent (ADR 0024 M3b.10): the storage
+	// read's source, resolved here directly, not through storageOptions,
+	// whose seam the package's refusing init sets in this binary too.
+	meta, err := w.env.ConfigDir.LoadInstanceMetadata(w.instance)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	src, err := storageReadSource(w.env.ConfigDir, meta)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ts, err := resolveStorageTokens(src)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	session, err := storage.Open(w.ctx, storage.Options{Dir: w.env.ConfigDir, Instance: meta.Name, Role: storage.RoleRead, Tokens: ts})
 	if err != nil {
 		w.t.Fatal(err)
 	}

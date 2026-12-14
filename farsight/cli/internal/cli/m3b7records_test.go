@@ -1675,37 +1675,6 @@ func TestAnExpiredAnchorIsCredentialRefused(t *testing.T) {
 	sameTree(t, "an expired anchor's open", store, treeOf(t, f.Dir))
 }
 
-// release reaches Google, so on the certificate route it refuses with the
-// M3b.10 words (googleAPIRefused's since ADR 0024 M3b.9) before
-// credentials.yaml is read, whatever the reader's route: nothing is deleted
-// and the record stays.
-func TestReleaseOnTheCertificateRouteIsMadeFromM3b10(t *testing.T) {
-	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-	if err := dir.CreateInstance("atlas"); err != nil {
-		stepFailed(t, "dir.CreateInstance", err)
-	}
-	meta := &config.InstanceMetadata{Name: "atlas", Provider: "gke", Project: "proj-test1", Region: "us-central1",
-		Cluster: "farcast-atlas", Endpoint: "uid.us-central1.gke.goog", Status: config.InstanceRunning}
-	setTestRoutes(t, dir, meta, testRoutes{Writer: config.RouteCertificate, Reader: config.RouteCertificate, Granted: true})
-	if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
-		stepFailed(t, "dir.SaveInstanceMetadata", err)
-	}
-	if err := dir.SaveInstanceCredentials("atlas", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
-		stepFailed(t, "dir.SaveInstanceCredentials", err)
-	}
-	before := treeOf(t, dir.Path())
-	reads := observeConfigReads(t)
-	out, _, code := farcastIn(t, dir, "-o", "json", "release", "atlas", "--yes")
-	want := `{"error":{"message":"instance \"atlas\"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read","code":1,"kind":"credential_missing"}}`
-	if code != 1 || strings.TrimSpace(out) != want {
-		t.Errorf("release: exit %d\n got %s\nwant %s", code, printable(out), want)
-	}
-	if slices.Contains(reads(), filepath.Join(dir.InstancePath("atlas"), "credentials.yaml")) {
-		t.Error("release read credentials.yaml on the certificate route")
-	}
-	sameTree(t, "a refused release", before, treeOf(t, dir.Path()))
-}
-
 // countedProvider registers f under a name of its own, and counts each
 // time the provider is opened.
 func countedProvider(t *testing.T, f *fakeProvider) (string, *atomic.Int64) {
@@ -1716,12 +1685,16 @@ func countedProvider(t *testing.T, f *fakeProvider) (string, *atomic.Int64) {
 	return name, &opened
 }
 
-// release reaches Google with the installer's key only for a record that
-// names this machine's writer on google_made_key: with the writer on none,
-// on the public-key or the uploaded-key route, or no writer named, it
-// refuses in its own words, credential_missing, before credentials.yaml is
-// read and before the provider is opened; nothing is deleted, and the
-// record stays.
+// release reaches Google as the writer only for a record that names this
+// machine's writer on google_made_key or, since ADR 0024 M3b.10, on the
+// certificate route (TestM3b10bReleaseOnTheCertificateRouteWithNoBucketIsTheFederatedWriter):
+// with the writer on none, on the public-key or the uploaded-key route, or
+// no writer named, it refuses in googleAPIRefused's words
+// (googleWriterRefused), credential_missing, exit 1, before credentials.yaml
+// is read, before any storage source is resolved and before its provider
+// seam opens anything, under --yes and (F2, fix round 8) with neither a
+// terminal nor --yes, each under -o json and in human output; nothing is
+// deleted, and the tree is as it was.
 func TestReleaseRefusesEveryWriterRouteButTheGoogleMadeKey(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1739,7 +1712,16 @@ func TestReleaseRefusesEveryWriterRouteButTheGoogleMadeKey(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := &fakeProvider{}
-			prov, opened := countedProvider(t, f)
+			prov := registerFake(t, f)
+			// The router's release opens planck through its provider seam,
+			// openProviderDefault (ADR 0024 M3b.10): counted here.
+			var opened atomic.Int64
+			prev := openProviderDefault
+			openProviderDefault = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+				opened.Add(1)
+				return f, nil
+			}
+			t.Cleanup(func() { openProviderDefault = prev })
 			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
 			if err := dir.CreateInstance("atlas"); err != nil {
 				stepFailed(t, "dir.CreateInstance", err)
@@ -1760,32 +1742,43 @@ func TestReleaseRefusesEveryWriterRouteButTheGoogleMadeKey(t *testing.T) {
 			if err := dir.SaveInstanceCredentials("atlas", &config.InstanceCredentials{Provider: prov, ServiceAccountKey: standInKey}); err != nil {
 				stepFailed(t, "dir.SaveInstanceCredentials", err)
 			}
+			setInteractive(t, false)
+			journal := recordStorageTokens(t)
 			before := treeOf(t, dir.Path())
 			reads := observeConfigReads(t)
 
-			out, _, code := farcastIn(t, dir, "-o", "json", "release", "atlas", "--yes")
-			var env struct {
-				Error *struct {
-					Message string `json:"message"`
-					Kind    string `json:"kind"`
-				} `json:"error"`
-			}
-			// Not fatal: what release went on to do is checked below.
-			if err := json.Unmarshal([]byte(out), &env); err != nil || env.Error == nil || code != 1 {
-				t.Errorf("release: exit %d, stdout %q; want a refusal's envelope", code, printable(out))
-			} else if env.Error.Message != row.want || env.Error.Kind != kindCredentialMissing {
-				t.Errorf("release refused (kind %s)\n got %q\nwant %q", env.Error.Kind, printable(env.Error.Message), row.want)
-			}
-			// The human form says the same, on stderr.
-			out, errOut, code := farcastIn(t, dir, "release", "atlas", "--yes")
-			if code != 1 || out != "" || errOut != "farcast: "+row.want+"\n" {
-				t.Errorf("human: exit %d, stdout %q, stderr %q", code, printable(out), printable(errOut))
+			for _, flags := range [][]string{{"--yes"}, nil} {
+				how := "--yes"
+				if flags == nil {
+					how = "neither a terminal nor --yes"
+				}
+				out, _, code := farcastIn(t, dir, append([]string{"-o", "json", "release", "atlas"}, flags...)...)
+				var env struct {
+					Error *struct {
+						Message string `json:"message"`
+						Kind    string `json:"kind"`
+					} `json:"error"`
+				}
+				// Not fatal: what release went on to do is checked below.
+				if err := json.Unmarshal([]byte(out), &env); err != nil || env.Error == nil || code != 1 {
+					t.Errorf("release with %s: exit %d, stdout %q; want a refusal's envelope", how, code, printable(out))
+				} else if env.Error.Message != row.want || env.Error.Kind != kindCredentialMissing {
+					t.Errorf("release with %s refused (kind %s)\n got %q\nwant %q", how, env.Error.Kind, printable(env.Error.Message), row.want)
+				}
+				// The human form says the same, on stderr.
+				out, errOut, code := farcastIn(t, dir, append([]string{"release", "atlas"}, flags...)...)
+				if code != 1 || out != "" || errOut != "farcast: "+row.want+"\n" {
+					t.Errorf("human, with %s: exit %d, stdout %q, stderr %q", how, code, printable(out), printable(errOut))
+				}
 			}
 			if slices.Contains(reads(), filepath.Join(dir.InstancePath("atlas"), "credentials.yaml")) {
 				t.Error("release read credentials.yaml")
 			}
+			if got := journal.Resolutions(); len(got) != 0 {
+				t.Errorf("release resolved %v; want nothing", got)
+			}
 			if n := opened.Load(); n != 0 {
-				t.Errorf("release opened the provider %d times", n)
+				t.Errorf("release's provider seam opened %d providers", n)
 			}
 			if f.deleteCalls != 0 || len(f.regDeleted) != 0 {
 				t.Errorf("release deleted the cluster %d times and %d registries", f.deleteCalls, len(f.regDeleted))
@@ -1818,6 +1811,7 @@ func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			f := &fakeProvider{}
 			prov := registerFake(t, f)
+			openRegisteredProviders(t)
 			env, out, errb, dir := newInstallEnv(t, mode)
 			if err := dir.CreateInstance("atlas"); err != nil {
 				stepFailed(t, "dir.CreateInstance", err)
@@ -2076,18 +2070,20 @@ func TestReaderGrantWithoutATerminalSaysWhenTheWriterOpens(t *testing.T) {
 }
 
 // Each command that loads a record, on one held under renamed whose name
-// field names another instance, "elsewhere": a record that names no
-// identity route, and one whose identity config refuses (its reader on the
-// certificate route, its identity's pool removed). release, storage ls,
+// field names another instance, "elsewhere": a record that names no identity
+// route, and one whose identity config refuses (its reader on the
+// certificate route, its identity's pool removed). release, under --yes and
+// (F2, fix round 8) with neither a terminal nor --yes, storage ls,
 // toolchain, storage state, seal and unseal, keeper revoke and keeper enroll
 // (given its request, its packet's path and a passphrase) refuse it in the
-// identity's words for the name the operator gave, credential_missing,
-// never quoting the record's own name field. reader init, reader record and
-// reader grant --plan check the name first (recordNamed), so they refuse
-// either record in recordNamed's words, which name the instance given and
-// what the record names, before any refusal of its identity, which would
-// name the recorded instance as the one refused. Nothing is changed, and
-// keeper enroll writes no packet.
+// identity's words for the name the operator gave, credential_missing, never
+// quoting the record's own name field; release's rows read no
+// credentials.yaml, resolve no storage source and open no provider. reader
+// init, reader record and reader grant --plan check the name first
+// (recordNamed), so they refuse either record in recordNamed's words, which
+// name the instance given and what the record names, before any refusal of
+// its identity, which would name the recorded instance as the one refused.
+// Nothing is changed, and keeper enroll writes no packet.
 func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 	const misnamed = `instance "renamed"'s record names the instance "elsewhere"; farcast renders nothing from it`
 	// keeper enroll's files, outside the config directory: the request is
@@ -2145,24 +2141,47 @@ func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 				// reader is a reader command, which checks the record's
 				// name first.
 				reader bool
+				// noTerminal runs it with setInteractive(false): release's
+				// mode with neither a terminal nor --yes.
+				noTerminal bool
 			}{
-				{"release", []string{"release", "renamed", "--yes"}, false},
-				{"storage ls", []string{"storage", "ls", "renamed:"}, false},
-				{"toolchain", []string{"toolchain", "renamed"}, false},
-				{"storage state", []string{"storage", "state", "renamed"}, false},
-				{"storage seal", []string{"storage", "seal", "renamed"}, false},
-				{"storage unseal", []string{"storage", "unseal", "renamed"}, false},
-				{"keeper revoke", []string{"keeper", "revoke", "renamed", "dev", "--yes"}, false},
-				{"keeper enroll", []string{"keeper", "enroll", "renamed", "dev", "--request", request, "--out", packet, "--passphrase-file", passphrase}, false},
-				{"reader init", []string{"reader", "init", "renamed"}, true},
-				{"reader record", []string{"reader", "record", "renamed", "--key-id", readerTestKeyID}, true},
-				{"reader grant --plan", []string{"reader", "grant", "renamed", "--plan"}, true},
+				{"release", []string{"release", "renamed", "--yes"}, false, false},
+				{"release; neither a terminal nor --yes", []string{"release", "renamed"}, false, true},
+				{"storage ls", []string{"storage", "ls", "renamed:"}, false, false},
+				{"toolchain", []string{"toolchain", "renamed"}, false, false},
+				{"storage state", []string{"storage", "state", "renamed"}, false, false},
+				{"storage seal", []string{"storage", "seal", "renamed"}, false, false},
+				{"storage unseal", []string{"storage", "unseal", "renamed"}, false, false},
+				{"keeper revoke", []string{"keeper", "revoke", "renamed", "dev", "--yes"}, false, false},
+				{"keeper enroll", []string{"keeper", "enroll", "renamed", "dev", "--request", request, "--out", packet, "--passphrase-file", passphrase}, false, false},
+				{"reader init", []string{"reader", "init", "renamed"}, true, false},
+				{"reader record", []string{"reader", "record", "renamed", "--key-id", readerTestKeyID}, true, false},
+				{"reader grant --plan", []string{"reader", "grant", "renamed", "--plan"}, true, false},
 			} {
 				want := identity
 				if row.reader {
 					want = misnamed
 				}
 				t.Run(row.label, func(t *testing.T) {
+					if row.noTerminal {
+						setInteractive(t, false)
+					}
+					// release's rows (F2, fix round 8) also count its provider
+					// seam's opens, journal storage's token resolutions and
+					// observe the config package's reads.
+					var opened atomic.Int64
+					var journal *storageTokenJournal
+					var reads func() []string
+					if row.args[0] == "release" {
+						prev := openProviderDefault
+						openProviderDefault = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+							opened.Add(1)
+							return nil, errors.New("test: release opened its provider")
+						}
+						t.Cleanup(func() { openProviderDefault = prev })
+						journal = recordStorageTokens(t)
+						reads = observeConfigReads(t)
+					}
 					before := treeOf(t, dir.Path())
 					out, errOut, code := farcastIn(t, dir, append([]string{"-o", "json"}, row.args...)...)
 					msg, _, kind, ok := errorEnvelopeOf(t, []byte(out))
@@ -2185,6 +2204,20 @@ func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 					sameTree(t, "a refused "+row.label, before, treeOf(t, dir.Path()))
 					if _, err := os.Lstat(packet); !errors.Is(err, os.ErrNotExist) {
 						t.Errorf("a refused %s left a packet, or it could not be told (%v)", row.label, err != nil)
+					}
+					if journal == nil {
+						return
+					}
+					for _, p := range reads() {
+						if filepath.Base(p) == "credentials.yaml" {
+							t.Errorf("a refused %s read %s", row.label, printable(p))
+						}
+					}
+					if got := journal.Resolutions(); len(got) != 0 {
+						t.Errorf("a refused %s resolved %v; want nothing", row.label, got)
+					}
+					if n := opened.Load(); n != 0 {
+						t.Errorf("a refused %s opened its provider %d times; want 0", row.label, n)
 					}
 				})
 			}

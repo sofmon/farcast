@@ -124,6 +124,9 @@ func TestTheInstallerKeysRefusalsBeneathTheCLIAreCredentialMissing(t *testing.T)
 		{"storage.Open on another writer route", fmt.Errorf("x: %w", storage.ErrWriterRoute)},
 		{"storage.Open's own wrapping of another writer route", fmt.Errorf("instance %q's %w", "atlas", storage.ErrWriterRoute)},
 		{"storage.Open's refusal, wrapped twice", fmt.Errorf("storage: %w", fmt.Errorf("instance %q's %w", "atlas", storage.ErrWriterRoute))},
+		// ADR 0024 M3b.10: the cli's own refusal of storage's reads on the
+		// certificate route, which storage.ErrCertificateRoute repeats.
+		{"the storage read's refusal on the certificate route", fmt.Errorf("x: %w", refuse(errCredentialMissing, msgStorageReadFromM3b11, "atlas"))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := classified(row.err)
@@ -134,6 +137,13 @@ func TestTheInstallerKeysRefusalsBeneathTheCLIAreCredentialMissing(t *testing.T)
 				t.Error("classifying changed the error's text")
 			}
 		})
+	}
+	// storage.Open's refusals of its own options (ADR 0024 M3b.10) are
+	// farcast's bug, kinded internal like any error nothing names.
+	for _, err := range []error{storage.ErrNoTokens, storage.ErrNoRole, storage.ErrMintNeedsWriter} {
+		if got := kindOf(classified(fmt.Errorf("x: %w", err))); got != kindInternal {
+			t.Errorf("classified kinds %q as %q; want %q", err, got, kindInternal)
+		}
 	}
 }
 

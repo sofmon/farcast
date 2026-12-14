@@ -24,7 +24,10 @@ import (
 // install and writes the cluster, and is refused for every registry call,
 // so such an instance's first connect is refused at its registry step,
 // after install has created, and billed, its cluster [inf: the cost]. Until
-// M3b.14's install that is recorded as a dead end.
+// M3b.14's install that is recorded as a dead end. Since ADR 0024 M3b.10
+// (O1 (c)) install refuses such a key before it creates anything
+// (kube.CheckServiceAccountKey; TestM3b10bInstallRefusesAKeyTheKeyRouteRefuses),
+// so only a credentials.yaml written another way holds one.
 
 // m3b9cOtherShapeEmail is a service account's email under
 // .iam.gserviceaccount.com whose project part is not a project ID's shape:
@@ -79,17 +82,17 @@ func m3b9cRefusedForTheRegistry(t *testing.T, what string, err error) {
 }
 
 // Decision 10's dead end, step by step: install's own check of --credentials
-// accepts a key whose email is of another shape; the instance's writer, on
-// the Google-made-key route, opens with it after consent and a cluster
-// client is built for the instance's Google endpoint (nothing is sent); and
-// both role sources planck is opened with, the plan's and the writer's,
-// refuse it when the real opener resolves them, in TokenSourceFor's words
-// less its "; nothing was sent", credential_missing. So connect's first
-// deploy, under --plan and under
-// --yes (whose writer opens at once, for the plan's cluster reads), is
-// refused at its registry step in those words: planck is never opened,
-// nothing is applied, pushed or ensured, and the instance's directory is as
-// it was.
+// refuses, since ADR 0024 M3b.10, a key whose email is of another shape; on
+// a record whose credentials.yaml holds one all the same, the instance's
+// writer, on the Google-made-key route, opens with it after consent and a
+// cluster client is built for the instance's Google endpoint (nothing is
+// sent); and both role sources planck is opened with, the plan's and the
+// writer's, refuse it when the real opener resolves them, in
+// TokenSourceFor's words less its "; nothing was sent", credential_missing.
+// So connect's first deploy, under --plan and under --yes (whose writer
+// opens at once, for the plan's cluster reads), is refused at its registry
+// step in those words: planck is never opened, nothing is applied, pushed
+// or ensured, and the instance's directory is as it was.
 func TestM3b9cAnInstallerKeyOfAnotherShapeWritesTheClusterAndNotTheRegistry(t *testing.T) {
 	key := m3b9cOtherShapeKey(t)
 
@@ -97,8 +100,10 @@ func TestM3b9cAnInstallerKeyOfAnotherShapeWritesTheClusterAndNotTheRegistry(t *t
 	if err := os.WriteFile(path, key, 0o600); err != nil {
 		t.Fatal("the key file could not be written")
 	}
-	if _, err := readCredentials(path); err != nil {
-		t.Fatalf("install refused the key: %s", printable(err.Error()))
+	if _, err := readCredentials(path); err == nil || err.Error() != "--credentials does not hold a key the instance's writer could open, so nothing was created: "+
+		"kube: the token source has no usable service account; nothing was sent; it must be a JSON key of a service account named "+
+		"<id>@<project>.iam.gserviceaccount.com, with its RSA private key, Google's token endpoint and Google's universe" {
+		t.Errorf("install's check of the key: %s; want its refusal of the email's shape", m3b9dSaid(err))
 	}
 
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)

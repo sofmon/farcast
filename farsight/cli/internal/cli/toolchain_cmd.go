@@ -118,10 +118,14 @@ this command.`)
 func (c *toolchainCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.builder, "builder", "", "digest-pinned builder image to mirror (Kaniko)")
 	fs.StringVar(&c.fetcher, "fetcher", "", "digest-pinned fetcher image to mirror (git)")
-	const yesUsage = "the writer's consent: skip the question, as a script does"
-	fs.BoolVar(&c.assumeYes, "yes", false, yesUsage)
-	fs.BoolVar(&c.assumeYes, "y", false, yesUsage)
+	fs.BoolVar(&c.assumeYes, "yes", false, writerYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, writerYesUsage)
 }
+
+// writerYesUsage is the usage of --yes where it is the writer's consent to
+// a command with no plan (ADR 0024 M3b.10): toolchain's, storage cp's and
+// secret set's.
+const writerYesUsage = "the writer's consent: skip the question, as a script does"
 
 func (c *toolchainCommand) ensureDefaults() {
 	if c.newBuilder == nil {

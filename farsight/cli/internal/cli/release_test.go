@@ -24,8 +24,13 @@ import (
 )
 
 // recordInstance writes a running instance to local state, as install would.
+// provider names a fake registered with planck (registerFake,
+// registerProvider), which every release of the test opens through its
+// provider seam, as the writer after consent (openRegisteredProviders, ADR
+// 0024 M3b.10).
 func recordInstance(t *testing.T, dir config.Dir, name, provider string) {
 	t.Helper()
+	openRegisteredProviders(t)
 	if err := dir.CreateInstance(name); err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
@@ -246,11 +251,12 @@ func (p journalingProvider) DeleteRegistry(ctx context.Context, ref planck.Regis
 }
 
 // registerStorage makes f the storage provider an instance resolves to. The
-// name is unique per test and instance because datasphere.Register panics on a
-// duplicate and the registry has no removal.
+// name is unique per test, instance and call because datasphere.Register
+// panics on a duplicate and the registry has no removal, and a test run
+// again in one process (-count) registers again (Q-3, fix round 1).
 func registerStorage(t *testing.T, instance string, f *fakeStorage) string {
 	t.Helper()
-	name := "fake-storage-" + strings.ReplaceAll(t.Name(), "/", "-") + "-" + instance
+	name := fmt.Sprintf("fake-storage-%s-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), instance, dataCloudSeq.Add(1))
 	datasphere.Register(name, func(datasphere.Config) (datasphere.Provider, error) { return f, nil })
 	return name
 }
@@ -264,6 +270,11 @@ func registerStorage(t *testing.T, instance string, f *fakeStorage) string {
 // nothing into existence.
 func giveStorage(t *testing.T, dir config.Dir, name string, sizes ...int) *fakeStorage {
 	t.Helper()
+	// A release with a bucket reads it at its gate and deletes it after the
+	// retype, each open resolving its role source through the seam the
+	// package's tests refuse (ADR 0024 M3b.10): the stand-in, for the rest of
+	// the test.
+	standInStorageTokens(t)
 	f := newFakeStorage(name)
 	for i, size := range sizes {
 		key := fmt.Sprintf("obj-%d", i)
@@ -1244,6 +1255,7 @@ func keeperRelease(t *testing.T) (*Env, *bytes.Buffer, config.Dir, *fakeStorage)
 		t.Fatalf("keeper install: %v", err)
 	}
 	prov := registerFake(t, &fakeProvider{})
+	openRegisteredProviders(t)
 	if _, err := dir.UpdateInstanceMetadata("prod", func(m *config.InstanceMetadata) error {
 		m.Provider = prov
 		return nil

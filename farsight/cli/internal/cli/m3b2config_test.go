@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,43 +61,16 @@ func installedBlank(t *testing.T, dir config.Dir, name, key string) {
 	}
 }
 
-// ADR 0024 M3b.2: release reads the installer's key through
-// config.LoadInstanceCredentials, which refuses a blank key, or one of white
-// space, as config.ErrNoServiceAccountKey; release keeps its own "load
-// credentials for" words around it, and deletes nothing and opens no
-// provider.
-func TestReleaseRefusesABlankInstallerKey(t *testing.T) {
-	for _, row := range []struct{ name, key string }{{"blank", ""}, {"white space", " \n\t"}} {
-		t.Run(row.name, func(t *testing.T) {
-			f := &fakeProvider{}
-			prov := registerFake(t, f)
-			env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-			recordInstance(t, dir, "prod", prov)
-			installedBlank(t, dir, "prod", row.key)
-			err := (&releaseCommand{assumeYes: true}).Run(context.Background(), env, []string{"prod"})
-			if !errors.Is(err, config.ErrNoServiceAccountKey) || !strings.HasPrefix(err.Error(), `load credentials for "prod": `) {
-				t.Errorf("release = %v; want the blank key refused under release's words", err)
-			}
-			if kind := kindOf(classified(err)); kind != kindCredentialMissing {
-				t.Errorf("release's refusal of a blank key is kind %s; want %s, as loadInstallerKey's", kind, kindCredentialMissing)
-			}
-			if f.deleteCalls != 0 || len(f.regDeleted) != 0 {
-				t.Errorf("a refused release deleted %d clusters and %d registries", f.deleteCalls, len(f.regDeleted))
-			}
-			if exists, _ := dir.InstanceExists("prod"); !exists {
-				t.Error("a refused release removed the instance's record")
-			}
-		})
-	}
-}
-
 // ADR 0024 M3b.2 (the fix round's S3): a credentials.yaml that does not
-// parse is refused by release in words that quote no byte of it, as
-// loadInstallerKey's own refusal does (and, until ADR 0024 M3b.9 removed
-// it, by the package-level ensureRegistry toolchain called):
-// config.LoadInstanceCredentials names the file and the fault alone, where
-// the YAML library's text quotes the lines around the fault, which hold the
-// installer's private key. Nothing is deleted and no provider opened.
+// parse is refused in words that quote no byte of it, loadInstallerKey's
+// (and, until ADR 0024 M3b.9 removed it, by the package-level
+// ensureRegistry toolchain called): config.LoadInstanceCredentials names
+// the file and the fault alone, where the YAML library's text quotes the
+// lines around the fault, which hold the installer's private key. Since
+// ADR 0024 M3b.10 release reads the key only through loadInstallerKey, at
+// its gate or when its writer opens, and its rows are
+// TestM3b10bReleaseRefusesAnUnusableKeyAfterTheRetypeWithNothingChanged's
+// and TestM3b10bReleaseWithABucketReadsTheKeyBeforeTheRetype's.
 func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 	const secret = "MIIEvSECRETSECRET"
 	body := "provider: gke\nservice_account_key: |\n  {\"private_key\": \"-----BEGIN PRIVATE KEY-----\\n" + secret + "\"}\n bad: [\n"
@@ -110,29 +83,6 @@ func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 	quotes := func(err error) bool {
 		return err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "PRIVATE")
 	}
-	for _, m := range []struct {
-		label string
-		mode  output.Mode
-	}{{"human", output.ModeHuman}, {"json", output.ModeJSON}} {
-		mode := m.mode
-		t.Run("release, "+m.label, func(t *testing.T) {
-			f := &fakeProvider{}
-			prov := registerFake(t, f)
-			env, out, errb, dir := newInstallEnv(t, mode)
-			recordInstance(t, dir, "prod", prov)
-			write(t, dir)
-			err := (&releaseCommand{assumeYes: true}).Run(context.Background(), env, []string{"prod"})
-			if quotes(err) || !strings.HasPrefix(err.Error(), `load credentials for "prod": parse `) {
-				t.Errorf("release = %v; want the fault refused, quoting none of the file", err)
-			}
-			if strings.Contains(out.String()+errb.String(), secret) {
-				t.Error("release printed the installer key")
-			}
-			if f.deleteCalls != 0 || len(f.regDeleted) != 0 {
-				t.Errorf("a refused release deleted %d clusters and %d registries", f.deleteCalls, len(f.regDeleted))
-			}
-		})
-	}
 	t.Run("loadInstallerKey", func(t *testing.T) {
 		_, _, _, dir := newInstallEnv(t, output.ModeHuman)
 		recordInstance(t, dir, "prod", "gke")
@@ -143,10 +93,12 @@ func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 	})
 }
 
-// ADR 0024 M3b.2: the commands that load the installer's key themselves,
-// here a storage read and a secret read, refuse a blank key under their own
-// words, with the kind loadInstallerKey's refusal of it names,
-// credential_missing, in the JSON error a script reads; never internal.
+// ADR 0024 M3b.2: a storage read and a secret read refuse a blank key with
+// the kind loadInstallerKey's refusal of it names, credential_missing, in
+// the JSON error a script reads; never internal. Since ADR 0024 M3b.10 they
+// read the key through the storage read's source, in loadInstallerKey's
+// words alone (msgInstallerKeyNone), with no "load credentials for" around
+// them.
 func TestBlankKeyRefusalsAreCredentialMissing(t *testing.T) {
 	for _, args := range [][]string{{"storage", "ls", "prod:"}, {"secret", "ls", "prod"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -166,10 +118,9 @@ func TestBlankKeyRefusalsAreCredentialMissing(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 				t.Fatalf("%v: stdout is not a JSON error (%v)\nstdout: %s\nstderr: %s", args, err, out.String(), errb.String())
 			}
-			if code == 0 || got.Error.Kind != kindCredentialMissing ||
-				!strings.HasPrefix(got.Error.Message, `load credentials for "prod": `) ||
-				!strings.Contains(got.Error.Message, config.ErrNoServiceAccountKey.Error()) {
-				t.Errorf("%v = exit %d, %+v; want the blank key refused under its words, kind %s", args, code, got.Error, kindCredentialMissing)
+			if want := fmt.Sprintf(msgInstallerKeyNone, "prod"); code != 1 || got.Error.Kind != kindCredentialMissing || got.Error.Message != want ||
+				strings.Contains(got.Error.Message, config.ErrNoServiceAccountKey.Error()) {
+				t.Errorf("%v = exit %d, %+v; want %q, kind %s", args, code, got.Error, want, kindCredentialMissing)
 			}
 		})
 	}

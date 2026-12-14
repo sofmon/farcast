@@ -24,7 +24,45 @@ type releaseCommand struct {
 	assumeYes  bool
 	deleteData bool
 
+	// openProvider opens planck as the instance's writer, after the
+	// retyped name or --yes (ADR 0024 M3b.10): openProviderDefault when
+	// unset (ensureDefaults).
+	openProvider providerOpener
+
 	now func() time.Time // the clock the provider-log dates run from; nil = time.Now
+}
+
+// msgReleaseNothingDeleted wraps the refusals of the gate's storage-read
+// source and its token-source resolution (storageReadSource,
+// storageOptions), before the question, and of the writer's source and its
+// provider open, after it (ADR 0024 M3b.10). It says what was kept, the
+// cluster that may still be billing and the instance's record, and keeps
+// the refusal's words and its kind (%w). storage.Open's, BucketUsage's and
+// DeleteCluster's own refusals keep their texts, and a refusal met when a
+// token is minted comes inside storage.Open's "inspect the storage" wrap at
+// the gate, or inside DeleteCluster's words after the status write
+// (departure 11; O2). On a record an earlier release already marked
+// deleting, msgReleaseNothingDeletedAgain wraps the same refusals instead
+// (releaseNothingDeleted).
+const msgReleaseNothingDeleted = "release of %q stopped before anything was deleted (%w); " +
+	"cluster %q was not deleted and may still be running and billing; the instance is kept"
+
+// msgReleaseNothingDeletedAgain is msgReleaseNothingDeleted on a record an
+// earlier release already marked deleting (ADR 0024 M3b.10, fix round 1):
+// that release began, and may have deleted the cluster before it stopped,
+// so this one says only that it deleted nothing itself.
+const msgReleaseNothingDeletedAgain = "release of %q stopped before this run deleted anything (%w); " +
+	"an earlier release of it began, so cluster %q may already be deleted or may still be running and billing; the instance is kept"
+
+// releaseNothingDeleted wraps err, a refusal release met before its first
+// delete, in what was kept: msgReleaseNothingDeletedAgain when the record
+// it loaded was already marked deleting by an earlier release, and
+// msgReleaseNothingDeleted otherwise.
+func releaseNothingDeleted(name string, meta *config.InstanceMetadata, err error) error {
+	if meta.Status == config.InstanceDeleting {
+		return fmt.Errorf(msgReleaseNothingDeletedAgain, name, err, meta.Cluster)
+	}
+	return fmt.Errorf(msgReleaseNothingDeleted, name, err, meta.Cluster)
 }
 
 func (*releaseCommand) Name() string     { return "release" }
@@ -37,8 +75,17 @@ Usage: farcast release <instance> [flags]
 Destroy a FarCast instance: tear down its cloud cluster through Planck and
 remove its local state. Destructive and irreversible.
 
-Provider, project, region, and credentials all come from the recorded
-instance — release takes no cloud flags, only the instance name.
+Provider, project and region come from the recorded instance — release
+takes no cloud flags, only the instance name. It destroys as the instance's
+writer, opened only after the retyped name or --yes: on an instance installed
+with a Google-made key the installer's key in credentials.yaml, whose presence
+is told by a stat before the question and which, with no bucket recorded, is
+read only after it; and on the certificate route this machine's writer
+certificate, exchanged only after the retyped name or --yes. A recorded
+bucket's object count is read before the question, with the installer's key,
+which is then read there; on the certificate route a recorded bucket is
+refused there until M3b.11, from which it is read as the reader where one is
+granted, and otherwise after the retype, as the writer.
 
 Flags:
   -y, --yes           Skip the confirmation prompt (required when non-interactive)
@@ -89,6 +136,20 @@ func (c *releaseCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.deleteData, "delete-data", false, "also destroy the instance's stored data")
 }
 
+func (c *releaseCommand) ensureDefaults() {
+	if c.openProvider == nil {
+		c.openProvider = openProviderDefault
+	}
+}
+
+// Run's order (ADR 0024 M3b.10), each step before anything the next one
+// does: the record, its identity and its name; the writer's route, from the
+// record alone; the writer's key, by a stat; the gate, which reads a
+// recorded bucket's object count before any consent (pinned until M3b.11);
+// the keeper's plan and the reader's line; the retyped name, or --yes; and
+// only then the writer's source and planck opened as the writer, the status
+// write, the cluster's, the registry's and the bucket's deletes, the last
+// as the writer too, and the local removal.
 func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("release requires an instance name")
@@ -97,6 +158,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		return usagef("release takes one instance name; got %d arguments", len(args))
 	}
 	name := args[0]
+	c.ensureDefaults()
 
 	exists, err := env.ConfigDir.InstanceExists(name)
 	if err != nil {
@@ -112,17 +174,28 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if err := checkRecordIdentity(name, meta); err != nil {
 		return err
 	}
-	// ADR 0024 M3b.7: release reaches Google with the installer's key, only
-	// with the writer on the Google-made-key route (googleAPIRefused); on
-	// the certificate route release's calls are made as the writer from
-	// M3b.10, refused until then in msgGoogleFromM3b10's words (since
-	// M3b.9).
-	if err := googleAPIRefused(name, meta); err != nil {
+	// The role sources open the files of the instance the record names
+	// (meta.Name), and release builds its paths from the name given, so the
+	// two must be the same (ADR 0024 M3b.10).
+	if err := recordNamed(meta, name); err != nil {
 		return err
 	}
-	creds, err := env.ConfigDir.LoadInstanceCredentials(name)
-	if err != nil {
-		return fmt.Errorf("load credentials for %q: %w", name, err)
+	// release's Google calls are the writer's (ADR 0024 M3b.10): on the
+	// Google-made-key route the installer's key, and on the certificate
+	// route the federated writer, each after the retyped name or --yes. A
+	// writer on any other route is refused now, in Google's words, from the
+	// record alone (googleWriterRefused).
+	if err := googleWriterRefused(name, meta); err != nil {
+		return err
+	}
+	// The writer's key, told by a stat alone (writerKeyHere), in a terminal,
+	// under --yes and with neither alike: on the Google-made-key route
+	// credentials.yaml is stat'ed, not read; on the certificate route the
+	// writer role's state is asked, and no key is opened. Not
+	// writerReadyHere, whose first step needs a cluster endpoint: release
+	// calls no Kubernetes API, and releases a record that names none.
+	if err := writerKeyHere(env.ConfigDir, name, meta); err != nil {
+		return err
 	}
 
 	// The storage gate runs BEFORE the confirmation, so an operator is never
@@ -137,7 +210,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// delete is decided before anything is.
 	reader := releaseReaderOf(name, meta)
 
-	interactive := env.Printer.Mode == output.ModeHuman && isTerminal(env.In)
+	interactive := isInteractive(env)
 	ok, err := c.confirm(interactive, newPrompter(env.In, env.Err), env.Err, meta, stored, plan, reader)
 	if err != nil {
 		return err
@@ -147,14 +220,24 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		return nil
 	}
 
-	// Open the provider from the recorded config.
-	p, err := planck.Open(meta.Provider, planck.Config{
-		Project:     meta.Project,
-		Location:    meta.Region,
-		Credentials: []byte(creds.ServiceAccountKey),
-	})
+	// The writer, only now: the retyped name (ConsentAnswered) or --yes
+	// (ConsentYes). planck is opened with the writer's token source for
+	// cloud-platform's scopes, which serve the Container API's delete and
+	// Artifact Registry's (writerSource). A refusal of either, the key's or
+	// the identity store's, comes before the status write, so the record is
+	// as it was, and says what was kept.
+	mode := consentAsk
+	if c.assumeYes {
+		mode = consentYes
+	}
+	consent := writerConsent(mode, true)
+	src, err := writerSource(env.ConfigDir, meta, consent)
 	if err != nil {
-		return err
+		return releaseNothingDeleted(name, meta, err)
+	}
+	p, err := c.openProvider(meta, src)
+	if err != nil {
+		return releaseNothingDeleted(name, meta, err)
 	}
 
 	// Mark deleting so an interrupted release stays visible in local state.
@@ -217,7 +300,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// The bucket goes last of the cloud resources: it is the only one whose
 	// contents cannot be rebuilt, so a failure anywhere earlier leaves the data
 	// intact and the record in place for a re-run.
-	bucket, err := deleteBucket(ctx, env, name, meta)
+	bucket, err := deleteBucket(ctx, env, name, meta, consent)
 	if err != nil {
 		return fmt.Errorf("cluster and registry destroyed but destroying the storage bucket failed: %w; the instance is kept — re-run 'farcast release %s --delete-data'", err, name)
 	}
@@ -402,6 +485,17 @@ func cloudLogsAfterRelease(meta *config.InstanceMetadata, now time.Time) *releas
 // their data but can still be billed for it, and a gate built on what the
 // keyring can NAME would announce an empty bucket while billable ciphertext
 // sat in it.
+//
+// It is a storage read made before any consent (ADR 0024 M3b.10,
+// storageReadSource), pinned until M3b.11: on the Google-made-key route the
+// installer's key, read and parsed here, before the question; on the
+// certificate route a recorded bucket is refused, in the M3b.11 words of
+// storage's reads, before anything is opened. A refusal of the source, or
+// of its resolution to a token source (storageOptions), is wrapped in
+// msgReleaseNothingDeleted (releaseNothingDeleted), and keeps its words and
+// its kind; storage.Open's and BucketUsage's refusals keep their own texts,
+// and a refusal met when the token is minted comes inside storage.Open's
+// "inspect the storage" wrap.
 func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (datasphere.Usage, error) {
 	if meta.Storage == nil || meta.Storage.Bucket == "" {
 		// Nothing was ever minted. If a keyring exists anyway, storage was used
@@ -414,7 +508,15 @@ func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name st
 		return datasphere.Usage{}, nil
 	}
 
-	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: name, WithoutKeyring: true})
+	src, err := storageReadSource(env.ConfigDir, meta)
+	if err != nil {
+		return datasphere.Usage{}, releaseNothingDeleted(name, meta, err)
+	}
+	opt, err := storageOptions(env, meta, src, storage.Options{WithoutKeyring: true})
+	if err != nil {
+		return datasphere.Usage{}, releaseNothingDeleted(name, meta, err)
+	}
+	session, err := storage.Open(ctx, opt)
 	if errors.Is(err, datasphere.ErrBucketNotFound) {
 		// The bucket is already gone — a partial earlier release, or someone
 		// deleted it in the console. There is nothing to gate on, and refusing
@@ -440,12 +542,14 @@ func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name st
 }
 
 // deleteBucket destroys the instance's storage bucket. An instance that never
-// had one has nothing to delete.
-func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (string, error) {
+// had one has nothing to delete. The delete is the writer's (ADR 0024
+// M3b.10), opened with the release's consent for Cloud Storage's scopes
+// (openStorageWriter), with no keyring.
+func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent) (string, error) {
 	if meta.Storage == nil || meta.Storage.Bucket == "" {
 		return "", nil
 	}
-	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: name, WithoutKeyring: true})
+	session, err := openStorageWriter(ctx, env, meta, consent, storage.Options{WithoutKeyring: true})
 	if errors.Is(err, datasphere.ErrBucketNotFound) {
 		// Already gone. Teardown is idempotent by design, and a release must
 		// always be safe to repeat.
@@ -460,8 +564,10 @@ func deleteBucket(ctx context.Context, env *Env, name string, meta *config.Insta
 			return "", err
 		}
 		// Deleted, but the cloud is still holding — and billing for — copies.
-		// Saying so is the whole point of the sentinel.
-		fprintf(env.Err, "Warning: %v\n", err)
+		// Saying so is the whole point of the sentinel. The notice can quote
+		// the cloud's own refusal, so nothing in it acts on the terminal
+		// (output.ErrorText).
+		fprintf(env.Err, "Warning: %s\n", output.ErrorText(err.Error()))
 	}
 	return session.Bucket, nil
 }

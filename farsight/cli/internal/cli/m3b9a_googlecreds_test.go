@@ -30,10 +30,11 @@ import (
 // an email, a key or a drawn ID: what a command said is shown through
 // printable.
 
-// The certificate route's two Google refusals, in full, for "atlas".
+// The certificate route's two Google refusals, in full, for "atlas": a
+// plan's reads and, since ADR 0024 M3b.10, storage's reads.
 const (
-	m3b9aPlanFromM3b11 = `instance "atlas"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-	m3b9aFromM3b10     = `instance "atlas"'s Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read`
+	m3b9aPlanFromM3b11        = `instance "atlas"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
+	m3b9aStorageReadFromM3b11 = `instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
 )
 
 // m3b9aInstallerKey writes a service-account key of Google's shape, with
@@ -75,13 +76,14 @@ func m3b9aRefused(t *testing.T, what string, err error, want string) {
 	}
 }
 
-// The plan's role source (sourcePlan) is refused where loadGoogleKey
-// refused the plan's Google reads, and in its order: on the certificate
-// route in the M3b.11 words of a plan's reads, on every other route but the
-// Google-made-key route in googleAPIRefused's words, each before
-// credentials.yaml is read; and on the Google-made-key route a key that is
-// missing, blank or does not parse, in loadInstallerKey's words. A key that
-// loads gives a source of the plan's kind with no consent.
+// The plan's role source (sourcePlan) is refused where loadGoogleKey,
+// which M3b.10 removed, refused the plan's Google reads, and in its order:
+// on the certificate route in the M3b.11 words of a plan's reads, on every
+// other route but the Google-made-key route in googleAPIRefused's words,
+// each before credentials.yaml is read; and on the Google-made-key route a
+// key that is missing, blank or does not parse, in loadInstallerKey's
+// words. A key that loads gives a source of the plan's kind with no
+// consent.
 func TestPlanSourceRefusesWhereLoadGoogleKeyRefused(t *testing.T) {
 	t.Run("the certificate route", func(t *testing.T) {
 		dir, meta := m3b9aRecord(t, config.RouteCertificate)
@@ -187,7 +189,7 @@ func TestWriterSourceGatesTheRouteAlone(t *testing.T) {
 }
 
 // Decision 8's split, per route: a plan's Google reads (googlePlanRefused)
-// and storage's, secrets' and release's calls (googleAPIRefused) are both
+// and, since ADR 0024 M3b.10, storage's reads (googleAPIRefused) are both
 // refused on the certificate route, each in its own words, which
 // storage.ErrCertificateRoute repeats for the second; the writer's Google
 // calls (googleWriterRefused) pass it. Every other route but the
@@ -196,12 +198,12 @@ func TestWriterSourceGatesTheRouteAlone(t *testing.T) {
 func TestTheCertificateRoutesGoogleRefusalsSplit(t *testing.T) {
 	_, cert := m3b9aRecord(t, config.RouteCertificate)
 	m3b9aRefused(t, "googlePlanRefused on the certificate route", googlePlanRefused("atlas", cert), m3b9aPlanFromM3b11)
-	m3b9aRefused(t, "googleAPIRefused on the certificate route", googleAPIRefused("atlas", cert), m3b9aFromM3b10)
+	m3b9aRefused(t, "googleAPIRefused on the certificate route", googleAPIRefused("atlas", cert), m3b9aStorageReadFromM3b11)
 	if err := googleWriterRefused("atlas", cert); err != nil {
 		t.Errorf("googleWriterRefused refused the certificate route: %s", printable(err.Error()))
 	}
-	if got := `instance "atlas"'s ` + storage.ErrCertificateRoute.Error(); got != m3b9aFromM3b10 {
-		t.Errorf("storage.ErrCertificateRoute is not googleAPIRefused's words\n got %q\nwant %q", got, m3b9aFromM3b10)
+	if got := `instance "atlas"'s ` + storage.ErrCertificateRoute.Error(); got != m3b9aStorageReadFromM3b11 {
+		t.Errorf("storage.ErrCertificateRoute is not googleAPIRefused's words\n got %q\nwant %q", got, m3b9aStorageReadFromM3b11)
 	}
 	_, made := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	for name, refused := range map[string]func(string, *config.InstanceMetadata) error{
@@ -422,6 +424,16 @@ func TestARoleSourcePrintsItsKindAlone(t *testing.T) {
 			t.Errorf("a role source printed %q", printable(got))
 		}
 	}
+	// A storage read's source (ADR 0024 M3b.10) prints its own kind alone.
+	read, err := storageReadSource(dir, meta)
+	if err != nil {
+		t.Fatalf("storageReadSource: %s", printable(err.Error()))
+	}
+	for _, got := range []string{fmt.Sprint(read), fmt.Sprintf("%#v", read), read.String()} {
+		if got != "role source (storage read)" {
+			t.Errorf("a storage read's source printed %q", printable(got))
+		}
+	}
 	type holder struct{ s roleSource }
 	raw := map[string]string{}
 	for _, verb := range []string{"%p"} {
@@ -458,6 +470,18 @@ func TestTheZeroRoleSourceNamesNoIdentity(t *testing.T) {
 	_, err := src.tokens()
 	if err == nil || kindOf(classified(err)) != kindInternal || strings.Contains(err.Error(), string(os.PathSeparator)) {
 		t.Errorf("the zero role source resolved to %s; want a refusal, internal, naming no path", m3b9dSaid(err))
+	}
+	// The storage resolver (ADR 0024 M3b.10) refuses it too, and so does a
+	// kind that names no identity at its gate; the storage read's kind has
+	// its own name.
+	if ts, err := resolveStorageTokens(src); ts != nil || err == nil || kindOf(classified(err)) != kindInternal {
+		t.Errorf("the storage resolver resolved the zero role source to %s; want a refusal, internal, and no token source", m3b9dSaid(err))
+	}
+	if err := roleSourceKind(0).refused("atlas", &config.InstanceMetadata{Name: "atlas"}); err == nil || kindOf(classified(err)) != kindInternal {
+		t.Errorf("a kind that names no identity passed its gate: %s", m3b9dSaid(err))
+	}
+	if got := sourceStorageRead.String(); got != "storage read" {
+		t.Errorf("the storage read's kind is named %q", got)
 	}
 	var opens atomic.Int64
 	provider := fmt.Sprintf("m3b9a-zero-%d", providerSeq.Add(1))

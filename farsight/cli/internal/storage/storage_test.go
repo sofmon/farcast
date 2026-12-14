@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +148,12 @@ func (f *fakeProvider) GetStream(ctx context.Context, bucket, name string, offse
 	return io.NopCloser(strings.NewReader(string(data))), nil
 }
 
+// registerSeq keeps every name registerFake, registerProvider and the tests
+// that register their own provider register unique: datasphere.Register
+// panics on a name it already holds, and a test run again in one process
+// (-count) registers again (Q-3, fix round 1; R2-4, fix round 2).
+var registerSeq atomic.Uint64
+
 // registerFake registers f under a name unique to this test and returns the
 // COMPUTE provider name an instance should record to reach it.
 //
@@ -157,7 +163,7 @@ func (f *fakeProvider) GetStream(ctx context.Context, bucket, name string, offse
 // path reads.
 func registerFake(t *testing.T, f *fakeProvider) string {
 	t.Helper()
-	suffix := strings.ReplaceAll(t.Name(), "/", "-")
+	suffix := fmt.Sprintf("%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), registerSeq.Add(1))
 	storageName := "ds-fake-" + suffix
 	computeName := "compute-fake-" + suffix
 	datasphere.Register(storageName, func(datasphere.Config) (datasphere.Provider, error) { return f, nil })
@@ -177,7 +183,7 @@ func installerWriter() *config.Identity {
 func recordInstance(t *testing.T, dir config.Dir, name, provider string, store *config.Storage) {
 	t.Helper()
 	if err := dir.CreateInstance(name); err != nil {
-		t.Fatalf("CreateInstance: %v", err)
+		t.Fatalf("CreateInstance: %s", pathless(err))
 	}
 	meta := &config.InstanceMetadata{
 		Name:     name,
@@ -190,84 +196,17 @@ func recordInstance(t *testing.T, dir config.Dir, name, provider string, store *
 		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
-		t.Fatalf("SaveInstanceMetadata: %v", err)
+		t.Fatalf("SaveInstanceMetadata: %s", pathless(err))
 	}
 	if err := dir.SaveInstanceCredentials(name, &config.InstanceCredentials{Provider: provider, ServiceAccountKey: standInKey}); err != nil {
-		t.Fatalf("SaveInstanceCredentials: %v", err)
+		t.Fatalf("SaveInstanceCredentials: %s", pathless(err))
 	}
 }
 
-// standInKey is recordInstance's installer key: not blank, which
-// config.LoadInstanceCredentials refuses, and not a key; the fakes never
-// read it.
+// standInKey is recordInstance's installer key: not blank, and not a key.
+// Since ADR 0024 M3b.10 Open reads no credentials.yaml, and it sits beside
+// the record so that a read of it would show.
 const standInKey = `{"type":"service_account","note":"a stand-in; no test parses it"}`
-
-// ADR 0024 M3b.2: an instance whose credentials.yaml holds a blank key, or
-// one of white space, is refused before any provider opens, with
-// config.ErrNoServiceAccountKey under Open's own "load credentials for"
-// words, so the adapter never reads an empty credential as "use Application
-// Default Credentials".
-func TestOpenRefusesABlankInstallerKey(t *testing.T) {
-	for _, row := range []struct{ name, key string }{{"blank", ""}, {"white space", " \n\t"}} {
-		t.Run(row.name, func(t *testing.T) {
-			dir := newTestDir(t)
-			opened := 0
-			suffix := strings.ReplaceAll(t.Name(), "/", "-")
-			storageName, computeName := "ds-blank-key-"+suffix, "compute-blank-key-"+suffix
-			datasphere.Register(storageName, func(datasphere.Config) (datasphere.Provider, error) {
-				opened++
-				return newFakeProvider(dir, "prod"), nil
-			})
-			storageProviders[computeName] = storageName
-			t.Cleanup(func() { delete(storageProviders, computeName) })
-			recordInstance(t, dir, "prod", computeName, nil)
-			if err := dir.SaveInstanceCredentials("prod", &config.InstanceCredentials{Provider: computeName, ServiceAccountKey: row.key}); err != nil {
-				t.Fatal(err)
-			}
-			session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
-			if session != nil || !errors.Is(err, config.ErrNoServiceAccountKey) || !strings.HasPrefix(err.Error(), `load credentials for "prod": `) {
-				t.Errorf("Open = %v, %v; want the blank key refused under Open's words", session != nil, err)
-			}
-			if opened != 0 {
-				t.Errorf("the provider was opened %d times with no key", opened)
-			}
-			if s := loadStorage(t, dir, "prod"); s != nil {
-				t.Errorf("a refused Open recorded storage: %+v", s)
-			}
-		})
-	}
-}
-
-// ADR 0024 M3b.2 (the fix round's S3): a credentials.yaml that does not
-// parse is refused before any provider opens, under Open's own "load
-// credentials for" words, quoting no byte of the file: the YAML library's
-// text would quote the lines around the fault, which hold the installer's
-// private key.
-func TestOpenQuotesNoKeyOfACredentialsFileThatDoesNotParse(t *testing.T) {
-	const secret = "MIIEvSECRETSECRET"
-	dir := newTestDir(t)
-	opened := 0
-	storageName, computeName := "ds-parse-fault", "compute-parse-fault"
-	datasphere.Register(storageName, func(datasphere.Config) (datasphere.Provider, error) {
-		opened++
-		return newFakeProvider(dir, "prod"), nil
-	})
-	storageProviders[computeName] = storageName
-	t.Cleanup(func() { delete(storageProviders, computeName) })
-	recordInstance(t, dir, "prod", computeName, nil)
-	body := "provider: " + computeName + "\nservice_account_key: |\n  {\"private_key\": \"-----BEGIN PRIVATE KEY-----\\n" + secret + "\"}\n bad: [\n"
-	if err := os.WriteFile(filepath.Join(dir.InstancePath("prod"), "credentials.yaml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
-	if session != nil || err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "PRIVATE") ||
-		!strings.HasPrefix(err.Error(), `load credentials for "prod": parse `) {
-		t.Errorf("Open = %v, %v; want the fault refused, quoting none of the file", session != nil, err)
-	}
-	if opened != 0 {
-		t.Errorf("the provider was opened %d times", opened)
-	}
-}
 
 // newTestDir returns a config dir inside a fresh temp dir (not the 0755 temp
 // dir itself, so Ensure creates it 0700).
@@ -291,7 +230,7 @@ func loadStorage(t *testing.T, dir config.Dir, name string) *config.Storage {
 	t.Helper()
 	meta, err := dir.LoadInstanceMetadata(name)
 	if err != nil {
-		t.Fatalf("LoadInstanceMetadata: %v", err)
+		t.Fatalf("LoadInstanceMetadata: %s", pathless(err))
 	}
 	return meta.Storage
 }
@@ -309,9 +248,9 @@ func TestEnsureRecordsTheBucketNameBeforeCreatingIt(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Open: %s", pathless(err))
 	}
 	if len(f.ensured) != 1 {
 		t.Fatalf("EnsureBucket called %d times, want 1", len(f.ensured))
@@ -330,7 +269,7 @@ func TestEnsureRecordsTheBucketNameBeforeCreatingIt(t *testing.T) {
 	if !recorded.CreatedAt.IsZero() {
 		t.Errorf("created_at = %v at create time, want zero — the bucket did not exist yet", recorded.CreatedAt)
 	}
-	if recorded.Provider != "ds-fake-"+t.Name() {
+	if want := storageProviders[provider]; want == "" || recorded.Provider != want {
 		t.Errorf("recorded storage provider = %q, want the storage provider the ensure used", recorded.Provider)
 	}
 
@@ -355,7 +294,7 @@ func TestEnsureKeepsTheRecordWhenTheCreateFails(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err == nil {
 		t.Fatal("Open should fail when the create fails")
 	}
@@ -385,9 +324,9 @@ func TestEnsureMintsANewNameOnErrNotOwnedBeforeTheBucketExists(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Open: %s", pathless(err))
 	}
 	if len(f.ensured) != 3 {
 		t.Fatalf("EnsureBucket called %d times, want 3 (two refusals, then the one that took)", len(f.ensured))
@@ -425,15 +364,15 @@ func TestEnsureBoundsTheMintRetryLoop(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err == nil {
 		t.Fatal("Open should fail once the attempts are exhausted")
 	}
 	if !errors.Is(err, datasphere.ErrNotOwned) {
-		t.Errorf("err = %v, want it to carry ErrNotOwned", err)
+		t.Errorf("err = %s, want it to carry ErrNotOwned", pathless(err))
 	}
 	if !strings.Contains(err.Error(), "3 attempts") {
-		t.Errorf("err = %v, want it to say how many attempts were made", err)
+		t.Errorf("err = %s, want it to say how many attempts were made", pathless(err))
 	}
 	if len(f.ensured) != maxMintAttempts {
 		t.Errorf("EnsureBucket called %d times, want the bound of %d", len(f.ensured), maxMintAttempts)
@@ -458,19 +397,23 @@ func TestEnsureRefusesToMintPastErrNotOwnedOnceTheBucketHasHeldData(t *testing.T
 	provider := registerFake(t, f)
 	recorded := ensuredBucket("farcast-prod-0badc0de", "")
 	recordInstance(t, dir, "prod", provider, recorded)
+	// This machine holds the keyring: since the operator's decision D8 (fix
+	// round 9) an open of a created bucket with none here is refused before
+	// the ensure (KeyringNotHereError).
+	mintKeyring(t, dir, "prod")
 
-	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err == nil {
 		t.Fatal("Open must fail rather than mint a replacement bucket")
 	}
 	if !errors.Is(err, datasphere.ErrNotOwned) {
-		t.Errorf("err = %v, want it to carry ErrNotOwned", err)
+		t.Errorf("err = %s, want it to carry ErrNotOwned", pathless(err))
 	}
 	if !strings.Contains(err.Error(), "farcast-prod-0badc0de") {
-		t.Errorf("err = %v, must name the bucket the operator has to go and look at", err)
+		t.Errorf("err = %s, must name the bucket the operator has to go and look at", pathless(err))
 	}
 	if !strings.Contains(err.Error(), "Inspect it") {
-		t.Errorf("err = %v, must tell the operator to inspect the bucket before anything else", err)
+		t.Errorf("err = %s, must tell the operator to inspect the bucket before anything else", pathless(err))
 	}
 
 	if len(f.ensured) != 1 {
@@ -496,7 +439,7 @@ func TestEnsureConvergesAfterAPlainFailure(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	if _, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true}); err == nil {
+	if _, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}}); err == nil {
 		t.Fatal("the first Open should fail")
 	}
 	first := loadStorage(t, dir, "prod")
@@ -505,9 +448,9 @@ func TestEnsureConvergesAfterAPlainFailure(t *testing.T) {
 	}
 
 	// Re-run: the fake's error list is spent, so the same name now takes.
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("re-run: %v", err)
+		t.Fatalf("re-run: %s", pathless(err))
 	}
 	if len(f.ensured) != 2 {
 		t.Fatalf("EnsureBucket called %d times over two runs, want 2", len(f.ensured))
@@ -525,27 +468,38 @@ func TestEnsureConvergesAfterAPlainFailure(t *testing.T) {
 
 // The recorded bucket is proved to be this instance's before any Store exists
 // to write through it, so tampered local metadata cannot point writes at a
-// stranger's bucket.
+// stranger's bucket. The bucket is recorded without its CreatedAt, so the
+// writer's mint makes the keyring: since the operator's decision D8 (fix
+// round 9) a mint makes none for a bucket that was created
+// (KeyringNotHereError). Since D9 (fix round 10) it makes it before
+// anything is sent, so the refused bucket leaves the keyring here, and the
+// error, a *CreatedThenFailedError, says the call minted it.
 func TestOpenValidatesTheRecordedBucketBeforeBuildingAStore(t *testing.T) {
 	dir := newTestDir(t)
 	f := newFakeProvider(dir, "prod")
 	f.validateErr = fmt.Errorf("%w: bucket belongs to someone else", datasphere.ErrNotOwned)
 	provider := registerFake(t, f)
-	recordInstance(t, dir, "prod", provider, ensuredBucket("farcast-prod-0badc0de", ""))
+	intent := ensuredBucket("farcast-prod-0badc0de", "")
+	intent.CreatedAt = time.Time{}
+	recordInstance(t, dir, "prod", provider, intent)
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err == nil {
 		t.Fatalf("Open must fail when the recorded bucket does not validate; got %+v", session)
 	}
 	if !strings.Contains(err.Error(), "did not validate") {
-		t.Errorf("err = %v, want a validation failure", err)
+		t.Errorf("err = %s, want a validation failure", pathless(err))
 	}
 	if len(f.validated) != 1 || f.validated[0].Instance != "prod" {
 		t.Errorf("validated = %+v, want one check carrying the instance from the local record", f.validated)
 	}
-	// The keyring is created after validation, so a refused bucket leaves none.
-	if exists, _ := dir.InstanceKeyringExists("prod"); exists {
-		t.Error("no keyring should be minted for a bucket that did not validate")
+	// The keyring is created before anything is sent (D9), so a refused
+	// bucket leaves it, and the error says so.
+	if exists, _ := dir.InstanceKeyringExists("prod"); !exists {
+		t.Error("the keyring the mint made before anything was sent is gone")
+	}
+	if failed, ok := errors.AsType[*CreatedThenFailedError](err); !ok || !failed.KeyringMinted {
+		t.Errorf("err = %s, want a *CreatedThenFailedError saying the keyring was minted", pathless(err))
 	}
 }
 
@@ -560,9 +514,9 @@ func TestOpenWithoutMintCreatesNothing(t *testing.T) {
 		provider := registerFake(t, f)
 		recordInstance(t, dir, "prod", provider, nil)
 
-		_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod"})
+		_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Role: RoleRead, Tokens: standInTokens{}})
 		if err == nil || !strings.Contains(err.Error(), "no storage yet") {
-			t.Fatalf("err = %v, want a refusal naming the missing storage", err)
+			t.Fatalf("err = %s, want a refusal naming the missing storage", pathless(err))
 		}
 		if len(f.ensured) != 0 {
 			t.Errorf("EnsureBucket called %d times, want 0", len(f.ensured))
@@ -581,9 +535,13 @@ func TestOpenWithoutMintCreatesNothing(t *testing.T) {
 		provider := registerFake(t, f)
 		recordInstance(t, dir, "prod", provider, ensuredBucket("farcast-prod-0badc0de", ""))
 
-		_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod"})
-		if err == nil || !strings.Contains(err.Error(), "no storage keyring yet") {
-			t.Fatalf("err = %v, want a refusal naming the missing keyring", err)
+		// Since the operator's decision D8 (fix round 9) the refusal of a
+		// bucket that was created is KeyringNotHereError, which names the
+		// import; a bucket recorded without CreatedAt keeps the old words
+		// (TestOpenReadOfABucketNeverConfirmedKeepsItsWords).
+		_, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Role: RoleRead, Tokens: standInTokens{}})
+		if _, notHere := errors.AsType[*KeyringNotHereError](err); !notHere {
+			t.Fatalf("err = %s, want a refusal naming the missing keyring", pathless(err))
 		}
 		if exists, _ := dir.InstanceKeyringExists("prod"); exists {
 			t.Error("the keyring must not be created by a command that only reads")
@@ -606,9 +564,9 @@ func TestOpenWithoutKeyringGivesAProviderAndNoStore(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, ensuredBucket("farcast-prod-0badc0de", ""))
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", WithoutKeyring: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", WithoutKeyring: true, Role: RoleRead, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Open: %s", pathless(err))
 	}
 	if session.Provider == nil {
 		t.Error("a keyringless session must still carry the provider — that is what counts the bytes being billed")
@@ -638,9 +596,9 @@ func TestOpenMintsTheKeyringUnderStrictPermissions(t *testing.T) {
 	provider := registerFake(t, f)
 	recordInstance(t, dir, "prod", provider, nil)
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Open: %s", pathless(err))
 	}
 	if !session.KeyringMinted {
 		t.Error("KeyringMinted must be reported so the caller can print the key-loss warning exactly once")
@@ -659,27 +617,27 @@ func TestOpenMintsTheKeyringUnderStrictPermissions(t *testing.T) {
 		t.Fatal("CreateInstanceKeyring must refuse to overwrite an existing keyring")
 	}
 	if !errors.Is(err, fs.ErrExist) {
-		t.Errorf("err = %v, want an already-exists refusal", err)
+		t.Errorf("err = %s, want an already-exists refusal", pathless(err))
 	}
 	before, err := dir.LoadInstanceKeyring("prod")
 	if err != nil {
-		t.Fatalf("LoadInstanceKeyring: %v", err)
+		t.Fatalf("LoadInstanceKeyring: %s", pathless(err))
 	}
 	if _, err := datasphere.ParseKeyring(before); err != nil {
-		t.Errorf("the refused write must leave the keyring intact: %v", err)
+		t.Errorf("the refused write must leave the keyring intact: %s", pathless(err))
 	}
 
 	// A second Open loads what is there rather than minting again.
-	again, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true})
+	again, err := Open(context.Background(), Options{Dir: dir, Instance: "prod", Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("second Open: %v", err)
+		t.Fatalf("second Open: %s", pathless(err))
 	}
 	if again.KeyringMinted {
 		t.Error("the second Open must load the keyring, not mint one")
 	}
 	after, err := dir.LoadInstanceKeyring("prod")
 	if err != nil {
-		t.Fatalf("LoadInstanceKeyring: %v", err)
+		t.Fatalf("LoadInstanceKeyring: %s", pathless(err))
 	}
 	if string(before) != string(after) {
 		t.Error("an Open that loads an existing keyring must not rewrite it")
@@ -690,10 +648,10 @@ func assertPerm(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatalf("stat %s: %v", path, err)
+		t.Fatalf("stat %s: %s", filepath.Base(path), pathless(err))
 	}
 	if got := info.Mode().Perm(); got != want {
-		t.Errorf("%s perm = %#o, want %#o", path, got, want)
+		t.Errorf("%s perm = %#o, want %#o", filepath.Base(path), got, want)
 	}
 }
 
@@ -704,14 +662,14 @@ func assertPerm(t *testing.T, path string, want os.FileMode) {
 func TestAnEmptyBucketNameCountsAsNoStorage(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	if err := os.Chmod(string(dir), 0o700); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	const name = "prod"
 	if err := dir.CreateInstance(name); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	provider := newFakeProvider(dir, name)
-	providerName := "ds-halfwritten-" + t.Name()
+	providerName := fmt.Sprintf("ds-halfwritten-%s-%d", t.Name(), registerSeq.Add(1))
 	datasphere.Register(providerName, func(datasphere.Config) (datasphere.Provider, error) { return provider, nil })
 
 	meta := &config.InstanceMetadata{
@@ -720,22 +678,22 @@ func TestAnEmptyBucketNameCountsAsNoStorage(t *testing.T) {
 		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	if err := dir.SaveInstanceCredentials(name, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: name, Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: name, Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open with Mint did not converge a half-written record: %v", err)
+		t.Fatalf("Open with Mint did not converge a half-written record: %s", pathless(err))
 	}
 	if session.Bucket == "" {
 		t.Fatal("the session carries an empty bucket name")
 	}
 	got, err := dir.LoadInstanceMetadata(name)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	if got.Storage.Bucket == "" {
 		t.Error("the minted bucket was not recorded")
@@ -757,14 +715,14 @@ func TestAnEmptyBucketNameCountsAsNoStorage(t *testing.T) {
 func TestTheApplicationScopeIsMintedWithTheKeyring(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	if err := os.Chmod(string(dir), 0o700); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	const name = "prod"
 	if err := dir.CreateInstance(name); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	provider := newFakeProvider(dir, name)
-	providerName := "ds-scope-at-mint-" + t.Name()
+	providerName := fmt.Sprintf("ds-scope-at-mint-%s-%d", t.Name(), registerSeq.Add(1))
 	datasphere.Register(providerName, func(datasphere.Config) (datasphere.Provider, error) { return provider, nil })
 
 	meta := &config.InstanceMetadata{
@@ -773,15 +731,15 @@ func TestTheApplicationScopeIsMintedWithTheKeyring(t *testing.T) {
 		Identity: installerWriter(),
 	}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	if err := dir.SaveInstanceCredentials(name, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 
-	session, err := Open(context.Background(), Options{Dir: dir, Instance: name, Mint: true})
+	session, err := Open(context.Background(), Options{Dir: dir, Instance: name, Mint: true, Role: RoleWriter, Tokens: standInTokens{}})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Open: %s", pathless(err))
 	}
 	if !session.KeyringMinted {
 		t.Fatal("this test is meant to exercise a freshly minted keyring")
@@ -803,16 +761,16 @@ func TestTheApplicationScopeIsMintedWithTheKeyring(t *testing.T) {
 	// write into its subtree goes to that scope rather than to master.
 	scope, err := datasphere.NewAppScope("apps", "web")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	grown, err := session.Keyring.AddScope(scope)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	session.Keyring = grown
 	store, err := session.StoreFor(scope.Prefix + "hello")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	if store == session.Store {
 		t.Error("a write into an application's own subtree routed to the master key space")
@@ -851,7 +809,7 @@ func (g *grantsProvider) EnsureGrant(_ context.Context, bucket string, roles []s
 // registerFake does, and records each Config its factory is given.
 func registerProvider(t *testing.T, p datasphere.Provider, configs *[]datasphere.Config) string {
 	t.Helper()
-	suffix := strings.ReplaceAll(t.Name(), "/", "-")
+	suffix := fmt.Sprintf("%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), registerSeq.Add(1))
 	storageName := "ds-grants-" + suffix
 	computeName := "compute-grants-" + suffix
 	datasphere.Register(storageName, func(cfg datasphere.Config) (datasphere.Provider, error) {
@@ -863,65 +821,6 @@ func registerProvider(t *testing.T, p datasphere.Provider, configs *[]datasphere
 	return computeName
 }
 
-// TestOpenBucketGrantsUsesTheInstallerKeyAlone: the bucket IAM helper opens
-// the provider with the key it is given, refuses a blank one before any
-// provider is opened (so no Application Default Credentials), and opens no
-// keyring, ensures no bucket and changes no record (design §33, A33-14).
-func TestOpenBucketGrantsUsesTheInstallerKeyAlone(t *testing.T) {
-	dir := newTestDir(t)
-	g := &grantsProvider{fakeProvider: newFakeProvider(dir, "prod")}
-	var configs []datasphere.Config
-	provider := registerProvider(t, g, &configs)
-	store := ensuredBucket("farcast-prod-0badc0de", "")
-	store.Location = "europe-west1"
-	recordInstance(t, dir, "prod", provider, store)
-	meta, err := dir.LoadInstanceMetadata("prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(string(dir), "instances", "prod", "metadata.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, blank := range []string{"", " \n\t"} {
-		if _, err := OpenBucketGrants(meta, blank); err == nil {
-			t.Errorf("a blank key %q opened the provider", blank)
-		}
-	}
-	if len(configs) != 0 {
-		t.Fatalf("a blank key opened the provider %d time(s)", len(configs))
-	}
-
-	grants, err := OpenBucketGrants(meta, `{"type":"service_account"}`)
-	if err != nil {
-		t.Fatalf("OpenBucketGrants: %v", err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("the provider was opened %d times, want once", len(configs))
-	}
-	if c := configs[0]; string(c.Credentials) != `{"type":"service_account"}` || c.Project != "proj-1" || c.Location != "us-central1" {
-		t.Errorf("the provider was opened with %s; want the key, the project and the region", c)
-	}
-	if _, _, _, err := grants.State(context.Background(), "farcast-prod-0badc0de", []string{"r"}, "m", "s"); err != nil {
-		t.Fatal(err)
-	}
-	if want := "Validate farcast-prod-0badc0de prod europe-west1"; len(g.log) == 0 || g.log[0] != want {
-		t.Errorf("the first call is %q, want %q: the bucket's recorded location", g.log, want)
-	}
-
-	if exists, _ := dir.InstanceKeyringExists("prod"); exists {
-		t.Error("OpenBucketGrants made a keyring")
-	}
-	if len(g.ensured) != 0 {
-		t.Errorf("OpenBucketGrants ensured a bucket: %+v", g.ensured)
-	}
-	after, err := os.ReadFile(filepath.Join(string(dir), "instances", "prod", "metadata.yaml"))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Errorf("OpenBucketGrants changed the record (%v)", err)
-	}
-}
-
 // TestOpenBucketGrantsRefusesAProviderWithoutIt: a storage provider that
 // cannot read or change a bucket's IAM is ErrNoBucketGrants.
 func TestOpenBucketGrantsRefusesAProviderWithoutIt(t *testing.T) {
@@ -931,10 +830,10 @@ func TestOpenBucketGrantsRefusesAProviderWithoutIt(t *testing.T) {
 	recordInstance(t, dir, "prod", provider, ensuredBucket("farcast-prod-0badc0de", ""))
 	meta, err := dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
-	if _, err := OpenBucketGrants(meta, `{"type":"service_account"}`); !errors.Is(err, ErrNoBucketGrants) {
-		t.Errorf("OpenBucketGrants = %v, want ErrNoBucketGrants", err)
+	if _, err := OpenBucketGrants(meta, standInTokens{}); !errors.Is(err, ErrNoBucketGrants) {
+		t.Errorf("OpenBucketGrants = %s, want ErrNoBucketGrants", pathless(err))
 	}
 	if len(f.validated) != 0 {
 		t.Errorf("a provider without bucket IAM was asked to validate %+v", f.validated)
@@ -955,22 +854,22 @@ func TestBucketGrantsProveTheLabelsFirst(t *testing.T) {
 	recordInstance(t, dir, "prod", provider, ensuredBucket("farcast-prod-0badc0de", ""))
 	meta, err := dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
-	grants, err := OpenBucketGrants(meta, `{"type":"service_account"}`)
+	grants, err := OpenBucketGrants(meta, standInTokens{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(pathless(err))
 	}
 	ctx := context.Background()
 	roles := []string{"r1", "r2"}
 
 	state, shared, sharedRoles, err := grants.State(ctx, "farcast-prod-0badc0de", roles, "member", "shared")
 	if err != nil || state != datasphere.GrantMissing || shared != datasphere.GrantPresent || !slices.Equal(sharedRoles, []string{"r2"}) {
-		t.Errorf("State = %s, %s, %q, %v", state, shared, sharedRoles, err)
+		t.Errorf("State = %s, %s, %q, %s", state, shared, sharedRoles, pathless(err))
 	}
 	changed, err := grants.Ensure(ctx, "farcast-prod-0badc0de", roles, "member", "shared")
 	if err != nil || !changed {
-		t.Errorf("Ensure = %v, %v", changed, err)
+		t.Errorf("Ensure = %v, %s", changed, pathless(err))
 	}
 	want := []string{
 		"Validate farcast-prod-0badc0de prod us-central1",
@@ -989,10 +888,10 @@ func TestBucketGrantsProveTheLabelsFirst(t *testing.T) {
 	if _, _, _, err := grants.State(ctx, "farcast-other-0badc0de", roles, "member", "shared"); !errors.Is(err, datasphere.ErrNotOwned) ||
 		!errors.Is(err, ErrBucketUnproven) ||
 		err.Error() != `the recorded storage bucket for "prod" did not validate: datasphere: bucket is not this instance's: labelled for another instance` {
-		t.Errorf("State of another instance's bucket = %v; want the validation's refusal", err)
+		t.Errorf("State of another instance's bucket = %s; want the validation's refusal", pathless(err))
 	}
 	if _, err := grants.Ensure(ctx, "farcast-other-0badc0de", roles, "member", "shared"); !errors.Is(err, datasphere.ErrNotOwned) || !errors.Is(err, ErrBucketUnproven) {
-		t.Errorf("Ensure of another instance's bucket = %v; want the validation's refusal", err)
+		t.Errorf("Ensure of another instance's bucket = %s; want the validation's refusal", pathless(err))
 	}
 	if want := []string{"Validate farcast-other-0badc0de prod us-central1", "Validate farcast-other-0badc0de prod us-central1"}; !slices.Equal(g.log, want) {
 		t.Errorf("calls %q, want the validations alone", g.log)

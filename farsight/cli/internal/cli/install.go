@@ -393,9 +393,16 @@ const msgCredentialsEmpty = "--credentials names an empty file: since ADR 0023 M
 // refuses, before the provider is opened or anything is recorded, every key
 // the instance's writer could never open (openCluster's writerCredential): an
 // empty path, as resolveInputs refuses it; a file that is empty or holds only
-// white space; and one that is not a service-account key farcast uses, by the
-// writer's own parse. farcast no longer installs an instance with Application
-// Default Credentials. No refusal holds the file's bytes.
+// white space; one that is not a service-account key farcast uses, by the
+// writer's own parse; and, since ADR 0024 M3b.10, one that kube's key route
+// refuses (kube.CheckServiceAccountKey): an email that is not
+// <id>@<project>.iam.gserviceaccount.com, a token_uri other than Google's
+// and a universe other than googleapis.com. release and every storage and
+// secret command open the installer's key through that route since M3b.10,
+// so an instance installed with such a key could not be torn down by
+// farcast, nor its data copied out, while its cluster billed. farcast no
+// longer installs an instance with Application Default Credentials. No
+// refusal holds the file's bytes.
 func readCredentials(path string) ([]byte, error) {
 	if path == "" {
 		return nil, usagef("%s", msgCredentialsRequired)
@@ -407,11 +414,23 @@ func readCredentials(path string) ([]byte, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, usagef("%s", msgCredentialsEmpty)
 	}
-	if _, err := kube.ParseServiceAccountJSON(data); err != nil {
-		return nil, usagef("--credentials does not hold a key the instance's writer could open, so nothing was created: %v", err)
+	cred, err := kube.ParseServiceAccountJSON(data)
+	if err != nil {
+		return nil, usagef(msgCredentialsUnusable, err)
+	}
+	if err := kube.CheckServiceAccountKey(cred); err != nil {
+		return nil, usagef(msgCredentialsUnusable, err)
 	}
 	return data, nil
 }
+
+// msgCredentialsUnusable is install's refusal of a --credentials file whose
+// key the instance's writer could not open: kube's refusal, which names the
+// field or the part and never its value, then the key a --credentials file
+// must hold, by its shape and never by a value of the file's.
+const msgCredentialsUnusable = "--credentials does not hold a key the instance's writer could open, so nothing was created: %v; " +
+	"it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, with its RSA private key, " +
+	"Google's token endpoint and Google's universe"
 
 // defaultProviderName picks the provider when none is given: the sole
 // registered one, else the GKE default.

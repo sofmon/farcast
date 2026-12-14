@@ -855,6 +855,7 @@ func TestStoreRejectsMalformedKeys(t *testing.T) {
 		{"Write", func(s *Store, key string) error { return s.Write(context.Background(), key, []byte("x")) }},
 		{"Delete", func(s *Store, key string) error { return s.Delete(context.Background(), key) }},
 		{"StoredName", func(s *Store, key string) error { _, err := s.StoredName(key); return err }},
+		{"ValidateKey", func(_ *Store, key string) error { return ValidateKey(key) }},
 	}
 
 	for _, k := range keys {
@@ -870,6 +871,18 @@ func TestStoreRejectsMalformedKeys(t *testing.T) {
 					t.Errorf("%s reached the provider with %q despite a malformed key", m.name, seen)
 				}
 			})
+		}
+	}
+}
+
+// TestValidateKeyIsTheStoresCheck: ValidateKey refuses each key StoredName
+// refuses, in the same words, and accepts each key it accepts.
+func TestValidateKeyIsTheStoresCheck(t *testing.T) {
+	s, _ := newTestStore(t)
+	for _, key := range []string{"users/alice", "a", "app/\x1b[2K\rdocs/q3.csv", "users/alice/", "", "users//alice", "users/\xff\xfe"} {
+		_, stored := s.StoredName(key)
+		if got := ValidateKey(key); fmt.Sprint(got) != fmt.Sprint(stored) {
+			t.Errorf("ValidateKey(%q) = %v; StoredName refused with %v", key, got, stored)
 		}
 	}
 }

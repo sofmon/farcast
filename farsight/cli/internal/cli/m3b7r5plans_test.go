@@ -432,9 +432,10 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 	})
 }
 
-// ADR 0024 M3b.7, Q1, for a plan's Google reads (loadGoogleKey): the
-// installer's key serves a writer on the Google-made-key route alone. On a
-// record whose reader is on the certificate route, granted, and whose
+// ADR 0024 M3b.7, Q1, for a plan's Google reads (the plan's role source,
+// sourcePlan, since M3b.9; loadGoogleKey, which M3b.10 removed, before):
+// the installer's key serves a writer on the Google-made-key route alone.
+// On a record whose reader is on the certificate route, granted, and whose
 // writer is on none, whose writer's entry is left out, or whose writer is
 // on the public-key or the uploaded-key route, kernel deploy's plan (the
 // registry's lookup of the carried image), storage deploy's (the project

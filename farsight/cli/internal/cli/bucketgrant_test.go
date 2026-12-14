@@ -17,6 +17,7 @@ import (
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
@@ -51,6 +52,17 @@ type fakeBucketGrants struct {
 	log *[]string
 	// onEnsure runs as Ensure is called, before it answers.
 	onEnsure func()
+	// sources records the role source each open was handed (ADR 0024
+	// M3b.10): its kind, its consent's kind and its scopes.
+	sources []bucketGrantSource
+}
+
+// bucketGrantSource is the role source one open of the bucket IAM was
+// handed.
+type bucketGrantSource struct {
+	Kind    roleSourceKind
+	Consent devicekey.ConsentKind
+	Scopes  kube.Scopes
 }
 
 // bucketGrantCall is one read or write of the policy: its method, State or
@@ -60,11 +72,13 @@ type bucketGrantCall struct {
 	Roles                          []string
 }
 
-// open is the command's openBucketGrants seam.
-func (f *fakeBucketGrants) open(context.Context, *Env, *config.InstanceMetadata) (bucketGrants, error) {
+// open is the command's openBucketGrants seam. It records the role source
+// it was handed.
+func (f *fakeBucketGrants) open(_ context.Context, _ *Env, _ *config.InstanceMetadata, src roleSource) (bucketGrants, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened++
+	f.sources = append(f.sources, bucketGrantSource{Kind: src.Kind(), Consent: src.Consent().Kind(), Scopes: src.scopes()})
 	if f.openErr != nil {
 		return nil, f.openErr
 	}
@@ -570,9 +584,13 @@ var (
 )
 
 // useLabelledGrants makes the storage provider labelledProviderName answer
-// with a fresh labelledGrants for the rest of the test, and returns it.
-func useLabelledGrants(t *testing.T) *labelledGrants {
+// with a fresh labelledGrants for the rest of the test, and returns it with
+// the journal of the storage token seam's resolutions.
+func useLabelledGrants(t *testing.T) (*labelledGrants, *storageTokenJournal) {
 	t.Helper()
+	// The real bucket IAM opener resolves its role source through the seam
+	// the package's tests refuse (ADR 0024 M3b.10): the stand-in.
+	journal := recordStorageTokens(t)
 	labelledOnce.Do(func() {
 		datasphere.Register(labelledProviderName, func(datasphere.Config) (datasphere.Provider, error) {
 			if p := labelledCurrent.Load(); p != nil {
@@ -584,22 +602,46 @@ func useLabelledGrants(t *testing.T) *labelledGrants {
 	p := &labelledGrants{}
 	labelledCurrent.Store(p)
 	t.Cleanup(func() { labelledCurrent.Store(nil) })
-	return p
+	return p, journal
+}
+
+// grantsOpenedAs fails t unless got is the resolutions want names, in order:
+// "plan" for the plan's source with no consent, "writer" for the writer's
+// with consent, each for Cloud Storage's scopes.
+func grantsOpenedAs(t *testing.T, what string, got []storageResolution, consent devicekey.ConsentKind, want ...string) {
+	t.Helper()
+	ok := len(got) == len(want)
+	for i := 0; ok && i < len(want); i++ {
+		r := got[i]
+		switch want[i] {
+		case "plan":
+			ok = r.Kind == sourcePlan && r.Consent == 0 && r.Scopes == kube.ScopesStorage
+		case "writer":
+			ok = r.Kind == sourceWriter && r.Consent == consent && r.Scopes == kube.ScopesStorage
+		}
+	}
+	if !ok {
+		t.Errorf("%s opened the bucket's IAM as %v; want %v, the plan's with no consent and the writer's with consent %d, each for Cloud Storage's scopes (%d)",
+			what, got, want, consent, kube.ScopesStorage)
+	}
 }
 
 // TestBucketGrantRefusesABucketNotTheInstances (design §33, A33-14,
 // A33-27, mutation 109h): the bucket's labels are proved before its policy
-// is read or written, through the instance's real bucket IAM opener (the
-// installer's key, storage.OpenBucketGrants), here over a storage provider
+// is read or written, through the instance's real bucket IAM opener (its
+// role source resolved, storage.OpenBucketGrants), here over a storage provider
 // of this test's. A recorded bucket whose labels name another instance is
 // refused at the plan, internal, its policy never read; one whose labels
 // change after the comparison is refused at the policy write, internal,
 // naming what was written before, its policy never written, and nothing
-// after the keyholder's account applied.
+// after the keyholder's account applied. Each plan opens the bucket's IAM
+// as the plan's source, with no consent, and the policy write as the
+// writer's, with --confirm's consent, each for Cloud Storage's scopes (C-1,
+// ADR 0024 M3b.10 fix round 1).
 func TestBucketGrantRefusesABucketNotTheInstances(t *testing.T) {
 	labelled := func(m *config.InstanceMetadata) { m.Storage.Provider = labelledProviderName }
 	t.Run("at the plan", func(t *testing.T) {
-		p := useLabelledGrants(t)
+		p, journal := useLabelledGrants(t)
 		p.notOwned = true
 		r := newStorageRig(t, labelled)
 		r.openGrants = openInstanceBucketGrants
@@ -611,9 +653,10 @@ func TestBucketGrantRefusesABucketNotTheInstances(t *testing.T) {
 		if validated, reads, writes := p.counts(); validated != 1 || reads+writes != 0 {
 			t.Errorf("validated %d times, read the policy %d and wrote it %d; want the labels alone", validated, reads, writes)
 		}
+		grantsOpenedAs(t, "--plan", journal.Resolutions(), 0, "plan")
 	})
 	t.Run("at the policy write", func(t *testing.T) {
-		p := useLabelledGrants(t)
+		p, journal := useLabelledGrants(t)
 		r := newStorageRig(t, labelled)
 		r.openGrants = openInstanceBucketGrants
 		doc := r.plan(t, "--grant-bucket")
@@ -628,6 +671,7 @@ func TestBucketGrantRefusesABucketNotTheInstances(t *testing.T) {
 			t.Errorf("read the policy %d times and wrote it %d; want the two plans' reads, and no write", reads, writes)
 		}
 		r.accountOnly(t)
+		grantsOpenedAs(t, "--plan, then --confirm", journal.Resolutions(), devicekey.ConsentConfirmed, "plan", "plan", "writer")
 	})
 }
 

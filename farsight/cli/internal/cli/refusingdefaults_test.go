@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
+	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/image"
@@ -15,10 +17,11 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// Twelve seams refuse in the package's tests when a test leaves them unset (ADR
-// 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
+// Fifteen seams refuse in the package's tests when a test leaves them unset
+// (ADR 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
 // deployer, and, since M2.8, of build and run, which read the push grant
-// with it (design §33, A33-22); the image builder of the deployer commands,
+// with it (design §33, A33-22), and, since ADR 0024 M3b.10, of release,
+// which opens planck as the writer; the image builder of the deployer commands,
 // run and build; connect's dial of the carrier; the deployer's search for a
 // farcast checkout and its question to that checkout's Go, which runs `go
 // env` from PATH; the reader a plan reads the cluster as (openReaderDefault,
@@ -39,15 +42,24 @@ import (
 // federation its credentials exchange through (newFederation), Google's
 // hosts by default; neither is reached on a fallback route. And since ADR
 // 0024 M3b.9, toolchain's builder (mirrorBuilderDefault), when its provider
-// opener became the deployer's default too. Their defaults refuse here, as defaultPinStore's does
-// (storagepin_test.go), so no test reaches a real provider, registry,
-// carrier, cluster, bucket, bucket policy, keyholder, identity store or
-// Google's STS, runs this machine's Go, or binds
+// opener became the deployer's default too; and since ADR 0024 M3b.10 the
+// resolver of every storage open's role source (storageTokensDefault), which
+// would parse a fixture's key, and the opener of this process's controlling
+// terminal (controllingTerminalDefault), which secret set asks its question
+// on. The fifteen are openProviderDefault, newBuilderDefault,
+// mirrorBuilderDefault, connectDialDefault, findSourceDefault,
+// findToolchainDefault, openReaderDefault, ensureStorageDefault,
+// openBucketGrantsDefault, openKeyholderDefault, identityOpener,
+// newFederation, gitCredentialWriterDefault, storageTokensDefault and
+// controllingTerminalDefault. Their defaults refuse here, as
+// defaultPinStore's does (storagepin_test.go), so no test reaches a real
+// provider, registry, carrier, cluster, bucket, bucket policy, keyholder,
+// identity store, Google's STS or terminal, runs this machine's Go, or binds
 // the checkout it runs in, through these by forgetting a fake; a test that
 // drives a command past one sets the seam to a fake of its own, or, through
 // the router, takes fakeDeployDefaults. Other seams keep their real
 // defaults, and some commands open a provider, storage or a tunnel directly,
-// so this guard is no wider than the twelve.
+// so this guard is no wider than the fifteen.
 
 // errRefusingDefault is what a default seam answers in a test.
 var errRefusingDefault = errors.New("test: a seam was left at its default, which no test may reach; set it to a fake")
@@ -66,10 +78,12 @@ func init() {
 		return image.Toolchain{}, errRefusingDefault
 	}
 	openReaderDefault = func(clusterRef) (*cluster.Client, error) { return nil, errRefusingDefault }
-	ensureStorageDefault = func(context.Context, *Env, string) error { return errRefusingDefault }
-	openBucketGrantsDefault = func(context.Context, *Env, *config.InstanceMetadata) (bucketGrants, error) {
+	ensureStorageDefault = func(context.Context, *Env, string, roleConsent) error { return errRefusingDefault }
+	openBucketGrantsDefault = func(context.Context, *Env, *config.InstanceMetadata, roleSource) (bucketGrants, error) {
 		return nil, errRefusingDefault
 	}
+	storageTokensDefault = func(roleSource) (datasphere.TokenSource, error) { return nil, errRefusingDefault }
+	controllingTerminalDefault = func() (io.ReadWriteCloser, error) { return nil, errRefusingDefault }
 	openKeyholderDefault = func(context.Context, *Env, string) (sealStateClient, func(), error) {
 		return nil, nil, errRefusingDefault
 	}
@@ -110,7 +124,8 @@ func (refusingBuilder) Mirror(context.Context, string, string, string, string) (
 }
 
 // TestUnsetSeamsRefuseInTests: every command whose provider, builder, dial,
-// checkout, Go, plan reader, storage mint, bucket IAM or keyholder seam is left unset
+// checkout, Go, plan reader, storage mint, bucket IAM, storage token
+// resolver, controlling terminal or keyholder seam is left unset
 // gets the refusing default, never the real one; git-credential's
 // writer, left unset, opens no cluster but a loopback test server's; and the
 // certificate route's identity store and federation (ADR 0024 M3b.7) refuse.
@@ -221,8 +236,12 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	}
 
 	// build's, run's and, since ADR 0024 M3b.9, toolchain's provider
-	// opener, since ADR 0023 M2.8 (A33-22): the deployer's default.
-	for name, open := range map[string]providerOpener{"build": build.openProvider, "run": run.openProvider, "toolchain": tc.openProvider} {
+	// opener, since ADR 0023 M2.8 (A33-22): the deployer's default; and,
+	// since ADR 0024 M3b.10, release's, which opens planck as the writer
+	// after the retyped name or --yes.
+	rel := &releaseCommand{}
+	rel.ensureDefaults()
+	for name, open := range map[string]providerOpener{"build": build.openProvider, "run": run.openProvider, "toolchain": tc.openProvider, "release": rel.openProvider} {
 		if _, err := open(meta, roleSource{}); !errors.Is(err, errRefusingDefault) {
 			t.Errorf("%s's default provider opener = %v, want the refusing default", name, err)
 		}
@@ -233,14 +252,30 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	// it before any cloud is reached; and the keyholder of storage key pin
 	// and storage key rotate, with a context already cancelled, for the
 	// same instance.
-	if err := sd.ensureStorage(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas"); !errors.Is(err, errRefusingDefault) {
+	if err := sd.ensureStorage(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas", roleConsent{}); !errors.Is(err, errRefusingDefault) {
 		t.Errorf("storage deploy's default storage mint = %v, want the refusing default", err)
 	}
 	// storage deploy's bucket IAM (ADR 0023 M2.8, A33-14), for the same
 	// instance in a directory holding no key, so that even the real opener
 	// would refuse it before anything is opened.
-	if g, err := sd.openBucketGrants(cancelled, &Env{ConfigDir: config.Dir(empty)}, meta); !errors.Is(err, errRefusingDefault) || g != nil {
+	if g, err := sd.openBucketGrants(cancelled, &Env{ConfigDir: config.Dir(empty)}, meta, roleSource{}); !errors.Is(err, errRefusingDefault) || g != nil {
 		t.Errorf("storage deploy's default bucket IAM = %v, %v; want the refusing default", g, err)
+	}
+	// Every storage open's resolver of its role source (ADR 0024 M3b.10),
+	// for the zero source, which even the real resolver refuses before
+	// anything is read.
+	if ts, err := storageTokensDefault(roleSource{}); !errors.Is(err, errRefusingDefault) || ts != nil {
+		t.Errorf("the default storage token resolver = %v, %v; want the refusing default", ts, err)
+	}
+	// The controlling terminal secret set asks on (ADR 0024 M3b.10, D2),
+	// and secret set's own, which defaults to it: neither opens /dev/tty.
+	if tty, err := controllingTerminalDefault(); !errors.Is(err, errRefusingDefault) || tty != nil {
+		t.Errorf("the default controlling terminal opened (%v) or refused otherwise (%v); want the refusing default", tty != nil, err)
+	}
+	ss := &secretSetCommand{}
+	ss.ensureDefaults()
+	if tty, err := ss.openTerminal(); !errors.Is(err, errRefusingDefault) || tty != nil {
+		t.Errorf("secret set's default terminal opened (%v) or refused otherwise (%v); want the refusing default", tty != nil, err)
 	}
 	for name, open := range map[string]keyholderOpener{"storage key pin": kp.newKeyholder, "storage key rotate": kr.newKeyholder, "run": run.newKeyholder} {
 		if _, _, err := open(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas"); !errors.Is(err, errRefusingDefault) {

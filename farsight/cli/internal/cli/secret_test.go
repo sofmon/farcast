@@ -70,8 +70,11 @@ func mintAppScopes(t *testing.T, env *Env, namespace string, apps ...string) {
 	replaceKeyring(t, env.ConfigDir, "prod", encoded)
 }
 
+// setSecret runs cmd with --yes, the writer's consent (ADR 0024 M3b.10, D2):
+// the env has no controlling terminal to ask on.
 func setSecret(t *testing.T, env *Env, args []string, cmd *secretSetCommand) error {
 	t.Helper()
+	cmd.assumeYes = true
 	return cmd.Run(context.Background(), env, args)
 }
 
@@ -360,8 +363,11 @@ func TestSecretRequiresANamespacedApplication(t *testing.T) {
 // A scope is minted when the application is deployed. A secret for one that
 // was never deployed would sit under keys nothing holds — readable by the
 // operator, invisible to everyone else, and wrong exactly when relied on.
+// Since ADR 0024 M3b.10 (D2) the scope is read from this machine's keyring
+// before the writer opens, so the refusal mints and records nothing.
 func TestSecretRefusesAnUndeployedApplication(t *testing.T) {
-	env, _, _, _ := secretEnv(t, output.ModeHuman, "hunter2")
+	env, _, _, dir := secretEnv(t, output.ModeHuman, "hunter2")
+	before := treeOf(t, dir.Path())
 	err := setSecret(t, env, []string{"prod", "apps/never-deployed", "TOKEN"}, &secretSetCommand{})
 	if err == nil {
 		t.Fatal("secret set stored a secret for an application with no scope")
@@ -371,6 +377,7 @@ func TestSecretRefusesAnUndeployedApplication(t *testing.T) {
 			t.Errorf("the refusal does not mention %q: %v", want, err)
 		}
 	}
+	sameTree(t, "secret set for an undeployed application", before, treeOf(t, dir.Path()))
 }
 
 // Each application's secrets are inside its own scope, so a listing asks each
@@ -430,4 +437,44 @@ func TestSecretKeyLivesInsideTheApplicationsScope(t *testing.T) {
 	if store == session.Store {
 		t.Error("a secret was written into the master key space")
 	}
+}
+
+// Fix round 9, P4 (the dimension sweep): secret ls, which takes no flag,
+// checks each of its steps on each record of storageReadRecordCells
+// (runStorageReadCells): no operand and three are refused in their words,
+// the rows of storageReadRows in each record cell, and, with prod's
+// keyring here and with a bucket recorded without CreatedAt, a malformed
+// application and an application with no scope are refused in their words
+// after the read, and the listing of a keyring with no application scope
+// reports no secrets.
+func TestSecretLsChecksItsStepsInEveryRecord(t *testing.T) {
+	const count = "secret ls takes an instance and an optional <namespace>/<application>"
+	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
+		return func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome { return o }
+	}
+	all := func(storageReadCell) bool { return true }
+	read := func(c storageReadCell) bool {
+		return c.name == "prod as it is" || c.name == "a bucket recorded without CreatedAt"
+	}
+	here := func(t *testing.T, dir config.Dir) { fixtureKeyringHere(t, dir, "prod") }
+	rows := []storageReadRow{
+		{name: "no operand", want: same(m3b10cUsage(count)), in: all},
+		{name: "three operands", args: []string{"prod", "apps/api", "extra"}, want: same(m3b10cUsage(count)), in: all},
+	}
+	rows = append(rows, storageReadRows([]string{"prod"})...)
+	rows = append(rows,
+		storageReadRow{name: "a malformed application", args: []string{"prod", "badref"}, prepare: here, reads: 1,
+			want: same(m3b10cUsage(`name the application as <namespace>/<application> (for example "my-platform/api"), not "badref"`)), in: read},
+		storageReadRow{name: "an application with no scope", args: []string{"prod", "apps/nope"}, prepare: here, reads: 1,
+			want: same(m3b10cRefusal("instance \"prod\" has no storage scope for apps/nope, so it has nowhere to keep a secret.\n"+
+				"A scope is minted when the application is deployed: run 'farcast run prod <repository>' first.", kindInternal, 1)), in: read},
+		storageReadRow{name: "no secrets", args: []string{"prod"}, prepare: here, reads: 1,
+			want: func(_ *testing.T, _ config.Dir, _ storageReadCell, json bool) m3b10cOutcome {
+				if json {
+					return m3b10cOutcome{stdout: `{"instance":"prod","secrets":[]}` + "\n"}
+				}
+				return m3b10cOutcome{stdout: "no secrets\n"}
+			}, in: read})
+	cells := append([]storageReadCell{{name: "prod as it is"}}, storageReadRecordCells()...)
+	runStorageReadCells(t, rows, cells, func(t *testing.T, flags []string) Command { return withFlags(t, &secretLsCommand{}, flags...) })
 }

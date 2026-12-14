@@ -62,7 +62,7 @@ Since [ADR 0023](../adr/0023-one-download-farcast.md) M2.7, `farcast` starts no 
     (cd <the walk directory> && env -i HOME="$HOME" TMPDIR="$TMPDIR" INSTANCE=<name> PROJECT=<the project id> \
       FARCAST_CONFIG_HOME="$PWD/config" PATH="$PWD/bin:/usr/bin:/bin" zsh -f ./step.zsh </dev/null)
     ```
-    Stdin is `/dev/null` unless a line pipes into a command. The name and the project id are typed by value and never recorded. farcast counts `/dev/null` as a terminal, since it is a character device (`isTerminal`) [read], so a line that would ask a question reads end of input and stops. Every agent line here passes `--yes` or `--confirm`, or asks nothing. *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: but for W4.11's mirroring run, which asks since M3b.9, and so takes `--yes` on a re-walk (W4.11's note).)*
+    Stdin is `/dev/null` unless a line pipes into a command. The name and the project id are typed by value and never recorded. farcast counts `/dev/null` as a terminal, since it is a character device (`isTerminal`) [read], so a line that would ask a question reads end of input and stops. Every agent line here passes `--yes` or `--confirm`, or asks nothing. *(2026-12-06, ADR 0024's M3b.9, built offline, not walked: but for W4.11's mirroring run, which asks since M3b.9, and so takes `--yes` on a re-walk (W4.11's note).)* *(2026-12-14, ADR 0024's M3b.10, built offline, not walked: W4.9's upload and W4.13's `secret set` are exceptions too: they ask since M3b.10, and so take `--yes` on a re-walk (their notes).)*
   - Every farcast line writes its stdout and stderr to the step's own files and echoes its exit: `> <step>.out 2> <step>.err; echo "exit $?"`. Never `2>&1 >/dev/null |`, which zsh's MULTIOS still pipes.
   - The agent prints only exits, kinds, counts and states, through `walk.zsh`'s helpers (WP.2).
   - Every `-o json` document is one line (`output.Printer`) [read]. So a count is `grep -o … | sort | uniq -c` or `grep -o … | wc -l`, never `grep -c` on a JSON document.
@@ -392,7 +392,7 @@ farcast storage cp "${INSTANCE}:walk/a.bin" w-a.back > w4-9b.out 2> w4-9b.err; e
 cmp -s w-a.bin w-a.back && echo same
 ```
 - **Record:** the exits, and `same`, yes or no.
-- **What it shows:** `storage cp` runs on this Mac with the installer's key and the local keyring (`storage.go`'s group comment) [read]. So it shows the installer's path. The keyholder's path under the uid is W4.13's `present`.
+- **What it shows:** `storage cp` runs on this Mac with the installer's key and the local keyring (`storage.go`'s group comment) [read]. So it shows the installer's path. The keyholder's path under the uid is W4.13's `present`. *(2026-12-14, ADR 0024's M3b.10, built offline, not walked: the upload is now the instance's writer's, opened only after its consent, and asks first, naming how many files and bytes go where; from the agent's subshell, whose stdin is `/dev/null`, which farcast counts as a terminal (the conventions above), it reads end of input at the question and stops, exit 1, on `input closed`, with nothing opened or uploaded [read], so a re-walk passes `--yes`, the writer's consent. Where stdin is not a terminal, or under `--output json`, it is refused instead, a usage error, exit 2, "'farcast storage cp' needs a terminal to confirm an upload, or --yes". The download needs neither, and still reads with the installer's key.)*
 
 **W4.10, (c): the grant read back.**
 - **[U], agent:**
@@ -465,7 +465,7 @@ cmp -s w-a.bin w-a.back && echo same
   farcast -o json run "$INSTANCE" <the public repository> --manifest manifest/examples/sdk-demo/farcast --yes > w4-13.json 2> w4-13.err; echo "exit $?"; apps w4-13.json
   ```
   **Expect** F printed, exit 0; its `--confirm` refused, exit 1, `credential_missing`, with nothing applied; then the `--yes` run. Its review goes to stderr, with no push commands while the grant is present [inf].
-- **Then, agent:** `head -c 24 /dev/urandom | base64 | farcast secret set "$INSTANCE" sdk-demo/alpha DB_PASSWORD > w4-13s.out 2> w4-13s.err; echo "exit $?"`. The value is never kept.
+- **Then, agent:** `head -c 24 /dev/urandom | base64 | farcast secret set "$INSTANCE" sdk-demo/alpha DB_PASSWORD > w4-13s.out 2> w4-13s.err; echo "exit $?"`. The value is never kept. *(2026-12-14, ADR 0024's M3b.10, built offline, not walked: `secret set` now asks on the controlling terminal, never on stdin, which here carries the value; with no controlling terminal, as in the agent's subshell [inf], it is refused before anything is written, a usage error, exit 2, "'farcast secret set' asks on the controlling terminal, never on stdin, which may carry the value; with no controlling terminal, or with --output json, pass --yes". A re-walk adds `--yes`, the writer's consent.)*
 - **Alpha's state,** a minute later, counted:
   - [U], agent: `farcast logs "$INSTANCE" alpha --namespace sdk-demo --tail 40 > w4-13.log 2> w4-13l.err; echo "exit $?"; grep -o '"state":"[a-z-]*"' w4-13.log | sort | uniq -c`;
   - [B], operator, Cloud Shell: `kubectl -n sdk-demo logs deploy/alpha --tail=40 | grep -o '"state":"[a-z-]*"' | sort | uniq -c`.

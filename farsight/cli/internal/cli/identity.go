@@ -329,14 +329,21 @@ func readerRouteRefused(name string, meta *config.InstanceMetadata) error {
 // fixture or a hand edit until M3b.14, and the steps at which each of those
 // commands works with the writer on the certificate route rewrite those
 // paths and key their remedies on the route: M3b.8 for the cluster alone,
-// M3b.10 for storage's, secrets' and release's, and M3b.11 for the deploys,
-// whose plans read Google as the reader. toolchain works there from M3b.9,
-// its Google calls being the writer's alone, and its remedy for a record
+// and M3b.11 for the deploys, whose plans read Google as the reader.
+// toolchain works there from M3b.9, its Google calls being the writer's
+// alone. Storage's and secrets' writes and release work there from M3b.10
+// as the writer, after consent (storage cp's upload, secret set, and
+// release of a record that names no bucket), and their reads made before
+// consent from M3b.11, as the reader (storage rm's, secret rm's and
+// storage key rekey's, and release's gate on a record that names a
+// bucket). The remedies that name those commands are not keyed on the
+// route either (ADR 0024 M3b.10, departure 18): toolchain's for a record
 // that names no registry (registryRemedy), which build's and run's share,
-// is not keyed on the route either: it names the deploys that create the
-// registry, which are refused there until M3b.11, and no certificate-route
-// record exists before M3b.14, by which time M3b.11 has opened those
-// deploys there.
+// names the deploys that create the registry, and the remedies naming
+// release, storage key rekey and the keeper's rotate-with-rekey name
+// commands whose reads are refused there until M3b.11; no
+// certificate-route record exists before M3b.14, by which time M3b.11 has
+// opened those deploys and reads there.
 func writerOpensHere(meta *config.InstanceMetadata) bool {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey, config.RouteCertificate:
@@ -484,8 +491,10 @@ func writerKeyHere(dir config.Dir, name string, meta *config.InstanceMetadata) e
 // appended to the reader flow's remedies writerOpensHere lists, each of
 // which names a command that opens the writer for the cluster alone; a
 // writer workflow's command that also calls Google works on the certificate
-// route from its own step (toolchain from M3b.9; storage, secrets and
-// release from M3b.10; the deploys, whose plans read Google, from M3b.11),
+// route from its own step (toolchain from M3b.9; storage's and secrets'
+// writes and release from M3b.10, as the writer after consent, and their
+// reads made before consent, release's gate on a recorded bucket among
+// them, from M3b.11; the deploys, whose plans read Google, from M3b.11),
 // which that step names.
 func writerStep(meta *config.InstanceMetadata) string {
 	switch routeOf(meta, config.RoleWriter) {

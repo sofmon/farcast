@@ -56,11 +56,12 @@ type storageDeployCommand struct {
 	// (ADR 0023 M2.8, design §33, A33-24).
 	grantBucket bool
 
-	// ensureStorage mints the bucket and keyring when the instance has none.
+	// ensureStorage mints the bucket and keyring when the instance has none,
+	// as the instance's writer with the deploy's consent (ADR 0024 M3b.10).
 	// A seam, because whether this command mints at all is the fix for a real
 	// defect and deserves a test that does not need a cloud;
 	// ensureStorageDefault when unset.
-	ensureStorage func(ctx context.Context, env *Env, instance string) error
+	ensureStorage func(ctx context.Context, env *Env, instance string, consent roleConsent) error
 	// newPinStore reaches the key pin; nil reaches the cluster.
 	newPinStore pinStoreOpener
 	// newPlanReader opens what the plan reads the pin, farcast-system's uid
@@ -71,11 +72,13 @@ type storageDeployCommand struct {
 	// on an instance with no reader route after its yes, read through the
 	// pin store and the writer they opened instead (design §7.3).
 	newPlanReader func(clusterRef) (keyholderPlanReader, error)
-	// openBucketGrants opens the instance's bucket IAM with the installer's
-	// key (A33-14): what the plan reads the keyholder's grant through, in
-	// every mode, and what --grant-bucket applies it with.
-	// openBucketGrantsDefault when unset.
-	openBucketGrants func(ctx context.Context, env *Env, meta *config.InstanceMetadata) (bucketGrants, error)
+	// openBucketGrants opens the instance's bucket IAM as the role source
+	// src names (A33-14; ADR 0024 M3b.10): the plan's (storagePlanSource),
+	// which the plan reads the keyholder's grant through, in every mode,
+	// and the writer's (storageWriterSource), with the deploy's consent,
+	// which --grant-bucket applies it with. openBucketGrantsDefault when
+	// unset.
+	openBucketGrants func(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error)
 	// interactive says whether the run can ask this terminal; isInteractive
 	// when unset.
 	interactive func(*Env) bool
@@ -119,28 +122,30 @@ type bucketGrants interface {
 
 // ensureStorageDefault is what storage deploy mints the instance's storage
 // with when its seam is unset: mintStorage, which creates a bucket and a key
-// ring in the cloud. A variable, so the package's tests refuse it, and no
-// test reaches a cloud provider's storage by leaving the seam unset.
+// ring in the cloud, as the instance's writer. A variable, so the package's
+// tests refuse it, and no test reaches a cloud provider's storage by leaving
+// the seam unset.
 var ensureStorageDefault = mintStorage
 
 // openBucketGrantsDefault is what storage deploy opens the bucket's IAM with
-// when its seam is unset: openInstanceBucketGrants, which reaches Google. A
-// variable, so the package's tests refuse it (the tenth refusing seam), and
-// no test reaches a bucket's policy by leaving the seam unset.
+// when its seam is unset: openInstanceBucketGrants, which reaches Google as
+// the role source it is handed. A variable, so the package's tests refuse it
+// (the tenth refusing seam), and no test reaches a bucket's policy by leaving
+// the seam unset.
 var openBucketGrantsDefault = openInstanceBucketGrants
 
-// openInstanceBucketGrants opens the instance's bucket IAM with the
-// installer's key (A33-14): loadInstallerKey, which refuses a blank key (the
-// adapter would refuse it too since ADR 0024 M3b.4, and never reaches
-// Application Default Credentials but under Ambient), then
-// storage.OpenBucketGrants, which opens no keyring and mints nothing. It
-// sends nothing: the adapter resolves its credential on its first call.
-func openInstanceBucketGrants(_ context.Context, env *Env, meta *config.InstanceMetadata) (bucketGrants, error) {
-	creds, err := loadGoogleKey(env.ConfigDir, meta.Name, meta)
+// openInstanceBucketGrants opens the instance's bucket IAM as src (A33-14;
+// ADR 0024 M3b.10): src resolved (storageTokensDefault), whose refusal is
+// returned as it is, then storage.OpenBucketGrants with its token source
+// alone, which opens no keyring and mints nothing. It sends nothing: the
+// adapter asks the source for a token on its first call. A refusal returns
+// a nil bucketGrants, never a nil *storage.Grants inside a non-nil one.
+func openInstanceBucketGrants(_ context.Context, _ *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error) {
+	ts, err := storageTokensDefault(src)
 	if err != nil {
 		return nil, err
 	}
-	g, err := storage.OpenBucketGrants(meta, creds.ServiceAccountKey)
+	g, err := storage.OpenBucketGrants(meta, ts)
 	if err != nil {
 		return nil, err
 	}
@@ -148,9 +153,14 @@ func openInstanceBucketGrants(_ context.Context, env *Env, meta *config.Instance
 }
 
 // mintStorage mints the instance's bucket and, with none on this machine,
-// its keyring, as the first storage command to need them does.
-func mintStorage(ctx context.Context, env *Env, instance string) error {
-	_, err := openSession(ctx, env, instance, true)
+// its keyring, as the first storage command to need them does, as the
+// instance's writer with the deploy's consent (ADR 0024 M3b.10).
+func mintStorage(ctx context.Context, env *Env, instance string, consent roleConsent) error {
+	meta, err := storageRecord(env.ConfigDir, instance)
+	if err != nil {
+		return err
+	}
+	_, err = openStorageWriter(ctx, env, meta, consent, storage.Options{Mint: true})
 	return err
 }
 
@@ -439,8 +449,11 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	// alike, is refused first, before the reader's gate, any question and
 	// anything opened, where the record's writer may not make the plan's
 	// Google calls (googlePlanRefused; on the certificate route until
-	// M3b.11, whose reads are the reader's, and storage's own calls until
-	// M3b.10): no question is asked that its yes could not carry out.
+	// M3b.11, whose reads are the reader's): no question is asked that its
+	// yes could not carry out. Storage's own calls go through role tokens
+	// since M3b.10: the bucket's labels and IAM policy are the plan's
+	// reads (storagePlanSource), and the mint and the grant are the
+	// writer's, after the consent.
 	// --plan and --confirm meet the same refusal at the plan's Google reads,
 	// having read the cluster as the reader.
 	if !planAnswer(mode) {
@@ -706,7 +719,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	// without --yes — exited non-zero having already created a real bucket
 	// and keyring. The Phase 4.4 walk hit exactly that.
 	if p.mintsStorage {
-		if err := c.ensureStorage(ctx, env, name); err != nil {
+		if err := c.ensureStorage(ctx, env, name, consent); err != nil {
 			return fmt.Errorf("create storage for %q: %w", name, err)
 		}
 		fresh, err := env.ConfigDir.LoadInstanceMetadata(name)
@@ -767,7 +780,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 		result = bucketGrantPresent
 	}
 	if p.grant.writes() {
-		changed, err := c.applyBucketGrant(ctx, env, meta, p.grant, bucket, uid, grantText, written, m)
+		changed, err := c.applyBucketGrant(ctx, env, meta, p.grant, bucket, uid, grantText, written, m, consent)
 		if err != nil {
 			return err
 		}
@@ -891,7 +904,9 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 }
 
 // applyBucketGrant is step 3b (A33-26, A33-27): the instance's bucket IAM,
-// opened with the installer's key, and the one policy write that grants the
+// opened as the instance's writer with the deploy's consent (ADR 0024
+// M3b.10; consent, the one the command's writer was opened with, never m,
+// which is answeredIn's), and the one policy write that grants the
 // keyholder's uid principal both roles and removes the shared principal from
 // them, each proved against the bucket's labels first. It reports whether a
 // write was sent and the policy then held the grant, which may be another
@@ -904,13 +919,17 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 // any other refusal of the write leaves the policy unchanged; and a failure
 // before any write was sent says that none was.
 func (c *storageDeployCommand) applyBucketGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata, g bucketGrant,
-	bucket, uid, text string, written []string, m consentMode) (bool, error) {
+	bucket, uid, text string, written []string, m consentMode, consent roleConsent) (bool, error) {
 	clause := writtenSoFar(written, false)
 	member, err := workloadUIDPrincipal(g.number, g.project, uid)
 	if err != nil {
 		return false, withWritten(err, clause)
 	}
-	grants, err := c.openBucketGrants(ctx, env, meta)
+	src, err := storageWriterSource(env.ConfigDir, meta, consent)
+	if err != nil {
+		return false, withWritten(err, clause)
+	}
+	grants, err := c.openBucketGrants(ctx, env, meta, src)
 	if err != nil {
 		return false, withWritten(err, clause)
 	}
@@ -1377,7 +1396,11 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 		if !g.fact.Apply {
 			return g, nil
 		}
-		if _, err := c.openBucketGrants(ctx, env, meta); err != nil {
+		src, err := storagePlanSource(env.ConfigDir, meta)
+		if err != nil {
+			return bucketGrant{}, err
+		}
+		if _, err := c.openBucketGrants(ctx, env, meta, src); err != nil {
 			if errors.Is(err, storage.ErrNoBucketGrants) {
 				g.capable = false
 				return g, nil
@@ -1386,7 +1409,11 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 		}
 		return g, nil
 	}
-	grants, err := c.openBucketGrants(ctx, env, meta)
+	src, err := storagePlanSource(env.ConfigDir, meta)
+	if err != nil {
+		return bucketGrant{}, err
+	}
+	grants, err := c.openBucketGrants(ctx, env, meta, src)
 	switch {
 	case errors.Is(err, storage.ErrNoBucketGrants):
 		return g, nil

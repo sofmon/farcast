@@ -752,6 +752,9 @@ func resolves(t *testing.T, line string) {
 // against the real command tree. Nothing here is a list somebody has to keep
 // in step with the code.
 func TestEveryCommandTheCLIAdvisesExists(t *testing.T) {
+	// The rekey and release runs below open storage, each resolving its role
+	// source through the seam the package's tests refuse (ADR 0024 M3b.10).
+	standInStorageTokens(t)
 	var printed strings.Builder
 
 	// revoke's remedy.
@@ -2890,6 +2893,7 @@ func TestReleaseLeavesAPendingRequestAndSaysSo(t *testing.T) {
 	env, out, _, dir, _ := keeperEnv(t, output.ModeHuman)
 	makeRequest(t, env)
 	prov := registerFake(t, &fakeProvider{})
+	openRegisteredProviders(t)
 	if _, err := dir.UpdateInstanceMetadata("prod", func(m *config.InstanceMetadata) error {
 		m.Provider = prov
 		return nil

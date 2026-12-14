@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1116,5 +1117,323 @@ func TestM3b9cToolchainUsageSaysItAsksFirst(t *testing.T) {
 	c.ensureDefaults()
 	if _, err := c.openProvider(&config.InstanceMetadata{Name: "atlas", Provider: "unregistered-test-provider"}, roleSource{}); !errors.Is(err, errRefusingDefault) {
 		t.Errorf("toolchain's default provider opener = %v; want the package's, which refuses in tests", m3b9dSaid(err))
+	}
+}
+
+// Fix round 8, N4 (the mode sweep): toolchain checks each of its steps
+// before its question in every consent mode, each run's Run called directly
+// on m3b9cRecord's "atlas" (its writer on the Google-made-key route, its
+// registry recorded): in a terminal (setInteractive) whose answer, on
+// stdin, would consent and one whose answer would decline, under --yes, and
+// with neither a terminal nor --yes, in human output and under -o json. No
+// operand and two, a record naming another instance and no identity route,
+// one naming another instance, one naming no registry, a writer on the
+// uploaded-key route, with digests and with a builder given by a tag, and a
+// builder given by a tag are each refused in their words in every mode; the
+// report, with no --builder and no --fetcher, is printed in every mode. A
+// missing credentials.yaml is refused in its words in a terminal and under
+// --yes, and with neither in msgToolchainYes's. In every row nothing else
+// is printed, no byte of the answer is read, no provider is opened, the
+// writer's key is never opened, nothing is mirrored, a tag is resolved once
+// on the row whose builder is given by a tag and on no other, and the
+// configuration directory is as it was.
+func TestM3b9cToolchainChecksItsStepsBeforeTheQuestionInEveryMode(t *testing.T) {
+	const count = "toolchain takes one instance argument"
+	const tag = "cgr.dev/chainguard/kaniko:latest"
+	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, m3b10cMode) m3b10cOutcome {
+		return func(*testing.T, config.Dir, m3b10cMode) m3b10cOutcome { return o }
+	}
+	edit := func(e func(t *testing.T, dir config.Dir, name string)) func(t *testing.T, dir config.Dir) {
+		return func(t *testing.T, dir config.Dir) {
+			t.Helper()
+			e(t, dir, "atlas")
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		flags   []string
+		args    []string
+		prepare func(t *testing.T, dir config.Dir)
+		want    func(t *testing.T, dir config.Dir, m m3b10cMode) m3b10cOutcome
+	}{
+		{"no operand", m3b9cImages, nil, nil, same(m3b10cUsage(count))},
+		{"two operands", m3b9cImages, []string{"atlas", "atlas"}, nil, same(m3b10cUsage(count))},
+		{"a record naming staging and no identity route", m3b9cImages, []string{"atlas"}, edit(m3b10cMisnamedNoIdentity),
+			same(m3b10cRefusal(fmt.Sprintf(msgNoIdentityRoute, "atlas"), kindCredentialMissing, 1))},
+		{"the report", nil, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir, m m3b10cMode) m3b10cOutcome {
+			meta, err := dir.LoadInstanceMetadata("atlas")
+			if err != nil {
+				stepFailed(t, "dir.LoadInstanceMetadata", err)
+			}
+			var report bytes.Buffer
+			p := &output.Printer{Mode: m.output(), Out: &report}
+			if err := p.Print(toolchainResult{Instance: "atlas", Toolchain: meta.Toolchain}); err != nil {
+				stepFailed(t, "Printer.Print", err)
+			}
+			return m3b10cOutcome{stdout: report.String()}
+		}},
+		{"a record naming staging", m3b9cImages, []string{"atlas"}, edit(m3b10cMisnamed),
+			same(m3b10cRefusal(`instance "atlas"'s record names the instance "staging"; farcast renders nothing from it`, kindCredentialMissing, 1))},
+		{"a record naming no registry", m3b9cImages, []string{"atlas"},
+			func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "atlas", func(m *config.InstanceMetadata) { m.Registry = nil })
+			},
+			func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
+				meta, err := dir.LoadInstanceMetadata("atlas")
+				if err != nil {
+					stepFailed(t, "dir.LoadInstanceMetadata", err)
+				}
+				return m3b10cRefusal(fmt.Sprintf("instance %q has no image registry recorded; %s", "atlas", registryRemedy("atlas", meta)), kindInternal, 1)
+			}},
+		{"a writer on the uploaded-key route", m3b9cImages, []string{"atlas"}, edit(m3b10cWriterUploaded),
+			same(m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "atlas"), kindCredentialMissing, 1))},
+		{"a writer on the uploaded-key route and a builder given by a tag", []string{"--builder", tag}, []string{"atlas"}, edit(m3b10cWriterUploaded),
+			same(m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "atlas"), kindCredentialMissing, 1))},
+		{"a builder given by a tag", []string{"--builder", tag}, []string{"atlas"}, nil,
+			same(m3b10cUsage("--builder \"" + tag + "\" is a tag, not a digest.\nIt resolves today to:\n\n  " + tag + "@sha256:" + strings.Repeat("f", 64) + "\n" +
+				"\nPass that. Mirroring an unreviewed tag would copy whatever it points at today into the one registry your instance runs code from."))},
+		{"no credentials.yaml", m3b9cImages, []string{"atlas"}, edit(m3b10cNoInstallerKey),
+			func(_ *testing.T, _ config.Dir, m m3b10cMode) m3b10cOutcome {
+				return m3b10cAsked(m3b10cRefusal(fmt.Sprintf(msgInstallerKeyMissing, "atlas", "atlas"), kindCredentialMissing, 1), m3b10cUsage(m3b9cToolchainYes))(m)
+			}},
+	} {
+		for _, mode := range m3b10cModes() {
+			t.Run(row.name+"; "+mode.name, func(t *testing.T) {
+				setInteractive(t, mode.terminal)
+				dir, _ := m3b9cRecord(t, config.RouteGoogleMadeKey)
+				if row.prepare != nil {
+					row.prepare(t, dir)
+				}
+				want := row.want(t, dir, mode)
+				keys := countM3b9cKeyReads(t)
+				opens := &m3b9aOpens{}
+				pk := newM3b9cPlanck(t, &fakeProvider{}, false)
+				m := &m3b9cMirror{fakeMirror: &fakeMirror{}}
+				answers := newM3b10cAnswers(mode.answer("y\n", "n\n"))
+				env, out, errb := testEnvBoth(dir, mode.output())
+				env.In = answers
+				before := treeOf(t, dir.Path())
+				err := m3b9cToolchain(t, m, pk.open(opens), mode.flags(row.flags...)...).Run(t.Context(), env, row.args)
+				m3b10cEnded(t, row.name, err, out, errb, want)
+				if n := answers.bytesRead(); n != 0 {
+					t.Errorf("%s read %d bytes of the answer", row.name, n)
+				}
+				if len(opens.got()) != 0 || pk.opened() != 0 || len(keys.got()) != 0 || len(m.mirrored) != 0 {
+					t.Errorf("%s opened %d providers, planck %d times and the writer's key %d times, and mirrored %d images",
+						row.name, len(opens.got()), pk.opened(), len(keys.got()), len(m.mirrored))
+				}
+				if resolved := m.resolved; resolved != map[bool]int{true: 1, false: 0}[row.name == "a builder given by a tag"] {
+					t.Errorf("%s resolved %d tags", row.name, resolved)
+				}
+				sameTree(t, row.name, before, treeOf(t, dir.Path()))
+			})
+		}
+	}
+}
+
+// m3b9cCell is one cell of fix round 9's dimension sweep (P4) a toolchain
+// row runs in: the image flags it mirrors, and the record it runs on.
+type m3b9cCell struct {
+	name   string
+	images []string
+	writer config.Route
+	edit   func(t *testing.T, dir config.Dir)
+}
+
+// Fix round 9, P4 (the dimension sweep): toolchain checks each of its steps
+// before its question under --builder alone and --fetcher alone, on the
+// certificate route (m3b9cRecord's, its store opened through
+// useCertificateSeams), and on a record naming no registry, in each mode of
+// m3b10cModes, on m3b9cRecord's "atlas". No operand and two are refused in
+// the count's words under each flag; a record naming another instance with
+// no identity route, one naming another instance, and the report, in each
+// cell their order reaches them in; a record naming no registry, a writer
+// on the uploaded-key route and a builder given by a tag in theirs; on the
+// certificate route a record naming another instance whose identity
+// config refuses, in msgIdentityRefused's words. A missing
+// credentials.yaml, or on the certificate route no writer keys, is refused
+// in its words in a terminal and under --yes, and with neither in
+// msgToolchainYes's. In each of those rows nothing else is printed, no byte
+// of the answer is read, no provider and no planck is opened, the writer's
+// key is not opened and nothing is mirrored, and the configuration
+// directory is as it was. A mirror with a writer this machine holds, in a
+// terminal that answers no, shows the question word for word with the
+// pushes of the cell's images, all of it at the first read of the answer,
+// then "Aborted.", reading the answer; with
+// neither a terminal nor --yes it is refused in msgToolchainYes's words.
+func TestM3b9cToolchainChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
+	const count = "toolchain takes one instance argument"
+	const tag = "cgr.dev/chainguard/kaniko:latest"
+	cert := "the certificate route"
+	cells := []m3b9cCell{
+		{name: "--builder", images: []string{"--builder", kanikoRef}, writer: config.RouteGoogleMadeKey},
+		{name: "--fetcher", images: []string{"--fetcher", gitRef}, writer: config.RouteGoogleMadeKey},
+		{name: cert, images: m3b9cImages, writer: config.RouteCertificate},
+		{name: "no registry recorded", images: m3b9cImages, writer: config.RouteGoogleMadeKey, edit: func(t *testing.T, dir config.Dir) {
+			m3b10cRecordEdit(t, dir, "atlas", func(m *config.InstanceMetadata) { m.Registry = nil })
+		}},
+	}
+	pushes := func(c m3b9cCell, prefix string) string {
+		switch c.name {
+		case "--builder":
+			return "the builder " + kanikoRef + " to " + prefix + "/system/kaniko:" + strings.Repeat("a", 12)
+		case "--fetcher":
+			return "the fetcher " + gitRef + " to " + prefix + "/system/git:" + strings.Repeat("b", 12)
+		}
+		return m3b9cPushes(prefix)
+	}
+	edit := func(e func(t *testing.T, dir config.Dir, name string)) func(t *testing.T, dir config.Dir) {
+		return func(t *testing.T, dir config.Dir) {
+			t.Helper()
+			e(t, dir, "atlas")
+		}
+	}
+	is := func(names ...string) func(m3b9cCell) bool {
+		return func(c m3b9cCell) bool { return slices.Contains(names, c.name) }
+	}
+	not := func(names ...string) func(m3b9cCell) bool {
+		return func(c m3b9cCell) bool { return !slices.Contains(names, c.name) }
+	}
+	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, m3b10cMode, m3b9cCell) m3b10cOutcome {
+		return func(*testing.T, config.Dir, m3b10cMode, m3b9cCell) m3b10cOutcome { return o }
+	}
+	var refused error
+	for _, row := range []struct {
+		name    string
+		flags   []string
+		images  bool
+		args    []string
+		prepare func(t *testing.T, dir config.Dir)
+		asked   bool
+		want    func(t *testing.T, dir config.Dir, m m3b10cMode, c m3b9cCell) m3b10cOutcome
+		in      func(c m3b9cCell) bool
+	}{
+		{name: "no operand", images: true, want: same(m3b10cUsage(count)), in: is("--builder", "--fetcher")},
+		{name: "two operands", images: true, args: []string{"atlas", "atlas"}, want: same(m3b10cUsage(count)), in: is("--builder", "--fetcher")},
+		{name: "a record naming staging and no identity route", images: true, args: []string{"atlas"}, prepare: edit(m3b10cMisnamedNoIdentity),
+			want: same(m3b10cRefusal(fmt.Sprintf(msgNoIdentityRoute, "atlas"), kindCredentialMissing, 1)), in: not(cert)},
+		{name: "a record naming staging", images: true, args: []string{"atlas"}, prepare: edit(m3b10cMisnamed),
+			want: same(m3b10cRefusal(`instance "atlas"'s record names the instance "staging"; farcast renders nothing from it`, kindCredentialMissing, 1)),
+			in:   not()},
+		{name: "a record naming staging whose identity config refuses", images: true, args: []string{"atlas"},
+			prepare: func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "atlas", func(m *config.InstanceMetadata) {
+					m.Name = "staging"
+					m.Identity.Pool = ""
+					_, refused = config.CheckedIdentity(m)
+				})
+			},
+			want: func(*testing.T, config.Dir, m3b10cMode, m3b9cCell) m3b10cOutcome {
+				return m3b10cRefusal(fmt.Sprintf(msgIdentityRefused, "atlas", refused), kindCredentialMissing, 1)
+			}, in: is(cert)},
+		{name: "the report", args: []string{"atlas"}, in: is(cert, "no registry recorded"),
+			want: func(t *testing.T, dir config.Dir, m m3b10cMode, _ m3b9cCell) m3b10cOutcome {
+				meta, err := dir.LoadInstanceMetadata("atlas")
+				if err != nil {
+					stepFailed(t, "dir.LoadInstanceMetadata", err)
+				}
+				var report bytes.Buffer
+				p := &output.Printer{Mode: m.output(), Out: &report}
+				if err := p.Print(toolchainResult{Instance: "atlas", Toolchain: meta.Toolchain}); err != nil {
+					stepFailed(t, "Printer.Print", err)
+				}
+				return m3b10cOutcome{stdout: report.String()}
+			}},
+		{name: "a record naming no registry", images: true, args: []string{"atlas"},
+			prepare: func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "atlas", func(m *config.InstanceMetadata) { m.Registry = nil })
+			},
+			want: func(t *testing.T, dir config.Dir, _ m3b10cMode, _ m3b9cCell) m3b10cOutcome {
+				meta, err := dir.LoadInstanceMetadata("atlas")
+				if err != nil {
+					stepFailed(t, "dir.LoadInstanceMetadata", err)
+				}
+				return m3b10cRefusal(fmt.Sprintf("instance %q has no image registry recorded; %s", "atlas", registryRemedy("atlas", meta)), kindInternal, 1)
+			}, in: is("--builder", "--fetcher", cert)},
+		{name: "a writer on the uploaded-key route", images: true, args: []string{"atlas"}, prepare: edit(m3b10cWriterUploaded),
+			want: same(m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "atlas"), kindCredentialMissing, 1)), in: is("--builder", "--fetcher")},
+		{name: "a builder given by a tag", flags: []string{"--builder", tag}, args: []string{"atlas"},
+			want: same(m3b10cUsage("--builder \"" + tag + "\" is a tag, not a digest.\nIt resolves today to:\n\n  " + tag + "@sha256:" + strings.Repeat("f", 64) + "\n" +
+				"\nPass that. Mirroring an unreviewed tag would copy whatever it points at today into the one registry your instance runs code from.")),
+			in: is(cert)},
+		{name: "no credentials.yaml", images: true, args: []string{"atlas"}, prepare: edit(m3b10cNoInstallerKey),
+			want: func(_ *testing.T, _ config.Dir, m m3b10cMode, _ m3b9cCell) m3b10cOutcome {
+				return m3b10cAsked(m3b10cRefusal(fmt.Sprintf(msgInstallerKeyMissing, "atlas", "atlas"), kindCredentialMissing, 1), m3b10cUsage(m3b9cToolchainYes))(m)
+			}, in: is("--builder", "--fetcher")},
+		{name: "no writer keys", images: true, args: []string{"atlas"}, prepare: func(t *testing.T, dir config.Dir) { m3b10cRemoveWriterKeys(t, dir, "atlas") },
+			want: func(_ *testing.T, _ config.Dir, m m3b10cMode, _ m3b9cCell) m3b10cOutcome {
+				return m3b10cAsked(m3b10cRefusal(m3b10cNoWriterKeys("atlas"), kindCredentialMissing, 1), m3b10cUsage(m3b9cToolchainYes))(m)
+			}, in: is(cert)},
+		{name: "a mirror", images: true, args: []string{"atlas"}, asked: true, in: is("--builder", "--fetcher", cert),
+			want: func(t *testing.T, dir config.Dir, m m3b10cMode, c m3b9cCell) m3b10cOutcome {
+				if !m.terminal {
+					return m3b10cUsage(m3b9cToolchainYes)
+				}
+				meta, err := dir.LoadInstanceMetadata("atlas")
+				if err != nil {
+					stepFailed(t, "dir.LoadInstanceMetadata", err)
+				}
+				return m3b10cOutcome{stderr: `Mirror into instance "atlas"'s image registry, as the instance's writer: ` + pushes(c, meta.Registry.Prefix) +
+					"? Before the first push its image repository and the pull grant on it are converged, each recreated if missing. [y/N]: Aborted.\n"}
+			}},
+	} {
+		for _, c := range cells {
+			if !row.in(c) {
+				continue
+			}
+			for _, mode := range m3b10cModes() {
+				if row.asked && (mode.yes || mode.consents) {
+					continue
+				}
+				t.Run(row.name+"; "+c.name+"; "+mode.name, func(t *testing.T) {
+					setInteractive(t, mode.terminal)
+					dir, _ := m3b9cRecord(t, c.writer)
+					if c.writer == config.RouteCertificate {
+						useCertificateSeams(t, kubetest.NewFederation(t))
+					}
+					if c.edit != nil {
+						c.edit(t, dir)
+					}
+					if row.prepare != nil {
+						row.prepare(t, dir)
+					}
+					want := row.want(t, dir, mode, c)
+					keys := countM3b9cKeyReads(t)
+					opens := &m3b9aOpens{}
+					pk := newM3b9cPlanck(t, &fakeProvider{}, false)
+					m := &m3b9cMirror{fakeMirror: &fakeMirror{}}
+					answers := newM3b10cAnswers(mode.answer("y\n", "n\n"))
+					env, out, errb := testEnvBoth(dir, mode.output())
+					env.In = answers
+					flags := row.flags
+					if row.images {
+						flags = append(slices.Clone(flags), c.images...)
+					}
+					atRead := ""
+					answers.at = func() { atRead = errb.String() }
+					before := treeOf(t, dir.Path())
+					err := m3b9cToolchain(t, m, pk.open(opens), mode.flags(flags...)...).Run(t.Context(), env, row.args)
+					m3b10cEnded(t, row.name, err, out, errb, want)
+					if row.asked && mode.terminal && atRead+"Aborted.\n" != want.stderr {
+						t.Errorf("%s had said %q at the first read of the answer; want all but Aborted.", row.name, printable(atRead))
+					}
+					read := 0
+					if row.asked && mode.terminal {
+						read = len("n\n")
+					}
+					if n := answers.bytesRead(); n != read {
+						t.Errorf("%s read %d bytes of the answer; want %d", row.name, n, read)
+					}
+					if len(opens.got()) != 0 || pk.opened() != 0 || len(keys.got()) != 0 || len(m.mirrored) != 0 {
+						t.Errorf("%s opened %d providers, planck %d times and the writer's key %d times, and mirrored %d images",
+							row.name, len(opens.got()), pk.opened(), len(keys.got()), len(m.mirrored))
+					}
+					if resolved := m.resolved; resolved != map[bool]int{true: 1, false: 0}[row.name == "a builder given by a tag"] {
+						t.Errorf("%s resolved %d tags", row.name, resolved)
+					}
+					sameTree(t, row.name, before, treeOf(t, dir.Path()))
+				})
+			}
+		}
 	}
 }

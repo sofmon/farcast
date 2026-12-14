@@ -119,10 +119,11 @@ type roleTokens struct {
 //
 // It calls UnsafeEnvironment first. It refuses, with ErrCredentialInvalid
 // and msgTokenSource naming the part, never its value: an s that is not
-// ScopesCluster, ScopesStorage or ScopesRegistry; and for a key, an email
-// that is not a Google service account's, a key the 2LO signer cannot use, a
-// token_uri other than GoogleTokenURL and a universe other than
-// googleapis.com. A key's token_uri is never dialled. It sends nothing.
+// ScopesCluster, ScopesStorage or ScopesRegistry; and for a key, what
+// CheckServiceAccountKey refuses: an email that is not a Google service
+// account's, a key the 2LO signer cannot use, a token_uri other than
+// GoogleTokenURL and a universe other than googleapis.com. A key's
+// token_uri is never dialled. It sends nothing.
 func TokenSourceFor(cred Credential, s Scopes) (*RoleTokens, error) {
 	return tokenSourceFor(cred, s, Endpoint{Mode: ModeGoogle})
 }
@@ -140,15 +141,8 @@ func tokenSourceFor(cred Credential, s Scopes, tokenAt Endpoint) (*RoleTokens, e
 	if fc := cred.fed(); fc != nil {
 		return newRoleTokens(fc.role, true, s, fc.minter(s)), nil
 	}
-	switch {
-	case !isServiceAccountEmail(cred.Email):
-		return nil, refuse(ErrCredentialInvalid, msgTokenSource, "service account")
-	case !isRSAPrivateKeyPEM(cred.PrivateKeyPEM):
-		return nil, refuse(ErrCredentialInvalid, msgTokenSource, "private key")
-	case cred.TokenURI != "" && cred.TokenURI != GoogleTokenURL:
-		return nil, refuse(ErrCredentialInvalid, msgTokenSource, "token endpoint")
-	case cred.UniverseDomain != "" && cred.UniverseDomain != googleUniverse:
-		return nil, refuse(ErrCredentialInvalid, msgTokenSource, "universe")
+	if err := CheckServiceAccountKey(cred); err != nil {
+		return nil, err
 	}
 	client := tokenHTTPClient(tokenAt)
 	tp, err := auth.New2LOTokenProvider(&auth.Options2LO{
@@ -176,6 +170,36 @@ func tokenSourceFor(cred Credential, s Scopes, tokenAt Endpoint) (*RoleTokens, e
 	rt := newRoleTokens("", false, s, mint)
 	rt.get().tokenClient = client
 	return rt, nil
+}
+
+// CheckServiceAccountKey refuses a service-account key that TokenSourceFor's
+// key route would refuse (ADR 0024 M3b.10), with ErrCredentialInvalid and
+// msgTokenSource naming the part, never its value, in TokenSourceFor's
+// order: an email that is not a Google service account's of
+// GenerateAccessTokenPath's shape, <id>@<project>.iam.gserviceaccount.com
+// ("service account"); a key the 2LO signer cannot use ("private key"); a
+// token_uri other than GoogleTokenURL ("token endpoint"); and a universe
+// other than googleapis.com ("universe"). It reads no environment, builds no
+// signer and sends nothing. A federated credential holds no key, and is
+// refused as one.
+//
+// install calls it on --credentials before it opens the provider, so no
+// instance is created whose installer's key the key route would refuse:
+// since M3b.10 release and every storage and secret command open that key
+// through it. tokenSourceFor calls it for every key, so the two cannot
+// drift.
+func CheckServiceAccountKey(cred Credential) error {
+	switch {
+	case !isServiceAccountEmail(cred.Email):
+		return refuse(ErrCredentialInvalid, msgTokenSource, "service account")
+	case !isRSAPrivateKeyPEM(cred.PrivateKeyPEM):
+		return refuse(ErrCredentialInvalid, msgTokenSource, "private key")
+	case cred.TokenURI != "" && cred.TokenURI != GoogleTokenURL:
+		return refuse(ErrCredentialInvalid, msgTokenSource, "token endpoint")
+	case cred.UniverseDomain != "" && cred.UniverseDomain != googleUniverse:
+		return refuse(ErrCredentialInvalid, msgTokenSource, "universe")
+	}
+	return nil
 }
 
 // newRoleTokens holds one consumer's mint two pointers deep.

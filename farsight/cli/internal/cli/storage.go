@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,8 +27,9 @@ import (
 // encrypting Store is the only path there is.
 //
 // The group runs entirely on the operator's machine — the recorded bucket, the
-// stored cloud credentials, the local keyring — so it works on an instance
-// that has never been connected, and it needs no tunnel and no cluster.
+// instance's role credentials (ADR 0024 M3b.10), the local keyring — so it
+// works on an instance that has never been connected, and it needs no tunnel
+// and no cluster.
 
 // group is a two-level command: it parses a subcommand name and delegates.
 // `storage` and `storage key` are the same type instantiated twice, so the
@@ -159,9 +162,18 @@ Subcommands:
   seal    Make the keyholder forget its key material
   key     Manage the instance's storage keyring
 
-Storage runs on this machine against the recorded bucket, so it needs no
-tunnel and no running cluster. Provider, project, region and credentials all
-come from the recorded instance: there are no cloud flags and no --bucket.`,
+ls, usage, cp and rm run on this machine against the recorded bucket, so they
+need no tunnel and no running cluster. Provider, project and region come from
+the recorded instance: there are no cloud flags and no --bucket. ls, usage,
+cp's downloads and rm's listing read the bucket with the installer's key in
+credentials.yaml on an instance installed with a Google-made key, and are
+refused on the certificate route until M3b.11; cp's uploads and rm's deletes
+are the instance's writer's, after each command's consent. deploy writes the
+keyholder into the running cluster; state, unseal and seal reach it through
+FatLine. key list, export and import manage this machine's keyring; key rotate
+and key pin write the in-cluster key pin as the instance's writer and reach the
+keyholder through FatLine; key rekey reads the bucket as rm reads it and
+rewrites it as the instance's writer.`,
 	}
 }
 
@@ -240,12 +252,87 @@ func instanceLocator(dir config.Dir, verb, operand string) (locator, error) {
 	return loc, nil
 }
 
-// openSession resolves an instance's storage for a command.
-func openSession(ctx context.Context, env *Env, instance string, mint bool) (*storage.Session, error) {
-	if err := storageRefused(env.ConfigDir, instance); err != nil {
+// storageTokenSource resolves a role source into the token source a
+// storage session is opened with (ADR 0024 M3b.10).
+type storageTokenSource func(src roleSource) (datasphere.TokenSource, error)
+
+// storageTokensDefault is what every storage open resolves its role source
+// with: resolveStorageTokens. A package seam for the reason providerOpener
+// is one: only the real resolver may parse a fixture's key, which
+// kube.TokenSourceFor refuses, so the package's tests refuse it
+// (refusingdefaults_test.go) and a test that opens storage sets a stand-in.
+var storageTokensDefault storageTokenSource = resolveStorageTokens
+
+// resolveStorageTokens is the role source resolved (roleSource.tokens): on
+// the Google-made-key route a key's token source, on the certificate route
+// the federated writer's, each for the source's scopes. A refusal returns a
+// nil interface, never a nil *kube.RoleTokens inside a non-nil one.
+func resolveStorageTokens(src roleSource) (datasphere.TokenSource, error) {
+	rt, err := src.tokens()
+	if err != nil {
 		return nil, err
 	}
-	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: instance, Mint: mint})
+	return rt, nil
+}
+
+// storageRecord is the instance's record as a storage or secret command
+// loads it (ADR 0024 M3b.10): loaded, in storage.Open's and the secret
+// commands' words; its identity checked (checkRecordIdentity); and its name
+// the one given (recordNamed), since a role source opens the files of the
+// name the record holds (meta.Name) while the command was given its own.
+// Nothing of Google is read.
+func storageRecord(dir config.Dir, instance string) (*config.InstanceMetadata, error) {
+	meta, err := dir.LoadInstanceMetadata(instance)
+	if err != nil {
+		return nil, fmt.Errorf("load instance %q: %w", instance, err)
+	}
+	if err := checkRecordIdentity(instance, meta); err != nil {
+		return nil, err
+	}
+	if err := recordNamed(meta, instance); err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+// storageOptions is opt with the session's place and identity filled in:
+// the config directory, the instance the record names, the token source src
+// resolves to (storageTokensDefault), and the role, the writer's for
+// sourceWriter and the reads' for every other kind. A refusal of the
+// resolution is returned as it is.
+func storageOptions(env *Env, meta *config.InstanceMetadata, src roleSource, opt storage.Options) (storage.Options, error) {
+	ts, err := storageTokensDefault(src)
+	if err != nil {
+		return storage.Options{}, err
+	}
+	opt.Dir, opt.Instance, opt.Tokens = env.ConfigDir, meta.Name, ts
+	opt.Role = storage.RoleRead
+	if src.Kind() == sourceWriter {
+		opt.Role = storage.RoleWriter
+	}
+	return opt, nil
+}
+
+// openStorageAs opens meta's storage as src (storageOptions, then
+// storage.Open) and says what the open brought into existence
+// (reportSession). An open that created this machine's keyring or the
+// bucket and then failed (storage.CreatedThenFailedError, the operator's
+// decision D9) says what it created as a successful one does, then
+// returns the failure itself, not the wrapper, so its words, kind and exit
+// code are the failure's own.
+func openStorageAs(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource, opt storage.Options) (*storage.Session, error) {
+	opt, err := storageOptions(env, meta, src, opt)
+	if err != nil {
+		return nil, err
+	}
+	session, err := storage.Open(ctx, opt)
+	if failed, ok := errors.AsType[*storage.CreatedThenFailedError](err); ok {
+		reportSession(env, &storage.Session{
+			Instance: failed.Instance, Bucket: failed.Bucket, Location: failed.Location,
+			KeyringMinted: failed.KeyringMinted, BucketCreated: failed.BucketCreated, Notices: failed.Notices,
+		})
+		return nil, failed.Err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -253,25 +340,27 @@ func openSession(ctx context.Context, env *Env, instance string, mint bool) (*st
 	return session, nil
 }
 
-// storageRefused is what a storage command checks of the instance's record
-// before storage.Open (ADR 0024 M3b.7): a record that names no identity
-// route, or whose identity config refuses (checkRecordIdentity), and a
-// writer on any route but the Google-made-key route (googleAPIRefused: on
-// the certificate route storage's and secrets' writes are made as the
-// writer from M3b.10 and their reads as the reader from M3b.11, refused
-// until then in msgGoogleFromM3b10's words, since M3b.9, which
-// storage.ErrCertificateRoute repeats), are refused, and nothing is opened
-// or sent. A record that does not load is left to storage.Open, which says
-// why in its own words.
-func storageRefused(dir config.Dir, instance string) error {
-	meta, err := dir.LoadInstanceMetadata(instance)
+// openStorageRead opens meta's storage for a read made before any consent
+// (storageReadSource): on the Google-made-key route with the installer's
+// key, pinned until M3b.11; on the certificate route refused
+// (msgStorageReadFromM3b11) before anything is read.
+func openStorageRead(ctx context.Context, env *Env, meta *config.InstanceMetadata, withoutKeyring bool) (*storage.Session, error) {
+	src, err := storageReadSource(env.ConfigDir, meta)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	if err := checkRecordIdentity(instance, meta); err != nil {
-		return err
+	return openStorageAs(ctx, env, meta, src, storage.Options{WithoutKeyring: withoutKeyring})
+}
+
+// openStorageWriter opens meta's storage as its writer, with the command's
+// consent c (storageWriterSource); opt carries Mint and WithoutKeyring
+// alone.
+func openStorageWriter(ctx context.Context, env *Env, meta *config.InstanceMetadata, c roleConsent, opt storage.Options) (*storage.Session, error) {
+	src, err := storageWriterSource(env.ConfigDir, meta, c)
+	if err != nil {
+		return nil, err
 	}
-	return googleAPIRefused(instance, meta)
+	return openStorageAs(ctx, env, meta, src, opt)
 }
 
 // warnKeyLoss prints the mandated key-loss sentence on a line of its own. The
@@ -320,7 +409,11 @@ func (*storageLsCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast storage ls <instance>[:<prefix>] [flags]
 
-List the logical keys stored under a prefix, sorted.
+List the logical keys stored under a prefix, sorted. Under an application's
+prefix it lists that application's key space alone: an object the instance's
+own key space holds there, written before the application's scope existed, is
+listed from a prefix above the application's, and storage rm -r and storage
+cp -r of the prefix take it too.
 
 Flags:
   -l, --long     Show stored size and age alongside each key
@@ -335,8 +428,17 @@ as a prefix that holds nothing. Printing the queried prefix and the raw object
 count under it separates the two.
 
 --tokens is the transparency surface: hold the stored name next to the logical
-one and see for yourself that the cloud holds neither the name nor the data.`)
+one and see for yourself that the cloud holds neither the name nor the data.
+
+` + storageReadUsage)
 }
+
+// storageReadUsage is the paragraph of each storage and secret read's Usage
+// that says who it reads as (ADR 0024 M3b.10): storage ls, storage usage
+// and secret ls.
+const storageReadUsage = `It reads the instance's bucket with the installer's key in credentials.yaml,
+on an instance installed with a Google-made key; on the certificate route it
+is refused until M3b.11, from which it reads as the instance's reader.`
 
 func (c *storageLsCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.long, "long", false, "show size and age")
@@ -353,25 +455,36 @@ func (c *storageLsCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return err
 	}
-	session, err := openSession(ctx, env, loc.Instance, false)
+	meta, err := storageRecord(env.ConfigDir, loc.Instance)
+	if err != nil {
+		return err
+	}
+	session, err := openStorageRead(ctx, env, meta, false)
 	if err != nil {
 		return err
 	}
 
-	// A listing spans every key space the instance holds — the operator's own
-	// and one per scope — because an instance's storage is not a single key
-	// space once applications have written to it. Consulting only the master
-	// keyring would silently omit everything an application ever wrote, while
-	// still billing for it, and would report those objects as integrity
-	// failures rather than as somebody else's key space.
+	// A listing spans every key space that can hold the prefix
+	// (listAcrossScopes, spaceCanHold): each scope whose prefix and the
+	// listed one overlap, and the operator's own unless the listed prefix
+	// starts with a scope's. So under an application's prefix the operator's
+	// own is not listed, and an object it wrote there before the scope
+	// existed is listed only from a prefix above the scope's. It spans more
+	// than one because an instance's storage is not a single key space once
+	// applications have written to it. Consulting only the master keyring
+	// would silently omit everything an application ever wrote, while still
+	// billing for it, and would report those objects as integrity failures
+	// rather than as somebody else's key space.
 	entries, reports, listErr := listAcrossScopes(ctx, session, loc.Key)
 	if c.explain {
 		explainSpaces(env, loc.Key, reports)
 	}
 	if listErr != nil {
 		// Names that did resolve are still reported: hiding them would turn one
-		// unreadable object into an unusable listing.
-		fprintf(env.Err, "Warning: %v\n", listErr)
+		// unreadable object into an unusable listing. The warning names each
+		// object as the bucket's listing does, so it prints as rekey's does:
+		// nothing in it acts on the terminal (output.ErrorText).
+		fprintf(env.Err, "Warning: %s\n", output.ErrorText(listErr.Error()))
 	}
 	out := make([]storageObject, 0, len(entries))
 	var total int64
@@ -412,17 +525,22 @@ type storageLsResult struct {
 	tokens bool
 }
 
+// Human prints each key as the terminal shows it (terminalText), as rm's
+// question and its missing lines do: an application in the instance
+// writes keys, and a key's control bytes would otherwise reach the
+// operator's terminal raw. A stored name is hex, and the JSON form escapes
+// a key as JSON does.
 func (r storageLsResult) Human(w io.Writer) error {
 	for _, o := range r.Objects {
 		switch {
 		case r.long && r.tokens:
-			fprintf(w, "%10s  %-8s  %s\t%s\n", humanBytes(o.StoredBytes), age(o.Created), o.StoredName, o.Key)
+			fprintf(w, "%10s  %-8s  %s\t%s\n", humanBytes(o.StoredBytes), age(o.Created), o.StoredName, terminalText(o.Key))
 		case r.long:
-			fprintf(w, "%10s  %-8s  %s\n", humanBytes(o.StoredBytes), age(o.Created), o.Key)
+			fprintf(w, "%10s  %-8s  %s\n", humanBytes(o.StoredBytes), age(o.Created), terminalText(o.Key))
 		case r.tokens:
-			fprintf(w, "%s\t%s\n", o.StoredName, o.Key)
+			fprintf(w, "%s\t%s\n", o.StoredName, terminalText(o.Key))
 		default:
-			fprintf(w, "%s\n", o.Key)
+			fprintf(w, "%s\n", terminalText(o.Key))
 		}
 	}
 	if r.Count > 0 {
@@ -470,7 +588,9 @@ but they can still see what they are paying for and stop paying it.
 
 Cost figures are estimates against a built-in price table and are prefixed ~;
 the table's date is printed with them. Verify against the provider's own
-pricing before relying on a number.`)
+pricing before relying on a number.
+
+` + storageReadUsage)
 }
 
 func (*storageUsageCommand) SetFlags(*flag.FlagSet) {}
@@ -491,10 +611,11 @@ func (*storageUsageCommand) Run(ctx context.Context, env *Env, args []string) er
 		// would be worse than either.
 		return usagef("storage usage reports the whole bucket; it cannot scope to a prefix, because that would need the keyring and usage deliberately runs without one")
 	}
-	if err := storageRefused(env.ConfigDir, loc.Instance); err != nil {
+	meta, err := storageRecord(env.ConfigDir, loc.Instance)
+	if err != nil {
 		return err
 	}
-	session, err := storage.Open(ctx, storage.Options{Dir: env.ConfigDir, Instance: loc.Instance, WithoutKeyring: true})
+	session, err := openStorageRead(ctx, env, meta, true)
 	if err != nil {
 		return err
 	}
@@ -599,7 +720,22 @@ disabled on the bucket by design, so there is no undelete window.
 
 Flags:
   -r, --recursive   Treat the argument as a prefix and delete everything under it
-  -y, --yes         Skip the confirmation (required when non-interactive)`)
+  -y, --yes         Skip the confirmation (required when non-interactive and an object is found)
+
+Every rm that finds an object asks, one key's too: it lists what goes and you
+type the number of objects, or pass --yes. Before it asks it reads the bucket
+with the installer's key in credentials.yaml: each key in every key space that
+can hold it, and with -r every object under each prefix, the instance's own
+key space included, so an object written before an application's scope existed
+is listed and deleted too. A key that holds no object is named and skipped, and
+with nothing found rm says so and asks nothing. Without -r each operand must be
+a whole key: one that is not, a prefix ending in / among them, is refused
+before anything is read. With -r, rm is refused before it asks if anything
+under a prefix cannot be listed. The deletes are made as the instance's writer
+only after the answer, each in the key space that listed it, and nothing is
+deleted if the storage keyring changed in between. On the certificate route rm
+is refused at that read until M3b.11, from which the instance's reader makes
+it.`)
 }
 
 func (c *storageRmCommand) SetFlags(fs *flag.FlagSet) {
@@ -609,6 +745,97 @@ func (c *storageRmCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation")
 }
 
+// msgRmKeyringChanged refuses an rm whose writer's keyring is not the one
+// its read listed the targets with (ADR 0024 M3b.10, fix round 1,
+// departure 22): nothing was deleted. Its value is the instance.
+const msgRmKeyringChanged = "instance %q's storage keyring changed between the listing and the writer's open; " +
+	"nothing was deleted; run the same 'farcast storage rm' again"
+
+// rmKeyringChanged is msgRmKeyringChanged as the command answered in m
+// refuses it, mapped as rekeyKeyringChanged maps rekey's: after a
+// terminal's answer, whose question the listing answered, plan_changed;
+// under --yes the message alone, internal.
+func rmKeyringChanged(m consentMode, instance string) error {
+	err := fmt.Errorf(msgRmKeyringChanged, instance)
+	if m == consentAsk {
+		return withKind(kindPlanChanged, err)
+	}
+	return err
+}
+
+// storage rm's refusals of its operands and of its listing (ADR 0024
+// M3b.10, fix rounds 2 and 3).
+const (
+	// msgRmInvalidKey refuses a keyed rm's operand that datasphere would
+	// refuse (datasphere.ValidateKey), before anything is read: the operand
+	// with its instance, as the terminal shows it, and the rule.
+	msgRmInvalidKey = "refusing to delete %s: %v; nothing was read or deleted"
+	// msgRmPrefixWithoutR is msgRmInvalidKey for an operand ending in "/":
+	// a prefix, given without -r.
+	msgRmPrefixWithoutR = "refusing to delete %s: %v; nothing was read or deleted; to delete everything under a prefix, pass -r"
+	// msgRmBucketWithoutR refuses a keyed rm of the whole bucket, the operand
+	// <instance>: with no key, given without -r, before anything is read. Its
+	// value is the operand, as the terminal shows it.
+	msgRmBucketWithoutR = "refusing to delete all of %s without -r; nothing was read or deleted"
+	// msgRmListingFailed refuses an rm -r whose listing failed in a way no
+	// other key space resolved (unnamedOnly), before it asks: an object
+	// under the prefix that no key space of this keyring names would be
+	// passed over unsaid. Its values are the prefix whose listing failed,
+	// with its instance, as the terminal shows it, and the listing's
+	// failure, which it wraps.
+	msgRmListingFailed = "rm -r of %s could not list every object under it, so nothing was asked or deleted: %w"
+)
+
+// rmInvalidKey is the usage error, exit 2, refusing a keyed rm's operand
+// key on instance, which datasphere refused with err: msgRmBucketWithoutR
+// for the whole bucket, the key "", whatever err says; msgRmPrefixWithoutR
+// when the key ends in "/"; msgRmInvalidKey otherwise.
+func rmInvalidKey(instance, key string, err error) error {
+	if key == "" {
+		return usagef(msgRmBucketWithoutR, terminalText(instance+":"))
+	}
+	msg := msgRmInvalidKey
+	if strings.HasSuffix(key, "/") {
+		msg = msgRmPrefixWithoutR
+	}
+	return usagef(msg, terminalText(instance+":"+key), err)
+}
+
+// rmListingFailed is msgRmListingFailed's wrap of listUnder's failure on
+// instance, naming the prefix whose listing failed (*listingError). The
+// failure keeps its kind, internal when it names none.
+func rmListingFailed(instance string, err error) error {
+	failed, ok := errors.AsType[*listingError](err)
+	if !ok {
+		// listUnder names the prefix of every failure it returns.
+		return err
+	}
+	return fmt.Errorf(msgRmListingFailed, terminalText(instance+":"+failed.prefix), failed.err)
+}
+
+// Run deletes in two sessions (ADR 0024 M3b.10, D3). Without -r each
+// operand must be a whole key, checked as every store checks one
+// (datasphere.ValidateKey) before the record is loaded and before anything
+// opens: the first that is not, a prefix ending in "/" among them, is
+// refused as a usage error (rmInvalidKey; fix round 2, G2), and so is the
+// whole bucket, the operand with no key, before datasphere is asked (fix
+// round 3, H3). What it reads
+// before its question is read first (openStorageRead), before any consent:
+// with the installer's key on the Google-made-key route, pinned until
+// M3b.11, and refused on the certificate route. With -r that is every object
+// under each prefix in every key space that can hold it, the instance's own
+// included (listUnder), and anything under a prefix that cannot be listed
+// refuses the rm before it asks (rmListingFailed); without, each key, given
+// once, in every key space that can hold it exactly (rmExact), a key held in
+// none named and skipped. With nothing found it says so, asks nothing and
+// opens no writer. Every rm that finds an object then asks, one key's too,
+// or takes --yes, which a run with no terminal needs; and only after the
+// answer is the writer opened, with that consent. Its
+// keyring must be the one the read listed with, byte for byte, or nothing is
+// deleted (fix round 1, departure 22); and each object is deleted through
+// the writer's store of the key space that listed it, never routed by its
+// key, which would send an object the instance's own key space wrote under
+// an application's prefix to that application's scope.
 func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("storage rm requires at least one <instance>:<key>")
@@ -617,59 +844,126 @@ func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return err
 	}
-	session, err := openSession(ctx, env, instance, false)
+	if !c.recursive {
+		for _, key := range keys {
+			if key == "" {
+				return rmInvalidKey(instance, key, nil)
+			}
+			if err := datasphere.ValidateKey(key); err != nil {
+				return rmInvalidKey(instance, key, err)
+			}
+		}
+	}
+	meta, err := storageRecord(env.ConfigDir, instance)
+	if err != nil {
+		return err
+	}
+	read, err := openStorageRead(ctx, env, meta, false)
 	if err != nil {
 		return err
 	}
 
-	targets := keys
+	var targets []spacedEntry
+	var missing []string
 	if c.recursive {
-		targets, err = expandPrefixes(ctx, session, keys)
+		targets, err = listUnder(ctx, read, keys)
+		if err != nil {
+			return rmListingFailed(instance, err)
+		}
+	} else {
+		targets, missing, err = rmExact(ctx, read, keys)
 		if err != nil {
 			return err
 		}
 	}
 	if len(targets) == 0 {
-		return env.Printer.Print(storageRmResult{Instance: instance, Bucket: session.Bucket, Status: "nothing to delete"})
+		return env.Printer.Print(storageRmResult{Instance: instance, Bucket: read.Bucket, Missing: missing, Status: "nothing to delete"})
 	}
-	interactive := env.Printer.Mode == output.ModeHuman && isTerminal(env.In)
-	if c.recursive {
-		ok, err := c.confirm(interactive, env, targets)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			fprintln(env.Err, "Aborted.")
-			return nil
+	ok, err := c.confirm(isInteractive(env), env, instance, targets, missing)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil
+	}
+	mode := consentAsk
+	if c.assumeYes {
+		mode = consentYes
+	}
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
+	if err != nil {
+		return err
+	}
+	// The listing, the question and the count were made over the read's
+	// keyring. A scope minted or a key rotated since would change which
+	// store holds what was listed, so the writer's must be that one.
+	same, err := sameKeyring(read.Keyring, session.Keyring)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return rmKeyringChanged(mode, instance)
+	}
+	byScope, err := storesByScope(session)
+	if err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if _, ok := byScope[t.Scope]; !ok {
+			return fmt.Errorf("rm: the writer's keyring holds no key space %q, which the listing named; nothing was deleted", t.Scope)
 		}
 	}
-	for _, key := range targets {
-		store, serr := session.StoreFor(key)
-		if serr != nil {
-			return serr
+	deleted := 0
+	for _, t := range targets {
+		if err := byScope[t.Scope].Delete(ctx, t.Key); err != nil {
+			return fmt.Errorf("rm stopped at %q after %d deleted: %w; the deletes before it are final", t.Key, deleted, err)
 		}
-		if err := store.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete %q: %w", key, err)
-		}
+		deleted++
 	}
 	return env.Printer.Print(storageRmResult{
-		Instance: instance, Bucket: session.Bucket, Deleted: len(targets), Status: "deleted",
+		Instance: instance, Bucket: session.Bucket, Deleted: deleted, Missing: missing, Status: "deleted",
 	})
 }
 
-func (c *storageRmCommand) confirm(interactive bool, env *Env, targets []string) (bool, error) {
+// confirm is rm's question, asked of every rm that finds an object, one
+// key's too (Run asks nothing when it finds none): --yes passes; with no
+// terminal it is refused; otherwise it names each key in missing, which
+// holds no object, in
+// the result's words, then lists up to ten of targets and asks for their
+// number. When targets span more than one key space each line names its
+// space: a key held in the instance's own and in an application's scope is
+// two objects, and the count is of objects. Each key and each scope's name
+// is shown as the terminal shows it (terminalText): with -r the keys come
+// from the bucket's listing, which an application in the instance can
+// write, and the list is the writer's consent.
+func (c *storageRmCommand) confirm(interactive bool, env *Env, instance string, targets []spacedEntry, missing []string) (bool, error) {
 	if c.assumeYes {
 		return true, nil
 	}
 	if !interactive {
 		return false, usagef("refusing to delete %d object(s) without confirmation; pass --yes", len(targets))
 	}
-	for i, key := range targets {
+	for _, key := range missing {
+		fprintln(env.Err, rmMissingLine(instance, key))
+	}
+	spans := false
+	for _, t := range targets {
+		if t.Scope != targets[0].Scope {
+			spans = true
+			break
+		}
+	}
+	for i, t := range targets {
 		if i == 10 {
 			fprintf(env.Err, "  … and %d more\n", len(targets)-10)
 			break
 		}
-		fprintf(env.Err, "  %s\n", key)
+		if spans {
+			fprintf(env.Err, "  %s  %s\n", terminalText(t.Key), keySpaceLabel(t.Scope))
+			continue
+		}
+		fprintf(env.Err, "  %s\n", terminalText(t.Key))
 	}
 	fprintln(env.Err, "Deletes are immediate and final — soft delete is disabled on this bucket by design,")
 	fprintln(env.Err, "and stored data derives from nothing.")
@@ -680,20 +974,144 @@ func (c *storageRmCommand) confirm(interactive bool, env *Env, targets []string)
 	return strings.TrimSpace(answer) == fmt.Sprint(len(targets)), nil
 }
 
+// keySpaceName names a key space, in rm's list and in a download's
+// refusal of a key two key spaces hold: the instance's own for "",
+// otherwise the scope, its name as the terminal shows it.
+func keySpaceName(scope string) string {
+	if scope == "" {
+		return "the instance's own key space"
+	}
+	return "scope " + terminalText(scope)
+}
+
+// keySpaceLabel is keySpaceName as rm's list shows it, in parentheses.
+func keySpaceLabel(scope string) string {
+	return "(" + keySpaceName(scope) + ")"
+}
+
+// rmMissingLine is how rm names a key that holds no object in any key space
+// that can hold it: in its question and in its result alike.
+func rmMissingLine(instance, key string) string {
+	return "no object at " + terminalText(instance+":"+key) + ", skipped"
+}
+
 type storageRmResult struct {
-	Instance string `json:"instance"`
-	Bucket   string `json:"bucket"`
-	Deleted  int    `json:"deleted"`
-	Status   string `json:"status"`
+	Instance string   `json:"instance"`
+	Bucket   string   `json:"bucket"`
+	Deleted  int      `json:"deleted"`
+	Missing  []string `json:"missing,omitempty"`
+	Status   string   `json:"status"`
 }
 
 func (r storageRmResult) Human(w io.Writer) error {
+	for _, key := range r.Missing {
+		fprintln(w, rmMissingLine(r.Instance, key))
+	}
 	if r.Deleted == 0 {
 		fprintln(w, "nothing to delete")
 		return nil
 	}
 	fprintf(w, "✓ deleted %d object(s) — immediate and final\n", r.Deleted)
 	return nil
+}
+
+// listUnder is every object under each prefix in every key space that can
+// hold it, the instance's own whatever the prefix (listKeySpaces), each
+// once by its key space and key, sorted by key and then by key space, the
+// instance's own first: rm -r's targets, and what cp -r downloads. A
+// listing failure that no other key space resolved (unnamedOnly) is
+// returned as a *listingError naming its prefix, and each caller refuses on
+// it before anything is asked, deleted or written, as a listing failure
+// always refused rm -r.
+func listUnder(ctx context.Context, session *storage.Session, prefixes []string) ([]spacedEntry, error) {
+	type spaced struct{ scope, key string }
+	seen := map[spaced]bool{}
+	var out []spacedEntry
+	for _, prefix := range prefixes {
+		entries, err := listKeySpaces(ctx, session, prefix)
+		if err != nil {
+			return nil, &listingError{prefix: prefix, err: err}
+		}
+		for _, e := range entries {
+			if k := (spaced{e.Scope, e.Key}); !seen[k] {
+				seen[k] = true
+				out = append(out, e)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Scope < out[j].Scope
+	})
+	return out, nil
+}
+
+// listingError is listUnder's failure to list one of its prefixes: the
+// prefix, which rm -r's refusal names (rmListingFailed), and the failure.
+// Its text is the failure's, and it unwraps to it, so a caller that names
+// only its own operand (cp -r's download) reads the failure as it was.
+type listingError struct {
+	prefix string
+	err    error
+}
+
+func (e *listingError) Error() string { return e.err.Error() }
+func (e *listingError) Unwrap() error { return e.err }
+
+// rmExact is a keyed rm's targets: each key once, in the order given, in
+// every key space that holds it of those that can hold it exactly, the
+// instance's own always and the scope whose prefix it is under; and the
+// keys held in none, missing. The instance's own is asked too because an
+// object it wrote under an application's prefix, before that application's
+// scope existed, stays there under a name only it computes.
+func rmExact(ctx context.Context, session *storage.Session, keys []string) ([]spacedEntry, []string, error) {
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	var targets []spacedEntry
+	var missing []string
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		found := false
+		for _, space := range spaces {
+			if space.Prefix != "" && !strings.HasPrefix(key, space.Prefix) {
+				continue
+			}
+			held, err := objectExistsIn(ctx, session, space.Store, key)
+			if err != nil {
+				return nil, nil, err
+			}
+			if held {
+				targets = append(targets, spacedEntry{Entry: datasphere.Entry{Key: key}, Scope: space.Scope})
+				found = true
+			}
+		}
+		if !found {
+			missing = append(missing, key)
+		}
+	}
+	return targets, missing, nil
+}
+
+// storesByScope is session's store of each key space by its scope's name,
+// "" for the instance's own.
+func storesByScope(session *storage.Session) (map[string]*datasphere.Store, error) {
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return nil, err
+	}
+	byScope := make(map[string]*datasphere.Store, len(spaces))
+	for _, space := range spaces {
+		byScope[space.Scope] = space.Store
+	}
+	return byScope, nil
 }
 
 // remoteOperands requires every operand to be remote and on one instance.
@@ -718,36 +1136,15 @@ func remoteOperands(dir config.Dir, args []string) (string, []string, error) {
 	return instance, keys, nil
 }
 
-// expandPrefixes resolves prefixes to the keys they cover.
-func expandPrefixes(ctx context.Context, session *storage.Session, prefixes []string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	for _, prefix := range prefixes {
-		listStore, serr := session.StoreFor(prefix)
-		if serr != nil {
-			return nil, serr
-		}
-		entries, err := listStore.ListEntries(ctx, prefix)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			if !seen[e.Key] {
-				seen[e.Key] = true
-				out = append(out, e.Key)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
 // ---------------------------------------------------------------- cp
 
 type storageCpCommand struct {
 	recursive    bool
 	force        bool
 	skipExisting bool
+	// assumeYes is --yes, the writer's consent to an upload (ADR 0024
+	// M3b.10, D1): the writes with no question.
+	assumeYes bool
 }
 
 func (*storageCpCommand) Name() string     { return "cp" }
@@ -768,11 +1165,33 @@ Flags:
   -r, --recursive       Copy a directory to a prefix, or a prefix to a directory
       --force           Replace an existing destination
       --skip-existing   Leave existing destinations alone
+  -y, --yes             The writer's consent to an upload: skip the question, as a script does
+
+An upload writes to Google as the instance's writer, and only after its
+consent: the question in a terminal, which names how many files and bytes
+are uploaded and where, or --yes. With neither, an upload that has a file to
+send is refused before anything is opened, and with --output json it never
+asks, so such an upload needs --yes; an upload of an empty directory writes
+nothing and needs neither. Nothing is opened before the yes: the instance's
+bucket, created then if its record names none or it is missing, this
+machine's keyring, created then if it holds none and the record names no
+bucket that was created, and the check that a destination already exists all
+come after it. On a machine that holds no keyring for an instance whose
+bucket was created, an upload is refused before anything is opened, since a
+keyring made here would hide every object the bucket already holds: copy the
+instance's keyring here first with 'farcast storage key import'. The writer
+is the installer's key in credentials.yaml on an instance installed with a
+Google-made key, and, on the certificate route, this machine's writer
+certificate, exchanged only after the yes. A download needs no consent: it
+reads the bucket with the installer's key, and on the certificate route is
+refused until M3b.11, from which it reads as the instance's reader.
 
 cp never overwrites silently, in either direction: the remote side has no
 undelete, and the local side is somebody's file. Objects stream, so size is
-not a consideration. A failed download leaves nothing at the destination — it
-is staged beside the target and renamed only once the last byte authenticates.`)
+not a consideration. An object whose download fails leaves its target as it
+was: each object is staged beside its target and renamed only once its last
+byte authenticates. The objects downloaded before it stay, and so does a
+directory made on the way to a target.`)
 }
 
 func (c *storageCpCommand) SetFlags(fs *flag.FlagSet) {
@@ -780,6 +1199,8 @@ func (c *storageCpCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.recursive, "r", false, "copy a directory or prefix")
 	fs.BoolVar(&c.force, "force", false, "replace an existing destination")
 	fs.BoolVar(&c.skipExisting, "skip-existing", false, "leave existing destinations alone")
+	fs.BoolVar(&c.assumeYes, "yes", false, writerYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, writerYesUsage)
 }
 
 func (c *storageCpCommand) Run(ctx context.Context, env *Env, args []string) error {
@@ -809,18 +1230,172 @@ func (c *storageCpCommand) Run(ctx context.Context, env *Env, args []string) err
 	}
 }
 
+// storage cp's upload texts (ADR 0024 M3b.10, D1, and fix round 3).
+const (
+	// msgStorageCpYes is the refusal of an upload with no terminal and no
+	// --yes.
+	msgStorageCpYes = "'farcast storage cp' needs a terminal to confirm an upload, or --yes"
+	// msgStorageCpQuestion is the question: what is uploaded
+	// (uploadSummary), where to, and the instance. The writer opens with a
+	// mint, so its bucket is ensured on every upload, and the adapter
+	// recreates a recorded bucket that is missing at Google, billable,
+	// without reporting it: the question says so.
+	msgStorageCpQuestion = "Upload %s to %s, as instance %q's writer? Before the first upload its storage bucket is ensured, " +
+		"and created if its record names none or it is missing at Google, and this machine's keyring is created if it holds none."
+	// msgForceReplacesObject follows the question under --force: the
+	// existence check comes after the yes, so the question is the one
+	// place the operator is told what --force may destroy.
+	msgForceReplacesObject = " With --force, a destination that already exists is replaced, and what it held cannot be recovered: " +
+		"soft delete is disabled on the bucket."
+	// msgUploadHeldElsewhere refuses an upload of a key the instance's own key
+	// space alone holds under an application's prefix, written before the
+	// application's scope existed, before anything is written: the upload
+	// writes the scope's key space, so it would leave a second copy, which
+	// --force cannot replace and which a download then refuses. Its values are
+	// the key with its instance, as the terminal shows it, the key space
+	// holding it, the key space the upload writes (keySpaceName), and the
+	// command that removes it (rmRemedy).
+	msgUploadHeldElsewhere = "refusing to upload to %s: %s holds it already, and this upload would write a second copy in %s, which --force would not replace; nothing was uploaded. Download it if it is wanted, then remove it with %s"
+	// msgUploadHeldTwice refuses an upload of a key that both the instance's
+	// own key space and the application's scope hold, before anything is
+	// written, --force or not. That state arises when an application writes a
+	// key the instance's own key space held under its prefix. The upload would
+	// write only the scope's copy, the state still blocks a download of the key
+	// (msgDownloadHeldTwice), and a keyed rm ends it only by deleting both
+	// copies. Its values are the key with its instance, as the terminal shows
+	// it, then the two key spaces (keySpaceName), the instance's own first,
+	// then the scope's again.
+	msgUploadHeldTwice = "refusing to upload to %s: %s and %s both hold it already, and an upload writes only %s's copy; nothing was uploaded. Neither copy can be downloaded or removed apart: storage rm of the key deletes both"
+	// msgRmRemedyUntypable is the remedy for a key that does not print as
+	// itself: a shell line cannot carry it as the terminal shows it, so
+	// the command is named without it, as confirmLine names no argument
+	// it cannot print.
+	msgRmRemedyUntypable = "farcast storage rm; its key holds a character a shell line cannot show as it is"
+	// msgUploadToTheBucket refuses an upload of one file to the operand
+	// <instance>: with no key, after the record, its route and the plan
+	// (upload's order), and before the question and before anything opens:
+	// one file is one object, and its key is named after the colon (fix
+	// rounds 4 and 5). Its value is the operand, <instance>:, as the
+	// terminal shows it.
+	msgUploadToTheBucket = "refusing to upload a file to %s without a key; a file is one object, so name its key after the colon; nothing was opened"
+	// msgUploadNoKeyring refuses an upload, before its question and before
+	// anything opens, on a machine that holds no storage keyring for an
+	// instance whose recorded bucket was created (ADR 0024 M3b.10, the
+	// operator's decision D8): a keyring made here would hide every object
+	// the bucket already holds, so the instance's keyring is copied here
+	// instead. Its value is the instance. It is a plain error, as
+	// msgSecretSetNoKeyring is.
+	msgUploadNoKeyring = "this machine holds no storage keyring for instance %q, whose storage bucket was created, so nothing was uploaded; " +
+		"copy the instance's keyring here with 'farcast storage key import': a keyring made here would hide every object the bucket already holds"
+)
+
+// upload's order (ADR 0024 M3b.10, D1), each step before anything the next
+// one does: the record, its identity and its name (storageRecord); the
+// writer's route, from the record alone (googleWriterRefused); the local
+// files to upload (uploadPlan), which reads nothing of the instance and
+// refuses what it cannot size as it is streamed; each planned key, the key
+// "" of one file to the whole bucket refused first (msgUploadToTheBucket,
+// fix round 4), then checked as every store checks it
+// (datasphere.ValidateKey), so no one is asked to approve a write a store
+// would refuse (fix round 1, departure 24); with nothing to upload, the
+// result, with nothing opened and nothing asked; this machine's keyring, by
+// a stat, refused in msgUploadNoKeyring's words when it holds none and the
+// record's bucket was created; with no terminal and no --yes, the usage
+// refusal; the writer's key, by a stat (writerKeyHere); the question; and
+// only after the yes, or under --yes, the writer, whose open first mints
+// this machine's keyring if it holds none and the record names no bucket
+// that was created, before anything is sent (D9), then mints and records a
+// bucket the record names none of and ensures the bucket, and, failing
+// after it created either, says what it created (openStorageAs); then,
+// before the first write, whether the instance's own key space holds a
+// planned key under an application's prefix, and, for a key it holds,
+// whether the application's scope holds it too (uploadHeldElsewhere, fix
+// rounds 3 and 4), each refused, held by both in msgUploadHeldTwice's words
+// and by the own space alone in msgUploadHeldElsewhere's, or under
+// --skip-existing skipped; and then, for each file, the check that its
+// destination exists, the open of the file the plan sized, and the write,
+// whose bytes the result counts.
 func (c *storageCpCommand) upload(ctx context.Context, env *Env, src, dst locator) error {
-	session, err := openSession(ctx, env, dst.Instance, true)
+	meta, err := storageRecord(env.ConfigDir, dst.Instance)
 	if err != nil {
+		return err
+	}
+	if err := googleWriterRefused(dst.Instance, meta); err != nil {
 		return err
 	}
 	plan, err := uploadPlan(src.Path, dst.Key, c.recursive)
 	if err != nil {
 		return err
 	}
+	for _, item := range plan {
+		if item.key == "" {
+			return usagef(msgUploadToTheBucket, terminalText(dst.Instance+":"))
+		}
+		if err := datasphere.ValidateKey(item.key); err != nil {
+			return usagef(msgUploadInvalidKey, terminalText(dst.Instance+":"+item.key), err)
+		}
+	}
+	if len(plan) == 0 {
+		// Nothing is written, so nothing needs the writer or its consent:
+		// the bucket named is the record's, "" when it names none.
+		bucket := ""
+		if meta.Storage != nil {
+			bucket = meta.Storage.Bucket
+		}
+		return env.Printer.Print(storageCpResult{Direction: "upload", Instance: dst.Instance, Bucket: bucket, Status: "copied"})
+	}
+	// The operator's decision D8: with no keyring here for a bucket the
+	// record names as created, the writer's open would refuse to mint one
+	// (storage.KeyringNotHereError), so the upload is refused now, in every
+	// mode, before anything is asked or opened.
+	if meta.Storage != nil && meta.Storage.Bucket != "" && !meta.Storage.CreatedAt.IsZero() {
+		held, err := instanceKeyringExists(env, dst.Instance)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return fmt.Errorf(msgUploadNoKeyring, dst.Instance)
+		}
+	}
+	mode := consentYes
+	if !c.assumeYes {
+		if !isInteractive(env) {
+			return usagef(msgStorageCpYes)
+		}
+		mode = consentAsk
+	}
+	if err := writerKeyHere(env.ConfigDir, dst.Instance, meta); err != nil {
+		return err
+	}
+	if mode == consentAsk {
+		question := fmt.Sprintf(msgStorageCpQuestion, uploadSummary(plan), terminalText(dst.Instance+":"+dst.Key), dst.Instance)
+		if c.force {
+			question += msgForceReplacesObject
+		}
+		ok, err := newPrompter(env.In, env.Err).yesNo(question)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return nil
+		}
+	}
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{Mint: true})
+	if err != nil {
+		return err
+	}
+	held, err := uploadHeldElsewhere(ctx, session, dst.Instance, plan, c.skipExisting)
+	if err != nil {
+		return err
+	}
 	copied, skipped := 0, 0
 	var bytesCopied int64
 	for _, item := range plan {
+		if held[item.key] {
+			skipped++
+			continue
+		}
 		exists, err := objectExists(ctx, session, item.key)
 		if err != nil {
 			return err
@@ -831,24 +1406,25 @@ func (c *storageCpCommand) upload(ctx context.Context, env *Env, src, dst locato
 				skipped++
 				continue
 			case !c.force:
-				return usagef("%s:%s already exists; pass --force to replace it or --skip-existing to leave it", dst.Instance, item.key)
+				return usagef("%s already exists; pass --force to replace it or --skip-existing to leave it", terminalText(dst.Instance+":"+item.key))
 			}
 		}
 		file, err := os.Open(item.path)
 		if err != nil {
-			return err
+			return typedPathError(err, item.name)
 		}
 		store, serr := session.StoreFor(item.key)
 		if serr != nil {
 			return serr
 		}
-		err = store.WriteStream(ctx, item.key, file)
+		streamed := &uploadReader{file: file, name: item.name}
+		err = store.WriteStream(ctx, item.key, streamed)
 		_ = file.Close()
 		if err != nil {
-			return fmt.Errorf("upload %s: %w", item.path, err)
+			return fmt.Errorf("upload %s: %w", item.name, err)
 		}
 		copied++
-		bytesCopied += item.size
+		bytesCopied += streamed.n
 	}
 	return env.Printer.Print(storageCpResult{
 		Direction: "upload", Instance: dst.Instance, Bucket: session.Bucket,
@@ -856,42 +1432,284 @@ func (c *storageCpCommand) upload(ctx context.Context, env *Env, src, dst locato
 	})
 }
 
+// storage cp's download texts (ADR 0024 M3b.10, fix rounds 2 and 3).
+const (
+	// msgCpListingFailed refuses a recursive download whose listing failed
+	// in a way no other key space resolved (unnamedOnly): an object under
+	// the prefix that no key space of this keyring names would be left out
+	// of the download unsaid. Its values are the operand with its instance,
+	// as the terminal shows it, and the listing's failure, which it wraps.
+	msgCpListingFailed = "cp -r of %s could not list every object under it, so nothing was downloaded: %w"
+	// msgDownloadHeldTwice refuses a download of a key two key spaces hold:
+	// the instance's own copy, written under an application's prefix before
+	// its scope existed, and the scope's own. A download writes one file
+	// per key, so one copy would be passed over unsaid. Its values are the
+	// key with its instance, as the terminal shows it, and the two key
+	// spaces (keySpaceName) in the listing's order, the instance's own
+	// first.
+	msgDownloadHeldTwice = "%s is held in two key spaces, %s and %s, and a download writes one file per key; nothing was downloaded"
+	// msgDownloadInvalidKey refuses a download of one key that datasphere
+	// would refuse (datasphere.ValidateKey), before anything is read: the
+	// operand with its instance, as the terminal shows it, and the rule.
+	msgDownloadInvalidKey = "refusing to download %s: %v; nothing was read"
+	// msgDownloadPrefixWithoutR is msgDownloadInvalidKey for a key ending in
+	// "/": a prefix, given without -r.
+	msgDownloadPrefixWithoutR = "refusing to download %s: %v; nothing was read; to download everything under a prefix, pass -r"
+	// msgDownloadOneTarget refuses a recursive download two of whose keys map
+	// to one local path, `.` and `..` segments cleaned away, before anything
+	// is written. Its values are the two keys with their instance, in the
+	// listing's order, and the path, each as the terminal shows it.
+	msgDownloadOneTarget = "%s and %s would both be written to %s, and a download writes one file per object; nothing was downloaded. Download one of the two on its own, to another path"
+	// msgDownloadSameFile stops a download whose key maps to a local file the
+	// same download already wrote or skipped: a file system that folds case
+	// or normalizes names, or a link in the destination, a hard link or a
+	// linked directory, makes two paths one file. Its values are the earlier
+	// key and this one, with their instance, the path, as the terminal shows
+	// them, and how many objects were downloaded before it.
+	msgDownloadSameFile = "%s and %s are one file on this machine, %s, and a download writes one file per object; it stopped there, after %d object(s) were downloaded. Download one of the two on its own, to another path"
+	// msgDownloadFileAndDirectory refuses a recursive download one of whose keys
+	// maps to a local path that another key's local path lies under, before
+	// anything is written: a local path cannot be a file and a directory at
+	// once (notes/x with notes/x/y, or notes/x/y with notes/z/../x). Its values
+	// are the key whose file would be at the path, the path, and the key that
+	// needs it as a directory, each as the terminal shows it.
+	msgDownloadFileAndDirectory = "%s would be written to %s, which %s needs as a directory, and a local path cannot be both; nothing was downloaded. Download one of the two on its own, to another path"
+	// msgDownloadOntoADirectory stops a download whose key's local path is a
+	// directory, or a link to one, whatever the flags: an object is downloaded
+	// to a file, so it was never downloaded there. The directory may be the
+	// operator's; one this download made where the file system folds case or
+	// normalizes names (notes/X/a, then notes/x); or one it made through a
+	// linked directory in the destination (notes -> other; notes/x/y, then
+	// other/x). Its values are the key with its instance, the path, as the
+	// terminal shows them, and how many objects were downloaded before it.
+	msgDownloadOntoADirectory = "%s would be written to %s, which is a directory, and an object is downloaded to a file; it stopped there, after %d object(s) were downloaded. Download it on its own, to another path"
+	// msgDownloadUnderAFile stops a download whose key's local path lies under
+	// a file, whatever the flags: the directory the download stages the key in
+	// could not be made, and walking up from it (fileOnTheWay) the first path
+	// that exists is not a directory, so a local path would have to be a file
+	// and a directory at once. The file may be the operator's; one this
+	// download wrote where the file system folds case or normalizes names
+	// (notes/B, then notes/b/c); or one it wrote through a linked directory in
+	// the destination (z -> a; a/x, then z/x/y). Its values are the key with
+	// its instance, the file's path as localDir spells it, as the terminal
+	// shows them, and how many objects were downloaded before it.
+	msgDownloadUnderAFile = "%s would be written under %s, which is a file, and a local path cannot be both; it stopped there, after %d object(s) were downloaded. Download it on its own, to another path"
+	// msgDownloadClimbsATypedRoot is the warning on which a recursive download
+	// skips a key whose path under the prefix, cleaned, still climbs (`../x`),
+	// under a destination kept as typed (keptAsTyped): that destination is
+	// not cleaned against the key, so the kernel would follow the climb from
+	// what the destination resolves to, past a link in it, where the lexical
+	// check may find the key inside. Its values are the key, quoted, and the
+	// destination, as the terminal shows it.
+	msgDownloadClimbsATypedRoot = "skipping %q: its path climbs out of %s, and from a destination named with '..' a climb is not followed"
+	// msgDownloadMissingBeforeDotDot refuses a download, with -r or without,
+	// to a destination kept as typed (keptAsTyped) whose path through its
+	// last '..' (throughLastDotDot) is not an existing directory, before
+	// anything is read: the download would make the missing directory, and
+	// the '..' after it would climb back out, so what the download checks at
+	// a target would not be what its rename replaces. Its values are the
+	// destination and that path, each as the terminal shows it.
+	msgDownloadMissingBeforeDotDot = "refusing to download to %s: %s does not exist, and a download makes no directory that a '..' after it climbs out of; nothing was read"
+	// msgDownloadNoSuchDirectory refuses a download of one key to a
+	// destination spelled as a directory, whose last element, split at every
+	// separator (typedElems), is "" (a trailing separator) or "." (`/.` at
+	// the end), that is not an existing directory, or a link to one, before
+	// anything is read: that spelling names a directory, and without the
+	// refusal the download would read the bucket, then make the directory
+	// and fail to rename the object onto it, or stop at a file on the way
+	// (fix rounds 5 and 6). Its value is the destination, as the terminal
+	// shows it.
+	msgDownloadNoSuchDirectory = "refusing to download to %s: a destination ending in a separator, alone or followed by '.', names a directory, and there is no directory there; nothing was read"
+	// msgDownloadEmptyDestination refuses a download, with -r or without, to
+	// an empty destination, before anything is read: an empty argument, which
+	// an unset shell variable gives, names no place, and the working
+	// directory it would be taken for may hold the operator's files, which
+	// --force would replace (fix round 6). It takes no value.
+	msgDownloadEmptyDestination = "refusing to download to an empty path; name the file or directory to download to, or . for the working directory; nothing was read"
+	// msgDownloadBucketWithoutR refuses a download of the whole bucket, the
+	// operand <instance>: with no key, given without -r, before anything is
+	// read. Its value is the operand, as the terminal shows it.
+	msgDownloadBucketWithoutR = "refusing to download all of %s without -r; nothing was read"
+)
+
+// downloadItem is one object a download reads: its key, and the store of
+// the key space that holds it.
+type downloadItem struct {
+	key   string
+	store *datasphere.Store
+}
+
+// download reads as the storage read, before any consent (ADR 0024 M3b.10,
+// fix rounds 2 to 6). Its checks before the record come in this order,
+// which fix round 6 pins. Without -r the whole bucket, the operand with no
+// key, is refused (msgDownloadBucketWithoutR), and any other key is checked
+// as every store checks it (datasphere.ValidateKey). Then, in either mode,
+// an empty destination is refused (msgDownloadEmptyDestination): it names
+// no place, and is never taken for the working directory. Then, in either
+// mode, a destination kept as typed (keptAsTyped) that is not an existing
+// directory through its last '..' is refused
+// (msgDownloadMissingBeforeDotDot). Then, without -r, so is a destination
+// spelled as a directory, its last element "" (a trailing separator) or
+// "." (`/.` at the end), that is not an existing directory
+// (msgDownloadNoSuchDirectory). Each is refused before the record is
+// loaded and before anything opens. With -r it reads what rm -r lists
+// (listUnder): every object under the prefix in every key space that can
+// hold it, the instance's own whatever the prefix, each through the store
+// of the key space that listed it, never routed by its key, which would
+// send an object the instance's own key space wrote under an application's
+// prefix to that application's scope. A listing failure no other key space
+// resolved, a key two key spaces hold, two keys that map to one local
+// path, and a key whose local path another key needs as a directory
+// (oneTargetEach) each refuse the download before anything is written.
+// Without -r it reads the key through the one key space that holds it
+// (downloadStore). Each local target is localTarget's, and which rule
+// makes it depends on the mode. With -r, the target is the destination
+// joined with the key's path under the prefix. For a single key into an
+// existing directory, the target is the destination joined with the key's
+// last element (filepath.Base). Both are joinTyped's: filepath.Join's
+// join, or the destination as typed where cleaning it would drop a '..'
+// the kernel follows. A single key to any other destination is written
+// at, and named as, the destination exactly as typed. With -r, a key
+// whose target does not lie strictly inside the destination is warned of
+// and skipped. Whether it does is decided lexically between the
+// destination and the target (filepath.Rel), never against the working
+// directory, which a shell may have reached through a link (r6dl-1);
+// under the destination /, a key maps inside as it does under any other.
+// Under a destination kept as typed, a key whose path climbs is skipped
+// too, with its own warning (msgDownloadClimbsATypedRoot). --force and
+// --skip-existing are as they were, but for three things, since a
+// download writes one file per object: a key whose local file is one this
+// download already wrote or skipped (localFiles) stops it whatever they
+// say (msgDownloadSameFile), and so do a key whose local path is a
+// directory, or a link to one (msgDownloadOntoADirectory), and a key
+// whose local path lies under a file (msgDownloadUnderAFile).
 func (c *storageCpCommand) download(ctx context.Context, env *Env, src, dst locator) error {
-	session, err := openSession(ctx, env, src.Instance, false)
+	if !c.recursive {
+		if src.Key == "" {
+			return usagef(msgDownloadBucketWithoutR, terminalText(src.Instance+":"))
+		}
+		if err := datasphere.ValidateKey(src.Key); err != nil {
+			msg := msgDownloadInvalidKey
+			if strings.HasSuffix(src.Key, "/") {
+				msg = msgDownloadPrefixWithoutR
+			}
+			return usagef(msg, terminalText(src.Instance+":"+src.Key), err)
+		}
+	}
+	// An empty destination names no place; it is not taken for the working
+	// directory.
+	if dst.Path == "" {
+		return usagef(msgDownloadEmptyDestination)
+	}
+	// os.MkdirAll makes only what follows the last '..' of a destination
+	// kept as typed once the path through it exists, and nothing it makes
+	// has a '..' after it to climb back out, so the checks at a target see
+	// what the rename replaces.
+	if keptAsTyped(dst.Path) {
+		through := throughLastDotDot(dst.Path)
+		if info, err := os.Stat(through); err != nil || !info.IsDir() {
+			return usagef(msgDownloadMissingBeforeDotDot, terminalText(dst.Path), terminalText(through))
+		}
+	}
+	// One key's destination spelled as a directory, its last element ""
+	// (a trailing separator) or "." (`/.` at the end), must be one. A bare
+	// `.` always is; a last element of '..' is left to the check above and
+	// to localTarget.
+	if !c.recursive {
+		last := ""
+		for elem := range typedElems(dst.Path) {
+			last = elem.name
+		}
+		if last == "" || last == "." {
+			if info, err := os.Stat(dst.Path); err != nil || !info.IsDir() {
+				return usagef(msgDownloadNoSuchDirectory, terminalText(dst.Path))
+			}
+		}
+	}
+	meta, err := storageRecord(env.ConfigDir, src.Instance)
 	if err != nil {
 		return err
 	}
-	keys := []string{src.Key}
+	session, err := openStorageRead(ctx, env, meta, false)
+	if err != nil {
+		return err
+	}
+	var items []downloadItem
 	if c.recursive {
-		keys, err = expandPrefixes(ctx, session, []string{src.Key})
+		entries, err := listUnder(ctx, session, []string{src.Key})
+		if err != nil {
+			return fmt.Errorf(msgCpListingFailed, terminalText(src.Instance+":"+src.Key), err)
+		}
+		if err := heldOnce(src.Instance, entries); err != nil {
+			return err
+		}
+		if err := oneTargetEach(src.Instance, dst.Path, src.Key, entries); err != nil {
+			return err
+		}
+		byScope, err := storesByScope(session)
 		if err != nil {
 			return err
 		}
+		for _, e := range entries {
+			items = append(items, downloadItem{key: e.Key, store: byScope[e.Scope]})
+		}
+	} else {
+		store, err := downloadStore(ctx, session, src.Instance, src.Key)
+		if err != nil {
+			return err
+		}
+		items = []downloadItem{{key: src.Key, store: store}}
 	}
 	copied, skipped := 0, 0
-	for _, key := range keys {
+	kept := localFiles{}
+	for _, item := range items {
+		key := item.key
 		target, err := localTarget(dst.Path, src.Key, key, c.recursive)
 		if err != nil {
 			// A key that will not map to a safe path is named and skipped, not
 			// mangled and not written outside the destination: after 3.2 a key
 			// may have been written by an application inside the instance, and
 			// a recursive download must never be a path-traversal primitive.
-			fprintf(env.Err, "Warning: %v\n", err)
+			// The warning names the key and the destination as typed, and
+			// nothing in it acts on the terminal (output.ErrorText).
+			fprintf(env.Err, "Warning: %s\n", output.ErrorText(err.Error()))
 			skipped++
 			continue
 		}
-		if _, err := os.Lstat(target); err == nil {
+		if info, err := os.Lstat(target); err == nil {
+			if earlier, ok := kept.keyOf(info); ok {
+				return fmt.Errorf(msgDownloadSameFile, terminalText(src.Instance+":"+earlier), terminalText(src.Instance+":"+key),
+					terminalText(target), copied)
+			}
+			// An object is downloaded to a file, so one whose local path is a
+			// directory, or a link to one, was never downloaded there: neither
+			// skipped as existing nor replaced, whatever the flags.
+			if resolved, err := os.Stat(target); err == nil && resolved.IsDir() {
+				return fmt.Errorf(msgDownloadOntoADirectory, terminalText(src.Instance+":"+key), terminalText(target), copied)
+			}
 			switch {
 			case c.skipExisting:
+				kept.add(info, key)
 				skipped++
 				continue
 			case !c.force:
-				return usagef("%s already exists; pass --force to replace it or --skip-existing to leave it", target)
+				return usagef("%s already exists; pass --force to replace it or --skip-existing to leave it", terminalText(target))
 			}
 		}
-		if err := downloadTo(ctx, session, key, target); err != nil {
+		if err := downloadTo(ctx, item.store, key, target); err != nil {
+			if made, ok := errors.AsType[*stagingDirError](err); ok {
+				if file, found := fileOnTheWay(target); found {
+					return fmt.Errorf(msgDownloadUnderAFile, terminalText(src.Instance+":"+key), terminalText(file), copied)
+				}
+				return made.err
+			}
 			return err
 		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			return err
+		}
+		kept.add(info, key)
 		copied++
 	}
 	return env.Printer.Print(storageCpResult{
@@ -900,20 +1718,161 @@ func (c *storageCpCommand) download(ctx context.Context, env *Env, src, dst loca
 	})
 }
 
-// downloadTo streams one object to a local path, staging it first.
+// heldOnce refuses a recursive download whose listing holds one key in two
+// key spaces (msgDownloadHeldTwice), naming the first two in the listing's
+// order: the download writes one file per key.
+func heldOnce(instance string, entries []spacedEntry) error {
+	first := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if scope, ok := first[e.Key]; ok {
+			return fmt.Errorf(msgDownloadHeldTwice, terminalText(instance+":"+e.Key), keySpaceName(scope), keySpaceName(e.Scope))
+		}
+		first[e.Key] = e.Scope
+	}
+	return nil
+}
+
+// oneTargetEach refuses a recursive download two of whose keys map to one
+// local path under root (msgDownloadOneTarget), naming the first two in
+// the listing's order, before anything is written: localTarget's join
+// (joinTyped) cleans the key's `.` and `..` away, so notes/a and notes/./a
+// are one path, and a download writes one file per object. A second pass,
+// in the listing's order, then refuses a key one of whose local path's
+// ancestors under root, nearest first, is another key's local path
+// (msgDownloadFileAndDirectory): a local path cannot be a file and a
+// directory at once. The paths it compares are relative to root, cleaned,
+// never the targets, whose filepath.Dir would clean a root kept as typed. A
+// key whose local path fails is left to the download, which warns and
+// skips it.
+func oneTargetEach(instance, root, prefix string, entries []spacedEntry) error {
+	first := make(map[string]string, len(entries))
+	type mapped struct{ key, target, rel string }
+	var each []mapped
+	byRel := make(map[string]mapped, len(entries))
+	for _, e := range entries {
+		target, rel, err := localTargetUnder(root, prefix, e.Key)
+		if err != nil {
+			continue
+		}
+		if key, ok := first[target]; ok {
+			return fmt.Errorf(msgDownloadOneTarget, terminalText(instance+":"+key), terminalText(instance+":"+e.Key), terminalText(target))
+		}
+		first[target] = e.Key
+		m := mapped{key: e.Key, target: target, rel: rel}
+		each = append(each, m)
+		byRel[rel] = m
+	}
+	for _, m := range each {
+		for dir := filepath.Dir(m.rel); dir != "." && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if file, ok := byRel[dir]; ok {
+				return fmt.Errorf(msgDownloadFileAndDirectory, terminalText(instance+":"+file.key), terminalText(file.target),
+					terminalText(instance+":"+m.key))
+			}
+		}
+	}
+	return nil
+}
+
+// localFiles is every local file a download wrote, by an os.Lstat of its
+// target after the rename, or skipped as existing, by the os.Lstat it was
+// skipped on, each with the key it was for. Two paths that differ are one
+// file where the file system folds case or normalizes names, or where the
+// destination holds a link, a hard link or a linked directory, which no
+// comparison of the paths can tell: os.SameFile decides. The files are
+// indexed by size and modification time only so a lookup asks it of a
+// few.
+type localFiles map[localStamp][]localFile
+
+// localStamp is what localFiles indexes a file by.
+type localStamp struct {
+	size  int64
+	mtime int64
+}
+
+// localFile is one file localFiles keeps, and the key it was for.
+type localFile struct {
+	info os.FileInfo
+	key  string
+}
+
+func stampOf(info os.FileInfo) localStamp {
+	return localStamp{size: info.Size(), mtime: info.ModTime().UnixNano()}
+}
+
+// add keeps info as the local file of key.
+func (l localFiles) add(info os.FileInfo, key string) {
+	stamp := stampOf(info)
+	l[stamp] = append(l[stamp], localFile{info: info, key: key})
+}
+
+// keyOf is the key of the kept file that info is (os.SameFile), and
+// whether there is one.
+func (l localFiles) keyOf(info os.FileInfo) (string, bool) {
+	for _, f := range l[stampOf(info)] {
+		if os.SameFile(f.info, info) {
+			return f.key, true
+		}
+	}
+	return "", false
+}
+
+// downloadStore is the store a download of one key reads it through. The
+// key is looked up as rm looks it up (rmExact), in every key space that
+// can hold it exactly: the instance's own always, and the scope whose
+// prefix it is under. Held in one, it is that key space's store. Held in
+// none, it is the store the key routes to (StoreFor), whose read refuses
+// it in the words a download always gave. Held in two, the download is
+// refused (msgDownloadHeldTwice) before the destination is touched.
+func downloadStore(ctx context.Context, session *storage.Session, instance, key string) (*datasphere.Store, error) {
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return nil, err
+	}
+	var held []storage.KeySpace
+	for _, space := range spaces {
+		if space.Prefix != "" && !strings.HasPrefix(key, space.Prefix) {
+			continue
+		}
+		ok, err := objectExistsIn(ctx, session, space.Store, key)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			held = append(held, space)
+		}
+	}
+	switch len(held) {
+	case 0:
+		return session.StoreFor(key)
+	case 1:
+		return held[0].Store, nil
+	default:
+		return nil, fmt.Errorf(msgDownloadHeldTwice, terminalText(instance+":"+key), keySpaceName(held[0].Scope), keySpaceName(held[1].Scope))
+	}
+}
+
+// downloadTo streams one object to a local path through store, staging it
+// first.
 //
 // Staging is load-bearing rather than tidy: the streaming format authenticates
 // per frame, so damage is detected only when the reader reaches it — after
 // earlier frames have been written. A partial file that looks plausible is
 // worse than no file, so nothing appears at the destination unless the whole
 // object authenticated.
-func downloadTo(ctx context.Context, session *storage.Session, key, target string) error {
-	if dir := filepath.Dir(target); dir != "." {
+//
+// The directory it makes and stages in is localDir's, the target's own as
+// typed, never cleaned, and never "", which os.CreateTemp would take for
+// the system's temporary directory. A failure to make it is a
+// *stagingDirError, so the download can look for a file on the way
+// (fileOnTheWay).
+func downloadTo(ctx context.Context, store *datasphere.Store, key, target string) error {
+	dir := localDir(target)
+	if dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
+			return &stagingDirError{err: err}
 		}
 	}
-	staged, err := os.CreateTemp(filepath.Dir(target), ".farcast-download-*")
+	staged, err := os.CreateTemp(dir, ".farcast-download-*")
 	if err != nil {
 		return err
 	}
@@ -925,10 +1884,6 @@ func downloadTo(ctx context.Context, session *storage.Session, key, target strin
 	if err := staged.Chmod(0o600); err != nil {
 		return err
 	}
-	store, serr := session.StoreFor(key)
-	if serr != nil {
-		return serr
-	}
 	if err := store.ReadStream(ctx, key, staged); err != nil {
 		return fmt.Errorf("download %q: %w", key, err)
 	}
@@ -938,13 +1893,199 @@ func downloadTo(ctx context.Context, session *storage.Session, key, target strin
 	return os.Rename(staged.Name(), target)
 }
 
+// stagingDirError is downloadTo's failure to make the directory it stages
+// a target in, as os.MkdirAll returned it.
+type stagingDirError struct{ err error }
+
+func (e *stagingDirError) Error() string { return e.err.Error() }
+func (e *stagingDirError) Unwrap() error { return e.err }
+
+// fileOnTheWay is the file on the way to target, once the directory a
+// download stages target in could not be made, and whether there is one.
+// It walks up from localDir(target) through localDir again and again, and
+// os.Stat decides at each path: one that is not a directory is the file,
+// one that is a directory ends the walk with nothing found, and one that
+// fails sends the walk on upward. The walk ends with nothing found at ".",
+// at the volume's root, and wherever localDir leaves a path as it is. It
+// matches no errno, which each system spells its own way.
+func fileOnTheWay(target string) (string, bool) {
+	for d := localDir(target); ; {
+		info, err := os.Stat(d)
+		if err == nil {
+			if info.IsDir() {
+				return "", false
+			}
+			return d, true
+		}
+		up := localDir(d)
+		if d == "." || up == d {
+			return "", false
+		}
+		d = up
+	}
+}
+
 type uploadItem struct {
+	// path is the file the plan sized, which the upload opens after the
+	// yes.
 	path string
+	// name is the operator's spelling of it, which every text shows.
+	name string
 	key  string
 	size int64
 }
 
-// uploadPlan resolves what a copy will write.
+// uploadHeldElsewhere asks, after the writer's open and before an
+// upload's first write, whether the instance's own key space holds a
+// planned key that lies under an application's prefix: the scope's key
+// space is the one the upload writes, so it would leave a second copy of
+// the key. Each key a scope routes is asked once of the instance's own key
+// space, in the plan's order; a key the own space holds is asked once
+// more, of the scope's key space, the one the upload writes, whose copy
+// would make the key held twice; a key outside every scope is not asked.
+// With skip (--skip-existing) the keys the own space holds, by it alone
+// or by both, are returned, to be skipped and counted as skipped;
+// otherwise the first is refused, --force or not, before anything is
+// written: held by both in msgUploadHeldTwice's words, and by the own
+// space alone in msgUploadHeldElsewhere's.
+func uploadHeldElsewhere(ctx context.Context, session *storage.Session, instance string, plan []uploadItem, skip bool) (map[string]bool, error) {
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for _, item := range plan {
+		var routed *storage.KeySpace
+		for i := range spaces {
+			if spaces[i].Prefix != "" && strings.HasPrefix(item.key, spaces[i].Prefix) {
+				routed = &spaces[i]
+				break
+			}
+		}
+		if routed == nil {
+			continue
+		}
+		own, err := objectExistsIn(ctx, session, spaces[0].Store, item.key)
+		if err != nil {
+			return nil, err
+		}
+		if !own {
+			continue
+		}
+		twice, err := objectExistsIn(ctx, session, routed.Store, item.key)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case skip:
+			held[item.key] = true
+		case twice:
+			return nil, usagef(msgUploadHeldTwice, terminalText(instance+":"+item.key), keySpaceName(""), keySpaceName(routed.Scope),
+				keySpaceName(routed.Scope))
+		default:
+			return nil, usagef(msgUploadHeldElsewhere, terminalText(instance+":"+item.key), keySpaceName(""), keySpaceName(routed.Scope),
+				rmRemedy(instance, item.key))
+		}
+	}
+	return held, nil
+}
+
+// rmRemedy is the command that removes key from instance, as a shell line
+// a paste runs as the command it names: "farcast storage rm" and the key
+// with its instance as one shell word (shellWord), when that operand
+// prints as itself (terminalText); otherwise msgRmRemedyUntypable, which
+// names the command without it.
+func rmRemedy(instance, key string) string {
+	operand := instance + ":" + key
+	if terminalText(operand) != operand {
+		return msgRmRemedyUntypable
+	}
+	return "farcast storage rm " + shellWord(operand)
+}
+
+// uploadReader streams one planned file: it counts the bytes it returns,
+// which the result reports, and names the file in a read's error as the
+// operator typed it.
+type uploadReader struct {
+	file *os.File
+	name string
+	n    int64
+}
+
+func (r *uploadReader) Read(p []byte) (int, error) {
+	n, err := r.file.Read(p)
+	r.n += int64(n)
+	return n, typedPathError(err, r.name)
+}
+
+// typedPathError is err with a *fs.PathError's Path set to name, on a
+// copy, so a file opened by the path the plan sized is named as the
+// operator typed it; any other error, io.EOF among them, is err.
+func typedPathError(err error, name string) error {
+	pe, ok := errors.AsType[*fs.PathError](err)
+	if !ok {
+		return err
+	}
+	named := *pe
+	named.Path = name
+	return &named
+}
+
+// uploadSummary is what an upload's question names of plan: how many files,
+// and how many bytes in all.
+func uploadSummary(plan []uploadItem) string {
+	var total int64
+	for _, item := range plan {
+		total += item.size
+	}
+	return fmt.Sprintf("%d file(s), %s", len(plan), humanBytes(total))
+}
+
+// storage cp's refusals of an upload's plan, each a usage error before the
+// question, with nothing opened (ADR 0024 M3b.10, fix round 1, departure
+// 24).
+const (
+	// msgNotARegularFile refuses what is not a regular file, a named pipe,
+	// a socket or a device, or a link to one: its size says nothing of
+	// what would be streamed, and a named pipe blocks the upload until
+	// something writes to it.
+	msgNotARegularFile = "%s is not a regular file; storage cp uploads regular files only"
+	// msgLinkToADirectory refuses a recursive upload's link to a directory
+	// inside the tree, more plainly than msgNotARegularFile would: the walk
+	// does not follow it, and reading it would fail partway through the
+	// upload, after the earlier files and after the writer's open.
+	msgLinkToADirectory = "%s is a link to a directory; storage cp -r does not follow it"
+	// msgUploadInvalidKey refuses a planned key datasphere would refuse
+	// (datasphere.ValidateKey), naming the destination and the rule.
+	msgUploadInvalidKey = "refusing to upload to %s: %v; nothing was opened"
+)
+
+// uploadPlan resolves what a copy will write, every size the size of the
+// file that is opened (ADR 0024 M3b.10, fix round 1, departure 24): the
+// question an upload asks names the plan's files and bytes. A source that
+// is not a directory is taken by os.Stat, which follows a link, and must be
+// a regular file; the plan holds the file it resolves to
+// (filepath.EvalSymlinks). With -r the walk runs on the source resolved
+// (filepath.EvalSymlinks), keys relative to it; in the walk a link is
+// followed to a regular file and sized there, a link to a directory is
+// refused, and so is anything, or any link's target, that is not a regular
+// file.
+//
+// After the yes each file is opened by the path the walk sized (fix round
+// 3, H2), so a ".." spelled through a link, or a link the source is, or
+// passes through, repointed while the question is open, changes nothing
+// that is streamed. A link in the tree is opened through that link, so a
+// link in the tree repointed while the question is open is streamed as it
+// then leads. Every name shown, by a refusal, the walk's own error or what
+// fails after the yes, is the operator's spelling: where the source
+// resolves to itself, the walk's own path, the source joined with the
+// entry's path under it, so a source of "." names the entry alone;
+// otherwise the source as typed followed by the entry's path under it,
+// concatenated and never cleaned (fix round 2, N2; fix round 3, H2):
+// filepath.Join would clean "lnk/../d" to "d", another directory, and the
+// resolved root is absolute and canonical when a link's target is
+// absolute. A file whose bytes change while the question is open is
+// streamed as it then is, and the result counts what was streamed.
 func uploadPlan(source, key string, recursive bool) ([]uploadItem, error) {
 	info, err := os.Stat(source)
 	if err != nil {
@@ -954,57 +2095,145 @@ func uploadPlan(source, key string, recursive bool) ([]uploadItem, error) {
 		if recursive {
 			return nil, usagef("%s is not a directory", source)
 		}
-		return []uploadItem{{path: source, key: key, size: info.Size()}}, nil
+		if !info.Mode().IsRegular() {
+			return nil, usagef(msgNotARegularFile, terminalText(source))
+		}
+		path, err := filepath.EvalSymlinks(source)
+		if err != nil {
+			return nil, err
+		}
+		return []uploadItem{{path: path, name: source, key: key, size: info.Size()}}, nil
 	}
 	if !recursive {
 		return nil, usagef("%s is a directory; pass --recursive", source)
 	}
+	root, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return nil, err
+	}
+	// typed is the operator's spelling of a path the walk met under root:
+	// the source as typed, its trailing separators trimmed, a separator,
+	// and the path's place under root; root itself is the source as typed.
+	typed := func(path string) string {
+		if root == source {
+			return path
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return path
+		}
+		if rel == "." {
+			return source
+		}
+		trimmed := source
+		for trimmed != "" && os.IsPathSeparator(trimmed[len(trimmed)-1]) {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		return trimmed + string(filepath.Separator) + rel
+	}
 	prefix := strings.TrimSuffix(key, "/")
 	var plan []uploadItem
-	err = filepath.WalkDir(source, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(source, path)
+		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-		stat, err := d.Info()
-		if err != nil {
+		name := typed(path)
+		var stat fs.FileInfo
+		if d.Type()&fs.ModeSymlink != 0 {
+			if stat, err = os.Stat(path); err != nil {
+				return err
+			}
+			if stat.IsDir() {
+				return usagef(msgLinkToADirectory, terminalText(name))
+			}
+		} else if stat, err = d.Info(); err != nil {
 			return err
+		}
+		if !stat.Mode().IsRegular() {
+			return usagef(msgNotARegularFile, terminalText(name))
 		}
 		remote := filepath.ToSlash(rel)
 		if prefix != "" {
 			remote = prefix + "/" + remote
 		}
-		plan = append(plan, uploadItem{path: path, key: remote, size: stat.Size()})
+		plan = append(plan, uploadItem{path: path, name: name, key: remote, size: stat.Size()})
 		return nil
 	})
+	// The walk's own errors, a link that leads nowhere or a directory it
+	// may not read, name the path the walk met; the operator is told it
+	// in their spelling too.
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		pe.Path = typed(pe.Path)
+	}
 	return plan, err
 }
 
-// localTarget maps a logical key to a local path under root, refusing anything
-// that would escape it.
+// localTarget maps a logical key to its local target for the destination
+// root. Which rule makes the target depends on the mode. With recursive, the
+// target is the destination joined with the key's path under the prefix. For
+// a single key into an existing directory, the target is the destination
+// joined with the key's last element (filepath.Base). Both are joinTyped's:
+// filepath.Join's join, or the destination as typed where cleaning it would
+// drop a '..' the kernel follows, so a destination spelled through a link
+// and `..` names what the kernel resolves it to, and every text that names
+// the target names it so. A single key to any other destination is written
+// at, and named as, the destination exactly as typed. With recursive it
+// refuses (localTargetUnder) a key whose path does not lie strictly inside
+// root, decided lexically and never against the working directory, and,
+// under a root kept as typed (keptAsTyped), a key whose path climbs
+// (msgDownloadClimbsATypedRoot), which the kernel would follow from what
+// root resolves to. Without recursive it refuses nothing: a last element of
+// '.' or '..' names a directory, where the download stops
+// (msgDownloadOntoADirectory).
 func localTarget(root, prefix, key string, recursive bool) (string, error) {
 	if !recursive {
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			return filepath.Join(root, filepath.Base(filepath.FromSlash(key))), nil
+			return joinTyped(root, filepath.Base(filepath.FromSlash(key))), nil
 		}
 		return root, nil
 	}
-	rel := strings.TrimPrefix(key, prefix)
+	target, _, err := localTargetUnder(root, prefix, key)
+	return target, err
+}
+
+// localTargetUnder is a recursive download's localTarget, and the target's
+// path relative to root, cleaned, which oneTargetEach compares.
+//
+// Containment is decided lexically between root and the target, by
+// filepath.Rel, which cleans both, and never against the working
+// directory, which a shell may have reached through a link (r6dl-1, fix
+// round 6). filepath.Rel replaces a comparison of filepath.Abs(root) with
+// filepath.Abs(target): filepath.Abs builds on os.Getwd, which reports the
+// working directory by the link it was entered through, while the kernel
+// resolves a relative path's '..' from the directory itself. So a key that
+// climbed above the working directory and came back down by the link's
+// names passed that check, and was written outside root. Cleaning a root
+// not kept as typed (keptAsTyped) drops no '..' the kernel follows, so the
+// cleaned root resolves where root does, and a target that filepath.Rel
+// finds strictly inside it is the cleaned root followed by names alone.
+// Under a root kept as typed, filepath.Rel cannot see a climb that comes
+// back in by the cleaned root's own names (lnk/../out with notes/../out/x),
+// which the kernel would follow from what root resolves to; it does see a
+// climb that does not come back. The climb refusal comes first, and leaves
+// only keys whose cleaned path holds no '..'.
+func localTargetUnder(root, prefix, key string) (target, rel string, err error) {
+	rel = strings.TrimPrefix(key, prefix)
 	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
-		return "", fmt.Errorf("skipping %q: it does not name a file under the prefix", key)
+		return "", "", fmt.Errorf("skipping %q: it does not name a file under the prefix", key)
 	}
-	target := filepath.Join(root, filepath.FromSlash(rel))
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", err
+	target = joinTyped(root, rel)
+	// A root kept as typed is not cleaned against the key, so a key whose own
+	// path climbs once cleaned (`../out/x`, `sub/../../out/x`) would climb
+	// from the root as the kernel resolves it, past a link in it, where the
+	// lexical check below, which cleans root and target alike, may find it
+	// inside: it is refused first, in its own words.
+	if keptAsTyped(root) && climbs(cleanRel(rel)) {
+		return "", "", fmt.Errorf(msgDownloadClimbsATypedRoot, key, terminalText(root))
 	}
 	// Strictly inside, and never the root itself: a key of "." maps to the
 	// destination directory, and writing an object there would replace the
@@ -1012,10 +2241,135 @@ func localTarget(root, prefix, key string, recursive bool) (string, error) {
 	// stage the temporary beside it rather than within it). Both are outcomes
 	// an application inside the instance must not be able to cause by choosing
 	// a key.
-	if !strings.HasPrefix(absTarget, absRoot+string(os.PathSeparator)) {
-		return "", fmt.Errorf("skipping %q: it does not map to a path inside %s", key, root)
+	inside, err := filepath.Rel(root, target)
+	if err != nil || inside == "." || climbs(inside) {
+		return "", "", fmt.Errorf("skipping %q: it does not map to a path inside %s", key, root)
 	}
-	return target, nil
+	return target, inside, nil
+}
+
+// joinTyped is rel under root: with -r, the key's path under the prefix; for
+// a single key into an existing directory, the key's last element
+// (localTarget). rel is cleaned (cleanRel). A root not kept as typed
+// (keptAsTyped), "" among them, is joined as filepath.Join joins it, so
+// out/, ./out and out// name out/rel, and ../out names ../out/rel. A root
+// kept as typed keeps the operator's spelling, its trailing separators
+// trimmed, and rel follows it after one separator, so `lnk/../out` stays
+// `lnk/../out` and names what the kernel resolves it to, where filepath.Join
+// would clean it to `out`.
+func joinTyped(root, rel string) string {
+	rel = cleanRel(rel)
+	if !keptAsTyped(root) {
+		return filepath.Join(root, rel)
+	}
+	return trimSeparators(root) + string(filepath.Separator) + rel
+}
+
+// keptAsTyped reports whether a download keeps root as the operator typed
+// it: whether cleaning it would drop a '..' that the kernel follows. Split
+// at every separator, it holds when some element is exactly '..' and an
+// earlier one is a name, neither "", "." nor '..', since the kernel follows
+// that '..' from what the name resolves to, a link's target among them,
+// where cleaning drops the two. So lnk/../out, a/../ and out/missing/.. are
+// kept as typed, while out/, ./out, out//, ../out, ./../out and /../out
+// are not: cleaning them drops no '..' the kernel follows.
+func keptAsTyped(root string) bool {
+	named := false
+	for elem := range typedElems(root) {
+		switch elem.name {
+		case "..":
+			if named {
+				return true
+			}
+		case "", ".":
+		default:
+			named = true
+		}
+	}
+	return false
+}
+
+// throughLastDotDot is path up to and including its last '..' element,
+// split at every separator, as typed and never cleaned; "" when no element
+// is '..'.
+func throughLastDotDot(path string) string {
+	through := ""
+	for elem := range typedElems(path) {
+		if elem.name == ".." {
+			through = path[:elem.end]
+		}
+	}
+	return through
+}
+
+// typedElem is one element of a path split at every separator, and the
+// index just past it in the path.
+type typedElem struct {
+	name string
+	end  int
+}
+
+// typedElems yields path's elements, split at every separator
+// (os.IsPathSeparator), in order, empty ones included.
+func typedElems(path string) iter.Seq[typedElem] {
+	return func(yield func(typedElem) bool) {
+		start := 0
+		for i := 0; i <= len(path); i++ {
+			if i < len(path) && !os.IsPathSeparator(path[i]) {
+				continue
+			}
+			if !yield(typedElem{name: path[start:i], end: i}) {
+				return
+			}
+			start = i + 1
+		}
+	}
+}
+
+// cleanRel is joinTyped's rel, its `.` and `..` cleaned away and its leading
+// separators trimmed, which filepath.Join would have absorbed: a key never
+// names the file system's root, and a leading `..` it keeps.
+func cleanRel(rel string) string {
+	rel = filepath.FromSlash(rel)
+	for rel != "" && os.IsPathSeparator(rel[0]) {
+		rel = rel[1:]
+	}
+	return filepath.Clean(rel)
+}
+
+// climbs reports whether a cleaned relative path climbs out of the
+// directory it is relative to.
+func climbs(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// trimSeparators is path with its trailing separators trimmed.
+func trimSeparators(path string) string {
+	for path != "" && os.IsPathSeparator(path[len(path)-1]) {
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+// localDir is the directory a download makes and stages target in: target
+// up to its last separator, never cleaned, since filepath.Dir would clean
+// `lnk/../out/a` to `out`. With no separator it is ".", after the volume
+// name if there is one, and when the last separator is the first character
+// after the volume name, it is the volume name and that separator, the
+// root.
+func localDir(target string) string {
+	vol := len(filepath.VolumeName(target))
+	i := len(target) - 1
+	for i >= vol && !os.IsPathSeparator(target[i]) {
+		i--
+	}
+	switch {
+	case i < vol:
+		return target[:vol] + "."
+	case i == vol:
+		return target[:i+1]
+	}
+	return target[:i]
 }
 
 // objectExists reports whether a logical key already holds an object.
@@ -1030,7 +2384,13 @@ func objectExists(ctx context.Context, session *storage.Session, key string) (bo
 	if nerr != nil {
 		return false, nerr
 	}
-	stored, err := nameStore.StoredName(key)
+	return objectExistsIn(ctx, session, nameStore, key)
+}
+
+// objectExistsIn is objectExists over one key space's store: whether store
+// holds an object under the logical key, by the same exact-name match.
+func objectExistsIn(ctx context.Context, session *storage.Session, store *datasphere.Store, key string) (bool, error) {
+	stored, err := store.StoredName(key)
 	if err != nil {
 		return false, err
 	}
@@ -1068,6 +2428,57 @@ func (r storageCpResult) Human(w io.Writer) error {
 	}
 	fprintln(w, "")
 	return nil
+}
+
+// spacedEntry is one stored object and the key space that named it.
+type spacedEntry struct {
+	datasphere.Entry
+	Scope string // empty for the instance's own key space
+}
+
+// listKeySpaces lists every object under prefix across every key space,
+// keeping the key space that named each one. storage key rekey lists with
+// it, and so do storage rm -r and storage cp -r's download (listUnder).
+//
+// The key space has to come from the listing, not from the object's key.
+// Routing by key picks the scope whose prefix covers it — and an object the
+// master wrote before that scope existed (a `storage cp` into app/, ahead of
+// the `farcast run` that minted the scope) sits under that prefix with a name
+// only the master's name key computes. Re-deriving its store sent rekey to the
+// scope, which found nothing there, and the whole sweep stopped; it sent rm's
+// delete to the scope too, which deleted the scope's object of that key, or
+// nothing, and left the listed one. Each caller acts through a store of the
+// space the listing named: rekey and rm -r through the writer's, cp -r's
+// download through the storage read's.
+func listKeySpaces(ctx context.Context, session *storage.Session, prefix string) ([]spacedEntry, error) {
+	spaces, err := session.KeySpaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []spacedEntry
+	var errs []error
+	named := map[string]bool{}
+	scoped := scopePrefixes(session)
+	for _, space := range spaces {
+		// The instance's own space is listed whatever the prefix. A listing
+		// skips it inside a scope, but an object the master wrote before the
+		// scope existed lives exactly there, and only the master names it —
+		// so a rekey of that prefix would pass it over, count nothing, and
+		// leave it under the retired key, and an rm of it would never list it.
+		if space.Prefix != "" && !spaceCanHold(space.Prefix, prefix, scoped) {
+			continue
+		}
+		found, err := space.Store.ListEntries(ctx, prefix)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, e := range found {
+			named[e.Stored] = true
+			out = append(out, spacedEntry{Entry: e, Scope: space.Scope})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, unnamedOnly(errs, named)
 }
 
 // listAcrossScopes lists a prefix in whichever key spaces can contain it.

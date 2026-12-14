@@ -1,6 +1,7 @@
 // Package storage resolves an instance into usable DataSphere storage: the
-// cloud provider from the recorded credentials, the bucket from the recorded
-// name, and the encrypting Store from the local keyring.
+// cloud provider, opened with the token source of the session's role, which
+// the caller resolved (ADR 0024 M3b.10), the bucket from the recorded name,
+// and the encrypting Store from the local keyring.
 //
 // It exists as its own package because the order of those steps is a safety
 // property rather than plumbing. The bucket's name is recorded before it is
@@ -14,7 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
@@ -74,68 +75,215 @@ type Options struct {
 	WithoutKeyring bool
 
 	// Mint permits this call to create what is missing — the keyring, the
-	// bucket, or both. Read-only commands leave it false so that a typo in an
-	// instance name cannot quietly provision anything.
+	// bucket, or both. The keyring comes first: with none on this machine,
+	// it is created and saved before the provider is opened and before
+	// anything is sent (D9), so a call that fails after it leaves a keyring
+	// the retry uses (CreatedThenFailedError). It never creates a keyring
+	// for a bucket the record names as created when the call begins
+	// (KeyringNotHereError). Read-only commands leave it false so that a
+	// typo in an instance name cannot quietly provision anything. Only the
+	// writer mints (ErrMintNeedsWriter).
 	Mint bool
+
+	// Role is who the session is opened as (ADR 0024 M3b.10): RoleRead or
+	// RoleWriter, and nothing else (ErrNoRole). It is a label: the credential
+	// is Tokens, which the caller resolved for the role.
+	Role Role
+
+	// Tokens is the role's token source, the session's one credential
+	// (ErrNoTokens when nil). Open reads no credentials.yaml: the caller
+	// resolves the role's source and hands it here, so this package imports
+	// neither the cluster client nor the cli.
+	Tokens datasphere.TokenSource
 }
 
-// ErrCertificateRoute is Open's refusal of an instance whose writer is on the
-// certificate route (ADR 0024 M3b.7): there storage's writes are made as the
-// writer from M3b.10 and its reads as the reader from M3b.11 (design D5),
-// and credentials.yaml is not read. Open returns it as "instance %q's " and
-// this text, which is the cli's own refusal of the same instance word for
-// word (its msgGoogleFromM3b10, since ADR 0024 M3b.9), so either layer
-// refusing reads the same. The cli kinds it credential_missing.
-var ErrCertificateRoute = errors.New("Google API calls for storage, secrets and release on the certificate route are not made before M3b.10; the installer's key was not read")
+// Role is the identity a session is opened as (ADR 0024 M3b.10).
+type Role int
 
-// ErrWriterRoute is Open's refusal of an instance whose writer is on any
-// route but the certificate route and the Google-made-key route, a record
-// that names no writer, or no identity at all, among them (ADR 0024 M3b.7):
-// the installer's key in credentials.yaml serves the writer on the
-// Google-made-key route alone, and is not read. Open returns it as
-// "instance %q's " and this text. The cli refuses such a record first, in
-// words naming the route (its googleAPIRefused), and kinds this
+const (
+	// RoleRead is a read made before any consent: on the Google-made-key
+	// route the installer's key, pinned until M3b.11, whose reads are the
+	// reader's; on the certificate route Open refuses it
+	// (ErrCertificateRoute).
+	RoleRead Role = iota + 1
+	// RoleWriter is the instance's writer, opened after the command's
+	// consent: the installer's key on the Google-made-key route, and the
+	// federated writer on the certificate route.
+	RoleWriter
+)
+
+// Open's refusals of its options, each farcast's own bug and none a kind of
+// the operator's (ADR 0024 M3b.10), made before anything is read.
+var (
+	// ErrNoTokens is a session given no token source.
+	ErrNoTokens = errors.New("storage: a session needs its role's token source, and none was given; " +
+		"farcast hands storage a role's token source, never a key's bytes, and never opens it as Application Default Credentials")
+	// ErrNoRole is a session that names no role.
+	ErrNoRole = errors.New("storage: a session needs its role, the reads' or the writer's")
+	// ErrMintNeedsWriter is a mint asked of a session that is not the
+	// writer's.
+	ErrMintNeedsWriter = errors.New("storage: only the writer creates a bucket or a keyring")
+)
+
+// ErrCertificateRoute is Open's refusal of a read (RoleRead) of an instance
+// whose writer is on the certificate route (ADR 0024 M3b.7, M3b.10): there
+// storage's reads are made as the reader from M3b.11 (design D5), and the
+// installer's key is not read; the writer's sessions go through, as the
+// federated writer whose token source the caller resolved. Open returns it
+// as "instance %q's " and this text, which is the cli's own refusal of the
+// same instance word for word (its msgStorageReadFromM3b11, since ADR 0024
+// M3b.10), so either layer refusing reads the same. The cli kinds it
 // credential_missing.
+var ErrCertificateRoute = errors.New("Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read")
+
+// ErrWriterRoute is Open's refusal, in both roles, of an instance whose
+// writer is on any route but the certificate route and the Google-made-key
+// route, a record that names no writer, or no identity at all, among them
+// (ADR 0024 M3b.7): its Google calls are not ones farcast makes, and the
+// installer's key is not read. Open returns it as "instance %q's " and this
+// text. The cli refuses such a record first, in words naming the route (its
+// googleAPIRefused), and kinds this credential_missing.
 var ErrWriterRoute = errors.New("writer is not on the google_made_key route, so its Google API calls are not made with the installer's key; the installer's key was not read")
 
-// Open resolves an instance's storage. Only a record whose writer is on the
-// Google-made-key route reaches credentials.yaml: the certificate route is
-// refused with ErrCertificateRoute, and every other writer route, or none,
-// with ErrWriterRoute.
+// KeyringNotHereError is Open's refusal, for a mint and for a read alike,
+// of a session that needs this machine's storage keyring for an instance
+// whose recorded bucket was created (its CreatedAt is set) when this
+// machine holds none (ADR 0024 M3b.10, the operator's decision D8). That
+// bucket's name has held real data, and a keyring made here would hide
+// every object it already holds, so nothing makes a fresh one: the
+// instance's keyring is copied here with 'farcast storage key import'.
+// Open returns it before anything is sent when the record names the
+// bucket as created when the call begins. It returns it later in the call
+// only when this machine's keys.yaml went away during the call, or on a
+// read of a bucket recorded without CreatedAt that another writer
+// confirmed meanwhile (openKeyring), under a CreatedThenFailedError when
+// the call had created the bucket.
+type KeyringNotHereError struct {
+	Instance string
+}
+
+func (e *KeyringNotHereError) Error() string {
+	return fmt.Sprintf("this machine holds no storage keyring for instance %q, whose storage bucket was created; "+
+		"copy the instance's keyring here with 'farcast storage key import'", e.Instance)
+}
+
+// CreatedThenFailedError is Open's error when the call created this
+// machine's keyring, the bucket or both, and then failed: what it created
+// stays, and a retry uses it. It carries no key material.
+type CreatedThenFailedError struct {
+	Instance, Bucket, Location   string
+	KeyringMinted, BucketCreated bool
+	Notices                      []string
+	Err                          error
+}
+
+func (e *CreatedThenFailedError) Error() string { return e.Err.Error() }
+func (e *CreatedThenFailedError) Unwrap() error { return e.Err }
+
+// Open resolves an instance's storage as opt.Role, with the provider opened
+// on opt.Tokens alone (ADR 0024 M3b.10). Its options are checked first,
+// before anything is read (ErrNoRole, ErrMintNeedsWriter, ErrNoTokens).
+// Then the record's writer route: the Google-made-key route goes on in both
+// roles, the certificate route for the writer alone (a read is
+// ErrCertificateRoute), and every other route, or none, is ErrWriterRoute.
+// Then, for a session with a keyring whose record names a created bucket
+// or that mints, this machine's keyring, by one stat, whose error is
+// returned as it is: with none here for a record whose bucket was created,
+// a mint and a read alike are KeyringNotHereError (D8); with none here on
+// a mint, the keyring is created and saved (D9). Either way nothing has
+// been sent, the provider is not opened yet and the record is as it was.
+// Only then the provider, the bucket (ensureBucket), its validation and
+// the keyring's load (openKeyring). An error after the call created the
+// keyring or the bucket is a CreatedThenFailedError saying what it
+// created; one before is returned as it is. It reads no credentials.yaml.
 func Open(ctx context.Context, opt Options) (*Session, error) {
+	switch {
+	case opt.Role != RoleRead && opt.Role != RoleWriter:
+		return nil, ErrNoRole
+	case opt.Mint && opt.Role != RoleWriter:
+		return nil, ErrMintNeedsWriter
+	case opt.Tokens == nil:
+		// A typed nil is left to the adapter's Config.Check, which the cli's
+		// resolver never hands it.
+		return nil, ErrNoTokens
+	}
 	meta, err := opt.Dir.LoadInstanceMetadata(opt.Instance)
 	if err != nil {
 		return nil, fmt.Errorf("load instance %q: %w", opt.Instance, err)
 	}
 	switch route, _ := meta.Identity.RouteOf(config.RoleWriter); route {
 	case config.RouteGoogleMadeKey:
-		// The one route the installer's key serves: go on to credentials.yaml.
+		// The installer's key serves both roles here, resolved by the caller.
 	case config.RouteCertificate:
-		return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrCertificateRoute)
+		if opt.Role != RoleWriter {
+			return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrCertificateRoute)
+		}
 	default:
 		return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrWriterRoute)
 	}
-	creds, err := opt.Dir.LoadInstanceCredentials(opt.Instance)
-	if err != nil {
-		return nil, fmt.Errorf("load credentials for %q: %w", opt.Instance, err)
-	}
 
+	// The operator's decisions D8 and D9 (ADR 0024 M3b.10), both local, the
+	// record and one stat, before the provider is opened, so neither sends
+	// anything or changes the record.
+	//
+	// D8: no keyring is minted for a bucket the record names as created,
+	// since that name has held real data and a fresh keyring would hide
+	// every object the bucket already holds.
+	//
+	// D9: a mint with no keyring here, for a record that names no created
+	// bucket, creates and saves the keyring first, then records or creates
+	// the bucket. A call that fails after that leaves a keyring the retry
+	// loads, so a recorded CreatedAt always means the machine that stamped
+	// it made the keyring first, and D8's refusal is true wherever it fires.
+	// A bucket recorded without CreatedAt is only an intent, so a mint goes
+	// on and makes both.
+	session := &Session{Instance: opt.Instance, Location: meta.Region}
+	created := bucketCreated(meta)
+	if !opt.WithoutKeyring && (created || opt.Mint) {
+		exists, err := opt.Dir.InstanceKeyringExists(opt.Instance)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !exists && created:
+			return nil, &KeyringNotHereError{Instance: opt.Instance}
+		case !exists:
+			if err := createKeyring(opt, session); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := openSession(ctx, opt, meta, session); err != nil {
+		return nil, session.createdThenFailed(err)
+	}
+	return session, nil
+}
+
+// bucketCreated reports whether meta names a bucket that was created: a name
+// with its CreatedAt set, which per config.Storage has held real data.
+func bucketCreated(meta *config.InstanceMetadata) bool {
+	return meta.Storage != nil && meta.Storage.Bucket != "" && !meta.Storage.CreatedAt.IsZero()
+}
+
+// openSession is Open from the provider on: the provider, opened on
+// opt.Tokens; the bucket (ensureBucket); its validation; and, for a session
+// with a keyring, the keyring (openKeyring) and the Store.
+func openSession(ctx context.Context, opt Options, meta *config.InstanceMetadata, session *Session) error {
 	providerName, err := ProviderFor(meta)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	provider, err := datasphere.Open(providerName, datasphere.Config{
-		Credentials: []byte(creds.ServiceAccountKey),
-		Project:     meta.Project,
-		Location:    meta.Region,
+		Tokens:   opt.Tokens,
+		Project:  meta.Project,
+		Location: meta.Region,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	session := &Session{Instance: opt.Instance, Location: meta.Region, Provider: provider}
+	session.Provider = provider
 	if err := ensureBucket(ctx, opt, meta, provider, providerName, session); err != nil {
-		return nil, err
+		return err
 	}
 
 	// The enforcement point, and the reason it is here rather than in each
@@ -144,23 +292,38 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 	// point writes at a stranger's bucket.
 	ref := datasphere.BucketRef{Name: session.Bucket, Location: session.Location, Instance: opt.Instance}
 	if err := provider.Validate(ctx, ref); err != nil {
-		return nil, fmt.Errorf("the recorded storage bucket for %q did not validate: %w", opt.Instance, err)
+		return fmt.Errorf("the recorded storage bucket for %q did not validate: %w", opt.Instance, err)
 	}
 
 	if opt.WithoutKeyring {
-		return session, nil
+		return nil
 	}
-	if err := openKeyring(opt, session); err != nil {
-		return nil, err
+	if err := openKeyring(opt, meta, session); err != nil {
+		return err
 	}
 	store, err := datasphere.NewStore(provider, session.Bucket, session.Keyring)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	session.Store = store
 	session.provider = provider
 	session.scopes = map[string]*datasphere.Store{}
-	return session, nil
+	return nil
+}
+
+// createdThenFailed is err as Open returns it: under a
+// CreatedThenFailedError saying what the call created, when it created this
+// machine's keyring or the bucket, and as it is otherwise. The keyring is
+// never copied into it.
+func (s *Session) createdThenFailed(err error) error {
+	if !s.KeyringMinted && !s.BucketCreated {
+		return err
+	}
+	return &CreatedThenFailedError{
+		Instance: s.Instance, Bucket: s.Bucket, Location: s.Location,
+		KeyringMinted: s.KeyringMinted, BucketCreated: s.BucketCreated,
+		Notices: slices.Clone(s.Notices), Err: err,
+	}
 }
 
 // StoreFor returns the Store that owns a logical key.
@@ -238,8 +401,10 @@ func (e *unprovenError) Unwrap() []error { return []error{e.err, ErrBucketUnprov
 
 // Grants is an instance's bucket IAM (ADR 0023 M2.8, design §33, A33-14): the
 // read a plan states the keyholder's grant from, and the write that applies
-// it. It holds the storage provider alone, opened with the installer's key:
-// no keyring, no Store, nothing minted.
+// it. It holds the storage provider alone, opened with the token source of
+// whichever role the caller resolved (ADR 0024 M3b.10): the plan's for State
+// and the capability check, the writer's for Ensure. No keyring, no Store,
+// nothing minted.
 type Grants struct {
 	provider datasphere.Provider
 	grants   datasphere.BucketGrants
@@ -247,28 +412,28 @@ type Grants struct {
 	location string
 }
 
-// OpenBucketGrants opens meta's storage provider with serviceAccountKey for
-// its bucket IAM. A blank key is refused here, before the adapter, which
-// since ADR 0024 M3b.4 refuses one too and has no fallback to Application
-// Default Credentials but under Ambient, which farcast never sets; a provider
-// without datasphere.BucketGrants is ErrNoBucketGrants. It reads nothing and sends
-// nothing: the adapter resolves its credential on its first call.
-func OpenBucketGrants(meta *config.InstanceMetadata, serviceAccountKey string) (*Grants, error) {
+// OpenBucketGrants opens meta's storage provider with tokens, a role's token
+// source (ADR 0024 M3b.10), for its bucket IAM. No token source is
+// ErrNoTokens, before the adapter, which has no fallback to Application
+// Default Credentials but under Ambient, which farcast never sets; a
+// provider without datasphere.BucketGrants is ErrNoBucketGrants. It reads
+// nothing and sends nothing: the adapter asks the source for a token on its
+// first call.
+func OpenBucketGrants(meta *config.InstanceMetadata, tokens datasphere.TokenSource) (*Grants, error) {
 	if meta == nil {
 		return nil, errors.New("storage: OpenBucketGrants needs the instance's record")
 	}
-	if strings.TrimSpace(serviceAccountKey) == "" {
-		return nil, fmt.Errorf("storage: instance %q's bucket IAM needs the installer's service-account key, and none was given; "+
-			"farcast never reads or changes it as Application Default Credentials", meta.Name)
+	if tokens == nil {
+		return nil, ErrNoTokens
 	}
 	providerName, err := ProviderFor(meta)
 	if err != nil {
 		return nil, err
 	}
 	provider, err := datasphere.Open(providerName, datasphere.Config{
-		Credentials: []byte(serviceAccountKey),
-		Project:     meta.Project,
-		Location:    meta.Region,
+		Tokens:   tokens,
+		Project:  meta.Project,
+		Location: meta.Region,
 	})
 	if err != nil {
 		return nil, err
@@ -439,42 +604,65 @@ func mintAndRecord(opt Options, meta *config.InstanceMetadata, providerName stri
 	return nil
 }
 
-// openKeyring loads the instance's keyring, minting one when permitted.
-func openKeyring(opt Options, session *Session) error {
+// createKeyring creates this machine's keyring for opt.Instance and saves
+// it, for Open's mint (D9): before the provider is opened and before
+// anything is sent. The session carries it, with KeyringMinted. A failure
+// sends nothing and changes no record.
+func createKeyring(opt Options, session *Session) error {
+	keyring, err := datasphere.NewKeyring()
+	if err != nil {
+		return err
+	}
+	// No application scope is minted here.
+	//
+	// An instance used to get one shared "app" scope with its keyring, so
+	// that "app/" had an owner before anything could be written to it
+	// (ADR 0008 decision 9). ADR 0018 decision 5 replaced that with one
+	// scope per application, minted by `farcast run` when the application
+	// is deployed — which closes the same window for the same reason, and
+	// closes it per application: nothing can write into an application's
+	// subtree before that application exists.
+	//
+	// A fresh keyring therefore carries no scopes, and that is a real
+	// state rather than an incomplete one: an instance with no
+	// applications has no application keys.
+	data, err := keyring.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := opt.Dir.CreateInstanceKeyring(opt.Instance, data); err != nil {
+		return fmt.Errorf("create the storage keyring for %q: %w", opt.Instance, err)
+	}
+	session.Keyring, session.KeyringMinted = keyring, true
+	return nil
+}
+
+// openKeyring gives the session the instance's keyring. It never mints: a
+// keyring Open minted earlier in this call (createKeyring) is used as it
+// is, and otherwise this machine's is loaded.
+//
+// With none here it refuses. When the record names a created bucket, as
+// Open now holds it or as it now stands on disk, the refusal is
+// KeyringNotHereError: reachable only when keys.yaml went away during the
+// call, or on a read of a bucket recorded without CreatedAt that another
+// writer confirmed meanwhile, since Open's own check refuses a record
+// that names a created bucket on entry. Otherwise it is the case that
+// check leaves: a read, or the writer's open without a mint, of a record
+// whose bucket was recorded without CreatedAt, where a write mints the
+// keyring and then the bucket.
+func openKeyring(opt Options, meta *config.InstanceMetadata, session *Session) error {
+	if session.KeyringMinted {
+		return nil
+	}
 	exists, err := opt.Dir.InstanceKeyringExists(opt.Instance)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		if !opt.Mint {
-			return fmt.Errorf("instance %q has no storage keyring yet; a command that writes will create it", opt.Instance)
+		if bucketCreated(meta) || recordNowNamesACreatedBucket(opt) {
+			return &KeyringNotHereError{Instance: opt.Instance}
 		}
-		keyring, err := datasphere.NewKeyring()
-		if err != nil {
-			return err
-		}
-		// No application scope is minted here.
-		//
-		// An instance used to get one shared "app" scope with its keyring, so
-		// that "app/" had an owner before anything could be written to it
-		// (ADR 0008 decision 9). ADR 0018 decision 5 replaced that with one
-		// scope per application, minted by `farcast run` when the application
-		// is deployed — which closes the same window for the same reason, and
-		// closes it per application: nothing can write into an application's
-		// subtree before that application exists.
-		//
-		// A fresh keyring therefore carries no scopes, and that is a real
-		// state rather than an incomplete one: an instance with no
-		// applications has no application keys.
-		data, err := keyring.Marshal()
-		if err != nil {
-			return err
-		}
-		if err := opt.Dir.CreateInstanceKeyring(opt.Instance, data); err != nil {
-			return fmt.Errorf("create the storage keyring for %q: %w", opt.Instance, err)
-		}
-		session.Keyring, session.KeyringMinted = keyring, true
-		return nil
+		return fmt.Errorf("instance %q has no storage keyring yet; a command that writes will create it", opt.Instance)
 	}
 
 	data, err := opt.Dir.LoadInstanceKeyring(opt.Instance)
@@ -487,4 +675,13 @@ func openKeyring(opt Options, session *Session) error {
 	}
 	session.Keyring = keyring
 	return nil
+}
+
+// recordNowNamesACreatedBucket reports whether opt.Instance's record, read
+// again from disk, names a created bucket: another writer may have
+// confirmed a bucket the call read as an intent. A record that cannot be
+// read again names none here, so the refusal keeps its other words.
+func recordNowNamesACreatedBucket(opt Options) bool {
+	now, err := opt.Dir.LoadInstanceMetadata(opt.Instance)
+	return err == nil && bucketCreated(now)
 }
