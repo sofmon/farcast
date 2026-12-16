@@ -100,14 +100,21 @@ type certificateFixture struct {
 // writer there too, the writer, at r.Now, records each role's anchor's
 // NotAfter from its certificate, and, for the reader, records meta.Reader
 // under the reader account's email in meta.Project, keeping a grant already
-// recorded, or making one when r.Granted; and, with r.Fed, registers each
+// recorded, or making one when r.Granted, with the registry and the bucket
+// meta names granted to it (ADR 0024 M3b.11); and, with r.Fed, registers each
 // certificate-route role's provider and binds its account. It returns what it
 // enrolled, or nil when no role is on the certificate route.
 func setTestRoutes(t *testing.T, dir config.Dir, meta *config.InstanceMetadata, r testRoutes) *certificateFixture {
 	t.Helper()
 	writer, reader := r.routes()
 	if writer != config.RouteCertificate && reader != config.RouteCertificate {
-		meta.Identity = &config.Identity{Roles: []config.DeviceRole{
+		// The project's number a fixture recorded stays (ADR 0024 M3b.11:
+		// the plans name their grants' principals by it).
+		number := ""
+		if meta.Identity != nil {
+			number = meta.Identity.ProjectNumber
+		}
+		meta.Identity = &config.Identity{ProjectNumber: number, Roles: []config.DeviceRole{
 			{Role: config.RoleWriter, Route: writer},
 			{Role: config.RoleReader, Route: reader},
 		}}
@@ -194,9 +201,16 @@ func setTestRoutes(t *testing.T, dir config.Dir, meta *config.InstanceMetadata, 
 		rd := &config.Reader{Email: f.ReaderEmail}
 		if meta.Reader != nil {
 			rd.GrantedAt, rd.Scope = meta.Reader.GrantedAt, meta.Reader.Scope
+			rd.Repository, rd.Bucket = meta.Reader.Repository, meta.Reader.Bucket
 		}
 		if r.Granted {
+			// 'reader grant' verifies the reader and grants it the
+			// registry and the bucket the record names (ADR 0024 M3b.11).
 			rd.GrantedAt, rd.Scope = readerGrantedAt, readerScopeMetered
+			rd.Repository = registryPrefix(meta)
+			if meta.Storage != nil {
+				rd.Bucket = meta.Storage.Bucket
+			}
 		}
 		meta.Reader = rd
 	}

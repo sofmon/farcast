@@ -154,6 +154,15 @@ func vectorFirstConnectUnregistered(m *config.InstanceMetadata) {
 	m.Registry = nil
 }
 
+// vectorFirstConnectUnread is the atlas record before its first connect,
+// its reader recorded and its key uploaded and not yet verified by 'reader
+// grant' (ADR 0024 M3b.11, E4): a first connect's plan may not read the
+// registry as it.
+func vectorFirstConnectUnread(m *config.InstanceMetadata) {
+	vectorFirstConnect(m)
+	m.Reader.GrantedAt, m.Reader.Scope, m.Reader.Repository, m.Reader.Bucket = time.Time{}, "", "", ""
+}
+
 // vectorRedeployed is the atlas record as a redeploy over another release
 // finds it: FatLine and Shrike run images an earlier farcast pushed into the
 // registry's system paths, so the plan, made with --embedded, replaces both
@@ -524,7 +533,8 @@ func planVectors() []planVector {
 			return c
 		}, []string{"atlas"}, nil, nil, false},
 		// connect's first deploy: the material minted, the carried images
-		// pushed, the load balancer's cost.
+		// pushed, the load balancer's cost. Its registry is read as the
+		// reader, granted it (ADR 0024 M3b.11), whose key is here.
 		{"connect_first", vectorFirstConnect, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, newConnectCommand(), flags...)
 			vectorDeployer(&c.fatlineDeployer)
@@ -532,7 +542,28 @@ func planVectors() []planVector {
 				return nil, errors.New("test: a plan dialled the carrier")
 			}
 			return c
-		}, []string{"atlas"}, nil, vectorKey, false},
+		}, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			vectorKey(t, dir)
+			vectorReaderKey(t, dir)
+		}, false},
+		// connect's first deploy with the reader recorded and its key
+		// uploaded, and not yet verified (ADR 0024 M3b.11, E4): the plan reads
+		// nothing of the registry, says so with the reader's remedy, and
+		// pushes the carried images.
+		{"connect_first_unread", vectorFirstConnectUnread, func(t *testing.T, flags ...string) Command {
+			c := withFlags(t, newConnectCommand(), flags...)
+			vectorDeployer(&c.fatlineDeployer)
+			c.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+				return nil, errors.New("test: an unread plan opened the provider")
+			}
+			c.dial = func(context.Context, string, tunnel.ClientIdentity) (tunnelConn, error) {
+				return nil, errors.New("test: a plan dialled the carrier")
+			}
+			return c
+		}, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			vectorKey(t, dir)
+			vectorReaderKey(t, dir)
+		}, false},
 		// connect's first deploy on a record that names no registry (ADR
 		// 0024 M3b.9, decision 7): the registry to be created, by location
 		// and name, its notice, and the carried images pushed under it,
@@ -551,7 +582,10 @@ func planVectors() []planVector {
 			c := withFlags(t, newRedeployCommand(), flags...)
 			vectorDeployer(&c.fatlineDeployer)
 			return c
-		}, []string{"atlas"}, []string{"--embedded"}, vectorMaterial, false},
+		}, []string{"atlas"}, []string{"--embedded"}, func(t *testing.T, dir config.Dir) {
+			vectorMaterial(t, dir)
+			vectorReaderKey(t, dir)
+		}, false},
 		// build, its builder named, read as the reader (design §33, A33-21):
 		// farcast-system's uid, the builder's ServiceAccount at its fixture
 		// uid, and, with the installer's key, a repository policy that

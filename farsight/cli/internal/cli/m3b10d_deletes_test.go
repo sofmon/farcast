@@ -25,13 +25,15 @@ import (
 // ADR 0024 M3b.10, builder D: storage rm, secret rm and storage key rekey
 // each open two sessions (D3, D4). What they read before their question,
 // the bucket and -r's listing, whether the secret exists, rekey's listing
-// and its keyholder gate, is read first (R, the storage read, pinned to the
-// installer's key until M3b.11); the deletes and the rewrites are the
-// instance's writer's (W), opened only after the answer or --yes, with that
-// consent. Every rm that finds an object asks, one key's too. rekey refuses
-// a keyring changed between the two, and rewrites each object through W's
-// store of the key space that named it. On the certificate route all three
-// are refused at their reads. No failure message here quotes a path, an email or a key: what
+// and its keyholder gate, is read first (R, the storage read, the
+// instance's reader's since ADR 0024 M3b.11); the deletes and the rewrites
+// are the instance's writer's (W), opened only after the answer, with that
+// consent. Under --yes, since M3b.11 (E2), one session, the writer's with
+// --yes's consent, reads and deletes or rewrites. Every rm that finds an
+// object asks, one key's too. rekey refuses a keyring changed between the
+// two sessions, and rewrites each object through W's store of the key
+// space that named it. On the certificate route all three run as their
+// role. No failure message here quotes a path, an email or a key: what
 // a command said is shown through printable. No test here reaches the GCS
 // adapter: every record a session opens names a journaled fake registered for
 // the test.
@@ -269,6 +271,17 @@ func m3b10dResolved(t *testing.T, what string, got []storageResolution, writer d
 		what, got, writer, map[bool]string{true: "after the answer", false: "with no answer read"}[answered])
 }
 
+// m3b10dWriterAlone fails t unless the journal holds the writer's
+// resolution alone, with consent and Cloud Storage's scopes: the one
+// session of a delete under --yes (ADR 0024 M3b.11, E2), which opens no
+// reader.
+func m3b10dWriterAlone(t *testing.T, what string, got []storageResolution, consent devicekey.ConsentKind) {
+	t.Helper()
+	if len(got) != 1 || got[0].Kind != sourceWriter || got[0].Consent != consent || got[0].Scopes != kube.ScopesStorage {
+		t.Errorf("%s resolved %v; want the writer alone, with consent %d and Cloud Storage's scopes", what, got, consent)
+	}
+}
+
 // m3b10dOnTheWriter fails t unless the cloud saw n calls of op, every one
 // made by the writer's session and, when answered, after the answer.
 func m3b10dOnTheWriter(t *testing.T, what string, cloud *m3b10dCloud, op string, n int, answered bool) {
@@ -352,9 +365,9 @@ func (r *m3b10dRig) remaining(t *testing.T) []string {
 // count prints "Aborted." having resolved the read alone; the right count
 // opens the writer once, after the answer, with the answered consent and
 // Cloud Storage's scopes, and every delete is made on the writer's session;
-// --yes reads, then opens the writer with --yes's consent; with no terminal
-// and no --yes the refusal is a usage error, exit 2, after the read and
-// with no writer. A -r listing with nothing under its prefix says "nothing
+// --yes lists and deletes in one session, the writer's, with --yes's
+// consent (ADR 0024 M3b.11, E2); with no terminal and no --yes the refusal
+// is a usage error, exit 2, after the read and with no writer. A -r listing with nothing under its prefix says "nothing
 // to delete" and neither asks nor opens the writer.
 func TestM3b10dTheWriterInRmOpensOnlyAfterTheQuestion(t *testing.T) {
 	seeded := map[string][]byte{"a/1": []byte("1"), "a/2": []byte("2"), "b/1": []byte("3")}
@@ -392,8 +405,13 @@ func TestM3b10dTheWriterInRmOpensOnlyAfterTheQuestion(t *testing.T) {
 				case !row.usage && err != nil:
 					t.Fatalf("%s: %s", what, m3b9dSaid(err))
 				}
-				m3b10dResolved(t, what, r.tokens.Resolutions(), row.writer, row.interactive)
-				m3b10dReadFirst(t, what, r.cloud)
+				if row.yes {
+					// One session, the writer's (ADR 0024 M3b.11, E2).
+					m3b10dWriterAlone(t, what, r.tokens.Resolutions(), devicekey.ConsentYes)
+				} else {
+					m3b10dResolved(t, what, r.tokens.Resolutions(), row.writer, row.interactive)
+					m3b10dReadFirst(t, what, r.cloud)
+				}
 				left := []string{"a/1", "a/2", "b/1"}
 				if row.writer != 0 {
 					m3b10dOnTheWriter(t, what, r.cloud, "Delete", len(left)-len(sh.left), row.interactive)
@@ -547,9 +565,21 @@ func TestM3b10dSecretRmOpensTheWriterAfterTheName(t *testing.T) {
 			case row.refusal != "" && (err == nil || err.Error() != row.refusal || usage != row.usage):
 				t.Fatalf("%s = %s (usage %t); want %q (usage %t)", row.name, m3b9dSaid(err), usage, row.refusal, row.usage)
 			}
-			m3b10dResolved(t, row.name, r.tokens.Resolutions(), row.writer, row.interactive && !row.yes)
-			m3b10dReadFirst(t, row.name, r.cloud)
+			if row.yes {
+				// One session, the writer's, which checks and deletes (ADR
+				// 0024 M3b.11, E2).
+				m3b10dWriterAlone(t, row.name, r.tokens.Resolutions(), devicekey.ConsentYes)
+			} else {
+				m3b10dResolved(t, row.name, r.tokens.Resolutions(), row.writer, row.interactive && !row.yes)
+				m3b10dReadFirst(t, row.name, r.cloud)
+			}
 			_, kept := m3b10cStored(t, r.env, m3b10dSecretKey)
+			if row.yes && row.writer == 0 {
+				if got := r.cloud.ops("Delete"); len(got) != 0 || !kept {
+					t.Errorf("%s made %v, kept the secret %t; want no delete", row.name, got, kept)
+				}
+				return
+			}
 			if row.writer != 0 {
 				m3b10dOnTheWriter(t, row.name, r.cloud, "Delete", 1, row.interactive)
 				if kept {
@@ -693,15 +723,16 @@ func newM3b10dRekeyRig(t *testing.T, answers *m3b10cAnswers, atWriter func(dir c
 // Test 34 (D4): rekey lists and gates on the storage read before its
 // question, and rewrites as the writer only after "Proceed" or --yes:
 // --dry-run and a no never open the writer and rewrite nothing; a yes opens
-// it once, after the answer, answered; --yes reads, then opens it with
-// --yes's consent. Every rewrite is made on the writer's session, through
+// it once, after the answer, answered; --yes lists and rewrites in one
+// session, the writer's, with --yes's consent (ADR 0024 M3b.11, E2). Every rewrite is made on the writer's session, through
 // its store of the key space that named the object, so the object the
 // master wrote under alpha's prefix is rewritten through the master's store
 // and still reads; and an unchanged keys.yaml passes the comparison of the
 // two sessions' keyrings, which pins Marshal's determinism. With nothing
 // under the operand to rewrite (D-4, fix round 1), in a terminal and under
-// --yes, it prints "nothing to rekey", neither warns nor asks, reads no
-// answer and never resolves the writer.
+// --yes, it prints "nothing to rekey", neither warns nor asks and reads no
+// answer; in a terminal it never resolves the writer, and under --yes the
+// writer is the session that listed.
 func TestM3b10dRekeyOpensTheWriterAfterProceed(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -728,8 +759,15 @@ func TestM3b10dRekeyOpensTheWriterAfterProceed(t *testing.T) {
 			if err := cmd.Run(t.Context(), r.env, []string{row.operand}); err != nil {
 				t.Fatalf("%s: %s", row.name, m3b9dSaid(err))
 			}
-			m3b10dResolved(t, row.name, r.tokens.Resolutions(), row.writer, row.interactive)
-			m3b10dReadFirst(t, row.name, r.cloud)
+			switch {
+			case row.cmd.assumeYes:
+				// One session, the writer's, which lists and rewrites (ADR
+				// 0024 M3b.11, E2), with something to rewrite or not.
+				m3b10dWriterAlone(t, row.name, r.tokens.Resolutions(), devicekey.ConsentYes)
+			default:
+				m3b10dResolved(t, row.name, r.tokens.Resolutions(), row.writer, row.interactive)
+				m3b10dReadFirst(t, row.name, r.cloud)
+			}
 			if row.nothing {
 				if n := r.answers.bytesRead(); n != 0 {
 					t.Errorf("%s read %d bytes of its answer; want no question asked", row.name, n)
@@ -742,7 +780,16 @@ func TestM3b10dRekeyOpensTheWriterAfterProceed(t *testing.T) {
 				}
 			}
 			if row.writer == 0 {
-				m3b10dNoWriter(t, row.name, r.cloud, "PutStream", "Put")
+				if row.cmd.assumeYes {
+					// The writer listed, in its one session, and wrote nothing.
+					for _, op := range []string{"PutStream", "Put"} {
+						if got := r.cloud.ops(op); len(got) != 0 {
+							t.Errorf("%s made %v", row.name, got)
+						}
+					}
+				} else {
+					m3b10dNoWriter(t, row.name, r.cloud, "PutStream", "Put")
+				}
 				if diff := changedBlobs(before, r.f.snapshot()); len(diff) != 0 {
 					t.Errorf("%s rewrote %d objects", row.name, len(diff))
 				}
@@ -775,10 +822,12 @@ func TestM3b10dRekeyOpensTheWriterAfterProceed(t *testing.T) {
 // added, or (D-3, fix round 1) by every scope's key rotated or a key added
 // to the instance's own key space, which leave the scopes' names and
 // prefixes as they were, is refused before anything is rewritten, in
-// msgRekeyKeyringChanged's words: plan_changed after a terminal's yes,
-// whose question the listing answered, and internal under --yes. Its remedy
-// names the operand as given, so a run over a prefix is told to rekey that
-// prefix again, never the whole bucket.
+// msgRekeyKeyringChanged's words, plan_changed after a terminal's yes, whose
+// question the listing answered. Its remedy names the operand as given, so
+// a run over a prefix is told to rekey that prefix again, never the whole
+// bucket. Under --yes there is one session, the writer's, which lists and
+// rewrites over one keyring (ADR 0024 M3b.11, E2), so nothing changes
+// between two.
 func TestM3b10dRekeyRefusesAKeyringChangedSinceTheListing(t *testing.T) {
 	const remedy = `instance "prod"'s storage keyring changed between the listing and the writer's open; nothing was rewritten; ` +
 		`run 'farcast storage key rekey %s' again`
@@ -793,12 +842,9 @@ func TestM3b10dRekeyRefusesAKeyringChangedSinceTheListing(t *testing.T) {
 		change      func(t *testing.T, dir config.Dir)
 	}{
 		{"answered yes", true, "y\n", false, "prod", kindPlanChanged, addScope},
-		{"--yes", false, "", true, "prod", kindInternal, addScope},
-		{"--yes over a prefix", false, "", true, "prod:app/demo/alpha/", kindInternal, addScope},
+		{"answered yes over a prefix", true, "y\n", false, "prod:app/demo/alpha/", kindPlanChanged, addScope},
 		{"every scope's key rotated; answered yes", true, "y\n", false, "prod", kindPlanChanged, m3b10dRotateScopes},
-		{"every scope's key rotated; --yes", false, "", true, "prod", kindInternal, m3b10dRotateScopes},
 		{"a key added to the instance's own key space; answered yes", true, "y\n", false, "prod", kindPlanChanged, m3b10dAddMasterKEK},
-		{"a key added to the instance's own key space; --yes", false, "", true, "prod", kindInternal, m3b10dAddMasterKEK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			setInteractive(t, row.interactive)
@@ -834,46 +880,44 @@ func TestM3b10dRekeyRefusesAKeyringChangedSinceTheListing(t *testing.T) {
 	}
 }
 
-// Test 36 (departure 6): on the certificate route storage rm, secret rm and
-// storage key rekey are refused at their reads until M3b.11, under --yes
-// too, and rekey's --dry-run with them: msgStorageReadFromM3b11's words,
-// credential_missing, exit 1, through the router; nothing is resolved, the
-// bucket is never opened, the identity store is never opened,
-// credentials.yaml is never read, and nothing changes.
-func TestM3b10dDeletesOnTheCertificateRouteAreRefusedAtTheirReads(t *testing.T) {
+// Test 36 (departure 6; ADR 0024 M3b.11, E2): on the certificate route
+// storage rm, secret rm and storage key rekey under --yes list and delete or
+// rewrite as the federated writer, in one session, and rekey's --dry-run
+// reads as the federated reader alone, through the router: the bucket is
+// opened once, with that role's federated token source for Cloud Storage's
+// scopes, resolved for real; nothing is sent to the federation while it is
+// built; and credentials.yaml is never read.
+func TestM3b10dDeletesOnTheCertificateRouteRunAsTheirRole(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		args []string
+		as   kube.Identity
 	}{
-		{"storage rm -y", []string{"storage", "rm", "atlas:key", "-y"}},
-		{"storage rm -r -y", []string{"storage", "rm", "-r", "atlas:app/", "-y"}},
-		{"secret rm -y", []string{"secret", "rm", "atlas", "apps/api", "TOKEN", "-y"}},
-		{"storage key rekey -y", []string{"storage", "key", "rekey", "atlas", "-y"}},
-		{"storage key rekey --dry-run", []string{"storage", "key", "rekey", "atlas", "--dry-run"}},
+		{"storage rm -y", []string{"storage", "rm", "atlas:key", "-y"}, kube.Writer},
+		{"storage rm -r -y", []string{"storage", "rm", "-r", "atlas:app/", "-y"}, kube.Writer},
+		{"secret rm -y", []string{"secret", "rm", "atlas", "apps/api", "TOKEN", "-y"}, kube.Writer},
+		{"storage key rekey -y", []string{"storage", "key", "rekey", "atlas", "-y"}, kube.Writer},
+		{"storage key rekey --dry-run", []string{"storage", "key", "rekey", "atlas", "--dry-run"}, kube.Reader},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			dir, cloud, log, _ := m3b10cCertificateRecord(t, nil)
-			journal := recordStorageTokens(t)
+			dir, cloud, _, fake := m3b10cCertificateRecord(t, nil)
 			reads := observeConfigReads(t)
-			before := treeOf(t, dir.Path())
-			out, errOut, code := farcastIn(t, dir, append([]string{"-o", "json"}, row.args...)...)
-			if envelope := credentialMissingEnvelope(t, m3b10aStorageRead); code != 1 || strings.TrimSpace(out) != envelope {
-				t.Errorf("%s: exit %d\n got %s\nwant %s", row.name, code, printable(out), envelope)
+			farcastIn(t, dir, append([]string{"-o", "json"}, row.args...)...)
+			configs := cloud.opened()
+			if len(configs) != 1 {
+				t.Fatalf("%s opened the bucket %d times; want once", row.name, len(configs))
 			}
-			if errOut != "" {
-				t.Errorf("%s printed on stderr: %q", row.name, printable(errOut))
+			rt, ok := configs[0].Tokens.(*kube.RoleTokens)
+			if !ok || rt == nil || !rt.Federated() || rt.Role() != row.as || rt.Scopes() != kube.ScopesStorage ||
+				len(configs[0].Credentials) != 0 || configs[0].Ambient {
+				t.Errorf("%s opened the bucket with %T; want the federated %s's token source for Cloud Storage's scopes alone", row.name, configs[0].Tokens, row.as)
 			}
-			if got := journal.Resolutions(); len(got) != 0 {
-				t.Errorf("%s resolved %v; want nothing", row.name, got)
+			if got := fake.Requests(); len(got) != 0 {
+				t.Errorf("%s sent %d requests to the federation", row.name, len(got))
 			}
-			if got := cloud.opened(); len(got) != 0 {
-				t.Errorf("%s opened the bucket %d times", row.name, len(got))
+			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
+				t.Errorf("%s read credentials.yaml on the certificate route", row.name)
 			}
-			if got := log.Calls(); len(got) != 0 {
-				t.Errorf("%s opened the identity store: %v", row.name, got)
-			}
-			m3b10cKeyFilesRead(t, row.name, dir, "atlas", reads())
-			sameTree(t, row.name, before, treeOf(t, dir.Path()))
 		})
 	}
 }
@@ -1095,10 +1139,11 @@ func TestM3b10dRmDeletesWhatItListedInItsOwnKeySpace(t *testing.T) {
 // D-1 and G-1 (fix round 1, departures 22 and 23): a keyring changed
 // between the read and the writer's open, a scope minted or the scopes'
 // keys rotated while the writer's source is resolved, refuses storage rm of
-// one key, storage rm -r and secret rm before any delete, in their words:
-// plan_changed after a typed answer, internal under --yes. The writer was
-// resolved with that consent, no Delete was made, and every object's bytes
-// are as before the run.
+// one key, storage rm -r and secret rm before any delete, in their words,
+// plan_changed after a typed answer. The writer was resolved with that
+// consent, no Delete was made, and every object's bytes are as before the
+// run. Under --yes there is one session, the writer's, so nothing changes
+// between two (ADR 0024 M3b.11, E2).
 func TestM3b10dRmAndSecretRmRefuseAKeyringChangedSinceTheRead(t *testing.T) {
 	const (
 		rmWords = `instance "prod"'s storage keyring changed between the listing and the writer's open; ` +
@@ -1120,7 +1165,6 @@ func TestM3b10dRmAndSecretRmRefuseAKeyringChangedSinceTheRead(t *testing.T) {
 			consent devicekey.ConsentKind
 		}{
 			{"answered", false, kindPlanChanged, devicekey.ConsentAnswered},
-			{"--yes", true, kindInternal, devicekey.ConsentYes},
 		} {
 			for _, sh := range []struct {
 				name      string
@@ -1386,8 +1430,10 @@ type m3b10dModeRow struct {
 // answer yes or no, on the rig rig makes, and fails t unless the run ends
 // as the row says with no byte of the answer read, the row's storage reads
 // resolved and nothing else, nothing of the writer's session and no delete
-// or write made, and the configuration directory as it was. run makes the
-// command with its flags.
+// or write made, and the configuration directory as it was; under --yes a
+// row that reads resolves the writer alone instead, which reads in its one
+// session (ADR 0024 M3b.11, E2) and writes nothing. run makes the command
+// with its flags.
 func m3b10dRunModes(t *testing.T, rows []m3b10dModeRow, yes, no string, rig func(t *testing.T, answers *m3b10cAnswers) *m3b10dRekeyRig,
 	run func(t *testing.T, flags []string) Command) {
 	t.Helper()
@@ -1409,17 +1455,29 @@ func m3b10dRunModes(t *testing.T, rows []m3b10dModeRow, yes, no string, rig func
 				if n := answers.bytesRead(); n != 0 {
 					t.Errorf("%s read %d bytes of the answer", row.name, n)
 				}
-				if row.reads == 0 {
+				switch {
+				case row.reads == 0:
 					if got := r.tokens.Resolutions(); len(got) != 0 {
 						t.Errorf("%s resolved %v; want nothing", row.name, got)
 					}
 					if got := r.cloud.seen(); len(got) != 0 {
 						t.Errorf("%s called the bucket: %v", row.name, got)
 					}
-				} else {
+					m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
+				case mode.yes && !slices.Contains(row.flags, "--dry-run"):
+					// Under --yes the writer reads, in its one session (ADR 0024
+					// M3b.11, E2), and writes nothing here; --dry-run reads as
+					// the reader whatever --yes.
+					m3b10dWriterAlone(t, row.name, r.tokens.Resolutions(), devicekey.ConsentYes)
+					for _, op := range []string{"Delete", "Put", "PutStream"} {
+						if got := r.cloud.ops(op); len(got) != 0 {
+							t.Errorf("%s made %v", row.name, got)
+						}
+					}
+				default:
 					m3b10dResolved(t, row.name, r.tokens.Resolutions(), 0, false)
+					m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
 				}
-				m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
 				sameTree(t, row.name, before, treeOf(t, r.dir.Path()))
 			})
 		}
@@ -1616,7 +1674,10 @@ func m3b10dRekeyBytes(t *testing.T, r *m3b10dRekeyRig, prefix string) (int, int6
 // local path; a record naming another instance and no identity route, one
 // naming another instance, a writer on the uploaded-key route and no
 // credentials.yaml are each refused in their words before anything is
-// read. A replica that is restart-sealed refuses the rekey in the gate's
+// read, but for --dry-run, which never opens the writer and reads the last
+// two as the reader (ADR 0024 M3b.11, E2). Under --yes a row that reads
+// resolves the writer alone, which lists in its one session. A replica that
+// is restart-sealed refuses the rekey in the gate's
 // words, after the read, before the rotation warning, and --dry-run
 // reports it in its result. Nothing under the operand is "nothing to
 // rekey" after the read, and --dry-run reports 0 objects. In every row
@@ -1693,10 +1754,24 @@ func TestM3b10dRekeyChecksItsStepsBeforeTheQuestionInEveryMode(t *testing.T) {
 				answers := newM3b10cAnswers(mode.answer("y\n", "n\n"))
 				r := newM3b10dRekeyRig(t, answers, nil)
 				r.env.Printer.Mode = mode.output()
+				reads := row.reads
+				var readerDry *m3b10cOutcome
+				if mode.dryRun && (row.name == "a writer on the uploaded-key route" || row.name == "no credentials.yaml") {
+					// --dry-run never opens the writer, so the writer's route
+					// and key are not its to check (ADR 0024 M3b.11, E2): it
+					// reads as the reader, which may read the bucket. Its
+					// result is read before the record is edited, by a session
+					// of the test's own, the writer's.
+					o := dry(t, r, mode.m3b10cMode, "", "")
+					readerDry, reads = &o, 1
+				}
 				if row.prepare != nil {
 					row.prepare(t, r)
 				}
 				want := row.want(t, r, mode.m3b10cMode, mode.dryRun)
+				if readerDry != nil {
+					want = *readerDry
+				}
 				flags := mode.flags()
 				if mode.dryRun {
 					flags = append(flags, "--dry-run")
@@ -1712,14 +1787,25 @@ func TestM3b10dRekeyChecksItsStepsBeforeTheQuestionInEveryMode(t *testing.T) {
 					t.Errorf("%s read %d bytes of the answer", row.name, n)
 				}
 				got := r.tokens.Resolutions()[resolved:]
-				if row.reads == 0 {
+				switch {
+				case reads == 0:
 					if len(got) != 0 || len(r.cloud.seen()) != calls {
 						t.Errorf("%s resolved %v and called the bucket %v; want neither", row.name, got, r.cloud.seen()[calls:])
 					}
-				} else {
+					m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
+				case mode.yes && !mode.dryRun:
+					// Under --yes the writer lists, in its one session (ADR 0024
+					// M3b.11, E2), and writes nothing here.
+					m3b10dWriterAlone(t, row.name, got, devicekey.ConsentYes)
+					for _, op := range []string{"Delete", "Put", "PutStream"} {
+						if w := r.cloud.ops(op); len(w) != 0 {
+							t.Errorf("%s made %v", row.name, w)
+						}
+					}
+				default:
 					m3b10dResolved(t, row.name, got, 0, false)
+					m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
 				}
-				m3b10dNoWriter(t, row.name, r.cloud, "Delete", "Put", "PutStream")
 				sameTree(t, row.name, before, treeOf(t, r.dir.Path()))
 			})
 		}
@@ -1843,8 +1929,9 @@ func m3b10dCells() []m3b10dCell {
 // m3b10dCellRows are rows, each in each cell its refusal or its result is
 // the same in: the record rows in every cell but the certificate route,
 // where the row naming staging stays and a record naming staging whose
-// identity config refuses and the read's refusal are added; each row of
-// reading in a bucket recorded without CreatedAt alone.
+// identity config refuses is added (since ADR 0024 M3b.11 the read there is
+// the reader's, and is no refusal); each row of reading in a bucket recorded
+// without CreatedAt alone.
 func m3b10dCellRows(args []string, reading []m3b10dModeRow) []m3b10dModeRow {
 	var refused error
 	var rows []m3b10dModeRow
@@ -1878,9 +1965,7 @@ func m3b10dCellRows(args []string, reading []m3b10dModeRow) []m3b10dModeRow {
 					})
 				}, 0, func(m3b10cMode) m3b10cOutcome {
 					return m3b10cRefusal(fmt.Sprintf(msgIdentityRefused, "prod", refused), kindCredentialMissing, 1)
-				}}),
-				in(m3b10dModeRow{"a read on the certificate route", nil, args, nil, 0,
-					m3b10cSame(m3b10cRefusal(fmt.Sprintf(msgStorageReadFromM3b11, "prod"), kindCredentialMissing, 1))}))
+				}}))
 		case "a bucket recorded without CreatedAt":
 			for _, row := range reading {
 				rows = append(rows, in(row))

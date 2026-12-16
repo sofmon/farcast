@@ -232,20 +232,34 @@ var (
 // the location and name the plan states its ensure for (registryTarget),
 // which its images are decided under, with nothing minted or looked up; the
 // ensure after consent creates the registry, and the planned decisions are
-// rebased onto the prefix it answers (realizeRegistry). provider is the
-// plan's still, for the plan's other reads.
+// rebased onto the prefix it answers (realizeRegistry). No provider is
+// opened for it (ADR 0024 M3b.11): nothing is read.
+//
+// A plan's access to a registry the record names that the plan may not
+// read (ADR 0024 M3b.11, E4) is unread: unread is set, with the reader's
+// state that makes it so (unreadState), registry is the recorded one, and
+// no provider is opened; nothing is minted or looked up, a recorded build
+// is kept as recorded and the image this farcast carries is pushed, and the
+// writer looks them up after consent (verifyUnread).
 type registryAccess struct {
-	provider planck.RegistryProvider
-	registry *planck.Registry
-	create   bool
-	base     string
+	provider    planck.RegistryProvider
+	registry    *planck.Registry
+	create      bool
+	base        string
+	unread      bool
+	unreadState string
 }
 
 // credentials mints the short-lived push/pull credential. For Artifact Registry
 // the username is a fixed literal and the password is a ~60-minute OAuth2 token
-// of the identity the provider was opened as (ADR 0024 M3b.9): the plan's for
-// a plan's lookups, the writer's for a push.
+// of the identity the provider was opened as (ADR 0024 M3b.9, M3b.11): the
+// reader's for a plan's lookups before consent, the writer's for a push and
+// for a plan's lookups after consent. An access with no provider (a
+// registry to be created, or one unread) mints nothing: farcast's bug.
 func (a *registryAccess) credentials(ctx context.Context) (user, pass string, err error) {
+	if a.provider == nil {
+		return "", "", errors.New("cli: a registry credential was asked of a plan that opened no provider")
+	}
 	tok, err := a.provider.RegistryToken(ctx)
 	if err != nil {
 		return "", "", fmt.Errorf("mint a registry credential: %w", err)
@@ -663,6 +677,15 @@ const (
 	// reader route asks from, and a plan carries it.
 	msgRegistryToCreate = "Instance %q's record names no image registry: it is created, with its pull grant for the instance's cluster, and any image this deploy pushes is pushed to it, " +
 		"only after the yes, or under --confirm after the comparison; until then the plan names its images under %s, the registry's location and the instance's name."
+	// msgRegistryUnread is the plan's notice on a registry the record names
+	// that the plan may not read (ADR 0024 M3b.11, E4): the instance, the
+	// registry's prefix and the reader's state, then msgRegistryUnreadRemedy
+	// with the remedy for that state, where there is one (unreadRemedy).
+	// Every run prints it before its question, and a plan carries it.
+	msgRegistryUnread = "Instance %q's reader may not read its image registry %s yet (%s), so this plan looked nothing up there: " +
+		"a recorded build is kept as recorded and the image this farcast carries is pushed. The writer looks them up only after the yes, " +
+		"or under --confirm after the comparison, and stops, pushing and deploying nothing, if a kept build is gone."
+	msgRegistryUnreadRemedy = " For later plans to read it as the reader: %s."
 	// msgRegistryRebase is the refusal of a planned decision that is not
 	// under the registry its plan said it would create, found once the
 	// registry was (realizeRegistry): the component, and what of it.
@@ -680,22 +703,29 @@ const (
 )
 
 // planRegistry is the instance's registry as a plan reads it (ADR 0023 M2.6,
-// A23-24), with a provider opened as the plan's role source (sourcePlan, ADR
-// 0024 M3b.9), whose registry token its lookups use: the installer's key on
-// the Google-made-key route, read by loadInstallerKey; on the certificate
-// route refused until M3b.11 (googlePlanRefused), whether or not the record
-// names a registry. It reads, and writes nothing: it never ensures the
-// registry, records it or saves the record. Its steps, in order: the plan's
-// source, the route and the key, a blank one (Application Default
-// Credentials) refused before the provider opens; the provider, which must
-// have a registry; then the registry the record names, or, on a record that
-// names none, a registry to be created (ADR 0024 M3b.9): no prefix and no
-// lookups, its images decided under registryTarget's location and name, and
-// the plan's provider kept for the plan's other reads (storage deploy's
-// project number). The ensure that creates it comes after consent
-// (realizeRegistry).
-func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string, meta *config.InstanceMetadata) (*registryAccess, error) {
-	src, err := planSource(env.ConfigDir, meta)
+// A23-24), as g says who reads it (ADR 0024 M3b.11, planGoogleFor). It
+// reads, and writes nothing: it never ensures the registry, records it or
+// saves the record. In order:
+//   - a record that names no registry: a registry to be created (ADR 0024
+//     M3b.9), with no provider opened, its images decided under
+//     registryTarget's location and name; the ensure that creates it comes
+//     after consent (realizeRegistry);
+//   - unread (g's reader may not read it): the registry the record names,
+//     with no provider opened and nothing read (msgRegistryUnread);
+//   - otherwise a provider opened as g's source, the reader's before
+//     consent (planSource) or the writer's after it, with g's consent
+//     (writerSource), which must have a registry, whose registry token the
+//     lookups use.
+func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, _ string, meta *config.InstanceMetadata, g planGoogle) (*registryAccess, error) {
+	prefix := registryPrefix(meta)
+	if prefix == "" {
+		return &registryAccess{create: true, base: registryTarget(meta)}, nil
+	}
+	recorded := &planck.Registry{Ref: registryRefFor(meta), Prefix: prefix, Puller: meta.Registry.Puller}
+	if g.unread() {
+		return &registryAccess{registry: recorded, unread: true, unreadState: g.state}, nil
+	}
+	src, err := g.source(env.ConfigDir, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -707,11 +737,7 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 	if !ok {
 		return nil, fmt.Errorf("provider %q has no image registry: %w", meta.Provider, planck.ErrRegistryUnsupported)
 	}
-	prefix := registryPrefix(meta)
-	if prefix == "" {
-		return &registryAccess{provider: rp, create: true, base: registryTarget(meta)}, nil
-	}
-	return &registryAccess{provider: rp, registry: &planck.Registry{Ref: registryRefFor(meta), Prefix: prefix, Puller: meta.Registry.Puller}}, nil
+	return &registryAccess{provider: rp, registry: recorded}, nil
 }
 
 // registryForPlan is the registry connect's and redeploy's plans read
@@ -728,8 +754,9 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 // (writerReadyHere: the endpoint, the record and cluster-ca.crt as the
 // writer's open checks them, the writer's route, and the writer's key by a
 // stat), so no break-glass line comes before that refusal. A redeploy with
-// no terminal on a record that names a registry then reads it with the
-// installer's key, for the change its refusal names, and writes nothing.
+// no terminal on a record that names a registry then reads it as the
+// reader, or reads nothing there (unread), for the change its refusal
+// names, and writes nothing.
 //
 // A registry that cannot be read refuses the command when it needs the
 // registry (registryRequired), and on a record that names none whatever
@@ -745,8 +772,9 @@ func (d *fatlineDeployer) planRegistry(_ context.Context, env *Env, name string,
 // key (a key present and unusable, or the provider's refusal): it prints
 // withoutRegistry's lines, then gives its usage refusal (msgRedeployYes),
 // which deploys nothing. That case is recorded, and not changed.
-func (d *fatlineDeployer) registryForPlan(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, m consentMode, command string) (*registryAccess, error) {
-	reg, err := d.planRegistry(ctx, env, name, meta)
+func (d *fatlineDeployer) registryForPlan(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, m consentMode, command string,
+	g planGoogle) (*registryAccess, error) {
+	reg, err := d.planRegistry(ctx, env, name, meta, g)
 	switch {
 	case err == nil:
 		return reg, nil
@@ -792,6 +820,9 @@ func (d *fatlineDeployer) withoutRegistry(env *Env, err error, command string) e
 // push and every image deployed names the registry that now exists. A
 // decision whose image is not under the registry the plan said it would
 // create is refused, the registry ensured and nothing pushed or deployed.
+// On a plan whose registry was unread (ADR 0024 M3b.11, E4), the writer
+// then looks up what the plan could not (verifyUnread), before anything is
+// pushed or deployed.
 func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, planned *registryAccess, m consentMode, c roleConsent,
 	decs ...imageDecision) (*registryAccess, []imageDecision, error) {
 	if planned == nil {
@@ -805,6 +836,9 @@ func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name st
 		if now, want := reg.registry.Prefix, planned.registry.Prefix; now != want {
 			return nil, nil, changedAfterPlan(m, fmt.Sprintf(msgRegistryMoved, name, now, want))
 		}
+		if err := d.verifyUnread(ctx, env, name, reg, m, decs); err != nil {
+			return nil, nil, err
+		}
 		return reg, decs, nil
 	}
 	rebased := make([]imageDecision, len(decs))
@@ -814,6 +848,83 @@ func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name st
 		}
 	}
 	return reg, rebased, nil
+}
+
+// msgKeptBuildGone is verifyUnread's refusal of a build a plan made under
+// an unread registry kept as recorded, and the writer, after consent, found
+// gone (ADR 0024 M3b.11, E4): its kind (operator-built or development), the
+// image, the instance, rule 4's own remedy for its origin, and then the
+// instance again, in msgKeptBuildGoneElse's words.
+const (
+	msgKeptBuildGone     = "the %s build %s this plan kept is no longer in instance %q's registry; the registry was ensured, and nothing was pushed or deployed; %s"
+	msgKeptBuildGoneElse = ", or run 'farcast reader grant %s' so plans read the registry, or plan with --yes, which reads it as the writer"
+)
+
+// verifyUnread is what the writer looks up after consent, as the registry
+// reg the ensure answered (ADR 0024 M3b.11, E4), of decisions a plan made
+// under a registry it may not read, each before anything is pushed or
+// deployed, in decs' order:
+//   - a build rule 4 kept as recorded (verifyKept): looked up, and one that
+//     is gone refused in m's words (changedAfterPlan, msgKeptBuildGone),
+//     naming rule 4's remedy for its origin; a development build is not
+//     built again, which is not what the plan said;
+//   - the version tag rule 5c pushes the carried image under (verifyTag):
+//     looked up, and a tag that holds another image said in rule 5c's
+//     warning (foreignTagWarning) before the push, which stays a push.
+//
+// Any other failure of a lookup refuses, the registry ensured and nothing
+// pushed or deployed. Decisions with neither mark look up nothing, and so
+// does a plan with none: no registry credential is minted then.
+func (d *fatlineDeployer) verifyUnread(ctx context.Context, env *Env, name string, reg *registryAccess, m consentMode, decs []imageDecision) error {
+	if !slices.ContainsFunc(decs, func(dec imageDecision) bool { return dec.verifyKept || dec.verifyTag }) {
+		return nil
+	}
+	user, pass, err := reg.credentials(ctx)
+	if err != nil {
+		return fmt.Errorf("%w; the registry was ensured, and nothing was pushed or deployed", err)
+	}
+	b := d.newBuilder(nil)
+	for _, dec := range decs {
+		switch {
+		case dec.verifyKept:
+			_, err := b.Resolve(ctx, dec.target, user, pass)
+			switch {
+			case errors.Is(err, image.ErrNotFound):
+				return changedAfterPlan(m, fmt.Sprintf(msgKeptBuildGone, keptKind(dec.prov), dec.target, name, d.keptRemedy(name, dec)))
+			case err != nil:
+				return fmt.Errorf("look up %s: %w; the registry was ensured, and nothing was pushed or deployed", dec.target, err)
+			}
+		case dec.verifyTag:
+			t, err := b.Resolve(ctx, dec.tagRef, user, pass)
+			switch {
+			case errors.Is(err, image.ErrNotFound):
+			case err != nil:
+				return fmt.Errorf("look up %s: %w; the registry was ensured, and nothing was pushed or deployed", dec.tagRef, err)
+			case t != dec.target:
+				fprintln(env.Err, terminalText(dec.foreignTagWarning(t)))
+			}
+		}
+	}
+	return nil
+}
+
+// keptKind is a kept build's kind as msgKeptBuildGone names it.
+func keptKind(prov config.SystemImage) string {
+	if prov.Origin == config.OriginDevelopment {
+		return "development"
+	}
+	return "operator-built"
+}
+
+// keptRemedy is msgKeptBuildGone's remedy for dec's kept build: rule 4's own
+// for its origin (operatorBuildGone; --source <dir> for a development
+// build), then msgKeptBuildGoneElse.
+func (d *fatlineDeployer) keptRemedy(name string, dec imageDecision) string {
+	own := "pass --source <dir> to rebuild it"
+	if dec.prov.Origin == config.OriginOperator {
+		own = d.operatorBuildGone()
+	}
+	return own + fmt.Sprintf(msgKeptBuildGoneElse, name)
 }
 
 // rebased is a decision planned under a registry to be created, base (the
@@ -1045,6 +1156,12 @@ type imageDecision struct {
 	// them an image reference, until realizeRegistry rebases them onto the
 	// prefix it answers. Nothing was looked up for it.
 	unregistered bool
+	// verifyKept and verifyTag are what a decision made under an unread
+	// registry (ADR 0024 M3b.11, E4) could not look up, and the writer looks
+	// up after consent (verifyUnread): the kept build rule 4 kept as
+	// recorded, and the version tag rule 5c pushes the carried image under.
+	verifyKept bool
+	verifyTag  bool
 	// target is the image the cluster is told to run: the flag's (named),
 	// the kept one (keep_*), or repo@<the carried manifest> (reuse, push,
 	// push_over_foreign). A build's is known once it is pushed, so it is "".
@@ -1243,6 +1360,12 @@ func currentImage(meta *config.InstanceMetadata, name string) *plan.ImageCurrent
 // location and name it is created with (unregistered), and is rebased onto
 // its prefix after the ensure (realizeRegistry).
 //
+// Under a registry the plan may not read (reg.unread, ADR 0024 M3b.11, E4)
+// nothing is looked up either, and the decision names the recorded
+// registry: rule 4 keeps a recorded build as recorded (verifyKept), rule 5c
+// pushes the carried image (verifyTag), and the skew guard is unchanged;
+// the writer looks both up after consent (verifyUnread).
+//
 // Every deploy is pinned by digest: a Deployment that names a tag can be
 // redirected by whoever can write that tag (ADR 0007 decision 4).
 func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (imageDecision, error) {
@@ -1264,9 +1387,12 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 		return dec, fmt.Errorf("no image registry for this instance and no %s given", d.imageFlag())
 	}
 	var user, pass string
-	if reg.create {
+	switch {
+	case reg.create:
 		dec.repo, dec.unregistered = reg.base+"/"+c.ImagePath, true
-	} else {
+	case reg.unread:
+		dec.repo = reg.registry.Prefix + "/" + c.ImagePath
+	default:
 		dec.repo = reg.registry.Prefix + "/" + c.ImagePath
 		var err error
 		if user, pass, err = reg.credentials(ctx); err != nil {
@@ -1287,10 +1413,16 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 		dec.notices = append(dec.notices, ignored)
 	}
 
-	// Rule 4: a kept build.
+	// Rule 4: a kept build. Under an unread registry it is kept as
+	// recorded, and the writer looks it up after consent (verifyUnread).
 	if hasProv && ((prov.Origin == config.OriginOperator && !d.embedded) ||
 		(prov.Origin == config.OriginDevelopment && !d.carried.Embedded())) {
-		_, err := b.Resolve(ctx, prov.Image, user, pass)
+		var err error
+		if reg.unread {
+			dec.verifyKept = true
+		} else {
+			_, err = b.Resolve(ctx, prov.Image, user, pass)
+		}
 		switch {
 		case err == nil:
 			dec.action = plan.ImageKeepOperator
@@ -1303,15 +1435,8 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 		case !errors.Is(err, image.ErrNotFound):
 			return dec, fmt.Errorf("look up %s: %w", prov.Image, err)
 		case prov.Origin == config.OriginOperator:
-			// --embedded is named only where checkImageFlags accepts it, as in
-			// keepingNote: a refusal must not offer a remedy that is itself
-			// refused (review finding RCK2-2-2, the pattern SEC-2 removed).
-			out := "pass --source <dir> to rebuild it; this farcast is a source build and carries no image to deploy instead"
-			if d.carried.Embedded() {
-				out = "pass --source <dir> to rebuild it, or --embedded to deploy the image this farcast carries"
-			}
 			return dec, fmt.Errorf("the operator-built %s image %s recorded for this instance is no longer in its registry; %s",
-				c.Name, prov.Image, out)
+				c.Name, prov.Image, d.operatorBuildGone())
 		default:
 			dec.notices = append(dec.notices, fmt.Sprintf("%s: the development image %s is no longer in the registry; building it again.", c.Name, prov.Image))
 			hasProv = false
@@ -1319,8 +1444,10 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 	}
 	dec.prov, dec.hasProv = prov, hasProv
 
-	// Rule 5: the image this farcast carries.
+	// Rule 5: the image this farcast carries. Under an unread registry its
+	// version tag is looked up by the writer after consent (verifyUnread).
 	if d.carried.Embedded() {
+		dec.verifyTag = reg.unread
 		old := deployRecordOf(meta, c.Name)
 		if c.Name == components.Shrike.Name {
 			old = "" // its record is its provenance, which may have been ignored
@@ -1333,6 +1460,18 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 
 	// Rule 6: a source build of farcast, with nothing kept.
 	return d.decideBuild(ctx, dec, config.OriginDevelopment)
+}
+
+// operatorBuildGone is rule 4's remedy for an operator build that is no
+// longer in the instance's registry. --embedded is named only where
+// checkImageFlags accepts it, as in keepingNote: a refusal must not offer a
+// remedy that is itself refused (review finding RCK2-2-2, the pattern SEC-2
+// removed).
+func (d *fatlineDeployer) operatorBuildGone() string {
+	if d.carried.Embedded() {
+		return "pass --source <dir> to rebuild it, or --embedded to deploy the image this farcast carries"
+	}
+	return "pass --source <dir> to rebuild it; this farcast is a source build and carries no image to deploy instead"
 }
 
 // decideCarried is rule 5: deploy the image this farcast carries.
@@ -1379,12 +1518,13 @@ func (d *fatlineDeployer) decideCarried(ctx context.Context, dec imageDecision, 
 	}
 
 	// c. The version tag holds only the image this farcast carries. A
-	// registry to be created holds nothing to look up (ADR 0024 M3b.9): the
-	// carried image is pushed.
+	// registry to be created holds nothing to look up (ADR 0024 M3b.9), and
+	// one the plan may not read is looked up by the writer after consent
+	// (verifyTag, ADR 0024 M3b.11): the carried image is pushed.
 	dec.tagRef = dec.repo + ":" + imageTag(info.Version)
 	var t string
 	err := image.ErrNotFound
-	if !dec.unregistered {
+	if !dec.unregistered && !dec.verifyTag {
 		t, err = b.Resolve(ctx, dec.tagRef, user, pass)
 	}
 	switch {
@@ -1397,10 +1537,8 @@ func (d *fatlineDeployer) decideCarried(ctx context.Context, dec imageDecision, 
 	default:
 		// Never deployed, and said whatever the output mode: a tag that moved
 		// under a release is something the operator has to hear about.
-		_, found, _ := strings.Cut(t, "@")
 		dec.action = plan.ImagePushOverForeign
-		dec.notices = append(dec.notices, fmt.Sprintf("warning: %s points at %s, which is not the %s image this farcast carries (%s); it will not be deployed. Pushing the carried image over that tag.",
-			dec.tagRef, found, c.Name, art.Manifest))
+		dec.notices = append(dec.notices, dec.foreignTagWarning(t))
 	}
 
 	// e and f. A replacement is said, whatever replaced it.
@@ -1408,6 +1546,15 @@ func (d *fatlineDeployer) decideCarried(ctx context.Context, dec imageDecision, 
 		dec.replacing = d.replacingNote(old, prov, dec.hasProv, art)
 	}
 	return dec, nil
+}
+
+// foreignTagWarning is rule 5c's line for a version tag that holds t, an
+// image that is not the one this farcast carries: it will not be deployed,
+// and the carried image is pushed over the tag.
+func (dec imageDecision) foreignTagWarning(t string) string {
+	_, found, _ := strings.Cut(t, "@")
+	return fmt.Sprintf("warning: %s points at %s, which is not the %s image this farcast carries (%s); it will not be deployed. Pushing the carried image over that tag.",
+		dec.tagRef, found, dec.component.Name, dec.art.Manifest)
 }
 
 // decideBuild is rules 3 and 6: the checkout to compile the component from,
@@ -1740,7 +1887,8 @@ type workloadImages struct {
 	fatline, shrike imageDecision
 	printed         []string
 	// notice is msgRegistryToCreate when the plan's registry is one to be
-	// created (ADR 0024 M3b.9), said and carried after the decisions'
+	// created (ADR 0024 M3b.9), msgRegistryUnread when the plan may not
+	// read it (ADR 0024 M3b.11), said and carried after the decisions'
 	// lines, and "" otherwise. A reconnect, which decides no image, carries
 	// msgReconnectNoRegistry here instead, on a record that names none.
 	notice string
@@ -1749,7 +1897,8 @@ type workloadImages struct {
 // decideWorkloadImages decides FatLine's image, then Shrike's, which ships
 // with the boundary, not after it. On an error the images hold what was
 // decided, and said, before it (refusal). Once both are decided under a
-// registry to be created, the plan's notice says so (msgRegistryToCreate).
+// registry to be created, or one the plan may not read, the plan's notice
+// says so (registryNotice).
 func (d *fatlineDeployer) decideWorkloadImages(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (workloadImages, error) {
 	im := workloadImages{reg: reg}
 	var err error
@@ -1761,7 +1910,7 @@ func (d *fatlineDeployer) decideWorkloadImages(ctx context.Context, env *Env, re
 	im.shrike, err = d.decideSidecarImage(ctx, env, reg, meta)
 	im.printed = append(im.printed, im.shrike.said()...)
 	if err == nil {
-		im.notice = reg.toCreateNotice(meta)
+		im.notice = reg.registryNotice(meta)
 	}
 	return im, err
 }
@@ -1774,6 +1923,57 @@ func (a *registryAccess) toCreateNotice(meta *config.InstanceMetadata) string {
 		return ""
 	}
 	return fmt.Sprintf(msgRegistryToCreate, meta.Name, a.base)
+}
+
+// unreadNotice is the plan's notice on an unread registry
+// (msgRegistryUnread, ADR 0024 M3b.11), and "" for any other, nil
+// included.
+func (a *registryAccess) unreadNotice(meta *config.InstanceMetadata) string {
+	if a == nil || !a.unread {
+		return ""
+	}
+	notice := fmt.Sprintf(msgRegistryUnread, meta.Name, a.registry.Prefix, shownReaderState(a.unreadState))
+	if remedy := unreadRemedy(a.unreadState, meta); remedy != "" {
+		notice += fmt.Sprintf(msgRegistryUnreadRemedy, remedy)
+	}
+	return notice
+}
+
+// registryNotice is the plan's notice of the registry it read: on a
+// registry to be created msgRegistryToCreate's (toCreateNotice), on one it
+// may not read msgRegistryUnread's (unreadNotice), and "" otherwise.
+func (a *registryAccess) registryNotice(meta *config.InstanceMetadata) string {
+	if notice := a.toCreateNotice(meta); notice != "" {
+		return notice
+	}
+	return a.unreadNotice(meta)
+}
+
+// shownReaderState is a state readerMayRead gave, as a notice shows it: one
+// of the reader's states with its underscores as spaces, and any other,
+// openRole's own refusal of the reader's route, without a trailing
+// nothingSent, since a plan may have sent requests before it.
+func shownReaderState(state string) string {
+	switch state {
+	case readerNone, readerKeyMissing, readerNotUploaded, readerNotGranted:
+		return strings.ReplaceAll(state, "_", " ")
+	}
+	return strings.TrimSuffix(state, nothingSent)
+}
+
+// unreadRemedy is what makes the reader read a resource it may not, for
+// the state readerMayRead gave (ADR 0024 M3b.11): readerRemedy's for a
+// state the reader's flow names, grantRemedy's for a reader granted, but
+// not that resource, and "" for openRole's own refusal of the reader's
+// route, which 'reader grant' refuses too.
+func unreadRemedy(state string, meta *config.InstanceMetadata) string {
+	switch {
+	case strings.HasPrefix(state, stateGrantedNotOn):
+		return grantRemedy(meta)
+	case state == readerNone, state == readerKeyMissing, state == readerNotUploaded, state == readerNotGranted:
+		return readerRemedy(state, meta)
+	}
+	return ""
 }
 
 // summaryRegistryNotice is msgRegistryToCreate as a record-only summary

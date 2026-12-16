@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sofmon/farcast/datasphere"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 )
@@ -378,6 +379,7 @@ func (c *secretSetCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return err
 	}
+	noteCreatedBucket(env, meta, session)
 	// Again, against the writer's keyring, read again: a scope gone since
 	// the question is refused in appScope's words.
 	scope, err = appScope(session, ref)
@@ -468,24 +470,30 @@ func (r secretSetResult) Human(w io.Writer) error {
 
 // ------------------------------------------------------------------- ls
 
-type secretLsCommand struct{}
+type secretLsCommand struct{ assumeYes bool }
 
 func (*secretLsCommand) Name() string     { return "ls" }
 func (*secretLsCommand) Synopsis() string { return "List secret names (never values)" }
 
 func (*secretLsCommand) Usage() string {
 	return strings.TrimSpace(`
-Usage: farcast secret ls <instance> [<namespace>/<app>]
+Usage: farcast secret ls <instance> [<namespace>/<app>] [-y]
 
 List which secrets exist, for one application or for all of them. Names only:
 this command never reads a value, and never decrypts one.
 
+Flags:
+  -y, --yes   Read as the instance's writer where its reader may not read the bucket
+
 ` + storageReadUsage)
 }
 
-func (*secretLsCommand) SetFlags(*flag.FlagSet) {}
+func (c *secretLsCommand) SetFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&c.assumeYes, "yes", false, readYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, readYesUsage)
+}
 
-func (*secretLsCommand) Run(ctx context.Context, env *Env, args []string) error {
+func (c *secretLsCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 || len(args) > 2 {
 		return usagef("secret ls takes an instance and an optional <namespace>/<application>")
 	}
@@ -494,7 +502,7 @@ func (*secretLsCommand) Run(ctx context.Context, env *Env, args []string) error 
 	if err != nil {
 		return err
 	}
-	session, err := openStorageRead(ctx, env, meta, false)
+	session, err := openStorageRead(ctx, env, meta, false, c.assumeYes)
 	if err != nil {
 		return err
 	}
@@ -586,10 +594,13 @@ fail to start after its next restart.
 Flags:
   -y, --yes   Skip the confirmation (required when non-interactive)
 
-Before it asks it reads whether the secret exists, with the installer's key in
-credentials.yaml; the delete is made as the instance's writer only after the
-name is typed or --yes. On the certificate route it is refused at that read
-until M3b.11, from which the instance's reader makes it.`)
+With --yes it checks that the secret exists and deletes it as the instance's
+writer, in one session. Otherwise, before it asks it reads whether the secret
+exists as the instance's reader, where 'farcast reader grant' has verified it
+and granted it the bucket; where no reader may, the name is typed first, and
+only then the writer checks that the secret exists and deletes it. A machine
+that cannot open the writer is refused before anything is read. The delete is
+made as the instance's writer only after the name is typed or --yes.`)
 }
 
 func (c *secretRmCommand) SetFlags(fs *flag.FlagSet) {
@@ -614,14 +625,26 @@ func secretRmKeyringChanged(m consentMode, instance string) error {
 	return err
 }
 
-// Run deletes in two sessions (ADR 0024 M3b.10, D3). Whether the secret
-// exists is read first (openStorageRead), before any consent: with the
-// installer's key on the Google-made-key route, pinned until M3b.11, and
-// refused on the certificate route. Only after the name is typed, or with
-// --yes, is the writer opened, with that consent. Its keyring must be the
-// one the check read, byte for byte, or nothing is deleted (fix round 1,
-// departure 23); the scope and the key are then resolved on the writer's
-// keyring, and the delete made through the writer's store of that scope.
+// Run deletes (ADR 0024 M3b.10, D3; M3b.11, E2). The record
+// (storageRecord), then the writer this machine opens, from the record and
+// by a stat alone (googleWriterRefused, writerKeyHere), before anything is
+// read. Then, in three paths:
+//   - --yes: one session, the writer's, with --yes's consent, checks that
+//     the secret exists and deletes it; no reader is opened.
+//   - a reader that may read the bucket (bucketReadable): whether the
+//     secret exists is read first (openStorageRead), before any consent, a
+//     read that fails refusing the rm (readerReadFailed); only after the
+//     name is typed is the writer opened, its keyring the one the check
+//     read, byte for byte, or nothing is deleted (fix round 1, departure
+//     23).
+//   - no usable reader: with no terminal it is refused before anything is
+//     read (msgDeleteNeedsAnswer); in a terminal the name is typed first,
+//     since the question does not depend on the read, and then the writer
+//     checks that the secret exists and deletes it, in one session.
+//
+// The scope and the key are resolved on the deleting session's keyring, and
+// the delete made through that session's store of that scope. A secret that
+// does not exist is refused, never a silent success.
 func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 3 {
 		return usagef("secret rm takes an instance, a <namespace>/<application> and a name")
@@ -635,45 +658,59 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
-	read, err := openStorageRead(ctx, env, meta, false)
+	if err := googleWriterRefused(instance, meta); err != nil {
+		return err
+	}
+	if err := writerKeyHere(env.ConfigDir, instance, meta); err != nil {
+		return err
+	}
+	if c.assumeYes {
+		session, err := openStorageWriter(ctx, env, meta, writerConsent(consentYes, true), storage.Options{})
+		if err != nil {
+			return err
+		}
+		if err := secretHeld(ctx, session, ref, name, nil); err != nil {
+			return err
+		}
+		return c.deleteIn(ctx, env, instance, session, ref, name)
+	}
+	state, err := bucketReadable(env, meta)
 	if err != nil {
 		return err
 	}
-	scope, err := appScope(read, ref)
-	if err != nil {
-		return err
-	}
-	key, err := secretKey(scope, name)
-	if err != nil {
-		return err
-	}
-	exists, err := objectExists(ctx, read, key)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		// Reported, not silently successful: an operator who mistyped the
-		// name would otherwise believe they had revoked a credential that is
-		// still live.
-		return fmt.Errorf("%s has no secret named %q", ref, name)
-	}
-	mode := consentYes
-	if !c.assumeYes {
+	if state != "" {
 		if !isInteractive(env) {
-			return usagef("refusing to delete %s's %q without confirmation; pass --yes", ref, name)
+			return usagef(msgDeleteNeedsAnswer, instance, shownState(state))
 		}
-		fprintf(env.Err, "Deleting %s's %q is immediate and final, and it will fail to start without it.\n", ref, name)
-		answer, perr := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the secret's name to confirm (%s)", name))
-		if perr != nil {
-			return perr
+		ok, err := c.typedName(env, ref, name)
+		if err != nil || !ok {
+			return err
 		}
-		if strings.TrimSpace(answer) != name {
-			fprintln(env.Err, "Aborted.")
-			return nil
+		session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
+		if err != nil {
+			return err
 		}
-		mode = consentAsk
+		if err := secretHeld(ctx, session, ref, name, nil); err != nil {
+			return err
+		}
+		return c.deleteIn(ctx, env, instance, session, ref, name)
 	}
-	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
+
+	read, err := openStorageRead(ctx, env, meta, false, false)
+	if err != nil {
+		return readerReadFailed(meta, err)
+	}
+	if err := secretHeld(ctx, read, ref, name, meta); err != nil {
+		return err
+	}
+	if !isInteractive(env) {
+		return usagef("refusing to delete %s's %q without confirmation; pass --yes", ref, name)
+	}
+	ok, err := c.typedName(env, ref, name)
+	if err != nil || !ok {
+		return err
+	}
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
 	if err != nil {
 		return err
 	}
@@ -682,15 +719,67 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 		return err
 	}
 	if !same {
-		return secretRmKeyringChanged(mode, instance)
+		return secretRmKeyringChanged(consentAsk, instance)
 	}
-	// Equal keyrings resolve the scope and the key as the check did; this
-	// only makes the key space the delete goes through explicit.
-	scope, err = appScope(session, ref)
+	return c.deleteIn(ctx, env, instance, session, ref, name)
+}
+
+// typedName is secret rm's question in a terminal: the warning, then the
+// secret's name typed back. A name typed otherwise prints "Aborted." and
+// is false with no error.
+func (c *secretRmCommand) typedName(env *Env, ref appRef, name string) (bool, error) {
+	fprintf(env.Err, "Deleting %s's %q is immediate and final, and it will fail to start without it.\n", ref, name)
+	answer, err := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the secret's name to confirm (%s)", name))
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(answer) != name {
+		fprintln(env.Err, "Aborted.")
+		return false, nil
+	}
+	return true, nil
+}
+
+// secretHeld refuses unless session's keyring resolves ref's scope and the
+// secret's key, and the bucket holds it: an application with no scope in
+// appScope's words, a name secretKey refuses in its words, and a secret
+// that does not exist in "%s has no secret named %q", never a silent
+// success. With readerMeta given, the session is the reader's, and a check
+// that fails is readerListingFailed's.
+func secretHeld(ctx context.Context, session *storage.Session, ref appRef, name string, readerMeta *config.InstanceMetadata) error {
+	scope, err := appScope(session, ref)
 	if err != nil {
 		return err
 	}
-	key, err = secretKey(scope, name)
+	key, err := secretKey(scope, name)
+	if err != nil {
+		return err
+	}
+	exists, err := objectExists(ctx, session, key)
+	if err != nil {
+		if readerMeta != nil {
+			return readerListingFailed(readerMeta, err)
+		}
+		return err
+	}
+	if !exists {
+		// Reported, not silently successful: an operator who mistyped the
+		// name would otherwise believe they had revoked a credential that is
+		// still live.
+		return fmt.Errorf("%s has no secret named %q", ref, name)
+	}
+	return nil
+}
+
+// deleteIn deletes ref's secret name through session, the writer's: the
+// scope and the key resolved on its keyring, the delete made through its
+// store of that scope, then the result printed.
+func (c *secretRmCommand) deleteIn(ctx context.Context, env *Env, instance string, session *storage.Session, ref appRef, name string) error {
+	scope, err := appScope(session, ref)
+	if err != nil {
+		return err
+	}
+	key, err := secretKey(scope, name)
 	if err != nil {
 		return err
 	}

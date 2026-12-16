@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sofmon/farcast/datasphere"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 )
 
 // ADR 0024 M3b.10, fix round 2, G2: storage rm without -r refuses an operand
@@ -294,8 +295,17 @@ func TestM3b10gRecursiveRmRefusesAListingThatNamesLessThanThePrefixHolds(t *test
 			if n := r.answers.bytesRead(); n != 0 || strings.Contains(r.err.String(), "Type the number") {
 				t.Errorf("rm -r of %s asked, or read %d answer bytes:\n%s", row.name, n, printable(r.err.String()))
 			}
-			m3b10dResolved(t, "rm -r of "+row.name, r.tokens.Resolutions(), 0, false)
-			m3b10dNoWriter(t, "rm -r of "+row.name, r.cloud, "Delete")
+			if row.interactive {
+				m3b10dResolved(t, "rm -r of "+row.name, r.tokens.Resolutions(), 0, false)
+				m3b10dNoWriter(t, "rm -r of "+row.name, r.cloud, "Delete")
+			} else {
+				// Under --yes the writer lists, in its one session (ADR 0024
+				// M3b.11, E2), and deletes nothing.
+				m3b10dWriterAlone(t, "rm -r of "+row.name, r.tokens.Resolutions(), devicekey.ConsentYes)
+				if got := r.cloud.ops("Delete"); len(got) != 0 {
+					t.Errorf("rm -r of %s made %v", row.name, got)
+				}
+			}
 			if diff := changedBlobs(before, r.f.snapshot()); len(diff) != 0 {
 				t.Errorf("rm -r of %s changed %d objects", row.name, len(diff))
 			}

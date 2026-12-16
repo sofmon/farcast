@@ -61,6 +61,12 @@ func (p *provider) Validate(ctx context.Context, ref datasphere.BucketRef) error
 		// nothing to count, and nothing to delete.
 		return fmt.Errorf("%w: %s", datasphere.ErrBucketNotFound, ref.Name)
 	}
+	if isHTTPStatus(err, http.StatusUnauthorized) || isHTTPStatus(err, http.StatusForbidden) {
+		// The credential's answer, not the bucket's state (ADR 0024 M3b.11):
+		// a reader whose grant is lost or still propagating is told apart
+		// from every other failure, with the words unchanged.
+		err = &deniedError{err: err}
+	}
 	if err != nil {
 		return fmt.Errorf("gcs: inspect bucket %q: %w", ref.Name, err)
 	}
@@ -365,3 +371,12 @@ func retentionNotice(b *bucketResource, name string) error {
 func refFor(spec datasphere.BucketSpec) datasphere.BucketRef {
 	return datasphere.BucketRef{Name: spec.Name, Location: spec.Location, Instance: spec.Instance}
 }
+
+// deniedError is a 401 or a 403 the cloud answered a bucket's read with,
+// read as datasphere.ErrPermissionDenied (ADR 0024 M3b.11) with its text
+// the cloud's error's own, so a caller tells the credential's refusal apart
+// with errors.Is and the operator reads the same words.
+type deniedError struct{ err error }
+
+func (e *deniedError) Error() string   { return e.err.Error() }
+func (e *deniedError) Unwrap() []error { return []error{e.err, datasphere.ErrPermissionDenied} }

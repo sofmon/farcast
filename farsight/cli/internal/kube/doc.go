@@ -40,9 +40,13 @@
 // TokenSourceFor's ScopesRegistry); from M3b.10 it makes storage's and
 // secrets' writes (ScopesStorage) and release's deletes (ScopesRegistry
 // for the cluster and the registry, ScopesStorage for the bucket); and
-// storage's reads made before consent stay the installer's key's, through
-// TokenSourceFor's key route, until M3b.11 makes them the reader's, with
-// the plans' Google reads:
+// since M3b.11 the reader's makes the Google reads made before consent:
+// storage's reads (ScopesStorage), the plans' reads of the registry
+// (ScopesRegistry) and of the bucket (ScopesStorage), and reader grant's
+// probes of the reader's grants, federated on the certificate route and,
+// on the uploaded-key route, reader.key through TokenSourceFor's key
+// route; where the reader does not make them, the writer's does, only
+// after the command's consent:
 //   - federated.go is its wire code: the mTLS exchange at STS,
 //     generateAccessToken at IAM Credentials, the Federation (Google's hosts,
 //     or loopback fakes through NewLoopbackFederation, which only the

@@ -172,8 +172,18 @@ func factLines(f plan.Fact, keys map[string]string, minted, instance string) []s
 		return []string{gitCredentialLine(f)}
 	case plan.IdentityRouteFact:
 		return []string{identityRouteLine(f, instance)}
+	case plan.ReaderGrantFact:
+		return []string{readerGrantLine(f)}
 	}
 	return fallbackLines(f)
+}
+
+// readerGrantLine is the reader_grant fact (ADR 0024 M3b.11, E3): the
+// member, its roles and the target, with the resource it is, and that only
+// this command makes it and never under --yes.
+func readerGrantLine(f plan.ReaderGrantFact) string {
+	return fmt.Sprintf("grant %s %s on %s (the %s), the reader's read; never under --yes",
+		terminalText(f.Member), listText(f.Roles), terminalText(f.Target), terminalText(f.Resource))
 }
 
 // identityRouteLine is the identity_route fact (ADR 0024 M3b.8, S10d): the

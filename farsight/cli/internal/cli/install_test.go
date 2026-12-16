@@ -55,6 +55,44 @@ type fakeProvider struct {
 	registryGrantErr error
 	grantCalls       []string
 	grantReads       []grantRead
+
+	// The reader's access (ADR 0024 M3b.11, planck.RegistryReaderAccess),
+	// each call also in grantCalls ("GrantRegistryRole", "RegistryReadable"):
+	// every grant's arguments, an error refusing each grant, and
+	// RegistryReadable's answers, one a call in order, nil once they run
+	// out, with every ref it was asked for.
+	roleGrants   []roleGrant
+	roleGrantErr error
+	readable     []error
+	readableRefs []planck.RegistryRef
+}
+
+// roleGrant is one GrantRegistryRole call's arguments.
+type roleGrant struct {
+	Ref          planck.RegistryRef
+	Role, Member string
+}
+
+var _ planck.RegistryReaderAccess = (*fakeProvider)(nil)
+
+func (f *fakeProvider) GrantRegistryRole(_ context.Context, ref planck.RegistryRef, role, member string) (bool, error) {
+	f.grantCalls = append(f.grantCalls, "GrantRegistryRole")
+	f.roleGrants = append(f.roleGrants, roleGrant{Ref: ref, Role: role, Member: member})
+	if f.roleGrantErr != nil {
+		return false, f.roleGrantErr
+	}
+	return true, nil
+}
+
+func (f *fakeProvider) RegistryReadable(_ context.Context, ref planck.RegistryRef) error {
+	f.grantCalls = append(f.grantCalls, "RegistryReadable")
+	f.readableRefs = append(f.readableRefs, ref)
+	if len(f.readable) == 0 {
+		return nil
+	}
+	err := f.readable[0]
+	f.readable = f.readable[1:]
+	return err
 }
 
 // grantRead is one RegistryGrant call's arguments.

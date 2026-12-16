@@ -49,8 +49,10 @@ func TestM3b8bTheReaderGateSaysWhatGetsPast(t *testing.T) {
 				"run 'farcast reader init atlas', the printed Cloud Shell script and 'farcast reader record'; 'farcast reader grant atlas' verifies it from M3b.17, when the writer on the uploaded-key route opens", "")},
 		{"storage key pin in a terminal, the certificate writer", m3b8bGateRecord(config.RouteCertificate, config.RouteUploadedKey), "storage key pin", consentAsk,
 			fmt.Sprintf(msgAskNeedsReader, "storage key pin", "atlas", "none", initRemedy, ", or run it with --yes")},
+		// Since ADR 0024 M3b.11 the certificate writer makes build's plan's
+		// Google reads after consent, so --yes gets past (E6).
 		{"build in a terminal, the certificate writer", m3b8bGateRecord(config.RouteCertificate, config.RouteUploadedKey), "build", consentAsk,
-			fmt.Sprintf(msgAskNeedsReader, "build", "atlas", "none", initRemedy, "")},
+			fmt.Sprintf(msgAskNeedsReader, "build", "atlas", "none", initRemedy, ", or run it with --yes")},
 		{"kernel deploy --plan, fallback 3", m3b8bGateRecord(config.RouteGoogleMadeKey, config.RouteUploadedKey), "kernel deploy", consentPlan,
 			fmt.Sprintf(msgPlanNeedsReader, "kernel deploy", "--plan", "atlas", "none", initRemedy, ", or run it with --yes")},
 		{"kernel deploy --confirm, no reader route", m3b8bGateRecord(config.RouteGoogleMadeKey, config.RouteNone), "kernel deploy", consentConfirm,

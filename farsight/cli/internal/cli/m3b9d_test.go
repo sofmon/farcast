@@ -340,7 +340,8 @@ func m3b9dHolds(t *testing.T, what string, calls []m3b9dCall, want m3b9dWant) {
 	t.Helper()
 	writers, ensures, pushes, answered := 0, 0, 0, false
 	writerAt := -1
-	for _, c := range calls {
+	reads, readProviders := m3b9dReadsAsWriter(calls), m3b9dReadProviders(calls)
+	for i, c := range calls {
 		switch c.what {
 		case "answer":
 			answered = true
@@ -351,8 +352,15 @@ func m3b9dHolds(t *testing.T, what string, calls []m3b9dCall, want m3b9dWant) {
 			if c.source.kind != sourceWriter {
 				continue
 			}
-			writers++
-			writerAt = c.provider
+			if !reads[i] {
+				writers++
+				writerAt = c.provider
+			} else if want.asks && c.answered && c.source.consent == devicekey.ConsentAnswered {
+				// A plan's reads as the writer after a terminal's yes, on
+				// the summary path (ADR 0024 M3b.11, E5), in a run whose
+				// later question may still be declined.
+				continue
+			}
 			switch {
 			case want.consent == 0:
 				t.Errorf("%s opened the writer's provider (%s), giving no consent", what, c.source)
@@ -376,11 +384,17 @@ func m3b9dHolds(t *testing.T, what string, calls []m3b9dCall, want m3b9dWant) {
 			if ensures == 0 {
 				t.Errorf("%s %s before the registry was ensured", what, c.what)
 			}
-		case "ProjectNumber", "RegistryGrant":
-			if c.source.kind != sourcePlan {
-				t.Errorf("%s read %s on a provider opened as %s; want the plan's", what, c.what, c.source)
+		case "ProjectNumber":
+			// ADR 0024 M3b.11 (E8): the number is the record's.
+			t.Errorf("%s read the project's number of the provider (%s); want the record's", what, c.source)
+		case "RegistryGrant":
+			if c.source.kind != sourcePlan && !readProviders[c.provider] {
+				t.Errorf("%s read %s on a provider opened as %s; want the plan's, or the writer's for a plan's reads", what, c.what, c.source)
 			}
 		case "grants":
+			if reads[i] && want.asks && c.answered && c.source.consent == devicekey.ConsentAnswered && c.scopes == kube.ScopesStorage {
+				continue
+			}
 			switch {
 			case c.scopes != kube.ScopesStorage:
 				t.Errorf("%s opened the bucket's IAM as %s; want Cloud Storage's scopes", what, c)
@@ -1048,6 +1062,55 @@ func m3b9dAsked(t *testing.T, what string, run m3b9dRun, qs []m3b9dQuestion, k i
 	}
 }
 
+// m3b9dReadsAsWriter reports, for each call of calls, whether it is an
+// open as the writer for a plan's reads alone (ADR 0024 M3b.11, E5: under
+// --yes and on the summary path a plan's Google reads are the writer's,
+// after consent): a provider opened as the writer on which nothing is
+// ensured, pushed, built or mirrored, or the bucket's IAM opened as the
+// writer with no policy write before its next open.
+func m3b9dReadsAsWriter(calls []m3b9dCall) []bool {
+	writes := map[int]bool{}
+	for _, c := range calls {
+		switch c.what {
+		case "EnsureRegistry", "push", "build", "mirror":
+			if c.provider >= 0 {
+				writes[c.provider] = true
+			}
+		}
+	}
+	out := make([]bool, len(calls))
+	for i, c := range calls {
+		switch {
+		case c.what == "open" && c.source.kind == sourceWriter:
+			out[i] = !writes[c.provider]
+		case c.what == "grants" && c.source.kind == sourceWriter:
+			out[i] = true
+			for _, d := range calls[i+1:] {
+				if d.what == "grants" {
+					break
+				}
+				if d.what == "grant" {
+					out[i] = false
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// m3b9dReadProviders is the providers calls opened as the writer for a
+// plan's reads alone (m3b9dReadsAsWriter).
+func m3b9dReadProviders(calls []m3b9dCall) map[int]bool {
+	out := map[int]bool{}
+	for i, read := range m3b9dReadsAsWriter(calls) {
+		if read && calls[i].what == "open" {
+			out[calls[i].provider] = true
+		}
+	}
+	return out
+}
+
 // m3b9dGoogleWrite names what c wrote to Google, or "" for a call that is
 // none: a provider or the bucket's IAM opened as the writer's role source, a
 // registry ensured, an image pushed, built or mirrored, a bucket's policy
@@ -1092,8 +1155,12 @@ func m3b9dDeclined(t *testing.T, what string, run m3b9dRun, s m3b9dSeries, k int
 		t.Errorf("%s = %q; want %q", what, m3b9dSaid(run.err), printable(cmp.Or(want, "no error")))
 	}
 	writers := 0
-	for _, c := range run.calls {
-		if w := m3b9dGoogleWrite(c); w != "" {
+	reads, readProviders := m3b9dReadsAsWriter(run.calls), m3b9dReadProviders(run.calls)
+	for i, c := range run.calls {
+		// A plan's reads as the writer, after the first yes on the summary
+		// path (ADR 0024 M3b.11, E5), are no write.
+		readAfterYes := reads[i] && c.at >= 1 && c.source.consent == devicekey.ConsentAnswered
+		if w := m3b9dGoogleWrite(c); w != "" && !readAfterYes {
 			t.Errorf("%s made %s %s; want no Google write, question %d (%q) being declined", what, w, m3b9dWhen(c.at, qs), k, qs[k-1].label)
 		}
 		if c.what == "writer" {
@@ -1103,12 +1170,13 @@ func m3b9dDeclined(t *testing.T, what string, run m3b9dRun, s m3b9dSeries, k int
 					what, m3b9dWhen(c.at, qs), m3b9dWriterAllowed(s), k, qs[k-1].label)
 			}
 		}
-		if (c.what == "ProjectNumber" || c.what == "RegistryGrant") && c.source.kind != sourcePlan {
+		if c.what == "ProjectNumber" || (c.what == "RegistryGrant" && c.source.kind != sourcePlan && !readProviders[c.provider]) {
 			t.Errorf("%s read %s on a provider opened as %s; want the plan's", what, c.what, c.source)
 		}
 		// ADR 0024 M3b.10 (test 38): the bucket's IAM is read as the plan's
-		// alone, with no consent, for Cloud Storage's scopes.
-		if c.what == "grants" && (c.source.kind != sourcePlan || c.source.consent != 0 || c.scopes != kube.ScopesStorage) {
+		// alone, with no consent, for Cloud Storage's scopes; since M3b.11
+		// on the summary path as the writer, after the first yes.
+		if c.what == "grants" && !readAfterYes && (c.source.kind != sourcePlan || c.source.consent != 0 || c.scopes != kube.ScopesStorage) {
 			t.Errorf("%s opened the bucket's IAM as %s %s; want the plan's alone, question %d (%q) being declined",
 				what, c, m3b9dWhen(c.at, qs), k, qs[k-1].label)
 		}
@@ -1157,7 +1225,16 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 	}
 	counts := map[string]int{}
 	writers := 0
-	for _, c := range run.calls {
+	reads := m3b9dReadsAsWriter(run.calls)
+	for i, c := range run.calls {
+		if reads[i] {
+			// A plan's reads as the writer (ADR 0024 M3b.11, E5): on the
+			// summary path, after the first yes, with the run's consent.
+			if c.at < 1 || c.source.consent != devicekey.ConsentAnswered {
+				t.Errorf("%s opened %s as the writer for a plan's reads %s; want it after the first yes, with the terminal's consent", what, c, m3b9dWhen(c.at, s.questions))
+			}
+			continue
+		}
 		if c.what == "writer" {
 			writers++
 			if c.at < s.writerAfter {
@@ -1180,7 +1257,11 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 	const consent = devicekey.ConsentAnswered
 	writerGrants := 0
 	var opened m3b9dCall // the last open of the bucket's IAM
-	for _, c := range run.calls {
+	for i, c := range run.calls {
+		if reads[i] {
+			opened = c
+			continue
+		}
 		switch c.what {
 		case "mint":
 			if c.source.consent != consent {

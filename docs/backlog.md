@@ -131,3 +131,73 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** `check.sh` step 6 ends any test binary after 30 minutes. The `cli` package took 1,210 s in M3b.10's check, and once took 1,714 s on a loaded Mac during M3b.9, against a limit of 1,800 s. Each step adds tests, so a loaded Mac may soon end a run that would have passed.
 - **Why it waited.** Every check so far finished inside the limit; it is a gate's robustness, not a product defect.
 - **Fix.** Raise step 6's limit for the `cli` package (the fix rounds ran it with 40 minutes), or split the package's slowest tests, and update the comment beside it.
+
+## From ADR 0024's M3b.11 (review round 1, 2026-12-15)
+
+### B22. A consent test still exempts the deploy plans from its installer-key check
+- **What.** `TestWriterNeverOpensBeforeConsent`'s "answered no" rows skip the check that nothing reads `credentials.yaml` before the question for `connect`, `redeploy`, `build`, `kernel deploy`, `storage deploy` and `run` (the `d5` field in `m3b8d_test.go`). Its comment says those plans read the registry with the installer's key before their question. Since M3b.11 they read as the reader or not at all, so the exemption is no longer needed and the comment is untrue.
+- **Why it waited.** The behaviour is right: the test passes with the exemption removed, and the installer-key scan still covers the shipped code.
+- **Fix.** Drop the exemption so every row asserts that nothing reads `credentials.yaml` before the answer, and remove the `d5` field or reword its comment.
+
+### B23. `storage deploy --grant-bucket` with no project number recorded asks, opens the writer, then refuses
+- **What.** On the records `install` writes (no reader route, and no project number until M3b.14), `--grant-bucket` in a terminal asks the cost question and opens the writer, and only then is refused because the record holds no project number. The refusal depends on the record alone, so it could come before the question. Before M3b.11 the same run worked, because the writer read the number from Google.
+- **Why it waited.** Nothing is written, and the writer opens only after a yes. M3b.14 ends it when `install` records the number.
+- **Fix.** In a terminal run with `--grant-bucket`, check the recorded number right after the record loads, before any question or writer open; keep the plan's block for `--plan` and `--confirm`. A summary-path row: refused before the question, with no writer opened.
+
+### B24. A gone kept build's refusal names remedies that are refused
+- **What.** When a `redeploy` or `run` plan could not read the registry and the writer then finds a kept build gone, the refusal always ends "or run 'farcast reader grant X' so plans read the registry, or plan with --yes". On a record whose reader is not set up, which is every record `install` writes, `reader grant` is refused, and `--plan` with `--yes` is refused as exclusive. The plan's own notice names the right steps for the reader's state.
+- **Why it waited.** Wording. The text's other remedies (`--source`, `--embedded`) work, so the operator is not stuck.
+- **Fix.** Build the tail from the plan's unread state, as the notice does, and say "or run it with --yes, which plans as the writer". Rows for reader route none and a key not uploaded.
+
+### B25. `storage key rekey` reports "nothing to rekey" when the reader's listing fails
+- **What.** If the reader may open the bucket but its listing fails (a 403 from a deny policy or a condition added in the console), rekey prints the error as a warning, then "nothing to rekey", and exits 0; `--dry-run` reports 0 objects. The spec says such a read is refused. Separately, the Cloud Storage adapter maps a 401 or 403 to a permission error only when it validates the bucket, not on a listing or a read. So the deletes' "run reader grant again, or run it with --yes" remedy for a refused listing never shows against Google.
+- **Why it waited.** Nothing is lost or written: the old keys stay in the keyring, so every object still reads, and the error is printed. The trigger needs a deny policy or a condition. Warning and going on after a listing error predates M3b.11 and is also what the writer's path does.
+- **Fix.** Refuse rekey's failed reader listing with its error and the reader's remedy, as `rm` does, and map 401 and 403 to the permission error in the adapter's listing and read too. Rows for rekey, `--dry-run` and a plain 403.
+
+### B26. A failed reader read offers `reader grant` and `--yes` where neither helps
+- **What.** When the reader's open of the bucket fails for a delete, the refusal adds "run 'farcast reader grant X' again if its grant was lost, or run it with --yes" to every cause but a missing bucket and a missing keyring. For a record with no storage yet, or a bucket another instance owns, neither remedy changes anything. On a record with no usable reader and no bucket, `rm` and `rekey` ask their first question, and `secret rm` its typed name, before the writer reports that there is no storage.
+- **Why it waited.** Nothing is deleted and nothing is sent unasked. Wording and flow.
+- **Fix.** Add the remedy only where the failure is the reader's credential (a permission error, or a refusal from the reader's source or token source), and return any other refusal as it is. Optionally refuse a record with no bucket before any question. Rows for no bucket recorded, on the reader's and the writer's path.
+
+### B27. `release` with an unreadable reader state is untested
+- **What.** If `release` cannot tell the reader's state (a failing stat of `reader.key` or of the identity store), it leaves the bucket uncounted and the writer counts it after the retype. That is right, but no test reaches it: a mutant that treats the bucket as counted, which would let `release` drain a bucket holding objects without `--delete-data`, survives every release test.
+- **Why it waited.** The behaviour is right today.
+- **Fix.** A terminal `release` row, without `--yes`, whose reader state fails, asserting that the writer counts the bucket after the retype and that a bucket holding objects stops the release without `--delete-data`.
+
+### B28. After the retype, two of `release`'s storage refusals do not say the cluster is still billing
+- **What.** On a terminal `release` whose bucket the reader did not count, the writer counts it after the retype. If the writer cannot open the bucket or count it, the refusal says to re-run, but not that nothing was deleted or that the cluster may still be running and billing, as `release`'s other refusals do. Before M3b.11 these refusals came before the question in a terminal.
+- **Why it waited.** Nothing is deleted, and the exit is non-zero. Wording on the cost pillar.
+- **Fix.** Wrap both refusals in the "stopped before anything was deleted … may still be running and billing" text, and add a row for a failed count.
+
+### B29. `reader grant` grants on the record's repository field without checking it is the instance's
+- **What.** `reader grant`'s plan, its question and the record name the registry by its prefix, but the grant and the probe go to the repository the record's repository and location fields name, and nothing checks that the two agree or that the repository belongs to the instance. A hand-edited record whose repository field names another instance's repository in the same project would grant this instance's reader read access to that repository. `release` deletes the repository by the same field, and its ownership check takes the instance from that same name, so it would not catch such an edit either.
+- **Why it waited.** It needs a hand edit of the operator's own config directory, which already holds the instance's keys. An untouched record always writes the prefix and the repository together. `release`'s use of the field predates M3b.11.
+- **Fix.** Check that the repository field names the instance's own repository (derived from the instance's name) before granting, probing or deleting, and refuse otherwise; bind the repository itself into `reader grant`'s plan. Rows for a record whose fields disagree.
+
+### B30. `reader grant` cannot succeed while the record names a bucket not yet created
+- **What.** A first storage write records the bucket's name before it creates the bucket. If that creation fails, the record names a bucket that does not exist. `reader grant` then fails on that bucket every time with "run 'farcast reader grant X' again", and the pure reads keep sending the operator to `reader grant`, until a storage write creates the bucket.
+- **Why it waited.** Nothing is lost or sent unasked, the error says the bucket does not exist, and the storage write the operator re-runs anyway ends it.
+- **Fix.** Leave a bucket recorded but not created out of `reader grant`'s resources and out of the reads' "not yet granted" state, and say that the bucket is created by the next storage write. A row for a recorded bucket with no creation time.
+
+### B31. The pure reads offer `--yes` on a machine that cannot open the writer
+- **What.** When the reader may not read the bucket, `storage ls`, `storage usage`, a download and `secret ls` add "or run it with --yes, which reads the bucket as the writer" whenever the record's writer route allows it. On a machine without the writer's key (no `credentials.yaml` on the Google-made-key route, or no writer keys on the certificate route), that `--yes` is then refused. The deletes check for the writer's key, by a stat that opens nothing, before they offer `--yes`.
+- **Why it waited.** Wording: the `--yes` run is refused cleanly, with nothing sent.
+- **Fix.** Offer `--yes` only where the writer's key is also here (the same stat-only check the deletes use), with rows for both routes.
+
+### B32. Google's refusals are kinded `internal`
+- **What.** `reader grant`'s probe timeout wraps a registry refusal or a storage permission error, and the JSON error kind is `internal`, the kind for farcast's own bugs; the matching cluster timeout is `forbidden`. The same holds for a reader's 403 from the pure reads: the CLI maps neither refusal to a kind.
+- **Why it waited.** A CLI-wide gap that predates M3b.11; the text of each refusal is right.
+- **Fix.** Map the storage permission error and the registry refusal to `forbidden` where errors are classified, with rows for a probe timeout and a refused `storage ls`.
+
+### B33. Help and refusal texts M3b.11 left behind
+- **What.**
+  - The text shared by `build`, `kernel deploy` and `storage deploy` says a terminal run checks the installer key by a stat of `credentials.yaml`; on the certificate route it checks this machine's writer keys.
+  - The storage help says `rm` lists as the reader once one is granted; under `--yes` it lists as the writer.
+  - `rm`'s `-y` line says it is needed with no terminal when an object is found; with no usable reader it is needed whatever the bucket holds, and the help's "with nothing found rm asks nothing" is untrue on that path.
+  - `release`'s note after a failed reader count says "the writer counts it after your answer" also with no terminal and no `--yes`, where the run is refused without asking.
+  - For a reader that is verified but not granted a resource, the remedy says "'farcast reader grant X' verifies it"; it grants it.
+  - Two writer-route refusals say "the instance's Google API calls on the uploaded-key (or public-key) route are not made"; since M3b.11 the reader's are, and only the writer's are not.
+  - `storage deploy --grant-bucket`'s plan says its policy write "removes the shared one from them" also when it could not read whether the bucket grants the shared principal; the terminal's question says "if it holds them" (fix round 1).
+  - One line of `reader grant`'s help is no longer wrapped.
+- **Why it waited.** Wording.
+- **Fix.** Reword each to match the code, and pin the texts in the usage tests and release rows.

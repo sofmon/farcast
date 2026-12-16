@@ -198,14 +198,15 @@ func m3b9eCoverDeploys() []struct {
 // first deploy, redeploy, kernel deploy, storage deploy), under --yes, on
 // the Google-made-key route, on a record that names its registry, opens two
 // providers, each through defaultProviderOpener, which resolves its role
-// source: the plan's (sourcePlan) for its reads, then the writer's
-// (sourceWriter, ConsentYes). planck is handed a token source and no key for
-// both. The writer's source resolves once, by reading the installer's key as
-// the writer, with ConsentYes, the instance's own key (the command's config
-// directory and the record's name), after the plan's provider opened; and
-// the registry's ensure is made on the writer's provider alone. So a deploy
-// call site that built the writer's source from another directory or record
-// is seen: its key read is another's, and the ensure fails after the yes.
+// source: since ADR 0024 M3b.11 (E5) both the writer's (sourceWriter,
+// ConsentYes), the first for its plan's reads, the second for the ensure.
+// planck is handed a token source and no key for both. Each writer's source
+// resolves by reading the installer's key as the writer, with ConsentYes,
+// the instance's own key (the command's config directory and the record's
+// name); and the registry's ensure is made on the second provider alone. So
+// a deploy call site that built the writer's source from another directory
+// or record is seen: its key read is another's, and the ensure fails after
+// the yes.
 func TestM3b9eEveryDeploysWriterSourceIsResolvedAfterThePlans(t *testing.T) {
 	for _, row := range m3b9eCoverDeploys() {
 		t.Run(row.name, func(t *testing.T) {
@@ -220,48 +221,39 @@ func TestM3b9eEveryDeploysWriterSourceIsResolvedAfterThePlans(t *testing.T) {
 			var opens []m3b9aOpen
 			var keys []m3b9eCoverStep
 			var ensures []int
-			plancks, planAt, writerAt, planStep, keyStep := 0, -1, -1, -1, -1
-			last := m3b9aOpen{}
-			for i, s := range steps {
+			plancks, planAt, writerAt := 0, -1, -1
+			for _, s := range steps {
 				switch s.what {
 				case "open":
 					opens = append(opens, s.source)
-					last = s.source
 				case "planck":
 					plancks++
 					if !s.ok {
 						t.Errorf("%s handed planck's open %d something other than a token source alone", row.name, s.at)
 					}
-					switch last.kind {
-					case sourcePlan:
-						planAt, planStep = s.at, i
-					case sourceWriter:
+					if planAt < 0 {
+						planAt = s.at
+					} else {
 						writerAt = s.at
 					}
 				case "key":
 					keys = append(keys, s)
-					keyStep = i
 				case "ensure":
 					ensures = append(ensures, s.at)
 				}
 			}
-			plan, writer := m3b9aOpen{sourcePlan, 0}, m3b9aOpen{sourceWriter, devicekey.ConsentYes}
-			if !slices.Equal(opens, []m3b9aOpen{plan, writer}) {
-				t.Errorf("%s opened the provider as %v; want %v", row.name, opens, []m3b9aOpen{plan, writer})
+			writer := m3b9aOpen{sourceWriter, devicekey.ConsentYes}
+			if !slices.Equal(opens, []m3b9aOpen{writer, writer}) {
+				t.Errorf("%s opened the provider as %v; want %v", row.name, opens, []m3b9aOpen{writer, writer})
 			}
 			if plancks != 2 {
-				t.Errorf("%s opened planck %d times; want twice, the plan's provider and the writer's", row.name, plancks)
+				t.Errorf("%s opened planck %d times; want twice, the plan's reads' provider and the ensure's", row.name, plancks)
 			}
-			switch {
-			case len(keys) != 1 || keys[0].source != writer:
-				t.Errorf("%s read the installer's key as %v; want once, as the writer with --yes's consent (%v)", row.name, keys, writer)
-			case !keys[0].ok:
-				t.Errorf("%s resolved the writer's source from another instance's key than its own", row.name)
-			case planStep < 0 || keyStep < planStep:
-				t.Errorf("%s resolved the writer's source (step %d) before the plan's provider opened (step %d)", row.name, keyStep, planStep)
+			if len(keys) != 2 || slices.ContainsFunc(keys, func(k m3b9eCoverStep) bool { return k.source != writer || !k.ok }) {
+				t.Errorf("%s read the installer's key as %v; want twice, as the writer with --yes's consent (%v), its own", row.name, keys, writer)
 			}
 			if writerAt < 0 || !slices.Equal(ensures, []int{writerAt}) {
-				t.Errorf("%s ensured the registry on planck's opens %v; want once, on the writer's (%d), not the plan's (%d)", row.name, ensures, writerAt, planAt)
+				t.Errorf("%s ensured the registry on planck's opens %v; want once, on the second (%d), not the plan's reads' (%d)", row.name, ensures, writerAt, planAt)
 			}
 		})
 	}

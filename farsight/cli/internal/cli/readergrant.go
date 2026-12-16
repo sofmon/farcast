@@ -10,9 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
+	"github.com/sofmon/farcast/farsight/cli/internal/storage"
+	"github.com/sofmon/farcast/planck"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
@@ -49,12 +52,18 @@ func readerBackoffAt(attempt int) time.Duration {
 }
 
 // The texts design §7.2 pins for 'reader grant', the prompt as §33 (A33-16)
-// amends it: its last %s is readerServiceAccounts.
+// amends it: its fifth %s is readerServiceAccounts, and its last the
+// reader's Google grants (msgReaderGrantPromptGoogle; ADR 0024 M3b.11), ""
+// on a record that names no registry and no bucket.
 const (
 	msgReaderGrantPrompt = "Grant %s, which the Cloud Shell script gave " + readerIAMRole + ", read access in %q's cluster: " +
 		"namespaces (list); in farcast-system and every namespace the kernel meters, now and later (today %s): " +
 		"deployments, statefulsets, jobs, pods and their logs, and the ConfigMaps %s; " +
-		"in farcast-system alone, the ServiceAccounts %s (their uid, which a grant names)?"
+		"in farcast-system alone, the ServiceAccounts %s (their uid, which a grant names)%s?"
+	// msgReaderGrantPromptGoogle is the prompt's clause for the reader's
+	// Google grants (ADR 0024 M3b.11, E3): each grant's roles and target,
+	// joined by ", and ".
+	msgReaderGrantPromptGoogle = "; then, once it is verified read-only, grant it at Google %s"
 	// msgReaderGrantYes names the instance, or <instance> for a name that
 	// is not one (A23-41).
 	msgReaderGrantYes      = "reader grant cannot be run with --yes: it gives a Google identity read access to the cluster; confirm it in a terminal, or review 'farcast reader grant %s --plan' and pass --confirm <digest>"
@@ -71,6 +80,25 @@ const (
 		"check the role the Cloud Shell script granted (roles/container.clusterViewer only)"
 	msgReaderWithdrawn = "the reader %s may %s; %s, so its earlier verification was withdrawn and reads refuse until a clean grant; " +
 		"check the role the Cloud Shell script granted (roles/container.clusterViewer only)"
+)
+
+// The reader's Google grants (ADR 0024 M3b.11, E3; N3's roles): its read
+// of the instance's image registry, and of its storage bucket, each on that
+// resource alone. Only 'reader grant' makes them, as the instance's writer,
+// once it has verified the reader read-only.
+const readerRepositoryRole = "roles/artifactregistry.reader"
+
+var readerBucketRoles = []string{"roles/storage.objectViewer", "roles/storage.legacyBucketReader"}
+
+// The failures of the reader's Google grants and of its probes (ADR 0024
+// M3b.11, E3, E9), each returned once the record says what read: the
+// instance, the resource's target, the cause, and, for the timeout, how long
+// it waited, then the instance again for the remedy. A cause Google words
+// may quote an email on the certificate route (carried to M3b.12).
+const (
+	msgReaderGoogleGrantFailed = "instance %q's reader is verified and its RBAC applied, and its grant on %s failed: %w; run 'farcast reader grant %s' again"
+	msgReaderProbeTimedOut     = "instance %q's reader was granted %s and still cannot read it after %s: %w; run 'farcast reader grant %s' again"
+	msgReaderProbeFailed       = "instance %q's reader was granted %s, and its read of it failed: %w; run 'farcast reader grant %s' again"
 )
 
 // The two reasons a review that answers yes refuses the grant.
@@ -119,18 +147,29 @@ var readerReviews = []readerReview{
 // Since ADR 0023 M2.7 the RBAC is applied in-process, with server-side
 // apply, as the instance's writer through newApplier, its first in-process
 // call; the verifying read and reviews follow, as the reader, through
-// newReader.
+// newReader. Since ADR 0024 M3b.11 (E3, E9) it then grants the reader its
+// read of the instance's registry and bucket at Google, as the writer, and
+// probes each as the reader before it records it.
 type readerGrantCommand struct {
 	yes bool
 	// consent is --plan and --confirm <digest> (ADR 0023 M2.6): the route
 	// that needs no terminal, which --yes never is.
 	consent consentFlags
 
-	newApplier  func(clusterRef) (clusterApplier, error)
-	newReader   func(clusterRef) (readerVerifier, error)
-	interactive func(*Env) bool
-	now         func() time.Time
-	sleep       func(ctx context.Context, d time.Duration) error
+	newApplier func(clusterRef) (clusterApplier, error)
+	newReader  func(clusterRef) (readerVerifier, error)
+	// openProvider opens planck as a role source (ADR 0024 M3b.11): the
+	// writer's, after the consent, to grant the reader its read of the
+	// registry, and the reader's probe's, to read it.
+	// openProviderDefault when unset.
+	openProvider providerOpener
+	// openBucketGrants opens the bucket's IAM as the writer's role source,
+	// after the consent, to grant the reader its read of the bucket (ADR
+	// 0024 M3b.11). openBucketGrantsDefault when unset.
+	openBucketGrants func(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error)
+	interactive      func(*Env) bool
+	now              func() time.Time
+	sleep            func(ctx context.Context, d time.Duration) error
 }
 
 func (*readerGrantCommand) Name() string { return "grant" }
@@ -173,11 +212,28 @@ and nothing is recorded; run again on a granted reader, it withdraws the
 earlier verification, so reads refuse until a clean grant. The questions
 sample; a role whose only extra powers are others does not show.
 
+Once the reader is verified and recorded, it grants the reader its reads at
+Google, as the instance's writer: roles/artifactregistry.reader on the
+instance's image registry, and roles/storage.objectViewer and
+roles/storage.legacyBucketReader on its storage bucket, each where the
+record names one, never on the project. A failed verification grants
+nothing. Then, as the reader, it reads each, retrying for up to 8 more
+minutes while IAM propagates, and records each only once the reader has
+read it; one it cannot read is left unrecorded, and the run ends naming
+'farcast reader grant' again. From then on the plans and the storage reads
+read them as the reader. With these grants the reader reads the bucket's
+ciphertext under its opaque names, and the instance's images, FarCast's own
+and the operator's, in plaintext. Run it again to repair a grant lost at
+Google, and to grant a bucket created since its last run, which 'farcast
+storage deploy', 'storage cp' and 'secret set' say when they made one. The
+bindings at Google stay when a verification is withdrawn, until a human
+removes them.
+
 It asks in a terminal: it opens the reader it verifies as before the
 question, and the instance's writer only after the yes. --yes never covers
 it, and is refused: it gives a Google identity read access to the cluster.
---plan prints the RBAC it would apply, with the plan's digest. It reads no
-cluster and no terminal, so it is the same plan in a terminal or not, and it
+--plan prints the RBAC it would apply and the Google grants it would make,
+with the plan's digest. It reads no cluster and no terminal, so it is the same plan in a terminal or not, and it
 changes nothing. --confirm <digest> computes the plan again. If anything the
 plan binds has changed since, it refuses, having written nothing. Otherwise
 it opens the reader and the writer, applies exactly that plan without
@@ -215,6 +271,12 @@ func (c *readerGrantCommand) ensureDefaults() {
 	}
 	if c.newReader == nil {
 		c.newReader = openReaderVerifier
+	}
+	if c.openProvider == nil {
+		c.openProvider = openProviderDefault
+	}
+	if c.openBucketGrants == nil {
+		c.openBucketGrants = openBucketGrantsDefault
 	}
 	if c.interactive == nil {
 		c.interactive = isInteractive
@@ -344,7 +406,7 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	if mode == consentAsk {
 		ok, err := newPrompter(env.In, env.Err).yesNo(fmt.Sprintf(msgReaderGrantPrompt,
 			p.email, name, strings.Join(p.bound, ", "), strings.Join(readerConfigMaps, ", "),
-			strings.Join(readerServiceAccounts, ", ")))
+			strings.Join(readerServiceAccounts, ", "), readerGrantPromptGoogle(meta, p.grants)))
 		if err != nil {
 			return err
 		}
@@ -385,7 +447,7 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 
 	// 7. Recorded only now.
 	now := c.now().UTC()
-	if _, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
+	recorded, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 		if m.Reader == nil || m.Reader.Email != email {
 			return fmt.Errorf("instance %q's reader was changed by another command while this one ran; nothing was recorded; run 'farcast reader grant %s' again", name, name)
 		}
@@ -393,12 +455,296 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		m.Reader.Scope = readerScopeMetered
 		m.UpdatedAt = now
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("record instance %q's reader as verified: %w", name, err)
+	}
+
+	// 8 to 10. The reader's Google grants, as the writer, with this run's
+	// consent; their probes, as the reader verified above; and the record
+	// of each that read (ADR 0024 M3b.11, E3, E9). A failure of either is
+	// returned once the record says what read.
+	recorded, err = c.grantGoogleReads(ctx, env, recorded, email, writerConsent(mode, true), p.grants)
+	if err != nil {
+		return err
 	}
 	return env.Printer.Print(readerGrantResult{
 		Instance: name, Email: email, Scope: readerScopeMetered, Namespaces: p.bound, GrantedAt: now,
+		Repository: recorded.Reader.Repository, Bucket: recorded.Reader.Bucket,
 	})
+}
+
+// readerGrantResources are the resources 'reader grant' grants the reader
+// its read of at Google (ADR 0024 M3b.11, E3): the image registry the
+// record names, then its bucket, each only where the record names it.
+func readerGrantResources(meta *config.InstanceMetadata) []readerResource {
+	var out []readerResource
+	for _, r := range []readerResource{resourceRepository, resourceBucket} {
+		if recorded, _, _ := readerTarget(meta, r); recorded != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// readerMember is the principal the reader's Google grants name: its
+// service account, by the email grantableReader returned (on the
+// uploaded-key route the derived reader, on the certificate route the
+// record's account), never the writer and never a pool principal.
+func readerMember(email string) string { return "serviceAccount:" + email }
+
+// readerGrantFacts are the plan's facts of the reader's Google grants (ADR
+// 0024 M3b.11, E3), in readerGrantResources' order: for each, the grant
+// (plan.ReaderGrantFact) and the cloud change it is (plan.CloudFact).
+func readerGrantFacts(meta *config.InstanceMetadata, email string, res []readerResource) []plan.Fact {
+	var facts []plan.Fact
+	member := readerMember(email)
+	for _, r := range res {
+		_, _, target := readerTarget(meta, r)
+		switch r {
+		case resourceRepository:
+			facts = append(facts,
+				plan.ReaderGrantFact{Type: plan.TypeReaderGrant, Resource: plan.ReaderGrantRepository, Target: target, Member: member,
+					Roles: []string{readerRepositoryRole}},
+				plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudArtifactRegistry, Action: plan.CloudSetReaderRepositoryGrant, Target: target})
+		case resourceBucket:
+			facts = append(facts,
+				plan.ReaderGrantFact{Type: plan.TypeReaderGrant, Resource: plan.ReaderGrantBucket, Target: target, Member: member,
+					Roles: slices.Clone(readerBucketRoles)},
+				plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudStorage, Action: plan.CloudSetReaderBucketGrant, Target: target})
+		}
+	}
+	return facts
+}
+
+// readerGrantPromptGoogle is the prompt's clause for the reader's Google
+// grants (msgReaderGrantPromptGoogle): "" for none.
+func readerGrantPromptGoogle(meta *config.InstanceMetadata, res []readerResource) string {
+	var parts []string
+	for _, r := range res {
+		_, _, target := readerTarget(meta, r)
+		switch r {
+		case resourceRepository:
+			parts = append(parts, readerRepositoryRole+" on the image registry "+target)
+		case resourceBucket:
+			parts = append(parts, strings.Join(readerBucketRoles, " and ")+" on "+target)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(msgReaderGrantPromptGoogle, strings.Join(parts, ", and "))
+}
+
+// grantGoogleReads is steps 8 to 10 of 'reader grant' (ADR 0024 M3b.11, E3,
+// E9), on meta, the record as step 7 left it, its reader verified: the
+// reader's Google grants on res, as the writer with consent
+// (grantReaderResources); then a probe of each grant whose write returned,
+// as the reader (probeReaderResources); then one record write, which
+// refuses a reader whose email changed meanwhile, as step 7's does, and
+// records each probed resource that read and clears each that did not. A
+// resource whose grant failed keeps what the record held. It returns the
+// record as written, and then the grants' failure, or else the probes'.
+// With nothing in res it does nothing.
+func (c *readerGrantCommand) grantGoogleReads(ctx context.Context, env *Env, meta *config.InstanceMetadata, email string, consent roleConsent,
+	res []readerResource) (*config.InstanceMetadata, error) {
+	if len(res) == 0 {
+		return meta, nil
+	}
+	name := meta.Name
+	granted, grantErr := grantReaderResources(ctx, env, meta, email, consent, res, c.openProvider, c.openBucketGrants)
+	read, probeErr := c.probeReaderResources(ctx, env, meta, granted)
+	now := c.now().UTC()
+	recorded, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
+		if m.Reader == nil || m.Reader.Email != email {
+			return fmt.Errorf("instance %q's reader was changed by another command while this one ran, so what it reads at Google was not recorded; run 'farcast reader grant %s' again", name, name)
+		}
+		for _, r := range granted {
+			value, _, _ := readerTarget(meta, r)
+			if !slices.Contains(read, r) {
+				value = ""
+			}
+			switch r {
+			case resourceRepository:
+				m.Reader.Repository = value
+			case resourceBucket:
+				m.Reader.Bucket = value
+			}
+		}
+		m.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("record what instance %q's reader reads at Google: %w", name, err)
+	}
+	if grantErr != nil {
+		return nil, grantErr
+	}
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	return recorded, nil
+}
+
+// grantReaderResources grants the reader, by email, its read of each
+// resource in res at Google (ADR 0024 M3b.11, E3), as the instance's writer
+// with consent: the registry through writerSource, open and planck's
+// RegistryReaderAccess (readerRepositoryRole), the bucket through
+// storageWriterSource, openGrants and EnsureMember (readerBucketRoles),
+// which proves the bucket's labels first. It writes no record. It returns
+// the resources whose write returned, and the first failure, in
+// msgReaderGoogleGrantFailed's words; a provider without the capability is
+// refused internal, with nothing written there. A failure on one resource
+// does not stop the next.
+func grantReaderResources(ctx context.Context, env *Env, meta *config.InstanceMetadata, email string, consent roleConsent, res []readerResource,
+	open providerOpener, openGrants func(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error)) ([]readerResource, error) {
+	member := readerMember(email)
+	var done []readerResource
+	var first error
+	for _, r := range res {
+		err := grantReaderResource(ctx, env, meta, member, consent, r, open, openGrants)
+		if err != nil {
+			if first == nil {
+				_, _, target := readerTarget(meta, r)
+				first = fmt.Errorf(msgReaderGoogleGrantFailed, meta.Name, target, err, meta.Name)
+			}
+			continue
+		}
+		done = append(done, r)
+	}
+	return done, first
+}
+
+// errNoReaderGrantCapability is a provider that cannot grant the reader
+// its read of a resource: farcast's bug, or a provider no adapter of this
+// step grants on (internal).
+var errNoReaderGrantCapability = withKind(kindInternal, errors.New("the instance's provider cannot grant the reader its read; nothing was granted there"))
+
+// grantReaderResource is one of grantReaderResources' grants.
+func grantReaderResource(ctx context.Context, env *Env, meta *config.InstanceMetadata, member string, consent roleConsent, r readerResource,
+	open providerOpener, openGrants func(ctx context.Context, env *Env, meta *config.InstanceMetadata, src roleSource) (bucketGrants, error)) error {
+	switch r {
+	case resourceRepository:
+		src, err := writerSource(env.ConfigDir, meta, consent)
+		if err != nil {
+			return err
+		}
+		p, err := open(meta, src)
+		if err != nil {
+			return err
+		}
+		access, ok := p.(planck.RegistryReaderAccess)
+		if !ok {
+			return errNoReaderGrantCapability
+		}
+		_, err = access.GrantRegistryRole(ctx, registryRefFor(meta), readerRepositoryRole, member)
+		return err
+	case resourceBucket:
+		src, err := storageWriterSource(env.ConfigDir, meta, consent)
+		if err != nil {
+			return err
+		}
+		g, err := openGrants(ctx, env, meta, src)
+		if errors.Is(err, storage.ErrNoBucketGrants) {
+			return errNoReaderGrantCapability
+		}
+		if err != nil {
+			return err
+		}
+		_, err = g.EnsureMember(ctx, meta.Storage.Bucket, readerBucketRoles, member)
+		return err
+	}
+	return errors.New("cli: a reader grant names no resource")
+}
+
+// probeReaderResources is E9's probe (ADR 0024 M3b.11): each resource in
+// res, which the writer has just granted the reader, read as the reader
+// (readerProbeSource), the registry through open and RegistryReadable, the
+// bucket through storage's open with no keyring, whose Validate reads the
+// bucket's labels. A refusal of the reader's credential at Google (a 401
+// or a 403: planck.ErrRegistryRefused, datasphere.ErrPermissionDenied) is
+// retried on verifyRead's schedule, after 5, 10, 20 and 40 seconds, then
+// every 60, until 8 minutes have passed, each attempt reading every
+// resource not yet read; the first retry says why it waits. It returns the
+// resources that read, and the first failure in res' order: a refusal that
+// outlasted the wait (msgReaderProbeTimedOut) or any other failure, which
+// is not retried (msgReaderProbeFailed).
+func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env, meta *config.InstanceMetadata, res []readerResource) ([]readerResource, error) {
+	if len(res) == 0 {
+		return nil, nil
+	}
+	deadline := c.now().Add(readerPropagation)
+	pending := slices.Clone(res)
+	failed := map[readerResource]error{}
+	var read []readerResource
+	var registry planck.RegistryReaderAccess
+	for attempt := 0; ; attempt++ {
+		var refused []readerResource
+		for _, r := range pending {
+			err := c.probeReaderResource(ctx, env, meta, r, &registry)
+			_, _, target := readerTarget(meta, r)
+			switch {
+			case err == nil:
+				read = append(read, r)
+			case errors.Is(err, planck.ErrRegistryRefused), errors.Is(err, datasphere.ErrPermissionDenied):
+				refused = append(refused, r)
+				failed[r] = fmt.Errorf(msgReaderProbeTimedOut, meta.Name, target, readerPropagation, err, meta.Name)
+			default:
+				failed[r] = fmt.Errorf(msgReaderProbeFailed, meta.Name, target, err, meta.Name)
+			}
+		}
+		pending = refused
+		left := deadline.Sub(c.now())
+		if len(pending) == 0 || left <= 0 {
+			break
+		}
+		if attempt == 0 {
+			fprintf(env.Err, msgReaderPropagating+"\n", deadline.Format(time.TimeOnly))
+		}
+		if err := c.sleep(ctx, min(readerBackoffAt(attempt), left)); err != nil {
+			return read, err
+		}
+	}
+	for _, r := range res {
+		if err, ok := failed[r]; ok && !slices.Contains(read, r) {
+			return read, err
+		}
+	}
+	return read, nil
+}
+
+// probeReaderResource is one probe of probeReaderResources, as the reader:
+// the registry's read through the provider registry holds, opened once and
+// kept there, or the bucket's labels through a storage session with no
+// keyring.
+func (c *readerGrantCommand) probeReaderResource(ctx context.Context, env *Env, meta *config.InstanceMetadata, r readerResource, registry *planck.RegistryReaderAccess) error {
+	switch r {
+	case resourceRepository:
+		if *registry == nil {
+			src, err := readerProbeSource(env.ConfigDir, meta, sourcePlan, kube.ScopesRegistry)
+			if err != nil {
+				return err
+			}
+			p, err := c.openProvider(meta, src)
+			if err != nil {
+				return err
+			}
+			access, ok := p.(planck.RegistryReaderAccess)
+			if !ok {
+				return errNoReaderGrantCapability
+			}
+			*registry = access
+		}
+		return (*registry).RegistryReadable(ctx, registryRefFor(meta))
+	case resourceBucket:
+		src, err := readerProbeSource(env.ConfigDir, meta, sourceStorageRead, kube.ScopesStorage)
+		if err != nil {
+			return err
+		}
+		_, err = openStorageAs(ctx, env, meta, src, storage.Options{WithoutKeyring: true})
+		return err
+	}
+	return errors.New("cli: a reader probe names no resource")
 }
 
 // preparedReaderGrant is every decision reader grant executes, made once by
@@ -412,6 +758,9 @@ type preparedReaderGrant struct {
 	// refused is grantableReader's refusal, which the plan carries as its
 	// block; an interactive run returns it as it is.
 	refused error
+	// grants are the resources the reader is granted its read of at Google
+	// once verified (ADR 0024 M3b.11, E3): readerGrantResources.
+	grants []readerResource
 }
 
 // plan is reader grant's plan (design §9.4, A23-41): it reads the record
@@ -419,7 +768,9 @@ type preparedReaderGrant struct {
 // then a write for each document of the RBAC: the cluster-wide namespaces
 // grant and its binding, the rule set, the ServiceAccounts' Role and its
 // RoleBinding in farcast-system (A33-16), and one binding per bound
-// namespace, 5 writes and 1 more per namespace. A reader on a route openRole
+// namespace, 5 writes and 1 more per namespace; then, since ADR 0024 M3b.11
+// (E3), for the registry and the bucket the record names, the reader's
+// Google grant and the cloud change it is. A reader on a route openRole
 // refuses other than none, or that is not recorded, not uploaded, or not the
 // one farcast derives, blocks it, with no fact (A23-18, grantableReader).
 func (c *readerGrantCommand) plan(_ context.Context, env *Env, meta *config.InstanceMetadata) (preparedReaderGrant, plan.Bound, error) {
@@ -457,6 +808,11 @@ func (c *readerGrantCommand) plan(_ context.Context, env *Env, meta *config.Inst
 		ServiceAccounts: slices.Clone(readerServiceAccounts),
 	}
 	b.Facts = append([]plan.Fact{reader}, writes...)
+	// The reader's Google grants (ADR 0024 M3b.11, E3), from the record
+	// alone: the registry and the bucket it names, each granted whether or
+	// not the record shows it granted, so a run repairs a lost grant.
+	p.grants = readerGrantResources(meta)
+	b.Facts = append(b.Facts, readerGrantFacts(meta, email, p.grants)...)
 	return p, withIdentityRoute(b, meta), nil
 }
 
@@ -559,7 +915,10 @@ func (c *readerGrantCommand) verifyReadOnly(ctx context.Context, env *Env, v rea
 }
 
 // withdrawReaderGrant clears the reader's GrantedAt and Scope, so openCluster
-// refuses the reader and no later command binds it in a namespace it meters.
+// refuses the reader and no later command binds it in a namespace it meters,
+// and the registry and bucket its record shows granted (ADR 0024 M3b.11), so
+// no plan or storage read reads as it. The bindings at Google stay, until a
+// human removes them or the account.
 func withdrawReaderGrant(dir config.Dir, name string) error {
 	_, err := dir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 		if m.Reader == nil {
@@ -567,25 +926,37 @@ func withdrawReaderGrant(dir config.Dir, name string) error {
 		}
 		m.Reader.GrantedAt = time.Time{}
 		m.Reader.Scope = ""
+		m.Reader.Repository = ""
+		m.Reader.Bucket = ""
 		m.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 	return err
 }
 
-// readerGrantResult is what 'reader grant' recorded.
+// readerGrantResult is what 'reader grant' recorded: since ADR 0024 M3b.11
+// also the registry's image-path prefix and the bucket the reader was
+// granted and read at Google, "" for none.
 type readerGrantResult struct {
 	Instance   string    `json:"instance"`
 	Email      string    `json:"email"`
 	Scope      string    `json:"scope"`
 	Namespaces []string  `json:"namespaces"`
 	GrantedAt  time.Time `json:"granted_at"`
+	Repository string    `json:"repository"`
+	Bucket     string    `json:"bucket"`
 }
 
 func (r readerGrantResult) Human(w io.Writer) error {
 	fprintf(w, "✓ instance %q's reader %s reads the cluster, and was verified read-only\n", r.Instance, r.Email)
 	for _, ns := range r.Namespaces {
 		fprintf(w, "  "+msgReaderBinding+"\n", r.Email, ns)
+	}
+	if r.Repository != "" {
+		fprintf(w, "  the reader %s may now read the image registry %s (%s)\n", r.Email, r.Repository, readerRepositoryRole)
+	}
+	if r.Bucket != "" {
+		fprintf(w, "  the reader %s may now read gs://%s (%s)\n", r.Email, r.Bucket, strings.Join(readerBucketRoles, ", "))
 	}
 	fprintf(w, "Every namespace the kernel meters from now on is bound too, by 'kernel meter', 'kernel deploy' and 'run'.\n")
 	return nil

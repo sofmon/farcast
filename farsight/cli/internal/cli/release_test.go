@@ -501,11 +501,11 @@ func TestReleaseConfirmRetypeName(t *testing.T) {
 	meta := &config.InstanceMetadata{Name: "prod"}
 	cmd := &releaseCommand{}
 
-	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), io.Discard, meta, datasphere.Usage{}, nil, nil)
+	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil)
 	if err != nil || !ok {
 		t.Fatalf("confirm(correct name) = %v,%v; want true,nil", ok, err)
 	}
-	ok, err = cmd.confirm(true, newPrompter(strings.NewReader("nope\n"), io.Discard), io.Discard, meta, datasphere.Usage{}, nil, nil)
+	ok, err = cmd.confirm(true, newPrompter(strings.NewReader("nope\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil)
 	if err != nil || ok {
 		t.Fatalf("confirm(wrong name) = %v,%v; want false,nil", ok, err)
 	}
@@ -730,7 +730,11 @@ func TestReleaseWithNoStorageRecordIsUnaffected(t *testing.T) {
 
 // TestReleaseRefusesWhileTheBucketHoldsData is the gate itself. The refusal has
 // to name the count, the bytes and the way out — and, more importantly, nothing
-// may have been destroyed by the time it is delivered.
+// may have been destroyed by the time it is delivered. Since ADR 0024 M3b.11
+// (N11) the gate reads before the question as the instance's reader, so the
+// instance records one that may read the bucket; with none, and neither a
+// terminal nor --yes, release is refused before anything is read
+// (TestReleaseWithNoReaderAndNoTerminalReadsNothing).
 func TestReleaseRefusesWhileTheBucketHoldsData(t *testing.T) {
 	f := &fakeProvider{}
 	journal := &teardownJournal{}
@@ -739,6 +743,7 @@ func TestReleaseRefusesWhileTheBucketHoldsData(t *testing.T) {
 	recordInstance(t, dir, "prod", prov)
 	ds := giveStorage(t, dir, "prod", 1024, 2048, 1024)
 	ds.journal = journal
+	grantReaderOn(t, dir, "prod", resourceBucket)
 
 	cmd := &releaseCommand{} // neither --yes nor --delete-data
 	err := cmd.Run(context.Background(), env, []string{"prod"})
@@ -776,6 +781,31 @@ func TestReleaseRefusesWhileTheBucketHoldsData(t *testing.T) {
 	if meta.Storage == nil || meta.Storage.Bucket != "farcast-prod-0badc0de" {
 		t.Errorf("the storage record must survive a refusal: %+v", meta.Storage)
 	}
+}
+
+// ADR 0024 M3b.11 (N11): with no reader that may read the bucket, and
+// neither a terminal nor --yes, release is refused in the confirmation's
+// words before anything is read: no storage source is resolved, nothing is
+// deleted and the record is as it was.
+func TestReleaseWithNoReaderAndNoTerminalReadsNothing(t *testing.T) {
+	f := &fakeProvider{}
+	journal := &teardownJournal{}
+	prov := registerProvider(t, journalingProvider{f, journal})
+	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
+	recordInstance(t, dir, "prod", prov)
+	ds := giveStorage(t, dir, "prod", 1024, 2048, 1024)
+	ds.journal = journal
+	tokens := recordStorageTokens(t)
+	before := treeOf(t, dir.Path())
+	err := (&releaseCommand{}).Run(context.Background(), env, []string{"prod"})
+	const want = `refusing to destroy "prod" without confirmation; pass --yes`
+	if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if got := tokens.Resolutions(); len(got) != 0 || journal.String() != "" || ds.deletes != 0 {
+		t.Errorf("release resolved %v and made %q, %d bucket deletes; want nothing", got, journal, ds.deletes)
+	}
+	sameTree(t, "a refused release", before, treeOf(t, dir.Path()))
 }
 
 // TestReleaseCannotReadAnEmptyBucketIntoAFailedCount is the gate failing closed.
@@ -1042,7 +1072,7 @@ func TestReleaseConfirmationNamesTheStoredData(t *testing.T) {
 
 	var buf strings.Builder
 	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf,
-		meta, datasphere.Usage{Objects: 3, StoredBytes: 4096}, nil, nil)
+		meta, releaseStorage{Usage: datasphere.Usage{Objects: 3, StoredBytes: 4096}}, nil, nil)
 	if err != nil || !ok {
 		t.Fatalf("confirm = %v,%v; want true,nil", ok, err)
 	}
@@ -1055,11 +1085,34 @@ func TestReleaseConfirmationNamesTheStoredData(t *testing.T) {
 	// An empty bucket produces no extra line, so a routine teardown reads
 	// exactly as it did before the gate existed.
 	buf.Reset()
-	if _, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, datasphere.Usage{}, nil, nil); err != nil {
+	if _, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, releaseStorage{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "storage:") {
 		t.Errorf("an empty bucket must add nothing to the confirmation:\n%s", buf.String())
+	}
+
+	// ADR 0024 M3b.11 (N11): a bucket the reader did not count before the
+	// question says so, and what the writer does after the answer, in each
+	// --delete-data form, in place of the count.
+	for _, row := range []struct {
+		name       string
+		deleteData bool
+		want       string
+	}{
+		{"without --delete-data", false, "  storage:     farcast-prod-0badc0de — not counted before this question: its reader may not read it (none); " +
+			"after your answer the writer counts it, and release stops, deleting nothing, if it holds objects and --delete-data was not given\n"},
+		{"with --delete-data", true, "  storage:     farcast-prod-0badc0de — not counted before this question: its reader may not read it (none); " +
+			"after your answer it is destroyed whatever it holds — PERMANENTLY UNREADABLE after this\n"},
+	} {
+		buf.Reset()
+		uncounted := releaseStorage{uncounted: fmt.Sprintf(msgReleaseReaderMayNotRead, "none"), afterConsent: true}
+		if _, err := (&releaseCommand{deleteData: row.deleteData}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, uncounted, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), row.want) || strings.Contains(buf.String(), "objects,") {
+			t.Errorf("the confirmation of an uncounted bucket %s:\n%s\nwant the line\n%s", row.name, buf.String(), row.want)
+		}
 	}
 }
 

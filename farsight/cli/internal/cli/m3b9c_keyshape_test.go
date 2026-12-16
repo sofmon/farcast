@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 )
@@ -86,13 +87,14 @@ func m3b9cRefusedForTheRegistry(t *testing.T, what string, err error) {
 // a record whose credentials.yaml holds one all the same, the instance's
 // writer, on the Google-made-key route, opens with it after consent and a
 // cluster client is built for the instance's Google endpoint (nothing is
-// sent); and both role sources planck is opened with, the plan's and the
-// writer's, refuse it when the real opener resolves them, in
-// TokenSourceFor's words less its "; nothing was sent", credential_missing.
-// So connect's first deploy, under --plan and under --yes (whose writer
-// opens at once, for the plan's cluster reads), is refused at its registry
-// step in those words: planck is never opened, nothing is applied, pushed
-// or ensured, and the instance's directory is as it was.
+// sent); and the writer's role source planck is opened with refuses it when
+// the real opener resolves it, in TokenSourceFor's words less its "; nothing
+// was sent", credential_missing. Since ADR 0024 M3b.11 a plan's reads are
+// the reader's before consent and never meet the key; under --yes they are
+// the writer's. So connect's first deploy under --yes (whose writer opens at
+// once, for the plan's cluster reads) is refused at its registry step in
+// those words: planck is never opened, nothing is applied, pushed or
+// ensured, and the instance's directory is as it was.
 func TestM3b9cAnInstallerKeyOfAnotherShapeWritesTheClusterAndNotTheRegistry(t *testing.T) {
 	key := m3b9cOtherShapeKey(t)
 
@@ -115,23 +117,17 @@ func TestM3b9cAnInstallerKeyOfAnotherShapeWritesTheClusterAndNotTheRegistry(t *t
 		t.Fatalf("the cluster's writer refused the key (kind %s)", kindOf(classified(err)))
 	}
 
-	plan, err := planSource(dir, meta)
-	if err != nil {
-		t.Fatalf("planSource: %s", printable(err.Error()))
-	}
 	writer, err := writerSource(dir, meta, writerConsent(consentYes, true))
 	if err != nil {
 		t.Fatalf("writerSource: %s", printable(err.Error()))
 	}
-	for _, src := range []roleSource{plan, writer} {
-		_, err := defaultProviderOpener(meta, src)
-		m3b9cRefusedForTheRegistry(t, "the "+src.Kind().String()+" source", err)
-	}
+	_, err = defaultProviderOpener(meta, writer)
+	m3b9cRefusedForTheRegistry(t, "the writer's source", err)
 
 	for _, row := range []struct {
 		name  string
 		flags []string
-	}{{"--plan", []string{"--plan"}}, {"--yes", []string{"--yes"}}} {
+	}{{"--yes", []string{"--yes"}}} {
 		t.Run("connect "+row.name, func(t *testing.T) {
 			r := newConnectRig(t)
 			if err := r.dir.SaveInstanceCredentials(prodName, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: string(key)}); err != nil {
@@ -144,8 +140,8 @@ func TestM3b9cAnInstallerKeyOfAnotherShapeWritesTheClusterAndNotTheRegistry(t *t
 			before := treeOf(t, r.dir.Path())
 			out, errb, err := r.run(t, output.ModeJSON, row.flags...)
 			m3b9cRefusedForTheRegistry(t, "connect "+row.name, err)
-			if got := opens.got(); !slices.Equal(got, []m3b9aOpen{{sourcePlan, 0}}) {
-				t.Errorf("connect %s opened %v; want the plan's source alone, at its registry step", row.name, got)
+			if got := opens.got(); !slices.Equal(got, []m3b9aOpen{{sourceWriter, devicekey.ConsentYes}}) {
+				t.Errorf("connect %s opened %v; want the writer's source alone, at its plan's registry step", row.name, got)
 			}
 			if pk.opened() != 0 || len(fp.ensured) != 0 || len(r.fc.applied) != 0 || len(r.fb.embedded)+len(r.fb.built)+len(r.fb.resolved) != 0 || out != "" || errb != "" {
 				t.Errorf("connect %s: planck opened %d providers, %d ensures, %d applies, %d images resolved, pushed or built; printed %d and %d bytes",

@@ -20,7 +20,6 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
-	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
 )
 
@@ -162,15 +161,15 @@ func (r *m3b10bRun) command(yes, deleteData bool) *releaseCommand {
 }
 
 // Test 10 (PLAN:682): release's writer opens only after the retyped name.
-// A wrong name aborts with no provider opened and no storage resolved but
-// the gate's read; the right name opens planck once, as the writer with the
+// A wrong name aborts with no provider opened and, on recordInstance's
+// "prod", which records no reader, nothing of the bucket read (ADR 0024
+// M3b.11, N11); the right name opens planck once, as the writer with the
 // answered consent and Artifact Registry's scopes, after the answer; with a
-// bucket and --delete-data the gate's read is the storage read's, before
-// the answer, with no consent and Cloud Storage's scopes, and the bucket's
-// delete the writer's, after the registry's delete, with the answered
-// consent and Cloud Storage's scopes. --yes gives --yes's consent to both.
+// bucket and --delete-data the gate's count is the writer's, after the
+// answer and before planck, with the answered consent and Cloud Storage's
+// scopes, and the bucket's delete, after the registry's delete, is made
+// through that session. --yes gives --yes's consent to both.
 func TestM3b10bReleasesWriterOpensOnlyAfterTheRetype(t *testing.T) {
-	read := fmt.Sprintf("storage %s/%d/%d after 0", sourceStorageRead, 0, kube.ScopesStorage)
 	planckAs := func(k devicekey.ConsentKind, after int) string {
 		return fmt.Sprintf("planck %s/%d/%d after %d", sourceWriter, k, kube.ScopesRegistry, after)
 	}
@@ -188,15 +187,15 @@ func TestM3b10bReleasesWriterOpensOnlyAfterTheRetype(t *testing.T) {
 		released   bool
 	}{
 		{"a wrong name", false, true, false, "wrong\n", false, nil, false},
-		{"a wrong name; a bucket", true, true, false, "wrong\n", true, []string{read}, false},
+		{"a wrong name; a bucket", true, true, false, "wrong\n", true, nil, false},
 		{"the name", false, true, false, "prod\n", false,
 			[]string{planckAs(devicekey.ConsentAnswered, answered), "cluster", "registry"}, true},
 		{"the name; a bucket and --delete-data", true, true, false, "prod\n", true,
-			[]string{read, planckAs(devicekey.ConsentAnswered, answered), "cluster", "registry", storageAs(devicekey.ConsentAnswered, answered), "bucket"}, true},
+			[]string{storageAs(devicekey.ConsentAnswered, answered), planckAs(devicekey.ConsentAnswered, answered), "cluster", "registry", "bucket"}, true},
 		{"--yes", false, false, true, "", false,
 			[]string{planckAs(devicekey.ConsentYes, 0), "cluster", "registry"}, true},
 		{"--yes; a bucket and --delete-data", true, false, true, "", true,
-			[]string{read, planckAs(devicekey.ConsentYes, 0), "cluster", "registry", storageAs(devicekey.ConsentYes, 0), "bucket"}, true},
+			[]string{storageAs(devicekey.ConsentYes, 0), planckAs(devicekey.ConsentYes, 0), "cluster", "registry", "bucket"}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newM3b10bRun(t, row.bucket, row.asked, row.answer)
@@ -274,15 +273,17 @@ func m3b10bCertificateRecord(t *testing.T, bucket bool) (dir config.Dir, fp *fak
 	return dir, fp, configs, opened, log, fake
 }
 
-// Test 11 (D5): on the certificate route a recorded bucket is refused at
-// release's gate, before the retyped name, under --yes and --delete-data
-// too: the M3b.11 words of storage's reads inside msgReleaseNothingDeleted,
-// naming the instance and its cluster, credential_missing, exit 1. Nothing
-// is asked, credentials.yaml is not read, no provider is opened, no storage
-// source resolved and the bucket's provider never opened, and the tree is
-// as it was.
-func TestM3b10bReleaseOnTheCertificateRouteWithABucketIsRefusedAtTheGate(t *testing.T) {
-	want := fmt.Sprintf(m3b10bNothingDeleted, "atlas", m3b10aStorageRead, "farcast-atlas")
+// Test 11 (D5; ADR 0024 M3b.11, N11): on the certificate route a recorded
+// bucket is counted as the instance's reader before the retyped name, and
+// as the writer after it where the reader could not count it: here the
+// bucket's provider refuses every open. In a terminal answering the name,
+// the reader's count fails, which release notes and does not refuse on,
+// and after the answer the writer's count is refused in the gate's words
+// ("inspect the storage"), credential_missing never; under --yes, the
+// reader is never opened, and the writer's count is refused the same way.
+// Either way planck is not opened, credentials.yaml is not read, nothing is
+// sent to the federation, and the tree is as it was.
+func TestM3b10bReleaseOnTheCertificateRouteWithABucketCountsAsTheReaderOrTheWriter(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		asked, yes bool
@@ -295,32 +296,46 @@ func TestM3b10bReleaseOnTheCertificateRouteWithABucketIsRefusedAtTheGate(t *test
 		t.Run(row.name, func(t *testing.T) {
 			setInteractive(t, row.asked)
 			dir, _, configs, opened, _, fake := m3b10bCertificateRecord(t, true)
-			tokens := recordStorageTokens(t)
+			tokens := recordStorageTokensCounting(t, nil)
 			reads := observeConfigReads(t)
 			answers := newM3b10cAnswers("atlas\n")
-			env, _, _ := testEnvBoth(dir, output.ModeHuman)
+			env, _, errb := testEnvBoth(dir, output.ModeHuman)
 			env.In = answers
 			var opens m3b9aOpens
 			c := &releaseCommand{assumeYes: row.yes, deleteData: row.deleteData, openProvider: opens.wrap(defaultProviderOpener)}
 			before := treeOf(t, dir.Path())
 			err := c.Run(t.Context(), env, []string{"atlas"})
+			const lead = `inspect the storage for "atlas": `
 			switch {
 			case err == nil:
-				t.Fatal("release with a bucket on the certificate route was not refused")
-			case err.Error() != want || kindOf(classified(err)) != kindCredentialMissing || exitCodeOf(err) != 1:
-				t.Errorf("refused (kind %s, exit %d)\n got %q\nwant %q", kindOf(classified(err)), exitCodeOf(err), printable(err.Error()), want)
+				t.Fatal("release with a bucket whose provider refuses every open went through")
+			case !strings.HasPrefix(err.Error(), lead) || kindOf(classified(err)) == kindCredentialMissing:
+				t.Errorf("refused (kind %s)\n got %q\nwant the gate's words, %q", kindOf(classified(err)), printable(err.Error()), lead)
 			}
-			if answers.bytesRead() != 0 {
-				t.Errorf("the retyped name was read (%d bytes)", answers.bytesRead())
+			wantResolved := []roleSourceKind{sourceWriter}
+			wantOpened := int64(1)
+			if row.asked {
+				wantResolved = []roleSourceKind{sourceStorageRead, sourceWriter}
+				wantOpened = 2
+				if !strings.HasPrefix(errb.String(), `Note: instance "atlas"'s reader could not count gs://`) {
+					t.Errorf("release did not note the reader's failure first:\n%s", printable(errb.String()))
+				}
+				if answers.bytesRead() == 0 {
+					t.Error("the retyped name was not read")
+				}
+			}
+			var got []roleSourceKind
+			for _, r := range tokens.Resolutions() {
+				got = append(got, r.Kind)
+			}
+			if !slices.Equal(got, wantResolved) || opened.Load() != wantOpened {
+				t.Errorf("release resolved %v and opened the bucket's provider %d times; want %v and %d", got, opened.Load(), wantResolved, wantOpened)
 			}
 			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
 				t.Error("release read credentials.yaml on the certificate route")
 			}
 			if got := opens.got(); len(got) != 0 || len(configs()) != 0 {
 				t.Errorf("release opened the provider: %v, planck saw %d configs", got, len(configs()))
-			}
-			if got := tokens.Resolutions(); len(got) != 0 || opened.Load() != 0 {
-				t.Errorf("release resolved %v and opened the bucket's provider %d times", got, opened.Load())
 			}
 			if got := fake.Requests(); len(got) != 0 {
 				t.Errorf("release sent %d requests to the federation", len(got))
@@ -644,16 +659,17 @@ func TestM3b10bReleaseRefusesAnUnusableKeyAfterTheRetypeWithNothingChanged(t *te
 	}
 }
 
-// Test 15 (departure 9): with a bucket recorded, the gate reads the
-// installer's key before the retyped name, as the storage read: a blank key
-// is refused there in loadInstallerKey's words, before anything is resolved
-// (fix round 7, M3), and a key of another shape, resolved for real, in
-// kube's, before the bucket's provider is opened;
-// each inside msgReleaseNothingDeleted, never inside "inspect the storage",
-// credential_missing, with nothing read of the answer and nothing changed;
-// on a record an earlier release already marked deleting (L-3, fix round
-// 1), inside msgReleaseNothingDeletedAgain instead.
-func TestM3b10bReleaseWithABucketReadsTheKeyBeforeTheRetype(t *testing.T) {
+// Test 15 (departure 9, which ADR 0024 M3b.11 ends): with a bucket recorded
+// and a reader that may read it, the gate reads no installer key before the
+// retyped name. In a terminal answering a wrong name, a blank key and a key
+// of another shape refuse nothing: the reader counts the bucket, the
+// release aborts, and credentials.yaml is not read. Under --yes the writer
+// opens after the confirm, and the key is refused there in
+// loadInstallerKey's or, resolved for real, kube's words, inside
+// msgReleaseNothingDeleted, credential_missing, with nothing deleted; on a
+// record an earlier release already marked deleting (L-3, fix round 1),
+// inside msgReleaseNothingDeletedAgain instead.
+func TestM3b10bReleaseWithABucketReadsNoKeyBeforeTheRetype(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		write func(t *testing.T, dir config.Dir, name string) string
@@ -678,57 +694,57 @@ func TestM3b10bReleaseWithABucketReadsTheKeyBeforeTheRetype(t *testing.T) {
 				env, out, errb, dir := newInstallEnv(t, output.ModeHuman)
 				recordInstance(t, dir, "prod", prov)
 				ds := giveStorage(t, dir, "prod", 10)
-				var bucketOpens atomic.Int64
-				storageProv := fmt.Sprintf("m3b10b-bucket-%d", dataCloudSeq.Add(1))
-				datasphere.Register(storageProv, func(datasphere.Config) (datasphere.Provider, error) {
-					bucketOpens.Add(1)
-					return ds, nil
-				})
-				if _, err := dir.UpdateInstanceMetadata("prod", func(m *config.InstanceMetadata) error {
-					m.Storage.Provider = storageProv
-					return nil
-				}); err != nil {
-					stepFailed(t, "dir.UpdateInstanceMetadata", err)
-				}
-				var journal *storageTokenJournal
+				grantReaderOn(t, dir, "prod", resourceBucket)
 				if row.real {
+					// The reader's own resolution is not the point here, and a
+					// stand-in reader.key does not resolve for real.
 					prev := storageTokensDefault
-					storageTokensDefault = resolveStorageTokens
+					storageTokensDefault = func(src roleSource) (datasphere.TokenSource, error) {
+						if src.Kind() == sourceStorageRead {
+							return standInTokens{}, nil
+						}
+						return resolveStorageTokens(src)
+					}
 					t.Cleanup(func() { storageTokensDefault = prev })
 				} else {
-					journal = recordStorageTokens(t)
+					recordStorageTokens(t)
 				}
 				if row.again {
 					m3b10bMarkDeleting(t, dir, "prod")
 				}
 				inner := row.write(t, dir, "prod")
-				answers := newM3b10cAnswers("prod\n")
+				answer := "prod\n"
+				if asked {
+					answer = "wrong\n"
+				}
+				answers := newM3b10cAnswers(answer)
 				env.In = answers
-				want := fmt.Sprintf(wrap, "prod", inner, "farcast-prod")
+				reads := observeConfigReads(t)
 				before := treeOf(t, dir.Path())
 				err := (&releaseCommand{assumeYes: !asked, deleteData: true, openProvider: defaultProviderOpener}).Run(t.Context(), env, []string{"prod"})
-				switch {
-				case err == nil:
-					t.Fatal("release with a key the storage read cannot open was not refused")
-				case err.Error() != want || kindOf(classified(err)) != kindCredentialMissing || exitCodeOf(err) != 1:
-					t.Errorf("refused (kind %s, exit %d)\n got %q\nwant %q", kindOf(classified(err)), exitCodeOf(err), printable(err.Error()), printable(want))
-				}
-				if answers.bytesRead() != 0 {
-					t.Errorf("the retyped name was read (%d bytes)", answers.bytesRead())
-				}
-				if journal != nil {
-					if got := journal.Resolutions(); len(got) != 0 {
-						t.Errorf("release resolved %v before it refused the blank key; want nothing", got)
+				if asked {
+					if err != nil || !strings.HasSuffix(errb.String(), "Aborted.\n") {
+						t.Errorf("release in a terminal answering a wrong name = %s; want it aborted", m3b9dSaid(err))
+					}
+					if slices.Contains(reads(), installerKeyPath(dir, "prod")) {
+						t.Error("release read credentials.yaml before the retyped name")
+					}
+				} else {
+					want := fmt.Sprintf(wrap, "prod", inner, "farcast-prod")
+					switch {
+					case err == nil:
+						t.Fatal("release --yes with a key the writer cannot open was not refused")
+					case err.Error() != want || kindOf(classified(err)) != kindCredentialMissing || exitCodeOf(err) != 1:
+						t.Errorf("refused (kind %s, exit %d)\n got %q\nwant %q", kindOf(classified(err)), exitCodeOf(err), printable(err.Error()), printable(want))
 					}
 				}
-				if m3b10bQuotesTheKey(err.Error() + out.String() + errb.String()) {
+				if m3b10bQuotesTheKey(m3b9dSaid(err) + out.String() + errb.String()) {
 					t.Error("release quoted the installer's key")
 				}
-				if n := bucketOpens.Load(); n != 0 || opened.Load() != 0 || ds.deletes != 0 || ds.count() != 1 {
-					t.Errorf("the bucket's provider was opened %d times, planck %d; %d bucket deletes, %d objects left",
-						n, opened.Load(), ds.deletes, ds.count())
+				if opened.Load() != 0 || ds.deletes != 0 || ds.count() != 1 {
+					t.Errorf("planck was opened %d times; %d bucket deletes, %d objects left", opened.Load(), ds.deletes, ds.count())
 				}
-				sameTree(t, "a refused release", before, treeOf(t, dir.Path()))
+				sameTree(t, "a release that deleted nothing", before, treeOf(t, dir.Path()))
 			})
 		}
 	}
@@ -1034,7 +1050,12 @@ func TestM3b10bReleaseShowsTheGatesDisclosuresBeforeTheRetype(t *testing.T) {
 			func(t *testing.T, dir config.Dir) { giveKeyring(t, dir, "prod") }},
 		{"a recorded bucket absent at the provider",
 			"Note: the recorded storage bucket farcast-prod-0badc0de no longer exists; nothing to delete.\n",
-			func(t *testing.T, dir config.Dir) { giveStorage(t, dir, "prod").absent = true }},
+			func(t *testing.T, dir config.Dir) {
+				giveStorage(t, dir, "prod").absent = true
+				// The reader counts the bucket before the question (ADR 0024
+				// M3b.11, N11); under --yes the writer does, after it.
+				grantReaderOn(t, dir, "prod", resourceBucket)
+			}},
 	} {
 		for _, mode := range []m3b10bMode{
 			{name: "a terminal retyping prod", terminal: true},
@@ -1136,9 +1157,17 @@ func TestM3b10bReleaseConfirmationIsWholeAtTheRetypedName(t *testing.T) {
 			env, _, errb, dir := newInstallEnv(t, output.ModeHuman)
 			recordInstance(t, dir, "prod", prov)
 			ds := giveStorage(t, dir, "prod", 1024, 2048, 1)
+			// The reader counts the bucket before the question (ADR 0024
+			// M3b.11, N11), and the question names it.
+			grantReaderOn(t, dir, "prod", resourceBucket)
 			m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) {
 				m.Keepers = append(m.Keepers, config.Keeper{Device: "laptop"}, config.Keeper{Device: "phone"})
 			})
+			recorded, err := dir.LoadInstanceMetadata("prod")
+			if err != nil {
+				stepFailed(t, "dir.LoadInstanceMetadata", err)
+			}
+			readerLine := "  reader:      " + releaseReaderOf("prod", recorded).gateLine() + "\n"
 			answers := newM3b10cAnswers(row.answer)
 			atRead, asked := "", false
 			answers.at = func() { atRead, asked = errb.String(), true }
@@ -1156,6 +1185,7 @@ func TestM3b10bReleaseConfirmationIsWholeAtTheRetypedName(t *testing.T) {
 				"This deletes the cloud cluster and the instance's images, and cannot be undone.\n" +
 				"  storage:     farcast-prod-0badc0de (3 objects, 3.0 KiB) — PERMANENTLY UNREADABLE after this\n" +
 				"  keepers:     2 other device(s) hold this instance's bundle; release cannot reach them\n" +
+				readerLine +
 				`Retype the instance name "prod" to confirm destruction: `
 			if !asked || atRead != want {
 				t.Errorf("when the retyped name was first read (%t), stderr held\n%q\nwant\n%q", asked, printable(atRead), printable(want))
@@ -1223,21 +1253,20 @@ func TestM3b10bInstallChecksTheNameBeforeTheCredentials(t *testing.T) {
 // no operand, two, an instance with no record, a record naming another
 // instance and no identity route, one naming another instance, and a
 // writer on the uploaded-key route are refused in their words before
-// anything is read. With a bucket recorded (giveStorage): on the
-// certificate route ("atlas", m3b10bCertificateRecord) the gate's read is
-// refused in msgStorageReadFromM3b11's words, inside
-// msgReleaseNothingDeleted, before anything is resolved; on the
-// Google-made-key route a blank installer key is refused inside it the
-// same way; a token source that is refused is refused inside it after its
-// resolution; a bucket another instance owns is refused in the gate's
-// "inspect the storage" words, one whose listing fails in its "count the
-// stored objects" words, and one holding data without --delete-data in the
-// data gate's words, each after the storage read's resolution. In every
-// row nothing else is printed, no byte of the answer is read, planck is
-// never opened, nothing but the storage read is resolved, and the
-// configuration directory is as it was.
+// anything is read. With a bucket recorded (giveStorage) and a reader that
+// may read it, one holding data without --delete-data is refused in the
+// data gate's words: in a terminal and with neither, after the storage
+// read's resolution, before the retype; under --yes after the writer's,
+// which reads in its one session after the confirm (ADR 0024 M3b.11, N11).
+// A reader's failure, or no reader, does not refuse before the retype; that
+// is TestM3b11ReleaseFallsToTheWriterWhenTheReaderFails's and
+// TestM3b11ReleaseReadsAsTheWriterAfterTheRetype's. In every row nothing
+// else is printed, no byte of the answer is read, planck is never opened,
+// nothing but the gate's read is resolved, and the configuration directory
+// is as it was.
 func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 	read := fmt.Sprintf("storage %s/%d/%d after 0", sourceStorageRead, 0, kube.ScopesStorage)
+	writerRead := fmt.Sprintf("storage %s/%d/%d after 0", sourceWriter, devicekey.ConsentYes, kube.ScopesStorage)
 	type rig struct {
 		dir  config.Dir
 		name string
@@ -1251,18 +1280,12 @@ func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 			r := rig{dir: dir, name: "prod"}
 			if bucket {
 				r.ds = giveStorage(t, dir, "prod", 10)
+				// The gate reads before the question as the reader (ADR 0024
+				// M3b.11, N11); under --yes the writer reads after it.
+				grantReaderOn(t, dir, "prod", resourceBucket)
 			}
 			return r
 		}
-	}
-	gone := func(t *testing.T, r rig, err error) m3b10cOutcome {
-		t.Helper()
-		meta, lerr := r.dir.LoadInstanceMetadata(r.name)
-		if lerr != nil {
-			stepFailed(t, "dir.LoadInstanceMetadata", lerr)
-		}
-		w := releaseNothingDeleted(r.name, meta, err)
-		return m3b10cRefusal(w.Error(), kindOf(classified(w)), exitCodeOf(w))
 	}
 	for _, row := range []struct {
 		name    string
@@ -1295,54 +1318,6 @@ func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 			func(*testing.T, rig) m3b10cOutcome {
 				return m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "prod"), kindCredentialMissing, 1)
 			}},
-		{"a bucket on the certificate route", []string{"atlas"},
-			func(t *testing.T) rig {
-				t.Helper()
-				dir, _, _, _, _, _ := m3b10bCertificateRecord(t, true)
-				return rig{dir: dir, name: "atlas"}
-			}, nil, nil,
-			func(t *testing.T, r rig) m3b10cOutcome {
-				return gone(t, r, refuse(errCredentialMissing, msgStorageReadFromM3b11, "atlas"))
-			}},
-		{"a bucket and a blank installer key", []string{"prod"}, prodRig(true),
-			func(t *testing.T, r rig) { installedBlank(t, r.dir, "prod", "") }, nil,
-			func(t *testing.T, r rig) m3b10cOutcome {
-				return gone(t, r, refuse(errCredentialMissing, msgInstallerKeyNone, "prod"))
-			}},
-		{"a bucket and a refused token source", []string{"prod"}, prodRig(true),
-			func(t *testing.T, r rig) {
-				prev := storageTokensDefault
-				storageTokensDefault = func(src roleSource) (datasphere.TokenSource, error) {
-					if _, err := prev(src); err != nil {
-						return nil, err
-					}
-					return nil, errRefusingDefault
-				}
-				t.Cleanup(func() { storageTokensDefault = prev })
-			}, []string{read},
-			func(t *testing.T, r rig) m3b10cOutcome { return gone(t, r, errRefusingDefault) }},
-		{"a bucket another instance owns", []string{"prod"}, prodRig(true),
-			func(t *testing.T, r rig) { r.ds.instance = "staging" }, []string{read},
-			func(t *testing.T, r rig) m3b10cOutcome {
-				_, err := storage.Open(t.Context(), storage.Options{Dir: r.dir, Instance: "prod", Tokens: standInTokens{}, Role: storage.RoleRead, WithoutKeyring: true})
-				if err == nil {
-					t.Fatal("a bucket another instance owns opened")
-				}
-				return m3b10cRefusal(fmt.Sprintf("inspect the storage for %q: %v; re-run once it can be reached, or the bucket may be left behind", "prod", err), kindInternal, 1)
-			}},
-		{"a bucket whose listing fails", []string{"prod"}, prodRig(true),
-			func(t *testing.T, r rig) { r.ds.listErr = errors.New("googleapi: Error 503: Backend Error") }, []string{read},
-			func(t *testing.T, r rig) m3b10cOutcome {
-				meta, err := r.dir.LoadInstanceMetadata("prod")
-				if err != nil {
-					stepFailed(t, "dir.LoadInstanceMetadata", err)
-				}
-				_, err = datasphere.BucketUsage(t.Context(), r.ds, meta.Storage.Bucket)
-				if err == nil {
-					t.Fatal("the failing listing counted")
-				}
-				return m3b10cRefusal(fmt.Sprintf("count the stored objects for %q: %v; re-run once it can be reached", "prod", err), kindInternal, 1)
-			}},
 		{"a bucket holding data", []string{"prod"}, prodRig(true), nil, []string{read},
 			func(*testing.T, rig) m3b10cOutcome {
 				return m3b10cUsage(`"prod" still holds 1 object(s) (10 B) in storage bucket farcast-prod-0badc0de.` + "\n" +
@@ -1371,8 +1346,13 @@ func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 				if n := answers.bytesRead(); n != 0 {
 					t.Errorf("%s read %d bytes of the answer", row.name, n)
 				}
-				if got := m3b10bSteps(journal); !slices.Equal(got, row.steps) {
-					t.Errorf("%s made %q; want %q", row.name, got, row.steps)
+				steps := row.steps
+				if mode.yes && row.name == "a bucket holding data" {
+					// Under --yes the writer reads after the confirm.
+					steps = []string{writerRead}
+				}
+				if got := m3b10bSteps(journal); !slices.Equal(got, steps) {
+					t.Errorf("%s made %q; want %q", row.name, got, steps)
 				}
 				sameTree(t, row.name, before, treeOf(t, r.dir.Path()))
 			})
@@ -1509,16 +1489,14 @@ type m3b10bCell struct {
 // credentials.yaml in theirs in each cell they can be made in; on the
 // certificate route a record naming another instance whose identity
 // config refuses, in msgIdentityRefused's words, and no writer keys, in
-// theirs. A bucket on the certificate route, a blank
-// installer key, a token source that refuses, a bucket another instance
-// owns, and a listing that fails are each refused in msgReleaseNothingDeleted's
-// wrap, or in the gate's own words, and a bucket holding data without
-// --delete-data in the gate's usage words, under --delete-data where it
-// applies and on a bucket recorded with or without CreatedAt, with or
-// without a keyring here. In each of those rows nothing else is printed, no
-// byte of the answer is read, the journal holds the storage read where the
-// gate reads and nothing more, and the configuration directory is as it
-// was. A keyring with no bucket recorded, a bucket gone at its provider,
+// theirs. A bucket holding data without --delete-data, read by a reader
+// that may read it (ADR 0024 M3b.11, N11), is refused in the gate's usage
+// words on a bucket recorded with or without CreatedAt, with or without a
+// keyring here; under --yes the writer reads it after the confirm. A
+// reader's failure, or no reader, refuses nothing before the retype
+// (m3b11a_release_test.go). In each of those rows nothing else is printed,
+// no byte of the answer is read, the journal holds the gate's read and
+// nothing more, and the configuration directory is as it was. A keyring with no bucket recorded, a bucket gone at its provider,
 // and an empty bucket each reach the retype: in a terminal that answers a
 // wrong name stderr begins with the warning, the note, or the summary's
 // first line, and ends with the retype's prompt and "Aborted.", all but
@@ -1528,6 +1506,7 @@ type m3b10bCell struct {
 // deleted.
 func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 	read := fmt.Sprintf("storage %s/%d/%d after 0", sourceStorageRead, 0, kube.ScopesStorage)
+	writerRead := fmt.Sprintf("storage %s/%d/%d after 0", sourceWriter, devicekey.ConsentYes, kube.ScopesStorage)
 	const warn = "Warning: \"prod\" has a storage keyring but no recorded bucket, so its bucket cannot be found or deleted.\n" +
 		"         Look for a bucket named farcast-prod-* in the cloud console.\n"
 	const note = "Note: the recorded storage bucket farcast-prod-0badc0de no longer exists; nothing to delete.\n"
@@ -1535,7 +1514,12 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 	const refusedHere = `refusing to destroy "prod" without confirmation; pass --yes`
 	cert := "the certificate route"
 	var ds *fakeStorage
-	bucket := func(t *testing.T, dir config.Dir) { ds = giveStorage(t, dir, "prod", 10) }
+	bucket := func(t *testing.T, dir config.Dir) {
+		ds = giveStorage(t, dir, "prod", 10)
+		// The gate reads before the question as the reader (ADR 0024
+		// M3b.11, N11); under --yes the writer reads after it.
+		grantReaderOn(t, dir, "prod", resourceBucket)
+	}
 	noCreatedAt := func(t *testing.T, dir config.Dir) {
 		m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Storage.CreatedAt = time.Time{} })
 	}
@@ -1550,15 +1534,6 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 				setTestRoutes(t, dir, m, testRoutes{Writer: config.RouteCertificate})
 			})
 		}},
-	}
-	gone := func(t *testing.T, dir config.Dir, err error) m3b10cOutcome {
-		t.Helper()
-		meta, lerr := dir.LoadInstanceMetadata("prod")
-		if lerr != nil {
-			stepFailed(t, "dir.LoadInstanceMetadata", lerr)
-		}
-		w := releaseNothingDeleted("prod", meta, err)
-		return m3b10cRefusal(w.Error(), kindOf(classified(w)), exitCodeOf(w))
 	}
 	is := func(names ...string) func(m3b10bCell) bool {
 		return func(c m3b10bCell) bool { return slices.Contains(names, c.name) }
@@ -1577,6 +1552,8 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 		asked   string
 		want    func(t *testing.T, dir config.Dir, m m3b10cMode) m3b10cOutcome
 		in      func(c m3b10bCell) bool
+		// yesSteps are the steps under --yes, where they differ.
+		yesSteps []string
 	}
 	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, m3b10cMode) m3b10cOutcome {
 		return func(*testing.T, config.Dir, m3b10cMode) m3b10cOutcome { return o }
@@ -1612,56 +1589,11 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 		{name: "no writer keys", args: []string{"prod"},
 			prepare: func(t *testing.T, dir config.Dir) { m3b10cRemoveWriterKeys(t, dir, "prod") },
 			want:    same(m3b10cRefusal(m3b10cNoWriterKeys("prod"), kindCredentialMissing, 1)), in: is(cert)},
-		{name: "a bucket on the certificate route", args: []string{"prod"}, bucket: true,
-			want: func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
-				return gone(t, dir, refuse(errCredentialMissing, msgStorageReadFromM3b11, "prod"))
-			}, in: is(cert)},
-		{name: "a bucket and a blank installer key", args: []string{"prod"}, bucket: true,
-			prepare: func(t *testing.T, dir config.Dir) { installedBlank(t, dir, "prod", "") },
-			want: func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
-				return gone(t, dir, refuse(errCredentialMissing, msgInstallerKeyNone, "prod"))
-			}, in: gateCells},
-		{name: "a bucket and a refused token source", args: []string{"prod"}, steps: []string{read}, bucket: true,
-			prepare: func(t *testing.T, dir config.Dir) {
-				prev := storageTokensDefault
-				storageTokensDefault = func(src roleSource) (datasphere.TokenSource, error) {
-					if _, err := prev(src); err != nil {
-						return nil, err
-					}
-					return nil, errRefusingDefault
-				}
-				t.Cleanup(func() { storageTokensDefault = prev })
-			},
-			want: func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
-				return gone(t, dir, errRefusingDefault)
-			}, in: gateCells},
-		{name: "a bucket another instance owns", args: []string{"prod"}, steps: []string{read}, bucket: true,
-			prepare: func(t *testing.T, dir config.Dir) { ds.instance = "staging" },
-			want: func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
-				_, err := storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "prod", Tokens: standInTokens{}, Role: storage.RoleRead, WithoutKeyring: true})
-				if err == nil {
-					t.Fatal("a bucket another instance owns opened")
-				}
-				return m3b10cRefusal(fmt.Sprintf("inspect the storage for %q: %v; re-run once it can be reached, or the bucket may be left behind", "prod", err), kindInternal, 1)
-			}, in: gateCells},
-		{name: "a bucket whose listing fails", args: []string{"prod"}, steps: []string{read}, bucket: true,
-			prepare: func(t *testing.T, dir config.Dir) { ds.listErr = errors.New("googleapi: Error 503: Backend Error") },
-			want: func(t *testing.T, dir config.Dir, _ m3b10cMode) m3b10cOutcome {
-				meta, err := dir.LoadInstanceMetadata("prod")
-				if err != nil {
-					stepFailed(t, "dir.LoadInstanceMetadata", err)
-				}
-				_, err = datasphere.BucketUsage(t.Context(), ds, meta.Storage.Bucket)
-				if err == nil {
-					t.Fatal("the failing listing counted")
-				}
-				return m3b10cRefusal(fmt.Sprintf("count the stored objects for %q: %v; re-run once it can be reached", "prod", err), kindInternal, 1)
-			}, in: gateCells},
 		{name: "a bucket holding data", args: []string{"prod"}, steps: []string{read}, bucket: true,
 			want: same(m3b10cUsage(`"prod" still holds 1 object(s) (10 B) in storage bucket farcast-prod-0badc0de.` + "\n" +
 				"Stored data derives from nothing and soft delete is disabled on this bucket, so deleting it is immediate and final.\n" +
 				"Copy it out first with 'farcast storage cp -r prod: <dir>', or pass --delete-data to destroy it with the instance.")),
-			in: is("a keyring here", "a bucket recorded without CreatedAt")},
+			in: is("a keyring here", "a bucket recorded without CreatedAt"), yesSteps: []string{writerRead}},
 		{name: "a keyring and no bucket recorded", args: []string{"prod"}, asked: warn,
 			prepare: func(t *testing.T, dir config.Dir) { giveKeyring(t, dir, "prod") },
 			in:      is("--delete-data", cert)},
@@ -1741,8 +1673,12 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 					if n := answers.bytesRead(); n != read {
 						t.Errorf("%s read %d bytes of the answer; want %d", row.name, n, read)
 					}
-					if got := m3b10bSteps(journal); !slices.Equal(got, row.steps) {
-						t.Errorf("%s made %q; want %q", row.name, got, row.steps)
+					steps := row.steps
+					if mode.yes && row.yesSteps != nil {
+						steps = row.yesSteps
+					}
+					if got := m3b10bSteps(journal); !slices.Equal(got, steps) {
+						t.Errorf("%s made %q; want %q", row.name, got, steps)
 					}
 					sameTree(t, row.name, before, treeOf(t, dir.Path()))
 				})

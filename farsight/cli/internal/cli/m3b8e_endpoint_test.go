@@ -426,10 +426,10 @@ func m3b8t2hWritersCARefusal(t *testing.T, what string, fx m3b8dFixture, keys *m
 //     answered, yes; the writer, opened after the yes, refuses it in the
 //     writer's text, with no "; nothing was sent" (R4-2's case), and the
 //     registry is not ensured;
-//   - connect --confirm of its plan's digest, on a record that names a
-//     registry, cluster-ca.crt unreadable throughout: the provider is opened
-//     and the registry read again (its lookups) before the comparison, and
-//     the writer, opened after it, refuses in the same text;
+//   - connect --plan on a record that names a registry, cluster-ca.crt
+//     unreadable: since ADR 0024 M3b.11 the plan reads the registry as the
+//     reader, whose open checks cluster-ca.crt as the writer's does, so the
+//     plan is refused, credential_missing, before the provider is opened;
 //   - connect --yes on a record that names no registry, cluster-ca.crt
 //     unreadable: --yes opens the writer at the start, before its plan (ADR
 //     0023 M2.5), so the writer refuses in the same text before the
@@ -461,25 +461,20 @@ func TestTheWritersEndpointRefusalAfterGoogleSaysNothingOfWhatWasSent(t *testing
 		})
 	}
 
-	t.Run("connect --confirm, the registry read, cluster-ca.crt unreadable", func(t *testing.T) {
-		const what = "connect --confirm of its digest, cluster-ca.crt unreadable"
+	t.Run("connect --plan, the registry recorded, cluster-ca.crt unreadable", func(t *testing.T) {
 		row := planCommandNamed(t, "connect", "first deploy")
 		f := row.fakes
 		fx := m3b8dInstance(t, row, m3b8dFallback)
-		sysErr := m3b8t2hCAUnreadable(t, fx.dir)
+		_ = m3b8t2hCAUnreadable(t, fx.dir)
 		keys := m3b8dCountKeys(t)
 		planned := m3b8dScript(t, fx, keys, m3b8dCommand(t, row, "--plan"), row.args)
-		if planned.err != nil {
-			t.Fatalf("connect --plan with cluster-ca.crt unreadable = %s", m3b8dSaid(fx.dir, planned.err))
+		if kindOf(classified(planned.err)) != kindCredentialMissing {
+			t.Errorf("connect --plan with cluster-ca.crt unreadable = an error of kind %s; want credential_missing", kindOf(classified(planned.err)))
 		}
-		digest := r5Digest(t, "connect --plan", []byte(planned.out))
-		opened, resolved := f.opened, len(f.builder.resolved)
-		run := m3b8dScript(t, fx, keys, m3b8dCommand(t, row, "--confirm", digest), row.args)
-		if f.opened == opened || len(f.builder.resolved) == resolved {
-			t.Errorf("%s opened the provider %d times and looked up %d images before its writer's refusal; want the registry read first",
-				what, f.opened-opened, len(f.builder.resolved)-resolved)
+		if f.opened+len(f.builder.resolved) != 0 || len(keys.Kinds()) != 0 {
+			t.Errorf("connect --plan opened the provider %d times, looked up %d images and opened the writer %d times before its reader's refusal",
+				f.opened, len(f.builder.resolved), len(keys.Kinds()))
 		}
-		m3b8t2hWritersCARefusal(t, what, fx, keys, run, m3b8t2hCARefused(sysErr))
 	})
 
 	t.Run("connect --yes, no registry, cluster-ca.crt unreadable", func(t *testing.T) {

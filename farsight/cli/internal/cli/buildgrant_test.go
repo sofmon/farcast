@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -392,7 +393,7 @@ func TestBuildPlanStatesThePushGrant(t *testing.T) {
 					t.Errorf("the notice is not the plan's last fact: %+v", b.Facts)
 				}
 			}
-			if !slices.Equal(fp.grantCalls, []string{"ProjectNumber", "RegistryGrant"}) || len(fp.grantReads) != 1 ||
+			if !slices.Equal(fp.grantCalls, []string{"RegistryGrant"}) || len(fp.grantReads) != 1 ||
 				fp.grantReads[0] != (grantRead{Ref: planck.RegistryRef{Name: "farcast-p42", Location: "us-central1"}, Role: "roles/artifactregistry.writer", Member: tc.principal, Shared: shared}) {
 				t.Errorf("the provider was asked %q, %+v; want the number, then one read of farcast-p42's policy for the two principals", fp.grantCalls, fp.grantReads)
 			}
@@ -401,13 +402,17 @@ func TestBuildPlanStatesThePushGrant(t *testing.T) {
 }
 
 // TestPushGrantPrincipalCarriesTheProjectNumber (design §33, A33-10,
-// mutation 110f): the principals carry the number the provider states, and
-// the project's ID only as its pool's name; the policy is read for exactly
-// the principal the plan binds, and the notice's commands name it.
+// mutation 110f; ADR 0024 M3b.11, E8): the principals carry the number the
+// record holds, never the provider's, and the project's ID only as its
+// pool's name; the policy is read for exactly the principal the plan binds,
+// and the notice's commands name it.
 func TestPushGrantPrincipalCarriesTheProjectNumber(t *testing.T) {
 	const number = 987654321098
-	fp := &fakeProvider{projectNumber: number}
-	_, b := buildPlanOf(t, fixtureAccounts(), fp)
+	fp := &fakeProvider{projectNumber: 111}
+	b, err := m3b11bBuildPlan(t, fp, strconv.FormatInt(number, 10))
+	if err != nil {
+		t.Fatalf("build --plan: %v", err)
+	}
 	g := grantAfterImage(t, b)
 	member := uidMember(number, "proj-1", fixtureBuilderUID)
 	if g.Principal != member || g.SharedPrincipal != builderSharedMember(number, "proj-1") {
@@ -496,43 +501,40 @@ func TestPushGrantRefusesARegistryRecordedWithoutItsRepository(t *testing.T) {
 	}
 }
 
-// TestPushGrantProjectNumberFailureRefusesThePlan (design §33, A33-22): a
-// projects.get that fails refuses the plan, its error carried, with nothing
-// applied and no plan printed: build's in every mode, and run's deploy plan.
-// The policy is not read after it.
-func TestPushGrantProjectNumberFailureRefusesThePlan(t *testing.T) {
-	refused := errors.New("googleapi: Error 500: backend error")
+// TestPushGrantWithNoProjectNumberReadsNothing (design §33, A33-22, MS-6;
+// ADR 0024 M3b.11, E8, which replaced the projects.get failure it held): a
+// record that holds no project number names no principal, and the push
+// grant reads nothing of the provider: build's plan in every mode, and
+// run's deploy plan, bind both principals "" and both states unknown, and
+// the provider is asked nothing.
+func TestPushGrantWithNoProjectNumberReadsNothing(t *testing.T) {
 	for _, answer := range [][]string{{"--plan"}, {"--yes"}} {
 		t.Run("build/"+answer[0], func(t *testing.T) {
 			dir := config.Dir(t.TempDir())
 			meteringInstance(t, dir, "p42")
 			grantedReader(t, dir, "p42")
-			fj, opened := &fakeJobs{accounts: fixtureAccounts()}, 0
+			m3b11bNumbered(t, dir, "p42", "")
+			fj, opened := &fakeJobs{accounts: fixtureAccounts(), result: succeeded("sha256:" + strings.Repeat("c", 64))}, 0
 			c := buildPlanCmd(t, fj, &fakeBuilder{}, &opened,
 				append([]string{"--repo", "https://github.com/example/repo.git", "--app", "api", "--builder-image", builderDigest}, answer...)...)
-			fp := &fakeProvider{projectNumberErr: refused}
+			fp := &fakeProvider{}
 			c.openProvider = providerOf(fp)
-			env, out, _ := testEnvBoth(dir, output.ModeJSON)
-			err := c.Run(t.Context(), env, []string{"p42"})
-			if !errors.Is(err, refused) || !strings.Contains(err.Error(), `read the number of project "proj-1" with instance "p42"'s installer key`) {
-				t.Errorf("build %s = %v; want the projects.get failure", answer[0], err)
+			env, _, errb := testEnvBoth(dir, output.ModeJSON)
+			if err := c.Run(t.Context(), env, []string{"p42"}); err != nil {
+				t.Fatalf("build %s = %v\n%s", answer[0], err, errb)
 			}
-			if out.Len() != 0 || len(fj.applied) != 0 || !slices.Equal(fp.grantCalls, []string{"ProjectNumber"}) {
-				t.Errorf("build %s printed %q, applied %d streams and asked the provider %q", answer[0], out, len(fj.applied), fp.grantCalls)
+			if len(fp.grantCalls) != 0 {
+				t.Errorf("build %s asked the provider %q; want nothing", answer[0], fp.grantCalls)
 			}
 		})
 	}
 	t.Run("run <D>", func(t *testing.T) {
-		r := newStageRig(t, nil)
+		r := newStageRig(t, func(m *config.InstanceMetadata) { m.Identity.ProjectNumber = "" })
 		r.f.accounts = fixtureAccounts()
-		d := r.deployPlan()
-		r.fp = &fakeProvider{projectNumberErr: refused}
-		stdout, _, err := r.confirm(d)
-		if !errors.Is(err, refused) || kindOf(classified(err)) == kindPlanChanged {
-			t.Errorf("run --confirm <D> = %v; want the projects.get failure, before any comparison", err)
-		}
-		if stdout != "" || len(r.f.applied) != 0 {
-			t.Errorf("run --confirm <D> printed %q and applied %d streams", stdout, len(r.f.applied))
+		r.fp = &fakeProvider{}
+		g := grantAfterImage(t, decodedBound(t, r.deployPlan()))
+		if g.Principal != "" || g.SharedPrincipal != "" || g.State != plan.GrantUnknown || g.Shared != plan.GrantUnknown || len(r.fp.grantCalls) != 0 {
+			t.Errorf("run's deploy plan binds %+v after the calls %q; want no principal, both unknown, nothing read", g, r.fp.grantCalls)
 		}
 	})
 }
@@ -576,7 +578,7 @@ func TestRunDeployPlanStatesThePushGrant(t *testing.T) {
 			if (tc.notice == "") != (len(notices) == 0) || (tc.notice != "" && notices[len(notices)-1] != tc.notice) {
 				t.Errorf("the notices are %q;\nwant the push grant's last:\n%s", notices, tc.notice)
 			}
-			if !slices.Equal(r.fp.grantCalls, []string{"ProjectNumber", "RegistryGrant"}) {
+			if !slices.Equal(r.fp.grantCalls, []string{"RegistryGrant"}) {
 				t.Errorf("the deploy plan asked the provider %q; want the number, then the repository's policy", r.fp.grantCalls)
 			}
 			if tc.notice == "" {
@@ -600,7 +602,7 @@ func TestRunDeployPlanStatesThePushGrant(t *testing.T) {
 func TestPushGrantIsNeverApplied(t *testing.T) {
 	asked := func(t *testing.T, what string, fp *fakeProvider) {
 		t.Helper()
-		if !slices.Equal(fp.grantCalls, []string{"ProjectNumber", "RegistryGrant"}) || len(fp.ensured)+len(fp.regDeleted) != 0 {
+		if !slices.Equal(fp.grantCalls, []string{"RegistryGrant"}) || len(fp.ensured)+len(fp.regDeleted) != 0 {
 			t.Errorf("%s asked the provider %q, ensured %d registries and deleted %d; want the number and one policy read alone",
 				what, fp.grantCalls, len(fp.ensured), len(fp.regDeleted))
 		}
@@ -963,24 +965,20 @@ func TestGrantNamesTheServiceAccountUID(t *testing.T) {
 }
 
 // TestGrantsWithoutTheCapabilityAreUnknown's push rows (design §33, MS-6):
-// a provider without planck.GrantReader leaves both principals "" and both
-// states unknown, reads nothing, and the notice's commands read the project
-// number into PROJNUM, naming the principals double-quoted around it.
+// a provider without planck.GrantReader leaves both states unknown and
+// reads nothing; since ADR 0024 M3b.11 (E8) the principals are named by the
+// project number the record holds, and the notice's commands name them by
+// it. A record that holds no number is TestM3b11TheProjectNumberComesFromTheRecord's.
 func TestGrantsWithoutTheCapabilityAreUnknown(t *testing.T) {
 	check := func(t *testing.T, b plan.Bound, project string, fp *fakeProvider) {
 		t.Helper()
 		g := grantAfterImage(t, b)
-		if g.Principal != "" || g.SharedPrincipal != "" || g.State != plan.GrantUnknown || g.Shared != plan.GrantUnknown || len(fp.grantCalls) != 0 {
-			t.Errorf("the grant is %+v after the calls %q; want no principal, both unknown, nothing read", g, fp.grantCalls)
+		member, shared := uidMember(fixtureProjectNumber, project, fixtureBuilderUID), builderSharedMember(fixtureProjectNumber, project)
+		if g.Principal != member || g.SharedPrincipal != shared || g.State != plan.GrantUnknown || g.Shared != plan.GrantUnknown || len(fp.grantCalls) != 0 {
+			t.Errorf("the grant is %+v after the calls %q; want the recorded number's principals, both unknown, nothing read", g, fp.grantCalls)
 		}
 		notices := noticesOf(b)
-		want := []string{msgPushGrantUnknown,
-			"  PROJNUM=$(gcloud projects describe '" + project + "' --format='value(projectNumber)')",
-			`--member "principal://iam.googleapis.com/projects/${PROJNUM}/locations/global/workloadIdentityPools/` + project +
-				`.svc.id.goog/kubernetes.serviceaccount.uid/` + fixtureBuilderUID + `"`,
-			`--member "principal://iam.googleapis.com/projects/${PROJNUM}/locations/global/workloadIdentityPools/` + project +
-				`.svc.id.goog/subject/ns/farcast-system/sa/farcast-builder"`,
-		}
+		want := []string{msgPushGrantUnknown, "--member '" + member + "'", "--member '" + shared + "'"}
 		for _, w := range want {
 			if len(notices) != 1 || !strings.Contains(notices[0], w) {
 				t.Errorf("the notice does not hold %q:\n%q", w, notices)

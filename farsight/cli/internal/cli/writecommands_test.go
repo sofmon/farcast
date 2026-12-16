@@ -81,6 +81,10 @@ func writeInstance(t *testing.T, s *kubetest.Server, keyed bool) (config.Dir, *c
 	// A bucket name of the shape farcast mints, which the bucket grant's
 	// commands require (design §33, A33-15).
 	meta.Storage = &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1"}
+	// The project's number, which the grants' principals are named by, and,
+	// for a reader 'reader grant' verified, the registry and the bucket it
+	// granted it (ADR 0024 M3b.11, E4, E8).
+	recordGrantedResources(meta)
 	if err := dir.SaveInstanceMetadata(writeName, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +99,23 @@ func writeInstance(t *testing.T, s *kubetest.Server, keyed bool) (config.Dir, *c
 		t.Fatal(err)
 	}
 	return dir, loaded
+}
+
+// recordGrantedResources records in meta, as the fixtures' installs and
+// 'reader grant' would (ADR 0024 M3b.11, E4, E8): the project's number, the
+// fixture's, where the record holds none; and, for a reader 'reader grant'
+// verified, the registry and the bucket meta names, granted to it.
+func recordGrantedResources(meta *config.InstanceMetadata) {
+	if meta.Identity != nil && meta.Identity.ProjectNumber == "" {
+		meta.Identity.ProjectNumber = strconv.FormatInt(fixtureProjectNumber, 10)
+	}
+	if meta.Reader == nil || meta.Reader.GrantedAt.IsZero() {
+		return
+	}
+	meta.Reader.Repository = registryPrefix(meta)
+	if meta.Storage != nil {
+		meta.Reader.Bucket = meta.Storage.Bucket
+	}
 }
 
 // noKeyholder is a keyholder opener with no tunnel behind it.
@@ -938,40 +959,39 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 		})
 	}
 
-	// Under --confirm (ADR 0023 M2.6, A23-23): connect, redeploy, kernel
-	// deploy and storage deploy read the registry to plan, so planRegistry
-	// refuses the record before any plan is computed, its blank key read
-	// before the provider opens; kernel deploy and storage deploy have read
-	// the cluster as the reader first, which is all they sent. build's plan
-	// and run's deploy plan (ADR 0023 M2.8, design §33 A33-35) read the
-	// cluster as the reader, then meet the blank key reading the push grant,
-	// before any Google read and before the comparison: their digest is no
-	// plan's. run's fetch plan reads no key, so with its digest it compares,
-	// reads the builder's ServiceAccount as the reader (OQ-C) and refuses at
-	// the writer's open. Either way nothing is minted for the writer,
-	// ensured, looked up or pushed, nothing is printed, and no file changes.
+	// Under --confirm (ADR 0023 M2.6, A23-23), since ADR 0024 M3b.11: a
+	// plan's Google reads are the reader's, and need no installer's key, so
+	// each plan is computed again as the reader and compared, and the writer
+	// refuses the blank key where it opens, after the comparison (run's
+	// fetch plan reads the builder's ServiceAccount as the reader first,
+	// OQ-C). run's deploy plan, whose digest only a fetch the writer applies
+	// could print, is confirmed with another digest, and refused at the
+	// comparison, plan_changed, before the writer. Either way nothing is
+	// minted for the writer, ensured or pushed, nothing is printed, and no
+	// file changes.
 	for _, row := range confirmingPlans(t) {
 		t.Run(row.String()+"/--confirm", func(t *testing.T) {
 			s, dir := planFixtureKeyed(t, row, false)
 			digest := sampleDigest
-			if row.name == "run" && row.stage == "fetch" {
+			if row.stage != "deploy" {
 				digest = planDigest(t, dir, row)
 			}
 			before := treeFiles(t, string(dir))
-			opened, resolved := row.fakes.opened, len(row.fakes.builder.resolved)
 			cmd := realWriter(t, withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", digest)...))
 			env, out, errb := testEnvBoth(dir, output.ModeJSON)
 			err := cmd.Run(t.Context(), env, row.args)
-			if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
-				t.Fatalf("%s --confirm on an ADC instance = %v; want the installer key refused, credential_missing", row, err)
-			}
-			if row.fakes.opened != opened || len(row.fakes.builder.resolved) != resolved {
-				t.Errorf("%s --confirm opened the provider %d times and looked up %v before refusing", row, row.fakes.opened-opened, row.fakes.builder.resolved[resolved:])
+			switch {
+			case row.stage == "deploy" && kindOf(classified(err)) != kindPlanChanged:
+				t.Fatalf("%s --confirm of another digest on an ADC instance = %v; want plan_changed", row, err)
+			case row.stage != "deploy" && (!errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing):
+				t.Fatalf("%s --confirm on an ADC instance = %v; want the installer key refused at the writer, credential_missing", row, err)
 			}
 			if f := row.fakes; len(f.provider.ensured)+len(f.builder.built)+len(f.builder.embedded) != 0 {
 				t.Errorf("%s --confirm ensured %d registries, built %d and pushed %d images", row, len(f.provider.ensured), len(f.builder.built), len(f.builder.embedded))
 			}
-			if out.Len()+errb.Len() != 0 {
+			// build prints its plan's notices right after the comparison,
+			// before its writer opens (A23-26); nothing else is printed.
+			if out.Len() != 0 || (row.name != "build" && errb.Len() != 0) {
 				t.Errorf("%s --confirm printed %q %q before refusing", row, out, errb)
 			}
 			onlyThePlansReads(t, row, s, consentConfirm)
@@ -1171,6 +1191,13 @@ func (c *confirmation) run(t *testing.T, p applyingPlan, answer ...string) {
 		cmd.dial = connectedDial()
 	case *runCommand:
 		cmd.newKeyholder = openerFor(&fakeStateKeyholder{phase: "unsealed"})
+	case *readerGrantCommand:
+		// Since ADR 0024 M3b.11 (E3, E9) reader grant grants the reader
+		// its reads at Google and probes them, after the RBAC this test
+		// holds: fakes that grant and read, and the bucket's probe on a
+		// fake storage provider.
+		cmd.openProvider, cmd.openBucketGrants = providerOf(&fakeProvider{}), (&fakeBucketGrants{}).open
+		m3b11cProbeStorage(t, c.dir, p.row.args[0])
 	}
 	env, out, errb := testEnvBoth(c.dir, output.ModeJSON)
 	c.err = cmd.Run(t.Context(), env, p.row.args)
@@ -2358,6 +2385,7 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeApplicationReset: reflect.TypeFor[plan.ApplicationResetFact](), plan.TypeReader: reflect.TypeFor[plan.ReaderFact](),
 	plan.TypeNotice: reflect.TypeFor[plan.NoticeFact](), plan.TypeGrant: reflect.TypeFor[plan.GrantFact](),
 	plan.TypeGitCredential: reflect.TypeFor[plan.GitCredentialFact](), plan.TypeIdentityRoute: reflect.TypeFor[plan.IdentityRouteFact](),
+	plan.TypeReaderGrant: reflect.TypeFor[plan.ReaderGrantFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.
@@ -2713,105 +2741,45 @@ func TestConnectPlanFactsFollowItsState(t *testing.T) {
 }
 
 // ADR 0023 M2.6 (A23-24, §7.3), mutations 73a and, since M2.8, 73c, 110a,
-// 110g and 110h: which plans read the installer's key, the one credential
-// that writes. connect's first deploy and resume, redeploy, kernel deploy
-// and storage deploy, each with its image named or not, read it for the
-// registry; build, and run's deploy plans past every block, read it for the
-// push grant's project number and the repository's IAM policy (design §33,
-// A33-1, A33-35). connect's reconnect, and kernel meter's, kernel
-// confirm's, reader grant's and storage key pin's plans, have no Google
-// read, and none reads credentials.yaml, nor does a kernel deploy blocked by
-// a missing namespace, a storage deploy blocked by the pin, or a run deploy
-// plan blocked by an unmetered namespace or a missing CA key, which read
-// nothing after their block (A23-18). Nor does run's fetch plan, which reads
-// the record and keys.yaml; --confirm with its digest reads the key, for the
-// writer that applies the manifest read, before a deploy plan exists
-// (A28-11). Each deploy plan is computed as --confirm of a digest that is no
-// plan's computes it (runDeployDigest). git-credential set's and rm's plans
-// (M2.8) read the record alone. A plan of the read
-// group on an instance installed without a key (Application Default
-// Credentials) is refused credential_missing, before the provider opens.
-func TestPlansStillReadTheInstallerKeyForGoogle(t *testing.T) {
-	// By command, or by command/shape where its shapes differ.
-	readsKey := map[string]bool{
-		"kernel meter": false, "kernel confirm": false, "reader grant": false,
-		"connect": true, "connect/reconnect": false, "redeploy": true, "build": true,
-		"kernel deploy": true, "kernel deploy/a missing namespace": false,
-		"storage deploy": true, "storage deploy/behind the pin": false, "storage key pin": false,
-		"storage key rotate": false, "run": false,
-		// git-credential's plans read the record alone (design §33, A33-35).
-		"git-credential set": false, "git-credential rm": false,
-		// run's deploy plans (design §33, A33-35): those past every block
-		// read the push grant; a blocked one reads no key.
-		"run/deploy into a metered namespace": true, "run/deploy into a new namespace": true,
-		"run/deploy into an unmetered namespace": false, "run/deploy without the CA key": false,
-	}
-	groupOf := func(row planCommand) (bool, bool) {
-		if want, ok := readsKey[row.String()]; ok {
-			return want, true
-		}
-		want, ok := readsKey[row.name]
-		return want, ok
-	}
+// 110g and 110h, inverted at ADR 0024 M3b.11 (design D5, R9): no plan reads
+// the installer's key, the one credential that writes. Every plan row's
+// --plan, and every deploy plan of run's as --confirm of a digest that is
+// no plan's computes it (runDeployDigest), reads no credentials.yaml: their
+// Google reads are the reader's, the project's number is the record's.
+// Each plan that reads Google (connect's first deploy and resume, redeploy,
+// build, kernel deploy and storage deploy) prints its plan on an instance
+// installed without a key (Application Default Credentials).
+func TestPlansNoLongerReadTheInstallerKey(t *testing.T) {
+	readsGoogle := map[string]bool{"connect": true, "redeploy": true, "build": true, "kernel deploy": true, "storage deploy": true}
 	for _, row := range planCommands() {
 		t.Run(row.String(), func(t *testing.T) {
-			want, ok := groupOf(row)
-			if !ok {
-				t.Fatalf("%s is in no group: say whether its plan reads the installer's key", row.name)
-			}
 			_, dir := planFixture(t, row)
 			reads := observeConfigReads(t)
 			runPlan(t, dir, row, output.ModeJSON)
-			got := slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" })
-			if got != want {
-				t.Errorf("%s --plan read credentials.yaml: %v, want %v (%q)", row, got, want, reads())
+			if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" }) {
+				t.Errorf("%s --plan read credentials.yaml", row)
 			}
-			if !want {
+			if !readsGoogle[row.name] || row.shape == "reconnect" {
 				return
 			}
 			t.Run("an install without a key", func(t *testing.T) {
 				_, dir := planFixtureKeyed(t, row, false)
-				opened := row.fakes.opened
 				cmd := withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--plan")...)
-				env, out, _ := testEnvBoth(dir, output.ModeJSON)
-				err := cmd.Run(t.Context(), env, row.args)
-				if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
-					t.Errorf("%s --plan on an ADC install = %v; want the installer key refused, credential_missing", row, err)
-				}
-				if row.fakes.opened != opened || out.Len() != 0 {
-					t.Errorf("%s --plan on an ADC install opened the provider %d times, and printed %q", row, row.fakes.opened-opened, out)
+				env, _, errb := testEnvBoth(dir, output.ModeJSON)
+				if err := cmd.Run(t.Context(), env, row.args); err != nil {
+					t.Errorf("%s --plan on an ADC install = %v; want its plan\n%s", row, err, errb)
 				}
 			})
 		})
 	}
 	for _, row := range runDeployRows(t) {
 		t.Run(row.String(), func(t *testing.T) {
-			want, ok := readsKey[row.String()]
-			if !ok {
-				t.Fatalf("%s is in no group: say whether its plan reads the installer's key", row)
-			}
 			_, dir := planFixture(t, row)
 			reads := observeConfigReads(t)
 			runDeployDigest(t, dir, row, nil)
-			if got := slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" }); got != want {
-				t.Errorf("%s read credentials.yaml computing the deploy plan: %v, want %v (%q)", row, got, want, reads())
+			if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" }) {
+				t.Errorf("%s read credentials.yaml computing the deploy plan", row)
 			}
-			if !want {
-				return
-			}
-			t.Run("an install without a key", func(t *testing.T) {
-				_, dir := planFixtureKeyed(t, row, false)
-				opened := row.fakes.opened
-				cmd := withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", zeroDigest)...)
-				env, out, errb := testEnvBoth(dir, output.ModeJSON)
-				err := cmd.Run(t.Context(), env, row.args)
-				if !errors.Is(err, errCredentialMissing) || err.Error() != msgADCRefused || kindOf(classified(err)) != kindCredentialMissing {
-					t.Errorf("%s on an ADC install = %v; want the installer key refused, credential_missing", row, err)
-				}
-				if row.fakes.opened != opened || out.Len()+errb.Len() != 0 {
-					t.Errorf("%s on an ADC install opened the provider %d times, and printed %q %q", row, row.fakes.opened-opened, out, errb)
-				}
-			})
 		})
 	}
 }
@@ -3064,6 +3032,7 @@ func planNoticeInstance(t *testing.T, dir config.Dir, name string) *config.Insta
 	meta.Project = "proj-test1"
 	recordRegistry(meta, derivedRegistry(registrySpec(meta)))
 	meta.Reader = &config.Reader{Email: readerEmail(name, "proj-test1"), KeyID: readerTestKeyID, GrantedAt: readerGrantedAt, Scope: readerScopeMetered}
+	recordGrantedResources(meta)
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -3112,7 +3081,11 @@ func TestPlanNeverDeploysFatLineWithoutShrike(t *testing.T) {
 		configure func(d *fatlineDeployer)
 		kind      string
 	}{
-		{"an install without a key", adcInstall, nil, kindCredentialMissing},
+		// Since ADR 0024 M3b.11 a plan reads the registry as the reader, so
+		// a reader the reader's open refuses fails the read.
+		{"a reader that is not the derived one", recorded(func(m *config.InstanceMetadata) {
+			m.Reader.Email = readerName("other") + "@" + m.Project + ".iam.gserviceaccount.com"
+		}), nil, kindCredentialMissing},
 		{"the provider refused", nil, func(d *fatlineDeployer) {
 			d.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 				return nil, errors.New("permission denied")

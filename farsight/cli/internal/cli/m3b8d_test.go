@@ -60,14 +60,43 @@ func m3b8dFederatedRoles(t *testing.T, what string, cert *certificateFixture, re
 	}
 }
 
+// m3b8dWriterOnlyFederation fails t unless reqs, what the federation saw,
+// are the writer's alone: at least one exchange, each of the writer's leaf
+// at the writer's audience, and at least one impersonation, each of the
+// writer's account with the writer's federated token.
+func m3b8dWriterOnlyFederation(t *testing.T, what string, cert *certificateFixture, reqs []kubetest.FederationRequest) {
+	t.Helper()
+	sts, iam := 0, 0
+	for i, r := range reqs {
+		switch r.Server {
+		case "sts":
+			sts++
+			if len(r.PeerCertificates) != 1 || !bytes.Equal(r.PeerCertificates[0], cert.Writer.LeafDER()) || r.Form.Get("audience") != cert.WriterAudience {
+				t.Errorf("%s: the federation's request %d was not the writer's leaf exchanged at the writer's audience", what, i)
+			}
+		case "iam":
+			iam++
+			path, err := url.PathUnescape(r.Path)
+			if err != nil || !strings.Contains(path, "/serviceAccounts/"+cert.WriterEmail+":generateAccessToken") || r.As != cert.Writer.ID().Hex() {
+				t.Errorf("%s: the federation's request %d was not an impersonation of the writer's account with the writer's federated token", what, i)
+			}
+		default:
+			t.Errorf("%s: the federation's request %d reached %s", what, i, r.Server)
+		}
+	}
+	if sts == 0 || iam == 0 {
+		t.Errorf("%s: the federation saw %d exchanges and %d impersonations; want the writer's", what, sts, iam)
+	}
+}
+
 // m3b8dRow is one of the thirteen commands as these tests run it: its plan
 // row (planCommands), and what it is.
 type m3b8dRow struct {
 	name, shape string
-	// google: the command calls Google with the installer's key (its plan
-	// or its run), so on the certificate route it is refused, before its
-	// question, in googlePlanRefused's words since ADR 0024 M3b.9 (a
-	// plan's Google reads are the reader's from M3b.11).
+	// google: the command calls Google (its plan's reads and its writes),
+	// so on a writer route whose Google calls farcast does not make it is
+	// refused before its question (googleWriterRefused); since ADR 0024
+	// M3b.11 the certificate route passes it.
 	google bool
 	// d5: on fallback 3, a read with the installer's key (the registry's)
 	// precedes its question: credentials.yaml may be read before the answer.
@@ -335,16 +364,6 @@ func m3b8dMeta(t *testing.T, dir config.Dir) *config.InstanceMetadata {
 	return meta
 }
 
-// m3b8dGoogleRefused reports whether err is googlePlanRefused's refusal of
-// the record in dir, credential_missing: the commands that call Google
-// (row.google) are those whose plans read it, refused in its words since
-// ADR 0024 M3b.9.
-func m3b8dGoogleRefused(t *testing.T, dir config.Dir, err error) bool {
-	t.Helper()
-	want := googlePlanRefused(writeName, m3b8dMeta(t, dir))
-	return err != nil && want != nil && err.Error() == want.Error() && kindOf(classified(err)) == kindCredentialMissing
-}
-
 // readsCredentials reports whether reads hold the credentials.yaml, the
 // installer's key, of the instance name in dir: each caller names the
 // instance its fixture runs on (writeName for the atlas fixtures, prodName
@@ -509,13 +528,6 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 				run := m3b8dAsk(t, fx, keys, m3b8dCommand(t, row), row.args, "n\n", nil)
 
 				switch {
-				case route == m3b8dCertificate && r.google:
-					if !m3b8dGoogleRefused(t, fx.dir, run.err) || run.read || run.end.asked {
-						t.Errorf("%s on the certificate route = %s, asked %t; want googleAPIRefused's refusal, unasked", r.name, m3b8dSaid(fx.dir, run.err), run.end.asked)
-					}
-					// Before the reader's gate and anything opened, the
-					// granted reader included (fix round 1, P1).
-					m3b8t2fNothingOpened(t, r.name+" on the certificate route", fx, row)
 				case !run.read || !run.atAnswer.asked:
 					t.Errorf("%s was never asked (its stdin read %t); it returned %s", r.name, run.read, m3b8dSaid(fx.dir, run.err))
 				case !run.atAnswer.none():
@@ -549,18 +561,19 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 				run := m3b8dScript(t, fx, keys, m3b8dCommand(t, row), row.args)
 				var ue *usageError
 				switch {
-				case route == m3b8dCertificate && r.google:
-					// googleAPIRefused's words, in place of the command's
-					// own no-terminal text (fix round 1, P1).
-					if !m3b8dGoogleRefused(t, fx.dir, run.err) {
-						t.Errorf("%s with no terminal on the certificate route = %s; want googleAPIRefused's refusal", r.name, m3b8dSaid(fx.dir, run.err))
-					}
 				case !errors.As(run.err, &ue) || exitCodeOf(run.err) != 2 || !strings.HasSuffix(run.err.Error(), consentSuffix):
 					t.Errorf("%s with no terminal = %s; want a usage error naming --yes and the plan", r.name, m3b8dSaid(fx.dir, run.err))
 				}
 				// The writer's state, told by a stat (writerReadyHere), opens
-				// nothing; any other call to the identity store does.
+				// nothing; any other call to the identity store does. But
+				// redeploy's refusal names what its plan decided from the
+				// registry, which since ADR 0024 M3b.11 it reads as the
+				// reader: its reader is opened for a plan (and its state
+				// stat'ed) before the refusal, and nothing of the writer.
 				opened := fx.log != nil && slices.ContainsFunc(fx.log.Calls(), func(c identityCall) bool {
+					if r.name == "redeploy" && c.Role == kube.Reader && (c.Purpose == purposeState || c.Purpose == purposePlan) {
+						return false
+					}
 					return c.Purpose != purposeState || c.Role != kube.Writer || (c.Op != "Open" && c.Op != "RoleState")
 				})
 				if !run.end.none() || run.end.reads != 0 || len(fx.s.Requests()) != 0 || opened || (fx.fed != nil && len(fx.fed.Requests()) != 0) {
@@ -581,32 +594,36 @@ func TestWriterNeverOpensBeforeConsent(t *testing.T) {
 		}
 	}
 
-	// A certificate-route writer and no reader route (fix round 1, P1): the
-	// three whose plans read the cluster and call Google would take the
-	// summary path, whose yes could not be carried out before M3b.11, when
-	// a plan's Google reads are the reader's. Answered yes, each is refused
-	// in googlePlanRefused's words (since ADR 0024 M3b.9) before its
-	// question and before anything is opened: nothing of the writer, no
-	// identity store, federation or cluster.
+	// A certificate-route writer and no reader route (fix round 1, P1;
+	// ADR 0024 M3b.11, E6): the three whose plans read the cluster and call
+	// Google take the summary path, whose yes the writer now carries out,
+	// its plan's Google reads the writer's after consent. Answered no, each
+	// asks from the summary, and opens nothing of the writer, and no
+	// identity store, federation or cluster, before or after the answer.
 	for _, r := range m3b8dRowsWhere(func(r m3b8dRow) bool { return r.google && r.summary && r.name != "run" }) {
-		t.Run(r.name+", a certificate writer and no reader route, answered yes", func(t *testing.T) {
+		t.Run(r.name+", a certificate writer and no reader route, answered no", func(t *testing.T) {
 			row := planCommandNamed(t, r.name, r.shape)
 			fx := m3b8dInstance(t, row, m3b8dCertificate)
 			m3b8t2fNoReaderRoute(t, fx.dir)
-			if meta := m3b8dMeta(t, fx.dir); !askSummary(meta) || googleAPIRefused(writeName, meta) == nil {
-				t.Fatal("guard: the record does not take the summary path, or its writer may make Google calls")
+			if meta := m3b8dMeta(t, fx.dir); !askSummary(meta) || googleWriterRefused(writeName, meta) != nil {
+				t.Fatal("guard: the record does not take the summary path, or its writer may not make Google calls")
 			}
 			keys := m3b8dCountKeys(t)
 			reads := observeConfigReads(t)
 			before := treeFiles(t, string(fx.dir))
-			run := m3b8dAsk(t, fx, keys, m3b8dCommand(t, row), row.args, "y\ny\ny\ny\n", nil)
-			if !m3b8dGoogleRefused(t, fx.dir, run.err) || run.read || run.end.asked {
-				t.Errorf("%s = %s, its stdin read %t, asked %t; want googleAPIRefused's refusal, unasked", r.name, m3b8dSaid(fx.dir, run.err), run.read, run.end.asked)
+			run := m3b8dAsk(t, fx, keys, m3b8dCommand(t, row), row.args, "n\n", nil)
+			if run.err != nil || !run.read || !run.atAnswer.asked {
+				t.Errorf("%s = %s, its stdin read %t, asked %t; want it asked from the summary, and declined", r.name, m3b8dSaid(fx.dir, run.err), run.read, run.atAnswer.asked)
 			}
 			if !run.end.none() {
 				t.Errorf("%s reached its writer: %+v", r.name, run.end)
 			}
-			m3b8t2fNothingOpened(t, r.name, fx, row)
+			if fx.log != nil && slices.ContainsFunc(fx.log.Calls(), func(c identityCall) bool { return c.Purpose != purposeState }) {
+				t.Errorf("%s opened the identity store for more than a stat: %v", r.name, fx.log.Calls())
+			}
+			if len(fx.s.Requests())+len(fx.fed.Requests()) != 0 {
+				t.Errorf("%s sent %d requests to the cluster and %d to the federation", r.name, len(fx.s.Requests()), len(fx.fed.Requests()))
+			}
 			if readsCredentials(fx.dir, writeName, reads()) {
 				t.Errorf("%s read credentials.yaml", r.name)
 			}
@@ -765,25 +782,24 @@ func TestYesIsWriterConsent(t *testing.T) {
 				if run.read || run.end.asked {
 					t.Errorf("%s --yes asked", r.name)
 				}
-				switch {
-				case route == m3b8dFallback:
+				switch route {
+				case m3b8dFallback:
 					if kinds := keys.Kinds(); !allOf(kinds, devicekey.ConsentYes) {
 						t.Errorf("%s --yes opened the installer's key with %v (it returned %s); want it opened, each with ConsentYes", r.name, kinds, m3b8dSaid(fx.dir, run.err))
-					}
-				case r.google:
-					if !m3b8dGoogleRefused(t, fx.dir, run.err) {
-						t.Errorf("%s --yes on the certificate route = %s; want googleAPIRefused's refusal", r.name, m3b8dSaid(fx.dir, run.err))
-					}
-					if len(fx.log.Calls())+len(fx.fed.Requests())+len(fx.s.Requests()) != 0 {
-						t.Errorf("%s --yes on the certificate route opened the identity store %d times and sent %d requests to the federation and %d to the cluster; want none",
-							r.name, len(fx.log.Calls()), len(fx.fed.Requests()), len(fx.s.Requests()))
 					}
 				default:
 					writerOpenedWith(t, r.name+" --yes", fx.log, devicekey.ConsentYes)
 					if slices.ContainsFunc(fx.log.Calls(), func(c identityCall) bool { return c.Role == kube.Reader }) {
 						t.Errorf("%s --yes opened the reader", r.name)
 					}
-					m3b8dFederatedRoles(t, r.name+" --yes", fx.cert, fx.fed.Requests(), []kube.Identity{kube.Writer})
+					if r.google {
+						// Since ADR 0024 M3b.11 the plan's Google reads are
+						// the writer's under --yes too: its exchange, then
+						// an impersonation for each consumer's scopes.
+						m3b8dWriterOnlyFederation(t, r.name+" --yes", fx.cert, fx.fed.Requests())
+					} else {
+						m3b8dFederatedRoles(t, r.name+" --yes", fx.cert, fx.fed.Requests(), []kube.Identity{kube.Writer})
+					}
 					reqs := fx.s.Requests()
 					if len(reqs) == 0 || slices.ContainsFunc(reqs, func(q kubetest.Request) bool { return q.As != fedWriterLabel }) {
 						t.Errorf("%s --yes sent the cluster %d requests, not all as the federated writer", r.name, len(reqs))
@@ -813,8 +829,7 @@ func TestYesIsWriterConsent(t *testing.T) {
 				reads := observeConfigReads(t)
 				run := m3b8dScript(t, fx, keys, m3b8dCommand(t, row, tc.flags...), row.args)
 				var ue *usageError
-				google := route == m3b8dCertificate && m3b8dGoogleRefused(t, fx.dir, run.err)
-				if !errors.As(run.err, &ue) && !google {
+				if !errors.As(run.err, &ue) {
 					t.Errorf("%s %v = %s; want --yes refused", tc.name, tc.flags, m3b8dSaid(fx.dir, run.err))
 				}
 				if len(keys.Kinds())+len(fx.s.Requests()) != 0 || (fx.log != nil && len(fx.log.Calls()) != 0) || readsCredentials(fx.dir, writeName, reads()) {
@@ -864,6 +879,12 @@ func TestConfirmOpensTheWriterAfterTheComparison(t *testing.T) {
 		t.Run(r.name+", "+string(m3b8dCertificate), func(t *testing.T) {
 			row := planCommandNamed(t, r.name, r.shape)
 			fx := m3b8dInstance(t, row, m3b8dCertificate)
+			if r.name == "reader grant" {
+				// Its bucket's probe (ADR 0024 M3b.11, E9) on a fake
+				// storage provider; the provider and the bucket's IAM are
+				// fakeDeployDefaults'.
+				m3b11cProbeStorage(t, fx.dir, writeName)
+			}
 			keys := m3b8dCountKeys(t)
 			digest := plan(t, fx, keys, row)
 			stale(t, fx, keys, row)
@@ -1466,10 +1487,11 @@ func TestAWritersKeyThisMachineLacksIsRefusedBeforeTheQuestion(t *testing.T) {
 //     was sent", credential_missing, and nothing is written to the
 //     cluster; storage key pin's granted reader read the cluster before the
 //     question (review 2's R2-4).
-//   - The commands whose plans read Google with the installer's key
-//     (connect, redeploy, build, kernel deploy and storage deploy), under
-//     --plan with no credentials.yaml: the refusal names the missing file,
-//     without "nothing was sent", credential_missing.
+//   - The commands whose plans read Google (connect, redeploy, build, kernel
+//     deploy and storage deploy), under --plan with no credentials.yaml: since
+//     ADR 0024 M3b.11 their plans read Google as the reader, and need no
+//     installer's key: each prints its plan, opening no writer and writing
+//     nothing.
 func TestTheWritersKeyRefusalSaysNothingOfWhatWasSent(t *testing.T) {
 	fakeDeployDefaults(t)
 	missing := fmt.Sprintf(msgInstallerKeyMissing, writeName, writeName)
@@ -1509,10 +1531,8 @@ func TestTheWritersKeyRefusalSaysNothingOfWhatWasSent(t *testing.T) {
 			}
 			keys := m3b8dCountKeys(t)
 			run := m3b8dScript(t, fx, keys, m3b8dCommand(t, row, "--plan"), row.args)
-			if run.err == nil || !strings.Contains(run.err.Error(), missing) || strings.Contains(run.err.Error(), "nothing was sent") ||
-				kindOf(classified(run.err)) != kindCredentialMissing {
-				t.Errorf("%s --plan with no credentials.yaml = %s; want the missing file's words, %q, without \"nothing was sent\", credential_missing",
-					r.name, m3b8dSaid(fx.dir, run.err), missing)
+			if run.err != nil {
+				t.Errorf("%s --plan with no credentials.yaml = %s; want its plan, read as the reader", r.name, m3b8dSaid(fx.dir, run.err))
 			}
 			if len(keys.Kinds()) != 0 {
 				t.Errorf("%s --plan opened the writer", r.name)

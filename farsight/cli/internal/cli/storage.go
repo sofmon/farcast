@@ -165,10 +165,12 @@ Subcommands:
 ls, usage, cp and rm run on this machine against the recorded bucket, so they
 need no tunnel and no running cluster. Provider, project and region come from
 the recorded instance: there are no cloud flags and no --bucket. ls, usage,
-cp's downloads and rm's listing read the bucket with the installer's key in
-credentials.yaml on an instance installed with a Google-made key, and are
-refused on the certificate route until M3b.11; cp's uploads and rm's deletes
-are the instance's writer's, after each command's consent. deploy writes the
+cp's downloads and rm's listing read the bucket as the instance's reader, once
+'farcast reader grant' has verified it and granted it the bucket; where no
+reader may read it, ls, usage and cp's downloads are refused, naming what
+remains, and with --yes read as the instance's writer instead, and rm reads
+as the writer only after its consent. cp's uploads and rm's deletes are the
+instance's writer's, after each command's consent. deploy writes the
 keyholder into the running cluster; state, unseal and seal reach it through
 FatLine. key list, export and import manage this machine's keyring; key rotate
 and key pin write the in-cluster key pin as the instance's writer and reach the
@@ -340,16 +342,144 @@ func openStorageAs(ctx context.Context, env *Env, meta *config.InstanceMetadata,
 	return session, nil
 }
 
+// The pure reads' texts where no reader may read the bucket (ADR 0024
+// M3b.11, E1). msgReadWithYes follows the reader's own refusal where this
+// machine opens the writer (googleWriterRefused passes the record), and
+// names the run that reads past it: its value is the instance.
+// msgReaderMayNotRead is the refusal of a reader readerMayRead says may not
+// read the bucket that openRole and the record's resource did not refuse,
+// which only a role credential cached in this process can be: the instance
+// and the state.
+const (
+	msgReadWithYes      = ", or run it with --yes, which reads the bucket as instance %q's writer"
+	msgReaderMayNotRead = "instance %q's reader may not read its storage bucket (%s)"
+)
+
+// bucketReadable is "" when meta's reader may read its bucket, and
+// otherwise the state to show (readerMayRead, ADR 0024 M3b.11), told from
+// the record and by stats alone; an error telling it is returned as it is.
+func bucketReadable(env *Env, meta *config.InstanceMetadata) (string, error) {
+	return readerMayRead(env.ConfigDir, meta, resourceBucket)
+}
+
+// shownState is a reader's state as a refusal or a question shows it: its
+// underscores as spaces, as the plans' reader gates show it.
+func shownState(state string) string { return strings.ReplaceAll(state, "_", " ") }
+
 // openStorageRead opens meta's storage for a read made before any consent
-// (storageReadSource): on the Google-made-key route with the installer's
-// key, pinned until M3b.11; on the certificate route refused
-// (msgStorageReadFromM3b11) before anything is read.
-func openStorageRead(ctx context.Context, env *Env, meta *config.InstanceMetadata, withoutKeyring bool) (*storage.Session, error) {
-	src, err := storageReadSource(env.ConfigDir, meta)
+// (ADR 0024 M3b.10, M3b.11): as the instance's reader where it may read the
+// bucket (bucketReadable, storageReadSource); otherwise, under yes, as the
+// writer, with --yes's consent and no mint (E1); otherwise refused, in the
+// reader's own refusal (readerReadRefused), before anything is read.
+func openStorageRead(ctx context.Context, env *Env, meta *config.InstanceMetadata, withoutKeyring, yes bool) (*storage.Session, error) {
+	opt := storage.Options{WithoutKeyring: withoutKeyring}
+	state, err := bucketReadable(env, meta)
 	if err != nil {
 		return nil, err
 	}
-	return openStorageAs(ctx, env, meta, src, storage.Options{WithoutKeyring: withoutKeyring})
+	if state == "" {
+		src, err := storageReadSource(env.ConfigDir, meta)
+		if err != nil {
+			return nil, err
+		}
+		return openStorageAs(ctx, env, meta, src, opt)
+	}
+	if yes {
+		return openStorageWriter(ctx, env, meta, writerConsent(consentYes, true), opt)
+	}
+	return nil, readerReadRefused(env, meta, state)
+}
+
+// readerReadRefused is a pure read's refusal where its reader may not read
+// the bucket (ADR 0024 M3b.11, E1), kind credential_missing: the reader's
+// own refusal (storageReadSource, whose words are openRole's or the
+// resource's), then msgReadWithYes where this machine opens the writer, so
+// a machine that cannot is offered no --yes it would refuse, then that
+// nothing was sent. Its sentinels are the reader refusal's.
+func readerReadRefused(env *Env, meta *config.InstanceMetadata, state string) error {
+	_, err := storageReadSource(env.ConfigDir, meta)
+	if err == nil {
+		err = refuse(errCredentialMissing, msgReaderMayNotRead, meta.Name, shownState(state))
+	}
+	clause := ""
+	if googleWriterRefused(meta.Name, meta) == nil {
+		clause = fmt.Sprintf(msgReadWithYes, meta.Name)
+	}
+	return refuse(err, "%s%s%s", err.Error(), clause, nothingSent)
+}
+
+// msgReaderReadFailed follows the refusal of a delete whose reader, which
+// the record shows may read the bucket, failed to read it (ADR 0024 M3b.11,
+// E2): the instance twice. Nothing was deleted, and no writer was opened.
+const msgReaderReadFailed = "; run 'farcast reader grant %s' again if its grant was lost, or run it with --yes, which reads the bucket as instance %q's writer"
+
+// readerReadFailed is err, a failure of a delete's open as the reader (its
+// source, its token source, or the session's open, Validate among it), with
+// msgReaderReadFailed after it, its chain and so its kind kept; a bucket
+// that is gone and a keyring that is not on this machine are returned as
+// they are, since neither a grant nor --yes changes them.
+func readerReadFailed(meta *config.InstanceMetadata, err error) error {
+	if errors.Is(err, datasphere.ErrBucketNotFound) {
+		return err
+	}
+	if _, ok := errors.AsType[*storage.KeyringNotHereError](err); ok {
+		return err
+	}
+	return fmt.Errorf("%w"+msgReaderReadFailed, err, meta.Name, meta.Name)
+}
+
+// readerListingFailed is err, a failure of a delete's listing or check as
+// the reader, with msgReaderReadFailed after it where the cloud refused the
+// reader (datasphere.ErrPermissionDenied), its chain kept; any other
+// failure, an object whose header does not read among them, is returned as
+// it is, since neither a grant nor --yes changes it.
+func readerListingFailed(meta *config.InstanceMetadata, err error) error {
+	if !errors.Is(err, datasphere.ErrPermissionDenied) {
+		return err
+	}
+	return readerReadFailed(meta, err)
+}
+
+// The deletes' texts where no reader may read the bucket (ADR 0024 M3b.11,
+// E2). msgReadAsWriterQuestion is storage rm's and storage key rekey's
+// first question in a terminal: the instance, the reader's state and the
+// command. msgDeleteNeedsAnswer refuses the same run with no terminal and no
+// --yes, before anything is read: the instance and the state.
+// msgDryRunNeedsReader refuses rekey --dry-run, which never opens the
+// writer: the instance, the state and the remedy.
+const (
+	msgReadAsWriterQuestion = "Instance %q's reader may not read its bucket (%s), so the bucket is read as the instance's writer. " +
+		"Read it now and list what this %s would change"
+	msgDeleteNeedsAnswer = "refusing to read instance %q's bucket as its writer without an answer: its reader may not read it (%s); " +
+		"pass --yes, or run it in a terminal"
+	msgDryRunNeedsReader = "'farcast storage key rekey --dry-run' reads instance %q's bucket as its reader and never opens the writer, " +
+		"and that reader may not read it (%s)"
+)
+
+// readerStateRemedy is what the operator does about a reader in state, as
+// bucketReadable gives it: readerRemedy's steps for a state readerStateOf
+// names, grantRemedy for a verified reader not granted the bucket, and ""
+// for a reader refused on its route, which every step of 'farcast reader'
+// refuses too.
+func readerStateRemedy(state string, meta *config.InstanceMetadata) string {
+	switch {
+	case state == readerNone, state == readerKeyMissing, state == readerNotUploaded, state == readerNotGranted:
+		return readerRemedy(state, meta)
+	case strings.HasPrefix(state, stateGrantedNotOn):
+		return grantRemedy(meta)
+	}
+	return ""
+}
+
+// dryRunNeedsReader is rekey --dry-run's refusal with no usable reader
+// (msgDryRunNeedsReader), kind credential_missing, with the remedy after it
+// where there is one.
+func dryRunNeedsReader(meta *config.InstanceMetadata, state string) error {
+	msg := fmt.Sprintf(msgDryRunNeedsReader, meta.Name, shownState(state))
+	if remedy := readerStateRemedy(state, meta); remedy != "" {
+		msg += "; " + remedy
+	}
+	return refuse(errCredentialMissing, "%s", msg)
 }
 
 // openStorageWriter opens meta's storage as its writer, with the command's
@@ -361,6 +491,20 @@ func openStorageWriter(ctx context.Context, env *Env, meta *config.InstanceMetad
 		return nil, err
 	}
 	return openStorageAs(ctx, env, meta, src, opt)
+}
+
+// noteCreatedBucket tells the operator, after a writer's session that
+// created the instance's bucket (an upload's, or secret set's), that the
+// instance's verified reader is not yet granted it (noteReaderBucketGrant,
+// ADR 0024 M3b.11, E3), judged on meta with the bucket the session created.
+// A session that created nothing says nothing.
+func noteCreatedBucket(env *Env, meta *config.InstanceMetadata, session *storage.Session) {
+	if session == nil || !session.BucketCreated {
+		return
+	}
+	created := *meta
+	created.Storage = &config.Storage{Bucket: session.Bucket, Location: session.Location}
+	noteReaderBucketGrant(env, &created)
 }
 
 // warnKeyLoss prints the mandated key-loss sentence on a line of its own. The
@@ -397,9 +541,10 @@ func reportSession(env *Env, session *storage.Session) {
 // ---------------------------------------------------------------- ls
 
 type storageLsCommand struct {
-	long    bool
-	tokens  bool
-	explain bool
+	long      bool
+	tokens    bool
+	explain   bool
+	assumeYes bool
 }
 
 func (*storageLsCommand) Name() string     { return "ls" }
@@ -419,6 +564,7 @@ Flags:
   -l, --long     Show stored size and age alongside each key
       --tokens   Also show the opaque name each key is stored under
       --explain  Report which key spaces were consulted and what was queried
+  -y, --yes      Read as the instance's writer where its reader may not read the bucket
 
 --explain answers the question an empty listing cannot: what did this actually
 ask the provider for? An instance's storage is several key spaces — the
@@ -434,17 +580,28 @@ one and see for yourself that the cloud holds neither the name nor the data.
 }
 
 // storageReadUsage is the paragraph of each storage and secret read's Usage
-// that says who it reads as (ADR 0024 M3b.10): storage ls, storage usage
-// and secret ls.
-const storageReadUsage = `It reads the instance's bucket with the installer's key in credentials.yaml,
-on an instance installed with a Google-made key; on the certificate route it
-is refused until M3b.11, from which it reads as the instance's reader.`
+// that says who it reads as (ADR 0024 M3b.10, M3b.11): storage ls, storage
+// usage and secret ls.
+const storageReadUsage = `It reads the bucket as the instance's reader, once 'farcast reader grant' has
+verified it and granted it the bucket: reader.key on the uploaded-key route,
+and on the certificate route this machine's reader certificate, exchanged at
+Google's STS, which may renew its leaf in this machine's identity store.
+Where no reader may read the bucket it is refused, naming what remains; with
+--yes it reads as the instance's writer instead: the installer's key in
+credentials.yaml on the Google-made-key route, this machine's writer
+certificate on the certificate route.`
+
+// readYesUsage is the --yes flag's line of the pure reads that take it (ADR
+// 0024 M3b.11, E1): storage ls, storage usage and secret ls.
+const readYesUsage = "read as the instance's writer where its reader may not read the bucket"
 
 func (c *storageLsCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.long, "long", false, "show size and age")
 	fs.BoolVar(&c.long, "l", false, "show size and age")
 	fs.BoolVar(&c.tokens, "tokens", false, "also show the opaque stored name")
 	fs.BoolVar(&c.explain, "explain", false, "report which key spaces were consulted and what was queried")
+	fs.BoolVar(&c.assumeYes, "yes", false, readYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, readYesUsage)
 }
 
 func (c *storageLsCommand) Run(ctx context.Context, env *Env, args []string) error {
@@ -459,7 +616,7 @@ func (c *storageLsCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return err
 	}
-	session, err := openStorageRead(ctx, env, meta, false)
+	session, err := openStorageRead(ctx, env, meta, false, c.assumeYes)
 	if err != nil {
 		return err
 	}
@@ -571,16 +728,19 @@ func age(stamp string) string {
 
 // ---------------------------------------------------------------- usage
 
-type storageUsageCommand struct{}
+type storageUsageCommand struct{ assumeYes bool }
 
 func (*storageUsageCommand) Name() string     { return "usage" }
 func (*storageUsageCommand) Synopsis() string { return "Report what storage holds and what it costs" }
 
 func (*storageUsageCommand) Usage() string {
 	return strings.TrimSpace(`
-Usage: farcast storage usage <instance>
+Usage: farcast storage usage <instance> [-y]
 
 Report what the instance's bucket physically holds and what it costs.
+
+Flags:
+  -y, --yes   Read as the instance's writer where its reader may not read the bucket
 
 The count comes from the provider with no keyring involved, so this works even
 for an operator who has lost keys.yaml — they can no longer read their data,
@@ -593,9 +753,12 @@ pricing before relying on a number.
 ` + storageReadUsage)
 }
 
-func (*storageUsageCommand) SetFlags(*flag.FlagSet) {}
+func (c *storageUsageCommand) SetFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&c.assumeYes, "yes", false, readYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, readYesUsage)
+}
 
-func (*storageUsageCommand) Run(ctx context.Context, env *Env, args []string) error {
+func (c *storageUsageCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 1 {
 		return usagef("storage usage takes one instance argument")
 	}
@@ -615,7 +778,7 @@ func (*storageUsageCommand) Run(ctx context.Context, env *Env, args []string) er
 	if err != nil {
 		return err
 	}
-	session, err := openStorageRead(ctx, env, meta, true)
+	session, err := openStorageRead(ctx, env, meta, true, c.assumeYes)
 	if err != nil {
 		return err
 	}
@@ -723,19 +886,23 @@ Flags:
   -y, --yes         Skip the confirmation (required when non-interactive and an object is found)
 
 Every rm that finds an object asks, one key's too: it lists what goes and you
-type the number of objects, or pass --yes. Before it asks it reads the bucket
-with the installer's key in credentials.yaml: each key in every key space that
-can hold it, and with -r every object under each prefix, the instance's own
-key space included, so an object written before an application's scope existed
-is listed and deleted too. A key that holds no object is named and skipped, and
-with nothing found rm says so and asks nothing. Without -r each operand must be
-a whole key: one that is not, a prefix ending in / among them, is refused
-before anything is read. With -r, rm is refused before it asks if anything
-under a prefix cannot be listed. The deletes are made as the instance's writer
-only after the answer, each in the key space that listed it, and nothing is
-deleted if the storage keyring changed in between. On the certificate route rm
-is refused at that read until M3b.11, from which the instance's reader makes
-it.`)
+type the number of objects, or pass --yes. It reads each key in every key
+space that can hold it, and with -r every object under each prefix, the
+instance's own key space included, so an object written before an
+application's scope existed is listed and deleted too. A key that holds no
+object is named and skipped, and with nothing found rm says so and asks
+nothing. Without -r each operand must be a whole key: one that is not, a
+prefix ending in / among them, is refused before anything is read. With -r,
+rm is refused before it asks if anything under a prefix cannot be listed.
+
+With --yes it reads and deletes as the instance's writer, in one session.
+Otherwise, before it asks it reads the bucket as the instance's reader, where
+'farcast reader grant' has verified it and granted it the bucket; where no
+reader may, the bucket is read as the writer only after a first question,
+then listed and counted. A machine that cannot open the writer is refused
+before anything is read. The deletes are made as the instance's writer only
+after the answer, each in the key space that listed it, and nothing is
+deleted if the storage keyring changed since the reader's listing.`)
 }
 
 func (c *storageRmCommand) SetFlags(fs *flag.FlagSet) {
@@ -813,29 +980,44 @@ func rmListingFailed(instance string, err error) error {
 	return fmt.Errorf(msgRmListingFailed, terminalText(instance+":"+failed.prefix), failed.err)
 }
 
-// Run deletes in two sessions (ADR 0024 M3b.10, D3). Without -r each
-// operand must be a whole key, checked as every store checks one
+// Run deletes (ADR 0024 M3b.10, D3; M3b.11, E2). Without -r each operand
+// must be a whole key, checked as every store checks one
 // (datasphere.ValidateKey) before the record is loaded and before anything
 // opens: the first that is not, a prefix ending in "/" among them, is
 // refused as a usage error (rmInvalidKey; fix round 2, G2), and so is the
 // whole bucket, the operand with no key, before datasphere is asked (fix
-// round 3, H3). What it reads
-// before its question is read first (openStorageRead), before any consent:
-// with the installer's key on the Google-made-key route, pinned until
-// M3b.11, and refused on the certificate route. With -r that is every object
-// under each prefix in every key space that can hold it, the instance's own
-// included (listUnder), and anything under a prefix that cannot be listed
-// refuses the rm before it asks (rmListingFailed); without, each key, given
-// once, in every key space that can hold it exactly (rmExact), a key held in
-// none named and skipped. With nothing found it says so, asks nothing and
-// opens no writer. Every rm that finds an object then asks, one key's too,
-// or takes --yes, which a run with no terminal needs; and only after the
-// answer is the writer opened, with that consent. Its
-// keyring must be the one the read listed with, byte for byte, or nothing is
-// deleted (fix round 1, departure 22); and each object is deleted through
-// the writer's store of the key space that listed it, never routed by its
-// key, which would send an object the instance's own key space wrote under
-// an application's prefix to that application's scope.
+// round 3, H3). Then the record (storageRecord), and the writer this
+// machine opens, from the record and by a stat alone (googleWriterRefused,
+// writerKeyHere), before anything is read.
+//
+// With -r what it lists is every object under each prefix in every key
+// space that can hold it, the instance's own included (listUnder), and
+// anything under a prefix that cannot be listed refuses the rm before it
+// asks (rmListingFailed); without, each key, given once, in every key space
+// that can hold it exactly (rmExact), a key held in none named and skipped.
+// With nothing found it says so, and asks nothing. Every rm that finds an
+// object then asks, one key's too, for the number of objects listed.
+//
+// Who lists, in three paths (E2):
+//   - --yes: one session, the writer's, with --yes's consent, lists and
+//     deletes; no reader is opened.
+//   - a reader that may read the bucket (bucketReadable): it lists before
+//     any consent (openStorageRead), and a read that fails refuses the rm
+//     (readerReadFailed, readerListingFailed), nothing deleted and no writer
+//     opened; after the
+//     typed count the writer is opened, its keyring must be the one the
+//     reader listed with, byte for byte, or nothing is deleted (fix round
+//     1, departure 22).
+//   - no usable reader: with no terminal it is refused before anything is
+//     read (msgDeleteNeedsAnswer); in a terminal a first question asks to
+//     read the bucket as the writer (msgReadAsWriterQuestion), and only
+//     after its yes the writer opens, lists, and the typed count is asked
+//     over that listing, the deletes made in the same session.
+//
+// Each object is deleted through the writer's store of the key space that
+// listed it, never routed by its key, which would send an object the
+// instance's own key space wrote under an application's prefix to that
+// application's scope.
 func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("storage rm requires at least one <instance>:<key>")
@@ -858,28 +1040,43 @@ func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) err
 	if err != nil {
 		return err
 	}
-	read, err := openStorageRead(ctx, env, meta, false)
-	if err != nil {
+	if err := googleWriterRefused(instance, meta); err != nil {
 		return err
 	}
-
-	var targets []spacedEntry
-	var missing []string
-	if c.recursive {
-		targets, err = listUnder(ctx, read, keys)
-		if err != nil {
-			return rmListingFailed(instance, err)
-		}
-	} else {
-		targets, missing, err = rmExact(ctx, read, keys)
+	if err := writerKeyHere(env.ConfigDir, instance, meta); err != nil {
+		return err
+	}
+	if c.assumeYes {
+		session, err := openStorageWriter(ctx, env, meta, writerConsent(consentYes, true), storage.Options{})
 		if err != nil {
 			return err
 		}
+		targets, missing, err := c.targets(ctx, session, instance, keys)
+		if err != nil {
+			return err
+		}
+		return c.deleteListed(ctx, env, instance, session, targets, missing)
+	}
+	state, err := bucketReadable(env, meta)
+	if err != nil {
+		return err
+	}
+	if state != "" {
+		return c.rmAsWriter(ctx, env, instance, meta, keys, state)
+	}
+
+	read, err := openStorageRead(ctx, env, meta, false, false)
+	if err != nil {
+		return readerReadFailed(meta, err)
+	}
+	targets, missing, err := c.targets(ctx, read, instance, keys)
+	if err != nil {
+		return readerListingFailed(meta, err)
 	}
 	if len(targets) == 0 {
 		return env.Printer.Print(storageRmResult{Instance: instance, Bucket: read.Bucket, Missing: missing, Status: "nothing to delete"})
 	}
-	ok, err := c.confirm(isInteractive(env), env, instance, targets, missing)
+	ok, err := c.confirm(isInteractive(env), env, newPrompter(env.In, env.Err), instance, targets, missing)
 	if err != nil {
 		return err
 	}
@@ -887,11 +1084,7 @@ func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) err
 		fprintln(env.Err, "Aborted.")
 		return nil
 	}
-	mode := consentAsk
-	if c.assumeYes {
-		mode = consentYes
-	}
-	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
 	if err != nil {
 		return err
 	}
@@ -903,7 +1096,76 @@ func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) err
 		return err
 	}
 	if !same {
-		return rmKeyringChanged(mode, instance)
+		return rmKeyringChanged(consentAsk, instance)
+	}
+	return c.deleteListed(ctx, env, instance, session, targets, missing)
+}
+
+// rmAsWriter is rm with no reader that may read the bucket, and no --yes
+// (ADR 0024 M3b.11, E2): with no terminal, msgDeleteNeedsAnswer, a usage
+// error, before anything is read; in a terminal, msgReadAsWriterQuestion,
+// "Aborted." on no; on yes the writer opens with that answer, lists, and the
+// typed count is asked over its listing (confirm), with the same prompter,
+// so the deletes are made in the session that listed them. Nothing found
+// asks nothing more.
+func (c *storageRmCommand) rmAsWriter(ctx context.Context, env *Env, instance string, meta *config.InstanceMetadata, keys []string, state string) error {
+	interactive := isInteractive(env)
+	if !interactive {
+		return usagef(msgDeleteNeedsAnswer, instance, shownState(state))
+	}
+	p := newPrompter(env.In, env.Err)
+	ok, err := p.yesNo(fmt.Sprintf(msgReadAsWriterQuestion, instance, shownState(state), "storage rm"))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil
+	}
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
+	if err != nil {
+		return err
+	}
+	targets, missing, err := c.targets(ctx, session, instance, keys)
+	if err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return env.Printer.Print(storageRmResult{Instance: instance, Bucket: session.Bucket, Missing: missing, Status: "nothing to delete"})
+	}
+	ok, err = c.confirm(interactive, env, p, instance, targets, missing)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		return nil
+	}
+	return c.deleteListed(ctx, env, instance, session, targets, missing)
+}
+
+// targets is what rm deletes, read through session: with -r every object
+// under each prefix (listUnder), a listing that fails refusing the rm
+// (rmListingFailed); without, each key in every key space that can hold it
+// exactly (rmExact), and the keys held in none.
+func (c *storageRmCommand) targets(ctx context.Context, session *storage.Session, instance string, keys []string) ([]spacedEntry, []string, error) {
+	if c.recursive {
+		targets, err := listUnder(ctx, session, keys)
+		if err != nil {
+			return nil, nil, rmListingFailed(instance, err)
+		}
+		return targets, nil, nil
+	}
+	return rmExact(ctx, session, keys)
+}
+
+// deleteListed deletes targets through session, the writer's, each through
+// its store of the key space that listed it, and prints the result: with no
+// targets, nothing to delete, and nothing asked or deleted. A key space the
+// writer's keyring does not hold refuses before anything is deleted.
+func (c *storageRmCommand) deleteListed(ctx context.Context, env *Env, instance string, session *storage.Session, targets []spacedEntry, missing []string) error {
+	if len(targets) == 0 {
+		return env.Printer.Print(storageRmResult{Instance: instance, Bucket: session.Bucket, Missing: missing, Status: "nothing to delete"})
 	}
 	byScope, err := storesByScope(session)
 	if err != nil {
@@ -927,17 +1189,16 @@ func (c *storageRmCommand) Run(ctx context.Context, env *Env, args []string) err
 }
 
 // confirm is rm's question, asked of every rm that finds an object, one
-// key's too (Run asks nothing when it finds none): --yes passes; with no
-// terminal it is refused; otherwise it names each key in missing, which
-// holds no object, in
-// the result's words, then lists up to ten of targets and asks for their
-// number. When targets span more than one key space each line names its
-// space: a key held in the instance's own and in an application's scope is
-// two objects, and the count is of objects. Each key and each scope's name
-// is shown as the terminal shows it (terminalText): with -r the keys come
-// from the bucket's listing, which an application in the instance can
-// write, and the list is the writer's consent.
-func (c *storageRmCommand) confirm(interactive bool, env *Env, instance string, targets []spacedEntry, missing []string) (bool, error) {
+// key's too (Run asks nothing when it finds none), on p: --yes passes; with
+// no terminal it is refused; otherwise it names each key in missing, which
+// holds no object, in the result's words, then lists up to ten of targets
+// and asks for their number. When targets span more than one key space
+// each line names its space: a key held in the instance's own and in an
+// application's scope is two objects, and the count is of objects. Each key
+// and each scope's name is shown as the terminal shows it (terminalText):
+// with -r the keys come from the bucket's listing, which an application in
+// the instance can write, and the list is the writer's consent.
+func (c *storageRmCommand) confirm(interactive bool, env *Env, p *prompter, instance string, targets []spacedEntry, missing []string) (bool, error) {
 	if c.assumeYes {
 		return true, nil
 	}
@@ -967,7 +1228,7 @@ func (c *storageRmCommand) confirm(interactive bool, env *Env, instance string, 
 	}
 	fprintln(env.Err, "Deletes are immediate and final — soft delete is disabled on this bucket by design,")
 	fprintln(env.Err, "and stored data derives from nothing.")
-	answer, err := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the number of objects to delete (%d)", len(targets)))
+	answer, err := p.line(fmt.Sprintf("Type the number of objects to delete (%d)", len(targets)))
 	if err != nil {
 		return false, err
 	}
@@ -1165,7 +1426,8 @@ Flags:
   -r, --recursive       Copy a directory to a prefix, or a prefix to a directory
       --force           Replace an existing destination
       --skip-existing   Leave existing destinations alone
-  -y, --yes             The writer's consent to an upload: skip the question, as a script does
+  -y, --yes             The writer's consent to an upload: skip the question, as a script does;
+                        a download reads as the writer where the reader may not read the bucket
 
 An upload writes to Google as the instance's writer, and only after its
 consent: the question in a terminal, which names how many files and bytes
@@ -1183,8 +1445,14 @@ instance's keyring here first with 'farcast storage key import'. The writer
 is the installer's key in credentials.yaml on an instance installed with a
 Google-made key, and, on the certificate route, this machine's writer
 certificate, exchanged only after the yes. A download needs no consent: it
-reads the bucket with the installer's key, and on the certificate route is
-refused until M3b.11, from which it reads as the instance's reader.
+reads the bucket as the instance's reader, once 'farcast reader grant' has
+verified it and granted it the bucket: reader.key on the uploaded-key route,
+and on the certificate route this machine's reader certificate, exchanged at
+Google's STS, which may renew its leaf in this machine's identity store.
+Where no reader may read the bucket a download is refused, naming what
+remains; with --yes it reads as the instance's writer instead: the
+installer's key in credentials.yaml on the Google-made-key route, this
+machine's writer certificate on the certificate route.
 
 cp never overwrites silently, in either direction: the remote side has no
 undelete, and the local side is somebody's file. Objects stream, so size is
@@ -1385,6 +1653,7 @@ func (c *storageCpCommand) upload(ctx context.Context, env *Env, src, dst locato
 	if err != nil {
 		return err
 	}
+	noteCreatedBucket(env, meta, session)
 	held, err := uploadHeldElsewhere(ctx, session, dst.Instance, plan, c.skipExisting)
 	if err != nil {
 		return err
@@ -1630,7 +1899,7 @@ func (c *storageCpCommand) download(ctx context.Context, env *Env, src, dst loca
 	if err != nil {
 		return err
 	}
-	session, err := openStorageRead(ctx, env, meta, false)
+	session, err := openStorageRead(ctx, env, meta, false, c.assumeYes)
 	if err != nil {
 		return err
 	}

@@ -100,19 +100,19 @@ func classified(err error) error {
 	if errors.Is(err, config.ErrNoInstanceRecord) {
 		return withKind(kindNotFound, err)
 	}
-	if errors.Is(err, config.ErrNoServiceAccountKey) || errors.Is(err, storage.ErrCertificateRoute) || errors.Is(err, storage.ErrWriterRoute) {
+	if errors.Is(err, config.ErrNoServiceAccountKey) || errors.Is(err, storage.ErrReaderRoute) || errors.Is(err, storage.ErrWriterRoute) {
 		// ADR 0024 M3b.2: the kind loadInstallerKey's refusal of a blank key
 		// names. Since ADR 0024 M3b.10 nothing outside loadInstallerKey
 		// calls config's LoadInstanceCredentials (release and the storage
 		// and secret commands loaded the key themselves until then), so
 		// this arm is kept as defence, and no shipped path reaches it.
-		// ADR 0024 M3b.7: storage.Open's refusal of a writer on any route but
-		// the Google-made-key route and the certificate route is the kind
-		// googleAPIRefused's names; and storage.ErrCertificateRoute is its
-		// refusal of storage's reads on the certificate route, made as the
-		// reader from M3b.11 (design D5), in googleAPIRefused's words since
-		// M3b.10 (msgStorageReadFromM3b11). Storage's writes there are the
-		// writer's.
+		// ADR 0024 M3b.7, M3b.11: storage.Open's refusal of a writer's
+		// session with the writer on any route but the Google-made-key
+		// route and the certificate route is the kind googleWriterRefused's
+		// names, and its refusal of a read with the reader on any route but
+		// the uploaded-key route and the certificate route the kind
+		// openRole's refusal of that reader names. Each is the second layer
+		// of a refusal the cli makes first.
 		return withKind(kindCredentialMissing, err)
 	}
 	if kind := clusterKind(err); kind != "" {

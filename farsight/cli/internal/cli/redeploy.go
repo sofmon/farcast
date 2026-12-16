@@ -11,6 +11,7 @@ import (
 
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/fatline/deploy"
 )
@@ -60,8 +61,13 @@ the instance is already bound to, apply it, and wait for the rollout. Use it to
 roll out a FatLine fix without destroying the instance.
 
 It decides both images before it asks anything, reading the instance's
-recorded registry with the installer's key, and ensures the registry, pushes
-and builds only once the change is confirmed, as the writer. On an instance
+recorded registry as the instance's reader, once 'farcast reader grant' has
+verified it and granted it the registry; where no reader may, it looks
+nothing up there, keeps a recorded build as recorded and pushes the image
+this farcast carries, which the writer looks up only after the yes,
+stopping before anything is pushed if a kept build is gone. --yes reads it
+as the writer. It ensures the registry, pushes and builds only once the
+change is confirmed, as the writer. On an instance
 that records no registry it plans one to be created: nothing is looked up,
 the images are pushed or built, and the registry is created only once the
 change is confirmed, before anything is pushed.
@@ -72,11 +78,9 @@ workload as the route the instance's record names: on fallback 3 the
 installer's key in credentials.yaml (the key 'farcast install --credentials'
 stored); on the certificate route this machine's writer certificate, an mTLS
 exchange at Google's STS and then generateAccessToken as the writer's
-account. The plan reads the registry with the installer's key, and the
-registry's ensure and the pushes are the writer's, so on a record whose
-writer is not on fallback 3 a redeploy is refused before the writer opens
-(on the certificate route until M3b.11, where the reader makes the plan's
-reads).
+account. The registry's ensure and the pushes are the writer's, so on a
+record whose writer is on neither of those two routes a redeploy is refused
+before the writer opens.
 
 A release farcast keeps an operator-built image (--source) recorded for this
 instance until --embedded or --source is passed, and an image another farcast
@@ -88,7 +92,7 @@ confirmation (which --yes answers), recording it as a development build.
 
 --fatline-image deploys FatLine's image exactly as given, with nothing looked
 up or pushed for it. When the registry the instance records cannot be read
-(the installer's key refused, or the provider not opened), Shrike is then
+(its reader refused, or the provider not opened), Shrike is then
 not deployed, and the command says so. That is a break-glass step, taken
 interactively or with --yes only: --plan and --confirm never deploy FatLine
 without Shrike, and on an instance that records no registry it is no step
@@ -125,10 +129,12 @@ Flags:
                     each image and where it comes from, its registry calls,
                     each document it would apply, and what it would print,
                     with the plan's digest. It reads the instance's recorded
-                    registry with the installer's key, the CA certificate on
-                    this machine (never its key), and no cluster; on a record
-                    that names no registry it plans the registry's creation
-                    and reads none. It never plans FatLine without Shrike
+                    registry as the instance's reader, where 'farcast reader
+                    grant' granted it the registry, and otherwise nothing
+                    there, the CA certificate on this machine (never its key),
+                    and no cluster; on a record that names no registry it
+                    plans the registry's creation and reads none. It never
+                    plans FatLine without Shrike
   --confirm <digest>
                     Do exactly the plan with that digest, asking nothing, and
                     refuse, having written nothing, if anything it binds has
@@ -224,16 +230,17 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
-	// A redeploy calls Google (the registry's reads, the ensure, the
-	// pushes), so a record whose writer is on a route whose plan reads
-	// farcast does not make is refused here, in googlePlanRefused's words,
-	// before the writer opens (ADR 0024 M3b.8; on the certificate route
-	// until M3b.11, whose plan reads are the reader's): --yes opens the
-	// writer next, and a run in a terminal would open it after a
-	// break-glass question that deploys FatLine alone. --plan and --confirm
-	// meet the same refusal at the registry their plan reads.
+	// A redeploy calls Google (the registry's ensure and the pushes, and
+	// under --yes the plan's reads), so a record whose writer is on a route
+	// whose Google calls farcast does not make is refused here, in
+	// googleWriterRefused's words, before the writer opens (ADR 0024 M3b.8,
+	// M3b.11): --yes opens the writer next, and a run in a terminal would
+	// open it after a break-glass question that deploys FatLine alone.
+	// --plan reads as the reader, or reads nothing there (planGoogleFor),
+	// and --confirm meets the writer's own refusal where it opens, after
+	// the comparison.
 	if !planAnswer(mode) {
-		if err := googlePlanRefused(name, meta); err != nil {
+		if err := googleWriterRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -283,13 +290,26 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	}
 	// The registry the plan reads (A23-24), or, on a record that names
 	// none, one to be created, ensured only after consent (ADR 0024 M3b.9).
+	// Under --yes the writer reads it, with its consent; otherwise the
+	// reader, where 'reader grant' granted it the registry, or nobody, the
+	// plan reading nothing there (unread, ADR 0024 M3b.11), as the record
+	// alone decides: a run with no terminal too, whose refusal names the
+	// change.
 	// A failure stops a redeploy that needs it; with an explicit
 	// --fatline-image nothing is looked up or pushed for FatLine, so an
 	// interactive or --yes run on an instance whose recorded registry cannot
 	// be read can still be repaired, FatLine alone. --embedded beside it
 	// needs the registry for Shrike's image, and no plan deploys FatLine
 	// without Shrike (A23-5).
-	reg, err := c.registryForPlan(ctx, env, name, meta, mode, "redeploy")
+	as := kube.Reader
+	if mode == consentYes {
+		as = kube.Writer
+	}
+	g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
+	if err != nil {
+		return err
+	}
+	reg, err := c.registryForPlan(ctx, env, name, meta, mode, "redeploy", g)
 	if err != nil {
 		return err
 	}

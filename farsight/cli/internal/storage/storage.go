@@ -101,10 +101,10 @@ type Options struct {
 type Role int
 
 const (
-	// RoleRead is a read made before any consent: on the Google-made-key
-	// route the installer's key, pinned until M3b.11, whose reads are the
-	// reader's; on the certificate route Open refuses it
-	// (ErrCertificateRoute).
+	// RoleRead is a read made before any consent: the instance's reader
+	// (ADR 0024 M3b.11, design D5), on the uploaded-key route or the
+	// certificate route, whatever the writer's route; Open refuses a reader
+	// on any other route, none among them (ErrReaderRoute).
 	RoleRead Role = iota + 1
 	// RoleWriter is the instance's writer, opened after the command's
 	// consent: the installer's key on the Google-made-key route, and the
@@ -125,25 +125,24 @@ var (
 	ErrMintNeedsWriter = errors.New("storage: only the writer creates a bucket or a keyring")
 )
 
-// ErrCertificateRoute is Open's refusal of a read (RoleRead) of an instance
-// whose writer is on the certificate route (ADR 0024 M3b.7, M3b.10): there
-// storage's reads are made as the reader from M3b.11 (design D5), and the
-// installer's key is not read; the writer's sessions go through, as the
-// federated writer whose token source the caller resolved. Open returns it
-// as "instance %q's " and this text, which is the cli's own refusal of the
-// same instance word for word (its msgStorageReadFromM3b11, since ADR 0024
-// M3b.10), so either layer refusing reads the same. The cli kinds it
+// ErrReaderRoute is Open's refusal of a read (RoleRead) of an instance
+// whose reader is on no route farcast reads storage as (ADR 0024 M3b.11):
+// any route but the uploaded-key route and the certificate route, a record
+// that names no reader route, none, among them. Open returns it as
+// "instance %q's " and this text, before the provider is opened. The cli
+// opens its reads as the reader only on those two routes, and kinds this
 // credential_missing.
-var ErrCertificateRoute = errors.New("Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read")
+var ErrReaderRoute = errors.New("reader is on no route farcast reads storage as; nothing was read")
 
-// ErrWriterRoute is Open's refusal, in both roles, of an instance whose
-// writer is on any route but the certificate route and the Google-made-key
-// route, a record that names no writer, or no identity at all, among them
-// (ADR 0024 M3b.7): its Google calls are not ones farcast makes, and the
-// installer's key is not read. Open returns it as "instance %q's " and this
-// text. The cli refuses such a record first, in words naming the route (its
-// googleAPIRefused), and kinds this credential_missing.
-var ErrWriterRoute = errors.New("writer is not on the google_made_key route, so its Google API calls are not made with the installer's key; the installer's key was not read")
+// ErrWriterRoute is Open's refusal of a writer's session (RoleWriter) of an
+// instance whose writer is on any route but the certificate route and the
+// Google-made-key route, a record that names no writer, or no identity at
+// all, among them (ADR 0024 M3b.7, M3b.11): its Google calls are not ones
+// farcast makes. Open returns it as "instance %q's " and this text, before
+// the provider is opened. The cli refuses such a record first, in words
+// naming the route (its googleWriterRefused), and kinds this
+// credential_missing.
+var ErrWriterRoute = errors.New("writer is on a route whose Google API calls farcast does not make; nothing was read")
 
 // KeyringNotHereError is Open's refusal, for a mint and for a read alike,
 // of a session that needs this machine's storage keyring for an instance
@@ -183,10 +182,11 @@ func (e *CreatedThenFailedError) Unwrap() error { return e.Err }
 // Open resolves an instance's storage as opt.Role, with the provider opened
 // on opt.Tokens alone (ADR 0024 M3b.10). Its options are checked first,
 // before anything is read (ErrNoRole, ErrMintNeedsWriter, ErrNoTokens).
-// Then the record's writer route: the Google-made-key route goes on in both
-// roles, the certificate route for the writer alone (a read is
-// ErrCertificateRoute), and every other route, or none, is ErrWriterRoute.
-// Then, for a session with a keyring whose record names a created bucket
+// Then the route of the session's role (ADR 0024 M3b.11): a read goes on
+// with the record's reader on the uploaded-key or the certificate route
+// and is ErrReaderRoute on any other; a writer's session goes on with the
+// record's writer on the Google-made-key or the certificate route and is
+// ErrWriterRoute on any other, none among them. Then, for a session with a keyring whose record names a created bucket
 // or that mints, this machine's keyring, by one stat, whose error is
 // returned as it is: with none here for a record whose bucket was created,
 // a mint and a read alike are KeyringNotHereError (D8); with none here on
@@ -211,15 +211,8 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load instance %q: %w", opt.Instance, err)
 	}
-	switch route, _ := meta.Identity.RouteOf(config.RoleWriter); route {
-	case config.RouteGoogleMadeKey:
-		// The installer's key serves both roles here, resolved by the caller.
-	case config.RouteCertificate:
-		if opt.Role != RoleWriter {
-			return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrCertificateRoute)
-		}
-	default:
-		return nil, fmt.Errorf("instance %q's %w", opt.Instance, ErrWriterRoute)
+	if err := roleRouteRefused(meta, opt); err != nil {
+		return nil, err
 	}
 
 	// The operator's decisions D8 and D9 (ADR 0024 M3b.10), both local, the
@@ -257,6 +250,27 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 		return nil, session.createdThenFailed(err)
 	}
 	return session, nil
+}
+
+// roleRouteRefused is Open's gate on the route of the session's role, from
+// the record alone (ADR 0024 M3b.11): a read (RoleRead) passes with the
+// reader on the uploaded-key or the certificate route, and is
+// ErrReaderRoute otherwise; the writer (RoleWriter) passes with the writer
+// on the Google-made-key or the certificate route, and is ErrWriterRoute
+// otherwise. Each refusal is "instance %q's " and the error's text.
+func roleRouteRefused(meta *config.InstanceMetadata, opt Options) error {
+	if opt.Role == RoleRead {
+		switch route, _ := meta.Identity.RouteOf(config.RoleReader); route {
+		case config.RouteUploadedKey, config.RouteCertificate:
+			return nil
+		}
+		return fmt.Errorf("instance %q's %w", opt.Instance, ErrReaderRoute)
+	}
+	switch route, _ := meta.Identity.RouteOf(config.RoleWriter); route {
+	case config.RouteGoogleMadeKey, config.RouteCertificate:
+		return nil
+	}
+	return fmt.Errorf("instance %q's %w", opt.Instance, ErrWriterRoute)
 }
 
 // bucketCreated reports whether meta names a bucket that was created: a name
@@ -401,10 +415,12 @@ func (e *unprovenError) Unwrap() []error { return []error{e.err, ErrBucketUnprov
 
 // Grants is an instance's bucket IAM (ADR 0023 M2.8, design §33, A33-14): the
 // read a plan states the keyholder's grant from, and the write that applies
-// it. It holds the storage provider alone, opened with the token source of
-// whichever role the caller resolved (ADR 0024 M3b.10): the plan's for State
-// and the capability check, the writer's for Ensure. No keyring, no Store,
-// nothing minted.
+// it; and, since ADR 0024 M3b.11, the write that grants the instance's
+// reader its read (EnsureMember). It holds the storage provider alone,
+// opened with the token source of whichever role the caller resolved (ADR
+// 0024 M3b.10): the plan's for State and the capability check, the
+// writer's for Ensure and EnsureMember. No keyring, no Store, nothing
+// minted.
 type Grants struct {
 	provider datasphere.Provider
 	grants   datasphere.BucketGrants
@@ -481,6 +497,17 @@ func (g *Grants) Ensure(ctx context.Context, bucket string, roles []string, memb
 		return false, err
 	}
 	return g.grants.EnsureGrant(ctx, bucket, roles, member, shared)
+}
+
+// EnsureMember proves bucket is the instance's, then grants member the
+// roles and removes nobody (datasphere.BucketGrants.EnsureMemberGrant; ADR
+// 0024 M3b.11): the instance's reader's read of its bucket, which 'farcast
+// reader grant' gives as the writer. It opens nothing more than Ensure.
+func (g *Grants) EnsureMember(ctx context.Context, bucket string, roles []string, member string) (bool, error) {
+	if err := g.validate(ctx, bucket); err != nil {
+		return false, err
+	}
+	return g.grants.EnsureMemberGrant(ctx, bucket, roles, member)
 }
 
 // ProviderFor picks the storage provider for an instance, preferring what

@@ -172,11 +172,15 @@ func registerFake(t *testing.T, f *fakeProvider) string {
 	return computeName
 }
 
-// installerWriter is the identity a record install writes names for its
-// writer: the Google-made-key route, the one route whose Google calls Open
-// makes with the installer's key (ADR 0024 M3b.7).
+// installerWriter is the identity a record names for its writer on the
+// Google-made-key route, whose Google calls the installer's key makes (ADR
+// 0024 M3b.7), and for its reader on the uploaded-key route, as whom Open
+// opens a read since M3b.11.
 func installerWriter() *config.Identity {
-	return &config.Identity{Roles: []config.DeviceRole{{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey}}}
+	return &config.Identity{Roles: []config.DeviceRole{
+		{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
+		{Role: config.RoleReader, Route: config.RouteUploadedKey},
+	}}
 }
 
 // recordInstance writes an installed instance to local state, as install would.
@@ -802,6 +806,11 @@ func (g *grantsProvider) GrantState(_ context.Context, bucket string, roles []st
 
 func (g *grantsProvider) EnsureGrant(_ context.Context, bucket string, roles []string, member, shared string) (bool, error) {
 	g.log = append(g.log, "EnsureGrant "+bucket+" "+strings.Join(roles, ",")+" "+member+" "+shared)
+	return g.changed, nil
+}
+
+func (g *grantsProvider) EnsureMemberGrant(_ context.Context, bucket string, roles []string, member string) (bool, error) {
+	g.log = append(g.log, "EnsureMemberGrant "+bucket+" "+strings.Join(roles, ",")+" "+member)
 	return g.changed, nil
 }
 

@@ -484,9 +484,9 @@ func m3b10eSubjects() []m3b10eSubject {
 			writes: map[string]int{"PutStream": 3}, setup: m3b10eRekey},
 		{name: "release; no bucket", yes: "prod\n", no: "wrong\n", planck: 1,
 			writes: teardown, setup: m3b10eRelease(nil)},
-		{name: "release; an empty bucket", yes: "prod\n", no: "wrong\n", reads: 1, writer: 1, planck: 1,
+		{name: "release; an empty bucket", yes: "prod\n", no: "wrong\n", writer: 1, planck: 1,
 			writes: withBucket, setup: m3b10eRelease([]int{})},
-		{name: "release --delete-data; a bucket holding data", yes: "prod\n", no: "wrong\n", reads: 1, writer: 1, planck: 1,
+		{name: "release --delete-data; a bucket holding data", yes: "prod\n", no: "wrong\n", writer: 1, planck: 1,
 			writes: withBucket, setup: m3b10eRelease([]int{10})},
 		{name: "release; no bucket; on the certificate route", yes: "atlas\n", no: "wrong\n", planck: 1,
 			writes: teardown, setup: m3b10eCertificateRelease},
@@ -576,8 +576,14 @@ func m3b10eHolds(t *testing.T, what string, s m3b10eSubject, row m3b10eRow, even
 			}
 		}
 	}
-	if reads != s.reads {
-		t.Errorf("%s resolved the storage read %d times; want %d, before its question", what, reads, s.reads)
+	wantReads := s.reads
+	if row.yes {
+		// Under --yes a delete reads as the writer, in its one session (ADR
+		// 0024 M3b.11, E2).
+		wantReads = 0
+	}
+	if reads != wantReads {
+		t.Errorf("%s resolved the storage read %d times; want %d, before its question", what, reads, wantReads)
 	}
 	if row.consent == 0 {
 		if storageW+planckW != 0 || len(writes) != 0 {
@@ -619,7 +625,11 @@ func m3b10eHolds(t *testing.T, what string, s m3b10eSubject, row m3b10eRow, even
 // (ConsentYes, ConsentAnswered) and their consumer's scopes (Cloud
 // Storage's, Artifact Registry's), and the command's writes are made, after
 // the answer when it asks. Every storage read is resolved with no consent
-// and Cloud Storage's scopes before any answer. On the certificate route the
+// and Cloud Storage's scopes before any answer, the deletes' but under
+// --yes, which read as the writer (ADR 0024 M3b.11, E2); release's
+// recordInstance records no reader, so its count is the writer's, after
+// the answer, in the session the bucket is deleted through (N11). On the
+// certificate route the
 // writer's keys are not opened before the last answer, never in a row that
 // gives no consent, and once, with the row's consent, in one that gives it.
 func TestNoStorageWriteBeforeConsent(t *testing.T) {
@@ -703,13 +713,17 @@ func TestNoStorageWriteBeforeConsent(t *testing.T) {
 // The watched names, and how each counts (ADR 0024 M3b.10, §4.1): a
 // selector's name for LoadInstanceCredentials, InstanceCredentialsExist and
 // a read of ServiceAccountKey; a bare identifier for loadInstallerKey; and a
-// composite literal's key for a write of ServiceAccountKey.
+// composite literal's key for a write of ServiceAccountKey. Since M3b.11
+// (§5's reader-key watch) the scan watches reader.key too, the credential
+// every storage and plan read presents on the uploaded-key route: a
+// selector's name for LoadReaderKey.
 const (
 	watchLoadCredentials  = "LoadInstanceCredentials"
 	watchInstallerKey     = "loadInstallerKey"
 	watchKeyRead          = "ServiceAccountKey read"
 	watchKeyWritten       = "ServiceAccountKey written"
 	watchCredentialsExist = "InstanceCredentialsExist"
+	watchReaderKey        = "LoadReaderKey"
 )
 
 // installerKeyRule is one site a watched name may be at: the name, the
@@ -725,18 +739,34 @@ type installerKeyRule struct {
 var installerKeyAllowed = []installerKeyRule{
 	{watchLoadCredentials, "farsight/cli/internal/cli/clusterref.go:loadInstallerKey", ""},
 	{watchInstallerKey, "farsight/cli/internal/cli/identity.go:installerKeyCredential", ""},
-	{watchInstallerKey, "farsight/cli/internal/cli/googlecreds.go:readKindSource",
-		"until M3b.11, whose plan and storage reads are the reader's: the eager check of sourcePlan and sourceStorageRead"},
-	{watchInstallerKey, "farsight/cli/internal/cli/googlecreds.go:roleSource.credential",
-		"until M3b.11, whose plan and storage reads are the reader's: their resolution"},
 	{watchKeyRead, "farsight/cli/internal/config/instance.go:Dir.LoadInstanceCredentials", ""},
 	{watchKeyRead, "farsight/cli/internal/cli/identity.go:installerKeyCredential", ""},
-	{watchKeyRead, "farsight/cli/internal/cli/googlecreds.go:roleSource.credential",
-		"until M3b.11, whose plan and storage reads are the reader's: their resolution parses the key"},
 	{watchKeyWritten, "farsight/cli/internal/cli/install.go:installCommand.Run",
 		"until M3b.14, whose install takes the certificate route: it records the operator's --credentials key"},
 	{watchKeyWritten, "farsight/cli/internal/rehearsal/layout.go:makeLayout", ""},
 	{watchCredentialsExist, "farsight/cli/internal/cli/identity.go:writerKeyHere", ""},
+	{watchReaderKey, "farsight/cli/internal/cli/identity.go:uploadedReaderCredential", ""},
+	{watchReaderKey, "farsight/cli/internal/cli/readerinit.go:renderReaderScript", ""},
+}
+
+// installerKeyFloor are the sites the scan must see, or it is not seeing the
+// calls: loadInstallerKey's call in installerKeyCredential,
+// LoadInstanceCredentials' in loadInstallerKey, and, since ADR 0024 M3b.11,
+// LoadReaderKey's in uploadedReaderCredential, the reader's open on the
+// uploaded-key route.
+var installerKeyFloor = []installerKeyRule{
+	installerKeyAllowed[0],
+	installerKeyAllowed[1],
+	{watchReaderKey, "farsight/cli/internal/cli/identity.go:uploadedReaderCredential", ""},
+}
+
+// installerKeyBroken is the scan's words for a site no rule allows: the
+// reader's key has its own.
+func installerKeyBroken(watch string) string {
+	if watch == watchReaderKey {
+		return "only the reader's open and reader init's script read reader.key"
+	}
+	return "only the role sources read the installer's key, and only install and the rehearsal write it"
 }
 
 // installerKeySite is one place a file names a watched name: the name, the
@@ -807,7 +837,7 @@ func installerKeySites(fset *token.FileSet, file *ast.File) []installerKeySite {
 			switch n := n.(type) {
 			case *ast.SelectorExpr:
 				switch n.Sel.Name {
-				case watchLoadCredentials, watchCredentialsExist:
+				case watchLoadCredentials, watchCredentialsExist, watchReaderKey:
 					at(n.Sel.Name)
 				case "ServiceAccountKey":
 					at(watchKeyRead)
@@ -858,19 +888,23 @@ func staleInstallerKeyRules(seen map[[2]string]bool) []installerKeyRule {
 	return stale
 }
 
-// Test 39, the installer-key scan (ADR 0024 M3b.10, §4.1): only the role
-// sources read the installer's key. The scan parses every shipped file
-// under farsight/cli/ and holds each place it names LoadInstanceCredentials,
-// loadInstallerKey, InstanceCredentialsExist or ServiceAccountKey to the
-// sites installerKeyAllowed names: config's own load, loadInstallerKey's
-// call of it, the writer on the Google-made-key route after consent
-// (installerKeyCredential), writerKeyHere's stat, install's and the
-// rehearsal's writes, and, until M3b.11, the plan's and the storage reads'
-// role sources (readKindSource's eager check and roleSource.credential's
-// resolution). Every other site fails; a site that expires must still hold,
-// or the scan says to remove it. It must parse at least 100 files and see
-// loadInstallerKey's call in installerKeyCredential and
-// LoadInstanceCredentials' in loadInstallerKey.
+// Test 39, the installer-key scan (ADR 0024 M3b.10, §4.1; M3b.11): only the
+// writer's open reads the installer's key. The scan parses every shipped
+// file under farsight/cli/ and holds each place it names
+// LoadInstanceCredentials, loadInstallerKey, InstanceCredentialsExist or
+// ServiceAccountKey to the sites installerKeyAllowed names: config's own
+// load, loadInstallerKey's call of it, the writer on the Google-made-key
+// route after consent (installerKeyCredential), writerKeyHere's stat, and
+// install's and the rehearsal's writes. Since M3b.11 the plan's and the
+// storage reads' role sources are the reader's, and read it nowhere; and
+// the scan holds LoadReaderKey, the read of reader.key, to the reader's
+// open on the uploaded-key route (uploadedReaderCredential) and reader
+// init's script (renderReaderScript), each of which stays. Every other site
+// fails; a site that expires must still hold, or the scan says to remove
+// it. It must parse at least 100 files and see the sites installerKeyFloor
+// names: loadInstallerKey's call in installerKeyCredential,
+// LoadInstanceCredentials' in loadInstallerKey and LoadReaderKey's in
+// uploadedReaderCredential.
 func TestOnlyTheRoleSourcesReadTheInstallerKey(t *testing.T) {
 	root := ambientScanRoot(t)
 	files, err := planckScanFiles(root)
@@ -895,15 +929,14 @@ func TestOnlyTheRoleSourcesReadTheInstallerKey(t *testing.T) {
 			k := [2]string{s.watch, rel + ":" + s.fn}
 			seen[k] = true
 			if !allowed[k] {
-				t.Errorf("%s:%d: %s in %s: only the role sources read the installer's key, and only install and the rehearsal write it",
-					rel, s.line, s.watch, s.fn)
+				t.Errorf("%s:%d: %s in %s: %s", rel, s.line, s.watch, s.fn, installerKeyBroken(s.watch))
 			}
 		}
 	}
 	for _, r := range staleInstallerKeyRules(seen) {
 		t.Errorf("%s no longer names %s; remove it from installerKeyAllowed (%s)", r.site, r.watch, r.until)
 	}
-	for _, r := range installerKeyAllowed[:2] {
+	for _, r := range installerKeyFloor {
 		if !seen[[2]string{r.watch, r.site}] {
 			t.Errorf("the scan did not see %s in %s: it is not seeing the calls", r.watch, r.site)
 		}
@@ -915,12 +948,13 @@ func TestOnlyTheRoleSourcesReadTheInstallerKey(t *testing.T) {
 // method expression of LoadInstanceCredentials; loadInstallerKey called in
 // a closure, in another function and through a local alias; a selector read
 // of ServiceAccountKey, a literal's key, the two together, and a read on
-// another type, which counts, the scan having no types; and none of a doc
-// comment, a string literal, or the declarations of each name. An
+// another type, which counts, the scan having no types; a call and a method
+// value of LoadReaderKey (ADR 0024 M3b.11, §5), and not LoadNextReaderKey;
+// and none of a doc comment, a string literal, or the declarations of each
+// name. A site of LoadReaderKey no rule allows is told in its own words. An
 // exception that expires is stale once its site is not seen, and one that
-// stays never is: with nothing seen, the four that expire (readKindSource's
-// and roleSource.credential's until M3b.11, install's until M3b.14) are
-// stale, and with every site seen none is.
+// stays never is: with nothing seen, the one that expires (install's, until
+// M3b.14) is stale, and with every site seen none is.
 func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 	var expiring []string
 	every := map[[2]string]bool{}
@@ -934,8 +968,8 @@ func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 	for _, r := range staleInstallerKeyRules(map[[2]string]bool{}) {
 		stale = append(stale, r.watch+" in "+r.site)
 	}
-	if len(expiring) != 4 || !slices.Equal(stale, expiring) {
-		t.Errorf("with nothing seen the stale exceptions are %q; want the four that expire, %q", stale, expiring)
+	if len(expiring) != 1 || !slices.Equal(stale, expiring) {
+		t.Errorf("with nothing seen the stale exceptions are %q; want the one that expires, %q", stale, expiring)
 	}
 	if got := staleInstallerKeyRules(every); len(got) != 0 {
 		t.Errorf("with every site seen %d exceptions are stale; want none", len(got))
@@ -964,6 +998,10 @@ func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 		"ServiceAccountKey's declaration":         {"type T struct{ ServiceAccountKey string }\n", nil},
 		"a parameter named loadInstallerKey":      {"func f(loadInstallerKey func()) {}\n", nil},
 		"another package's name for the same key": {"func f(x T) { _ = x.CheckServiceAccountKey; _ = ErrNoServiceAccountKey }\n", nil},
+		"a call of LoadReaderKey":                 {"func (c *readerGrantCommand) Run() { _, _ = c.dir.LoadReaderKey(n) }\n", []string{"LoadReaderKey in readerGrantCommand.Run"}},
+		"LoadReaderKey's method value":            {"func f(d config.Dir) { g := d.LoadReaderKey; _, _ = g(n) }\n", []string{"LoadReaderKey in f"}},
+		"LoadReaderKey's declaration":             {"func (Dir) LoadReaderKey(name string) ([]byte, error) { return nil, nil }\n", nil},
+		"the next reader key is not reader.key":   {"func f(d config.Dir) { _, _ = d.LoadNextReaderKey(n) }\n", nil},
 	} {
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, "planted.go", "package x\n"+c.src, parser.ParseComments|parser.SkipObjectResolution)
@@ -978,6 +1016,15 @@ func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 		want := slices.Sorted(slices.Values(c.want))
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: the scan finds %q; want %q", name, got, want)
+		}
+	}
+	for watch, want := range map[string]string{
+		watchReaderKey:       "only the reader's open and reader init's script read reader.key",
+		watchLoadCredentials: "only the role sources read the installer's key, and only install and the rehearsal write it",
+		watchKeyWritten:      "only the role sources read the installer's key, and only install and the rehearsal write it",
+	} {
+		if got := installerKeyBroken(watch); got != want {
+			t.Errorf("a site of %s no rule allows is told %q; want %q", watch, got, want)
 		}
 	}
 }
@@ -1082,9 +1129,8 @@ func TestTheDatasphereOpenScanSeesEveryForm(t *testing.T) {
 
 // Test 40: the step's texts, word for word, each written out here rather than
 // taken from the constant it pins, and each formatted message with its verbs
-// and arguments: the M3b.11 words of a storage read on the certificate route,
-// which storage.ErrCertificateRoute holds after "instance %q's" in lockstep;
-// storage cp's and secret set's refusals with no terminal and their
+// and arguments: storage.Open's refusal of a read with its reader on no
+// route farcast reads storage as (ADR 0024 M3b.11); storage cp's and secret set's refusals with no terminal and their
 // questions, both of which say a bucket missing at Google is created, and
 // secret set's that stdin may carry the value; what --force replaces; secret
 // set's refusal on a machine that holds no keyring; storage cp's refusals of
@@ -1124,11 +1170,7 @@ func TestTheDatasphereOpenScanSeesEveryForm(t *testing.T) {
 // exit 1, as it kinded the read refusal it replaces for such a bucket.
 func TestM3b10eTexts(t *testing.T) {
 	for _, row := range []struct{ name, got, want string }{
-		{"msgStorageReadFromM3b11", fmt.Sprintf(msgStorageReadFromM3b11, "atlas"),
-			`instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`},
-		{"storage.ErrCertificateRoute", storage.ErrCertificateRoute.Error(),
-			"Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read"},
-		{"the two in lockstep", fmt.Sprintf(msgStorageReadFromM3b11, "atlas"), `instance "atlas"'s ` + storage.ErrCertificateRoute.Error()},
+		{"storage.ErrReaderRoute", storage.ErrReaderRoute.Error(), "reader is on no route farcast reads storage as; nothing was read"},
 		{"msgStorageCpYes", msgStorageCpYes, "'farcast storage cp' needs a terminal to confirm an upload, or --yes"},
 		{"msgStorageCpQuestion", fmt.Sprintf(msgStorageCpQuestion, "2 file(s), 1.5 KiB", "prod:app/reports/", "prod"),
 			`Upload 2 file(s), 1.5 KiB to prod:app/reports/, as instance "prod"'s writer? Before the first upload its storage bucket is ensured, ` +
@@ -1244,9 +1286,14 @@ func TestM3b10eTexts(t *testing.T) {
 				"named <id>@<project>.iam.gserviceaccount.com, with its RSA private key, Google's token endpoint and Google's universe"},
 		{"writerYesUsage", writerYesUsage, "the writer's consent: skip the question, as a script does"},
 		{"storageReadUsage", storageReadUsage,
-			"It reads the instance's bucket with the installer's key in credentials.yaml,\n" +
-				"on an instance installed with a Google-made key; on the certificate route it\n" +
-				"is refused until M3b.11, from which it reads as the instance's reader."},
+			"It reads the bucket as the instance's reader, once 'farcast reader grant' has\n" +
+				"verified it and granted it the bucket: reader.key on the uploaded-key route,\n" +
+				"and on the certificate route this machine's reader certificate, exchanged at\n" +
+				"Google's STS, which may renew its leaf in this machine's identity store.\n" +
+				"Where no reader may read the bucket it is refused, naming what remains; with\n" +
+				"--yes it reads as the instance's writer instead: the installer's key in\n" +
+				"credentials.yaml on the Google-made-key route, this machine's writer\n" +
+				"certificate on the certificate route."},
 		{"storage.ErrNoTokens", storage.ErrNoTokens.Error(),
 			"storage: a session needs its role's token source, and none was given; farcast hands storage a role's token source, " +
 				"never a key's bytes, and never opens it as Application Default Credentials"},
@@ -1275,10 +1322,10 @@ func TestM3b10eTexts(t *testing.T) {
 	}
 
 	// release's wrap keeps the words and the kind of what it wraps (%w).
-	inner := refuse(errCredentialMissing, msgStorageReadFromM3b11, "atlas")
+	inner := refuse(errCredentialMissing, msgGoogleUploadedKey, "atlas")
 	wrapped := fmt.Errorf(msgReleaseNothingDeleted, "atlas", inner, "farcast-atlas")
-	const want = `release of "atlas" stopped before anything was deleted (instance "atlas"'s Google API reads of storage on the certificate route ` +
-		`are made as the reader from M3b.11; the installer's key was not read); cluster "farcast-atlas" was not deleted and may still be ` +
+	const want = `release of "atlas" stopped before anything was deleted (instance "atlas"'s Google API calls on the uploaded-key route ` +
+		`are not made before M3b.17; the installer's key was not read); cluster "farcast-atlas" was not deleted and may still be ` +
 		`running and billing; the instance is kept`
 	switch {
 	case wrapped.Error() != want:
@@ -1288,8 +1335,8 @@ func TestM3b10eTexts(t *testing.T) {
 	}
 	// And on a record an earlier release already marked deleting (L-3).
 	again := fmt.Errorf(msgReleaseNothingDeletedAgain, "atlas", inner, "farcast-atlas")
-	const wantAgain = `release of "atlas" stopped before this run deleted anything (instance "atlas"'s Google API reads of storage on the ` +
-		`certificate route are made as the reader from M3b.11; the installer's key was not read); an earlier release of it began, so ` +
+	const wantAgain = `release of "atlas" stopped before this run deleted anything (instance "atlas"'s Google API calls on the ` +
+		`uploaded-key route are not made before M3b.17; the installer's key was not read); an earlier release of it began, so ` +
 		`cluster "farcast-atlas" may already be deleted or may still be running and billing; the instance is kept`
 	switch {
 	case again.Error() != wantAgain:
@@ -1395,8 +1442,13 @@ func m3b10eUsages(c Command, path string, out map[string]string) {
 // "this machine's keyring, created then if it holds none, and the check"
 // come after the yes.
 func TestM3b10eUsageSaysWhoWritesAndWhen(t *testing.T) {
-	const read = "It reads the instance's bucket with the installer's key in credentials.yaml, on an instance installed with a " +
-		"Google-made key; on the certificate route it is refused until M3b.11, from which it reads as the instance's reader."
+	// ADR 0024 M3b.11: the reads are the reader's.
+	const read = "It reads the bucket as the instance's reader, once 'farcast reader grant' has verified it and granted it the " +
+		"bucket: reader.key on the uploaded-key route, and on the certificate route this machine's reader certificate, " +
+		"exchanged at Google's STS, which may renew its leaf in this machine's identity store. Where no reader may read " +
+		"the bucket it is refused, naming what remains; with --yes it reads as the instance's writer instead: the " +
+		"installer's key in credentials.yaml on the Google-made-key route, this machine's writer certificate on the " +
+		"certificate route."
 	usages := map[string]string{}
 	for _, c := range defaultRegistry().Commands() {
 		m3b10eUsages(c, c.Name(), usages)
@@ -1407,18 +1459,24 @@ func TestM3b10eUsageSaysWhoWritesAndWhen(t *testing.T) {
 		lines []string
 	}{
 		{"storage cp", "An upload writes to Google as the instance's writer, and only after its consent: the question in a terminal, " +
-			"which names how many files and bytes are uploaded and where, or --yes. With neither, an upload that has a file to send " +
-			"is refused before anything is opened, and with --output json it never asks, so such an upload needs --yes; an upload of " +
-			"an empty directory writes nothing and needs neither. Nothing is opened before the yes: the instance's " +
-			"bucket, created then if its record names none or it is missing, this machine's keyring, created then if it holds none " +
-			"and the record names no bucket that was created, and the check that a destination already exists all come after it. " +
-			"On a machine that holds no keyring for an instance whose bucket was created, an upload is refused before anything is " +
-			"opened, since a keyring made here would hide every object the bucket already holds: copy the instance's keyring here " +
-			"first with 'farcast storage key import'. The writer is the installer's key in " +
-			"credentials.yaml on an instance installed with a Google-made key, and, on the certificate route, this machine's writer " +
-			"certificate, exchanged only after the yes. A download needs no consent: it reads the bucket with the installer's key, " +
-			"and on the certificate route is refused until M3b.11, from which it reads as the instance's reader.",
-			[]string{"  -y, --yes             The writer's consent to an upload: skip the question, as a script does"}},
+			"which names how many files and bytes are uploaded and where, or --yes. With neither, an upload that has a file " +
+			"to send is refused before anything is opened, and with --output json it never asks, so such an upload needs " +
+			"--yes; an upload of an empty directory writes nothing and needs neither. Nothing is opened before the yes: the " +
+			"instance's bucket, created then if its record names none or it is missing, this machine's keyring, created " +
+			"then if it holds none and the record names no bucket that was created, and the check that a destination " +
+			"already exists all come after it. On a machine that holds no keyring for an instance whose bucket was created, " +
+			"an upload is refused before anything is opened, since a keyring made here would hide every object the bucket " +
+			"already holds: copy the instance's keyring here first with 'farcast storage key import'. The writer is the " +
+			"installer's key in credentials.yaml on an instance installed with a Google-made key, and, on the certificate " +
+			"route, this machine's writer certificate, exchanged only after the yes. A download needs no consent: it reads " +
+			"the bucket as the instance's reader, once 'farcast reader grant' has verified it and granted it the bucket: " +
+			"reader.key on the uploaded-key route, and on the certificate route this machine's reader certificate, " +
+			"exchanged at Google's STS, which may renew its leaf in this machine's identity store. Where no reader may read " +
+			"the bucket a download is refused, naming what remains; with --yes it reads as the instance's writer instead: " +
+			"the installer's key in credentials.yaml on the Google-made-key route, this machine's writer certificate on the " +
+			"certificate route.",
+			[]string{"  -y, --yes             The writer's consent to an upload: skip the question, as a script does;",
+				"                        a download reads as the writer where the reader may not read the bucket"}},
 		{"storage cp", "cp never overwrites silently, in either direction: the remote side has no undelete, and the local side " +
 			"is somebody's file. Objects stream, so size is not a consideration. An object whose download fails leaves its " +
 			"target as it was: each object is staged beside its target and renamed only once its last byte authenticates. The " +
@@ -1431,45 +1489,58 @@ func TestM3b10eUsageSaysWhoWritesAndWhen(t *testing.T) {
 			"writer. The writer is the installer's key in credentials.yaml on an instance installed with a Google-made key, and, on " +
 			"the certificate route, this machine's writer certificate, exchanged only after the yes.",
 			[]string{"  -y, --yes              The writer's consent: skip the question, as a script does"}},
-		{"storage rm", "Every rm that finds an object asks, one key's too: it lists what goes and you type the number of objects, " +
-			"or pass --yes. Before it asks it reads the bucket with the installer's key in credentials.yaml: each key in every key " +
-			"space that can hold it, and with -r every object under each prefix, the instance's own key space included, so an " +
-			"object written before an application's scope existed is listed and deleted too. A key that holds no object is named " +
-			"and skipped, and with nothing found rm says so and asks nothing. Without -r each operand must be a whole key: one " +
-			"that is not, a prefix ending in / among them, is refused before anything is read. With -r, rm is refused before it " +
-			"asks if anything under a prefix cannot be listed. The deletes are made as the instance's writer only after the " +
-			"answer, each in the key space that listed it, and nothing is deleted if the storage keyring changed in between. On " +
-			"the certificate route rm is refused at that read until M3b.11, from which the instance's reader makes it.",
+		{"storage rm", "Every rm that finds an object asks, one key's too: it lists what goes and you type the number of objects, or " +
+			"pass --yes. It reads each key in every key space that can hold it, and with -r every object under each prefix, " +
+			"the instance's own key space included, so an object written before an application's scope existed is listed " +
+			"and deleted too. A key that holds no object is named and skipped, and with nothing found rm says so and asks " +
+			"nothing. Without -r each operand must be a whole key: one that is not, a prefix ending in / among them, is " +
+			"refused before anything is read. With -r, rm is refused before it asks if anything under a prefix cannot be " +
+			"listed. With --yes it reads and deletes as the instance's writer, in one session. Otherwise, before it asks it " +
+			"reads the bucket as the instance's reader, where 'farcast reader grant' has verified it and granted it the " +
+			"bucket; where no reader may, the bucket is read as the writer only after a first question, then listed and " +
+			"counted. A machine that cannot open the writer is refused before anything is read. The deletes are made as the " +
+			"instance's writer only after the answer, each in the key space that listed it, and nothing is deleted if the " +
+			"storage keyring changed since the reader's listing.",
 			[]string{"  -y, --yes         Skip the confirmation (required when non-interactive and an object is found)"}},
-		{"secret rm", "Before it asks it reads whether the secret exists, with the installer's key in credentials.yaml; the delete " +
-			"is made as the instance's writer only after the name is typed or --yes. On the certificate route it is refused at that " +
-			"read until M3b.11, from which the instance's reader makes it.", nil},
-		{"storage key rekey", "The listing is read first, with the installer's key in credentials.yaml, and, with a keyholder " +
-			"deployed, the keyholder's check through FatLine; the rewrites are made as the instance's writer only after 'Proceed' or " +
-			"--yes, and --dry-run never opens the writer. With nothing to rewrite it asks nothing and opens no writer. On the " +
-			"certificate route rekey is refused at its listing until M3b.11, from which the instance's reader makes it.", nil},
-		{"release", "Provider, project and region come from the recorded instance — release takes no cloud flags, only the " +
-			"instance name. It destroys as the instance's writer, opened only after the retyped name or --yes: on an instance " +
-			"installed with a Google-made key the installer's key in credentials.yaml, whose presence is told by a stat before the " +
-			"question and which, with no bucket recorded, is read only after it; and on the certificate route this machine's writer " +
-			"certificate, exchanged only after the retyped name or --yes. A recorded bucket's object count is read before the " +
-			"question, with the installer's key, which is then read there; on the certificate route a recorded bucket is refused " +
-			"there until M3b.11, from which it is read as the reader where one is granted, and otherwise after the retype, as the writer.", nil},
-		{"storage ls", read, nil},
+		{"secret rm", "With --yes it checks that the secret exists and deletes it as the instance's writer, in one session. " +
+			"Otherwise, before it asks it reads whether the secret exists as the instance's reader, where 'farcast reader " +
+			"grant' has verified it and granted it the bucket; where no reader may, the name is typed first, and only then " +
+			"the writer checks that the secret exists and deletes it. A machine that cannot open the writer is refused " +
+			"before anything is read. The delete is made as the instance's writer only after the name is typed or --yes.", nil},
+		{"storage key rekey", "With --yes it lists and rewrites as the instance's writer, in one session. Otherwise the listing is read first " +
+			"as the instance's reader, where 'farcast reader grant' has verified it and granted it the bucket; where no " +
+			"reader may, the bucket is read as the writer only after a first question, then listed and counted before " +
+			"'Proceed'. With a keyholder deployed, its check is made through FatLine over the keyring that listed. A " +
+			"machine that cannot open the writer is refused before anything is read. The rewrites are made as the " +
+			"instance's writer only after 'Proceed' or --yes. --dry-run reads as the instance's reader alone and never " +
+			"opens the writer: with no reader that may read the bucket it is refused, --yes or not. With nothing to rewrite " +
+			"it asks nothing more.", nil},
+		{"release", "Provider, project and region come from the recorded instance — release takes no cloud flags, only the instance " +
+			"name. It destroys as the instance's writer, opened only after the retyped name or --yes: on an instance " +
+			"installed with a Google-made key the installer's key in credentials.yaml, whose presence is told by a stat " +
+			"before the question and which is read only after it; and on the certificate route this machine's writer " +
+			"certificate, exchanged only after the retyped name or --yes. With --yes, a recorded bucket's object count is " +
+			"read as the instance's writer before anything is deleted. Otherwise it is read before the question as the " +
+			"instance's reader, where 'farcast reader grant' has verified it and granted it the bucket; where no reader " +
+			"may, or the reader's count fails, it is read after the retyped name, as the writer, before anything is " +
+			"deleted, and the question says it was not counted.", nil},
+		{"storage ls", read, []string{"  -y, --yes      Read as the instance's writer where its reader may not read the bucket"}},
 		{"storage ls", "List the logical keys stored under a prefix, sorted. Under an application's prefix it lists that " +
 			"application's key space alone: an object the instance's own key space holds there, written before the application's " +
 			"scope existed, is listed from a prefix above the application's, and storage rm -r and storage cp -r of the prefix " +
 			"take it too.", nil},
-		{"storage usage", read, nil},
-		{"secret ls", read, nil},
+		{"storage usage", read, []string{"  -y, --yes   Read as the instance's writer where its reader may not read the bucket"}},
+		{"secret ls", read, []string{"  -y, --yes   Read as the instance's writer where its reader may not read the bucket"}},
 		{"storage", "ls, usage, cp and rm run on this machine against the recorded bucket, so they need no tunnel and no running " +
-			"cluster. Provider, project and region come from the recorded instance: there are no cloud flags and no --bucket. ls, " +
-			"usage, cp's downloads and rm's listing read the bucket with the installer's key in credentials.yaml on an instance " +
-			"installed with a Google-made key, and are refused on the certificate route until M3b.11; cp's uploads and rm's deletes " +
-			"are the instance's writer's, after each command's consent. deploy writes the keyholder into the running cluster; " +
-			"state, unseal and seal reach it through FatLine. key list, export and import manage this machine's keyring; key rotate " +
-			"and key pin write the in-cluster key pin as the instance's writer and reach the keyholder through FatLine; key rekey " +
-			"reads the bucket as rm reads it and rewrites it as the instance's writer.", nil},
+			"cluster. Provider, project and region come from the recorded instance: there are no cloud flags and no " +
+			"--bucket. ls, usage, cp's downloads and rm's listing read the bucket as the instance's reader, once 'farcast " +
+			"reader grant' has verified it and granted it the bucket; where no reader may read it, ls, usage and cp's " +
+			"downloads are refused, naming what remains, and with --yes read as the instance's writer instead, and rm reads " +
+			"as the writer only after its consent. cp's uploads and rm's deletes are the instance's writer's, after each " +
+			"command's consent. deploy writes the keyholder into the running cluster; state, unseal and seal reach it " +
+			"through FatLine. key list, export and import manage this machine's keyring; key rotate and key pin write the " +
+			"in-cluster key pin as the instance's writer and reach the keyholder through FatLine; key rekey reads the " +
+			"bucket as rm reads it and rewrites it as the instance's writer.", nil},
 	} {
 		usage, ok := usages[row.path]
 		if !ok {

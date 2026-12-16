@@ -21,8 +21,10 @@ import (
 // (ADR 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
 // deployer, and, since M2.8, of build and run, which read the push grant
 // with it (design §33, A33-22), and, since ADR 0024 M3b.10, of release,
-// which opens planck as the writer; the image builder of the deployer commands,
-// run and build; connect's dial of the carrier; the deployer's search for a
+// which opens planck as the writer, and since M3b.11 of reader grant, which
+// grants the reader its read of the registry and probes it; the image
+// builder of the deployer commands, run and build; connect's dial of the
+// carrier; the deployer's search for a
 // farcast checkout and its question to that checkout's Go, which runs `go
 // env` from PATH; the reader a plan reads the cluster as (openReaderDefault,
 // M2.6c), which run's plan reader wraps, lazily, since M2.6d, and build's
@@ -32,7 +34,8 @@ import (
 // tunnel (openKeyholderDefault, M2.6c), run's uses of the two adding no seam
 // (A28-11); and, since M2.8, storage deploy's opener of the bucket's IAM,
 // with the installer's key (openBucketGrantsDefault, design §33, A33-14),
-// and git-credential's writer (gitCredentialWriterDefault, A33-32), which
+// which reader grant opens too since ADR 0024 M3b.11, to grant the reader
+// its read of the bucket, and git-credential's writer (gitCredentialWriterDefault, A33-32), which
 // here opens the writer only for a record whose endpoint is a loopback test
 // server's, the cluster a test started, and refuses any other record before
 // it is opened. M2.7's eleventh, migrate's writer, went with migrate at ADR

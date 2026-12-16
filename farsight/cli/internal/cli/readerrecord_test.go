@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
@@ -419,7 +418,7 @@ func releasePrinted(t *testing.T, env *Env, dir config.Dir, mode string, out, er
 			t.Fatal(err)
 		}
 		var gate bytes.Buffer
-		if _, err := (&releaseCommand{}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &gate, meta, datasphere.Usage{}, nil, releaseReaderOf("prod", meta)); err != nil {
+		if _, err := (&releaseCommand{}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &gate, meta, releaseStorage{}, nil, releaseReaderOf("prod", meta)); err != nil {
 			t.Fatal(err)
 		}
 		return gate.String()

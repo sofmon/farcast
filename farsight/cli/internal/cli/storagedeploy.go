@@ -20,7 +20,6 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/fatline/identity"
-	"github.com/sofmon/farcast/planck"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	"github.com/sofmon/farcast/technocore/pricing"
 )
@@ -113,11 +112,13 @@ func openKeyholderPlanReader(r clusterRef) (keyholderPlanReader, error) {
 }
 
 // bucketGrants is the instance's bucket IAM as storage deploy reads and
-// changes it (A33-14): *storage.Grants, which proves the bucket's labels
-// before each call.
+// changes it (A33-14), and as 'farcast reader grant' grants the instance's
+// reader its read (EnsureMember, ADR 0024 M3b.11): *storage.Grants, which
+// proves the bucket's labels before each call.
 type bucketGrants interface {
 	State(ctx context.Context, bucket string, roles []string, member, shared string) (state, sharedState datasphere.GrantState, sharedRoles []string, err error)
 	Ensure(ctx context.Context, bucket string, roles []string, member, shared string) (bool, error)
+	EnsureMember(ctx context.Context, bucket string, roles []string, member string) (bool, error)
 }
 
 // ensureStorageDefault is what storage deploy mints the instance's storage
@@ -221,11 +222,19 @@ does not survive every node being replaced at once.
 It reads the key pin, decides the pin it writes and the image, and checks
 the instance's mTLS material before it asks anything with a reader route,
 and after the yes on an instance with none (install's record): it reads the
-keyholder's ServiceAccount farcast-system/datasphered, and, with the
-installer's key in every mode, the instance's recorded registry, the
-project's number, and the bucket's labels and IAM policy. It creates the
-bucket and keyring, ensures the registry, pushes and builds only once the
-deploy is confirmed, the ensure and the pushes as the writer. On an
+keyholder's ServiceAccount farcast-system/datasphered, the instance's
+recorded registry, and the bucket's labels and IAM policy. It reads the
+registry and the bucket as the instance's reader, once 'farcast reader
+grant' has verified it and granted it them; where no reader may read one,
+the plan reads nothing there: a recorded build is kept as recorded and the
+image this farcast carries is pushed, which the writer looks up after the
+yes, and the bucket grant's state is unknown. --yes, and the yes on an
+instance with no reader route, read them as the writer. The project's
+number is the record's; on a record that holds none the grant's commands
+read it into PROJNUM. The deploy grants the reader nothing: once it has
+created the bucket, 'farcast reader grant' grants the reader that bucket.
+It creates the bucket and keyring, ensures the registry, pushes and builds
+only once the deploy is confirmed, the ensure and the pushes as the writer. On an
 instance that records no registry, its plan names one to be created:
 nothing is looked up, the image is pushed or built, and the registry is
 created only once the deploy is confirmed, in every run, after the bucket,
@@ -261,19 +270,19 @@ whether it is applied, the key pin it writes, each document it would apply,
 and what it would print, with the plan's digest. It reads the pin, the
 cluster and the keyholder's ServiceAccount as the instance's reader, which
 'farcast reader grant' must have verified read-only (there is no fallback
-to the installer's account), and the registry, the project's number and the
-bucket's labels and IAM policy with the installer's key; it opens no
-writer, and no private key. A keyring behind the pin is a block: the plan
-says so, and its --confirm refuses it. So is --grant-bucket where the
-stored credential may not read the bucket's IAM policy.
+to the installer's account), and the registry and the bucket's labels and
+IAM policy as that reader too, where it has granted it them, and nothing
+there otherwise; it opens no writer, and no private key. A keyring behind
+the pin is a block: the plan says so, and its --confirm refuses it. So is
+--grant-bucket on a record that holds no project number, which cannot name
+the keyholder's principal. A bucket policy the reader may not read is no
+block: the plan states it unknown, and the writer's grant reads the policy
+again before it writes.
 With the reader on the certificate route (ADR 0024), its token is an mTLS
 exchange at Google's STS presenting the reader's leaf certificate, then
 IAM Credentials' generateAccessToken, before the API server; opening the
 reader's keys may renew its leaf in this machine's identity store, which
-changes nothing in the cloud or the cluster. Unless the writer is on the
-Google-made-key route, the plan's reads with the installer's key are
-refused, having read the cluster; with the writer on the certificate
-route, until M3b.11, where the reader makes them.
+changes nothing in the cloud or the cluster.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since.
@@ -322,9 +331,10 @@ const (
 		"confirm it in a terminal, or review 'farcast storage deploy %s --plan --grant-bucket' and pass --confirm <digest>"
 	// msgGrantBucketTerminal is its refusal with no terminal and no answer.
 	msgGrantBucketTerminal = "--grant-bucket needs a terminal to confirm" + consentSuffix
-	// msgBucketGrantUnreadable is the block of --grant-bucket where the
-	// stored credential may not read the bucket's policy: the bucket.
-	msgBucketGrantUnreadable = "the stored credential may not read gs://%s's IAM policy, so --grant-bucket cannot apply the keyholder's grant; " +
+	// msgBucketGrantNoNumber is the block of --grant-bucket on a record that
+	// holds no project number (ADR 0024 M3b.11, E7, E8), which cannot name
+	// the keyholder's principal: the instance.
+	msgBucketGrantNoNumber = "instance %q's record holds no project number, so --grant-bucket cannot name the keyholder's principal; " +
 		"plan without --grant-bucket and run the printed commands"
 	// msgBucketGrantIncapable is its block where the providers cannot read
 	// or change a bucket's IAM at all.
@@ -351,10 +361,13 @@ const (
 	// read and the one bound; the clause of what was written follows.
 	msgServiceAccountReplaced = "the ServiceAccount %s/%s was replaced since the plan was made (its uid is %s, not %s); "
 	// msgGrantQuestion is the terminal's question when the grant adds the
-	// uid principal: the bucket, the principal, and msgGrantQuestionShared
-	// or nothing.
-	msgGrantQuestion       = "Grant roles/storage.objectAdmin and roles/storage.legacyBucketReader on %s to %s%s?"
-	msgGrantQuestionShared = ", and remove them from %s, which every FarCast instance in project %q shares"
+	// uid principal: the bucket, the principal, and msgGrantQuestionShared,
+	// msgGrantQuestionSharedUnknown or nothing. msgGrantQuestionSharedUnknown
+	// names the removal where the plan could not read the policy: the write
+	// removes the shared principal if the bucket grants it the roles.
+	msgGrantQuestion              = "Grant roles/storage.objectAdmin and roles/storage.legacyBucketReader on %s to %s%s?"
+	msgGrantQuestionShared        = ", and remove them from %s, which every FarCast instance in project %q shares"
+	msgGrantQuestionSharedUnknown = ", and remove them from %s, which every FarCast instance in project %q shares, if it holds them"
 	// msgGrantQuestionRemove is its question when the grant only removes the
 	// shared principal: the bucket, the shared principal, the project.
 	msgGrantQuestionRemove = "Remove roles/storage.objectAdmin and roles/storage.legacyBucketReader on %s from %s, which every FarCast instance in project %q shares? " +
@@ -447,17 +460,18 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	//
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
-	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googlePlanRefused; on the certificate route until
-	// M3b.11, whose reads are the reader's): no question is asked that its
-	// yes could not carry out. Storage's own calls go through role tokens
-	// since M3b.10: the bucket's labels and IAM policy are the plan's
-	// reads (storagePlanSource), and the mint and the grant are the
-	// writer's, after the consent.
-	// --plan and --confirm meet the same refusal at the plan's Google reads,
-	// having read the cluster as the reader.
+	// anything opened, where the record's writer may not make the command's
+	// Google calls (googleWriterRefused; since ADR 0024 M3b.11 the
+	// certificate route passes it): no question is asked that its yes could
+	// not carry out. Storage's own calls go through role tokens since
+	// M3b.10: the bucket's labels and IAM policy are the plan's reads, the
+	// reader's before consent and the writer's after it (planGoogleFor,
+	// M3b.11), and the mint and the grant are the writer's, after the
+	// consent. --plan reads Google as the reader, or reads nothing there,
+	// and --confirm meets the writer's own refusal where it opens, after
+	// the comparison.
 	if !planAnswer(mode) {
-		if err := googlePlanRefused(name, meta); err != nil {
+		if err := googleWriterRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -505,8 +519,20 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 
 	// No plan ensures a registry (ADR 0024 M3b.9): a record that names none
 	// is planned with one to be created, which the ensure after consent
-	// creates (deploy), in every mode.
-	p, b, err := c.plan(ctx, env, meta, rd, as)
+	// creates (deploy), in every mode. Who makes the plan's Google reads of
+	// the registry and of the bucket (ADR 0024 M3b.11): the writer, with
+	// the run's consent, where it reads the cluster (--yes, and the summary
+	// path after its yes); otherwise the reader, where it may read each, or
+	// nobody (planGoogleFor).
+	g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
+	if err != nil {
+		return err
+	}
+	gb, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceBucket)
+	if err != nil {
+		return err
+	}
+	p, b, err := c.plan(ctx, env, meta, rd, as, g, gb)
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
@@ -874,6 +900,12 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	}
 	written = append(written, "the keyholder was recorded as deployed")
 
+	// The keyholder serves the bucket now, and its reader may not read it
+	// until 'farcast reader grant' grants it (ADR 0024 M3b.11, E3): this
+	// deploy grants the reader nothing at Google, and says so, on stderr,
+	// naming no email, where a verified reader is not recorded on it.
+	noteReaderBucketGrant(env, meta)
+
 	// Before the workload exists, not after: a replica that starts without
 	// this grant crash-loops, and an operator reading the fix underneath a
 	// deploy that has already failed is the wrong order. On stderr so it
@@ -957,8 +989,8 @@ func (c *storageDeployCommand) applyBucketGrant(ctx context.Context, env *Env, m
 		return false, withKind(kindInternal, fmt.Errorf("whether gs://%s's new IAM policy took effect is not known (%w); "+
 			"'farcast storage deploy %s --plan' reads it, and the printed commands finish the grant if it did not; %s", bucket, err, meta.Name, sent))
 	case errors.Is(err, datasphere.ErrPermissionDenied):
-		return false, withKind(kindForbidden, fmt.Errorf("the stored credential may not change gs://%s's IAM policy (%w); run the printed commands instead; %s",
-			bucket, err, clause))
+		return false, withKind(kindForbidden, fmt.Errorf("instance %q's writer may not change gs://%s's IAM policy (%w); run the printed commands instead; %s",
+			meta.Name, bucket, err, clause))
 	case errors.Is(err, datasphere.ErrPolicyRejected):
 		return false, withKind(kindInternal, fmt.Errorf("Google refused the new IAM policy of gs://%s (%w); its policy is unchanged; run the printed commands, or report it; %s",
 			bucket, err, clause))
@@ -1152,12 +1184,14 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // keyholder's ServiceAccount through rd (its uid, or the placeholder when it
 // does not exist), checks the instance's mTLS material, reading the CA
 // certificate alone (decideIdentity), reads the registry the record names
-// with the installer's key (planRegistry), or plans one to be created on a
-// record that names none (ADR 0024 M3b.9), decides the keyholder's image
-// (decideImage), and reads the bucket grant with the installer's key
-// (readBucketGrant): the project's number and, with a bucket recorded, the
-// bucket's labels and IAM policy. --grant-bucket where that policy cannot be
-// read, or where the providers cannot change it, is a block.
+// as g says (planRegistry; ADR 0024 M3b.11: the reader's before consent,
+// the writer's after it, or nothing, unread), or plans one to be created on
+// a record that names none (ADR 0024 M3b.9), decides the keyholder's image
+// (decideImage), and reads the bucket grant as gb says (readBucketGrant):
+// with a bucket recorded, the bucket's labels and IAM policy, the
+// principals named by the record's project number. --grant-bucket on a
+// record that holds no number, or where the providers cannot change a
+// bucket's IAM, is a block; a policy unknown to the plan is not (E7).
 //
 // Its facts are, in the order the command writes: the cost; the image; the
 // registry's cloud facts, and the bucket a first deploy creates; the mints,
@@ -1168,11 +1202,12 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // rendered over the image it names, the placeholder leaf and, on a first
 // deploy, the placeholder bucket; and its notices, the bucket grant's among
 // them, and the registry's own when it is to be created
-// (msgRegistryToCreate).
+// (msgRegistryToCreate) or unread (msgRegistryUnread).
 //
 // It reads no terminal and writes nothing: no plan ensures a registry (ADR
 // 0024 M3b.9).
-func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity) (preparedStorageDeploy, plan.Bound, error) {
+func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity,
+	g, gb planGoogle) (preparedStorageDeploy, plan.Bound, error) {
 	name := meta.Name
 	var p preparedStorageDeploy
 	if meta.Keyholder != nil {
@@ -1250,13 +1285,13 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	if p.identity, err = decideIdentity(env, name, true); err != nil {
 		return p, plan.Bound{}, err
 	}
-	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta); err != nil {
+	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta, g); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.image, err = c.deployer.decideImage(ctx, env, p.reg, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	p.registryNotice = p.reg.toCreateNotice(meta)
+	p.registryNotice = p.reg.registryNotice(meta)
 
 	// What the keyholder serves: the record's storage, or on a first deploy
 	// what the mint will record — the provider for the instance's cloud, in
@@ -1270,16 +1305,22 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 		p.bucket, p.provider, p.location = meta.Storage.Bucket, meta.Storage.Provider, meta.Storage.Location
 	}
 
-	if p.grant, err = c.readBucketGrant(ctx, env, meta, p, accountUID); err != nil {
+	if p.grant, err = c.readBucketGrant(ctx, env, meta, p, accountUID, gb); err != nil {
 		return p, plan.Bound{}, err
 	}
+	// --grant-bucket's blocks (ADR 0024 M3b.11, E7), in this order: a
+	// record that holds no project number, whose principals readBucketGrant
+	// left "" (and capable false), then providers that cannot change a
+	// bucket's IAM. A state the plan could not read is no block: the
+	// digest binds the grant and both principals, and the writer's Ensure
+	// reads the policy again, etag-conditioned, before it writes.
 	if p.grant.fact.Apply {
 		switch {
+		case p.grant.fact.Principal == "" || p.grant.fact.SharedPrincipal == "":
+			b.Blocked = []plan.Block{blockOf(withKind(kindInternal, fmt.Errorf(msgBucketGrantNoNumber, name)))}
+			return p, b, nil
 		case !p.grant.capable:
 			b.Blocked = []plan.Block{blockOf(withKind(kindInternal, errors.New(msgBucketGrantIncapable)))}
-			return p, b, nil
-		case p.grant.fact.State == plan.GrantUnknown || p.grant.fact.Shared == plan.GrantUnknown:
-			b.Blocked = []plan.Block{blockOf(withKind(kindForbidden, fmt.Errorf(msgBucketGrantUnreadable, p.bucket)))}
 			return p, b, nil
 		}
 	}
@@ -1347,24 +1388,32 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 }
 
 // readBucketGrant is the plan's read of the keyholder's bucket grant
-// (A33-25 steps 3 to 5), as the installer's key, in every mode. uid is
-// datasphered's as the plan read it, "" when the account does not exist and
-// the grant names the uid placeholder (A33-19).
+// (A33-25 steps 3 to 5), as gb says who reads the bucket (ADR 0024 M3b.11,
+// planGoogleFor): the reader's before consent, the writer's after it, or
+// nobody (unread). uid is datasphered's as the plan read it, "" when the
+// account does not exist and the grant names the uid placeholder (A33-19).
 //
-// Without planck.GrantReader the project's number is not known: both
-// principals are "", both states unknown, and nothing is read (MS-6).
-// Otherwise it reads the number, makes the two principals (A33-10), and:
+// The project's number is the record's (recordedProjectNumber, E8). With
+// none, it returns at once: both principals "", both states unknown, not
+// capable, and nothing opened or read (MS-6), on a first deploy and on a
+// recorded bucket alike, in every mode. Otherwise it makes the two
+// principals (A33-10), and:
 //   - on a first deploy, reads no policy, the bucket not existing: both
-//     states are missing; with --grant-bucket it opens the bucket IAM, which
-//     sends nothing, only to know that it can be changed;
-//   - with a bucket recorded, opens the bucket IAM and reads its policy
-//     once, the bucket's labels proved first, whether or not the account
-//     exists, so the shared principal is known. With the placeholder no
-//     binding can hold the principal, and its state is missing: the match
-//     is local, and nothing about the placeholder is sent. A provider
-//     without bucket IAM is unknown for both, with no read; a 403 is
-//     unknown for both.
-func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata, p preparedStorageDeploy, uid string) (bucketGrant, error) {
+//     states are missing; with --grant-bucket it opens the bucket IAM as gb's
+//     source, which sends nothing, only to know that it can be changed, and
+//     where gb is unread takes it as capable, the writer's Ensure refusing a
+//     provider without bucket IAM after consent;
+//   - with a bucket recorded and gb unread, reads nothing: both states
+//     unknown, and capable as above;
+//   - with a bucket recorded, opens the bucket IAM as gb's source and reads
+//     its policy once, the bucket's labels proved first, whether or not the
+//     account exists, so the shared principal is known. With the
+//     placeholder no binding can hold the principal, and its state is
+//     missing: the match is local, and nothing about the placeholder is
+//     sent. A provider without bucket IAM is unknown for both, with no
+//     read; a 403 is unknown for both.
+func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata, p preparedStorageDeploy, uid string,
+	gb planGoogle) (bucketGrant, error) {
 	g := bucketGrant{
 		instance: meta.Name, project: meta.Project, uid: uid,
 		fact: plan.GrantFact{
@@ -1372,13 +1421,12 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 			Roles: slices.Clone(bucketRoles), State: plan.GrantUnknown, Shared: plan.GrantUnknown, Apply: c.grantBucket,
 		},
 	}
-	reader, ok := p.reg.provider.(planck.GrantReader)
-	if !ok {
-		return g, nil
-	}
-	number, err := reader.ProjectNumber(ctx)
+	number, err := recordedProjectNumber(meta)
 	if err != nil {
-		return bucketGrant{}, fmt.Errorf("read the number of project %q with instance %q's installer key: %w", meta.Project, meta.Name, err)
+		return bucketGrant{}, err
+	}
+	if number == 0 {
+		return g, nil
 	}
 	g.number = number
 	principalUID := uid
@@ -1393,10 +1441,10 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 	}
 	if p.mintsStorage {
 		g.fact.State, g.fact.Shared, g.capable = plan.GrantMissing, plan.GrantMissing, true
-		if !g.fact.Apply {
+		if !g.fact.Apply || gb.unread() {
 			return g, nil
 		}
-		src, err := storagePlanSource(env.ConfigDir, meta)
+		src, err := gb.storageSource(env.ConfigDir, meta)
 		if err != nil {
 			return bucketGrant{}, err
 		}
@@ -1409,7 +1457,11 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 		}
 		return g, nil
 	}
-	src, err := storagePlanSource(env.ConfigDir, meta)
+	if gb.unread() {
+		g.capable = true
+		return g, nil
+	}
+	src, err := gb.storageSource(env.ConfigDir, meta)
 	if err != nil {
 		return bucketGrant{}, err
 	}
@@ -1426,7 +1478,7 @@ func (c *storageDeployCommand) readBucketGrant(ctx context.Context, env *Env, me
 	case errors.Is(err, storage.ErrBucketUnproven):
 		return bucketGrant{}, err
 	case err != nil:
-		return bucketGrant{}, fmt.Errorf("read the IAM policy of gs://%s with instance %q's installer key: %w", p.bucket, meta.Name, err)
+		return bucketGrant{}, fmt.Errorf("read the IAM policy of gs://%s as instance %q's %s: %w", p.bucket, meta.Name, gb.identity(), err)
 	}
 	g.fact.State, g.fact.Shared, g.sharedRoles = string(state), string(shared), sharedRoles
 	if g.pending() && state != datasphere.GrantUnknown {
@@ -1606,7 +1658,8 @@ var bucketNameShape = regexp.MustCompile(`^farcast-[a-z0-9-]{1,55}$`)
 type bucketGrant struct {
 	fact plan.GrantFact
 	// instance and project are the record's, the project checked; number is
-	// the project's, 0 when the provider states none.
+	// the project's, as the record holds it, 0 when it holds none (ADR 0024
+	// M3b.11, recordedProjectNumber).
 	instance, project string
 	number            int64
 	// uid is datasphered's uid as the plan read it, "" when the account did
@@ -1617,9 +1670,10 @@ type bucketGrant struct {
 	// lines' roles (A33-11, A33-15).
 	sharedRoles []string
 	// capable says the providers can read and change a bucket's IAM: the
-	// compute provider states the project's number, and the storage provider
-	// has bucket IAM (or, on a first deploy without --grant-bucket, was not
-	// asked).
+	// record holds the project's number, and the storage provider has bucket
+	// IAM (or, on a first deploy without --grant-bucket, was not asked, or,
+	// where the plan reads nothing of the bucket, is taken to have it, the
+	// writer's grant refusing a provider without it after consent).
 	capable bool
 }
 
@@ -1698,10 +1752,15 @@ func (g bucketGrant) printed(bucket, uid string) (string, error) {
 }
 
 // question is the terminal's question before --grant-bucket writes the
-// policy (A33-24): the bucket, the uid principal (or the account, before it
-// exists) and, when the bucket still grants it, the shared principal it
-// removes; or, when the uid principal holds both roles already, the removal
-// alone.
+// policy (A33-24), naming every change the one write may make (the Ensure
+// is handed the shared principal whatever the plan read): the bucket, the
+// uid principal (or the account, before it exists) and the shared
+// principal's removal, when the plan read that the bucket still grants it,
+// or, when the plan could not read the policy (both states unknown, E7),
+// its removal if it holds the roles; or, when the uid principal holds both
+// roles already, the removal alone. The policy is written with the uid
+// principal's state present only when the shared principal's is present
+// too (writes), so that removal is never asked of a state unknown.
 func (g bucketGrant) question(first bool) string {
 	bucket := bucketShown(strings.TrimPrefix(g.fact.Target, "gs://"), first)
 	if g.fact.State == plan.GrantPresent {
@@ -1712,8 +1771,11 @@ func (g bucketGrant) question(first bool) string {
 		principal = msgGrantPendingPrincipal
 	}
 	shared := ""
-	if g.fact.Shared == plan.GrantPresent {
+	switch g.fact.Shared {
+	case plan.GrantPresent:
 		shared = fmt.Sprintf(msgGrantQuestionShared, g.fact.SharedPrincipal, g.project)
+	case plan.GrantUnknown:
+		shared = fmt.Sprintf(msgGrantQuestionSharedUnknown, g.fact.SharedPrincipal, g.project)
 	}
 	return fmt.Sprintf(msgGrantQuestion, bucket, principal, shared)
 }

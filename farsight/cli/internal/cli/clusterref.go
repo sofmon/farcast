@@ -93,25 +93,19 @@ func recordNamed(meta *config.InstanceMetadata, name string) error {
 // refuses, so a mirroring run has sent nothing by either); and before
 // anything is sent in release and the storage commands.
 // msgInstallerKeyNone is reached only with the writer on the
-// Google-made-key route: googleAPIRefused refuses every other first.
+// Google-made-key route: googleWriterRefused refuses every other route but
+// the certificate route first.
 //
-// Since ADR 0024 M3b.9 the certificate route's refusal of Google is two
-// texts, and neither says anything of what was sent either: a plan's
-// refusal may follow the reader's exchange, and the other keeps its shape.
-// msgGooglePlanFromM3b11 is the plans' Google reads'
-// (googlePlanRefused): the registry's lookups, the project's number and the
-// IAM policies a plan reads, made as the reader from M3b.11. Since M3b.10
-// the other is msgStorageReadFromM3b11, storage's reads made before any
-// consent (googleAPIRefused, through sourceStorageRead), made as the reader
-// from M3b.11, which storage.ErrCertificateRoute says word for word;
-// storage's and secrets' writes, and release's calls, are the writer's
-// there (googleWriterRefused).
+// Since ADR 0024 M3b.11 a plan's Google reads and storage's reads made
+// before any consent are the reader's (sourcePlan, sourceStorageRead,
+// readerOpens), whatever the writer's route, and the same reads after
+// consent, storage's and secrets' writes, and release's calls, are the
+// writer's, on the Google-made-key or the certificate route
+// (googleWriterRefused).
 const (
-	msgNoIdentityRoute      = "instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported"
-	msgIdentityRefused      = "instance %q's record of its identity is refused (%v)"
-	msgGooglePlanFromM3b11  = "instance %q's Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read"
-	msgStorageReadFromM3b11 = "instance %q's Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read"
-	msgInstallerKeyNone     = "instance %q's record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), " +
+	msgNoIdentityRoute  = "instance %q's record names no identity route; a farcast before M3b.7 wrote it, and that is not supported"
+	msgIdentityRefused  = "instance %q's record of its identity is refused (%v)"
+	msgInstallerKeyNone = "instance %q's record names a Google-made key for its writer, and credentials.yaml holds none (a blank key, Application Default Credentials), " +
 		"which farcast does not use"
 	msgGoogleUploadedKey  = "instance %q's Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read"
 	msgGooglePublicKey    = "instance %q's Google API calls on the public-key route are not made before M3b.18; the installer's key was not read"
@@ -150,31 +144,33 @@ func identityRecordRefused(name string, err error) error {
 	return refuse(errCredentialMissing, msgIdentityRefused, name, err)
 }
 
-// googleAPIRefused refuses a call to Google's APIs the installer's key
-// would make (ADR 0024 M3b.7) unless the record names this machine's writer
-// on the Google-made-key route; every other is refused, kind
-// credential_missing, before credentials.yaml is read:
-//   - the certificate route (msgStorageReadFromM3b11, since M3b.10):
-//     storage's reads made before any consent are made as the reader from
-//     M3b.11 (design D5). Storage's writes, release's calls, and the
-//     registry's and planck's writes are the writer's there
-//     (googleWriterRefused), and the plans' Google reads are refused in
-//     their own words until M3b.11 (googlePlanRefused);
+// googleWriterRefused refuses the writer's Google calls (ADR 0024 M3b.7,
+// M3b.9; sourceWriter) unless the record names this machine's writer on the
+// Google-made-key route, whose installer's key makes them, or, since
+// M3b.11, the certificate route, whose federated writer makes them, each
+// after the command's consent: the registry ensure, its pull grant and the
+// push token; since M3b.10 storage's writes, the bucket grant's write and
+// release's calls; and since M3b.11 a plan's Google reads made after
+// consent, under --yes and on the summary path (planGoogleFor). Every other
+// route is refused, kind credential_missing, from the record alone, before
+// credentials.yaml is read:
 //   - the uploaded-key route, which opens from M3b.17, and the public-key
 //     route, from M3b.18;
 //   - none, or no writer entry: this machine's record names no writer;
 //   - any other route, which CheckedIdentity leaves no record naming.
 //
-// Since M3b.10 its one direct caller is the storage read's gate
-// (sourceStorageRead's refused), beside googlePlanRefused and
-// googleWriterRefused, which give its words on every route they refuse but
-// the certificate route; release refuses through googleWriterRefused.
-func googleAPIRefused(name string, meta *config.InstanceMetadata) error {
+// The call is a Google one, so its words are Google's, not the writer's
+// cluster texts (writerRouteRefused). It is also the top-of-Run check of
+// the commands whose plans read Google (kernel deploy, storage deploy,
+// build, run, connect's first deploy and resume, and redeploy), for every
+// run but --plan and --confirm, so no question is asked that its yes could
+// not carry out; --confirm meets the writer's own refusal where the writer
+// opens, after the comparison (writerRouteRefused). A plan's reads before
+// consent are the reader's, and never meet it (ADR 0024 M3b.11, E6).
+func googleWriterRefused(name string, meta *config.InstanceMetadata) error {
 	switch route := routeOf(meta, config.RoleWriter); route {
-	case config.RouteGoogleMadeKey:
+	case config.RouteGoogleMadeKey, config.RouteCertificate:
 		return nil
-	case config.RouteCertificate:
-		return refuse(errCredentialMissing, msgStorageReadFromM3b11, name)
 	case config.RouteUploadedKey:
 		return refuse(errCredentialMissing, msgGoogleUploadedKey, name)
 	case config.RoutePublicKey:
@@ -184,38 +180,6 @@ func googleAPIRefused(name string, meta *config.InstanceMetadata) error {
 	default:
 		return refuse(errCredentialMissing, msgGoogleRouteNotMade, name, route)
 	}
-}
-
-// googlePlanRefused refuses a plan's Google reads (ADR 0024 M3b.9, design
-// D5; sourcePlan) unless the record names this machine's writer on the
-// Google-made-key route, whose installer's key makes them until M3b.11: on
-// the certificate route in msgGooglePlanFromM3b11's words, the reader's
-// from M3b.11, and on every other route in googleAPIRefused's, kind
-// credential_missing, before credentials.yaml is read. It is also the
-// top-of-Run check of the commands whose plans read Google (kernel deploy,
-// storage deploy, build, run, connect's first deploy and resume, and
-// redeploy), so no question is asked that its yes could not carry out.
-func googlePlanRefused(name string, meta *config.InstanceMetadata) error {
-	if routeOf(meta, config.RoleWriter) == config.RouteCertificate {
-		return refuse(errCredentialMissing, msgGooglePlanFromM3b11, name)
-	}
-	return googleAPIRefused(name, meta)
-}
-
-// googleWriterRefused refuses the writer's Google calls (ADR 0024 M3b.9;
-// sourceWriter): the registry ensure, its pull grant and the push token,
-// and, since M3b.10, storage's writes and the bucket grant's write,
-// made on the Google-made-key route with the installer's key and on the
-// certificate route as the federated writer, after the command's consent.
-// Every other route is refused in googleAPIRefused's words, kind
-// credential_missing, from the record alone: the call is a Google one, so
-// its words are Google's, not the writer's cluster texts
-// (writerRouteRefused).
-func googleWriterRefused(name string, meta *config.InstanceMetadata) error {
-	if routeOf(meta, config.RoleWriter) == config.RouteCertificate {
-		return nil
-	}
-	return googleAPIRefused(name, meta)
 }
 
 // openCluster is the one place an instance's cluster client is built (ADR
@@ -398,8 +362,10 @@ func writerCredential(r clusterRef) (kube.Credential, error) {
 
 // loadInstallerKey reads the installer's service-account key from the
 // instance's credentials.yaml, for the writer on fallback 3
-// (installerKeyCredential) and for what a command reads from Google with it
-// (ADR 0023 M2.6, A23-24), so the two refuse with one text. That file holds
+// (installerKeyCredential), its one caller since ADR 0024 M3b.11, whose
+// plans and storage reads read Google as the instance's reader before
+// consent; what a command read from Google with the key until then (ADR
+// 0023 M2.6, A23-24) was refused in the same texts. That file holds
 // the private key and nothing else of note, so no refusal quotes it: a file
 // that does not parse is named by config.ParseFault's fault and position,
 // never by the YAML library's text, which can echo the source lines. A

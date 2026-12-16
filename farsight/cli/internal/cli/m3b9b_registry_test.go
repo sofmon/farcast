@@ -12,6 +12,8 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/planck"
@@ -292,9 +294,9 @@ func m3b9bImagesUnder(t *testing.T, what string, run m3b9bRun, prefix string) {
 // the keyholder's image, and SystemImages' entry where there is one) are
 // under that prefix: never the planned location and name, which is no
 // image reference. --confirm's recomputed plan has the digest --plan
-// printed. The plan's reads open the plan's role source, and the ensure and
-// the pushes a second provider, the writer's, with the consent the
-// command's writer opened with (decision 2).
+// printed. Since ADR 0024 M3b.11 the plan opens no provider for a registry
+// to be created (departure 8), and the ensure and the pushes open one, the
+// writer's, with the consent the command's writer opened with (decision 2).
 func TestM3b9bTheUnregisteredPlanIsCarriedOutUnderTheEnsuredRegistry(t *testing.T) {
 	for _, d := range m3b9bDeployers(t) {
 		for _, row := range []struct {
@@ -321,7 +323,7 @@ func TestM3b9bTheUnregisteredPlanIsCarriedOutUnderTheEnsuredRegistry(t *testing.
 				if row.answer == "--confirm" {
 					consent = devicekey.ConsentConfirmed
 				}
-				if want := []m3b9aOpen{{sourcePlan, 0}, {sourceWriter, consent}}; !slices.Equal(run.opens, want) {
+				if want := []m3b9aOpen{{sourceWriter, consent}}; !slices.Equal(run.opens, want) {
 					t.Errorf("%s opened the provider as %v; want %v", what, run.opens, want)
 				}
 				if len(run.fp.ensured) != 1 || registryPrefix(run.meta) != m3b9bMade.Prefix {
@@ -383,7 +385,7 @@ func TestM3b9bANamedImageOnAnUnregisteredRecordIsDeployedAsGivenAndTheRegistryEn
 				if run.err != nil {
 					t.Fatalf("%s with no registry recorded = %s\n%s", what, m3b9dSaid(run.err), printable(run.stderr))
 				}
-				if want := []m3b9aOpen{{sourcePlan, 0}, {sourceWriter, consent}}; !slices.Equal(run.opens, want) {
+				if want := []m3b9aOpen{{sourceWriter, consent}}; !slices.Equal(run.opens, want) {
 					t.Errorf("%s opened the provider as %v; want %v", what, run.opens, want)
 				}
 				if len(run.fp.ensured) != 1 || registryPrefix(run.meta) != m3b9bMade.Prefix {
@@ -590,31 +592,35 @@ func TestM3b9bTheBreakGlassNeedsARecordedRegistry(t *testing.T) {
 				t.Errorf("%s recorded deployed=%t, image %q and registry %q", d.name, after.FatLineDeployed, deployedImage(after), registryPrefix(after))
 			}
 		})
-		t.Run(d.name+", the plan's source refused", func(t *testing.T) {
+		// Since ADR 0024 M3b.11 a plan reads nothing for a registry to be
+		// created (departure 8), so no read of it can fail into the
+		// break-glass path: with no installer's key here, the plan is made,
+		// and the registry is ensured after consent, as the writer.
+		t.Run(d.name+", no installer's key here", func(t *testing.T) {
 			r := d.rig(t, m3b9bUnregistered)
 			m3b8t1gNoInstallerKey(t, r.dir, prodName)
 			_, stderr, err := r.run(t, output.ModeHuman, "--yes", "--fatline-image", testNamedImage)
-			if want := fmt.Sprintf(msgInstallerKeyMissing, prodName, prodName); err == nil || err.Error() != want {
-				t.Fatalf("%s --fatline-image --yes with no installer's key = %v; want %q", d.name, m3b9dSaid(err), want)
+			if err != nil {
+				t.Fatalf("%s --fatline-image --yes with no installer's key = %s", d.name, m3b9dSaid(err))
 			}
-			if strings.Contains(stderr, "Continuing:") || len(r.fp.ensured)+len(r.fb.embedded)+len(r.fc.applied) != 0 {
-				t.Errorf("%s took the break-glass path: ensured %d, pushed %d, applied %d\n%s", d.name,
-					len(r.fp.ensured), len(r.fb.embedded), len(r.fc.applied), printable(stderr))
+			if strings.Contains(stderr, "Continuing:") || len(r.fp.ensured) != 1 {
+				t.Errorf("%s took the break-glass path, or ensured %d registries\n%s", d.name, len(r.fp.ensured), printable(stderr))
 			}
 		})
 	}
 }
 
-// Decision 3: the certificate route stays refused for a plan whose
-// registry is to be created, as for one whose registry is recorded: the
-// plan's registry step applies the plan's source's route gate first, so
-// --plan and --confirm of connect's first deploy, of connect's resume (a
+// Decision 3, since ADR 0024 M3b.11 (E6): on the certificate route a plan
+// whose registry is recorded or to be created is computed, its Google reads
+// the reader's: --plan of connect's first deploy, of connect's resume (a
 // bootstrap that deployed FatLine and stopped before its carrier, its mTLS
-// material saved) and of redeploy are refused in the M3b.11 words of a
-// plan's Google reads, with nothing read, opened or ensured, and prod's
-// credentials.yaml, the installer's key the refusal says was not read,
-// never read.
-func TestM3b9bTheCertificateRouteRefusesAnUnregisteredPlan(t *testing.T) {
+// material saved) and of redeploy prints a plan, opening the provider as
+// the plan's source alone where the record names a registry the reader was
+// granted, and nothing where it names none; nothing is ensured, the writer
+// never opens, and prod's credentials.yaml is never read. --confirm of
+// another plan's digest is refused at the comparison, plan_changed, with
+// the same reads and nothing more.
+func TestM3b9bTheCertificateRoutePlansAsTheReader(t *testing.T) {
 	for _, d := range []struct {
 		name  string
 		rig   func(t *testing.T, edits ...rigEdit) *deployRig
@@ -632,20 +638,32 @@ func TestM3b9bTheCertificateRouteRefusesAnUnregisteredPlan(t *testing.T) {
 						edits = append(edits, m3b9bUnregistered)
 					}
 					r := d.rig(t, edits...)
-					opened := 0
+					useCertificateSeams(t, kubetest.NewFederation(t))
+					var opened []roleSourceKind
 					r.configure = func(dep *fatlineDeployer) {
 						open := dep.openProvider
 						dep.openProvider = func(m *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
-							opened++
+							opened = append(opened, src.Kind())
 							return open(m, src)
 						}
 					}
 					reads := observeConfigReads(t)
 					_, _, err := r.run(t, output.ModeJSON, answer...)
-					m3b9aRefused(t, d.name+" "+answer[0]+" on the certificate route", err, fmt.Sprintf(msgGooglePlanFromM3b11, prodName))
-					if opened+len(r.fp.ensured)+len(r.fb.resolved)+r.writers != 0 || readsCredentials(r.dir, prodName, reads()) {
-						t.Errorf("%s opened the provider %d times, ensured %d, looked up %v, opened the writer %d times, or read credentials.yaml",
-							d.name, opened, len(r.fp.ensured), r.fb.resolved, r.writers)
+					switch {
+					case answer[0] == "--plan" && err != nil:
+						t.Fatalf("%s --plan on the certificate route = %s; want a plan", d.name, m3b9dSaid(err))
+					case answer[0] == "--confirm" && (err == nil || kindOf(classified(err)) != kindPlanChanged):
+						t.Fatalf("%s --confirm of another digest on the certificate route = %s; want plan_changed", d.name, m3b9dSaid(err))
+					}
+					want := []roleSourceKind{sourcePlan}
+					if !registry {
+						want = nil
+					}
+					if !slices.Equal(opened, want) {
+						t.Errorf("%s opened the provider as %v; want %v", d.name, opened, want)
+					}
+					if len(r.fp.ensured)+r.writers != 0 || readsCredentials(r.dir, prodName, reads()) {
+						t.Errorf("%s ensured %d, opened the writer %d times, or read credentials.yaml", d.name, len(r.fp.ensured), r.writers)
 					}
 				})
 			}
@@ -653,45 +671,57 @@ func TestM3b9bTheCertificateRouteRefusesAnUnregisteredPlan(t *testing.T) {
 	}
 }
 
-// Decision 3, the unit: planRegistry on a record that names no registry is
-// a registry to be created, through the plan's source (sourcePlan) and its
-// provider: no prefix and no registry, the base registryTarget names; and
-// on the certificate route it is refused in the M3b.11 words before the
-// provider opens, whether or not the record names a registry.
+// Decision 3, the unit, since ADR 0024 M3b.11: planRegistry on a record
+// that names no registry is a registry to be created with no provider
+// opened, its base registryTarget's, on either writer route; one that
+// names a registry the reader was granted opens the provider as the plan's
+// source; one whose reader may not read it is unread, opening nothing.
 func TestM3b9bPlanRegistryOfARecordWithNoRegistry(t *testing.T) {
+	for _, route := range []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate} {
+		for _, registry := range []bool{false, true} {
+			dir, meta := m3b9aRecord(t, route)
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			if !registry {
+				meta.Registry = nil
+			}
+			env, _ := testEnv(dir, output.ModeJSON)
+			var opened []roleSourceKind
+			d := &fatlineDeployer{openProvider: func(_ *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
+				opened = append(opened, src.Kind())
+				return &fakeProvider{}, nil
+			}}
+			g, err := planGoogleFor(dir, meta, kube.Reader, roleConsent{}, resourceRepository)
+			if err != nil {
+				t.Fatalf("planGoogleFor: %s", m3b9dSaid(err))
+			}
+			reg, err := d.planRegistry(context.Background(), env, meta.Name, meta, g)
+			what := fmt.Sprintf("planRegistry with the writer on %s, a registry recorded %t", route, registry)
+			switch {
+			case err != nil:
+				t.Fatalf("%s = %s", what, m3b9dSaid(err))
+			case !registry && (!reg.create || reg.registry != nil || reg.base != registryTarget(meta) || reg.provider != nil || len(opened) != 0):
+				t.Errorf("%s is %+v, opening %v; want a registry to be created under %q, nothing opened", what, reg, opened, registryTarget(meta))
+			case !registry && reg.toCreateNotice(meta) != fmt.Sprintf(msgRegistryToCreate, meta.Name, registryTarget(meta)):
+				t.Errorf("%s's notice is %q", what, reg.toCreateNotice(meta))
+			case registry && (reg.create || reg.unread || reg.provider == nil || !slices.Equal(opened, []roleSourceKind{sourcePlan})):
+				t.Errorf("%s is %+v, opening %v; want the recorded registry, the provider opened as the plan's source", what, reg, opened)
+			}
+		}
+	}
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
-	meta.Registry = nil
+	meta.Reader.Repository = ""
 	env, _ := testEnv(dir, output.ModeJSON)
-	var opened []roleSourceKind
-	d := &fatlineDeployer{openProvider: func(_ *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
-		opened = append(opened, src.Kind())
+	d := &fatlineDeployer{openProvider: func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+		t.Error("an unread registry opened the provider")
 		return &fakeProvider{}, nil
 	}}
-	reg, err := d.planRegistry(context.Background(), env, meta.Name, meta)
-	if err != nil || reg == nil || !reg.create || reg.registry != nil || reg.base != registryTarget(meta) || reg.provider == nil {
-		t.Fatalf("planRegistry with no registry recorded = %v; want a registry to be created under %q", m3b9dSaid(err), registryTarget(meta))
+	g, err := planGoogleFor(dir, meta, kube.Reader, roleConsent{}, resourceRepository)
+	if err != nil || !g.unread() {
+		t.Fatalf("guard: a reader not granted the registry does not leave it unread (%v)", err)
 	}
-	if !slices.Equal(opened, []roleSourceKind{sourcePlan}) {
-		t.Errorf("planRegistry opened %v; want the plan's source once", opened)
-	}
-	if got := reg.toCreateNotice(meta); got != fmt.Sprintf(msgRegistryToCreate, meta.Name, registryTarget(meta)) {
-		t.Errorf("the registry's notice is %q", got)
-	}
-
-	for _, registry := range []bool{false, true} {
-		dir, meta := m3b9aRecord(t, config.RouteCertificate)
-		if !registry {
-			meta.Registry = nil
-		} else {
-			recordRegistry(meta, m3b9bMade)
-		}
-		env, _ := testEnv(dir, output.ModeJSON)
-		opened = nil
-		_, err := d.planRegistry(context.Background(), env, meta.Name, meta)
-		m3b9aRefused(t, fmt.Sprintf("planRegistry on the certificate route, a registry recorded %t", registry), err, fmt.Sprintf(msgGooglePlanFromM3b11, meta.Name))
-		if len(opened) != 0 {
-			t.Errorf("planRegistry on the certificate route opened the provider as %v", opened)
-		}
+	reg, err := d.planRegistry(context.Background(), env, meta.Name, meta, g)
+	if err != nil || !reg.unread || reg.provider != nil || reg.registry == nil || reg.registry.Prefix != registryPrefix(meta) {
+		t.Errorf("planRegistry of an unread registry = %+v, %s; want it unread, the recorded registry, no provider", reg, m3b9dSaid(err))
 	}
 }
 
@@ -868,15 +898,15 @@ func TestM3b9bANeedForTheRegistryNamesWhatCreatesIt(t *testing.T) {
 }
 
 // Decision 8: yesGetsPast, which names --yes beside a reader gate's
-// remedy, follows the plan's refusal (googlePlanRefused): kernel deploy's,
-// storage deploy's, build's and run's runs as the writer get past only on
-// the Google-made-key route, never on the certificate route, whose plan
-// reads are the reader's from M3b.11.
+// remedy, follows the writer's Google gate (googleWriterRefused): kernel
+// deploy's, storage deploy's, build's and run's runs as the writer get past
+// on the Google-made-key route and, since ADR 0024 M3b.11, the certificate
+// route, and on no other.
 func TestM3b9bYesGetsPastOnThePlansRoutesAlone(t *testing.T) {
 	for _, route := range []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate, config.RouteUploadedKey, config.RouteNone} {
 		_, meta := m3b9aRecord(t, route)
 		for _, command := range []string{"kernel deploy", "storage deploy", "build", "run"} {
-			if got, want := yesGetsPast(command, meta), route == config.RouteGoogleMadeKey; got != want {
+			if got, want := yesGetsPast(command, meta), route == config.RouteGoogleMadeKey || route == config.RouteCertificate; got != want {
 				t.Errorf("yesGetsPast(%q) with the writer on %s = %t; want %t", command, route, got, want)
 			}
 		}
@@ -886,8 +916,9 @@ func TestM3b9bYesGetsPastOnThePlansRoutesAlone(t *testing.T) {
 // Decision 8: the Usage of the commands B changed says what M3b.9 made
 // true. No plan ensures a registry before consent, and on a record that
 // names none the registry is created after it; a reconnect makes no Google
-// call; the certificate route's plan reads are the reader's from M3b.11;
-// and no text still says a run ensures the registry first, that a plan
+// call; a plan's Google reads are the reader's since M3b.11, and the
+// certificate route passes the writer's gate; and no text still says a run
+// ensures the registry first, that a plan
 // needs the registry recorded, that a failing ensure is a break-glass, or
 // names M3b.9 as a step to come.
 func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
@@ -898,28 +929,28 @@ func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
 		says []string
 	}{
 		{"connect", &connectCommand{}, []string{
-			"the registry's ensure and the pushes are the writer's, made only after the yes",
-			"on the certificate route until M3b.11",
+			"The registry's ensure and the pushes are the writer's, made only after the yes",
+			"So on a record whose writer is on neither of those two routes they are refused before the writer opens",
 			"A record that names no registry is planned with one to be created",
 			"A reconnect makes no Google call: on a record that names no registry it says so",
 			"on a record that names no registry it plans the registry's creation and reads none",
 		}},
 		{"redeploy", &redeployCommand{}, []string{
 			"On an instance that records no registry it plans one to be created",
-			"on the certificate route until M3b.11",
+			"so on a record whose writer is on neither of those two routes a redeploy is refused before the writer opens",
 			"on an instance that records no registry it is no step at all",
 			"on a record that names no registry it plans the registry's creation and reads none",
 		}},
 		{"kernel deploy", &kernelDeployCommand{}, []string{
 			"the registry is created only once the deploy is confirmed, in every run, before anything is pushed",
-			"on the certificate route the plan's Google reads are made, as the reader, from M3b.11",
+			"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened",
 		}},
 		{"storage deploy", &storageDeployCommand{}, []string{
 			"after the bucket, the keyring, the keyholder's ServiceAccount and any bucket grant, before anything is pushed",
-			"on the certificate route the plan's Google reads are made, as the reader, from M3b.11",
+			"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened",
 		}},
-		{"build", &buildCommand{}, []string{"on the certificate route the plan's Google reads are made, as the reader, from M3b.11"}},
-		{"run", &runCommand{}, []string{"on the certificate route the deploy plan's Google reads are made, as the reader, from M3b.11"}},
+		{"build", &buildCommand{}, []string{"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened"}},
+		{"run", &runCommand{}, []string{"Unless the writer is on the Google-made-key or the certificate route, every run but --plan is refused before anything is opened or fetched"}},
 	} {
 		usage := flat(row.cmd.Usage())
 		for _, want := range row.says {
@@ -927,7 +958,7 @@ func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
 				t.Errorf("%s's Usage does not say %q:\n%s", row.name, want, usage)
 			}
 		}
-		for _, gone := range []string{"M3b.9", "ensures it first", "It needs the registry recorded",
+		for _, gone := range []string{"M3b.9", "M3b.11", "with the installer's key", "ensures it first", "It needs the registry recorded",
 			"none recorded and its ensure failing", "the registry ensure alone", "an interactive one before it asks"} {
 			if strings.Contains(usage, gone) {
 				t.Errorf("%s's Usage still says %q", row.name, gone)
@@ -936,13 +967,14 @@ func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
 	}
 }
 
-// Decision 3: kernel deploy's and storage deploy's plans on the
-// certificate route, on a record that names no registry, are refused at the
-// registry step, as on one that names it: under --plan and under --confirm
-// of any digest, having read the cluster as the reader, in the M3b.11 words
-// of a plan's Google reads, with the provider never opened, nothing ensured
-// and credentials.yaml never read.
-func TestM3b9bTheCertificateRouteRefusesKernelAndStorageDeploysUnregisteredPlans(t *testing.T) {
+// Decision 3, since ADR 0024 M3b.11 (E6): kernel deploy's and storage
+// deploy's plans on the certificate route, on a record that names no
+// registry, plan the registry's creation, as on the Google-made-key route:
+// --plan prints the plan, and --confirm of another digest is refused at the
+// comparison, plan_changed, each having read the cluster as the reader,
+// with the provider never opened, nothing ensured or looked up and
+// credentials.yaml never read.
+func TestM3b9bTheCertificateRoutePlansKernelAndStorageDeploysUnregistered(t *testing.T) {
 	for _, tc := range []struct{ name, shape string }{
 		{"kernel deploy", "the carried image"},
 		{"storage deploy", "the recorded bucket"},
@@ -955,7 +987,12 @@ func TestM3b9bTheCertificateRouteRefusesKernelAndStorageDeploysUnregisteredPlans
 			for _, answer := range [][]string{{"--plan"}, {"--confirm", zeroDigest}} {
 				run := r5RunPlan(t, fx, row, nil, answer...)
 				r5ReadAsTheReader(t, row.String()+" "+answer[0], fx, run)
-				r5Refused(t, row.String()+" "+answer[0], run, r5GooglePlanFromM3b11)
+				switch {
+				case answer[0] == "--plan" && run.err != nil:
+					t.Errorf("%s --plan refused (kind %s)", row, kindOf(classified(run.err)))
+				case answer[0] == "--confirm" && kindOf(classified(run.err)) != kindPlanChanged:
+					t.Errorf("%s --confirm of another digest refused with kind %s; want plan_changed", row, kindOf(classified(run.err)))
+				}
 			}
 			if row.fakes.opened+len(row.fakes.provider.ensured)+len(row.fakes.builder.resolved) != 0 || readsCredentials(fx.dir, writeName, reads()) {
 				t.Errorf("%s opened the provider %d times, ensured %d, looked up %v, or read credentials.yaml",

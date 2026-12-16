@@ -130,8 +130,12 @@ const (
 // from is a decision for a human, once.
 type GrantReader interface {
 	// ProjectNumber is the number of the provider's project, which the
-	// principals of its workload identities are named by. It is read on each
-	// call and never recorded, so a hand-edited record cannot steer it.
+	// principals of its workload identities are named by, read on each call
+	// and never recorded. Since ADR 0024 M3b.11 farcast's plans no longer
+	// call it, and nothing in farcast does: the plans name principals by the
+	// number the instance's record holds, which on the certificate route
+	// every exchange's audience embeds [inf]. EnsureRegistry's pull grant
+	// reads the number inside the adapter, not through this method.
 	ProjectNumber(ctx context.Context) (int64, error)
 
 	// RegistryGrant reads the IAM policy of the registry ref names, as
@@ -141,4 +145,36 @@ type GrantReader interface {
 	// shares. A binding with a condition never counts. A policy the
 	// credential may not read is GrantUnknown for both, with no error.
 	RegistryGrant(ctx context.Context, ref RegistryRef, role, member, shared string) (state, sharedState GrantState, err error)
+}
+
+// ErrRegistryRefused reports that the cloud refused this credential a read
+// of the registry itself (RegistryReaderAccess.RegistryReadable): a 401 or
+// a 403, the credential's answer and not the registry's state, such as a
+// grant not yet in effect while IAM propagates.
+var ErrRegistryRefused = errors.New("planck: the cloud refused this credential the instance's registry")
+
+// RegistryReaderAccess is an optional capability (ADR 0024 M3b.11): the
+// grant that lets the instance's reader read its registry, and a read that
+// shows the reader can. Callers type-assert it on a Provider, as they
+// assert GrantReader, and a provider without it grants nothing.
+//
+// Only 'farcast reader grant' calls it, after it has verified the reader
+// read-only: GrantRegistryRole as the instance's writer, RegistryReadable
+// as the reader. EnsureRegistry calls neither, and grants the reader
+// nothing.
+type RegistryReaderAccess interface {
+	// GrantRegistryRole makes an unconditional binding of role hold member
+	// on the registry ref names, resolved as DeleteRegistry resolves it, in
+	// one read-modify-write of its IAM policy carrying the read's etag. It
+	// writes only when the policy does not hold the grant yet, keeps every
+	// other binding, and reports whether it wrote. An empty role, and a
+	// member that is not "serviceAccount:<email>", are refused before
+	// anything is sent.
+	GrantRegistryRole(ctx context.Context, ref RegistryRef, role, member string) (changed bool, err error)
+
+	// RegistryReadable reads the registry ref names, as DeleteRegistry
+	// resolves it, once, and changes nothing. A 401 or a 403 wraps
+	// ErrRegistryRefused; a registry that does not exist is an error of its
+	// own.
+	RegistryReadable(ctx context.Context, ref RegistryRef) error
 }

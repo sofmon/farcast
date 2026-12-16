@@ -1247,10 +1247,10 @@ func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 // this machine, so only there is 'reader grant' a step to run; on the
 // uploaded-key and public-key routes, on none and with no writer named, the
 // remedy says when 'reader grant' verifies the reader. The clause beside it
-// (ADR 0024 M3b.8, readerGateClause) offers --yes only with the writer on
-// google_made_key, the one writer that makes these commands' Google calls
-// before M3b.11 (their plans' Google reads, which since ADR 0024 M3b.9 are
-// refused on the certificate route until they are the reader's), and a run
+// (ADR 0024 M3b.8, readerGateClause) offers --yes only with a writer this
+// machine opens (yesGetsPast): on google_made_key, and, since ADR 0024
+// M3b.11, whose plans' Google reads are the reader's before consent and the
+// writer's after it, on the certificate route too; and it offers a run
 // in a terminal beside it only where the reader's
 // route is none, whose terminal run reads as the writer after its yes; each
 // for a certificate-route reader not granted and for an uploaded-key or none
@@ -1362,16 +1362,16 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 			return requireRunReader(dir, notGranted)
 		}, `'farcast run --confirm' computes the deploy plan as instance "notgranted"'s reader, whose state is not granted; run 'farcast reader grant notgranted', or run it with --yes. Nothing was written.`},
 		// The writer on the certificate route: from ADR 0024 M3b.8 this
-		// machine opens it, so reader grant is a step to run; but build's
-		// and run's plans' Google reads are not made on that route before
-		// M3b.11 (googlePlanRefused, since ADR 0024 M3b.9), so --yes, which
-		// would make them, is not offered.
+		// machine opens it, so reader grant is a step to run; and since
+		// M3b.11 its writer makes build's and run's plans' Google reads
+		// after consent (googleWriterRefused passes it), so --yes is offered
+		// too.
 		{"not granted, the writer on the certificate route", func() error {
 			return requireGrantedReader(dir, notGrantedCert, "build", consentConfirm)
-		}, `'farcast build --confirm' reads the cluster as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert'`},
+		}, `'farcast build --confirm' reads the cluster as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert', or run it with --yes`},
 		{"run's gate, not granted, the writer on the certificate route", func() error {
 			return requireRunReader(dir, notGrantedCert)
-		}, `'farcast run --confirm' computes the deploy plan as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert'. Nothing was written.`},
+		}, `'farcast run --confirm' computes the deploy plan as instance "ngcert"'s reader, whose state is not granted; run 'farcast reader grant ngcert', or run it with --yes. Nothing was written.`},
 		// A store the gate cannot tell: the same kind a read gives it.
 		{"a reader directory others can reach", func() error {
 			return requireGrantedReader(dir, unsafe, "storage deploy", consentPlan)
@@ -1430,7 +1430,7 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		for ri, r := range readers {
 			name := fmt.Sprintf("q2w%dr%d", wi, ri)
 			meta := gateRecord(t, dir, name, w.route, r.route, r.state)
-			plan, run := gateRefusals(name, w.step == "", w.route == config.RouteGoogleMadeKey, r.route == config.RouteNone,
+			plan, run := gateRefusals(name, w.step == "", w.step == "", r.route == config.RouteNone,
 				strings.ReplaceAll(w.step, "%s", name), r.state)
 			for _, g := range []struct {
 				name string
@@ -1456,16 +1456,6 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 						for _, opens := range []string{"terminal", "--yes", "run 'farcast reader grant"} {
 							if strings.Contains(err.Error(), opens) {
 								t.Errorf("the remedy offers %q, which opens a writer this machine does not open", opens)
-							}
-						}
-					}
-					if w.route != config.RouteGoogleMadeKey && err != nil {
-						// Each makes the commands' Google calls, which only
-						// the installer's key makes before M3b.11 (a plan's
-						// Google reads, since ADR 0024 M3b.9).
-						for _, google := range []string{"terminal", "--yes"} {
-							if strings.Contains(err.Error(), google) {
-								t.Errorf("the remedy offers %q, which the writer's Google refusal stops", google)
 							}
 						}
 					}
@@ -1596,9 +1586,8 @@ func gateRecord(t *testing.T, dir config.Dir, name string, writer, reader config
 // run's, for a reader of name in state, whose writer this machine opens
 // (opens) or opens at step: only where it opens is 'reader grant' a step to
 // run. --yes is offered (ADR 0024 M3b.8, readerGateClause) only where the
-// writer is on the Google-made-key route (google), the one route whose
-// writer makes these commands' Google calls before M3b.11 (their plans'
-// Google reads, since ADR 0024 M3b.9); and a run in a
+// writer makes these commands' Google calls (google), on the Google-made-key
+// route and, since ADR 0024 M3b.11, on the certificate route; and a run in a
 // terminal beside it only where the reader's route is none (summary), whose
 // interactive run reads as the writer after its yes.
 func gateRefusals(name string, opens, google, summary bool, step, state string) (plan, run string) {
@@ -2330,10 +2319,9 @@ func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
 		}
 		// The writer on the certificate route opens on this machine from
 		// ADR 0024 M3b.8 (writerOpensHere), so the remedy is a step to run;
-		// these commands' plans' Google reads are not made on that route
-		// before M3b.11 (since ADR 0024 M3b.9), so --yes is not offered for
-		// them.
-		planWant, runWant := gateRefusals("atlas", true, false, false, "", readerNotGranted)
+		// and since M3b.11 it makes these commands' plans' Google reads after
+		// consent, so --yes is offered for them, as the route alone decides.
+		planWant, runWant := gateRefusals("atlas", true, true, false, "", readerNotGranted)
 		for _, g := range []struct {
 			name string
 			gate func() error

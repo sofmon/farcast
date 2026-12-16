@@ -143,6 +143,9 @@ func reproSession(t *testing.T) (*storage.Session, *reproProvider, config.Dir) {
 	if err := dir.SaveInstanceCredentials(name, &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatal(err)
 	}
+	// The operator's CLI reads the bucket as the instance's reader (ADR 0024
+	// M3b.11), verified and granted the bucket.
+	grantReaderOn(t, dir, name, resourceBucket)
 	env, _ := testEnv(dir, output.ModeHuman)
 
 	// 1. The operator's first storage use mints a master-only keyring (v1) and
@@ -227,7 +230,7 @@ func reproSession(t *testing.T) (*storage.Session, *reproProvider, config.Dir) {
 	if err != nil {
 		t.Fatalf("storageRecord: %v", err)
 	}
-	session, err := openStorageRead(ctx, env, meta, false)
+	session, err := openStorageRead(ctx, env, meta, false, false)
 	if err != nil {
 		t.Fatalf("openStorageRead: %v", err)
 	}

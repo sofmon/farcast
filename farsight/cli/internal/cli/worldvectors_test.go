@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,11 +123,16 @@ func vectorMeta() *config.InstanceMetadata {
 		CostLimit:       config.CostLimit{Amount: 50, Currency: "USD", Period: "monthly"},
 		CloudLogging:    config.CloudLoggingSystem,
 		FatLineDeployed: true,
-		// The reader 'world' reads as (ADR 0023 M2.4), granted.
+		// The reader 'world' reads as (ADR 0023 M2.4), granted, and since
+		// ADR 0024 M3b.11 granted the registry and the bucket below, which
+		// the plans read as it.
 		Reader: &config.Reader{Email: readerEmail("atlas", "proj-atlas"), KeyID: strings.Repeat("c0", 20),
-			GrantedAt: time.Date(2026, 11, 14, 9, 30, 0, 0, time.UTC), Scope: "metered"},
-		// ADR 0024 M3b.7: the fallback routes, which no document renders.
-		Identity: fallbackIdentity(),
+			GrantedAt: time.Date(2026, 11, 14, 9, 30, 0, 0, time.UTC), Scope: "metered",
+			Repository: vecRegistry, Bucket: "farcast-atlas-5f3a9c21"},
+		// ADR 0024 M3b.7: the fallback routes, which no document renders;
+		// and since M3b.11 the project's number, which the plans' grants
+		// name their principals by (E8).
+		Identity: vectorIdentity(),
 		Carrier:  &config.Carrier{Type: "nlb", Endpoint: "203.0.113.7:443", ServerName: "fatline.atlas.farcast"},
 		Registry: &config.Registry{Prefix: vecRegistry, FatLineDigest: vecFatLineImage},
 		Storage:  &config.Storage{Bucket: "farcast-atlas-5f3a9c21"},
@@ -153,6 +159,15 @@ func vectorMeta() *config.InstanceMetadata {
 				BuiltAt: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC), Source: "/home/operator/farcast"},
 		},
 	}
+}
+
+// vectorIdentity is the vectors' identity: the fallback routes, and the
+// fixture's project number, which the plans name their grants' principals
+// by (ADR 0024 M3b.11, E8).
+func vectorIdentity() *config.Identity {
+	id := fallbackIdentity()
+	id.ProjectNumber = strconv.FormatInt(fixtureProjectNumber, 10)
+	return id
 }
 
 // healthyInputs is an instance where everything was read and nothing is

@@ -109,6 +109,9 @@ func buildableInstance(t *testing.T, dir config.Dir, name string) *config.Instan
 	meta := connectedInstance(t, dir, name)
 	meta.Project = "proj-1"
 	meta.Registry = &config.Registry{Prefix: "us-central1-docker.pkg.dev/proj-1/farcast-" + name, Repository: "farcast-" + name, Location: "us-central1"}
+	// The project's number, which the push grant's principals are named by
+	// (ADR 0024 M3b.11, E8).
+	recordGrantedResources(meta)
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -534,6 +537,7 @@ func grantedReader(t *testing.T, dir config.Dir, name string) {
 	t.Helper()
 	if _, err := dir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 		m.Reader = &config.Reader{Email: readerEmail(name, m.Project), KeyID: readerTestKeyID, GrantedAt: readerGrantedAt}
+		recordGrantedResources(m)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -638,8 +642,10 @@ func TestBuildPlanBindsTheBuildItRuns(t *testing.T) {
 			if opened != 0 || len(fb.resolved)+len(fb.built)+len(fb.embedded) != 0 || errb.Len() != 0 {
 				t.Errorf("the plan opened the writer %d times, looked up %v and said %q", opened, fb.resolved, errb)
 			}
-			if !slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" }) {
-				t.Errorf("build --plan read no installer key for the push grant (%q)", reads())
+			// Since ADR 0024 M3b.11 the push grant is read as the reader, and
+			// the installer's key is not read.
+			if slices.ContainsFunc(reads(), func(p string) bool { return filepath.Base(p) == "credentials.yaml" }) {
+				t.Error("build --plan read the installer's key")
 			}
 			sameFiles(t, "build --plan", before, treeFiles(t, string(dir)))
 		})

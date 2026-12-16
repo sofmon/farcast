@@ -9,7 +9,7 @@ package plan
 //
 // M2.7 added MigrateFact (A30-12), which M2.9a removed; M2.8 added GrantFact
 // (design §33, A33-11) and GitCredentialFact (A33-29); ADR 0024 M3b.8 added
-// IdentityRouteFact.
+// IdentityRouteFact, and M3b.11 ReaderGrantFact.
 
 // The type words, one per fact type.
 const (
@@ -33,6 +33,7 @@ const (
 	TypeGrant            = "grant"
 	TypeGitCredential    = "git_credential"
 	TypeIdentityRoute    = "identity_route"
+	TypeReaderGrant      = "reader_grant"
 )
 
 // ------------------------------------------------------------------ cost
@@ -245,6 +246,10 @@ const (
 	CloudPushImage        = "push_image"
 	CloudCreateBucket     = "create_bucket"
 	CloudSetBucketGrant   = "set_bucket_grant"
+	// The reader's read of the registry and of the bucket (ADR 0024
+	// M3b.11), which only 'farcast reader grant' sets.
+	CloudSetReaderRepositoryGrant = "set_reader_repository_grant"
+	CloudSetReaderBucketGrant     = "set_reader_bucket_grant"
 )
 
 func (CloudFact) FactType() string { return TypeCloud }
@@ -577,3 +582,30 @@ type IdentityRouteFact struct {
 }
 
 func (IdentityRouteFact) FactType() string { return TypeIdentityRoute }
+
+// ------------------------------------------------------------------ reader_grant
+
+// ReaderGrantFact is one Google grant 'farcast reader grant' gives the
+// instance's reader once it has verified it read-only (ADR 0024 M3b.11,
+// E3): its read of the instance's image registry, or of its storage
+// bucket. It has no Apply: it is present only in the plan of the command
+// that makes the grant, and --yes never covers that command.
+type ReaderGrantFact struct {
+	Type string `json:"type"`
+	// Resource is ReaderGrantRepository or ReaderGrantBucket.
+	Resource string `json:"resource"`
+	// Target is the registry's image-path prefix, or gs://<bucket>.
+	Target string `json:"target"`
+	// Member is the principal the grant names: serviceAccount:<email>, the
+	// instance's reader.
+	Member string   `json:"member"`
+	Roles  []string `json:"roles"`
+}
+
+func (ReaderGrantFact) FactType() string { return TypeReaderGrant }
+
+// The resources a reader grant names.
+const (
+	ReaderGrantRepository = "repository"
+	ReaderGrantBucket     = "bucket"
+)

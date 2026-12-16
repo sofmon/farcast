@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 )
@@ -81,20 +82,18 @@ func observeReads(t *testing.T) func() []string {
 	}
 }
 
-// ADR 0024 M3b.7 (C4, F3), M3b.10: Open refuses a read of an instance whose
-// writer is on the certificate route, where storage's reads are made as the
-// reader from M3b.11: ErrCertificateRoute, in the words the cli's own
-// refusal of the same instance uses (its msgStorageReadFromM3b11), for a
-// read and one without the keyring; nothing is recorded and no keyring is
-// minted. The writer's mint goes through to the provider, a fake, which
-// ensures one bucket and creates it, and the keyring is minted; that the
-// provider is handed the session's token source alone is
+// ADR 0024 M3b.7 (C4, F3), M3b.10, M3b.11: a read of an instance whose
+// writer and reader are on the certificate route is the reader's, which
+// Open opens on the reader's route, for a read and one without the keyring,
+// reaching the provider, a fake, which validates the recorded bucket; the
+// writer's mint goes through to the provider too, which ensures one bucket
+// and creates it, and the keyring is minted; that the provider is handed the
+// session's token source alone is
 // TestOpenHandsTheProviderTheTokenSourceAlone's. It reads no
 // credentials.yaml in any case: none sits beside the record, so a read of it
 // would fail, and the read log would show the attempt. On the
 // Google-made-key route the writer's mint goes through too.
-func TestOpenRefusesTheCertificateRoutesReadsAlone(t *testing.T) {
-	const want = `instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
+func TestOpenOpensTheCertificateRoutesReadsAsTheReader(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		opt  Options
@@ -105,35 +104,27 @@ func TestOpenRefusesTheCertificateRoutesReadsAlone(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			dir := newTestDir(t)
 			f := newFakeProvider(dir, "atlas")
-			record := routeRecord(t, dir, "atlas", registerFake(t, f), config.RouteCertificate)
-			before, err := os.ReadFile(record)
-			if err != nil {
-				t.Fatal("the record could not be read back")
+			routeRecord(t, dir, "atlas", registerFake(t, f), config.RouteCertificate)
+			if _, err := dir.UpdateInstanceMetadata("atlas", func(m *config.InstanceMetadata) error {
+				m.Storage = &config.Storage{Bucket: "farcast-atlas-0badc0de", Location: "us-central1", RecordedAt: time.Now().UTC()}
+				return nil
+			}); err != nil {
+				t.Fatal("the bucket could not be recorded")
 			}
+			mintKeyring(t, dir, "atlas")
 			reads := observeReads(t)
 
 			opt := row.opt
 			opt.Dir, opt.Instance, opt.Tokens = dir, "atlas", standInTokens{}
 			session, err := Open(context.Background(), opt)
-			switch {
-			case session != nil:
-				t.Error("Open opened a read for a writer on the certificate route")
-			case !errors.Is(err, ErrCertificateRoute):
-				t.Errorf("Open's error is not ErrCertificateRoute: %q", pathless(err))
-			case err.Error() != want:
-				t.Errorf("Open refused in other words\n got %q\nwant %q", pathless(err), want)
+			if session == nil || err != nil {
+				t.Fatalf("Open of %s on the certificate route = %v, %q; want a session", row.name, session != nil, pathless(err))
 			}
 			if slices.Contains(reads(), filepath.Join(dir.InstancePath("atlas"), "credentials.yaml")) {
 				t.Error("Open tried to read credentials.yaml on the certificate route")
 			}
-			if after, err := os.ReadFile(record); err != nil || !bytes.Equal(after, before) {
-				t.Error("a refused Open changed the record")
-			}
-			if exists, err := dir.InstanceKeyringExists("atlas"); err != nil || exists {
-				t.Errorf("a refused Open minted a keyring (%v)", err != nil)
-			}
-			if len(f.validated) != 0 || len(f.ensured) != 0 {
-				t.Error("a refused Open reached the provider")
+			if len(f.validated) != 1 || len(f.ensured) != 0 {
+				t.Errorf("a read validated %d buckets and ensured %d; want one validated and none ensured", len(f.validated), len(f.ensured))
 			}
 		})
 	}
@@ -158,19 +149,18 @@ func TestOpenRefusesTheCertificateRoutesReadsAlone(t *testing.T) {
 	}
 }
 
-// ADR 0024 M3b.7, Q1, M3b.10: Open goes on for a writer on the
-// Google-made-key route, and on the certificate route for the writer alone.
-// A record whose writer is on none, on the public-key route or on the
-// uploaded-key route, one that leaves the writer's entry out, one whose
-// writer is on a route farcast does not know, and one that names no
-// identity at all are each refused with ErrWriterRoute, never
-// ErrCertificateRoute, in its words for the instance, in both roles and for
-// every kind of open, though a credentials.yaml sits beside the record:
-// nothing is recorded, no keyring is minted, and credentials.yaml is not
-// read.
-func TestOpenRefusesEveryOtherWriterRouteInBothRoles(t *testing.T) {
-	const want = `instance "atlas"'s writer is not on the google_made_key route, so its Google API calls are not made with the installer's key; ` +
-		`the installer's key was not read`
+// ADR 0024 M3b.7, Q1, M3b.10, M3b.11: Open goes on for a writer on the
+// Google-made-key route and on the certificate route. A record whose writer
+// is on none, on the public-key route or on the uploaded-key route, one
+// that leaves the writer's entry out, one whose writer is on a route
+// farcast does not know, and one that names no identity at all are each
+// refused with ErrWriterRoute, never ErrReaderRoute, in its words for the
+// instance, for the writer and its mint, though a credentials.yaml sits
+// beside the record: nothing is recorded, no keyring is minted, and
+// credentials.yaml is not read. A read is gated on the reader's route alone
+// (TestOpenGatesEachRoleOnItsOwnRoute).
+func TestOpenRefusesEveryOtherWriterRouteForTheWriter(t *testing.T) {
+	const want = `instance "atlas"'s writer is on a route whose Google API calls farcast does not make; nothing was read`
 	reader := config.DeviceRole{Role: config.RoleReader, Route: config.RouteCertificate}
 	writerOn := func(route config.Route) *config.Identity {
 		return &config.Identity{Roles: []config.DeviceRole{{Role: config.RoleWriter, Route: route}, reader}}
@@ -190,9 +180,8 @@ func TestOpenRefusesEveryOtherWriterRouteInBothRoles(t *testing.T) {
 			name string
 			opt  Options
 		}{
-			{"a read", Options{Role: RoleRead}},
-			{"a read without the keyring", Options{Role: RoleRead, WithoutKeyring: true}},
 			{"the writer", Options{Role: RoleWriter}},
+			{"the writer without the keyring", Options{Role: RoleWriter, WithoutKeyring: true}},
 			{"the writer's mint", Options{Role: RoleWriter, Mint: true}},
 		} {
 			t.Run(row.name+"; "+kind.name, func(t *testing.T) {
@@ -214,7 +203,7 @@ func TestOpenRefusesEveryOtherWriterRouteInBothRoles(t *testing.T) {
 				switch {
 				case session != nil:
 					t.Errorf("Open opened a session for %s", row.name)
-				case !errors.Is(err, ErrWriterRoute) || errors.Is(err, ErrCertificateRoute):
+				case !errors.Is(err, ErrWriterRoute) || errors.Is(err, ErrReaderRoute):
 					t.Errorf("Open's error for %s is not ErrWriterRoute alone: %q", row.name, pathless(err))
 				case err.Error() != want:
 					t.Errorf("Open refused %s in other words\n got %q\nwant %q", row.name, pathless(err), want)

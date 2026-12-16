@@ -2101,19 +2101,21 @@ func TestRunConfirmFetchChecksTheBuilderReadFirst(t *testing.T) {
 
 // TestRunConfirmFetchGoogleFailurePrintsNoDeployPlan (design §33, A33-22,
 // MS-7): under --confirm with the fetch plan's digest, the deploy plan's
-// Google reads come after the manifest read, which has billed. A
-// projects.get that fails there refuses with its error, prints no deploy
-// plan, and writes nothing after the read's own documents.
+// Google reads come after the manifest read, which has billed. A read of
+// the repository's policy that fails there (since ADR 0024 M3b.11 the
+// project's number is the record's, and no projects.get is made) refuses
+// with its error, prints no deploy plan, and writes nothing after the
+// read's own documents.
 func TestRunConfirmFetchGoogleFailurePrintsNoDeployPlan(t *testing.T) {
 	row, s, dir := runFixture(t)
 	fetch, _ := runPlan(t, dir, row, output.ModeJSON)
 	refused := errors.New("googleapi: Error 503: backend unavailable")
-	row.fakes.provider.projectNumberErr = refused
+	row.fakes.provider.registryGrantErr = refused
 	cmd := withFlags(t, row.cmd(), append(slices.Clone(row.flags), "--confirm", fetch.Digest)...)
 	env, out, _ := testEnvBoth(dir, output.ModeJSON)
 	err := cmd.Run(t.Context(), env, row.args)
 	if !errors.Is(err, refused) || !strings.Contains(err.Error(), msgNothingDeployed) {
-		t.Fatalf("run --confirm <F> = %v; want the projects.get failure, with nothing deployed", err)
+		t.Fatalf("run --confirm <F> = %v; want the policy read's failure, with nothing deployed", err)
 	}
 	if out.Len() != 0 {
 		t.Errorf("printed a deploy plan:\n%s", out)

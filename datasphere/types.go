@@ -313,4 +313,11 @@ type BucketGrants interface {
 	// done. A later refusal, or ErrPolicyChanged, then keeps its own
 	// sentinel.
 	EnsureGrant(ctx context.Context, bucket string, roles []string, member, shared string) (changed bool, err error)
+
+	// EnsureMemberGrant is EnsureGrant with no shared principal (ADR 0024
+	// M3b.11): it makes every role hold member and removes nobody, with
+	// EnsureGrant's writes, etags, retries and errors. It is the grant
+	// 'farcast reader grant' gives the instance's reader, which replaces no
+	// principal every instance shares.
+	EnsureMemberGrant(ctx context.Context, bucket string, roles []string, member string) (changed bool, err error)
 }

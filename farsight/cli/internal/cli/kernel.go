@@ -193,12 +193,17 @@ which an earlier farcast could record; either flag replaces it.
 
 It reads the namespaces the instance has and decides the image before it
 asks anything with a reader route, and after the yes on an instance with
-none (install's record): it reads the instance's recorded registry with the
-installer's key, and ensures the registry, pushes and builds only once the
-deploy is confirmed, as the writer. On an instance that records no
-registry, its plan names one to be created: nothing is looked up, the image
-is pushed or built, and the registry is created only once the deploy is
-confirmed, in every run, before anything is pushed.
+none (install's record). It reads the instance's recorded registry as the
+instance's reader, once 'farcast reader grant' has verified it and granted
+it the registry; where no reader may, the plan looks nothing up there, keeps
+a recorded build as recorded and pushes the image this farcast carries, and
+the writer looks them up after the yes, stopping before anything is pushed
+if a kept build is gone. --yes, and the yes on an instance with no reader
+route, read it as the writer. It ensures the registry, pushes and builds
+only once the deploy is confirmed, as the writer. On an instance that
+records no registry, its plan names one to be created: nothing is looked
+up, the image is pushed or built, and the registry is created only once the
+deploy is confirmed, in every run, before anything is pushed.
 
 ` + askUsage + `
 ` + googleRouteUsage + `
@@ -211,8 +216,8 @@ comes from, the kernel's settings, the registry calls, each document it
 would apply, and what it would print, with the plan's digest. It reads the
 cluster as the instance's reader, which 'farcast reader grant' must have
 verified read-only (there is no fallback to the installer's account), and
-the registry the record names with the installer's key; it opens no
-writer. A namespace that
+the registry the record names as that reader, or nothing there where it may
+not read it; it opens no writer. A namespace that
 does not exist is a block: the plan says so, and its --confirm refuses it.
 A limit below the floor is no block: the plan states it, and confirming the
 plan consents to it, as --yes does.
@@ -220,10 +225,8 @@ With the reader on the certificate route (ADR 0024), its token is an mTLS
 exchange at Google's STS presenting the reader's leaf certificate, then
 IAM Credentials' generateAccessToken, before the API server; opening the
 reader's keys may renew its leaf in this machine's identity store, which
-changes nothing in the cloud or the cluster. Unless the writer is on the
-Google-made-key route, the plan's reads with the installer's key are
-refused, having read the cluster; with the writer on the certificate
-route, until M3b.11, where the reader makes them.
+changes nothing in the cloud or the cluster. Its Google reads are the
+reader's whatever the writer's route.
 
 --confirm <digest> does exactly the plan with that digest, asking nothing,
 and refuses, having written nothing, if anything it binds has changed since.
@@ -380,13 +383,14 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	//
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
-	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googlePlanRefused; on the certificate route until
-	// M3b.11, whose reads are the reader's): no question is asked that its
-	// yes could not carry out. --plan and --confirm meet the same refusal at
-	// the registry their plan reads, having read the cluster as the reader.
+	// anything opened, where the record's writer may not make the command's
+	// Google calls (googleWriterRefused; since ADR 0024 M3b.11 the
+	// certificate route passes it): no question is asked that its yes could
+	// not carry out. --plan reads Google as the reader, or reads nothing
+	// there (planGoogleFor), and --confirm meets the writer's own refusal
+	// where it opens, after the comparison.
 	if !planAnswer(mode) {
-		if err := googlePlanRefused(name, meta); err != nil {
+		if err := googleWriterRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -434,7 +438,15 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// No plan ensures a registry (ADR 0024 M3b.9): a record that names none
 	// is planned with one to be created, which the ensure after consent
 	// creates, below, in every mode.
-	p, b, err := c.plan(ctx, env, meta, rd, knobs, as)
+	// Who makes the plan's Google reads (ADR 0024 M3b.11): the writer, with
+	// the run's consent, where it reads the cluster (--yes, and the summary
+	// path after its yes); otherwise the reader, where it may read the
+	// registry, or nobody (planGoogleFor).
+	g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
+	if err != nil {
+		return err
+	}
+	p, b, err := c.plan(ctx, env, meta, rd, knobs, as, g)
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
@@ -668,14 +680,15 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // through rd: the instance's namespaces, then farcast-system's uid, which it
 // binds as its target. A requested namespace the instance does not have
 // blocks it, and nothing more is read, Google included (A23-18). Otherwise
-// it reads the registry the record names, with the installer's key
-// (planRegistry, A23-24), or plans one to be created on a record that names
-// none (ADR 0024 M3b.9), and decides TechnoCore's image (decideImage). Its
-// facts are the cost, with whether the limit is below the instance's floor
-// (a fact, never a block); the image; the kernel's settings; the registry's
+// it reads the registry the record names as g says (planRegistry, A23-24;
+// ADR 0024 M3b.11): the reader's before consent, the writer's after it, or
+// nothing (unread); or plans one to be created on a record that names none
+// (ADR 0024 M3b.9), and decides TechnoCore's image (decideImage). Its facts
+// are the cost, with whether the limit is below the instance's floor (a
+// fact, never a block); the image; the kernel's settings; the registry's
 // cloud facts; each document of the stream it would apply, rendered over the
 // image it names; and its notices, the registry's own when it is to be
-// created (msgRegistryToCreate).
+// created (msgRegistryToCreate) or unread (msgRegistryUnread).
 //
 // rd is what it reads the cluster through, as (ADR 0024 M3b.8): under
 // --plan, --confirm and in a terminal the reader, and its errors are the
@@ -686,7 +699,7 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // On an error the prepared decisions hold what was decided before it, so an
 // interactive or --yes run says what it always said first (refusal).
 func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd kernelPlanReader,
-	knobs kernelKnobs, as kube.Identity) (preparedKernelDeploy, plan.Bound, error) {
+	knobs kernelKnobs, as kube.Identity, g planGoogle) (preparedKernelDeploy, plan.Bound, error) {
 	name := meta.Name
 	p := preparedKernelDeploy{knobs: knobs}
 	present, err := existingNamespaces(ctx, rd)
@@ -736,13 +749,13 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 		p.notices = append(p.notices, msgValidationValues)
 	}
 
-	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta); err != nil {
+	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta, g); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.image, err = c.deployer.decideImage(ctx, env, p.reg, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	if notice := p.reg.toCreateNotice(meta); notice != "" {
+	if notice := p.reg.registryNotice(meta); notice != "" {
 		p.notices = append(p.notices, notice)
 	}
 

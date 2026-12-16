@@ -115,10 +115,6 @@ func standInStorageTokens(t *testing.T) {
 	recordStorageTokens(t)
 }
 
-// m3b10aStorageRead is the storage read's certificate-route refusal, in
-// full, for "atlas".
-const m3b10aStorageRead = `instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-
 // m3b10aSources is each storage source, built for meta in dir, with --yes's
 // consent for the writer's.
 func m3b10aSources(dir config.Dir, meta *config.InstanceMetadata) map[string]func() (roleSource, error) {
@@ -131,11 +127,14 @@ func m3b10aSources(dir config.Dir, meta *config.InstanceMetadata) map[string]fun
 
 // Test 1 (PLAN:686's risk): every storage source carries Cloud Storage's
 // scopes, and planck's keep Artifact Registry's; resolved on the
-// Google-made-key route over a key of Google's shape, each storage source is
-// a key's token source for Cloud Storage's scopes, not federated.
+// Google-made-key route over a key of Google's shape, the writer's storage
+// source is a key's token source for Cloud Storage's scopes, not federated,
+// and the storage read's and the plan's (since ADR 0024 M3b.11) the
+// reader's, here the federated reader, for the same scopes.
 func TestM3b10aStorageSourcesCarryCloudStoragesScopes(t *testing.T) {
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	m3b9aInstallerKey(t, dir)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	for name, build := range m3b10aSources(dir, meta) {
 		src, err := build()
 		if err != nil {
@@ -149,7 +148,12 @@ func TestM3b10aStorageSourcesCarryCloudStoragesScopes(t *testing.T) {
 		switch {
 		case err != nil:
 			t.Errorf("%s did not resolve: %s", name, printable(err.Error()))
-		case !ok || rt == nil || rt.Federated() || rt.Role() != "" || rt.Scopes() != kube.ScopesStorage:
+		case name != "storageWriterSource" && (!ok || rt == nil || !rt.Federated() || rt.Role() != kube.Reader || rt.Scopes() != kube.ScopesStorage):
+			// Since ADR 0024 M3b.11 the storage read and the plan's reads
+			// are the reader's, here the federated reader on the
+			// certificate route.
+			t.Errorf("%s resolved to %T; want the federated reader's token source for Cloud Storage's scopes", name, ts)
+		case name == "storageWriterSource" && (!ok || rt == nil || rt.Federated() || rt.Role() != "" || rt.Scopes() != kube.ScopesStorage):
 			t.Errorf("%s resolved to %T; want a key's token source for Cloud Storage's scopes", name, ts)
 		}
 	}
@@ -168,38 +172,42 @@ func TestM3b10aStorageSourcesCarryCloudStoragesScopes(t *testing.T) {
 	}
 }
 
-// Test 2: the storage read's source refuses the certificate route in the
-// M3b.11 words of storage's reads, credential_missing, before
-// credentials.yaml is read and before the identity store is opened; every
-// other route but the Google-made-key route in googleAPIRefused's words; and
-// on the Google-made-key route a key that is missing, unreadable, blank or
-// does not parse, in loadInstallerKey's words.
-func TestM3b10aTheStorageReadSourceRefusesTheCertificateRoute(t *testing.T) {
-	t.Run("the certificate route", func(t *testing.T) {
-		dir, meta := m3b9aRecord(t, config.RouteCertificate)
-		log := useCertificateSeams(t, kubetest.NewFederation(t))
-		reads := observeConfigReads(t)
-		_, err := storageReadSource(dir, meta)
-		m3b9aRefused(t, "storageReadSource on the certificate route", err, m3b10aStorageRead)
-		if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
-			t.Error("storageReadSource read credentials.yaml on the certificate route")
+// Test 2 (ADR 0024 M3b.11): the storage read's source is the reader's,
+// whatever the writer's route: with the reader granted on the certificate
+// route, it passes with the writer on the certificate route and on every
+// other route, opening the identity store for the reader alone, eagerly
+// (openRole), and reading no credentials.yaml; on the Google-made-key route
+// a key that is missing, unreadable, blank or does not parse refuses
+// nothing, since the read never reads it.
+func TestM3b10aTheStorageReadSourceIsTheReaderOnEveryWriterRoute(t *testing.T) {
+	readerOnly := []identityCall{{Op: "Open", Role: kube.Reader, Purpose: purposeRead}, {Op: "OpenForRead", Role: kube.Reader, Purpose: purposeRead}}
+	routes := []googleWriterRoute{{route: config.RouteCertificate}}
+	routes = append(routes, otherWriterRoutes()...)
+	for _, w := range routes {
+		name := "the writer on the certificate route"
+		if w.route != config.RouteCertificate {
+			name = w.String()
 		}
-		if calls := log.Calls(); len(calls) != 0 {
-			t.Errorf("storageReadSource opened the identity store: %v", calls)
-		}
-	})
-	for _, w := range otherWriterRoutes() {
-		t.Run(w.String(), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			dir, meta := m3b9aRecord(t, w.route)
+			log := useCertificateSeams(t, kubetest.NewFederation(t))
 			reads := observeConfigReads(t)
-			_, err := storageReadSource(dir, meta)
-			m3b9aRefused(t, "storageReadSource with "+w.String(), err, w.refusalOf("atlas"))
+			src, err := storageReadSource(dir, meta)
+			if err != nil {
+				t.Fatalf("storageReadSource with %s: %s", name, m3b9dSaid(err))
+			}
+			if src.Kind() != sourceStorageRead || src.Identity() != kube.Reader || src.Consent().Given() {
+				t.Errorf("storageReadSource gave a source of kind %s presenting %q, consent given %t; want the reader's, with none", src.Kind(), src.Identity(), src.Consent().Given())
+			}
 			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
-				t.Errorf("storageReadSource read credentials.yaml with %s", w)
+				t.Errorf("storageReadSource read credentials.yaml with %s", name)
+			}
+			if got := log.Calls(); !slices.Equal(got, readerOnly) {
+				t.Errorf("storageReadSource saw %v of the identity store; want %v", got, readerOnly)
 			}
 		})
 	}
-	unreadable := func(t *testing.T, dir config.Dir) string {
+	unreadable := func(t *testing.T, dir config.Dir) {
 		t.Helper()
 		if err := os.Remove(installerKeyPath(dir, "atlas")); err != nil {
 			t.Fatal("credentials.yaml could not be removed")
@@ -207,52 +215,40 @@ func TestM3b10aTheStorageReadSourceRefusesTheCertificateRoute(t *testing.T) {
 		if err := os.Mkdir(installerKeyPath(dir, "atlas"), 0o700); err != nil {
 			t.Fatal("a directory could not be made in credentials.yaml's place")
 		}
-		_, err := os.ReadFile(installerKeyPath(dir, "atlas"))
-		var pe *os.PathError
-		if !errors.As(err, &pe) {
-			t.Fatal("reading a directory did not fail with a path error")
-		}
-		return fmt.Sprintf(msgInstallerKeyUnreadable, "atlas", pe.Err)
 	}
-	const unparsable = `instance "atlas"'s credentials.yaml does not parse (`
 	for _, row := range []struct {
 		name  string
-		write func(t *testing.T, dir config.Dir) string
+		write func(t *testing.T, dir config.Dir)
 	}{
-		{"a blank key", func(t *testing.T, dir config.Dir) string {
-			installedBlank(t, dir, "atlas", "")
-			return fmt.Sprintf(msgInstallerKeyNone, "atlas")
-		}},
-		{"no key", func(t *testing.T, dir config.Dir) string {
+		{"a blank key", func(t *testing.T, dir config.Dir) { installedBlank(t, dir, "atlas", "") }},
+		{"no key", func(t *testing.T, dir config.Dir) {
 			if err := os.Remove(installerKeyPath(dir, "atlas")); err != nil {
 				t.Fatal("credentials.yaml could not be removed")
 			}
-			return fmt.Sprintf(msgInstallerKeyMissing, "atlas", "atlas")
 		}},
 		{"a key that cannot be read", unreadable},
-		{"a key that does not parse", func(t *testing.T, dir config.Dir) string {
+		{"a key that does not parse", func(t *testing.T, dir config.Dir) {
 			if err := os.WriteFile(installerKeyPath(dir, "atlas"), []byte("provider: gke\nservice_account_key: [\n"), 0o600); err != nil {
 				t.Fatal("credentials.yaml could not be written")
 			}
-			return unparsable
 		}},
 	} {
 		t.Run("the Google-made-key route; "+row.name, func(t *testing.T) {
 			dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
-			want := row.write(t, dir)
-			_, err := storageReadSource(dir, meta)
-			if want == unparsable && err != nil && strings.HasPrefix(err.Error(), unparsable) {
-				want = err.Error()
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			row.write(t, dir)
+			if _, err := storageReadSource(dir, meta); err != nil {
+				t.Errorf("storageReadSource with %s: %s", row.name, m3b9dSaid(err))
 			}
-			m3b9aRefused(t, "storageReadSource with "+row.name, err, want)
 		})
 	}
 }
 
-// Test 3: the storage read's source, resolved on the Google-made-key route,
-// never opens the writer: installerKeyRead, which the writer's open tells of
-// each read of its key, sees none; its consent is none and its kind the
-// storage read's.
+// Test 3: the storage read's source, resolved with the writer on the
+// Google-made-key route, never opens the writer: installerKeyRead, which the
+// writer's open tells of each read of its key, sees none, and the identity
+// store is opened as the reader alone (ADR 0024 M3b.11); its consent is
+// none and its kind the storage read's.
 func TestM3b10aTheStorageReadSourceNeverOpensTheWriter(t *testing.T) {
 	var writerReads atomic.Int64
 	prev := installerKeyRead
@@ -261,6 +257,7 @@ func TestM3b10aTheStorageReadSourceNeverOpensTheWriter(t *testing.T) {
 
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	m3b9aInstallerKey(t, dir)
+	log := useCertificateSeams(t, kubetest.NewFederation(t))
 	src, err := storageReadSource(dir, meta)
 	if err != nil {
 		t.Fatalf("storageReadSource: %s", printable(err.Error()))
@@ -273,6 +270,11 @@ func TestM3b10aTheStorageReadSourceNeverOpensTheWriter(t *testing.T) {
 	}
 	if n := writerReads.Load(); n != 0 {
 		t.Errorf("the storage read's source opened the writer's key %d times; want none", n)
+	}
+	for _, c := range log.Calls() {
+		if c.Role != kube.Reader {
+			t.Errorf("the storage read's source opened the identity store as %q", c.Role)
+		}
 	}
 }
 
@@ -317,12 +319,12 @@ func TestM3b10aTheStorageWriterOnTheCertificateRouteIsTheFederatedWriter(t *test
 // which storage.Open would take for a token source.
 func TestM3b10aResolveStorageTokensNeverHandsATypedNil(t *testing.T) {
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
-	read, err := storageReadSource(dir, meta)
+	writer, err := storageWriterSource(dir, meta, writerConsent(consentYes, true))
 	if err != nil {
-		t.Fatalf("storageReadSource: %s", printable(err.Error()))
+		t.Fatalf("storageWriterSource: %s", printable(err.Error()))
 	}
 	// googleRouteRecord's key is a stand-in, which kube refuses.
-	for name, src := range map[string]roleSource{"the zero source": {}, "a source over a stand-in key": read} {
+	for name, src := range map[string]roleSource{"the zero source": {}, "a source over a stand-in key": writer} {
 		ts, err := resolveStorageTokens(src)
 		if err == nil || ts != nil {
 			t.Errorf("%s resolved to %T (nil interface %t), %s; want a refusal and a nil interface", name, ts, ts == nil, m3b9dSaid(err))
@@ -363,54 +365,71 @@ func m3b10aFakeFor(t *testing.T, dir config.Dir, name string) func() []dataspher
 // far as the provider, and the test stops there.
 var errM3b10aStopped = errors.New("test: the provider's factory was reached, and the open stops here")
 
-// Test 6 (replaces M3b.7's both-layers test): storage's reads refuse the
-// certificate route at both layers, each held on its own. The storage
-// read's source, the cli's, refuses with the cli's own sentinel
-// (errCredentialMissing); storage.Open, beneath it, refuses a read of the
-// same record with storage.ErrCertificateRoute, in the same words, which
-// classified kinds credential_missing. Neither reads credentials.yaml.
-// storage.Open lets the writer's session through on the same record: the
-// provider's factory, a recording fake, is handed the given token source.
-func TestM3b10aStorageReadsRefuseTheCertificateRouteAtBothLayers(t *testing.T) {
+// Test 6 (replaces M3b.7's both-layers test; ADR 0024 M3b.11): storage's
+// reads are the reader's at both layers, each held on its own. On a record
+// whose writer and reader are on the certificate route, the reader granted
+// the bucket, the storage read's source, the cli's, passes, and
+// storage.Open, beneath it, lets a read through to the provider's factory,
+// a recording fake, handed the given token source; so does the writer's
+// session. On the same record with its reader on none, the source refuses
+// with the cli's own sentinel (errCredentialMissing), in openRole's words,
+// and storage.Open refuses a read with storage.ErrReaderRoute in its own,
+// which classified kinds credential_missing. Neither reads credentials.yaml.
+func TestM3b10aStorageReadsAreTheReadersAtBothLayers(t *testing.T) {
 	dir, meta := m3b9aRecord(t, config.RouteCertificate)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	configs := m3b10aFakeFor(t, dir, "atlas")
 	reads := observeConfigReads(t)
 
-	_, first := storageReadSource(dir, meta)
-	switch {
-	case first == nil:
-		t.Fatal("storageReadSource passed a record whose writer is on the certificate route")
-	case first.Error() != m3b10aStorageRead:
-		t.Errorf("storageReadSource refused in other words\n got %q\nwant %q", printable(first.Error()), m3b10aStorageRead)
-	case !errors.Is(first, errCredentialMissing) || errors.Is(first, storage.ErrCertificateRoute):
-		t.Error("storageReadSource's refusal is not the cli's own (errCredentialMissing)")
+	if _, err := storageReadSource(dir, meta); err != nil {
+		t.Fatalf("storageReadSource refused a granted reader on the certificate route: %s", m3b9dSaid(err))
+	}
+	for i, opt := range []storage.Options{{}, {WithoutKeyring: true}} {
+		given := &standInTokens{id: i + 1}
+		opt.Dir, opt.Instance, opt.Role, opt.Tokens = dir, "atlas", storage.RoleRead, given
+		if _, err := storage.Open(t.Context(), opt); !errors.Is(err, errM3b10aStopped) {
+			t.Errorf("storage.Open's read on the certificate route = %s; want it past the route, at the provider", m3b9dSaid(err))
+		}
+		if got := configs(); len(got) != i+1 || got[i].Tokens != given || len(got[i].Credentials) != 0 || got[i].Ambient {
+			t.Errorf("the read reached the provider %d times; want %d, with the given token source alone", len(got), i+1)
+		}
+	}
+	given := &standInTokens{id: 9}
+	_, err := storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "atlas", Role: storage.RoleWriter, Tokens: given})
+	if !errors.Is(err, errM3b10aStopped) {
+		t.Errorf("storage.Open as the writer on the certificate route = %s; want it past the route, at the provider", m3b9dSaid(err))
 	}
 
+	// The same record, its reader on none.
+	meta.Identity.Roles = slices.DeleteFunc(meta.Identity.Roles, func(r config.DeviceRole) bool { return r.Role == config.RoleReader })
+	meta.Identity.Roles = append(meta.Identity.Roles, config.DeviceRole{Role: config.RoleReader, Route: config.RouteNone})
+	meta.Reader = nil
+	if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
+		stepFailed(t, "dir.SaveInstanceMetadata", err)
+	}
+	opened := len(configs())
+	_, first := storageReadSource(dir, meta)
+	m3b9aRefused(t, "storageReadSource with the reader on none", first, fmt.Sprintf(msgNoReaderIdentity, "atlas", "atlas"))
+	if errors.Is(first, storage.ErrReaderRoute) {
+		t.Error("storageReadSource's refusal is not the cli's own (errCredentialMissing)")
+	}
+	const fromOpen = `instance "atlas"'s reader is on no route farcast reads storage as; nothing was read`
 	for _, opt := range []storage.Options{{}, {WithoutKeyring: true}} {
 		opt.Dir, opt.Instance, opt.Role, opt.Tokens = dir, "atlas", storage.RoleRead, standInTokens{}
 		session, second := storage.Open(t.Context(), opt)
 		switch {
 		case session != nil || second == nil:
-			t.Fatal("storage.Open opened a read of a record whose writer is on the certificate route")
-		case !errors.Is(second, storage.ErrCertificateRoute) || errors.Is(second, storage.ErrWriterRoute):
+			t.Fatal("storage.Open opened a read of a record whose reader is on none")
+		case !errors.Is(second, storage.ErrReaderRoute) || errors.Is(second, storage.ErrWriterRoute):
 			t.Errorf("storage.Open refused with another error (kind %s): %q", kindOf(classified(second)), printable(second.Error()))
-		case second.Error() != m3b10aStorageRead:
-			t.Errorf("storage.Open's refusal is not the cli's, word for word\n got %q\nwant %q", printable(second.Error()), m3b10aStorageRead)
+		case second.Error() != fromOpen:
+			t.Errorf("storage.Open refused in other words\n got %q\nwant %q", printable(second.Error()), fromOpen)
 		case kindOf(classified(second)) != kindCredentialMissing:
 			t.Errorf("storage.Open's refusal is kind %s; want %s", kindOf(classified(second)), kindCredentialMissing)
 		}
 	}
-	if got := configs(); len(got) != 0 {
-		t.Errorf("a refused read reached the provider's factory %d times", len(got))
-	}
-
-	given := &standInTokens{id: 1}
-	_, err := storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "atlas", Role: storage.RoleWriter, Tokens: given})
-	if !errors.Is(err, errM3b10aStopped) {
-		t.Errorf("storage.Open as the writer on the certificate route = %s; want it past the route, at the provider", m3b9dSaid(err))
-	}
-	if got := configs(); len(got) != 1 || got[0].Tokens != given || len(got[0].Credentials) != 0 || got[0].Ambient {
-		t.Errorf("the writer's open reached the provider %d times; want once, with the given token source alone", len(got))
+	if got := configs(); len(got) != opened {
+		t.Errorf("a refused read reached the provider's factory %d times", len(got)-opened)
 	}
 	if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
 		t.Error("a storage open on the certificate route read credentials.yaml")
@@ -426,6 +445,7 @@ func TestM3b10aStorageReadsRefuseTheCertificateRouteAtBothLayers(t *testing.T) {
 func TestM3b10aStorageOptionsLabelEachSessionWithItsRole(t *testing.T) {
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	m3b9aInstallerKey(t, dir)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	journal := recordStorageTokens(t)
 	env, _ := testEnv(dir, output.ModeHuman)
 	want := map[string]storage.Role{
@@ -455,25 +475,29 @@ func TestM3b10aStorageOptionsLabelEachSessionWithItsRole(t *testing.T) {
 	}
 }
 
-// Test 7 (replaces M3b.7's other-routes test): every writer route but the
-// Google-made-key route and the certificate route is refused by all three
-// storage sources in googleAPIRefused's words, and by storage.Open with
-// storage.ErrWriterRoute in its own, in both roles, before credentials.yaml
-// is read. A record that names no identity is refused by storageRecord as one
-// a farcast before M3b.7 wrote, and by storage.Open with ErrWriterRoute; a
-// route farcast does not know, which CheckedIdentity leaves no record
-// naming, is refused by every source in googleAPIRefused's words.
+// Test 7 (replaces M3b.7's other-routes test; ADR 0024 M3b.11): every
+// writer route but the Google-made-key route and the certificate route is
+// refused by the writer's storage source in googleWriterRefused's words,
+// and by storage.Open with storage.ErrWriterRoute in its own, for the
+// writer, before credentials.yaml is read. The storage read's and the
+// plan's sources and storage.Open's read are the reader's, granted here on
+// the certificate route, and pass whatever the writer's route, to the
+// provider's factory, a recording fake. A record that names no identity is
+// refused by storageRecord as one a farcast before M3b.7 wrote, and by
+// storage.Open with ErrWriterRoute for the writer and ErrReaderRoute for a
+// read; a route farcast does not know, which CheckedIdentity leaves no
+// record naming, is refused by the writer's source in googleWriterRefused's
+// words.
 func TestM3b10aStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
-	const fromOpen = `instance "atlas"'s writer is not on the google_made_key route, so its Google API calls are not made with the installer's key; ` +
-		`the installer's key was not read`
+	const fromOpen = `instance "atlas"'s writer is on a route whose Google API calls farcast does not make; nothing was read`
 	open := func(t *testing.T, dir config.Dir, what string) {
 		t.Helper()
-		for _, role := range []storage.Role{storage.RoleRead, storage.RoleWriter} {
+		for _, role := range []storage.Role{storage.RoleWriter} {
 			session, err := storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "atlas", Role: role, Tokens: standInTokens{}})
 			switch {
 			case session != nil || err == nil:
 				t.Fatalf("storage.Open opened a record with %s", what)
-			case !errors.Is(err, storage.ErrWriterRoute) || errors.Is(err, storage.ErrCertificateRoute):
+			case !errors.Is(err, storage.ErrWriterRoute) || errors.Is(err, storage.ErrReaderRoute):
 				t.Errorf("storage.Open refused a record with %s with another error (kind %s): %q", what, kindOf(classified(err)), printable(err.Error()))
 			case err.Error() != fromOpen:
 				t.Errorf("storage.Open refused a record with %s in other words\n got %q\nwant %q", what, printable(err.Error()), fromOpen)
@@ -484,13 +508,31 @@ func TestM3b10aStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
 	}
 	for _, w := range otherWriterRoutes() {
 		t.Run(w.String(), func(t *testing.T) {
-			dir, meta := m3b9aRecord(t, w.route)
+			dir, _ := m3b9aRecord(t, w.route)
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			configs := m3b10aFakeFor(t, dir, "atlas")
+			meta, err := dir.LoadInstanceMetadata("atlas")
+			if err != nil {
+				stepFailed(t, "dir.LoadInstanceMetadata", err)
+			}
 			reads := observeConfigReads(t)
 			for name, build := range m3b10aSources(dir, meta) {
 				_, err := build()
+				if name != "storageWriterSource" {
+					if err != nil {
+						t.Errorf("%s with %s refused the granted reader: %s", name, w, m3b9dSaid(err))
+					}
+					continue
+				}
 				m3b9aRefused(t, name+" with "+w.String(), err, w.refusalOf("atlas"))
 			}
 			open(t, dir, w.String())
+			if _, err := storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "atlas", Role: storage.RoleRead, Tokens: standInTokens{}}); !errors.Is(err, errM3b10aStopped) {
+				t.Errorf("storage.Open's read with %s = %s; want it past the route, at the provider", w, m3b9dSaid(err))
+			}
+			if got := configs(); len(got) != 1 {
+				t.Errorf("the provider's factory was reached %d times with %s; want once, by the read", len(got), w)
+			}
 			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
 				t.Errorf("a refusal of %s read credentials.yaml", w)
 			}
@@ -508,6 +550,10 @@ func TestM3b10aStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
 		_, err := storageRecord(dir, "atlas")
 		m3b9aRefused(t, "storageRecord of a record that names no identity", err, want)
 		open(t, dir, "no identity")
+		_, err = storage.Open(t.Context(), storage.Options{Dir: dir, Instance: "atlas", Role: storage.RoleRead, Tokens: standInTokens{}})
+		if !errors.Is(err, storage.ErrReaderRoute) || errors.Is(err, storage.ErrWriterRoute) {
+			t.Errorf("storage.Open's read of a record that names no identity = %s; want storage.ErrReaderRoute alone", m3b9dSaid(err))
+		}
 		if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
 			t.Error("a refusal of a record that names no identity read credentials.yaml")
 		}
@@ -520,6 +566,10 @@ func TestM3b10aStorageRefusesEveryOtherWriterRouteAtBothLayers(t *testing.T) {
 		}}}
 		const want = `instance "atlas"'s Google API calls on the made_up route are not ones farcast makes; the installer's key was not read`
 		for name, build := range m3b10aSources(config.Dir(t.TempDir()), meta) {
+			if name != "storageWriterSource" {
+				// The reader's, refused in openRole's words for its record.
+				continue
+			}
 			_, err := build()
 			m3b9aRefused(t, name+" with a route farcast does not know", err, want)
 		}
@@ -749,6 +799,12 @@ type m3b10aOrderRow struct {
 	prepare func(t *testing.T, dir config.Dir, instance string)
 }
 
+// m3b10aPureRead reports whether the order row named name is a pure read,
+// which reads as the reader and never as the writer (ADR 0024 M3b.11, E1).
+func m3b10aPureRead(name string) bool {
+	return slices.Contains([]string{"storage ls", "storage usage", "storage cp; a download", "secret ls"}, name)
+}
+
 // m3b10aOrderRows is test 8a's command lines, against any instance: the
 // reads made before any consent, then storage cp's upload and secret set
 // under --yes, secret set's keyring holding the application's scope.
@@ -783,7 +839,8 @@ func m3b10aOrderRows() []m3b10aOrderRow {
 // Fix round 7, M3 (the order sweep): each storage and secret command checks
 // the record's identity before its name, its name before the route of the
 // Google calls it makes, and the installer's key before anything is
-// resolved. Through the router in JSON mode, on m3b10aMisnamed's records:
+// resolved; a pure read, which since ADR 0024 M3b.11 is the reader's and
+// reads no installer key, checks the reader instead (m3b10aPureRead). Through the router in JSON mode, on m3b10aMisnamed's records:
 // prod's record, which names "staging", with no identity route, is refused
 // in msgNoRoute's words; prod's, with its writer on the uploaded-key route,
 // in recordNamed's; and staging's, with its credentials.yaml removed, in
@@ -830,7 +887,15 @@ func TestM3b10aStorageCommandsCheckTheRecordThenTheKey(t *testing.T) {
 				args := row.args(t, rec.instance)
 				before := treeOf(t, dir.Path())
 				out, errOut, code := farcastIn(t, dir, append([]string{"-o", "json"}, args...)...)
-				if envelope := credentialMissingEnvelope(t, rec.want); code != 1 || strings.TrimSpace(out) != envelope {
+				want := rec.want
+				if rec.instance == "staging" && m3b10aPureRead(row.name) {
+					// Since ADR 0024 M3b.11 a pure read is the reader's, and reads no
+					// installer key: staging, which records no reader, is refused in
+					// the reader's words, with --yes offered, its writer opening on
+					// this machine's record.
+					want = fmt.Sprintf(msgNoReaderIdentity, "staging", "staging") + fmt.Sprintf(msgReadWithYes, "staging") + nothingSent
+				}
+				if envelope := credentialMissingEnvelope(t, want); code != 1 || strings.TrimSpace(out) != envelope {
 					t.Errorf("%s: exit %d\n got %s\nwant %s", row.name, code, printable(out), envelope)
 				}
 				if errOut != "" {
@@ -966,15 +1031,15 @@ func TestM3b10aReadCommandsCheckTheirOperandsFirst(t *testing.T) {
 	})
 }
 
-// Fix round 7, M3 (the order sweep): storage deploy's plan builds its bucket
-// grant's storage source, which reads the installer's key, only where it
-// opens the bucket's IAM. On newStorageRig's instance, --plan reads
-// credentials.yaml once and opens the bucket IAM 0 times on a first deploy
-// without --grant-bucket; and twice, opening the bucket IAM once, handed
-// the plan's storage source (sourcePlan, no consent, Cloud Storage's
-// scopes), on a first deploy with --grant-bucket and on a recorded bucket
-// without and with it. It counts reads and opens only: that the source is
-// checked before the bucket's IAM is opened is pinned by
+// Fix round 7, M3 (the order sweep), since ADR 0024 M3b.11 (design D5):
+// storage deploy's plan builds its bucket grant's storage source, the
+// reader's, only where it opens the bucket's IAM, and reads no installer's
+// key. On newStorageRig's instance, --plan reads credentials.yaml 0 times
+// and opens the bucket IAM 0 times on a first deploy without --grant-bucket;
+// and once, handed the plan's storage source (sourcePlan, no consent, Cloud
+// Storage's scopes), on a first deploy with --grant-bucket and on a
+// recorded bucket without and with it. It counts reads and opens only: that
+// the source is checked before the bucket's IAM is opened is pinned by
 // TestM3b10aStorageDeploysGrantStepsCheckTheirSourceBeforeTheyOpen (fix
 // round 8, N3, t8-2).
 func TestM3b10aStorageDeploysPlanReadsTheKeyForTheGrantItOpens(t *testing.T) {
@@ -983,10 +1048,10 @@ func TestM3b10aStorageDeploysPlanReadsTheKeyForTheGrantItOpens(t *testing.T) {
 		first, grant  bool
 		reads, opened int
 	}{
-		{"a first deploy", true, false, 1, 0},
-		{"a first deploy; --grant-bucket", true, true, 2, 1},
-		{"a recorded bucket", false, false, 2, 1},
-		{"a recorded bucket; --grant-bucket", false, true, 2, 1},
+		{"a first deploy", true, false, 0, 0},
+		{"a first deploy; --grant-bucket", true, true, 0, 1},
+		{"a recorded bucket", false, false, 0, 1},
+		{"a recorded bucket; --grant-bucket", false, true, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var edit func(m *config.InstanceMetadata)
@@ -1019,44 +1084,47 @@ func TestM3b10aStorageDeploysPlanReadsTheKeyForTheGrantItOpens(t *testing.T) {
 
 // Fix round 7, M3 (the order sweep): storage deploy's storage steps, called
 // directly, each refuse what their source refuses before they open
-// anything. readBucketGrant, on a first deploy under --grant-bucket and on a
-// recorded bucket, on atlas's record with its writer on the certificate
-// route, and on the Google-made-key route with credentials.yaml removed, is
-// refused in googlePlanRefused's and loadInstallerKey's words, with the
-// bucket IAM opened 0 times. applyBucketGrant, with the writer on the
+// anything. readBucketGrant (since ADR 0024 M3b.11), on a first deploy
+// under --grant-bucket and on a recorded bucket, read as a reader the
+// record does not show granted the bucket, is refused in
+// msgReaderResourceUngranted's words, and read as the writer on the
+// uploaded-key route in googleWriterRefused's, with the bucket IAM opened 0
+// times. applyBucketGrant, with the writer on the
 // uploaded-key route, is refused in googleAPIRefused's words,
 // credential_missing, and, with a uid the API server does not issue, in
 // workloadUIDPrincipal's, internal; each with "nothing was written", the
 // bucket IAM opened 0 times and nothing resolved.
 func TestM3b10aStorageDeploysGrantStepsCheckTheirSourceBeforeTheyOpen(t *testing.T) {
-	const planCert = `instance "atlas"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-	const keyMissing = `instances/atlas/credentials.yaml is missing; this machine holds no installer key for instance "atlas"`
+	const ungranted = "" // msgReaderResourceUngranted, for the record's remedy
 	for _, row := range []struct {
 		name  string
 		route config.Route
-		key   bool
+		gb    planGoogle
 		first bool
 		want  string
 	}{
-		{"the certificate route; a first deploy", config.RouteCertificate, true, true, planCert},
-		{"the certificate route; a recorded bucket", config.RouteCertificate, true, false, planCert},
-		{"credentials.yaml removed; a first deploy", config.RouteGoogleMadeKey, false, true, keyMissing},
-		{"credentials.yaml removed; a recorded bucket", config.RouteGoogleMadeKey, false, false, keyMissing},
+		{"a reader not granted the bucket; a first deploy", config.RouteGoogleMadeKey, planGoogle{who: googleReader}, true, ungranted},
+		{"a reader not granted the bucket; a recorded bucket", config.RouteGoogleMadeKey, planGoogle{who: googleReader}, false, ungranted},
+		{"the writer on the uploaded-key route; a first deploy", config.RouteUploadedKey,
+			planGoogle{who: googleWriter, consent: writerConsent(consentYes, true)}, true, `instance "atlas"'s Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read`},
+		{"the writer on the uploaded-key route; a recorded bucket", config.RouteUploadedKey,
+			planGoogle{who: googleWriter, consent: writerConsent(consentYes, true)}, false, `instance "atlas"'s Google API calls on the uploaded-key route are not made before M3b.17; the installer's key was not read`},
 	} {
 		t.Run("readBucketGrant; "+row.name, func(t *testing.T) {
 			dir, meta := m3b9aRecord(t, row.route)
-			if !row.key {
-				if err := os.Remove(installerKeyPath(dir, "atlas")); err != nil {
-					stepFailed(t, "os.Remove", err)
-				}
-			}
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			meta.Reader.Bucket = ""
 			env, _, _, _ := newInstallEnv(t, output.ModeHuman)
 			env.ConfigDir = dir
 			bg := &fakeBucketGrants{}
 			c := &storageDeployCommand{grantBucket: true, openBucketGrants: bg.open}
-			p := preparedStorageDeploy{mintsStorage: row.first, bucket: "farcast-atlas-0b0b0b0b", reg: &registryAccess{provider: &fakeProvider{}}}
-			_, err := c.readBucketGrant(t.Context(), env, meta, p, fixtureKeyholderUID)
-			m3b9aRefused(t, "readBucketGrant on "+row.name, err, row.want)
+			p := preparedStorageDeploy{mintsStorage: row.first, bucket: "farcast-atlas-0b0b0b0b"}
+			_, err := c.readBucketGrant(t.Context(), env, meta, p, fixtureKeyholderUID, row.gb)
+			want := row.want
+			if want == ungranted {
+				want = fmt.Sprintf(msgReaderResourceUngranted, "atlas", "gs://farcast-atlas-0b0b0b0b", grantRemedy(meta))
+			}
+			m3b9aRefused(t, "readBucketGrant on "+row.name, err, want)
 			if opened, _, _ := bg.counts(); opened != 0 {
 				t.Errorf("readBucketGrant on %s opened the bucket IAM %d times; want none", row.name, opened)
 			}
@@ -1192,6 +1260,10 @@ type m3b10aDeployRun struct {
 	opened         int
 }
 
+// m3b10aSummaryMode names, to a row's want, the summary path, whose plan
+// the writer reads after the yes (ADR 0024 M3b.11).
+const m3b10aSummaryMode = "the summary path"
+
 // m3b10aDeployLines is the mode of fix round 9's summary-path rows (P3;
 // R9-C1): a terminal whose answers, a yes to each question, are handed one
 // line per read (m3b10aLines), so the bytes read are those of the questions
@@ -1262,7 +1334,10 @@ func m3b10aDeploy(t *testing.T, r *storageRig, mode string, flags ...string) m3b
 		}
 		answers.at = func() { run.atRead = e.String() }
 		env.In = answers
-		if mode == m3b10aDeployLines {
+		// One line per read, as a terminal hands them, so a run that asks
+		// more than one question (since ADR 0024 M3b.11, --grant-bucket
+		// over a policy its plan could not read) reads each its own.
+		if mode == m3b10aDeployLines || mode == "a terminal that would consent" {
 			env.In = m3b10aLines{answers}
 		}
 		c := r.cmd(t, flags...)
@@ -1312,6 +1387,16 @@ func m3b10aDeploy(t *testing.T, r *storageRig, mode string, flags ...string) m3b
 func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T) {
 	errOpen := errors.New("the bucket IAM does not open")
 	errPolicy := errors.New("the policy does not read")
+	// policyUnreadAs is a policy read's refusal in mode (ADR 0024 M3b.11):
+	// the reader's before consent, the writer's under --yes and on the
+	// summary path.
+	policyUnreadAs := func(mode string) string {
+		as := "reader"
+		if mode == "--yes" || mode == m3b10aSummaryMode {
+			as = "writer"
+		}
+		return `read the IAM policy of gs://` + rigBucket + ` as instance "atlas"'s ` + as + `: ` + errPolicy.Error()
+	}
 	first := func(r *storageRig) {
 		delete(r.accounts, dsdeploy.DefaultName)
 		r.mintsBucket(nil)
@@ -1358,13 +1443,9 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 		{"a recorded bucket its labels do not prove", true, false, func(r *storageRig) { r.bg.stateErr = storage.ErrBucketUnproven },
 			func(string) want { return refused(storage.ErrBucketUnproven.Error()) }},
 		{"a recorded bucket whose policy does not read", false, false, func(r *storageRig) { r.bg.stateErr = errPolicy },
-			func(string) want {
-				return refused(`read the IAM policy of gs://` + rigBucket + ` with instance "atlas"'s installer key: ` + errPolicy.Error())
-			}},
+			func(mode string) want { return refused(policyUnreadAs(mode)) }},
 		{"a recorded bucket whose policy does not read", true, false, func(r *storageRig) { r.bg.stateErr = errPolicy },
-			func(string) want {
-				return refused(`read the IAM policy of gs://` + rigBucket + ` with instance "atlas"'s installer key: ` + errPolicy.Error())
-			}},
+			func(mode string) want { return refused(policyUnreadAs(mode)) }},
 	}
 	for _, row := range rows {
 		for _, mode := range m3b10aDeployModes {
@@ -1461,7 +1542,7 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 			if err != nil {
 				stepFailed(t, "dir.LoadInstanceMetadata", err)
 			}
-			w := row.want("a terminal that would consent")
+			w := row.want(m3b10aSummaryMode)
 			run := m3b10aDeploy(t, r, m3b10aDeployLines, flags...)
 			if run.opened != w.opened {
 				t.Errorf("%s opened the bucket IAM %d times; want %d", name, run.opened, w.opened)
@@ -1542,21 +1623,32 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 // deploy without --grant-bucket and blocks it with; a bucket IAM that does
 // not open, a bucket its labels do not prove the instance's and a policy
 // that does not read each refuse it in their words, opening the bucket IAM
-// once; a grant that reads unknown with --grant-bucket blocks the plan in
-// msgBucketGrantUnreadable's words, printed under --plan and refused
-// otherwise, and on the summary path (no reader route) is refused in those
-// words after the cost question's answer alone, nothing written. With neither a terminal nor an answer the run is refused before its
-// plan, and with --grant-bucket --yes is refused first, each a usage
-// error. A refusal reads no answer and prints nothing but, on a record
-// naming no registry, the registry's notice, which is all a refusal of the
-// plan's grant read prints under --yes and in a terminal (a blocked plan's
-// refusal prints nothing). With the writer on the certificate route every
-// run, --plan and --confirm too, is refused in msgGooglePlanFromM3b11's
-// words (but for --grant-bucket's own refusals, first), opening the bucket
-// IAM 0 times: the plan's Google reads are refused before its grant's.
+// once, the policy's refusal naming the identity it read as (the reader,
+// and under --yes the writer); a grant that reads unknown with
+// --grant-bucket is no block since ADR 0024 M3b.11 (E7): the plan states it
+// and the writer's grant writes it, opening the bucket IAM once more, and
+// on the summary path (no reader route) it is asked and written after the
+// cost question's answer. With neither a terminal nor an answer the run is
+// refused before its plan, and with --grant-bucket --yes is refused first,
+// each a usage error. A refusal reads no answer and prints nothing but, on
+// a record naming no registry, the registry's notice, which is all a
+// refusal of the plan's grant read prints under --yes and in a terminal (a
+// blocked plan's refusal prints nothing). With the writer on the
+// certificate route every run is as on the Google-made-key route (ADR 0024
+// M3b.11): the plan's Google reads are the reader's, and the writer's after
+// consent.
 func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 	errOpen := errors.New("the bucket IAM does not open")
 	errPolicy := errors.New("the policy does not read")
+	// policyUnread is a policy read's refusal in mode: the reader's, but
+	// under --yes the writer's (ADR 0024 M3b.11).
+	policyUnread := func(mode string) string {
+		as := "reader"
+		if mode == "--yes" {
+			as = "writer"
+		}
+		return `read the IAM policy of gs://` + rigBucket + ` as instance "atlas"'s ` + as + `: ` + errPolicy.Error()
+	}
 	type want struct {
 		err      string
 		code     int
@@ -1598,32 +1690,26 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 		{"a recorded bucket its labels do not prove", true, false, func(r *storageRig) { r.bg.stateErr = storage.ErrBucketUnproven },
 			func(string) want { return refused(storage.ErrBucketUnproven.Error()) }},
 		{"a recorded bucket whose policy does not read", false, false, func(r *storageRig) { r.bg.stateErr = errPolicy },
-			func(string) want {
-				return refused(`read the IAM policy of gs://` + rigBucket + ` with instance "atlas"'s installer key: ` + errPolicy.Error())
-			}},
+			func(mode string) want { return refused(policyUnread(mode)) }},
 		{"a recorded bucket whose policy does not read", true, false, func(r *storageRig) { r.bg.stateErr = errPolicy },
-			func(string) want {
-				return refused(`read the IAM policy of gs://` + rigBucket + ` with instance "atlas"'s installer key: ` + errPolicy.Error())
-			}},
+			func(mode string) want { return refused(policyUnread(mode)) }},
 		{"a recorded bucket whose grant reads unknown", true, false, func(r *storageRig) {
 			r.bg.state, r.bg.shared = datasphere.GrantUnknown, datasphere.GrantUnknown
 		}, func(mode string) want {
-			unreadable := fmt.Sprintf(msgBucketGrantUnreadable, rigBucket)
-			if mode == "--plan" {
-				return want{opened: 1, blocked: unreadable}
+			// No block (E7): the plan's read, and, once consented, the
+			// writer's grant.
+			if mode == "--confirm" || mode == "a terminal that would consent" {
+				return ok(2)
 			}
-			w := refused(unreadable)
-			w.viaBlock = true
-			return w
+			return ok(1)
 		}},
 	}
 	type cell struct {
-		name      string
-		edit      func(t *testing.T, m *config.InstanceMetadata)
-		after     func(t *testing.T, r *storageRig)
-		recorded  bool
-		notice    bool
-		certified bool
+		name     string
+		edit     func(t *testing.T, m *config.InstanceMetadata)
+		after    func(t *testing.T, r *storageRig)
+		recorded bool
+		notice   bool
 	}
 	cells := []cell{
 		{name: "a bucket recorded with CreatedAt", recorded: true, edit: func(_ *testing.T, m *config.InstanceMetadata) {
@@ -1643,7 +1729,7 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 				setTestRoutes(t, r.dir, m, testRoutes{Reader: config.RouteCertificate, Granted: true})
 			})
 		}},
-		{name: "a writer on the certificate route", certified: true, after: func(t *testing.T, r *storageRig) {
+		{name: "a writer on the certificate route", after: func(t *testing.T, r *storageRig) {
 			useCertificateSeams(t, kubetest.NewFederation(t))
 			m3b10cRecordEdit(t, r.dir, writeName, func(m *config.InstanceMetadata) {
 				setTestRoutes(t, r.dir, m, testRoutes{Writer: config.RouteCertificate})
@@ -1652,27 +1738,26 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 	}
 	// The summary path (no reader route, install's record), in a terminal
 	// whose answers are handed one line per read: a recorded bucket whose
-	// grant reads unknown, with --grant-bucket, is refused in
-	// msgBucketGrantUnreadable's words after the cost question alone,
-	// nothing minted, applied or set.
+	// grant reads unknown, with --grant-bucket, is no block since ADR 0024
+	// M3b.11 (E7): after the cost question's yes the writer reads the
+	// policy, with the terminal's yes, asks the grant's own question, and
+	// writes the policy once.
 	t.Run("a recorded bucket whose grant reads unknown; --grant-bucket; the summary path", func(t *testing.T) {
 		r := newStorageRig(t, func(m *config.InstanceMetadata) { setTestRoutes(t, "", m, testRoutes{Reader: config.RouteNone}) })
 		r.bg.state, r.bg.shared = datasphere.GrantUnknown, datasphere.GrantUnknown
-		meta, err := r.dir.LoadInstanceMetadata(writeName)
-		if err != nil {
-			stepFailed(t, "dir.LoadInstanceMetadata", err)
-		}
 		run := m3b10aDeploy(t, r, m3b10aDeployLines, "--grant-bucket")
-		want := fmt.Sprintf(msgBucketGrantUnreadable, rigBucket)
-		if run.err == nil || run.err.Error() != want {
-			t.Errorf("the summary path = %s; want %q", m3b9dSaid(run.err), printable(want))
+		if run.err != nil {
+			t.Fatalf("the summary path = %s; want it through", m3b9dSaid(run.err))
 		}
-		costAsked := fmt.Sprintf(msgNoReaderRoute, writeName) + "\n" + keyholderCostQuestion(writeName, keyholderCost(meta)) + "\nDeploy it? [y/N]: "
-		if run.read != len("y\n") || !strings.HasSuffix(run.atRead, costAsked) || run.stderr != run.atRead || run.stdout != "" {
-			t.Errorf("the summary path read %d bytes, said %q at the first read and %q in all; want the cost's answer alone read, nothing said after",
-				run.read, printable(run.atRead), printable(run.stderr))
+		if _, _, sets := r.bg.counts(); sets != 1 || run.read != len("y\ny\n") {
+			t.Errorf("the summary path wrote the policy %d times and read %d bytes of answers; want once, after the cost's and the grant's answers", sets, run.read)
 		}
-		r.wroteNothing(t)
+		for _, src := range r.bg.sources {
+			if src.Kind != sourceWriter || src.Consent != devicekey.ConsentAnswered {
+				t.Errorf("the summary path opened the bucket IAM as %v; want the writer, with the terminal's yes, alone", r.bg.sources)
+				break
+			}
+		}
 	})
 	for _, c := range cells {
 		for _, row := range rows {
@@ -1714,8 +1799,6 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 						w = want{err: msgGrantBucketTerminal, code: 2}
 					case mode == "--yes" && row.gb:
 						w = want{err: fmt.Sprintf(msgGrantBucketYes, writeName, writeName), code: 2}
-					case c.certified:
-						w = want{err: fmt.Sprintf(msgGooglePlanFromM3b11, writeName), code: 1}
 					case strings.HasPrefix(mode, "neither"):
 						w = want{err: keyholderCostUsage(keyholderCost(meta)).Error(), code: 2}
 					}
@@ -1734,13 +1817,10 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 						t.Errorf("%s printed %q and %q and read %d bytes of the answers; want %q on stderr alone", name, printable(run.stdout),
 							printable(run.stderr), run.read, printable(said))
 					}
-					if w.code == 1 && c.certified {
-						w.opened = 0
-					}
 					if run.opened != w.opened && w.code != 2 {
 						t.Errorf("%s opened the bucket IAM %d times; want %d", name, run.opened, w.opened)
 					}
-					if w.blocked != "" && !c.certified {
+					if w.blocked != "" {
 						b := decodedBound(t, printedDocument(t, []byte(run.stdout)))
 						if len(b.Blocked) != 1 || b.Blocked[0].Message != w.blocked {
 							t.Errorf("%s blocked %+v; want %q alone", name, b.Blocked, w.blocked)

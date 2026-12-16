@@ -32,10 +32,9 @@ type releaseCommand struct {
 	now func() time.Time // the clock the provider-log dates run from; nil = time.Now
 }
 
-// msgReleaseNothingDeleted wraps the refusals of the gate's storage-read
-// source and its token-source resolution (storageReadSource,
-// storageOptions), before the question, and of the writer's source and its
-// provider open, after it (ADR 0024 M3b.10). It says what was kept, the
+// msgReleaseNothingDeleted wraps the refusals of the writer's sources, its
+// storage token-source resolution and its provider open, after the
+// question (ADR 0024 M3b.10, M3b.11). It says what was kept, the
 // cluster that may still be billing and the instance's record, and keeps
 // the refusal's words and its kind (%w). storage.Open's, BucketUsage's and
 // DeleteCluster's own refusals keep their texts, and a refusal met when a
@@ -79,13 +78,14 @@ Provider, project and region come from the recorded instance — release
 takes no cloud flags, only the instance name. It destroys as the instance's
 writer, opened only after the retyped name or --yes: on an instance installed
 with a Google-made key the installer's key in credentials.yaml, whose presence
-is told by a stat before the question and which, with no bucket recorded, is
-read only after it; and on the certificate route this machine's writer
-certificate, exchanged only after the retyped name or --yes. A recorded
-bucket's object count is read before the question, with the installer's key,
-which is then read there; on the certificate route a recorded bucket is
-refused there until M3b.11, from which it is read as the reader where one is
-granted, and otherwise after the retype, as the writer.
+is told by a stat before the question and which is read only after it; and on
+the certificate route this machine's writer certificate, exchanged only after
+the retyped name or --yes. With --yes, a recorded bucket's object count is
+read as the instance's writer before anything is deleted. Otherwise it is
+read before the question as the instance's reader, where 'farcast reader
+grant' has verified it and granted it the bucket; where no reader may, or the
+reader's count fails, it is read after the retyped name, as the writer, before
+anything is deleted, and the question says it was not counted.
 
 Flags:
   -y, --yes           Skip the confirmation prompt (required when non-interactive)
@@ -142,14 +142,18 @@ func (c *releaseCommand) ensureDefaults() {
 	}
 }
 
-// Run's order (ADR 0024 M3b.10), each step before anything the next one
-// does: the record, its identity and its name; the writer's route, from the
-// record alone; the writer's key, by a stat; the gate, which reads a
-// recorded bucket's object count before any consent (pinned until M3b.11);
-// the keeper's plan and the reader's line; the retyped name, or --yes; and
-// only then the writer's source and planck opened as the writer, the status
-// write, the cluster's, the registry's and the bucket's deletes, the last
-// as the writer too, and the local removal.
+// Run's order (ADR 0024 M3b.10, M3b.11), each step before anything the
+// next one does: the record, its identity and its name; the writer's
+// route, from the record alone; the writer's key, by a stat; the gate
+// before the question (gateOnStoredData), which, but under --yes, reads a
+// recorded bucket's object count as the instance's reader where it may
+// read the bucket (N11); but under --yes, the keeper's plan and the
+// reader's line; the retyped name, or --yes; then, under --yes or for a
+// bucket the reader did not count, the gate as the writer (gateAsWriter),
+// and under --yes the keeper's plan and the reader's line after it; and
+// only then the writer's source and planck opened as the writer, the
+// status write, the cluster's, the registry's and the bucket's deletes,
+// the last as the writer too, and the local removal.
 func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("release requires an instance name")
@@ -199,16 +203,27 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	}
 
 	// The storage gate runs BEFORE the confirmation, so an operator is never
-	// asked to confirm a teardown whose scope they have not been shown.
+	// asked to confirm a teardown whose scope they have not been shown,
+	// where its reader may count the bucket; otherwise the question says it
+	// was not counted, and the writer counts it after the answer (N11).
 	stored, err := c.gateOnStoredData(ctx, env, name, meta)
 	if err != nil {
 		return err
 	}
 
-	plan := planKeeper(env, name, meta)
-	// The reader's account outlives the instance in Google, and what to
-	// delete is decided before anything is.
-	reader := releaseReaderOf(name, meta)
+	// The keeper's plan and the reader's line are decided before anything is
+	// deleted, and shown in the question. Under --yes, which asks nothing,
+	// they are decided after the writer's gate (gateAsWriter), so a gate that
+	// refuses still comes before the keeper's files are read, as it does in
+	// a terminal (fix round 7, M3).
+	var plan *keeperPlan
+	var reader *releaseReader
+	if !c.assumeYes {
+		plan = planKeeper(env, name, meta)
+		// The reader's account outlives the instance in Google, and what to
+		// delete is decided before anything is.
+		reader = releaseReaderOf(name, meta)
+	}
 
 	interactive := isInteractive(env)
 	ok, err := c.confirm(interactive, newPrompter(env.In, env.Err), env.Err, meta, stored, plan, reader)
@@ -231,6 +246,16 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		mode = consentYes
 	}
 	consent := writerConsent(mode, true)
+	if stored.afterConsent {
+		// The writer counts the bucket before anything is deleted: under
+		// --yes, or where the reader did not count it before the question.
+		if stored, err = c.gateAsWriter(ctx, env, name, meta, consent); err != nil {
+			return err
+		}
+	}
+	if c.assumeYes {
+		plan, reader = planKeeper(env, name, meta), releaseReaderOf(name, meta)
+	}
 	src, err := writerSource(env.ConfigDir, meta, consent)
 	if err != nil {
 		return releaseNothingDeleted(name, meta, err)
@@ -300,7 +325,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// The bucket goes last of the cloud resources: it is the only one whose
 	// contents cannot be rebuilt, so a failure anywhere earlier leaves the data
 	// intact and the record in place for a re-run.
-	bucket, err := deleteBucket(ctx, env, name, meta, consent)
+	bucket, err := deleteBucket(ctx, env, name, meta, consent, stored)
 	if err != nil {
 		return fmt.Errorf("cluster and registry destroyed but destroying the storage bucket failed: %w; the instance is kept — re-run 'farcast release %s --delete-data'", err, name)
 	}
@@ -472,8 +497,45 @@ func cloudLogsAfterRelease(meta *config.InstanceMetadata, now time.Time) *releas
 	return r
 }
 
-// gateOnStoredData refuses a release that would destroy data, unless the
-// operator has explicitly scoped the release to include it.
+// releaseStorage is what release knows of a recorded bucket's contents
+// when it asks (ADR 0024 M3b.11, N11): the count, the gate's, or none yet.
+// uncounted is why a recorded bucket was not counted before the question,
+// "" when it was, or under --yes, which asks nothing; afterConsent is set
+// when the writer counts it after the answer (gateAsWriter): under --yes,
+// or uncounted.
+type releaseStorage struct {
+	datasphere.Usage
+	uncounted    string
+	afterConsent bool
+	// writer is the writer's session gateAsWriter counted the bucket in,
+	// which deleteBucket deletes it through, so the writer's storage is
+	// opened once; gone is set when gateAsWriter found the bucket already
+	// gone, and there is nothing to delete.
+	writer *storage.Session
+	gone   bool
+}
+
+// release's texts of a bucket its reader did not count before the question
+// (ADR 0024 M3b.11, N11). msgReleaseReaderFailed is the note of a reader the
+// record shows may read the bucket whose open or count failed: the
+// instance, the bucket and the failure, as the terminal shows it.
+// msgReleaseStorageUncounted is confirm's storage line in place of the
+// count: the bucket, why it was not counted (msgReleaseReaderMayNotRead,
+// with the reader's state, or msgReleaseReaderCountFailed), and what
+// happens after the answer (msgReleaseUncountedStops, or
+// msgReleaseUncountedDestroyed under --delete-data).
+const (
+	msgReleaseReaderFailed       = "Note: instance %q's reader could not count gs://%s (%s); the writer counts it after your answer."
+	msgReleaseStorageUncounted   = "  storage:     %s — not counted before this question: %s; %s"
+	msgReleaseReaderMayNotRead   = "its reader may not read it (%s)"
+	msgReleaseReaderCountFailed  = "its reader's count failed"
+	msgReleaseUncountedStops     = "after your answer the writer counts it, and release stops, deleting nothing, if it holds objects and --delete-data was not given"
+	msgReleaseUncountedDestroyed = "after your answer it is destroyed whatever it holds — PERMANENTLY UNREADABLE after this"
+)
+
+// gateOnStoredData is the storage gate before the question: it refuses a
+// release that would destroy data, unless the operator has explicitly
+// scoped the release to include it.
 //
 // The gate is DATA-triggered, not configuration-triggered: a bucket with no
 // objects produces no gate, no flag and no extra prompt, so a test instance
@@ -486,17 +548,22 @@ func cloudLogsAfterRelease(meta *config.InstanceMetadata, now time.Time) *releas
 // keyring can NAME would announce an empty bucket while billable ciphertext
 // sat in it.
 //
-// It is a storage read made before any consent (ADR 0024 M3b.10,
-// storageReadSource), pinned until M3b.11: on the Google-made-key route the
-// installer's key, read and parsed here, before the question; on the
-// certificate route a recorded bucket is refused, in the M3b.11 words of
-// storage's reads, before anything is opened. A refusal of the source, or
-// of its resolution to a token source (storageOptions), is wrapped in
-// msgReleaseNothingDeleted (releaseNothingDeleted), and keeps its words and
-// its kind; storage.Open's and BucketUsage's refusals keep their own texts,
-// and a refusal met when the token is minted comes inside storage.Open's
-// "inspect the storage" wrap.
-func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (datasphere.Usage, error) {
+// It is a storage read made before any consent (ADR 0024 M3b.10, M3b.11,
+// N11), and a reader never blocks the teardown, since a reader's state must
+// not keep a billing cluster up:
+//   - with no bucket recorded, it warns of a keyring that has none, and
+//     reads nothing;
+//   - under --yes it reads nothing: the writer counts the bucket after the
+//     confirm, which returns at once (gateAsWriter);
+//   - where the instance's reader may not read the bucket (bucketReadable,
+//     or a state that cannot be told), it reads nothing, and the question
+//     says the bucket was not counted;
+//   - otherwise the reader counts it (storageReadSource). A bucket gone is
+//     the note, and nothing to gate on; a count of objects with no
+//     --delete-data refuses; any other failure of the reader's source, its
+//     open or its count is a note (msgReleaseReaderFailed), and the bucket
+//     is left to the writer after the answer, as an uncounted one is.
+func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (releaseStorage, error) {
 	if meta.Storage == nil || meta.Storage.Bucket == "" {
 		// Nothing was ever minted. If a keyring exists anyway, storage was used
 		// and the record was lost — which is exactly what losing the record
@@ -505,49 +572,121 @@ func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name st
 			fprintf(env.Err, "Warning: %q has a storage keyring but no recorded bucket, so its bucket cannot be found or deleted.\n"+
 				"         Look for a bucket named farcast-%s-* in the cloud console.\n", name, name)
 		}
-		return datasphere.Usage{}, nil
+		return releaseStorage{}, nil
+	}
+	if c.assumeYes {
+		return releaseStorage{afterConsent: true}, nil
+	}
+	state, err := bucketReadable(env, meta)
+	if err != nil {
+		state = err.Error()
+	}
+	if state != "" {
+		return releaseStorage{uncounted: fmt.Sprintf(msgReleaseReaderMayNotRead, output.ErrorText(shownState(state))), afterConsent: true}, nil
 	}
 
-	src, err := storageReadSource(env.ConfigDir, meta)
-	if err != nil {
-		return datasphere.Usage{}, releaseNothingDeleted(name, meta, err)
-	}
-	opt, err := storageOptions(env, meta, src, storage.Options{WithoutKeyring: true})
-	if err != nil {
-		return datasphere.Usage{}, releaseNothingDeleted(name, meta, err)
-	}
-	session, err := storage.Open(ctx, opt)
-	if errors.Is(err, datasphere.ErrBucketNotFound) {
+	usage, err := c.countAsReader(ctx, env, name, meta)
+	switch {
+	case errors.Is(err, datasphere.ErrBucketNotFound):
 		// The bucket is already gone — a partial earlier release, or someone
 		// deleted it in the console. There is nothing to gate on, and refusing
 		// here would let a free, absent bucket permanently block the teardown of
 		// the billable cluster beside it.
 		fprintf(env.Err, "Note: the recorded storage bucket %s no longer exists; nothing to delete.\n", meta.Storage.Bucket)
-		return datasphere.Usage{}, nil
+		return releaseStorage{}, nil
+	case err != nil:
+		fprintf(env.Err, msgReleaseReaderFailed+"\n", name, meta.Storage.Bucket, output.ErrorText(err.Error()))
+		return releaseStorage{uncounted: msgReleaseReaderCountFailed, afterConsent: true}, nil
+	}
+	if err := c.refuseStoredData(name, meta, usage); err != nil {
+		return releaseStorage{}, err
+	}
+	return releaseStorage{Usage: usage}, nil
+}
+
+// countAsReader is the reader's count of meta's bucket, with no keyring: its
+// source (storageReadSource), its token source (storageOptions), its open
+// and BucketUsage, each failure returned as it is.
+func (c *releaseCommand) countAsReader(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata) (datasphere.Usage, error) {
+	src, err := storageReadSource(env.ConfigDir, meta)
+	if err != nil {
+		return datasphere.Usage{}, err
+	}
+	opt, err := storageOptions(env, meta, src, storage.Options{WithoutKeyring: true})
+	if err != nil {
+		return datasphere.Usage{}, err
+	}
+	session, err := storage.Open(ctx, opt)
+	if err != nil {
+		return datasphere.Usage{}, err
+	}
+	return datasphere.BucketUsage(ctx, session.Provider, session.Bucket)
+}
+
+// gateAsWriter is the storage gate after the answer (ADR 0024 M3b.11, N11),
+// under --yes or for a bucket the reader did not count, made as the
+// instance's writer with the release's consent, before the writer's source
+// and planck are opened and before the status write, so a refusal here
+// deletes nothing and leaves the record as it was: the writer's source and
+// its token source, each refusal wrapped in what was kept
+// (releaseNothingDeleted); its open, with no keyring and no mint, a bucket
+// gone being the note and nothing to gate on, any other failure in its own
+// words; its count; and a count of objects with no --delete-data, the
+// usage refusal.
+func (c *releaseCommand) gateAsWriter(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent) (releaseStorage, error) {
+	src, err := storageWriterSource(env.ConfigDir, meta, consent)
+	if err != nil {
+		return releaseStorage{}, releaseNothingDeleted(name, meta, err)
+	}
+	opt, err := storageOptions(env, meta, src, storage.Options{WithoutKeyring: true})
+	if err != nil {
+		return releaseStorage{}, releaseNothingDeleted(name, meta, err)
+	}
+	session, err := storage.Open(ctx, opt)
+	if errors.Is(err, datasphere.ErrBucketNotFound) {
+		fprintf(env.Err, "Note: the recorded storage bucket %s no longer exists; nothing to delete.\n", meta.Storage.Bucket)
+		return releaseStorage{gone: true}, nil
 	}
 	if err != nil {
-		return datasphere.Usage{}, fmt.Errorf("inspect the storage for %q: %w; re-run once it can be reached, or the bucket may be left behind", name, err)
+		return releaseStorage{}, fmt.Errorf("inspect the storage for %q: %w; re-run once it can be reached, or the bucket may be left behind", name, err)
 	}
 	usage, err := datasphere.BucketUsage(ctx, session.Provider, session.Bucket)
 	if err != nil {
-		return datasphere.Usage{}, fmt.Errorf("count the stored objects for %q: %w; re-run once it can be reached", name, err)
+		return releaseStorage{}, fmt.Errorf("count the stored objects for %q: %w; re-run once it can be reached", name, err)
 	}
+	if err := c.refuseStoredData(name, meta, usage); err != nil {
+		return releaseStorage{}, err
+	}
+	return releaseStorage{Usage: usage, writer: session}, nil
+}
+
+// refuseStoredData is the gate's refusal of a bucket that holds objects,
+// without --delete-data: a usage error naming the count, the bytes and the
+// bucket, and how to copy the data out. A bucket with none, or --delete-data,
+// passes.
+func (c *releaseCommand) refuseStoredData(name string, meta *config.InstanceMetadata, usage datasphere.Usage) error {
 	if usage.Objects == 0 || c.deleteData {
-		return usage, nil
+		return nil
 	}
-	return usage, usagef("%q still holds %d object(s) (%s) in storage bucket %s.\n"+
+	return usagef("%q still holds %d object(s) (%s) in storage bucket %s.\n"+
 		"Stored data derives from nothing and soft delete is disabled on this bucket, so deleting it is immediate and final.\n"+
 		"Copy it out first with 'farcast storage cp -r %s: <dir>', or pass --delete-data to destroy it with the instance.",
 		name, usage.Objects, humanBytes(usage.StoredBytes), meta.Storage.Bucket, name)
 }
 
 // deleteBucket destroys the instance's storage bucket. An instance that never
-// had one has nothing to delete. The delete is the writer's (ADR 0024
-// M3b.10), opened with the release's consent for Cloud Storage's scopes
+// had one, or whose bucket the writer's gate found gone, has nothing to
+// delete. The delete is the writer's (ADR 0024 M3b.10), through the session
+// the writer's gate counted the bucket in (ADR 0024 M3b.11), or else opened
+// with the release's consent for Cloud Storage's scopes
 // (openStorageWriter), with no keyring.
-func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent) (string, error) {
-	if meta.Storage == nil || meta.Storage.Bucket == "" {
+func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent, stored releaseStorage) (string, error) {
+	if meta.Storage == nil || meta.Storage.Bucket == "" || stored.gone {
 		return "", nil
+	}
+	session := stored.writer
+	if session != nil {
+		return deleteBucketIn(ctx, env, name, session)
 	}
 	session, err := openStorageWriter(ctx, env, meta, consent, storage.Options{WithoutKeyring: true})
 	if errors.Is(err, datasphere.ErrBucketNotFound) {
@@ -558,6 +697,12 @@ func deleteBucket(ctx context.Context, env *Env, name string, meta *config.Insta
 	if err != nil {
 		return "", err
 	}
+	return deleteBucketIn(ctx, env, name, session)
+}
+
+// deleteBucketIn deletes session's bucket, warning of a retention the cloud
+// forced, and gives its name.
+func deleteBucketIn(ctx context.Context, env *Env, name string, session *storage.Session) (string, error) {
 	ref := datasphere.BucketRef{Name: session.Bucket, Location: session.Location, Instance: name}
 	if err := session.Provider.DeleteBucket(ctx, ref); err != nil {
 		if !errors.Is(err, datasphere.ErrRetentionForced) {
@@ -613,7 +758,7 @@ func deleteRegistry(ctx context.Context, p planck.Provider, meta *config.Instanc
 // silently. Otherwise it requires an interactive session and asks the operator
 // to retype the instance name (stronger than a y/N, because release is
 // destructive); a non-interactive session without --yes is a usage error.
-func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, meta *config.InstanceMetadata, stored datasphere.Usage, plan *keeperPlan, reader *releaseReader) (bool, error) {
+func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, meta *config.InstanceMetadata, stored releaseStorage, plan *keeperPlan, reader *releaseReader) (bool, error) {
 	if c.assumeYes {
 		return true, nil
 	}
@@ -621,7 +766,14 @@ func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, 
 		return false, usagef("refusing to destroy %q without confirmation; pass --yes", meta.Name)
 	}
 	printReleaseSummary(errw, meta)
-	if stored.Objects > 0 {
+	switch {
+	case stored.uncounted != "" && meta.Storage != nil:
+		after := msgReleaseUncountedStops
+		if c.deleteData {
+			after = msgReleaseUncountedDestroyed
+		}
+		fprintf(errw, msgReleaseStorageUncounted+"\n", meta.Storage.Bucket, stored.uncounted, after)
+	case stored.Objects > 0:
 		fprintf(errw, "  storage:     %s (%d objects, %s) — PERMANENTLY UNREADABLE after this\n",
 			meta.Storage.Bucket, stored.Objects, humanBytes(stored.StoredBytes))
 	}

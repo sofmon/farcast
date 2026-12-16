@@ -179,7 +179,7 @@ farcast storage cp "${INSTANCE}:app/sdk-demo/alpha/hello" ./hello.readback
 cat ./hello.readback
 ```
 
-Expect the object to list, and the file to contain `hello from inside the cluster`.
+Expect the object to list, and the file to contain `hello from inside the cluster`. *(2026-12-16, ADR 0024's M3b.11, built offline, not walked: these reads, and the `--explain` listing below, now read as the instance's reader, once `farcast reader grant` has granted it the bucket; with no reader, as `farcast install` leaves the instance, or one not yet granted the bucket, each is refused, `credential_missing`, naming what remains, with nothing sent, unless it passes `--yes`, which reads the bucket as the writer.)*
 
 *(Corrected 2026-11-10: these commands used to read `"$INSTANCE:app/…"`. In zsh, the default shell on macOS, `:a` after a parameter is a modifier meaning "make absolute". The argument then becomes a local path, and `storage ls` refuses it: "takes an instance, not a local path". The braces stop that in every shell. Found on [the consolidated walk](phase-5-session-a.md#results--walked-2026-11-10), which passed this step on 2026-11-10.)*
 

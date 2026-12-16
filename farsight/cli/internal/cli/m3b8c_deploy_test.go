@@ -339,45 +339,34 @@ func TestM3b8cYesOpensTheWriterAtTheStart(t *testing.T) {
 	}
 }
 
-// ADR 0024 M3b.8 (decision 5, departure 3): connect's first deploy and
-// resume and redeploy call Google with the installer's key, so on a record
-// whose writer is on the certificate route they are refused in
-// googleAPIRefused's words before anything of the writer is asked for
-// (since ADR 0024 M3b.9 googlePlanRefused's, the M3b.11 words of a plan's
-// Google reads):
-// under --yes, which would open the writer at the start, and in a terminal,
-// where a break-glass --fatline-image would otherwise deploy FatLine alone
-// as the federated writer after its question. Nothing is asked, read with
-// the installer's key, ensured, pushed or applied.
-func TestM3b8cGoogleIsRefusedBeforeTheWriter(t *testing.T) {
+// ADR 0024 M3b.8 (decision 5, departure 3), inverted at M3b.11 (E5, E6):
+// connect's first deploy and resume and redeploy call Google, and on a
+// record whose writer is on the certificate route were refused, from M3b.8
+// through M3b.10, before anything of the writer was asked for. Since M3b.11,
+// under --yes,
+// which opens the writer at the start, each runs as the federated writer:
+// every provider open, its plan's reads and its ensure alike, is the
+// writer's with --yes's consent, and credentials.yaml is never read.
+func TestM3b8cTheCertificateRouteDeploysAsTheWriter(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		rig   func(t *testing.T) *deployRig
-		flags []string
+		name string
+		rig  func(t *testing.T) *deployRig
 	}{
-		{"connect --yes", func(t *testing.T) *deployRig { return newConnectRig(t, onTheCertificateRoute) }, []string{"--yes"}},
-		{"connect --yes, a resume", func(t *testing.T) *deployRig { return newConnectRig(t, onTheCertificateRoute, resumed) }, []string{"--yes"}},
-		{"connect --fatline-image in a terminal", func(t *testing.T) *deployRig { return newConnectRig(t, onTheCertificateRoute) },
-			[]string{"--fatline-image", testNamedImage}},
-		{"redeploy --yes", func(t *testing.T) *deployRig { return newRedeployRig(t, onTheCertificateRoute) }, []string{"--yes"}},
-		{"redeploy --fatline-image in a terminal", func(t *testing.T) *deployRig { return newRedeployRig(t, onTheCertificateRoute) },
-			[]string{"--fatline-image", testNamedImage}},
+		{"connect --yes", func(t *testing.T) *deployRig { return newConnectRig(t, onTheCertificateRoute) }},
+		{"connect --yes, a resume", func(t *testing.T) *deployRig { return newConnectRig(t, onTheCertificateRoute, resumed) }},
+		{"redeploy --yes", func(t *testing.T) *deployRig { return newRedeployRig(t, onTheCertificateRoute) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			setInteractive(t, true)
 			r := row.rig(t)
-			r.in = func(*testing.T) io.Reader { return strings.NewReader("y\ny\n") }
-			opened := countProviderOpens(r)
+			log := &m3b9aOpens{}
+			r.configure = func(d *fatlineDeployer) { d.openProvider = log.wrap(d.openProvider) }
 			reads := observeConfigReads(t)
-			_, errb, err := r.run(t, output.ModeHuman, row.flags...)
-			if err == nil || err.Error() != googlePlanFromM3b11Prod || kindOf(classified(err)) != kindCredentialMissing {
-				t.Errorf("%s on the certificate route = %v (kind %s); want %q, credential_missing", row.name, err, kindOf(classified(err)), googlePlanFromM3b11Prod)
+			if _, errb, err := r.run(t, output.ModeHuman, "--yes"); err != nil {
+				t.Fatalf("%s on the certificate route = %s\n%s", row.name, m3b9dSaid(err), printable(errb))
 			}
-			if r.writers != 0 || *opened != 0 || strings.Contains(errb, "[y/N]") {
-				t.Errorf("%s asked for its writer %d times, opened the provider %d times, and asked: %q", row.name, r.writers, *opened, printable(errb))
-			}
-			if len(r.fp.ensured)+len(r.fb.embedded)+len(r.fb.built)+len(r.fc.applied) != 0 {
-				t.Errorf("%s ensured, pushed, built or applied", row.name)
+			got := log.got()
+			if r.writers == 0 || len(got) == 0 || slices.ContainsFunc(got, func(o m3b9aOpen) bool { return o != m3b9aOpen{sourceWriter, devicekey.ConsentYes} }) {
+				t.Errorf("%s asked for its writer %d times and opened the provider as %v; want the writer with --yes's consent alone", row.name, r.writers, got)
 			}
 			if slices.Contains(reads(), installerKeyPath(r.dir, prodName)) {
 				t.Errorf("%s read credentials.yaml", row.name)

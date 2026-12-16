@@ -720,14 +720,31 @@ func (w *walk) open() {
 		w.t.Fatal(err)
 	}
 	defer b.Zero()
-	// A storage read made before any consent (ADR 0024 M3b.10): the storage
-	// read's source, resolved here directly, not through storageOptions,
-	// whose seam the package's refusing init sets in this binary too.
+	// A storage read (ADR 0024 M3b.10, M3b.11 §6.2.D), its source resolved
+	// here directly, never through openStorageRead or storageOptions: the
+	// package's refusing init sets their token seam in this binary too, so
+	// either would fail at its first call in a live walk. Where the
+	// instance's reader may read the bucket ('farcast reader grant' verified
+	// it and granted it the bucket), it reads as the reader; otherwise as
+	// the writer, with --yes's consent, the walk's operator having consented
+	// by running the probe (E1).
 	meta, err := w.env.ConfigDir.LoadInstanceMetadata(w.instance)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	src, err := storageReadSource(w.env.ConfigDir, meta)
+	state, err := bucketReadable(w.env, meta)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var src roleSource
+	role := storage.RoleRead
+	if state == "" {
+		src, err = storageReadSource(w.env.ConfigDir, meta)
+	} else {
+		w.say("instance %s's reader may not read its bucket (%s): the probe reads it as the writer", meta.Name, state)
+		src, err = storageWriterSource(w.env.ConfigDir, meta, writerConsent(consentYes, true))
+		role = storage.RoleWriter
+	}
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -735,7 +752,7 @@ func (w *walk) open() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	session, err := storage.Open(w.ctx, storage.Options{Dir: w.env.ConfigDir, Instance: meta.Name, Role: storage.RoleRead, Tokens: ts})
+	session, err := storage.Open(w.ctx, storage.Options{Dir: w.env.ConfigDir, Instance: meta.Name, Role: role, Tokens: ts})
 	if err != nil {
 		w.t.Fatal(err)
 	}

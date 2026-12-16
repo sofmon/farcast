@@ -12,9 +12,11 @@ import (
 // The reader identity (ADR 0023 M2.3, design §7.2): a per-instance Google
 // service account the cluster reads of 'world', 'ps', 'costs', 'usage' and
 // 'logs' run as (ADR 0023 M2.4), so those reads never mint a token for the
-// installer, which can write. The human creates the account and uploads its
-// key's certificate in Cloud Shell; farcast makes the key and applies the
-// account's Kubernetes RBAC.
+// installer, which can write; and, since ADR 0024 M3b.11, the storage and
+// secret reads and the plans' Google reads, once 'reader grant' has granted
+// it the instance's registry and bucket. The human creates the account and
+// uploads its key's certificate in Cloud Shell; farcast makes the key,
+// applies the account's Kubernetes RBAC and grants it those two resources.
 
 // readerName is the reader service account's ID for an instance:
 // "farcast-reader-" and the first 8 hex characters of the name's SHA-256. It
@@ -94,7 +96,7 @@ func checkedReader(meta *config.InstanceMetadata) (project, email, keyID string,
 // newReaderCommand builds the `farcast reader` group: the instance's
 // read-only identity, made on this machine (init), uploaded by the human in
 // Cloud Shell, recorded (record), and granted and verified read-only in the
-// cluster (grant).
+// cluster, then granted the instance's registry and bucket at Google (grant).
 func newReaderCommand() Command {
 	subs := NewRegistry()
 	subs.Register(&readerInitCommand{})
@@ -119,8 +121,10 @@ its record names: on the Google-made-key route the installer's stored
 service-account key, on the certificate route this machine's writer
 certificate, opened only after the command's consent. --yes, and a terminal
 run on an instance with no reader route, read as that writer after the
-consent. The 'storage' and 'secret' reads use the installer's key, on the
-Google-made-key route only.
+consent. The 'storage' and 'secret' reads, and the plans' Google reads, run
+as the reader once 'farcast reader grant' has verified it and granted it the
+instance's registry and bucket; before that a read command refuses, or reads
+as the writer under --yes.
 
 Setting it up takes four steps, one of them yours in Cloud Shell:
 
@@ -134,7 +138,8 @@ Setting it up takes four steps, one of them yours in Cloud Shell:
       records that id
   farcast reader grant <instance>
       grants the account read access in the instance's cluster, then checks,
-      as the account, that it can read and cannot write
+      as the account, that it can read and cannot write, and grants it read
+      access to the instance's image registry and storage bucket at Google
 
 Subcommands:
   init    Make the reader's key and print the Cloud Shell script that uploads it

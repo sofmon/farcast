@@ -11,6 +11,7 @@ import (
 
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/fatline"
@@ -150,11 +151,15 @@ credentials.yaml (the key 'farcast install --credentials' stored); on the
 certificate route this machine's writer certificate, an mTLS exchange at
 Google's STS and then generateAccessToken as the writer's account. A first
 connect and a resume also call Google: their plan reads the registry the
-record names with the installer's key, and the registry's ensure and the
-pushes are the writer's, made only after the yes. So on a record whose
-writer is not on fallback 3 they are refused before the writer opens (on
-the certificate route until M3b.11, where the reader makes the plan's
-reads). A record that names no registry is planned with one to be created:
+record names as the instance's reader, once 'farcast reader grant' has
+verified it and granted it the registry, and otherwise looks nothing up
+there, keeping a recorded build as recorded and pushing the image this
+farcast carries, which the writer looks up only after the yes, stopping
+before anything is pushed if a kept build is gone; --yes reads it as the
+writer. The registry's ensure and the pushes are the writer's, made only
+after the yes. So on a record whose writer is on neither of those two
+routes they are refused before the writer opens. A record that names no
+registry is planned with one to be created:
 nothing is looked up, the images are pushed or built, and the registry is
 created after the yes, before anything is pushed. A reconnect makes no
 Google call: on a record that names no registry it says so, and the next
@@ -194,9 +199,11 @@ Flags:
                     cost, each image and where it comes from, what it mints,
                     its registry calls, each document it would apply, and what
                     it would print, with the plan's digest. It reads the
-                    instance's recorded registry with the installer's key, and
-                    no cluster; on a record that names no registry it plans
-                    the registry's creation and reads none. A reconnect's
+                    instance's recorded registry as the instance's reader,
+                    where 'farcast reader grant' granted it the registry, and
+                    otherwise nothing there, and no cluster; on a record that
+                    names no registry it plans the registry's creation and
+                    reads none. A reconnect's
                     plan reads neither; it states the writer's route and,
                     on a record that names no registry, that it names none.
                     It never plans FatLine without Shrike
@@ -378,17 +385,17 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 		if err := c.precheck(); err != nil {
 			return err
 		}
-		// A first deploy and a resume call Google (the registry's reads, the
-		// ensure, the pushes), so a record whose writer is on a route whose
-		// plan reads farcast does not make is refused here, in
-		// googlePlanRefused's words, before the writer opens (ADR 0024 M3b.8;
-		// on the certificate route until M3b.11, whose plan reads are the
-		// reader's): --yes opens the writer next, and a run in a terminal
-		// would open it after a break-glass question that deploys FatLine
-		// alone. --plan and --confirm meet the same refusal at the registry
-		// their plan reads.
+		// A first deploy and a resume call Google (the registry's ensure and
+		// the pushes, and under --yes the plan's reads), so a record whose
+		// writer is on a route whose Google calls farcast does not make is
+		// refused here, in googleWriterRefused's words, before the writer
+		// opens (ADR 0024 M3b.8, M3b.11): --yes opens the writer next, and a
+		// run in a terminal would open it after a break-glass question that
+		// deploys FatLine alone. --plan reads as the reader, or reads
+		// nothing there (planGoogleFor), and --confirm meets the writer's
+		// own refusal where it opens, after the comparison.
 		if !planAnswer(mode) {
-			if err := googlePlanRefused(name, meta); err != nil {
+			if err := googleWriterRefused(name, meta); err != nil {
 				return err
 			}
 		}
@@ -438,9 +445,21 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 			return err
 		}
 	}
+	// Who reads the registry (ADR 0024 M3b.11): under --yes the writer it
+	// opened, with its consent; otherwise the reader, where 'reader grant'
+	// granted it the registry, or nobody, the plan reading nothing there
+	// (unread), as the record alone decides.
 	var reg *registryAccess
 	if !connected {
-		if reg, err = c.registryForPlan(ctx, env, name, meta, mode, "connect"); err != nil {
+		as := kube.Reader
+		if mode == consentYes {
+			as = kube.Writer
+		}
+		g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
+		if err != nil {
+			return err
+		}
+		if reg, err = c.registryForPlan(ctx, env, name, meta, mode, "connect", g); err != nil {
 			return err
 		}
 	}

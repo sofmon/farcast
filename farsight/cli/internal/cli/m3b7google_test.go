@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/planck"
@@ -27,11 +29,10 @@ import (
 // and nothing of Google's is opened. On the certificate route, since ADR 0024
 // M3b.9, toolchain's ensure and pushes are the federated writer's, after the
 // writer's consent, so it is not refused there, and since ADR 0024 M3b.10 so
-// are storage cp's upload and secret set's write; since M3b.10 too,
-// storage's reads are the reader's from M3b.11, refused until then in
-// googleAPIRefused's words (msgStorageReadFromM3b11), which name M3b.11, and
-// a plan's Google reads are the reader's from M3b.11 too, refused until then
-// in googlePlanRefused's; on the uploaded-key route the
+// are storage cp's upload and secret set's write; since ADR 0024 M3b.11
+// storage's reads and a plan's Google reads are the reader's, whatever the
+// writer's route, and the certificate route makes the writer's calls; on
+// the uploaded-key route the
 // refusal names M3b.17, on the public-key route M3b.18, and a record that
 // names no writer, or leaves the writer's entry out, is one whose Google API
 // calls are not made with the installer's key at all. The plans that read
@@ -42,17 +43,13 @@ import (
 // path: what a command said, when it is not what is wanted, is shown through
 // printable, and no subtest is named after a path.
 
-// The certificate route's refusals these commands meet, in full, for the two
-// instances the fixtures name: "atlas" (googleRouteRecord) and "prod" (the
-// connect and redeploy rigs). Since ADR 0024 M3b.9 they are two, and since
-// M3b.10 both name M3b.11: storage's reads (googleAPIRefused), made as the
-// reader from M3b.11, and a plan's Google reads (googlePlanRefused), made as
-// the reader from M3b.11.
-const (
-	storageReadFromM3b11Atlas = `instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-	storageReadFromM3b11Prod  = `instance "prod"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-	googlePlanFromM3b11Prod   = `instance "prod"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-)
+// googleRefusalTail ends every refusal of the Google calls of a writer on a
+// route farcast does not make them on (googleWriterRefused's texts), as it
+// ended the certificate route's refusals of storage's reads and of a plan's
+// Google reads until ADR 0024 M3b.11 made those the reader's: a reconnect on
+// the certificate route, which makes no Google call, is held never to say
+// it.
+const googleRefusalTail = "the installer's key was not read"
 
 // writerLeftOut stands, as a writer's route in these tests, for a record
 // whose identity leaves the writer's entry out, which routeOf reads as none.
@@ -221,55 +218,71 @@ func refusedThroughTheRouter(t *testing.T, dir config.Dir, what string, args []s
 	sameTree(t, what, before, treeOf(t, dir.Path()))
 }
 
-// S1, C1, T2, since ADR 0024 M3b.10: every storage and secret command that
-// reads storage before any consent, through the router, on a record whose
-// writer is on the certificate route, with credentials.yaml and the keyring
-// present, is refused with the M3b.11 text of storage's reads, kind
-// credential_missing, exit 1, and the envelope alone on stdout; nothing is
-// printed on stderr, credentials.yaml is never read, and the config
-// directory is as it was (refusedThroughTheRouter). Each is refused at the
-// storage read's source. storage cp's upload and secret set read nothing of
-// storage before their consent, and on the certificate route write as the
-// federated writer after it (m3b10c_writes_test.go). Each layer's refusal of
-// the reads is held on its own by
-// TestM3b10aStorageReadsRefuseTheCertificateRouteAtBothLayers and by the
-// storage package's TestOpenRefusesTheCertificateRoutesReadsAlone.
-func TestStorageAndSecretCommandsOnTheCertificateRouteAreMadeFromM3b11(t *testing.T) {
-	const want = `{"error":{"message":"instance \"atlas\"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; ` +
-		`the installer's key was not read","code":1,"kind":"credential_missing"}}`
-	if got := credentialMissingEnvelope(t, storageReadFromM3b11Atlas); got != want {
-		t.Fatalf("the envelope this test builds is not the one farcast prints\n got %s\nwant %s", got, want)
-	}
+// S1, C1, T2, since ADR 0024 M3b.10, and M3b.11 (design D5, E2): every
+// storage and secret command that reads storage before any consent, through
+// the router, on a record whose writer and reader are on the certificate
+// route, the reader granted the bucket, reads it as the reader: the storage
+// read (sourceStorageRead) alone is resolved, the identity store is opened
+// as the reader alone, and credentials.yaml is never read. Under --yes the
+// deletes read and delete as the writer, in one session: the writer alone
+// is resolved, with --yes's consent. The bucket is a journaled fake, never
+// the GCS adapter. Each layer of the reads is held on its own by
+// TestM3b10aStorageReadsAreTheReadersAtBothLayers and by the storage
+// package's TestOpenGatesEachRoleOnItsOwnRoute.
+func TestStorageAndSecretCommandsOnTheCertificateRouteAreMadeAsTheReader(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		args []string
+		kind roleSourceKind
 	}{
-		{"storage ls", []string{"storage", "ls", "atlas"}},
-		{"storage usage", []string{"storage", "usage", "atlas"}},
-		{"storage rm", []string{"storage", "rm", "atlas:key", "-y"}},
-		{"storage cp; a download", []string{"storage", "cp", "atlas:key", "-"}},
-		{"storage key rekey", []string{"storage", "key", "rekey", "atlas", "-y"}},
-		{"secret ls", []string{"secret", "ls", "atlas", "default/app"}},
-		{"secret rm", []string{"secret", "rm", "atlas", "default/app", "NAME", "-y"}},
+		{"storage ls", []string{"storage", "ls", "atlas"}, sourceStorageRead},
+		{"storage usage", []string{"storage", "usage", "atlas"}, sourceStorageRead},
+		{"storage rm", []string{"storage", "rm", "atlas:key", "-y"}, sourceWriter},
+		{"storage cp; a download", []string{"storage", "cp", "atlas:key", "-"}, sourceStorageRead},
+		{"storage key rekey", []string{"storage", "key", "rekey", "atlas", "-y"}, sourceWriter},
+		{"secret ls", []string{"secret", "ls", "atlas", "default/app"}, sourceStorageRead},
+		{"secret rm", []string{"secret", "rm", "atlas", "default/app", "NAME", "-y"}, sourceWriter},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			refusedThroughTheRouter(t, googleRouteRecord(t, config.RouteCertificate), row.name, row.args, storageReadFromM3b11Atlas)
+			t.Chdir(t.TempDir())
+			dir := googleRouteRecord(t, config.RouteCertificate)
+			log := useCertificateSeams(t, kubetest.NewFederation(t))
+			journalCloud(t, dir, "atlas", newDataCloud("atlas"), nil)
+			journal := recordStorageTokens(t)
+			reads := observeConfigReads(t)
+			farcastIn(t, dir, append([]string{"-o", "json"}, row.args...)...)
+			got := journal.Resolutions()
+			if len(got) == 0 || slices.ContainsFunc(got, func(r storageResolution) bool { return r.Kind != row.kind }) {
+				t.Errorf("%s resolved %v; want the %s alone", row.name, got, row.kind)
+			}
+			if row.kind == sourceStorageRead {
+				for _, c := range log.Calls() {
+					if c.Role != kube.Reader {
+						t.Errorf("%s opened the identity store as %q", row.name, c.Role)
+					}
+				}
+			}
+			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
+				t.Errorf("%s read credentials.yaml", row.name)
+			}
 		})
 	}
 }
 
-// ADR 0024 M3b.7, Q1 (S2-1, FB1): the installer's key serves a writer on the
-// Google-made-key route alone. A representative set of the storage and
-// secret commands, through the router, on a record whose writer is on none,
-// whose writer's entry is left out, or whose writer is on the public-key or
-// the uploaded-key route, its reader on the certificate route and
-// credentials.yaml and the keyring beside it, is refused in Q1's words for
-// that route, kind credential_missing, exit 1, the envelope alone on stdout;
-// nothing is printed on stderr, credentials.yaml is never read, and the
-// config directory is as it was (refusedThroughTheRouter). Each layer's
-// refusal is held on its own by
+// ADR 0024 M3b.7, Q1 (S2-1, FB1), M3b.11 (E6): the writer's Google calls are
+// made on the Google-made-key route and the certificate route alone. A
+// representative set of the storage and secret commands that write, through
+// the router, on a record whose writer is on none, whose writer's entry is
+// left out, or whose writer is on the public-key or the uploaded-key route,
+// its reader on the certificate route and credentials.yaml and the keyring
+// beside it, is refused in Q1's words for that route, kind
+// credential_missing, exit 1, the envelope alone on stdout; nothing is
+// printed on stderr, credentials.yaml is never read, and the config
+// directory is as it was (refusedThroughTheRouter). storage ls, a pure
+// read, is the reader's, granted on the certificate route, and reads on
+// such a record. Each layer's refusal is held on its own by
 // TestM3b10aStorageRefusesEveryOtherWriterRouteAtBothLayers and by the
-// storage package's TestOpenRefusesEveryOtherWriterRouteInBothRoles.
+// storage package's TestOpenRefusesEveryOtherWriterRouteForTheWriter.
 func TestStorageAndSecretCommandsRefuseEveryOtherWriterRoute(t *testing.T) {
 	value := filepath.Join(t.TempDir(), "value")
 	if err := os.WriteFile(value, []byte("v"), 0o600); err != nil {
@@ -280,7 +293,6 @@ func TestStorageAndSecretCommandsRefuseEveryOtherWriterRoute(t *testing.T) {
 			name string
 			args []string
 		}{
-			{"storage ls", []string{"storage", "ls", "atlas"}},
 			{"storage cp; an upload", []string{"storage", "cp", value, "atlas:key"}},
 			{"storage rm", []string{"storage", "rm", "atlas:key", "-y"}},
 			{"storage key rekey", []string{"storage", "key", "rekey", "atlas", "-y"}},
@@ -290,6 +302,20 @@ func TestStorageAndSecretCommandsRefuseEveryOtherWriterRoute(t *testing.T) {
 				refusedThroughTheRouter(t, googleRouteRecord(t, w.route), w.String()+"; "+row.name, row.args, w.refusalOf("atlas"))
 			})
 		}
+		t.Run(w.String()+"; storage ls reads as the reader", func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			dir := googleRouteRecord(t, w.route)
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			journalCloud(t, dir, "atlas", newDataCloud("atlas"), nil)
+			journal := recordStorageTokens(t)
+			out, errOut, code := farcastIn(t, dir, "-o", "json", "storage", "ls", "atlas")
+			if code != 0 {
+				t.Errorf("storage ls with %s: exit %d, %s %s", w, code, printable(out), printable(errOut))
+			}
+			if got := journal.Resolutions(); len(got) != 1 || got[0].Kind != sourceStorageRead {
+				t.Errorf("storage ls with %s resolved %v; want the storage read alone", w, got)
+			}
+		})
 	}
 }
 
@@ -425,7 +451,9 @@ func TestToolchainRefusesEveryOtherWriterRoute(t *testing.T) {
 // tunnel and printed it, and succeeded: it neither opens the provider,
 // ensures a registry nor opens the writer, and neither it nor its plan reads
 // credentials.yaml. want, the route's Google refusal, which the reconnect's
-// failed ensure warned with until M3b.9, is not said.
+// failed ensure warned with until M3b.9, is not said; on the certificate
+// route, which has none since ADR 0024 M3b.11, it is the tail every such
+// refusal ends with (googleRefusalTail).
 func reconnectSaysNothingOfGoogle(t *testing.T, edit rigEdit, answer, want string) {
 	t.Helper()
 	r := newConnectRig(t, reconnected, edit)
@@ -463,57 +491,47 @@ func reconnectSaysNothingOfGoogle(t *testing.T, edit rigEdit, answer, want strin
 // certificate route, under --yes and under --confirm of its plan's digest,
 // it warns of nothing, opens no provider, reads no credentials.yaml and
 // succeeds (reconnectSaysNothingOfGoogle). redeploy --yes, whose plan reads
-// the registry, is refused before its writer opens (ADR 0024 M3b.8, decision
-// 5): on the certificate route in the M3b.11 words of a plan's Google reads
-// (googlePlanRefused), credential_missing, so no writer is asked for and
-// nothing is opened, ensured, built, pushed, applied or printed,
-// credentials.yaml is never read and no file changes.
+// the registry, was refused there before its writer opened until ADR 0024
+// M3b.11 (E5, E6): it now opens the federated writer first, its plan's
+// Google reads and the ensure the writer's, with --yes's consent, and
+// redeploys, never reading credentials.yaml.
 func TestReconnectOnTheCertificateRouteMakesNoGoogleCall(t *testing.T) {
+	for _, m := range []string{msgGoogleUploadedKey, msgGooglePublicKey, msgGoogleNoWriter, msgGoogleRouteNotMade} {
+		if !strings.HasSuffix(m, "; "+googleRefusalTail) {
+			t.Fatalf("a refusal of the writer's Google calls does not end with %q, so the reconnect's check of it tests nothing: %q", googleRefusalTail, m)
+		}
+	}
 	for _, answer := range []string{"--yes", "--confirm"} {
 		t.Run("connect "+answer, func(t *testing.T) {
-			reconnectSaysNothingOfGoogle(t, onTheCertificateRoute, answer, storageReadFromM3b11Prod)
+			reconnectSaysNothingOfGoogle(t, onTheCertificateRoute, answer, googleRefusalTail)
 		})
 	}
 
 	t.Run("redeploy --yes", func(t *testing.T) {
 		r := newRedeployRig(t, onTheCertificateRoute)
 		c := testRedeploy(r.fp, r.fb)
-		writers, opened := 0, 0
-		writer, open := c.newCluster, c.openProvider
-		c.newCluster = func(ref clusterRef) (clusterApplier, error) {
+		writers := 0
+		c.newCluster = func(clusterRef) (clusterApplier, error) {
 			writers++
-			return writer(ref)
+			return r.fc, nil
 		}
-		c.openProvider = func(meta *config.InstanceMetadata, src roleSource) (planck.Provider, error) {
-			opened++
-			return open(meta, src)
-		}
-		before := r.files(t)
+		log := &m3b9aOpens{}
+		c.openProvider = log.wrap(c.openProvider)
 		reads := observeConfigReads(t)
-		env, out, errb := testEnvBoth(r.dir, output.ModeJSON)
-
-		err := withFlags(t, c, "--yes").Run(t.Context(), env, r.args)
-		switch {
-		case err == nil:
-			t.Error("redeploy --yes was not refused")
-		case err.Error() != googlePlanFromM3b11Prod || !errors.Is(err, errCredentialMissing) || kindOf(classified(err)) != kindCredentialMissing:
-			t.Errorf("redeploy --yes was refused otherwise than in the M3b.11 words (kind %s): %q",
-				kindOf(classified(err)), printable(err.Error()))
+		env, _, errb := testEnvBoth(r.dir, output.ModeJSON)
+		if err := withFlags(t, c, "--yes").Run(t.Context(), env, r.args); err != nil {
+			t.Fatalf("redeploy --yes on the certificate route = %s\n%s", m3b9dSaid(err), printable(errb.String()))
 		}
-		if writers != 0 {
-			t.Errorf("redeploy --yes asked for the writer %d times; want none, before Google's refusal", writers)
+		if writers == 0 || len(r.fc.applied) == 0 {
+			t.Errorf("redeploy --yes asked for the writer %d times and applied %d streams; want it redeployed", writers, len(r.fc.applied))
 		}
-		if opened+len(r.fp.ensured)+len(r.fb.built)+len(r.fb.embedded)+len(r.fc.applied) != 0 {
-			t.Errorf("redeploy --yes opened the provider %d times, ensured %d registries, built %d images, pushed %d and applied %d",
-				opened, len(r.fp.ensured), len(r.fb.built), len(r.fb.embedded), len(r.fc.applied))
-		}
-		if out.Len()+errb.Len() != 0 {
-			t.Errorf("redeploy --yes printed %d bytes and, on stderr, %q", out.Len(), printable(errb.String()))
+		got := log.got()
+		if len(got) == 0 || slices.ContainsFunc(got, func(o m3b9aOpen) bool { return o != m3b9aOpen{sourceWriter, devicekey.ConsentYes} }) {
+			t.Errorf("redeploy --yes opened the provider as %v; want the writer with --yes's consent alone", got)
 		}
 		if slices.Contains(reads(), installerKeyPath(r.dir, prodName)) {
 			t.Error("redeploy --yes read credentials.yaml on the certificate route")
 		}
-		sameFiles(t, "a refused redeploy", before, r.files(t))
 	})
 }
 

@@ -117,6 +117,9 @@ type registryAPI interface {
 	// named instance, so teardown never deletes somebody else's images. An
 	// absent repository is not an error.
 	verifyOwned(ctx context.Context, ref planck.RegistryRef, instance string) error
+	// getRepository reads a repository, reporting a nil resource when it
+	// does not exist (RegistryReadable's read, ADR 0024 M3b.11).
+	getRepository(ctx context.Context, ref planck.RegistryRef) (*repositoryResource, error)
 	// operationDone reports whether a long-running operation has finished,
 	// surfacing its terminal error if it failed.
 	operationDone(ctx context.Context, op string) (bool, error)
@@ -168,8 +171,9 @@ type iamCondition struct {
 }
 
 var (
-	_ planck.RegistryProvider = (*provider)(nil)
-	_ planck.GrantReader      = (*provider)(nil)
+	_ planck.RegistryProvider     = (*provider)(nil)
+	_ planck.GrantReader          = (*provider)(nil)
+	_ planck.RegistryReaderAccess = (*provider)(nil)
 )
 
 // registryClient lazily builds the GCP-backed registryAPI. Construction
@@ -348,6 +352,82 @@ func (p *provider) RegistryGrant(ctx context.Context, ref planck.RegistryRef, ro
 		return "", "", fmt.Errorf("gke: read the IAM policy of repository %q: %w", resolved.Name, err)
 	}
 	return grantState(holds(pol, role, member)), grantState(holds(pol, role, shared)), nil
+}
+
+// resolvedRef is ref as DeleteRegistry resolves it: the repository's own
+// name, and the provider's default location when ref names none.
+func (p *provider) resolvedRef(ref planck.RegistryRef) planck.RegistryRef {
+	resolved := planck.RegistryRef{Name: repositoryName(ref.Name), Location: ref.Location}
+	if resolved.Location == "" {
+		resolved.Location = p.defaultLocation
+	}
+	return resolved
+}
+
+// readerMemberPrefix is the one kind of member GrantRegistryRole binds: a
+// service account (ADR 0024 M3b.11), the instance's reader.
+const readerMemberPrefix = "serviceAccount:"
+
+// GrantRegistryRole makes an unconditional binding of role hold member on
+// the instance's repository (planck.RegistryReaderAccess, ADR 0024 M3b.11):
+// ref resolved as DeleteRegistry resolves it, its policy read once, with its
+// conditions and its etag, the member added by grantRole, and the policy
+// written back only when that changed it, as grantPull writes the nodes'
+// pull grant. Every other binding goes back as it was read. An empty role,
+// and a member that is not a service account, are refused before anything
+// is sent.
+func (p *provider) GrantRegistryRole(ctx context.Context, ref planck.RegistryRef, role, member string) (bool, error) {
+	switch {
+	case ref.Name == "":
+		return false, fmt.Errorf("gke: registry name is required")
+	case role == "":
+		return false, fmt.Errorf("gke: a registry grant needs a role")
+	case !strings.HasPrefix(member, readerMemberPrefix) || member == readerMemberPrefix:
+		return false, fmt.Errorf("gke: a registry grant names a service account, %s<email>", readerMemberPrefix)
+	}
+	resolved := p.resolvedRef(ref)
+	api, err := p.registryClient()
+	if err != nil {
+		return false, err
+	}
+	pol, err := api.getPolicy(ctx, resolved)
+	if err != nil {
+		return false, fmt.Errorf("gke: read the IAM policy of repository %q: %w", resolved.Name, err)
+	}
+	next, changed := grantRole(pol, role, member)
+	if !changed {
+		return false, nil
+	}
+	if err := api.setPolicy(ctx, resolved, next); err != nil {
+		return false, fmt.Errorf("gke: grant %s on repository %q: %w", role, resolved.Name, err)
+	}
+	return true, nil
+}
+
+// RegistryReadable reads the instance's repository once, as the credential
+// the provider was opened with (planck.RegistryReaderAccess, ADR 0024
+// M3b.11), and changes nothing: a 401 or a 403 wraps
+// planck.ErrRegistryRefused, the credential's answer; a repository that is
+// not there is an error naming it; any other failure is returned wrapped.
+func (p *provider) RegistryReadable(ctx context.Context, ref planck.RegistryRef) error {
+	if ref.Name == "" {
+		return fmt.Errorf("gke: registry name is required")
+	}
+	resolved := p.resolvedRef(ref)
+	api, err := p.registryClient()
+	if err != nil {
+		return err
+	}
+	got, err := api.getRepository(ctx, resolved)
+	switch {
+	case isHTTPStatus(err, http.StatusUnauthorized), isHTTPStatus(err, http.StatusForbidden):
+		return fmt.Errorf("gke: read the repository %q in %s: %w (%w)", resolved.Name, resolved.Location, planck.ErrRegistryRefused, err)
+	case err != nil:
+		return fmt.Errorf("gke: read the repository %q in %s: %w", resolved.Name, resolved.Location, err)
+	case got == nil:
+		return fmt.Errorf("gke: the repository %q in %s does not exist", resolved.Name, resolved.Location)
+	}
+	return nil
 }
 
 // grantState is a holds observation as a planck.GrantState.

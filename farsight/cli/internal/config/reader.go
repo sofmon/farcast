@@ -32,6 +32,15 @@ type Reader struct {
 	// Scope is what the grant covered, set with GrantedAt: "metered", every
 	// namespace the kernel meters, now and later (ADR 0023 M2, P3).
 	Scope string `yaml:"scope,omitempty"`
+	// Repository is the image-path prefix of the registry 'farcast reader
+	// grant' granted the reader roles/artifactregistry.reader on, and that
+	// the reader then read (ADR 0024 M3b.11); "" until then. Bucket is the
+	// storage bucket it granted the reader roles/storage.objectViewer and
+	// roles/storage.legacyBucketReader on, and that the reader then read.
+	// Each is compared with the record's own registry and bucket, never
+	// used to name anything, and each is cleared with GrantedAt.
+	Repository string `yaml:"repository,omitempty"`
+	Bucket     string `yaml:"bucket,omitempty"`
 }
 
 // The reader's files, in the instance directory. The .next pair is a rotated

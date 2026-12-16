@@ -1727,12 +1727,16 @@ replica up to the current keys.
 It is resumable and safe to interrupt — every object stays readable throughout,
 because the old keys remain in the keyring.
 
-The listing is read first, with the installer's key in credentials.yaml, and,
-with a keyholder deployed, the keyholder's check through FatLine; the rewrites
-are made as the instance's writer only after 'Proceed' or --yes, and
---dry-run never opens the writer. With nothing to rewrite it asks nothing and
-opens no writer. On the certificate route rekey is refused at its listing
-until M3b.11, from which the instance's reader makes it.
+With --yes it lists and rewrites as the instance's writer, in one session.
+Otherwise the listing is read first as the instance's reader, where 'farcast
+reader grant' has verified it and granted it the bucket; where no reader may,
+the bucket is read as the writer only after a first question, then listed and
+counted before 'Proceed'. With a keyholder deployed, its check is made through
+FatLine over the keyring that listed. A machine that cannot open the writer is
+refused before anything is read. The rewrites are made as the instance's
+writer only after 'Proceed' or --yes. --dry-run reads as the instance's reader
+alone and never opens the writer: with no reader that may read the bucket it
+is refused, --yes or not. With nothing to rewrite it asks nothing more.
 
 ` + rotationScopeWarning)
 }
@@ -1763,16 +1767,29 @@ func rekeyKeyringChanged(m consentMode, instance, operand string) error {
 	return err
 }
 
-// Run rekeys in two sessions (ADR 0024 M3b.10, D4). The listing is read
-// first (openStorageRead), before any consent: with the installer's key on
-// the Google-made-key route, pinned until M3b.11, and refused on the
-// certificate route, --dry-run included. The keyholder gate, with a
-// keyholder deployed, is read through FatLine. With nothing to rewrite it
-// says so and returns, asking nothing and opening no writer, under --yes
-// too. Only after "Proceed", or with --yes, is the writer opened, with that
-// consent; its keyring must be the one the gate decided over, byte for
-// byte, and each object is rewritten through the writer's store of the key
-// space that named it.
+// Run rekeys (ADR 0024 M3b.10, D4; M3b.11, E2). The record
+// (storageRecord); then, but for --dry-run, the writer this machine opens,
+// from the record and by a stat alone (googleWriterRefused,
+// writerKeyHere), before anything is read. Then, in three paths:
+//   - --yes, but for --dry-run: one session, the writer's, with --yes's
+//     consent, lists, gates and rewrites; no reader is opened.
+//   - a reader that may read the bucket (bucketReadable): it lists before
+//     any consent (openStorageRead), a listing that cannot be opened
+//     refusing the rekey (readerReadFailed); the keyholder gate, with a
+//     keyholder deployed, is read through FatLine over the reader's keyring;
+//     --dry-run reports and returns; only after "Proceed" is the writer
+//     opened, its keyring the one the gate decided over, byte for byte.
+//   - no usable reader: --dry-run, which never opens the writer, is refused
+//     (msgDryRunNeedsReader); with no terminal it is refused before
+//     anything is read (msgDeleteNeedsAnswer); in a terminal a first
+//     question asks to read the bucket as the writer
+//     (msgReadAsWriterQuestion), and only after its yes the writer opens,
+//     lists and gates, and "Proceed" is asked over that listing, the
+//     rewrites made in the same session.
+//
+// With nothing to rewrite it says so and returns, asking nothing more.
+// Each object is rewritten through the writer's store of the key space
+// that named it.
 func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 1 {
 		return usagef("storage key rekey takes one <instance>[:<prefix>] argument")
@@ -1788,28 +1805,53 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if err != nil {
 		return err
 	}
-	read, err := openStorageRead(ctx, env, meta, false)
+	if !c.dryRun {
+		if err := googleWriterRefused(loc.Instance, meta); err != nil {
+			return err
+		}
+		if err := writerKeyHere(env.ConfigDir, loc.Instance, meta); err != nil {
+			return err
+		}
+	}
+	if c.assumeYes && !c.dryRun {
+		session, err := openStorageWriter(ctx, env, meta, writerConsent(consentYes, true), storage.Options{})
+		if err != nil {
+			return err
+		}
+		return c.rekeyIn(ctx, env, loc, args[0], session, nil, consentYes)
+	}
+	state, err := bucketReadable(env, meta)
 	if err != nil {
 		return err
 	}
-	// Every key space, not the master alone. Listing only the master used to
-	// drop every application object as one this keyring did not write — so
-	// rekey rewrote nothing, and said "rekeyed".
-	entries, listErr := listKeySpaces(ctx, read, loc.Key)
-	if listErr != nil {
-		// One line per object a listing could not name, each naming it as
-		// the bucket does: the lines stay, and nothing in them acts on the
-		// terminal (ADR 0023 M2.6d, A28-3).
-		fprintf(env.Err, "Warning: %s\n", output.ErrorText(listErr.Error()))
-	}
-	var bytes int64
-	touched := map[string]bool{}
-	for _, e := range entries {
-		bytes += e.Size
-		if e.Scope != "" {
-			touched[e.Scope] = true
+	if state != "" {
+		if c.dryRun {
+			return dryRunNeedsReader(meta, state)
 		}
+		if !isInteractive(env) {
+			return usagef(msgDeleteNeedsAnswer, loc.Instance, shownState(state))
+		}
+		p := newPrompter(env.In, env.Err)
+		ok, err := p.yesNo(fmt.Sprintf(msgReadAsWriterQuestion, loc.Instance, shownState(state), "storage key rekey"))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return nil
+		}
+		session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
+		if err != nil {
+			return err
+		}
+		return c.rekeyIn(ctx, env, loc, args[0], session, p, consentAsk)
 	}
+
+	read, err := openStorageRead(ctx, env, meta, false, false)
+	if err != nil {
+		return readerReadFailed(meta, err)
+	}
+	entries, bytes, touched := rekeyListing(ctx, env, read, loc.Key)
 	gateErr := c.gate(ctx, env, loc.Instance, read.Keyring, touched)
 	if c.dryRun {
 		res := keyRekeyResult{
@@ -1829,26 +1871,15 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 	if len(entries) == 0 {
 		return env.Printer.Print(keyRekeyResult{Instance: loc.Instance, Status: "nothing to rekey"})
 	}
-
 	fprintf(env.Err, "%s\n", rotationScopeWarning)
-	mode := consentYes
-	if !c.assumeYes {
-		if !isInteractive(env) {
-			return usagef("refusing to rekey %d object(s) without confirmation; pass --yes", len(entries))
-		}
-		fprintf(env.Err, "This reads and rewrites %d object(s), %s in total.\n", len(entries), humanBytes(bytes))
-		ok, err := newPrompter(env.In, env.Err).yesNo("Proceed")
-		if err != nil {
-			return err
-		}
-		if !ok {
-			fprintln(env.Err, "Aborted.")
-			return nil
-		}
-		mode = consentAsk
+	if !isInteractive(env) {
+		return usagef("refusing to rekey %d object(s) without confirmation; pass --yes", len(entries))
 	}
-
-	session, err := openStorageWriter(ctx, env, meta, writerConsent(mode, true), storage.Options{})
+	ok, err := rekeyProceed(env, newPrompter(env.In, env.Err), len(entries), bytes)
+	if err != nil || !ok {
+		return err
+	}
+	session, err := openStorageWriter(ctx, env, meta, writerConsent(consentAsk, true), storage.Options{})
 	if err != nil {
 		return err
 	}
@@ -1861,8 +1892,77 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 		return err
 	}
 	if !same {
-		return rekeyKeyringChanged(mode, loc.Instance, terminalText(args[0]))
+		return rekeyKeyringChanged(consentAsk, loc.Instance, terminalText(args[0]))
 	}
+	return rekeyEntries(ctx, env, loc.Instance, session, entries, bytes, touched)
+}
+
+// rekeyIn is rekey in one session, the writer's (ADR 0024 M3b.11, E2): it
+// lists, gates over the session's keyring, and, with something to rewrite,
+// warns, asks "Proceed" on p in a terminal (m consentAsk), and rewrites in
+// the same session; under --yes (m consentYes) it asks nothing.
+func (c *keyRekeyCommand) rekeyIn(ctx context.Context, env *Env, loc locator, operand string, session *storage.Session, p *prompter, m consentMode) error {
+	entries, bytes, touched := rekeyListing(ctx, env, session, loc.Key)
+	if err := c.gate(ctx, env, loc.Instance, session.Keyring, touched); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return env.Printer.Print(keyRekeyResult{Instance: loc.Instance, Status: "nothing to rekey"})
+	}
+	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	if m == consentAsk {
+		ok, err := rekeyProceed(env, p, len(entries), bytes)
+		if err != nil || !ok {
+			return err
+		}
+	}
+	return rekeyEntries(ctx, env, loc.Instance, session, entries, bytes, touched)
+}
+
+// rekeyListing lists every key space under prefix through session
+// (listKeySpaces), warning on stderr of each object it could not name, and
+// returns the entries, their stored bytes and the application scopes they
+// touch.
+func rekeyListing(ctx context.Context, env *Env, session *storage.Session, prefix string) ([]spacedEntry, int64, map[string]bool) {
+	// Every key space, not the master alone. Listing only the master used to
+	// drop every application object as one this keyring did not write — so
+	// rekey rewrote nothing, and said "rekeyed".
+	entries, listErr := listKeySpaces(ctx, session, prefix)
+	if listErr != nil {
+		// One line per object a listing could not name, each naming it as
+		// the bucket does: the lines stay, and nothing in them acts on the
+		// terminal (ADR 0023 M2.6d, A28-3).
+		fprintf(env.Err, "Warning: %s\n", output.ErrorText(listErr.Error()))
+	}
+	var bytes int64
+	touched := map[string]bool{}
+	for _, e := range entries {
+		bytes += e.Size
+		if e.Scope != "" {
+			touched[e.Scope] = true
+		}
+	}
+	return entries, bytes, touched
+}
+
+// rekeyProceed is rekey's question in a terminal, on p: what it reads and
+// rewrites, then "Proceed". A no prints "Aborted." and is false with no
+// error.
+func rekeyProceed(env *Env, p *prompter, objects int, bytes int64) (bool, error) {
+	fprintf(env.Err, "This reads and rewrites %d object(s), %s in total.\n", objects, humanBytes(bytes))
+	ok, err := p.yesNo("Proceed")
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+	}
+	return ok, nil
+}
+
+// rekeyEntries rewrites each of entries through session, the writer's, and
+// prints the result.
+func rekeyEntries(ctx context.Context, env *Env, instance string, session *storage.Session, entries []spacedEntry, bytes int64, touched map[string]bool) error {
 	spaces, err := session.KeySpaces()
 	if err != nil {
 		return err
@@ -1872,7 +1972,7 @@ func (c *keyRekeyCommand) Run(ctx context.Context, env *Env, args []string) erro
 		byScope[space.Scope] = space.Store
 	}
 
-	result := keyRekeyResult{Instance: loc.Instance, Candidates: len(entries), Bytes: bytes, Scopes: len(touched), Status: "rekeyed"}
+	result := keyRekeyResult{Instance: instance, Candidates: len(entries), Bytes: bytes, Scopes: len(touched), Status: "rekeyed"}
 	for _, e := range entries {
 		// Each object through the writer's store of the key space that NAMED
 		// it in the listing — its scope's, or the master's — and so under

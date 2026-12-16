@@ -65,9 +65,9 @@ type buildCommand struct {
 	// instance with no reader route after its yes, read through the writer
 	// they opened instead.
 	newPlanReader func(clusterRef) (buildPlanReader, error)
-	// openProvider opens the cloud provider the plan reads the project
-	// number and the repository's IAM policy through, as the installer key,
-	// in every mode (A33-1, A33-22): openProviderDefault when unset.
+	// openProvider opens the cloud provider the plan reads the repository's
+	// IAM policy through, as the reader before consent and the writer after
+	// it (A33-1, A33-22; ADR 0024 M3b.11): openProviderDefault when unset.
 	openProvider providerOpener
 	newBuilder   func(progress func(string)) imageBuilder
 	// now is the clock a printed plan is dated by (generated_at).
@@ -104,8 +104,11 @@ would count it against the cost limit.
 The builder pushes under its own ServiceAccount, farcast-system/farcast-builder,
 whose push grant this command never applies: push access to the registry the
 instance runs from is a decision for a human. Every build reads the grant's
-state from the repository's own IAM policy, with the installer's key, and
-prints the commands that grant it by the account's uid, and remove the
+state from the repository's own IAM policy, as the instance's reader where
+'farcast reader grant' has granted it the registry (as the writer under
+--yes and after the yes on an instance with no reader route, and not at all
+otherwise, the state then unknown), and prints the commands that grant it by
+the account's uid, and remove the
 principal every FarCast instance in the project shares, when the policy does
 not hold it (a grant at the project, through a group or by a wider role does
 not show there). An account that does not exist yet gets its commands right
@@ -119,18 +122,18 @@ recorded), the push grant's state, and the three documents it would apply,
 with the plan's digest. It reads farcast-system's uid and the builder's
 ServiceAccount as the instance's reader, which 'farcast reader grant' must
 have verified read-only (there is no fallback to the installer's account),
-and the project number and the repository's IAM policy with the installer's
-key; it opens no writer. A builder given by tag is looked up anonymously, as
+and the repository's IAM policy as that reader too, where it has granted it
+the registry, and not at all otherwise; it opens no writer. The project
+number is the record's; on a record that holds none the printed commands
+read it into PROJNUM. A builder given by tag is looked up anonymously, as
 without --plan, only to be refused with the digest to pin.
 With the reader on the certificate route (ADR 0024), its token is an mTLS
 exchange at Google's STS presenting the reader's leaf certificate, then
 IAM Credentials' generateAccessToken, before the API server; opening the
 reader's keys may renew its leaf in this machine's identity store, which
-changes nothing in the cloud or the cluster. Unless the writer is on the
-Google-made-key route, the plan's reads with the installer's key are
-refused, having read the cluster; with the writer on the certificate
-route, until M3b.11, where the reader makes them. --confirm <digest> does exactly the plan with
-that digest, asking nothing, and refuses, having written nothing, if
+changes nothing in the cloud or the cluster. --confirm <digest> does
+exactly the plan with that digest, asking nothing, and refuses, having
+written nothing, if
 anything it binds has changed since: a push grant applied after the plan
 was made is such a change. It recomputes the plan as the reader, and opens
 the writer only after the comparison, refusing if the writer reaches
@@ -233,11 +236,13 @@ type preparedBuild struct {
 //
 // It reads, in order: farcast-system's uid; the builder image, a tag only
 // to refuse it, anonymously; the render; farcast-builder's uid
-// (readServiceAccountUID); and, as the installer key, the project number
-// and the repository's IAM policy (readPushGrant). It reads no terminal and
-// writes nothing. build has no block: a push grant that is not present is a
-// notice.
-func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd buildPlanReader, as kube.Identity, writerUID string) (preparedBuild, plan.Bound, error) {
+// (readServiceAccountUID); and, as g says (ADR 0024 M3b.11: the reader
+// before consent, the writer after it, or nothing), the repository's IAM
+// policy, its principals named by the record's project number
+// (readPushGrant). It reads no terminal and writes nothing. build has no
+// block: a push grant that is not present is a notice.
+func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd buildPlanReader, as kube.Identity, writerUID string,
+	g planGoogle) (preparedBuild, plan.Bound, error) {
 	uid := writerUID
 	if as == kube.Reader {
 		var err error
@@ -291,7 +296,7 @@ func (c *buildCommand) plan(ctx context.Context, env *Env, meta *config.Instance
 		return preparedBuild{}, plan.Bound{}, err
 	}
 	var grant plan.GrantFact
-	if p.push, grant, err = readPushGrant(ctx, env, meta, c.openProvider, builderUID); err != nil {
+	if p.push, grant, err = readPushGrant(ctx, env, meta, c.openProvider, builderUID, g); err != nil {
 		return preparedBuild{}, plan.Bound{}, err
 	}
 	notice, err := p.push.notice()
@@ -388,12 +393,12 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	//
 	// Every run but --plan and --confirm, in a terminal or not and --yes
 	// alike, is refused first, before the reader's gate, any question and
-	// anything opened, where the record's writer may not make the plan's
-	// Google calls (googlePlanRefused; on the certificate route until
-	// M3b.11, whose reads are the reader's): no question is asked that its
-	// yes could not carry out.
-	// --plan and --confirm meet the same refusal at the plan's Google reads,
-	// having read the cluster as the reader.
+	// anything opened, where the record's writer may not make the command's
+	// Google calls (googleWriterRefused; since ADR 0024 M3b.11 the
+	// certificate route passes it): no question is asked that its yes could
+	// not carry out. --plan reads Google as the reader, or reads nothing
+	// there (planGoogleFor), and --confirm meets the writer's own refusal
+	// where it opens, after the comparison.
 	//
 	// A run with no terminal and no --yes is refused before anything is
 	// opened. --yes opens the writer first, and reads once as it, before the
@@ -408,7 +413,7 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 	// which asks from a summary of the record and reads as the writer after
 	// the yes (askSummary).
 	if !planAnswer(mode) {
-		if err := googlePlanRefused(name, meta); err != nil {
+		if err := googleWriterRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -453,7 +458,15 @@ func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err er
 		}
 	}
 
-	p, b, err := c.plan(ctx, env, meta, rd, as, uid)
+	// Who makes the plan's Google read (ADR 0024 M3b.11): the writer, with
+	// the run's consent, where it reads the cluster (--yes, and the summary
+	// path after its yes); otherwise the reader, where it may read the
+	// registry, or nobody (planGoogleFor).
+	g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
+	if err != nil {
+		return err
+	}
+	p, b, err := c.plan(ctx, env, meta, rd, as, uid, g)
 	if err != nil {
 		return err
 	}

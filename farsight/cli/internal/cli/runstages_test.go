@@ -77,6 +77,10 @@ func newStageRig(t *testing.T, edit func(meta *config.InstanceMetadata)) *stageR
 	meta := runnableInstance(t, dir, stageName)
 	meta.Project = "proj-test1"
 	meta.Reader = &config.Reader{Email: readerEmail(stageName, "proj-test1"), KeyID: readerTestKeyID, GrantedAt: readerGrantedAt}
+	// 'reader grant' grants the verified reader the registry and the bucket
+	// the record names, and the record holds the project's number (ADR 0024
+	// M3b.11).
+	recordGrantedResources(meta)
 	if edit != nil {
 		edit(meta)
 	}

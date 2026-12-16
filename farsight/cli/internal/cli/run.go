@@ -93,8 +93,8 @@ type runCommand struct {
 	// §7.3).
 	newPlanReader func(clusterRef) (runPlanReader, error)
 	// openProvider opens the cloud provider the deploy plan reads the
-	// project number and the repository's IAM policy through, as the
-	// installer key, in every mode (design §33, A33-1, A33-22):
+	// repository's IAM policy through, as the reader before consent and the
+	// writer after it (design §33, A33-1, A33-22; ADR 0024 M3b.11):
 	// openProviderDefault when unset. The fetch plan reads no Google.
 	openProvider providerOpener
 	newBuilder   func(progress func(string)) imageBuilder
@@ -149,19 +149,19 @@ push grant, the egress credentials, storage scopes and identities it would
 mint, every document it would write, what it resets of what runs now, and
 whether the instance's spending is at its limit. Nothing but the read is
 written. Before the read is applied, the reader reads the builder's
-ServiceAccount, which the deploy plan needs. On the Google-made-key route
-the deploy plan also reads the project number and the repository's IAM
-policy with the installer's key, in every mode; under --confirm with the
-fetch plan's digest those reads come after the read, which has billed, so a
-failure there prints no deploy plan. With the reader on the certificate
-route (ADR 0024), its token is an mTLS exchange at Google's STS presenting
-the reader's leaf certificate, then IAM Credentials' generateAccessToken,
-before the API server; opening the reader's keys may renew its leaf in this
-machine's identity store, which changes nothing in the cloud or the cluster.
-Unless the writer is on the Google-made-key route, the deploy plan's reads
-with the installer's key are refused, and so is every run that would make
-them (below); with the writer on the certificate route, until M3b.11, where
-the reader makes them.
+ServiceAccount, which the deploy plan needs. The deploy plan also reads the
+repository's IAM policy, in every mode, as the instance's reader where
+'farcast reader grant' has granted it the registry, as the writer under
+--yes and after the first yes on an instance with no reader route, and not
+at all otherwise, the push grant's state then unknown; the project number
+is the record's, and on a record that holds none the printed commands read
+it into PROJNUM. Under --confirm with the fetch plan's digest those reads
+come after the read, which has billed, so a failure there prints no deploy
+plan. With the reader on the certificate route (ADR 0024), its token is an
+mTLS exchange at Google's STS presenting the reader's leaf certificate, then
+IAM Credentials' generateAccessToken, before the API server; opening the
+reader's keys may renew its leaf in this machine's identity store, which
+changes nothing in the cloud or the cluster.
 --confirm with the deploy plan's digest computes that plan again and deploys
 exactly it, asking nothing; it refuses, having written nothing, if anything
 the plan binds has changed, and, once the builds are written, if the ledger,
@@ -180,9 +180,8 @@ route the question says the cluster was not read, and the writer reads both
 after the first yes. Without a terminal it is refused before anything is
 opened. --yes is the writer's consent: it opens the writer first, applies
 the read and reads as the writer. Unless the writer is on the
-Google-made-key route, every run but --plan is refused before anything is
-opened or fetched: on the certificate route the deploy plan's Google reads
-are made, as the reader, from M3b.11.
+Google-made-key or the certificate route, every run but --plan is refused
+before anything is opened or fetched.
 
 ` + writerUsage + `
 
@@ -386,12 +385,12 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 		return blocked
 	}
 	// Refused before anything is opened, resolved or fetched (ADR 0024
-	// M3b.8): a run whose deploy plan needs Google reads the record's
-	// writer may not make (googlePlanRefused; on the certificate route
-	// until M3b.11, whose reads are the reader's), so no fetch bills that
-	// cannot lead to a deploy, and a run with no terminal and no --yes.
+	// M3b.8): a run whose deploy needs Google calls the record's writer may
+	// not make (googleWriterRefused; since M3b.11 the certificate route
+	// passes it), so no fetch bills that cannot lead to a deploy, and a run
+	// with no terminal and no --yes.
 	if !planAnswer(mode) {
-		if err := googlePlanRefused(name, meta); err != nil {
+		if err := googleWriterRefused(name, meta); err != nil {
 			return err
 		}
 	}
@@ -437,7 +436,7 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 	// What this deploys, decided once, read as the writer, which may read
 	// every namespace: a block is refused as the error it always was, so a
 	// manifest named like a system namespace stays a usage error (A28-8).
-	p, _, err := c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid)
+	p, _, err := c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid, writerConsent(mode, true))
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 	}
@@ -554,7 +553,7 @@ func (c *runCommand) asked(ctx context.Context, env *Env, meta *config.InstanceM
 		if err != nil {
 			return err
 		}
-		if p, _, err = c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid); err != nil {
+		if p, _, err = c.deployPlan(ctx, env, meta, pf, read, cl, kube.Writer, uid, writerConsent(consentAsk, true)); err != nil {
 			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 		}
 	} else {
@@ -562,7 +561,7 @@ func (c *runCommand) asked(ctx context.Context, env *Env, meta *config.InstanceM
 		if err != nil {
 			return planRead(kube.Reader, err, meta)
 		}
-		if p, db, err = c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, ""); err != nil {
+		if p, db, err = c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "", roleConsent{}); err != nil {
 			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 		}
 	}
@@ -603,10 +602,12 @@ func (c *runCommand) asked(ctx context.Context, env *Env, meta *config.InstanceM
 // one the plan read.
 func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, fb plan.Bound, given string) error {
 	// Before anything is opened, whichever plan's digest was given (ADR 0024
-	// M3b.8): a deploy plan that needs Google calls the record's writer may
-	// not make is refused before the fetch bills, and before the reader
-	// reads the fetch Job a deploy digest names (googlePlanRefused).
-	if err := googlePlanRefused(meta.Name, meta); err != nil {
+	// M3b.8): a deploy that needs Google calls the record's writer may not
+	// make is refused before the fetch bills, and before the reader reads
+	// the fetch Job a deploy digest names (googleWriterRefused; since M3b.11
+	// the certificate route passes it, and the deploy plan's Google reads
+	// are the reader's).
+	if err := googleWriterRefused(meta.Name, meta); err != nil {
 		return err
 	}
 	reader := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
@@ -640,7 +641,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		}
 		// The deploy plan is what --confirm <fetch digest> prints. Its
 		// notices are facts in it, printed by nothing else (A28-8).
-		_, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "")
+		_, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "", roleConsent{})
 		if err != nil {
 			return fmt.Errorf("%w; %s", err, msgNothingDeployed)
 		}
@@ -669,7 +670,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	if err != nil {
 		return planRead(kube.Reader, err, meta)
 	}
-	p, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "")
+	p, db, err := c.deployPlan(ctx, env, meta, pf, read, rd, kube.Reader, "", roleConsent{})
 	if err != nil {
 		return err
 	}
@@ -844,9 +845,9 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 // only where the kernel meters, so it could read nothing there. It names
 // 'kernel meter', which opens the writer, as a step to run: since ADR 0024
 // M3b.8 run's deploy plan is computed only where the record's writer is on
-// the Google-made-key route (googlePlanRefused refuses every other run
-// first, since ADR 0024 M3b.9), and this machine opens the writer there
-// (writerOpensHere).
+// a route this machine opens it on (googleWriterRefused refuses every other
+// run first; since M3b.11 the Google-made-key and the certificate route
+// pass it), so this machine opens the writer there (writerOpensHere).
 const msgUnmeteredNamespace = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
 
 // msgRunHandOver is the notice of a deploy plan that hands new scopes to the
@@ -994,16 +995,18 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 // renders is a placeholder (A23-30).
 //
 // Past every block, it reads the builder's ServiceAccount's uid through rd,
-// and the push grant as the installer key, in every mode (design §33,
-// A33-22): the project number and the repository's IAM policy. A blocked
-// plan reads neither.
+// and the push grant, in every mode (design §33, A33-22): the repository's
+// IAM policy, as the reader where as is the reader and it may read the
+// registry, as the writer with c where as is the writer, and not at all
+// otherwise (planGoogleFor, ADR 0024 M3b.11), its principals named by the
+// record's project number. A blocked plan reads neither.
 //
 // Its facts are the fetch plan's fetch fact, never its writes (A23-47); the
 // run; the cost; the builder image; the push grant; what it would mint;
 // every document it would write, in the order it writes them; the key pin;
 // what it resets of what runs now; and its notices, the push grant's last.
 func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.InstanceMetadata, pf preparedFetch, read fetched,
-	rd runPlanReader, as kube.Identity, writerUID string) (preparedDeploy, plan.Bound, error) {
+	rd runPlanReader, as kube.Identity, writerUID string, consent roleConsent) (preparedDeploy, plan.Bound, error) {
 	name := meta.Name
 	p := preparedDeploy{repo: pf.cfg.Repo, read: read, fetcher: pf.cfg.Fetcher, builder: pf.builder, readAs: as}
 	uid := writerUID
@@ -1202,13 +1205,17 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	}
 
 	// The push grant, after every block (A33-22): the builder's uid, then
-	// the installer key's reads.
+	// the repository's policy, read as g says (ADR 0024 M3b.11).
 	builderUID, err := readServiceAccountUID(ctx, rd, as, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
+	g, err := planGoogleFor(env.ConfigDir, meta, as, consent, resourceRepository)
+	if err != nil {
+		return p, plan.Bound{}, err
+	}
 	var grant plan.GrantFact
-	if p.push, grant, err = readPushGrant(ctx, env, meta, c.openProvider, builderUID); err != nil {
+	if p.push, grant, err = readPushGrant(ctx, env, meta, c.openProvider, builderUID, g); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.pushNotice, err = p.push.notice(); err != nil {

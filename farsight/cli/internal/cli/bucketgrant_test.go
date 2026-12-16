@@ -39,9 +39,11 @@ type fakeBucketGrants struct {
 	// is present.
 	state, shared datasphere.GrantState
 	sharedRoles   []string
-	// openErr refuses each open, stateErr each State and ensureErr each
-	// Ensure.
-	openErr, stateErr, ensureErr error
+	// openErr refuses each open, stateErr each State, ensureErr each
+	// Ensure and memberErr each EnsureMember (ADR 0024 M3b.11).
+	openErr, stateErr, ensureErr, memberErr error
+	// memberSets counts the EnsureMember writes.
+	memberSets int
 	// opened counts the opens, reads the policy reads and sets the policy
 	// writes; calls records each read and write.
 	opened, reads, sets int
@@ -56,6 +58,10 @@ type fakeBucketGrants struct {
 	// M3b.10): its kind, its consent's kind and its scopes.
 	sources []bucketGrantSource
 }
+
+// errFakeGrantNoPrincipal is fakeBucketGrants' refusal of a call naming an
+// empty principal, as gcs's checkGrantArgs refuses it.
+var errFakeGrantNoPrincipal = errors.New("test: a bucket grant call named an empty principal")
 
 // bucketGrantSource is the role source one open of the bucket IAM was
 // handed.
@@ -107,7 +113,7 @@ func (f *fakeBucketGrants) answer() (state, shared datasphere.GrantState, shared
 func (f *fakeBucketGrants) record(method, bucket string, roles []string, member, shared string) {
 	f.calls = append(f.calls, bucketGrantCall{Method: method, Bucket: bucket, Member: member, Shared: shared, Roles: slices.Clone(roles)})
 	if f.log != nil {
-		verb := map[string]string{"State": "get", "Ensure": "put"}[method]
+		verb := map[string]string{"State": "get", "Ensure": "put", "EnsureMember": "put-member"}[method]
 		*f.log = append(*f.log, "iam "+verb+" gs://"+bucket)
 	}
 }
@@ -117,6 +123,12 @@ func (f *fakeBucketGrants) State(_ context.Context, bucket string, roles []strin
 	defer f.mu.Unlock()
 	f.reads++
 	f.record("State", bucket, roles, member, shared)
+	if member == "" || shared == "" {
+		// gcs's checkGrantArgs refuses an empty principal before anything
+		// is sent (ADR 0024 M3b.11: a record with no project number names
+		// none, and no plan reads a policy for it).
+		return "", "", nil, errFakeGrantNoPrincipal
+	}
 	if f.stateErr != nil {
 		return "", "", nil, f.stateErr
 	}
@@ -134,6 +146,9 @@ func (f *fakeBucketGrants) Ensure(_ context.Context, bucket string, roles []stri
 	defer f.mu.Unlock()
 	f.sets++
 	f.record("Ensure", bucket, roles, member, shared)
+	if member == "" || shared == "" {
+		return false, errFakeGrantNoPrincipal
+	}
 	if f.ensureErr != nil {
 		return false, f.ensureErr
 	}
@@ -141,6 +156,24 @@ func (f *fakeBucketGrants) Ensure(_ context.Context, bucket string, roles []stri
 	changed := state != datasphere.GrantPresent || sharedState == datasphere.GrantPresent
 	f.state, f.shared, f.sharedRoles = datasphere.GrantPresent, datasphere.GrantMissing, nil
 	return changed, nil
+}
+
+// EnsureMember writes the reader's member grant (ADR 0024 M3b.11): it is
+// recorded as "EnsureMember", with no shared principal, counted in
+// memberSets, refused by memberErr, and refused for an empty member, as
+// gcs's checkMemberGrantArgs refuses it.
+func (f *fakeBucketGrants) EnsureMember(_ context.Context, bucket string, roles []string, member string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memberSets++
+	f.record("EnsureMember", bucket, roles, member, "")
+	if member == "" {
+		return false, errFakeGrantNoPrincipal
+	}
+	if f.memberErr != nil {
+		return false, f.memberErr
+	}
+	return true, nil
 }
 
 // counts are the opens, reads and writes so far.
@@ -431,31 +464,38 @@ func TestFirstDeployBindsThePlaceholderUID(t *testing.T) {
 	}
 }
 
-// TestBucketGrantUnknownStateIsBlocked (design §33, A33-25, mutation 109c):
-// a policy the stored credential may not read (a 403) is unknown for both
-// principals. --grant-bucket there is a block, forbidden, naming the bucket:
-// its plan carries no fact, and its --confirm refuses with nothing written.
-// Without the flag the plan is not blocked, and its notice is both blocks
-// of the commands, each under its condition.
-func TestBucketGrantUnknownStateIsBlocked(t *testing.T) {
+// TestBucketGrantUnknownStateIsNoBlock (design §33, A33-25, mutation 109c;
+// ADR 0024 M3b.11, E7, which inverted it): a policy the plan's identity may
+// not read (a 403) is unknown for both principals. --grant-bucket there is
+// no block: the plan binds the grant applied, both principals and both
+// states unknown, and its --confirm writes the policy once, as the writer,
+// whose Ensure reads it again first. Without the flag the plan is not
+// blocked, and its notice is both blocks of the commands, each under its
+// condition.
+func TestBucketGrantUnknownStateIsNoBlock(t *testing.T) {
 	unknown := func(r *storageRig) { r.bg.state, r.bg.shared = datasphere.GrantUnknown, datasphere.GrantUnknown }
 	t.Run("--grant-bucket", func(t *testing.T) {
 		r := newStorageRig(t, nil)
 		unknown(r)
 		doc := r.plan(t, "--grant-bucket")
 		b := decodedBound(t, doc)
-		want := fmt.Sprintf(msgBucketGrantUnreadable, rigBucket)
-		if len(b.Blocked) != 1 || b.Blocked[0].Kind != kindForbidden || b.Blocked[0].Message != want || len(b.Facts) != 0 {
-			t.Fatalf("the plan blocks %+v with %d facts; want %q, forbidden, and no fact", b.Blocked, len(b.Facts), want)
+		g, _ := bucketGrantOf(b)
+		if len(b.Blocked) != 0 || !g.Apply || g.State != plan.GrantUnknown || g.Shared != plan.GrantUnknown || g.Principal != rigMember || g.SharedPrincipal != rigSharedMember {
+			t.Fatalf("the plan blocks %+v and binds %+v; want it unblocked, the grant applied to both principals, both states unknown", b.Blocked, g)
 		}
-		_, _, err := r.run(t, "--grant-bucket", "--confirm", doc.Digest)
-		if err == nil || err.Error() != want || kindOf(classified(err)) != kindForbidden {
-			t.Errorf("--confirm = %v; want %q, forbidden", err, want)
+		if _, stderr, err := r.run(t, "--grant-bucket", "--confirm", doc.Digest); err != nil {
+			t.Fatalf("--confirm = %v\n%s", err, stderr)
 		}
-		if r.writers != 0 {
-			t.Errorf("the writer opened %d times", r.writers)
+		if _, _, sets := r.bg.counts(); sets != 1 {
+			t.Errorf("wrote the bucket's policy %d times; want once", sets)
 		}
-		r.wroteNothing(t)
+		// The plan's read under --plan and again under --confirm, then the
+		// writer's grant.
+		want := []bucketGrantSource{{Kind: sourcePlan, Scopes: kube.ScopesStorage}, {Kind: sourcePlan, Scopes: kube.ScopesStorage},
+			{Kind: sourceWriter, Consent: devicekey.ConsentConfirmed, Scopes: kube.ScopesStorage}}
+		if got := r.bg.sources; !slices.Equal(got, want) {
+			t.Errorf("the bucket IAM was opened as %v; want %v", got, want)
+		}
 	})
 	t.Run("not applied", func(t *testing.T) {
 		r := newStorageRig(t, nil)
@@ -562,6 +602,13 @@ func (p *labelledGrants) GrantState(context.Context, string, []string, string, s
 }
 
 func (p *labelledGrants) EnsureGrant(context.Context, string, []string, string, string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.writes++
+	return true, nil
+}
+
+func (p *labelledGrants) EnsureMemberGrant(context.Context, string, []string, string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.writes++
@@ -831,7 +878,7 @@ func TestBucketGrantRefusalNamesTheBucketNotTheCluster(t *testing.T) {
 		commands bool
 	}{
 		{"Google's 403", fmt.Errorf("gcs: set the IAM policy of bucket %q: %w (403 Forbidden)", rigBucket, datasphere.ErrPermissionDenied),
-			"the stored credential may not change gs://" + rigBucket + "'s IAM policy (gcs: set the IAM policy of bucket \"" + rigBucket +
+			"instance \"" + writeName + "\"'s writer may not change gs://" + rigBucket + "'s IAM policy (gcs: set the IAM policy of bucket \"" + rigBucket +
 				"\": datasphere: the cloud refused this credential (403 Forbidden)); run the printed commands instead; " + written,
 			kindForbidden, true},
 		{"a policy changed under both writes", fmt.Errorf("gcs: set the IAM policy of bucket %q: %w (412)", rigBucket, datasphere.ErrPolicyChanged),
@@ -1189,32 +1236,34 @@ func bucketGrantNamesTheUID(t *testing.T) {
 	})
 }
 
-// noGrantReader is a provider with the registry and without
-// planck.GrantReader: a cloud that hosts images and states no project
-// number.
-type noGrantReader struct {
-	planck.Provider
-	planck.RegistryProvider
-}
-
 // bucketGrantsWithoutTheCapability is TestGrantsWithoutTheCapabilityAreUnknown's
 // bucket rows (design §33, MS-6, A33-25): a storage provider without bucket
-// IAM, and a compute provider that states no project number, leave both
-// states unknown and read no policy; --grant-bucket there is the internal
-// block. With no number the principals are "" and the commands read it
-// into PROJNUM, naming the principals double-quoted around it.
+// IAM, and (since ADR 0024 M3b.11, E8) a record that holds no project
+// number, leave both states unknown and read no policy; --grant-bucket
+// there is the internal block, the provider's or the number's. With no
+// number the principals are "" and the commands read it into PROJNUM,
+// naming the principals double-quoted around it.
 func bucketGrantsWithoutTheCapability(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		prepare func(r *storageRig)
 		number  bool
+		block   string
 	}{
-		{"no bucket IAM", func(r *storageRig) { r.bg.openErr = storage.ErrNoBucketGrants }, true},
-		{"no project number", func(r *storageRig) { r.fpOpen = noGrantReader{r.fp, r.fp} }, false},
+		{"no bucket IAM", func(r *storageRig) { r.bg.openErr = storage.ErrNoBucketGrants }, true, msgBucketGrantIncapable},
+		// Since ADR 0024 M3b.11 (E8) the number is the record's: a record
+		// that holds none names no principal, and blocks --grant-bucket in
+		// its own words.
+		{"no project number", nil, false, fmt.Sprintf(msgBucketGrantNoNumber, writeName)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStorageRig(t, nil)
-			tc.prepare(r)
+			if tc.prepare != nil {
+				tc.prepare(r)
+			}
+			if !tc.number {
+				m3b11bNumbered(t, r.dir, writeName, "")
+			}
 			b := decodedBound(t, r.plan(t))
 			g, _ := bucketGrantOf(b)
 			if g.State != plan.GrantUnknown || g.Shared != plan.GrantUnknown || (g.Principal == "") == tc.number {
@@ -1229,8 +1278,8 @@ func bucketGrantsWithoutTheCapability(t *testing.T) {
 				t.Errorf("the notice reads the number into PROJNUM: %v; want %v:\n%s", projnum, !tc.number, notice)
 			}
 			blocked := decodedBound(t, r.plan(t, "--grant-bucket"))
-			if len(blocked.Blocked) != 1 || blocked.Blocked[0].Kind != kindInternal || blocked.Blocked[0].Message != msgBucketGrantIncapable {
-				t.Errorf("--grant-bucket's plan blocks %+v; want %q, internal", blocked.Blocked, msgBucketGrantIncapable)
+			if len(blocked.Blocked) != 1 || blocked.Blocked[0].Kind != kindInternal || blocked.Blocked[0].Message != tc.block {
+				t.Errorf("--grant-bucket's plan blocks %+v; want %q, internal", blocked.Blocked, tc.block)
 			}
 		})
 	}

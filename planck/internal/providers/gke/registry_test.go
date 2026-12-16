@@ -32,6 +32,13 @@ type fakeRegistryClient struct {
 	ownedErr    error // returned by verifyOwned
 	ownedChecks []string
 
+	// repo and repoErr answer getRepository (ADR 0024 M3b.11), which
+	// records each ref it is asked for; a nil repo with no error is a
+	// repository that is not there.
+	repo     *repositoryResource
+	repoErr  error
+	repoRefs []planck.RegistryRef
+
 	opStates []opResult // returned by successive operationDone calls; the last repeats
 	opCalls  int
 	opNames  []string
@@ -74,6 +81,11 @@ func (f *fakeRegistryClient) deleteRepository(_ context.Context, ref planck.Regi
 func (f *fakeRegistryClient) verifyOwned(_ context.Context, ref planck.RegistryRef, instance string) error {
 	f.ownedChecks = append(f.ownedChecks, ref.Name+"/"+instance)
 	return f.ownedErr
+}
+
+func (f *fakeRegistryClient) getRepository(_ context.Context, ref planck.RegistryRef) (*repositoryResource, error) {
+	f.repoRefs = append(f.repoRefs, ref)
+	return f.repo, f.repoErr
 }
 
 func (f *fakeRegistryClient) operationDone(_ context.Context, op string) (bool, error) {

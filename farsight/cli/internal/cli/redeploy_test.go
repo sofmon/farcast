@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"testing"
 
@@ -403,8 +402,10 @@ func TestRedeployWithNoTerminalAndNoRegistryNamesThePlan(t *testing.T) {
 				t.Errorf("with no terminal: %d registries ensured, the writer asked for %d times, %d pushed and %d built; want none",
 					len(p.ensured), writers, len(fb.embedded), len(fb.built))
 			}
-			if !slices.Equal(opened, []roleSourceKind{sourcePlan}) || len(fb.resolved) != 0 {
-				t.Errorf("with no terminal: the provider opened as %v and %d images looked up; want the plan's source once and nothing looked up",
+			// Since ADR 0024 M3b.11 a plan opens no provider for a registry
+			// to be created (departure 8).
+			if len(opened) != 0 || len(fb.resolved) != 0 {
+				t.Errorf("with no terminal: the provider opened as %v and %d images looked up; want nothing opened or looked up",
 					opened, len(fb.resolved))
 			}
 			sameFiles(t, "redeploy with no terminal", before, treeFiles(t, string(dir)))

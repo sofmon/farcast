@@ -319,31 +319,25 @@ func readerRouteRefused(name string, meta *config.InstanceMetadata) error {
 // reader cannot read (namespaceRefused), and the plan gates' clause
 // offering a run in a terminal (requireGrantedReader, requireRunReader).
 // run's block of a namespace the kernel does not meter
-// (msgUnmeteredNamespace) is not keyed on it: since M3b.8 run's deploy plan
-// is computed only with the writer on the Google-made-key route
-// (googleAPIRefused, and since M3b.9 googlePlanRefused), where this machine
-// opens it. The remedies of the writer's own workflows (kernel deploy,
+// (msgUnmeteredNamespace) is not keyed on it: run's deploy plan is computed
+// only where this machine opens the writer, every run but --plan being
+// refused first on any other writer route (googleWriterRefused, since ADR
+// 0024 M3b.8; since M3b.11 the Google-made-key and the certificate route
+// pass it). The remedies of the writer's own workflows (kernel deploy,
 // connect, storage deploy, redeploy, release, storage key pin and rekey,
 // toolchain, and the break-glass refusal's run interactively or with --yes,
-// msgPlanNeedsShrike) are not keyed on it: such a record is made only by a
-// fixture or a hand edit until M3b.14, and the steps at which each of those
-// commands works with the writer on the certificate route rewrite those
-// paths and key their remedies on the route: M3b.8 for the cluster alone,
-// and M3b.11 for the deploys, whose plans read Google as the reader.
-// toolchain works there from M3b.9, its Google calls being the writer's
-// alone. Storage's and secrets' writes and release work there from M3b.10
-// as the writer, after consent (storage cp's upload, secret set, and
-// release of a record that names no bucket), and their reads made before
-// consent from M3b.11, as the reader (storage rm's, secret rm's and
-// storage key rekey's, and release's gate on a record that names a
-// bucket). The remedies that name those commands are not keyed on the
-// route either (ADR 0024 M3b.10, departure 18): toolchain's for a record
-// that names no registry (registryRemedy), which build's and run's share,
-// names the deploys that create the registry, and the remedies naming
-// release, storage key rekey and the keeper's rotate-with-rekey name
-// commands whose reads are refused there until M3b.11; no
-// certificate-route record exists before M3b.14, by which time M3b.11 has
-// opened those deploys and reads there.
+// msgPlanNeedsShrike) are not keyed on it: each of those commands works on
+// both routes this machine opens the writer on, the cluster's calls since
+// M3b.8, toolchain's Google calls since M3b.9, storage's and secrets'
+// writes and release since M3b.10, and since M3b.11 the deploys, whose
+// plans read Google as the reader before consent and as the writer after
+// it, and the reads storage rm, secret rm, storage key rekey and release's
+// gate make before consent, as the reader. The remedies that name those
+// commands are true on either route (ADR 0024 M3b.10, departure 18):
+// toolchain's for a record that names no registry (registryRemedy), which
+// build's and run's share, names the deploys that create the registry, and
+// the remedies naming release, storage key rekey and the keeper's
+// rotate-with-rekey name commands that run on both.
 func writerOpensHere(meta *config.InstanceMetadata) bool {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey, config.RouteCertificate:
@@ -489,13 +483,16 @@ func writerKeyHere(dir config.Dir, name string, meta *config.InstanceMetadata) e
 // adds it), or that this machine does not open it. It is "" for a writer
 // this machine opens, on the Google-made-key or the certificate route. It is
 // appended to the reader flow's remedies writerOpensHere lists, each of
-// which names a command that opens the writer for the cluster alone; a
-// writer workflow's command that also calls Google works on the certificate
-// route from its own step (toolchain from M3b.9; storage's and secrets'
-// writes and release from M3b.10, as the writer after consent, and their
-// reads made before consent, release's gate on a recorded bucket among
-// them, from M3b.11; the deploys, whose plans read Google, from M3b.11),
-// which that step names.
+// which names a command that opens the writer for the cluster alone. A
+// writer workflow's command that also calls Google needs no such clause: it
+// works on both routes this machine opens the writer on, the certificate
+// route since its own step (toolchain since ADR 0024 M3b.9; storage's and
+// secrets' writes and release since M3b.10, as the writer after consent;
+// and since M3b.11 the reads storage rm, secret rm, storage key rekey and
+// release's gate on a recorded bucket make before consent, as the reader,
+// and the deploys, whose plans read Google as the reader before consent and
+// as the writer after it), so the remedies naming those commands are true
+// on either route (departure 18).
 func writerStep(meta *config.InstanceMetadata) string {
 	switch routeOf(meta, config.RoleWriter) {
 	case config.RouteGoogleMadeKey, config.RouteCertificate:

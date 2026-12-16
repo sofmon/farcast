@@ -176,9 +176,11 @@ const (
 // not make the plan's Google calls, for the commands that make them.
 //
 // askUsage's first refusals are writerReadyHere's. It names the installer
-// key, and no other writer route, because for the three commands that carry
-// it (build, kernel deploy and storage deploy) googlePlanRefused refuses
-// every route but the Google-made key first (googleRouteUsage).
+// key, the Google-made-key route's writer, as the stat that tells it; on
+// the certificate route writerReadyHere stats this machine's writer keys
+// instead. For the three commands that carry it (build, kernel deploy and
+// storage deploy) googleWriterRefused refuses every route but those two
+// first (googleRouteUsage).
 const (
 	writerUsage = `The writer is opened in-process, and only after the command's consent: on
 the Google-made-key route, the installer's key in credentials.yaml (the key
@@ -199,10 +201,9 @@ shows what it will do from the record and this machine's files instead,
 says that the cluster was not read, asks, and reads as the writer after the
 yes. Without a terminal it is refused before anything is opened. --yes is
 the writer's consent: it opens the writer first and reads as it.`
-	googleRouteUsage = `Unless the writer is on the Google-made-key route, every run but --plan and
---confirm is refused before anything is opened, in a terminal or not and with
---yes alike: on the certificate route the plan's Google reads are made, as
-the reader, from M3b.11.`
+	googleRouteUsage = `Unless the writer is on the Google-made-key or the certificate route, every
+run but --plan and --confirm is refused before anything is opened, in a
+terminal or not and with --yes alike.`
 )
 
 // msgNoReaderRoute ends the record-only summary an interactive run prints
@@ -291,16 +292,16 @@ func readerGateClause(command string, meta *config.InstanceMetadata, inTerminal 
 // M3b.8): storage key pin's and storage key rotate's, which call the
 // cluster alone, where this machine opens the writer (writerOpensHere); and
 // the others' (kernel deploy, storage deploy, build and run), whose plans
-// also read Google, where googlePlanRefused, which refuses every run but
+// also read Google, where googleWriterRefused, which refuses every run but
 // --plan and --confirm before anything is opened, does not refuse the
-// record: on the Google-made-key route alone (until M3b.11, where the
-// reader makes those reads on the certificate route).
+// record: on the Google-made-key route and, since ADR 0024 M3b.11, the
+// certificate route, whose writer makes those reads after consent.
 func yesGetsPast(command string, meta *config.InstanceMetadata) bool {
 	switch command {
 	case "storage key pin", "storage key rotate":
 		return writerOpensHere(meta)
 	}
-	return googlePlanRefused(meta.Name, meta) == nil
+	return googleWriterRefused(meta.Name, meta) == nil
 }
 
 // printFacts writes facts on w in a plan's words (factLines), and nothing

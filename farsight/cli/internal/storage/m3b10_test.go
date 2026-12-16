@@ -204,9 +204,10 @@ func TestOpenHandsTheProviderTheTokenSourceAlone(t *testing.T) {
 }
 
 // Open reads no credentials.yaml, in any role, on any route: a refused route
-// and an open that passes it alike. A record on the Google-made-key route,
-// and the writer on the certificate route, reach the provider, a fake, with
-// credentials.yaml unread beside them.
+// and an open that passes it alike. A read, whose reader is on the
+// certificate route here whatever the writer's route (ADR 0024 M3b.11), and
+// the writer on the Google-made-key route or the certificate route, reach
+// the provider, a fake, with credentials.yaml unread beside them.
 func TestOpenReadsNoCredentialsFile(t *testing.T) {
 	for _, route := range []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate, config.RouteUploadedKey, config.RoutePublicKey, config.RouteNone} {
 		for _, row := range []struct {
@@ -227,7 +228,7 @@ func TestOpenReadsNoCredentialsFile(t *testing.T) {
 				opt := row.opt
 				opt.Dir, opt.Instance, opt.Tokens = dir, "prod", standInTokens{}
 				_, err := Open(context.Background(), opt)
-				passes := route == config.RouteGoogleMadeKey || (route == config.RouteCertificate && row.opt.Role == RoleWriter)
+				passes := row.opt.Role == RoleRead || route == config.RouteGoogleMadeKey || route == config.RouteCertificate
 				switch {
 				case passes && err != nil:
 					t.Errorf("Open refused: %s", pathless(err))
@@ -327,7 +328,8 @@ func TestOpenBucketGrantsTakesATokenSourceAlone(t *testing.T) {
 }
 
 // The three refusals Open makes of its options are its own, and their texts
-// are exact (ADR 0024 M3b.10).
+// are exact (ADR 0024 M3b.10), as are its two refusals of a role's route
+// (M3b.11).
 func TestOpenOptionRefusalsSayWhatIsMissing(t *testing.T) {
 	for _, row := range []struct {
 		err  error
@@ -337,7 +339,8 @@ func TestOpenOptionRefusalsSayWhatIsMissing(t *testing.T) {
 			"never a key's bytes, and never opens it as Application Default Credentials"},
 		{ErrNoRole, "storage: a session needs its role, the reads' or the writer's"},
 		{ErrMintNeedsWriter, "storage: only the writer creates a bucket or a keyring"},
-		{ErrCertificateRoute, "Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read"},
+		{ErrReaderRoute, "reader is on no route farcast reads storage as; nothing was read"},
+		{ErrWriterRoute, "writer is on a route whose Google API calls farcast does not make; nothing was read"},
 	} {
 		if row.err.Error() != row.want {
 			t.Errorf("got %q\nwant %q", row.err.Error(), row.want)

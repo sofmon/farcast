@@ -462,7 +462,7 @@ func TestTheWritersRefusalsNameDeviceAdd(t *testing.T) {
 	if want := `instance "atlas"'s record names no writer on this machine; ` + remedy; err == nil || err.Error() != want || kindOf(classified(err)) != kindCredentialMissing {
 		t.Errorf("no writer recorded: %q; want %q, credential_missing", printable(fmt.Sprint(err)), want)
 	}
-	if err := googleAPIRefused("atlas", &none); err == nil || !strings.Contains(err.Error(), "names no writer on this machine ("+remedy+"), so") {
+	if err := googleWriterRefused("atlas", &none); err == nil || !strings.Contains(err.Error(), "names no writer on this machine ("+remedy+"), so") {
 		t.Errorf("a Google call with no writer recorded: %q; want the device add remedy", printable(fmt.Sprint(err)))
 	}
 	if got := writerStep(&none); !strings.HasSuffix(got, "; "+remedy) || writerOpensHere(&none) {

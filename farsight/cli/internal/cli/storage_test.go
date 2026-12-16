@@ -234,7 +234,9 @@ func registerDataCloud(t *testing.T, f *dataCloud) string {
 // Since ADR 0024 M3b.10 every storage open resolves its role source through
 // storageTokensDefault, which the package's tests refuse, so the env sets the
 // stand-in (standInStorageTokens) for the rest of the test: every test that
-// runs a storage or secret command against it gets it here.
+// runs a storage or secret command against it gets it here. Since M3b.11 a
+// storage read is the reader's, so "prod" records a reader 'reader grant'
+// verified and granted the bucket, and its key (grantReaderOn).
 func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buffer, config.Dir, *dataCloud) {
 	t.Helper()
 	standInStorageTokens(t)
@@ -259,6 +261,7 @@ func newDataEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buf
 	if err := dir.SaveInstanceCredentials("prod", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatalf("SaveInstanceCredentials: %v", err)
 	}
+	grantReaderOn(t, dir, "prod", resourceBucket)
 	return env, out, errb, dir, f
 }
 
@@ -1295,7 +1298,7 @@ func TestStorageRmConfirmRequiresTheCount(t *testing.T) {
 	cmd := &storageRmCommand{recursive: true}
 
 	env.In = strings.NewReader("2\n")
-	ok, err := cmd.confirm(true, env, "prod", targets, nil)
+	ok, err := cmd.confirm(true, env, newPrompter(env.In, env.Err), "prod", targets, nil)
 	if err != nil || !ok {
 		t.Fatalf("confirm(2) = %v, %v; want true, nil", ok, err)
 	}
@@ -1307,7 +1310,7 @@ func TestStorageRmConfirmRequiresTheCount(t *testing.T) {
 	}
 
 	env.In = strings.NewReader("y\n")
-	ok, err = cmd.confirm(true, env, "prod", targets, nil)
+	ok, err = cmd.confirm(true, env, newPrompter(env.In, env.Err), "prod", targets, nil)
 	if err != nil || ok {
 		t.Fatalf("confirm(y) = %v, %v; want false, nil — a yes is not the count", ok, err)
 	}
@@ -1348,7 +1351,7 @@ func TestStorageRmConfirmNamesEachKeySpaceWhenThereAreTwo(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			env, _, errb, _, _ := newDataEnv(t, output.ModeHuman)
 			env.In = strings.NewReader(fmt.Sprintf("%d\n", len(row.targets)))
-			ok, err := (&storageRmCommand{}).confirm(true, env, "prod", row.targets, row.missing)
+			ok, err := (&storageRmCommand{}).confirm(true, env, newPrompter(env.In, env.Err), "prod", row.targets, row.missing)
 			if err != nil || !ok {
 				t.Fatalf("%s: confirm = %v, %v; want true, nil", row.name, ok, err)
 			}
@@ -1573,13 +1576,15 @@ type storageReadRow struct {
 
 // storageReadRows are the rows every storage and secret read shares, each
 // with args as the read's operands: a record naming another instance with
-// no identity route (not on the certificate route), one naming another
-// instance, a writer on the uploaded-key route and a missing
-// credentials.yaml (neither on the certificate route), each refused in its
-// words before anything is read; and on the certificate route a record
-// naming another instance whose identity config refuses, in
-// msgIdentityRefused's words (the identity's check before the name's), and
-// the read, refused in theirs.
+// no identity route (not on the certificate route) and one naming another
+// instance, each refused in its words before anything is read; on the
+// certificate route a record naming another instance whose identity config
+// refuses, in msgIdentityRefused's words (the identity's check before the
+// name's); and, since ADR 0024 M3b.11, whose reads are the reader's whatever
+// the writer's route, a reader not verified read-only, and one not granted
+// the bucket the record names, each refused in the reader's words with the
+// --yes clause, the writer opening on this machine in every cell, and that
+// nothing was sent, before anything is resolved.
 func storageReadRows(args []string) []storageReadRow {
 	same := func(o m3b10cOutcome) func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
 		return func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome { return o }
@@ -1595,12 +1600,20 @@ func storageReadRows(args []string) []storageReadRow {
 			prepare: func(t *testing.T, dir config.Dir) { m3b10cMisnamed(t, dir, "prod") },
 			want:    same(m3b10cRefusal(`instance "prod"'s record names the instance "staging"; farcast renders nothing from it`, kindCredentialMissing, 1)),
 			in:      func(storageReadCell) bool { return true }},
-		{name: "a writer on the uploaded-key route", args: args,
-			prepare: func(t *testing.T, dir config.Dir) { m3b10cWriterUploaded(t, dir, "prod") },
-			want:    same(m3b10cRefusal(fmt.Sprintf(msgGoogleUploadedKey, "prod"), kindCredentialMissing, 1)), in: notCert},
-		{name: "no credentials.yaml", args: args,
-			prepare: func(t *testing.T, dir config.Dir) { m3b10cNoInstallerKey(t, dir, "prod") },
-			want:    same(m3b10cRefusal(fmt.Sprintf(msgInstallerKeyMissing, "prod", "prod"), kindCredentialMissing, 1)), in: notCert},
+		{name: "a reader not verified read-only", args: args,
+			prepare: func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Reader.GrantedAt = time.Time{} })
+			},
+			want: same(m3b10cRefusal(fmt.Sprintf(msgReaderUngranted, "prod", "run 'farcast reader grant prod'")+
+				fmt.Sprintf(msgReadWithYes, "prod")+nothingSent, kindCredentialMissing, 1)),
+			in: func(storageReadCell) bool { return true }},
+		{name: "a reader not granted the bucket", args: args,
+			prepare: func(t *testing.T, dir config.Dir) {
+				m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) { m.Reader.Bucket = "" })
+			},
+			want: same(m3b10cRefusal(fmt.Sprintf(msgReaderResourceUngranted, "prod", "gs://"+dataBucket, "run 'farcast reader grant prod'")+
+				fmt.Sprintf(msgReadWithYes, "prod")+nothingSent, kindCredentialMissing, 1)),
+			in: func(c storageReadCell) bool { return c.name != "no bucket recorded" }},
 		{name: "a record naming staging whose identity config refuses", args: args,
 			prepare: func(t *testing.T, dir config.Dir) {
 				m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) {
@@ -1612,8 +1625,6 @@ func storageReadRows(args []string) []storageReadRow {
 			want: func(*testing.T, config.Dir, storageReadCell, bool) m3b10cOutcome {
 				return m3b10cRefusal(fmt.Sprintf(msgIdentityRefused, "prod", refused), kindCredentialMissing, 1)
 			}, in: isCert},
-		{name: "the read on the certificate route", args: args,
-			want: same(m3b10cRefusal(fmt.Sprintf(msgStorageReadFromM3b11, "prod"), kindCredentialMissing, 1)), in: isCert},
 	}
 }
 

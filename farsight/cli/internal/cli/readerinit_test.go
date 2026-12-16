@@ -664,15 +664,22 @@ func TestReaderCommandIsRegistered(t *testing.T) {
 	}
 	// Since ADR 0023 M2.4 the read commands' cluster reads run as the reader,
 	// and the help says which; since M2.7 (A30-35) it says that the writing
-	// commands write in-process; and since ADR 0024 M3b.8 it says who reads
-	// their plans, and names the writer by its route.
+	// commands write in-process; since ADR 0024 M3b.8 it says who reads
+	// their plans, and names the writer by its route; and since M3b.11 it
+	// says that the storage and secret reads and the plans' Google reads are
+	// the reader's once 'reader grant' has granted it the registry and the
+	// bucket, and that reader grant grants them.
 	if flat := strings.Join(strings.Fields(out), " "); !strings.Contains(flat, "The cluster reads of 'world', 'ps', 'costs', 'usage' and 'logs' run as it") ||
 		!strings.Contains(flat, "The plans of the commands that write read the cluster as it too, under --plan and --confirm, "+
 			"and in a terminal once 'reader grant' has verified it. Those commands write the cluster in-process as the instance's writer, "+
 			"on the route its record names: on the Google-made-key route the installer's stored service-account key, "+
 			"on the certificate route this machine's writer certificate, opened only after the command's consent. "+
 			"--yes, and a terminal run on an instance with no reader route, read as that writer after the consent. "+
-			"The 'storage' and 'secret' reads use the installer's key, on the Google-made-key route only.") ||
+			"The 'storage' and 'secret' reads, and the plans' Google reads, run as the reader once 'farcast reader grant' has verified it "+
+			"and granted it the instance's registry and bucket; before that a read command refuses, or reads as the writer under --yes.") ||
+		!strings.Contains(flat, "grants the account read access in the instance's cluster, then checks, as the account, that it can read "+
+			"and cannot write, and grants it read access to the instance's image registry and storage bucket at Google") ||
+		strings.Contains(flat, "use the installer's key") ||
 		strings.Contains(flat, "for their reads too") || strings.Contains(flat, "until then") || strings.Contains(flat, "gcloud configuration") {
 		t.Errorf("help reader does not say which reads run as the reader, and which as the installer:\n%s", out)
 	}

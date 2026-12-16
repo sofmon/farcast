@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -29,8 +30,11 @@ import (
 // one command that fixes it.
 //
 // Since ADR 0023 M2.8 (design §33, A33-22) build's and run's deploy plans read
-// the grant's state from the repository's own IAM policy, as the installer
-// key, in every mode, and bind it as a grant fact. A grant that is not
+// the grant's state from the repository's own IAM policy, in every mode, and
+// bind it as a grant fact: since ADR 0024 M3b.11 as the instance's reader
+// before consent, the writer after it, or not at all where no reader may read
+// the repository, the principals named by the project number the record
+// holds. A grant that is not
 // present is a notice, never a block: the read cannot see a grant at the
 // project, through a group or by a wider role (A33-3). The grant names the
 // builder's ServiceAccount by its uid, which every cluster in the project's
@@ -65,7 +69,7 @@ const (
 		"If nothing wider covers it, the push is refused after the build has run. Grant it in Cloud Shell:"
 	msgPushGrantShared = "The repository's own policy grants the builder roles/artifactregistry.writer by its uid, and still grants it to the principal " +
 		"every FarCast instance in project %q shares. Remove that one in Cloud Shell:"
-	msgPushGrantUnknown = "The stored credential may not read the repository's IAM policy, so whether the builder may push is not known."
+	msgPushGrantUnknown = "Whether the builder may push is not known: this plan did not read the repository's IAM policy, or the identity it read as may not read it."
 	msgPushGrantPending = "The builder's ServiceAccount farcast-system/farcast-builder does not exist yet: this command creates it, and prints the commands " +
 		"that grant it by its uid right after the build starts. Until that grant is in place and IAM has propagated, the push is refused unless a " +
 		"wider grant covers it. 'farcast kernel deploy' creates the account ahead of any build."
@@ -125,8 +129,8 @@ func pushGrantRecord(meta *config.InstanceMetadata) (project, repository, locati
 type pushGrant struct {
 	fact plan.GrantFact
 	// instance names the instance; project, repository and location are the
-	// record's, each checked (pushGrantRecord); number is the project's, 0
-	// when the provider states none.
+	// record's, each checked (pushGrantRecord); number is the project's, as
+	// the record holds it, 0 when it holds none (recordedProjectNumber).
 	instance, project, repository, location string
 	number                                  int64
 	// uid is farcast-builder's uid as the plan read it, "" when the account
@@ -138,33 +142,80 @@ type pushGrant struct {
 // did not exist when the plan read it.
 func (g pushGrant) pending() bool { return g.uid == "" }
 
-// readPushGrant is the push grant's read (A33-22), as the plan's role source
-// (sourcePlan, ADR 0024 M3b.9; the installer's key on the Google-made-key
-// route), in every mode: uid is farcast-builder's as the plan read it, ""
-// when it does not exist. In order: the record's values, checked
-// (pushGrantRecord); the plan's source, refused on the certificate route
-// until M3b.11 (googlePlanRefused), and a blank installer's key refused
-// before the provider opens (loadInstallerKey); the provider, opened as that
-// source, whose optional planck.GrantReader, when it has none, leaves both
-// principals "" and both states unknown with nothing read (MS-6); the
-// project number; the two principals (A33-10); and
-// one read of the repository's IAM policy, which observes both. With the
+// msgProjectNumberUnusable is recordedProjectNumber's refusal of a recorded
+// number no principal can be named with: the instance. It quotes nothing of
+// the record.
+const msgProjectNumberUnusable = "instance %q's recorded project number is not one farcast can name a principal with"
+
+// recordedProjectNumber is the project's number as the instance's record
+// holds it (ADR 0024 M3b.11, E8; config.Identity.ProjectNumber), which a
+// plan names its grants' principals by: 0 with no error when the record
+// holds none, the number for one of 1 to 20 digits that is a positive
+// int64, and otherwise an internal refusal (msgProjectNumberUnusable). No
+// plan reads the number from the provider (planck.GrantReader's
+// ProjectNumber): on the certificate route every exchange's audience names
+// the number the record holds [inf], and on the Google-made-key route,
+// until 'farcast install' records it (M3b.14), the printed commands read it
+// into PROJNUM.
+func recordedProjectNumber(meta *config.InstanceMetadata) (int64, error) {
+	if meta.Identity == nil || meta.Identity.ProjectNumber == "" {
+		return 0, nil
+	}
+	raw := meta.Identity.ProjectNumber
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if len(raw) > 20 || strings.TrimLeft(raw, "0123456789") != "" || err != nil || n <= 0 {
+		return 0, withKind(kindInternal, fmt.Errorf(msgProjectNumberUnusable, meta.Name))
+	}
+	return n, nil
+}
+
+// readPushGrant is the push grant's read (A33-22), in every mode, as g says
+// who reads the repository (ADR 0024 M3b.11, planGoogleFor): the reader
+// before consent, the writer, with g's consent, after it, or nobody. uid is
+// farcast-builder's as the plan read it, "" when it does not exist. In
+// order: the record's values, checked (pushGrantRecord); the project's
+// number from the record (recordedProjectNumber), whose absence leaves both
+// principals "" and both states unknown with nothing opened or read
+// (MS-6); the two principals (A33-10); an unread g, which leaves both
+// states unknown with nothing read; and otherwise the provider, opened as
+// g's source, whose optional planck.GrantReader, when it has none, leaves
+// both states unknown, and one read of the repository's IAM policy, which
+// observes both, a policy the identity may not read being unknown. With the
 // uid placeholder no binding can hold the principal, so its state is
 // missing, and the shared principal is still read: the match is local, and
 // nothing about the placeholder is sent. The grant is never applied.
-func readPushGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata, open providerOpener, uid string) (pushGrant, plan.GrantFact, error) {
+func readPushGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata, open providerOpener, uid string, g planGoogle) (pushGrant, plan.GrantFact, error) {
 	project, repository, location, err := pushGrantRecord(meta)
 	if err != nil {
 		return pushGrant{}, plan.GrantFact{}, err
 	}
-	g := pushGrant{
+	pg := pushGrant{
 		instance: meta.Name, project: project, repository: repository, location: location, uid: uid,
 		fact: plan.GrantFact{
 			Type: plan.TypeGrant, Name: plan.GrantPush, Target: meta.Registry.Prefix, ServiceAccount: builderAccount,
 			Roles: []string{pushRole}, State: plan.GrantUnknown, Shared: plan.GrantUnknown,
 		},
 	}
-	src, err := planSource(env.ConfigDir, meta)
+	if pg.number, err = recordedProjectNumber(meta); err != nil {
+		return pushGrant{}, plan.GrantFact{}, err
+	}
+	if pg.number == 0 {
+		return pg, pg.fact, nil
+	}
+	principalUID := uid
+	if pg.pending() {
+		principalUID = saUIDPlaceholder(tcdeploy.DefaultNamespace, pbuild.ServiceAccount)
+	}
+	if pg.fact.Principal, err = workloadUIDPrincipal(pg.number, project, principalUID); err != nil {
+		return pushGrant{}, plan.GrantFact{}, err
+	}
+	if pg.fact.SharedPrincipal, err = workloadNamePrincipal(pg.number, project, tcdeploy.DefaultNamespace, pbuild.ServiceAccount); err != nil {
+		return pushGrant{}, plan.GrantFact{}, err
+	}
+	if g.unread() {
+		return pg, pg.fact, nil
+	}
+	src, err := g.source(env.ConfigDir, meta)
 	if err != nil {
 		return pushGrant{}, plan.GrantFact{}, err
 	}
@@ -174,40 +225,27 @@ func readPushGrant(ctx context.Context, env *Env, meta *config.InstanceMetadata,
 	}
 	reader, ok := p.(planck.GrantReader)
 	if !ok {
-		return g, g.fact, nil
+		return pg, pg.fact, nil
 	}
-	if g.number, err = reader.ProjectNumber(ctx); err != nil {
-		return pushGrant{}, plan.GrantFact{}, fmt.Errorf("read the number of project %q with instance %q's installer key: %w", project, meta.Name, err)
-	}
-	principalUID := uid
-	if g.pending() {
-		principalUID = saUIDPlaceholder(tcdeploy.DefaultNamespace, pbuild.ServiceAccount)
-	}
-	if g.fact.Principal, err = workloadUIDPrincipal(g.number, project, principalUID); err != nil {
-		return pushGrant{}, plan.GrantFact{}, err
-	}
-	if g.fact.SharedPrincipal, err = workloadNamePrincipal(g.number, project, tcdeploy.DefaultNamespace, pbuild.ServiceAccount); err != nil {
-		return pushGrant{}, plan.GrantFact{}, err
-	}
-	state, shared, err := reader.RegistryGrant(ctx, registryRefFor(meta), pushRole, g.fact.Principal, g.fact.SharedPrincipal)
+	state, shared, err := reader.RegistryGrant(ctx, registryRefFor(meta), pushRole, pg.fact.Principal, pg.fact.SharedPrincipal)
 	if err != nil {
-		return pushGrant{}, plan.GrantFact{}, fmt.Errorf("read the IAM policy of repository %s in %s with instance %q's installer key: %w", repository, location, meta.Name, err)
+		return pushGrant{}, plan.GrantFact{}, fmt.Errorf("read the IAM policy of repository %s in %s as instance %q's %s: %w", repository, location, meta.Name, g.identity(), err)
 	}
-	g.fact.State, g.fact.Shared = string(state), string(shared)
-	if g.pending() && state != planck.GrantUnknown {
+	pg.fact.State, pg.fact.Shared = string(state), string(shared)
+	if pg.pending() && state != planck.GrantUnknown {
 		// A principal no account holds yet: no binding can grant it. A
-		// policy the key may not read stays unknown for both, as the bucket
-		// grant's does, so the commands carry both conditional blocks, the
-		// shared principal's removal included.
-		g.fact.State = plan.GrantMissing
+		// policy the identity may not read stays unknown for both, as the
+		// bucket grant's does, so the commands carry both conditional
+		// blocks, the shared principal's removal included.
+		pg.fact.State = plan.GrantMissing
 	}
-	return g, g.fact, nil
+	return pg, pg.fact, nil
 }
 
 // notice is the plan's notice of the push grant (A23-26, A33-22), "" when
 // none is due: the account the plan bound the placeholder for, which this
-// command creates; a policy the installer key may not read, with both
-// blocks of the commands; a grant the repository's own policy does not
+// command creates; a policy the plan did not read, or whose identity may
+// not read it, with both blocks of the commands; a grant the repository's own policy does not
 // hold, with its commands; and a grant it holds while it still grants the
 // principal every instance in the project shares, with the commands that
 // remove that one. A grant present with the shared principal missing has
@@ -284,7 +322,7 @@ func (g pushGrant) lines(uid string) (pushGrantLines, error) {
 
 // projnumPrincipal is a principal made for project number 1 with the number
 // replaced by ${PROJNUM}, the shell variable the printed commands read it
-// into when the provider states no number (A33-15, MS-6).
+// into when the record holds no number (A33-15, MS-6; ADR 0024 M3b.11).
 func projnumPrincipal(principal string) string {
 	const numbered = "principal://iam.googleapis.com/projects/1/"
 	return strings.Replace(principal, numbered, "principal://iam.googleapis.com/projects/${PROJNUM}/", 1)

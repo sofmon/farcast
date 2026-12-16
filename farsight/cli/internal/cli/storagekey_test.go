@@ -223,6 +223,9 @@ func newStorageEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.
 	if err := dir.SaveInstanceCredentials("prod", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatalf("SaveInstanceCredentials: %v", err)
 	}
+	// A storage read is the reader's (ADR 0024 M3b.11): "prod" records one
+	// 'reader grant' verified and granted the bucket, and its key.
+	grantReaderOn(t, dir, "prod", resourceBucket)
 	mintKeyring(t, dir, "prod")
 	return env, out, errb, dir, f
 }

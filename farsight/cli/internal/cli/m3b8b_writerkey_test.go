@@ -66,17 +66,14 @@ func TestM3b8bAWriterKeyMissingHereIsRefusedBeforeTheReader(t *testing.T) {
 	}
 }
 
-// ADR 0024 M3b.8 (fix round 3, U1): the installer key's refusals say
-// nothing of what was sent, since a plan's reader may have read the cluster
-// before them. build's, kernel deploy's and storage deploy's --plan on
-// fallback 3, with no credentials.yaml on this machine, read the cluster as
-// the reader (its token exchange and its GETs) and only then load the
-// installer's key for their Google reads, which refuses credential_missing
-// in the missing file's words alone, with no "nothing was sent"; nothing is
-// written, and the writer is never opened.
-func TestM3b8bAPlansKeyRefusalFollowsItsReadersReads(t *testing.T) {
+// ADR 0024 M3b.8 (fix round 3, U1), inverted at M3b.11 (design D5): a
+// plan's Google reads are the reader's, and need no installer's key.
+// build's, kernel deploy's and storage deploy's --plan on fallback 3, with
+// no credentials.yaml on this machine, read the cluster as the reader and
+// then Google as it too, and print their plan: nothing is written, the
+// writer is never opened, and the installer's key is never asked for.
+func TestM3b8bAPlanNeedsNoInstallerKey(t *testing.T) {
 	fakeDeployDefaults(t)
-	want := fmt.Sprintf(msgInstallerKeyMissing, writeName, writeName)
 	for _, r := range m3b8dRowsWhere(func(r m3b8dRow) bool { return r.google && r.summary && r.name != "run" }) {
 		t.Run(r.name+" --plan", func(t *testing.T) {
 			row := planCommandNamed(t, r.name, r.shape)
@@ -85,12 +82,10 @@ func TestM3b8bAPlansKeyRefusalFollowsItsReadersReads(t *testing.T) {
 			keys := m3b8dCountKeys(t)
 			run := m3b8dScript(t, fx, keys, m3b8dCommand(t, row, "--plan"), row.args)
 			if run.end.reads == 0 {
-				t.Fatalf("guard: %s --plan made no read as the reader before it returned %s; the row proves nothing of what was sent", r.name, m3b8dSaid(fx.dir, run.err))
+				t.Fatalf("guard: %s --plan made no read as the reader before it returned %s", r.name, m3b8dSaid(fx.dir, run.err))
 			}
-			if run.err == nil || run.err.Error() != want || strings.Contains(run.err.Error(), "nothing was sent") ||
-				kindOf(classified(run.err)) != kindCredentialMissing {
-				t.Errorf("%s --plan with no installer key here, after %d reads as the reader = %s; want %q, without \"nothing was sent\", credential_missing",
-					r.name, run.end.reads, m3b8dSaid(fx.dir, run.err), want)
+			if run.err != nil {
+				t.Errorf("%s --plan with no installer key here = %s; want its plan", r.name, m3b8dSaid(fx.dir, run.err))
 			}
 			if len(keys.Kinds()) != 0 || run.end.writes != 0 {
 				t.Errorf("%s --plan opened the writer %d times, and sent %d requests that were not the reader's reads", r.name, len(keys.Kinds()), run.end.writes)

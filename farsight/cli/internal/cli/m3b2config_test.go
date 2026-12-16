@@ -95,15 +95,21 @@ func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 
 // ADR 0024 M3b.2: a storage read and a secret read refuse a blank key with
 // the kind loadInstallerKey's refusal of it names, credential_missing, in
-// the JSON error a script reads; never internal. Since ADR 0024 M3b.10 they
-// read the key through the storage read's source, in loadInstallerKey's
-// words alone (msgInstallerKeyNone), with no "load credentials for" around
-// them.
+// the JSON error a script reads; never internal. Since ADR 0024 M3b.11 a
+// pure read is the reader's and reads no installer key, so the key is read
+// only under --yes, where recordInstance's "prod", which records no reader,
+// reads as the writer: its source resolved for real (resolveStorageTokens),
+// it is refused in loadInstallerKey's words alone (msgInstallerKeyNone),
+// with no "load credentials for" around them, before anything is sent.
 func TestBlankKeyRefusalsAreCredentialMissing(t *testing.T) {
-	for _, args := range [][]string{{"storage", "ls", "prod:"}, {"secret", "ls", "prod"}} {
+	for _, args := range [][]string{{"storage", "ls", "prod:", "--yes"}, {"secret", "ls", "prod", "--yes"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			_, _, _, dir := newInstallEnv(t, output.ModeHuman)
 			recordInstance(t, dir, "prod", "gke")
+			giveStorage(t, dir, "prod")
+			prev := storageTokensDefault
+			storageTokensDefault = resolveStorageTokens
+			t.Cleanup(func() { storageTokensDefault = prev })
 			installedBlank(t, dir, "prod", "")
 			var out, errb bytes.Buffer
 			full := append([]string{"farcast", "-o", "json", "--config", string(dir)}, args...)

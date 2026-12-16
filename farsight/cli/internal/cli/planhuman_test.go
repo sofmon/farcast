@@ -461,6 +461,18 @@ func renderRows() []renderRow {
 				"'farcast device add h-instance --role writer' adds it, from M3b.16)\n"}}),
 		factRow("identity_route, another route", plan.IdentityRouteFact{Type: plan.TypeIdentityRoute, Writer: "f-route"},
 			map[string][]string{"writer": {"the writer: the f-route route\n"}}),
+		// The reader's Google grant (ADR 0024 M3b.11, E3): its member, its
+		// roles, its target and its resource, and that only reader grant
+		// makes it, never under --yes.
+		factRow("reader_grant", plan.ReaderGrantFact{Type: plan.TypeReaderGrant, Resource: "f-rgresource", Target: "f-rgtarget",
+			Member: "f-rgmember", Roles: []string{"f-rgrole1", "f-rgrole2"}},
+			map[string][]string{
+				"type":     {"grant f-rgmember "},
+				"member":   {"grant f-rgmember f-rgrole1"},
+				"roles[]":  {" f-rgrole1, f-rgrole2 on "},
+				"target":   {" on f-rgtarget (the "},
+				"resource": {"(the f-rgresource), the reader's read; never under --yes\n"},
+			}),
 		factRow("grant, with no project number", plan.GrantFact{Type: plan.TypeGrant, Name: plan.GrantPush, Target: "f-gtarget5",
 			ServiceAccount: "f-gsa5", Roles: []string{"f-grole5"}, State: plan.GrantUnknown, Shared: plan.GrantUnknown},
 			map[string][]string{
@@ -568,8 +580,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 20 {
-		t.Errorf("the plan package has %d fact types, %v; ADR 0024 M3b.8 has 20", len(names), names)
+	if len(names) != 21 {
+		t.Errorf("the plan package has %d fact types, %v; ADR 0024 M3b.11 has 21", len(names), names)
 	}
 	for _, n := range names {
 		if _, ok := planTypes[n]; !ok {

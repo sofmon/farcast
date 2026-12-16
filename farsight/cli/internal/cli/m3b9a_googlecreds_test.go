@@ -19,7 +19,6 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
-	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
 )
 
@@ -29,13 +28,6 @@ import (
 // the plan's source or the writer's. No failure message here quotes a path,
 // an email, a key or a drawn ID: what a command said is shown through
 // printable.
-
-// The certificate route's two Google refusals, in full, for "atlas": a
-// plan's reads and, since ADR 0024 M3b.10, storage's reads.
-const (
-	m3b9aPlanFromM3b11        = `instance "atlas"'s Google API reads in a plan on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-	m3b9aStorageReadFromM3b11 = `instance "atlas"'s Google API reads of storage on the certificate route are made as the reader from M3b.11; the installer's key was not read`
-)
 
 // m3b9aInstallerKey writes a service-account key of Google's shape, with
 // an email GenerateAccessTokenPath's shape admits, into dir's credentials.yaml
@@ -76,81 +68,67 @@ func m3b9aRefused(t *testing.T, what string, err error, want string) {
 	}
 }
 
-// The plan's role source (sourcePlan) is refused where loadGoogleKey,
-// which M3b.10 removed, refused the plan's Google reads, and in its order:
-// on the certificate route in the M3b.11 words of a plan's reads, on every
-// other route but the Google-made-key route in googleAPIRefused's words,
-// each before credentials.yaml is read; and on the Google-made-key route a
-// key that is missing, blank or does not parse, in loadInstallerKey's
-// words. A key that loads gives a source of the plan's kind with no
-// consent.
-func TestPlanSourceRefusesWhereLoadGoogleKeyRefused(t *testing.T) {
-	t.Run("the certificate route", func(t *testing.T) {
-		dir, meta := m3b9aRecord(t, config.RouteCertificate)
-		reads := observeConfigReads(t)
-		_, err := planSource(dir, meta)
-		m3b9aRefused(t, "planSource on the certificate route", err, m3b9aPlanFromM3b11)
-		if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
-			t.Error("planSource read credentials.yaml on the certificate route")
-		}
-	})
+// The plan's role source (sourcePlan) is the instance's reader since ADR
+// 0024 M3b.11 (design D5), whatever the writer's route: on every writer
+// route, with the reader on the certificate route granted the registry,
+// planSource gives a source of the plan's kind, presenting the reader, with
+// no consent, having opened the reader for a plan, never the writer, and
+// read no credentials.yaml, which may be missing, blank or unparsable. A
+// reader the record does not show granted the registry is refused in
+// msgReaderResourceUngranted's words, and a reader on no route in
+// openRole's, each credential_missing.
+func TestPlanSourceIsTheReaderOnEveryWriterRoute(t *testing.T) {
+	routes := []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate}
 	for _, w := range otherWriterRoutes() {
-		t.Run(w.String(), func(t *testing.T) {
-			dir, meta := m3b9aRecord(t, w.route)
+		routes = append(routes, w.route)
+	}
+	for _, route := range routes {
+		t.Run(string(route), func(t *testing.T) {
+			dir, meta := m3b9aRecord(t, route)
+			log := useCertificateSeams(t, kubetest.NewFederation(t))
+			installedBlank(t, dir, "atlas", "")
 			reads := observeConfigReads(t)
-			_, err := planSource(dir, meta)
-			m3b9aRefused(t, "planSource with "+w.String(), err, w.refusalOf("atlas"))
+			src, err := planSource(dir, meta)
+			if err != nil {
+				t.Fatalf("planSource with the writer on %s: %s", route, printable(err.Error()))
+			}
+			if src.Kind() != sourcePlan || src.Identity() != kube.Reader || src.Consent().Given() {
+				t.Errorf("planSource gave a source of kind %s presenting %q, consent given %t; want the plan's, the reader's, with none",
+					src.Kind(), src.Identity(), src.Consent().Given())
+			}
 			if slices.Contains(reads(), installerKeyPath(dir, "atlas")) {
-				t.Errorf("planSource read credentials.yaml with %s", w)
+				t.Errorf("planSource read credentials.yaml with the writer on %s", route)
+			}
+			for _, c := range log.Calls() {
+				if c.Role != kube.Reader {
+					t.Errorf("planSource opened the identity store as the %s", c.Role)
+				}
+			}
+			if !slices.ContainsFunc(log.Calls(), func(c identityCall) bool { return c.Op == "OpenForRead" && c.Purpose == purposePlan }) {
+				t.Errorf("planSource did not open the reader for a plan: %v", log.Calls())
 			}
 		})
 	}
-	// A key that does not parse is refused by its fault and position,
-	// which config names; the test holds the lead and the kind.
-	const unparsable = `instance "atlas"'s credentials.yaml does not parse (`
-	for _, row := range []struct {
-		name  string
-		write func(t *testing.T, dir config.Dir)
-		want  string
-	}{
-		{"a blank key", func(t *testing.T, dir config.Dir) { installedBlank(t, dir, "atlas", "") }, fmt.Sprintf(msgInstallerKeyNone, "atlas")},
-		{"no key", func(t *testing.T, dir config.Dir) {
-			if err := os.Remove(installerKeyPath(dir, "atlas")); err != nil {
-				t.Fatal("credentials.yaml could not be removed")
-			}
-		}, fmt.Sprintf(msgInstallerKeyMissing, "atlas", "atlas")},
-		{"a key that does not parse", func(t *testing.T, dir config.Dir) {
-			if err := os.WriteFile(installerKeyPath(dir, "atlas"), []byte("provider: gke\nservice_account_key: [\n"), 0o600); err != nil {
-				t.Fatal("credentials.yaml could not be written")
-			}
-		}, unparsable},
-	} {
-		t.Run("the Google-made-key route, "+row.name, func(t *testing.T) {
-			dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
-			row.write(t, dir)
-			_, err := planSource(dir, meta)
-			if row.want == unparsable && err != nil && strings.HasPrefix(err.Error(), unparsable) {
-				m3b9aRefused(t, "planSource with "+row.name, err, err.Error())
-				return
-			}
-			m3b9aRefused(t, "planSource with "+row.name, err, row.want)
-		})
-	}
-	t.Run("the Google-made-key route, a key", func(t *testing.T) {
+	t.Run("a reader not granted the registry", func(t *testing.T) {
 		dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
-		src, err := planSource(dir, meta)
-		if err != nil {
-			t.Fatalf("planSource on the Google-made-key route: %s", printable(err.Error()))
-		}
-		if src.Kind() != sourcePlan || src.Consent().Given() {
-			t.Errorf("planSource gave a source of kind %s, consent given %t; want the plan's, with none", src.Kind(), src.Consent().Given())
-		}
+		useCertificateSeams(t, kubetest.NewFederation(t))
+		meta.Reader.Repository = ""
+		_, err := planSource(dir, meta)
+		m3b9aRefused(t, "planSource for a reader not granted the registry", err,
+			fmt.Sprintf(msgReaderResourceUngranted, "atlas", registryPrefix(meta), grantRemedy(meta)))
+	})
+	t.Run("no reader route", func(t *testing.T) {
+		dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
+		meta.Identity.SetRoute(config.RoleReader, config.RouteNone)
+		_, err := planSource(dir, meta)
+		want := sentNothingUnsaid(refuse(errCredentialMissing, msgNoReaderIdentity, "atlas", "atlas"))
+		m3b9aRefused(t, "planSource with no reader route", err, want.Error())
 	})
 }
 
 // The writer's role source (sourceWriter) refuses, from the record alone,
 // a writer route whose Google calls farcast does not make, in
-// googleAPIRefused's words; on the Google-made-key route and the
+// googleWriterRefused's words; on the Google-made-key route and the
 // certificate route it is built with the consent given, and nothing is read
 // or opened: neither credentials.yaml nor the identity store, which only
 // its resolution opens.
@@ -188,46 +166,34 @@ func TestWriterSourceGatesTheRouteAlone(t *testing.T) {
 	}
 }
 
-// Decision 8's split, per route: a plan's Google reads (googlePlanRefused)
-// and, since ADR 0024 M3b.10, storage's reads (googleAPIRefused) are both
-// refused on the certificate route, each in its own words, which
-// storage.ErrCertificateRoute repeats for the second; the writer's Google
-// calls (googleWriterRefused) pass it. Every other route but the
-// Google-made-key route is refused by all three in googleAPIRefused's
-// words, and the Google-made-key route by none.
-func TestTheCertificateRoutesGoogleRefusalsSplit(t *testing.T) {
-	_, cert := m3b9aRecord(t, config.RouteCertificate)
-	m3b9aRefused(t, "googlePlanRefused on the certificate route", googlePlanRefused("atlas", cert), m3b9aPlanFromM3b11)
-	m3b9aRefused(t, "googleAPIRefused on the certificate route", googleAPIRefused("atlas", cert), m3b9aStorageReadFromM3b11)
-	if err := googleWriterRefused("atlas", cert); err != nil {
-		t.Errorf("googleWriterRefused refused the certificate route: %s", printable(err.Error()))
-	}
-	if got := `instance "atlas"'s ` + storage.ErrCertificateRoute.Error(); got != m3b9aStorageReadFromM3b11 {
-		t.Errorf("storage.ErrCertificateRoute is not googleAPIRefused's words\n got %q\nwant %q", got, m3b9aStorageReadFromM3b11)
-	}
-	_, made := m3b9aRecord(t, config.RouteGoogleMadeKey)
-	for name, refused := range map[string]func(string, *config.InstanceMetadata) error{
-		"googlePlanRefused": googlePlanRefused, "googleAPIRefused": googleAPIRefused, "googleWriterRefused": googleWriterRefused,
-	} {
-		if err := refused("atlas", made); err != nil {
-			t.Errorf("%s refused the Google-made-key route: %s", name, printable(err.Error()))
+// Decision 8's split, per route, since ADR 0024 M3b.11 (E6): the writer's
+// Google calls (googleWriterRefused) pass the Google-made-key route and the
+// certificate route, and refuse every other in its words for that route; a
+// plan's Google reads are the reader's, and meet no writer route's gate.
+func TestTheWritersGoogleGatePassesItsTwoRoutes(t *testing.T) {
+	for _, route := range []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate} {
+		_, meta := m3b9aRecord(t, route)
+		if err := googleWriterRefused("atlas", meta); err != nil {
+			t.Errorf("googleWriterRefused refused the %s route: %s", route, printable(err.Error()))
 		}
-		for _, w := range otherWriterRoutes() {
-			_, meta := m3b9aRecord(t, w.route)
-			m3b9aRefused(t, name+" with "+w.String(), refused("atlas", meta), w.refusalOf("atlas"))
-		}
+	}
+	for _, w := range otherWriterRoutes() {
+		_, meta := m3b9aRecord(t, w.route)
+		m3b9aRefused(t, "googleWriterRefused with "+w.String(), googleWriterRefused("atlas", meta), w.refusalOf("atlas"))
 	}
 }
 
 // The role sources resolve, in the real opener only, into the token source
-// planck is handed (ADR 0024 M3b.9): on the Google-made-key route a key's,
-// not federated, for Artifact Registry's scopes (N9). The plan's re-reads
-// credentials.yaml, carrying nothing from its eager check, and never goes
-// through the writer's open, so installerKeyRead does not see it; the
-// writer's opens the writer through openRole, which installerKeyRead sees
-// once, with the source's consent, and which refuses a zero consent. A key
-// that is not a service-account key is refused at the resolution,
-// credential_missing, quoting nothing of the file.
+// planck is handed (ADR 0024 M3b.9, M3b.11), for Artifact Registry's scopes
+// (N9). With the writer on the Google-made-key route and the reader on the
+// certificate route, the plan's is the federated reader's (M3b.11): it
+// never goes through the writer's open, so installerKeyRead does not see
+// it, and it resolves the same over a blanked installer's key. The
+// writer's is a key's, not federated: it opens the writer through openRole,
+// which installerKeyRead sees once, with the source's consent, and which
+// refuses a zero consent. A key that is not a service-account key is
+// refused at the writer's resolution, credential_missing, quoting nothing
+// of the file.
 func TestRoleSourcesResolveOnTheGoogleMadeKeyRoute(t *testing.T) {
 	var mu sync.Mutex
 	var seen []clusterRef
@@ -255,14 +221,25 @@ func TestRoleSourcesResolveOnTheGoogleMadeKeyRoute(t *testing.T) {
 		}
 	}
 
+	readerTokens := func(t *testing.T, what string, rt *kube.RoleTokens, err error) {
+		t.Helper()
+		switch {
+		case err != nil:
+			t.Errorf("%s did not resolve: %s", what, printable(err.Error()))
+		case rt == nil || !rt.Federated() || rt.Role() != kube.Reader || rt.Scopes() != kube.ScopesRegistry:
+			t.Errorf("%s resolved to %v; want the federated reader's token source for Artifact Registry's scopes", what, rt)
+		}
+	}
+
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	m3b9aInstallerKey(t, dir)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	plan, err := planSource(dir, meta)
 	if err != nil {
 		t.Fatalf("planSource: %s", printable(err.Error()))
 	}
 	rt, err := plan.tokens()
-	keyTokens(t, "the plan's source", rt, err)
+	readerTokens(t, "the plan's source", rt, err)
 	if got := takeSeen(); len(got) != 0 {
 		t.Errorf("the plan's source opened the writer's key %d times; want none", len(got))
 	}
@@ -285,21 +262,20 @@ func TestRoleSourcesResolveOnTheGoogleMadeKeyRoute(t *testing.T) {
 		t.Errorf("a writer's source with no consent opened the writer's key %d times", len(got))
 	}
 
-	// Nothing of the key is carried: the plan's source built over a key
-	// that is then blanked is refused when it resolves, in
-	// loadInstallerKey's words.
+	// The plan's source reads nothing of the installer's key: over a key
+	// blanked after it was built it resolves as before, and the writer's is
+	// refused in loadInstallerKey's words.
 	installedBlank(t, dir, "atlas", "")
-	_, err = plan.tokens()
-	m3b9aRefused(t, "the plan's source over a key blanked after its check", err, fmt.Sprintf(msgInstallerKeyNone, "atlas"))
+	rt, err = plan.tokens()
+	readerTokens(t, "the plan's source over a blanked installer's key", rt, err)
+	_, err = writer.tokens()
+	m3b9aRefused(t, "the writer's source over a key blanked after its check", err, fmt.Sprintf(msgInstallerKeyNone, "atlas"))
 
 	if err := dir.SaveInstanceCredentials("atlas", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: standInKey}); err != nil {
 		t.Fatal("credentials.yaml could not be saved")
 	}
-	for _, src := range []roleSource{plan, writer} {
-		_, err := src.tokens()
-		if err == nil || !errors.Is(err, errCredentialMissing) || strings.Contains(err.Error(), "service_account") {
-			t.Errorf("the %s source over a key that is not a service account's resolved to %v; want a refusal, credential_missing, quoting none of it", src.Kind(), m3b9dSaid(err))
-		}
+	if _, err := writer.tokens(); err == nil || !errors.Is(err, errCredentialMissing) || strings.Contains(err.Error(), "service_account") {
+		t.Errorf("the writer's source over a key that is not a service account's resolved to %v; want a refusal, credential_missing, quoting none of it", m3b9dSaid(err))
 	}
 }
 
@@ -361,6 +337,7 @@ func TestDefaultProviderOpenerHandsPlanckTokens(t *testing.T) {
 
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
 	m3b9aInstallerKey(t, dir)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	meta.Provider = name
 	plan, err := planSource(dir, meta)
 	if err != nil {
@@ -391,7 +368,7 @@ func TestDefaultProviderOpenerHandsPlanckTokens(t *testing.T) {
 	}
 
 	installedBlank(t, dir, "atlas", "")
-	_, err = defaultProviderOpener(meta, plan)
+	_, err = defaultProviderOpener(meta, writer)
 	m3b9aRefused(t, "defaultProviderOpener over a blank key", err, fmt.Sprintf(msgInstallerKeyNone, "atlas"))
 	if got := opened(); len(got) != 2 {
 		t.Errorf("a source refused at its resolution reached planck.Open (%d opens)", len(got))
@@ -406,6 +383,7 @@ func TestDefaultProviderOpenerHandsPlanckTokens(t *testing.T) {
 // than three characters, nor the record's project.
 func TestARoleSourcePrintsItsKindAlone(t *testing.T) {
 	dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
+	useCertificateSeams(t, kubetest.NewFederation(t))
 	src, err := planSource(dir, meta)
 	if err != nil {
 		t.Fatalf("planSource: %s", printable(err.Error()))
@@ -424,7 +402,8 @@ func TestARoleSourcePrintsItsKindAlone(t *testing.T) {
 			t.Errorf("a role source printed %q", printable(got))
 		}
 	}
-	// A storage read's source (ADR 0024 M3b.10) prints its own kind alone.
+	// A storage read's source (ADR 0024 M3b.10) prints its own kind alone;
+	// since M3b.11 it is the reader's, here on the certificate route.
 	read, err := storageReadSource(dir, meta)
 	if err != nil {
 		t.Fatalf("storageReadSource: %s", printable(err.Error()))
@@ -455,14 +434,14 @@ func TestARoleSourcePrintsItsKindAlone(t *testing.T) {
 }
 
 // The zero role source names no identity, and no method of it panics: its
-// kind and consent are zero, it prints as a source of no kind, and its
-// resolution is refused, internal, naming no path (ADR 0024 M3b.9 fix
-// round 1, K-3). The real opener refuses it before planck is opened: a
+// kind, consent and identity (ADR 0024 M3b.11) are zero, it prints as a
+// source of no kind, and its resolution is refused, internal, naming no
+// path (ADR 0024 M3b.9 fix round 1, K-3). The real opener refuses it before planck is opened: a
 // provider registered for the test counts its opens, and sees none.
 func TestTheZeroRoleSourceNamesNoIdentity(t *testing.T) {
 	var src roleSource
-	if src.Kind() != 0 || src.Consent().Given() || src.Consent().Kind() != 0 {
-		t.Errorf("the zero role source is of kind %s, consent given %t", src.Kind(), src.Consent().Given())
+	if src.Kind() != 0 || src.Consent().Given() || src.Consent().Kind() != 0 || src.Identity() != "" {
+		t.Errorf("the zero role source is of kind %s, consent given %t, presenting %q", src.Kind(), src.Consent().Given(), src.Identity())
 	}
 	if got := fmt.Sprint(src); got != "role source (none)" {
 		t.Errorf("the zero role source prints %q", printable(got))
@@ -472,13 +451,20 @@ func TestTheZeroRoleSourceNamesNoIdentity(t *testing.T) {
 		t.Errorf("the zero role source resolved to %s; want a refusal, internal, naming no path", m3b9dSaid(err))
 	}
 	// The storage resolver (ADR 0024 M3b.10) refuses it too, and so does a
-	// kind that names no identity at its gate; the storage read's kind has
-	// its own name.
+	// source of a kind that names no identity over a record (its
+	// credential), and readKindSource handed a kind that is no read; the
+	// storage read's kind has its own name.
 	if ts, err := resolveStorageTokens(src); ts != nil || err == nil || kindOf(classified(err)) != kindInternal {
 		t.Errorf("the storage resolver resolved the zero role source to %s; want a refusal, internal, and no token source", m3b9dSaid(err))
 	}
-	if err := roleSourceKind(0).refused("atlas", &config.InstanceMetadata{Name: "atlas"}); err == nil || kindOf(classified(err)) != kindInternal {
-		t.Errorf("a kind that names no identity passed its gate: %s", m3b9dSaid(err))
+	record := &config.InstanceMetadata{Name: "atlas"}
+	if _, err := (roleSource{p: &roleSourceData{meta: record}}).credential(); err == nil || kindOf(classified(err)) != kindInternal {
+		t.Errorf("a kind that names no identity resolved: %s", m3b9dSaid(err))
+	}
+	for _, kind := range []roleSourceKind{0, sourceWriter} {
+		if _, err := readKindSource("", record, kind, kube.ScopesRegistry, resourceRepository); err == nil || kindOf(classified(err)) != kindInternal {
+			t.Errorf("readKindSource built a read of kind %s: %s", kind, m3b9dSaid(err))
+		}
 	}
 	if got := sourceStorageRead.String(); got != "storage read" {
 		t.Errorf("the storage read's kind is named %q", got)
@@ -525,12 +511,15 @@ func (l *m3b9aOpens) got() []m3b9aOpen {
 }
 
 // The product's opener call sites hand it the plan's source at the plan's
-// Google reads and the writer's, with the consent its writer opened with,
-// at the registry ensure and its pushes (ADR 0024 M3b.9): connect's first
-// deploy and redeploy under --confirm, --yes and a terminal's yes; kernel
-// deploy on the summary path, whose writer was opened with the terminal's
-// yes though its changes are refused in --yes's words; the push grant's
-// read, the plan's alone; and toolchain's ensure, the writer's.
+// Google reads made before consent and the writer's, with the consent its
+// writer opened with, at the registry ensure and its pushes (ADR 0024
+// M3b.9), and since M3b.11 at the plan's Google reads made after consent
+// (E5): connect's first deploy and redeploy under --confirm and a
+// terminal's yes, the plan's then the writer's, and under --yes the
+// writer's twice; kernel deploy on the summary path, the writer's twice,
+// with the terminal's yes, though its changes are refused in --yes's words;
+// the push grant's read before consent, the plan's alone; and toolchain's
+// ensure, the writer's.
 func TestOpenersAreHandedThePlanThenTheWriter(t *testing.T) {
 	plan := m3b9aOpen{sourcePlan, 0}
 	writer := func(k devicekey.ConsentKind) m3b9aOpen { return m3b9aOpen{sourceWriter, k} }
@@ -543,7 +532,7 @@ func TestOpenersAreHandedThePlanThenTheWriter(t *testing.T) {
 			want    []m3b9aOpen
 		}{
 			{"--confirm", nil, true, false, []m3b9aOpen{plan, writer(devicekey.ConsentConfirmed)}},
-			{"--yes", []string{"--yes"}, false, false, []m3b9aOpen{plan, writer(devicekey.ConsentYes)}},
+			{"--yes", []string{"--yes"}, false, false, []m3b9aOpen{writer(devicekey.ConsentYes), writer(devicekey.ConsentYes)}},
 			{"a terminal's yes", nil, false, true, []m3b9aOpen{plan, writer(devicekey.ConsentAnswered)}},
 		} {
 			t.Run(rig.name+" "+row.name, func(t *testing.T) {
@@ -578,17 +567,22 @@ func TestOpenersAreHandedThePlanThenTheWriter(t *testing.T) {
 		if err := c.Run(t.Context(), env, []string{writeName}); err != nil {
 			t.Fatalf("kernel deploy, answered y: %s\n%s", printable(err.Error()), printable(errb.String()))
 		}
-		if want := []m3b9aOpen{plan, writer(devicekey.ConsentAnswered)}; !slices.Equal(log.got(), want) {
+		if want := []m3b9aOpen{writer(devicekey.ConsentAnswered), writer(devicekey.ConsentAnswered)}; !slices.Equal(log.got(), want) {
 			t.Errorf("kernel deploy on the summary path opened %v; want %v", log.got(), want)
 		}
 	})
 
 	t.Run("the push grant's read", func(t *testing.T) {
 		dir, meta := m3b9aRecord(t, config.RouteGoogleMadeKey)
+		useCertificateSeams(t, kubetest.NewFederation(t))
 		env, _ := testEnv(dir, output.ModeJSON)
 		log := &m3b9aOpens{}
 		open := log.wrap(func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return &fakeProvider{}, nil })
-		if _, _, err := readPushGrant(context.Background(), env, meta, open, ""); err != nil {
+		g, err := planGoogleFor(dir, meta, kube.Reader, roleConsent{}, resourceRepository)
+		if err != nil || g.who != googleReader {
+			t.Fatalf("guard: the plan does not read the registry as the reader (%v)", err)
+		}
+		if _, _, err := readPushGrant(context.Background(), env, meta, open, "", g); err != nil {
 			t.Fatalf("readPushGrant: %s", printable(err.Error()))
 		}
 		if want := []m3b9aOpen{plan}; !slices.Equal(log.got(), want) {

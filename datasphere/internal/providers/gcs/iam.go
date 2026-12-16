@@ -15,7 +15,10 @@ import (
 
 // A bucket's IAM policy (datasphere.BucketGrants; ADR 0023 M2.8, design §33,
 // A33-13): the read a plan states the keyholder's grant from, and the one
-// read-modify-write that applies it under the operator's consent.
+// read-modify-write that applies it under the operator's consent; and,
+// since ADR 0024 M3b.11, that read-modify-write with no shared principal,
+// which grants the instance's reader its read of the bucket and removes
+// nobody (EnsureMemberGrant).
 //
 // The adapter writes back the WHOLE policy, so everything it does not mean to
 // change goes back exactly as the server sent it. Each binding is kept as its
@@ -26,8 +29,8 @@ import (
 // conditional grant is not a guarantee of access, and rewriting one would
 // widen or delete somebody else's grant.
 //
-// Both calls are covered by the devstorage.full_control scope the adapter
-// already asks for, and neither follows a redirect (sendIAM).
+// Every call is covered by the devstorage.full_control scope the adapter
+// already asks for, and none follows a redirect (sendIAM).
 
 const (
 	// iamPolicyVersion is the policy version every read asks for and every
@@ -156,6 +159,26 @@ func (p *provider) EnsureGrant(ctx context.Context, bucket string, roles []strin
 	if err := checkGrantArgs(bucket, roles, member, shared); err != nil {
 		return false, err
 	}
+	return p.ensureGrant(ctx, bucket, roles, member, shared)
+}
+
+// EnsureMemberGrant makes each role's binding with no condition hold
+// member, and removes nobody (datasphere.BucketGrants, ADR 0024 M3b.11):
+// EnsureGrant's steps with no shared principal, so step 4 removes nothing
+// and step 2 is done when every role holds member. Its arguments are
+// checked first (checkMemberGrantArgs), before anything is sent; its
+// writes, etags, retries, changed and errors are EnsureGrant's.
+func (p *provider) EnsureMemberGrant(ctx context.Context, bucket string, roles []string, member string) (changed bool, err error) {
+	if err := checkMemberGrantArgs(bucket, roles, member); err != nil {
+		return false, err
+	}
+	return p.ensureGrant(ctx, bucket, roles, member, "")
+}
+
+// ensureGrant is EnsureGrant's and EnsureMemberGrant's read-modify-write,
+// its arguments checked: shared "" names no principal, which no binding is
+// taken to hold and none loses (observeGrant, grantedPolicy).
+func (p *provider) ensureGrant(ctx context.Context, bucket string, roles []string, member, shared string) (changed bool, err error) {
 	// sent is whether a write has been sent: from then on a failure may
 	// follow a write that landed.
 	sent := false
@@ -228,6 +251,26 @@ func checkGrantArgs(bucket string, roles []string, member, shared string) error 
 	return nil
 }
 
+// checkMemberGrantArgs refuses a member grant that names no bucket, no
+// role, a role twice or no member, before anything is sent: checkGrantArgs
+// with no shared principal (ADR 0024 M3b.11).
+func checkMemberGrantArgs(bucket string, roles []string, member string) error {
+	switch {
+	case bucket == "":
+		return errors.New("gcs: a bucket's IAM needs the bucket's name")
+	case len(roles) == 0:
+		return errors.New("gcs: a bucket grant needs at least one role")
+	case member == "":
+		return errors.New("gcs: a bucket grant needs its member")
+	}
+	for i, r := range roles {
+		if r == "" || slices.Contains(roles[:i], r) {
+			return fmt.Errorf("gcs: a bucket grant's roles must be distinct and named: %q", roles)
+		}
+	}
+	return nil
+}
+
 // readPolicy is getIamPolicy at version 3, and what this adapter reads of each
 // binding. A 403 wraps ErrPermissionDenied and a 404 ErrBucketNotFound.
 func (p *provider) readPolicy(ctx context.Context, bucket string) (bucketPolicy, []policyBinding, error) {
@@ -291,14 +334,15 @@ func holdsMember(bindings []policyBinding, role, member string) bool {
 }
 
 // observeGrant is design §33's two observations of one policy: whether every
-// role holds member, and the roles, in roles' order, that hold shared.
+// role holds member, and the roles, in roles' order, that hold shared. A
+// shared of "" names no principal (EnsureMemberGrant): no role holds it.
 func observeGrant(bindings []policyBinding, roles []string, member, shared string) (held bool, sharedRoles []string) {
 	held = true
 	for _, role := range roles {
 		if !holdsMember(bindings, role, member) {
 			held = false
 		}
-		if holdsMember(bindings, role, shared) {
+		if shared != "" && holdsMember(bindings, role, shared) {
 			sharedRoles = append(sharedRoles, role)
 		}
 	}
@@ -308,7 +352,8 @@ func observeGrant(bindings []policyBinding, roles []string, member, shared strin
 // grantedPolicy is the PUT body that grants member every role and removes
 // shared from them (EnsureGrant's steps 3 to 6): the bindings in their order,
 // each changed one rebuilt, each other one as it was read, then the new ones
-// in roles' order; the etag of the read; version 3.
+// in roles' order; the etag of the read; version 3. A shared of ""
+// (EnsureMemberGrant) removes nobody.
 func grantedPolicy(pol bucketPolicy, peeked []policyBinding, roles []string, member, shared string) ([]byte, error) {
 	granted := map[string]bool{}
 	for _, role := range roles {
@@ -321,7 +366,7 @@ func grantedPolicy(pol bucketPolicy, peeked []policyBinding, roles []string, mem
 			out = append(out, raw)
 			continue
 		}
-		members := slices.DeleteFunc(slices.Clone(b.members), func(m string) bool { return m == shared })
+		members := slices.DeleteFunc(slices.Clone(b.members), func(m string) bool { return shared != "" && m == shared })
 		changed := len(members) != len(b.members)
 		if !granted[b.role] {
 			members = append(members, member)

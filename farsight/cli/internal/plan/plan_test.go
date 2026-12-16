@@ -97,6 +97,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		ApplicationResetFact{Type: TypeApplicationReset},
 		ReaderFact{Type: TypeReader},
 		GrantFact{Type: TypeGrant},
+		ReaderGrantFact{Type: TypeReaderGrant},
 	}}
 	withEmpties := Bound{Protocol: Protocol, Options: []Option{}, Blocked: []Block{}, Facts: []Fact{
 		CostFact{Type: TypeCost, Standing: []StandingCost{}, OneOff: []OneOffCost{}},
@@ -112,6 +113,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		ApplicationResetFact{Type: TypeApplicationReset},
 		ReaderFact{Type: TypeReader, Namespaces: []string{}, Resources: []string{}, ConfigMaps: []string{}, ServiceAccounts: []string{}},
 		GrantFact{Type: TypeGrant, Roles: []string{}},
+		ReaderGrantFact{Type: TypeReaderGrant, Roles: []string{}},
 	}}
 
 	got, err := Canonical(withNils)
@@ -244,6 +246,7 @@ func factSamples() map[string]Fact {
 		"GrantFact":            GrantFact{},
 		"GitCredentialFact":    GitCredentialFact{},
 		"IdentityRouteFact":    IdentityRouteFact{},
+		"ReaderGrantFact":      ReaderGrantFact{},
 	}
 }
 
@@ -332,8 +335,8 @@ func TestFactTypesAreCanonical(t *testing.T) {
 	if declared := factTypesDeclared(t); !reflect.DeepEqual(declared, sampled) {
 		t.Fatalf("the fact types declared are\n  %v\nbut the samples are\n  %v", declared, sampled)
 	}
-	if len(sampled) != 20 {
-		t.Errorf("ADR 0024 M3b.8 has 20 fact types, not %d", len(sampled))
+	if len(sampled) != 21 {
+		t.Errorf("ADR 0024 M3b.11 has 21 fact types, not %d", len(sampled))
 	}
 
 	seen := map[reflect.Type]bool{}
@@ -387,7 +390,7 @@ func jsonPaths(typ reflect.Type, prefix string) []string {
 func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
-	// M3b.8's identity_route fact, and §9.3's Bound and Document. A30-12's
+	// M3b.8's identity_route fact, M3b.11's reader_grant fact, and §9.3's Bound and Document. A30-12's
 	// migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
 		TypeCost: "type currency period limit_cents " +
@@ -418,6 +421,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeGrant:         "type name target service_account principal roles state shared_principal shared apply",
 		TypeGitCredential: "type action namespace name",
 		TypeIdentityRoute: "type writer",
+		TypeReaderGrant:   "type resource target member roles",
 	}
 	samples := factSamples()
 	if len(samples) != len(want) {

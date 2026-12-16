@@ -1537,12 +1537,20 @@ func countProviderOpens(r *deployRig) *int {
 // through --plan and --confirm.
 
 // registeredInstance is installedInstance with its registry recorded, as an
-// install's ensure records it: a plan reads it, and never ensures one.
+// install's ensure records it: a plan reads it, and never ensures one. Its
+// reader, on the uploaded-key route, is one 'reader grant' verified and
+// granted that registry, its key on this machine (ADR 0024 M3b.11), so a
+// plan reads the registry as it.
 func registeredInstance(t *testing.T, dir config.Dir, name string) *config.InstanceMetadata {
 	t.Helper()
 	meta := installedInstance(t, dir, name)
 	recordRegistry(meta, derivedRegistry(registrySpec(meta)))
+	meta.Reader = &config.Reader{Email: readerEmail(name, meta.Project), KeyID: readerTestKeyID, GrantedAt: readerGrantedAt, Scope: readerScopeMetered}
+	recordGrantedResources(meta)
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.SaveReaderKey(name, []byte("not read"), []byte("not read")); err != nil {
 		t.Fatal(err)
 	}
 	return meta

@@ -126,7 +126,11 @@ func m3b8bAsk(t *testing.T, dir config.Dir, log *m3b8bLog, answers ...string) (*
 func m3b8bNoReaderRoute(t *testing.T, dir config.Dir, name string) {
 	t.Helper()
 	if _, err := dir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
-		m.Identity = &config.Identity{Roles: []config.DeviceRole{
+		number := ""
+		if m.Identity != nil {
+			number = m.Identity.ProjectNumber
+		}
+		m.Identity = &config.Identity{ProjectNumber: number, Roles: []config.DeviceRole{
 			{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
 			{Role: config.RoleReader, Route: config.RouteNone},
 		}}
