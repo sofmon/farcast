@@ -206,7 +206,7 @@ func r5ReadAsTheReader(t *testing.T, what string, fx r5Fixture, run r5PlanRun) {
 	t.Helper()
 	r5PlanStoreSaw(t, what, run.calls)
 	r5OnlyTheReader(t, what, run.cluster)
-	r5FederatedReaderOnly(t, what, fx.fed, fx.cert, run.fed, run.tokens, 1)
+	r5FederatedReaderOnly(t, what, fx.fed, fx.cert, run.fed, run.tokens, 1, 1)
 }
 
 // r5PlanStoreSaw fails t unless the identity seam saw a plan's reader: its

@@ -425,17 +425,17 @@ func TestScrubMessageReplacesTheIdentityValues(t *testing.T) {
 
 	// The whole principal upper-cased, its path's words included: the
 	// subject is still found and replaced, and the role ID, upper-cased, is
-	// gone. The rest is compared in any case, the pool by its value: a
-	// value of the record is replaced as the record holds it, and this row
-	// asks nothing of an upper-cased pool.
+	// gone; and since ADR 0024 M3b.12 (F8) the pool, upper-cased, is
+	// replaced too, as every value of the record is, in any case.
 	upper := strings.ToUpper(principal)
-	if strings.Contains(upper, roleID) || !strings.Contains(upper, "/WORKLOADIDENTITYPOOLS/") {
+	if strings.Contains(upper, roleID) || strings.Contains(upper, id.Pool) || !strings.Contains(upper, "/WORKLOADIDENTITYPOOLS/") {
 		t.Fatal("the upper-cased principal is not upper-cased; the row tests nothing")
 	}
 	got = scrubMessage("member "+upper+" refused", meta)
-	if !strings.HasSuffix(got, "/SUBJECT/<subject> refused") ||
-		strings.ReplaceAll(strings.ToLower(got), id.Pool, "<pool>") != strings.ToLower("member "+scrubbedPrincipal+" refused") {
-		t.Errorf("the principal upper-cased: scrubbed\n got %q\nwant, in any case, %q", show(got), "member "+scrubbedPrincipal+" refused")
+	upperWant := "member " + strings.NewReplacer("<PROJECT NUMBER>", "<project number>", "<POOL>", "<pool>", "<SUBJECT>", "<subject>").
+		Replace(strings.ToUpper(scrubbedPrincipal)) + " refused"
+	if got != upperWant {
+		t.Errorf("the principal upper-cased: scrubbed\n got %q\nwant %q", show(got), upperWant)
 	}
 	if strings.Contains(strings.ToLower(got), roleID) {
 		t.Error("the principal upper-cased: the scrubbed message still holds the reader's role ID")

@@ -30,6 +30,8 @@ struct ProblemTextTests {
             + "farcast instances shows the reader's state",
         .credentialRefused: "network not read · credential refused — check this machine's clock; then the key id "
             + "(farcast reader record); a reader key expires with its certificate: farcast reader init <instance> --rotate",
+        .credentialExpired: "network not read · credential expired — this Mac's enrolment has ended; a human paste renews it, "
+            + "with farcast device renew from a later FarCast",
         .unsafeEnvironment: "network not read · environment refused",
         .endpointRefused: "network not read · endpoint refused",
         .clusterUnreachable: "network not read · cluster unreachable — check the network",
@@ -49,7 +51,7 @@ struct ProblemTextTests {
     @Test("every kind, in a section, says what was not read, why, and the remedy where there is one")
     func everyKindInASection() {
         #expect(Set(Self.sectionSentences.keys) == Set(SectionProblem.Kind.allCases))
-        #expect(SectionProblem.Kind.allCases.count == 21)
+        #expect(SectionProblem.Kind.allCases.count == 22)
         for kind in SectionProblem.Kind.allCases {
             #expect(ProblemText.sentence(.network, kind) == Self.sectionSentences[kind], "\(kind)")
         }
@@ -95,7 +97,8 @@ struct ProblemTextTests {
     func everySection() {
         let names: [SectionProblem.Section: String] = [
             .spend: "spending not read", .apps: "apps not read", .policy: "egress policy not read",
-            .network: "network not read", .seal: "seal not read", .unknown: "part of the read failed",
+            .network: "network not read", .seal: "seal not read", .identity: "identity not read",
+            .unknown: "part of the read failed",
         ]
         for (section, what) in names {
             #expect(ProblemText.what(section, .clusterRejected) == what)
@@ -161,9 +164,100 @@ struct ProblemTextTests {
         // A group the reader may not read is no section not read: the chip says nothing of it.
         #expect(try summary("namespace_unread").isEmpty)
         // The read refused as a whole: version skew, the only kind that refuses it.
-        let refused = ReadFailure(kind: .versionSkew, message: "farcast wrote schema 3 and this FarCast reads schema 2; build both from the same commit")
+        let refused = ReadFailure(kind: .versionSkew, message: "farcast wrote schema 4 and this FarCast reads schema 3; build both from the same commit")
         #expect(ProblemText.summary([SectionProblem(section: .read, kind: refused.kind, message: refused.message)])
             == ["read refused · version skew"])
+    }
+
+    // MARK: - ADR 0024 M3b.12: remedies by the reader's route
+
+    /// The words of the records `install` and `reader init` write, which a
+    /// nil route keeps.
+    static let missing = "set up the instance's reader in a terminal: farcast reader init <instance>, the printed Cloud Shell script, "
+        + "reader record and reader grant; farcast instances shows the reader's state"
+    static let refused = "check this machine's clock; then the key id (farcast reader record); "
+        + "a reader key expires with its certificate: farcast reader init <instance> --rotate"
+    static let expired = "this Mac's enrolment has ended; a human paste renews it, with farcast device renew from a later FarCast"
+    static let clusterForbidden = "the reader may not read this: farcast reader grant <instance>; "
+        + "if the reader was just set up, IAM changes can take 7 minutes or longer"
+    static let clusterUnauthorized = "the cluster refused the reader's token: check that the Cloud Shell step granted "
+        + "roles/container.clusterViewer; farcast instances shows the reader's state"
+
+    /// The routes a remedy is asked for: none given, the three that keep
+    /// the words of the key routes, a refused record and the certificate.
+    static let routes: [IdentityRoute?] = [nil, .uploadedKey, .noRoute, .publicKey, .googleMadeKey, .unknown, .certificate]
+
+    @Test("the remedies of the reader's kinds, by section and route, as the spec's table has them", arguments: SectionProblem.Section.allCases)
+    func remediesByRoute(section: SectionProblem.Section) {
+        for route in Self.routes {
+            func remedy(_ kind: SectionProblem.Kind) -> String? {
+                ProblemText.remedy(section, kind, readerRoute: route)
+            }
+            let keyRoute = route == nil || route == .uploadedKey || route == .noRoute || route == .publicKey || route == .googleMadeKey
+            let at = "\(section) \(route.map { "\($0)" } ?? "nil")"
+            if section == .figures {
+                for kind in SectionProblem.Kind.allCases {
+                    #expect(remedy(kind) == nil, "\(at) \(kind)")
+                }
+                continue
+            }
+            // credential_missing: never on the record; on the others the key
+            // routes' words, the certificate's own, or none for a refused
+            // record.
+            let missing: String? = switch section {
+            case .record: nil
+            default: keyRoute ? Self.missing : route == .certificate
+                ? "the reader on the certificate route is not usable on this Mac; Check in Settings says what is left" : nil
+            }
+            #expect(remedy(.credentialMissing) == missing, "\(at)")
+            let refused: String? = keyRoute ? Self.refused : route == .certificate
+                ? "check this Mac's clock; then that the reader's provider is still enabled in the instance's pool" : nil
+            #expect(remedy(.credentialRefused) == refused, "\(at)")
+            #expect(remedy(.credentialExpired) == Self.expired, "\(at)")
+            #expect(remedy(.forbidden) == (section == .identity
+                ? "the reader may not list the pool's providers; check the setup's pool viewer grant; IAM changes can take 7 minutes or longer"
+                : Self.clusterForbidden), "\(at)")
+            #expect(remedy(.unauthorized) == (section == .identity
+                ? "IAM refused the reader's token; check this Mac's clock" : Self.clusterUnauthorized), "\(at)")
+            // Every other kind's remedy is the route's to leave alone.
+            for kind in SectionProblem.Kind.allCases where ![.credentialMissing, .credentialRefused, .credentialExpired, .forbidden, .unauthorized].contains(kind) {
+                #expect(remedy(kind) == ProblemText.remedy(section, kind), "\(at) \(kind)")
+            }
+        }
+    }
+
+    @Test("every remedy on every route keeps one ' — ', quotes no command and is one line of plain words")
+    func routedRemediesAreWritten() {
+        for route in Self.routes {
+            for section in SectionProblem.Section.allCases {
+                for kind in SectionProblem.Kind.allCases {
+                    let sentence = ProblemText.sentence(section, kind, readerRoute: route)
+                    #expect(sentence.components(separatedBy: " — ").count <= 2, "\(section) \(kind)")
+                    #expect(!sentence.contains("'farcast") && !sentence.contains("\n") && !sentence.contains("_"), "\(section) \(kind)")
+                    #expect(sentence == SectionProblem(section: section, kind: kind, message: "m", readerRoute: route).sentence)
+                }
+            }
+        }
+    }
+
+    @Test("the identity section: its name, what was not read, IAM's words for the cluster's, and its remedies")
+    func identitySection() {
+        #expect(ProblemText.name(.identity) == "identity")
+        #expect(ProblemText.what(.identity, .forbidden) == "identity not read")
+        #expect(ProblemText.why(.identity, .clusterUnreachable) == "IAM unreachable")
+        #expect(ProblemText.why(.identity, .clusterRejected) == "IAM rejected")
+        #expect(ProblemText.why(.spend, .clusterUnreachable) == "cluster unreachable")
+        #expect(ProblemText.why(.identity, .forbidden) == "forbidden")
+        #expect(ProblemText.sentence(.identity, .clusterRejected, readerRoute: .certificate) == "identity not read · IAM rejected")
+        #expect(ProblemText.sentence(.identity, .unauthorized, readerRoute: .certificate)
+            == "identity not read · unauthorized — IAM refused the reader's token; check this Mac's clock")
+        #expect(ProblemText.sentence(.identity, .documentUnreadable, readerRoute: .certificate) == "identity not read · document unreadable")
+        #expect(ProblemText.summary([SectionProblem(section: .identity, kind: .clusterUnreachable, message: "m", readerRoute: .certificate)])
+            == ["identity not read · IAM unreachable"])
+        #expect(ProblemText.summary([
+            SectionProblem(section: .spend, kind: .credentialRefused, message: "m", readerRoute: .certificate),
+            SectionProblem(section: .identity, kind: .credentialRefused, message: "m", readerRoute: .certificate),
+        ]) == ["2 sections not read · credential refused"])
     }
 
     @Test("a group whose applications were not read says so with the kind's label, and no remedy")

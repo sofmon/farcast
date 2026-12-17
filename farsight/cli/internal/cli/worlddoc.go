@@ -27,18 +27,21 @@ import (
 	"github.com/sofmon/farcast/technocore/pricing"
 )
 
-// The world document, schema 2: one instance, map-ready (farsight/cli/README.md,
+// The world document, schema 3: one instance, map-ready (farsight/cli/README.md,
 // "farcast world"). Everything here is a pure function of what was gathered
 // plus the clock — no I/O, no time.Now — so the golden vectors under
 // testdata/world are byte-stable and the read route can later serve the very
 // same document from inside the instance.
 
 // worldSchema is the schema of both documents the FarCast app reads, this one
-// and 'instances'. Schema 2 (ADR 0023 M2.4) carries the in-process client's
-// error kinds and never the six retired (M2.4's five, and not_migrated at
-// M2.9a), each group's apps_error, and the instances' reader state in place
-// of gcloud_pinned. M2.9a dropped the instances' migrated within schema 2.
-const worldSchema = 2
+// and 'instances'. Schema 3 (ADR 0024 M3b.12) carries the in-process
+// client's error kinds, credential_expired among them, and never the six
+// retired; each group's apps_error; six sections, identity the sixth, which
+// may be skipped not_federated; the instance's identity, its routes, its
+// anchor's grade and its pool's providers counted; the alerts anchor_expiring,
+// anchor_expired and unknown_provider; and in 'instances' each entry's
+// identity, its reader's state and the pending installs and device adds.
+const worldSchema = 3
 
 const (
 	// checkpointStaleAfter is three default checkpoint intervals.
@@ -82,6 +85,10 @@ const (
 	stateStopped     = "stopped"
 	stateNotDeployed = "not_deployed"
 	stateUnknown     = "unknown"
+	// stateNotFederated is the identity section skipped because the
+	// record's reader is not on the certificate route (ADR 0024 M3b.12):
+	// only that route's reader lists the pool's providers.
+	stateNotFederated = "not_federated"
 )
 
 // Component roles.
@@ -182,6 +189,10 @@ type worldSections struct {
 	Policy  sectionStatus `json:"policy"`
 	Network sectionStatus `json:"network"`
 	Seal    sectionStatus `json:"seal"`
+	// Identity is the instance's pool's providers, read at IAM's API as the
+	// reader on the certificate route, and skipped on every other route
+	// (ADR 0024 M3b.12).
+	Identity sectionStatus `json:"identity"`
 }
 
 type worldDoc struct {
@@ -206,6 +217,28 @@ type worldInstance struct {
 	Components   []worldComponent `json:"components"`
 	HostsOmitted int              `json:"hosts_omitted"`
 	Caveats      []string         `json:"caveats"`
+	// Identity is the record's identity (ADR 0024 M3b.12), or null for a
+	// record whose identity farcast refuses, or that names another
+	// instance.
+	Identity *worldIdentity `json:"identity"`
+}
+
+// worldIdentity is what the document says of the instance's identity: the
+// routes, the worst grade of this machine's anchors (anchorGrade), and the
+// pool's providers, notRead or providerCounts. No ID, number, pool,
+// provider, account or project is in it.
+type worldIdentity struct {
+	Routes    identityRoutes `json:"routes"`
+	Anchor    string         `json:"anchor"`
+	Providers any            `json:"providers"` // notRead or providerCounts
+}
+
+// providerCounts is the pool's providers as the identity section counted
+// them: how many this machine knows and how many it does not.
+type providerCounts struct {
+	Read    bool `json:"read"`
+	Known   int  `json:"known"`
+	Unknown int  `json:"unknown"`
 }
 
 type worldSpend struct {
@@ -419,6 +452,20 @@ type worldInputs struct {
 	Policy  policyInput
 	Network networkInput
 	Seal    sealInput
+	// Identity is the identity section's reading (readIdentity). A zero
+	// input reads as not read, or as skipped on a record whose reader is
+	// not on the certificate route.
+	Identity identityInput
+}
+
+// identityInput is the identity section (ADR 0024 M3b.12): why the
+// instance's pool's providers were not read, or, with Read, how many of
+// them this machine knows and how many it does not. Only readIdentity's
+// success sets Read, so a zero input never reads as read with no providers.
+type identityInput struct {
+	Problem        *sectionProblem
+	Read           bool
+	Known, Unknown int
 }
 
 // appsInput is the apps section: FarCast's own workloads, the namespaces the
@@ -562,6 +609,7 @@ func buildWorld(in worldInputs) worldDoc {
 	b.storageLines()
 	b.hostsAndEgress()
 	b.devicesAndKeepers()
+	b.identity()
 	b.raiseAlerts()
 	b.sections()
 	b.finish()
@@ -629,16 +677,20 @@ func recordedReader(meta *config.InstanceMetadata) *regexp.Regexp {
 // whose three separators are each matched in any of these forms: literal
 // (/); percent-encoded (%2F), at any depth of %25 (%252F, %25252F, and so
 // on); JSON-escaped with any number of backslashes before the / (\/, and
-// a JSON-in-JSON \\\/); and in any case (an upper-case PRINCIPAL:// or path, a
-// %2f). The pool's segment runs up to the next /, %, backslash, white
-// space, quote, < or >. A composition of the forms is not matched: a
-// JSON-escaped principal that is then percent-encoded (%5C%2F) keeps its
-// subject. The subject is taken only in the role ID's alphabet (a role ID is
-// 32 lowercase hex digits, devicekey's RoleID; letters, digits, _ and - are
+// a JSON-in-JSON \\\/); a JSON-escaped one that was then percent-encoded,
+// its backslashes each at any depth of %25 and its / either percent-encoded
+// at any depth of %25 (%5C%2F, %255C%252F, %5C%5C%2F; ADR 0024 M3b.12, F8b)
+// or left as it is (%5C/, %5C%5C/: what Go's URL path encoder, url.URL's
+// EscapedPath and String, and so net/http's *url.Error, make of it); and in
+// any case (an upper-case PRINCIPAL:// or path, a %2f, a %5c). A %5C/ that
+// is no separator of a principal's is left as it is. The pool's segment
+// runs up to the next /, %, backslash, white space, quote, < or >. The
+// subject is taken only in the role ID's alphabet (a role ID is 32
+// lowercase hex digits, devicekey's RoleID; letters, digits, _ and - are
 // taken, to cover an ID in any case or of another shape), so a ',', '.',
-// ')', '%', '?' or '/' that follows it is kept. The project's number and the
-// pool are left to their own replacements.
-var principalSubject = regexp.MustCompile(`(?i)(workloadIdentityPools(?:/|%(?:25)*2F|\\+/)[^/\s"'<>\\%]+(?:/|%(?:25)*2F|\\+/)subject(?:/|%(?:25)*2F|\\+/))[A-Za-z0-9_-]+`)
+// ')', '%', '?' or '/' that follows it is kept. The project's number and
+// the pool are left to their own replacements.
+var principalSubject = regexp.MustCompile(`(?i)(workloadIdentityPools(?:/|%(?:25)*2F|\\+/|(?:%(?:25)*5C)+(?:%(?:25)*2F|/))[^/\s"'<>\\%]+(?:/|%(?:25)*2F|\\+/|(?:%(?:25)*5C)+(?:%(?:25)*2F|/))subject(?:/|%(?:25)*2F|\\+/|(?:%(?:25)*5C)+(?:%(?:25)*2F|/)))[A-Za-z0-9_-]+`)
 
 // identityValues are the values of meta's identity (ADR 0024 M3b.7) a
 // message may carry, each with what it is: the pool's, the three accounts'
@@ -671,7 +723,8 @@ func identityValues(meta *config.InstanceMetadata) [][2]string {
 // escape is no digit beside it: in projects%20<number> the 0 is the escape's
 // (a space), not the number's, so the number is replaced. Only one escape is
 // undone: in a twice-escaped projects%2520<number> the 0 is taken for a
-// digit beside the number, which is kept.
+// digit beside the number, which is kept (a known limit, docs/backlog.md
+// B34).
 func replaceNumber(msg, number, to string) string {
 	var b strings.Builder
 	last := 0
@@ -740,9 +793,13 @@ func scrubMessage(msg string, meta *config.InstanceMetadata) string {
 		add(v[0], v[1])
 	}
 	// Longest first, so a host:port is replaced whole before its host is.
+	// Each in any case (ADR 0024 M3b.12, F8): a message may echo a value in
+	// another case than the record holds it, a pool inside an upper-cased
+	// principal, a host a TLS or proxy message upper-cases. The values are
+	// literals, never patterns.
 	sort.SliceStable(subs, func(i, j int) bool { return len(subs[i].from) > len(subs[j].from) })
 	for _, s := range subs {
-		msg = strings.ReplaceAll(msg, s.from, s.to)
+		msg = regexp.MustCompile("(?i)"+regexp.QuoteMeta(s.from)).ReplaceAllLiteralString(msg, s.to)
 	}
 	// The project's number last, once every name that may hold its digits
 	// has been replaced whole (ADR 0024 M3b.7).

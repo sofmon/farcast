@@ -1,9 +1,12 @@
 package cli
 
 // ADR 0024 M3b.6, from package cli: the Go vectors of the three lines
-// (setupblock/lines.go), for the Swift copy that M3b.12 makes and check.sh
-// then copies. No product file of this package calls setupblock yet; the
-// tests that import it are those setupblock/imports_test.go lists.
+// (setupblock/lines.go). check.sh copies them, byte for byte, to the Swift
+// client's Tests/FarSightCoreTests/Vectors/coordinates/, where
+// SetupLinesTests holds FarSightCore's line parser (Setup/SetupLines.swift)
+// to every entry (since ADR 0024 M3b.12). No product file of this package
+// calls setupblock yet; the tests that import it are those
+// setupblock/imports_test.go lists.
 
 import (
 	"bytes"
@@ -529,7 +532,8 @@ func TestM3b6LineVectors(t *testing.T) {
 	// refusals, each value field's shape and, where the line needs it, its
 	// absence, and each duplicate and presence it refuses; and every
 	// mismatch a check gives. A check added to setupblock joins this list
-	// with its vector, so the copy M3b.12 makes is held to each.
+	// with its vector, so the Swift parser, which reads the copy, is held
+	// to each.
 	m3b6EveryRefusalIsAVector(t, doc.Parse, doc.Check)
 
 	var buf bytes.Buffer

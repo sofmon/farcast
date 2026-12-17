@@ -93,7 +93,7 @@ struct WorldFeedTests {
         #expect(!feed.hasListed)
 
         reader.set(listing: .instances([Worlds.listing("atlas")]))
-        reader.set("atlas", .failure(ReadFailure(kind: .versionSkew, message: "farcast wrote schema 3 and this FarCast reads schema 2; build both from the same commit")))
+        reader.set("atlas", .failure(ReadFailure(kind: .versionSkew, message: "farcast wrote schema 4 and this FarCast reads schema 3; build both from the same commit")))
         await feed.refresh()?.value
         #expect(feed.listingProblem == nil)
         let atlas = try #require(feed.world.instances.first)
@@ -328,6 +328,39 @@ struct WorldFeedTests {
         await running.value
         #expect(feed.world.instances[0].status == .running && feed.world.instances[0].problems.isEmpty)
         #expect(feed.world.instances[0].spending.recordedLimitCents == 5000)
+    }
+
+    @Test("a record with no cost limit is said once, when the read's problem and a newer listing's both say it")
+    func recordProblemSaidOnce() async throws {
+        // A schema-3 read: the instance's identity an object, the sections'
+        // problems carrying its reader's route, and the record holding no
+        // limit, which the read says as a problem with the record, with no
+        // route.
+        let data = Data(String(decoding: try RenderHarness.vectorData("healthy"), as: UTF8.self)
+            .replacingOccurrences(of: #""limit_cents":5000,"recorded_limit_cents":5000"#, with: #""limit_cents":null,"recorded_limit_cents":null"#)
+            .replacingOccurrences(of: #""policy":{"read":true}"#, with: #""policy":{"read":false,"error":{"kind":"forbidden","message":"m"}}"#)
+            .utf8)
+        let read = try CLIDocuments.world(data, asReadOf: "atlas").world
+        let said = "the record holds no cost limit"
+        try #require(read.instances[0].problems.filter { $0.message == said }.count == 1)
+        try #require(read.instances[0].problem(in: .policy)?.readerRoute == .uploadedKey)
+        try #require(read.instances[0].problem(in: .record)?.readerRoute == nil)
+
+        let listing = InstanceListing(name: "atlas", status: .running, cloudLogging: .systemOnly, recordedLimitCents: nil, reader: .granted)
+        let reader = FakeReader(listing: [listing], worlds: ["atlas": .world(read)])
+        let feed = feed(reader)
+        await feed.refresh()?.value
+        #expect(feed.world.instances[0].problems.filter { $0.message == said }.count == 1)
+
+        // A newer listing of the same record, with no limit either, drawn
+        // over the kept snapshot while the next read fails.
+        reader.set("atlas", .failure(ReadFailure(kind: .tunnelUnreachable, message: "dial tcp: i/o timeout")))
+        await feed.refresh()?.value
+        let kept = try #require(feed.world.instances.first)
+        #expect(kept.groups.count == 2)
+        #expect(kept.problems.filter { $0.message == said }.count == 1)
+        #expect(kept.problems.map(\.section) == [.policy, .record, .read])
+        try feed.world.validate()
     }
 
     @Test("a failed read leaves no healthy keeper needing attention, and the present says not read")

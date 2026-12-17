@@ -93,8 +93,9 @@ var readerBucketRoles = []string{"roles/storage.objectViewer", "roles/storage.le
 // The failures of the reader's Google grants and of its probes (ADR 0024
 // M3b.11, E3, E9), each returned once the record says what read: the
 // instance, the resource's target, the cause, and, for the timeout, how long
-// it waited, then the instance again for the remedy. A cause Google words
-// may quote an email on the certificate route (carried to M3b.12).
+// it waited, then the instance again for the remedy. A cause in Google's
+// words quotes no email: since ADR 0024 M3b.12 (F8) the adapters withhold
+// every account at the source, on every route (readerInRefusals).
 const (
 	msgReaderGoogleGrantFailed = "instance %q's reader is verified and its RBAC applied, and its grant on %s failed: %w; run 'farcast reader grant %s' again"
 	msgReaderProbeTimedOut     = "instance %q's reader was granted %s and still cannot read it after %s: %w; run 'farcast reader grant %s' again"
@@ -848,7 +849,13 @@ func grantableReader(dir config.Dir, meta *config.InstanceMetadata) (string, err
 // no error quotes an email of the certificate route. The plan's reader
 // fact, the prompt and the result line keep the email on every route: the
 // RBAC binding the operator consents to names that account, and the plan's
-// digest covers it. Only the errors leave it out.
+// digest covers it. Only the errors leave it out. A remote party's words in
+// them hold none either, on any route (ADR 0024 M3b.12, F8): kube withholds
+// every account from the API server's Status words and Warnings, and the
+// Cloud Storage, Artifact Registry, IAM, container API and registry clients
+// from Google's and the registry's messages, before an error is made. Those
+// sources are what a search of the code found, not a proof that there are no
+// others.
 func readerInRefusals(meta *config.InstanceMetadata, email string) string {
 	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
 		return "account the record names"

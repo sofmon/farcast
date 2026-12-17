@@ -47,6 +47,12 @@ type testRoutes struct {
 	// Granted records the certificate route's reader as verified
 	// read-only, as 'reader grant' does.
 	Granted bool
+	// PoolViewer, with Fed and the reader on the certificate route, grants
+	// the reader's account the pool viewer role at the fake (ADR 0024
+	// M3b.12), as the setup's N3 grant does: only then does IAM's API list
+	// the pool's providers to it. It is opt-in, so no other federation
+	// changes.
+	PoolViewer bool
 }
 
 // routes is r with its zero routes made the fallbacks.
@@ -194,6 +200,9 @@ func setTestRoutes(t *testing.T, dir config.Dir, meta *config.InstanceMetadata, 
 		if r.Fed != nil {
 			r.Fed.AddProvider(id.ProjectNumber, id.Pool, provider, ro.ident.AnchorDER(), ro.ident.ID().Hex())
 			r.Fed.Bind(ro.ident.ID().Hex(), email)
+			if r.PoolViewer && ro.name == config.RoleReader {
+				r.Fed.GrantPoolViewer(email)
+			}
 		}
 	}
 	meta.Identity = id

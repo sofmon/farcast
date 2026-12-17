@@ -17,6 +17,7 @@ func (d worldDoc) Human(w io.Writer) error {
 	in := d.Instance
 	fprintf(w, "%s — %s, read %s\n", terminalText(in.Name), terminalText(orUnknown(in.Status)),
 		time.Time(d.GeneratedAt).UTC().Format("2006-01-02 15:04 UTC"))
+	fprintf(w, "  identity   %s\n", identityLine(in.Identity, d.Sections.Identity))
 
 	switch s := in.Spend.(type) {
 	case worldSpend:
@@ -112,7 +113,7 @@ func (d worldDoc) Human(w io.Writer) error {
 	for _, s := range []struct {
 		name string
 		st   sectionStatus
-	}{{"spend", d.Sections.Spend}, {"apps", d.Sections.Apps}, {"policy", d.Sections.Policy}, {"network", d.Sections.Network}, {"seal", d.Sections.Seal}} {
+	}{{"spend", d.Sections.Spend}, {"apps", d.Sections.Apps}, {"policy", d.Sections.Policy}, {"network", d.Sections.Network}, {"seal", d.Sections.Seal}, {"identity", d.Sections.Identity}} {
 		if s.st.Error != nil {
 			unread = append(unread, fmt.Sprintf("  %-8s %s — %s", s.name, s.st.Error.Kind, terminalText(s.st.Error.Message)))
 		}
@@ -135,6 +136,25 @@ func (d worldDoc) Human(w io.Writer) error {
 	}
 	fprintln(w, "\n'farcast world <instance> -o json' is the whole document.")
 	return nil
+}
+
+// identityLine is the instance's identity in one line (ADR 0024 M3b.12):
+// each role's route, the anchor's grade and the pool's providers as the
+// identity section left them, or "not read" for a record whose identity
+// farcast refused, whose section says why.
+func identityLine(id *worldIdentity, section sectionStatus) string {
+	if id == nil {
+		return "not read"
+	}
+	word := func(s string) string { return strings.ReplaceAll(s, "_", " ") }
+	providers := "providers not read"
+	switch p, ok := id.Providers.(providerCounts); {
+	case section.Skipped == stateNotFederated:
+		providers = "providers skipped (not federated)"
+	case ok && p.Read:
+		providers = fmt.Sprintf("%s, %d unknown", plural(p.Known, "known provider", "known providers"), p.Unknown)
+	}
+	return fmt.Sprintf("reader %s · writer %s · anchor %s · %s", word(id.Routes.Reader), word(id.Routes.Writer), id.Anchor, providers)
 }
 
 // spendLine says spending the way ADR 0009 decision 4 requires: confirmed and

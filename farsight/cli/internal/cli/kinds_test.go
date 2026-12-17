@@ -179,8 +179,8 @@ func TestRetiredKindsAreNeverReused(t *testing.T) {
 			t.Errorf("errorKinds holds the retired kind %q", k)
 		}
 	}
-	if len(errorKinds) != 20 {
-		t.Errorf("errorKinds holds %d kinds, want the 20 since ADR 0023 M2.9a", len(errorKinds))
+	if len(errorKinds) != 21 {
+		t.Errorf("errorKinds holds %d kinds, want the 21 since ADR 0024 M3b.12", len(errorKinds))
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "kinds.go", nil, 0)
 	if err != nil {
@@ -242,6 +242,9 @@ func TestClusterKindIsFoundByErrorsIs(t *testing.T) {
 		{"that environment, before the endpoint", errors.Join(kube.ErrEndpointRefused, kube.ErrUnsafeEnvironment), kindUnsafeEnvironment},
 		{"no endpoint", refuse(kube.ErrEndpointRefused, "instance %q records no cluster endpoint", "atlas"), kindEndpointRefused},
 		{"a mint refused", fmt.Errorf("x: %w", kube.ErrTokenRefused), kindCredentialRefused},
+		// ADR 0024 M3b.12: an anchor on this machine that has expired.
+		{"an expired anchor", refuse(errCredentialExpired, "instance %q's reader anchor has expired", "atlas"), kindCredentialExpired},
+		{"an expired anchor beside a mint refused", errors.Join(refuse(errCredentialExpired, "x"), kube.ErrTokenRefused), kindCredentialRefused},
 		{"nothing answered", fmt.Errorf("x: %w", kube.ErrUnreachable), kindClusterUnreachable},
 		{"a token refused", apiError(http.StatusUnauthorized, true), kindUnauthorized},
 		{"tkube's unauthorized", fmt.Errorf("x: %w", tkube.ErrUnauthorized), kindUnauthorized},

@@ -111,6 +111,23 @@ func r5StateCalls() []identityCall {
 	return []identityCall{{Op: "Open", Role: kube.Reader, Purpose: purposeState}, {Op: "RoleState", Role: kube.Reader, Purpose: purposeState}}
 }
 
+// r5InstancesStoreSaw fails t unless got is exactly what 'instances' asks
+// the identity seam of one record with both roles on the certificate route
+// (ADR 0024 M3b.12): the store's open and each role's RoleState, for a
+// state. The writer's RoleState, a stat, is the one call of the writer's
+// any read command makes, and only here.
+func r5InstancesStoreSaw(t *testing.T, got []identityCall) {
+	t.Helper()
+	if want := certificateStateCalls(true); !slices.Equal(got, want) {
+		t.Errorf("instances: the identity store saw %+v; want %+v", got, want)
+	}
+	for _, c := range got {
+		if c.Role != kube.Reader && (c.Op != "RoleState" || c.Purpose != purposeState) {
+			t.Errorf("instances: the identity store was asked %s for the %s", c.Op, c.Role)
+		}
+	}
+}
+
 // r5StoreSaw fails t unless got is exactly want: what the identity seam saw,
 // each call's operation, role and purpose, none of which is secret.
 func r5StoreSaw(t *testing.T, what string, got, want []identityCall) {
@@ -162,23 +179,27 @@ func r5NeverRead(t *testing.T, what string, reads []string, dir config.Dir, name
 }
 
 // r5FederatedReaderOnly fails t unless the federation fake's requests reqs
-// and the tokens it issued, tokens, are the reader's exchange and
-// impersonation alone, n of each: every exchange presented the reader's leaf
-// at the reader's audience, never the writer's leaf or audience; every
-// impersonation named the reader's account, carried the reader's federated
-// token, and named the writer's account nowhere; nothing reached the IAM
-// API; every service-account token issued was the reader's, minted from the
-// reader's role; and no handshake the fake saw presented the writer's leaf.
+// and the tokens it issued, tokens, are the reader's exchanges and
+// impersonations alone, exchanges and impersonations of each: every
+// exchange presented the reader's leaf at the reader's audience, never the
+// writer's leaf or audience; every impersonation named the reader's
+// account, carried the reader's federated token, and named the writer's
+// account nowhere; every request that reached the IAM API (world's identity
+// section, ADR 0024 M3b.12, which impersonates the reader once more for its
+// own token) carried the reader's service-account token alone; every
+// service-account token issued was the reader's, minted from the reader's
+// role, one per impersonation; and no handshake the fake saw presented the
+// writer's leaf.
 func r5FederatedReaderOnly(t *testing.T, what string, fed *kubetest.Federation, cert *certificateFixture, reqs []kubetest.FederationRequest,
-	tokens []kubetest.ServiceAccountToken, n int) {
+	tokens []kubetest.ServiceAccountToken, exchanges, impersonations int) {
 	t.Helper()
 	readerLeaf, writerLeaf := cert.Reader.LeafDER(), cert.Writer.LeafDER()
 	readerRole, writerRole := cert.Reader.ID().Hex(), cert.Writer.ID().Hex()
-	var exchanges, impersonations int
+	var exchanged, impersonated int
 	for _, r := range reqs {
 		switch r.Server {
 		case "sts":
-			exchanges++
+			exchanged++
 			for _, c := range r.PeerCertificates {
 				if bytes.Equal(c, writerLeaf) {
 					t.Errorf("%s: an exchange at STS presented the writer's leaf", what)
@@ -195,7 +216,7 @@ func r5FederatedReaderOnly(t *testing.T, what string, fed *kubetest.Federation, 
 				t.Errorf("%s: an exchange at STS asked for an audience that is not the reader's", what)
 			}
 		case "iam":
-			impersonations++
+			impersonated++
 			path, err := url.PathUnescape(r.Path)
 			if err != nil {
 				t.Errorf("%s: an impersonation's path does not unescape", what)
@@ -213,15 +234,19 @@ func r5FederatedReaderOnly(t *testing.T, what string, fed *kubetest.Federation, 
 			default:
 				t.Errorf("%s: an impersonation carried no live federated token of the reader's", what)
 			}
+		case "iamapi":
+			if r.As != cert.ReaderEmail {
+				t.Errorf("%s: a request reached IAM's API without the reader's service-account token", what)
+			}
 		default:
 			t.Errorf("%s: a request reached the federation's %s server", what, r.Server)
 		}
 	}
-	if exchanges != n || impersonations != n {
-		t.Errorf("%s: %d exchanges and %d impersonations; want %d of each", what, exchanges, impersonations, n)
+	if exchanged != exchanges || impersonated != impersonations {
+		t.Errorf("%s: %d exchanges and %d impersonations; want %d and %d", what, exchanged, impersonated, exchanges, impersonations)
 	}
-	if len(tokens) != n {
-		t.Errorf("%s: %d service-account tokens issued; want %d", what, len(tokens), n)
+	if len(tokens) != impersonations {
+		t.Errorf("%s: %d service-account tokens issued; want %d", what, len(tokens), impersonations)
 	}
 	for _, tok := range tokens {
 		if tok.Email == cert.WriterEmail || tok.RoleID == writerRole {
@@ -417,19 +442,23 @@ func r5RunWorldGroups(t *testing.T, w *worldReaderFixture) (worldSections, []wor
 
 // Design §7.3 and A18-15 on the certificate route (ADR 0024 M3b.7, R5): the
 // certificate-route case of TestWorldNeverOpensAWriterCredential. instances
-// tells the reader's state by a stat alone (the store's open and Roles, for
-// the state), and world opens the reader's keys alone, once (the store's
-// open and OpenForRead, for a read): the identity seam sees no writer, and
-// never OpenForRead for instances. The federation fake, which would answer
+// tells the reader's state and the roles held by stats alone (the store's
+// open and each role's RoleState, for the state, ADR 0024 M3b.12), and
+// world opens the reader's keys alone, once (the store's open and
+// OpenForRead, for a read): the identity seam sees no writer but the
+// writer's RoleState in instances, and never OpenForRead for instances. The federation fake, which would answer
 // the writer's leaf at the writer's audience and bind the writer's account,
 // saw the reader's exchange and impersonation alone, and issued no token for
 // the writer; the cluster saw only the reader; identity/writer/ is mode 000
 // throughout; and credentials.yaml, which would mint the installer's token,
 // and reader.key, which this route has none of, were never read, while
 // world's own tunnel material and the record were. world reads every
-// section a reader reads.
+// section a reader reads, the identity section among them, which lists the
+// pool's providers at IAM's API with the reader's token alone (ADR 0024
+// M3b.12): one exchange, two impersonations.
 func TestWorldNeverOpensAWriterCredentialOnTheCertificateRoute(t *testing.T) {
 	w, fx := r5WorldFixture(t)
+	fx.fed.GrantPoolViewer(fx.cert.ReaderEmail)
 	r5LockWriterKeys(t, fx.cert)
 	reads := observeConfigReads(t)
 
@@ -451,16 +480,16 @@ func TestWorldNeverOpensAWriterCredentialOnTheCertificateRoute(t *testing.T) {
 		t.Errorf("instances listed %d instances; want atlas alone, its reader granted and no error", len(doc.Instances))
 	}
 	stated := fx.log.Calls()
-	r5StoreSaw(t, "instances", stated, r5StateCalls())
+	r5InstancesStoreSaw(t, stated)
 	if len(fx.s.Requests())+len(fx.fed.Requests()) != 0 {
 		t.Errorf("instances sent %d requests to the cluster and %d to the federation", len(fx.s.Requests()), len(fx.fed.Requests()))
 	}
 
 	sections := r5RunWorld(t, w)
-	wantSections(t, sections, map[string]string{"network": "read", "seal": kindTunnelUnreachable, "apps": "read", "spend": "read", "policy": "read"})
+	wantSections(t, sections, map[string]string{"network": "read", "seal": kindTunnelUnreachable, "apps": "read", "spend": "read", "policy": "read", "identity": "read"})
 	r5OnlyTheReader(t, "world", fx.s.Requests())
 	r5StoreSaw(t, "world", fx.log.Calls()[len(stated):], r5Calls(purposeRead))
-	r5FederatedReaderOnly(t, "world", fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1)
+	r5FederatedReaderOnly(t, "world", fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1, 2)
 
 	got := reads()
 	r5NeverRead(t, "instances or world", got, fx.dir, "atlas")
@@ -499,22 +528,23 @@ func TestReadCommandsPresentOnlyTheReaderTokenOnTheCertificateRoute(t *testing.T
 			r5NeverRead(t, rc.name, reads(), fx.dir, readName)
 			r5StoreSaw(t, rc.name, fx.log.Calls(), r5Calls(purposeRead))
 			r5OnlyTheReader(t, rc.name, fx.s.Requests())
-			r5FederatedReaderOnly(t, rc.name, fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1)
+			r5FederatedReaderOnly(t, rc.name, fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1, 1)
 			r5NothingPlanted(t, rc.name, fx.s, fx.fed, planted)
 		})
 	}
 	t.Run("world", func(t *testing.T) {
 		w, fx := r5WorldFixture(t)
+		fx.fed.GrantPoolViewer(fx.cert.ReaderEmail)
 		planted := r5PlantShellCredentials(t, fx.s, fx.dir.InstancePath("atlas"))
 		r5LockWriterKeys(t, fx.cert)
 		reads := observeConfigReads(t)
 
 		sections := r5RunWorld(t, w)
-		wantSections(t, sections, map[string]string{"spend": "read", "apps": "read", "policy": "read", "network": "read"})
+		wantSections(t, sections, map[string]string{"spend": "read", "apps": "read", "policy": "read", "network": "read", "identity": "read"})
 		r5NeverRead(t, "world", reads(), fx.dir, "atlas")
 		r5StoreSaw(t, "world", fx.log.Calls(), r5Calls(purposeRead))
 		r5OnlyTheReader(t, "world", fx.s.Requests())
-		r5FederatedReaderOnly(t, "world", fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1)
+		r5FederatedReaderOnly(t, "world", fx.fed, fx.cert, fx.fed.Requests(), fx.fed.ServiceAccountTokens(), 1, 2)
 		r5NothingPlanted(t, "world", fx.s, fx.fed, planted)
 	})
 }

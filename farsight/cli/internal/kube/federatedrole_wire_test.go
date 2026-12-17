@@ -115,8 +115,9 @@ func asOf(reqs []kubetest.FederationRequest) []string {
 // the cluster fake as its service account: one exchange, one cluster-scoped
 // impersonation, and no 2LO mint; the username is the account's email, so
 // WithRBAC on that email grants the read, a read it does not grant is 403
-// naming the email, and the request is recorded as the email, or as the
-// label WithFederatedIdentity gives it.
+// with the email withheld from its words (ADR 0024 M3b.12, F8), and the
+// request is recorded as the email, or as the label WithFederatedIdentity
+// gives it.
 func TestFederatedClientReadsTheCluster(t *testing.T) {
 	fake, r, cred := wireReaderRig(t)
 	s := kubetest.New(t, kubetest.WithFederation(fake), kubetest.WithRBAC(wireReaderSA, wireNamespacesRBAC(wireReaderSA)))
@@ -130,8 +131,10 @@ func TestFederatedClientReadsTheCluster(t *testing.T) {
 	}
 	_, err := c.ListPods(ctx, "web", "")
 	var ae *kube.APIError
-	if !errors.Is(err, tkube.ErrForbidden) || !errors.As(err, &ae) || !ae.KubernetesStatus || !strings.Contains(err.Error(), `User "`+wireReaderSA+`"`) {
-		t.Errorf("the read not granted: %v; want an RBAC 403 naming the account", err)
+	if !errors.Is(err, tkube.ErrForbidden) || !errors.As(err, &ae) || !ae.KubernetesStatus ||
+		!strings.Contains(err.Error(), `User "`+kube.MsgAccountWithheld+`" cannot list resource "pods"`) ||
+		strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wireReaderSA)) {
+		t.Errorf("the read not granted: %v; want an RBAC 403 with the account withheld", err)
 	}
 	if n := len(requestsOf(fake, "sts")); n != 1 {
 		t.Errorf("%d exchanges, want 1", n)

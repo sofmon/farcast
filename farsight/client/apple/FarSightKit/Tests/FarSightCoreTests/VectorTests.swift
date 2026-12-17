@@ -11,14 +11,16 @@ struct VectorTests {
     /// Every world vector present today. A new one in Go fails here until it
     /// gains an expectation.
     static let worldVectors = [
-        "account_in_message.json", "at_floor.json", "checkpoint_version_skew.json", "cost_guard_stop.json",
+        "account_in_message.json", "anchor_expired.json", "anchor_expiring.json", "at_floor.json",
+        "certificate_route.json", "checkpoint_version_skew.json", "cost_guard_stop.json",
         "cost_reached_stopped_apps.json", "drift.json",
-        "error_not_found.json", "healthy.json", "host_cap_exceeded.json",
-        "hostile_host_name.json", "keepers.json", "legacy_bare_keys.json", "mixed_evidence.json", "namespace_unread.json",
-        "never_connected.json", "no_kernel.json", "nothing_read.json", "reader_missing.json", "release_incomplete.json",
-        "removed_app_violation.json", "sealed_replica.json",
+        "error_not_found.json", "fallback_route.json", "healthy.json", "host_cap_exceeded.json",
+        "hostile_host_name.json", "identity_unreadable.json", "keepers.json", "legacy_bare_keys.json", "mixed_evidence.json",
+        "namespace_unread.json", "never_connected.json", "no_kernel.json", "nothing_read.json", "reader_missing.json",
+        "release_incomplete.json", "removed_app_violation.json", "sealed_replica.json",
         "shared_app_name.json", "shared_app_name_namespaced.json", "stale_checkpoint.json", "stale_stop_record.json",
-        "system_namespace_rows.json", "tunnel_down.json", "unattributed_denial.json", "unmetered_namespace.json",
+        "system_namespace_rows.json", "tunnel_down.json", "unattributed_denial.json", "unknown_provider.json",
+        "unmetered_namespace.json",
     ]
 
     /// A world vector, read as the app reads `atlas`, and checked as the
@@ -142,15 +144,16 @@ struct VectorTests {
         #expect(instance.groups.count == 1)
     }
 
-    @Test("every world vector is schema 2, the schema this build reads")
-    func everyWorldVectorIsSchemaTwo() throws {
+    @Test("every world and instances vector is schema 3, the schema this build reads")
+    func everyVectorIsSchemaThree() throws {
         struct Head: Decodable { let schema: Int? }
-        #expect(CLIDocuments.schema == 2)
+        #expect(CLIDocuments.schema == 3)
         for name in try Vectors.names("world") where name != "error_not_found.json" {
-            #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("world/\(name)")).schema == 2, "\(name)")
+            #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("world/\(name)")).schema == 3, "\(name)")
         }
+        #expect(try Vectors.names("instances") == ["certificate.json", "empty.json", "pending.json", "unreadable.json"])
         for name in try Vectors.names("instances") {
-            #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("instances/\(name)")).schema == 2, "\(name)")
+            #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("instances/\(name)")).schema == 3, "\(name)")
         }
     }
 
@@ -512,7 +515,7 @@ struct VectorTests {
     @Test("the instances vectors: an empty listing, and one with unreadable records")
     func instancesVectors() throws {
         let empty = try CLIDocuments.instances(try Vectors.data("instances/empty.json"))
-        #expect(empty.instances.isEmpty)
+        #expect(empty.instances.isEmpty && empty.pending.isEmpty && empty.readableNames.isEmpty)
         #expect(empty.stamp == CLIStamp(version: "v0.0.0-vector", commit: "0e54eb1"))
 
         let listing = try CLIDocuments.instances(try Vectors.data("instances/unreadable.json"))
@@ -534,6 +537,13 @@ struct VectorTests {
         #expect(lab.reader == ReaderState.none)
         #expect(lab.components == [.boundary: false, .monitor: false, .kernel: false, .storage: false])
         #expect(lab.recordedLimitCents == 1250)
+        // The identity of the records `install` and `reader init` write; an
+        // unreadable record has none.
+        #expect(atlas.identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader], anchor: .noAnchor))
+        #expect(lab.identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [], anchor: .noAnchor))
+        #expect(broken.identity == nil && blank.identity == nil)
+        #expect(listing.pending.isEmpty)
+        #expect(listing.readableNames == ["atlas", "broken", "empty", "lab"])
     }
 
     @Test("the version vector: the stamp the app checks its own commit against")
@@ -545,12 +555,190 @@ struct VectorTests {
     func everyErrorKindMaps() throws {
         struct Kinds: Decodable { let kinds: [String] }
         let wire = try JSONDecoder().decode(Kinds.self, from: try Vectors.data("kinds/kinds.json")).kinds
-        #expect(wire.count == 20)
+        #expect(wire.count == 21)
+        #expect(wire.contains("credential_expired"))
         #expect(!wire.contains { ["kubectl_missing", "kubectl_failed", "gcloud_mismatch", "gcloud_signed_out", "auth_tool_missing", "not_migrated"].contains($0) })
         let mapped = wire.map(CLIDocuments.kind)
         #expect(!mapped.contains(.unknown))
         #expect(Set(mapped) == Set(SectionProblem.Kind.allCases).subtracting([.unknown]))
         #expect(Set(mapped).count == wire.count)
+    }
+
+    // MARK: - ADR 0024 M3b.12: the identity
+
+    @Test("every alert a world vector raises is of a kind this build knows, and no vector raises the reserved fallback alert")
+    func everyAlertKindIsKnown() throws {
+        for name in try Vectors.names("world") where name != "error_not_found.json" {
+            let world = try Self.world(String(name.dropLast(".json".count)))
+            #expect(!world.alerts.contains { $0.kind == .unknown }, "\(name)")
+            #expect(!world.alerts.contains { $0.kind == .fallbackRoute }, "\(name)")
+        }
+    }
+
+    @Test("certificate_route: both roles on the certificate route, the providers read, nothing to say")
+    func certificateRoute() throws {
+        let world = try Self.world("certificate_route")
+        let instance = try Self.instance(world)
+        #expect(instance.problems.isEmpty)
+        #expect(world.alerts.isEmpty)
+        #expect(ProblemText.summary(instance.problems).isEmpty)
+    }
+
+    @Test("anchor_expiring: a warning on the instance, by role, never on this Mac's device")
+    func anchorExpiring() throws {
+        let world = try Self.world("anchor_expiring")
+        #expect(try Self.instance(world).problems.isEmpty)
+        let alert = try #require(world.alerts.first)
+        #expect(world.alerts.count == 1)
+        #expect(alert.kind == .anchorExpiring)
+        #expect(alert.severity == .warning)
+        #expect(alert.subject == .instance("atlas"))
+        #expect(alert.id == "atlas/anchor_expiring:instance:writer")
+        #expect(alert.title == "This machine's writer anchor ends in 30 days")
+        #expect(world.devices.first { $0.role == .operator }?.health == .healthy)
+    }
+
+    @Test("anchor_expired: the cluster and identity sections credential expired on the certificate route, said with the renewal; the alert critical")
+    func anchorExpired() throws {
+        let world = try Self.world("anchor_expired")
+        let instance = try Self.instance(world)
+        #expect(instance.problems.map(\.section) == [.spend, .apps, .policy, .identity])
+        #expect(instance.problems.allSatisfy { $0.kind == .credentialExpired && $0.readerRoute == .certificate })
+        #expect(instance.problem(in: .spend)?.sentence
+            == "spending not read · credential expired — this Mac's enrolment has ended; a human paste renews it, "
+            + "with farcast device renew from a later FarCast")
+        #expect(instance.problem(in: .identity)?.sentence.hasPrefix("identity not read · credential expired — ") == true)
+        #expect(ProblemText.summary(instance.problems) == ["4 sections not read · credential expired"])
+        let alert = try #require(world.alerts.first)
+        #expect(world.alerts.count == 1)
+        #expect(alert.kind == .anchorExpired && alert.severity == .critical)
+        #expect(alert.subject == .instance("atlas"))
+        #expect(alert.id == "atlas/anchor_expired:instance:reader")
+    }
+
+    @Test("unknown_provider: a critical alert on the instance, never a device")
+    func unknownProvider() throws {
+        let world = try Self.world("unknown_provider")
+        #expect(try Self.instance(world).problems.isEmpty)
+        let alert = try #require(world.alerts.first)
+        #expect(world.alerts.count == 1)
+        #expect(alert.kind == .unknownProvider && alert.severity == .critical)
+        #expect(alert.subject == .instance("atlas"))
+        #expect(alert.id == "atlas/unknown_provider:instance")
+        #expect(!world.alerts.contains { if case .device = $0.subject { true } else { false } })
+    }
+
+    @Test("identity_unreadable: the identity section forbidden, said as IAM's, with the pool viewer grant")
+    func identityUnreadable() throws {
+        let world = try Self.world("identity_unreadable")
+        let instance = try Self.instance(world)
+        let problem = try #require(instance.problems.first)
+        #expect(instance.problems.count == 1)
+        #expect(problem.section == .identity && problem.kind == .forbidden && problem.readerRoute == .certificate)
+        #expect(problem.sentence == "identity not read · forbidden — the reader may not list the pool's providers; "
+            + "check the setup's pool viewer grant; IAM changes can take 7 minutes or longer")
+        #expect(ProblemText.summary(instance.problems) == ["identity not read · forbidden"])
+        #expect(world.alerts.isEmpty)
+    }
+
+    @Test("fallback_route: install's record, its reader on none, said with the reader's steps; the identity skipped; no alert yet")
+    func fallbackRoute() throws {
+        let world = try Self.world("fallback_route")
+        let instance = try Self.instance(world)
+        #expect(instance.problems.map(\.section) == [.spend, .apps, .policy])
+        #expect(instance.problems.allSatisfy { $0.kind == .credentialMissing && $0.readerRoute == .noRoute })
+        #expect(instance.problem(in: .spend)?.sentence == "spending not read · credential missing — set up the instance's reader "
+            + "in a terminal: farcast reader init <instance>, the printed Cloud Shell script, reader record and reader grant; "
+            + "farcast instances shows the reader's state")
+        #expect(instance.problem(in: .identity) == nil)
+        #expect(world.alerts.isEmpty)
+    }
+
+    @Test("the fallback vectors carry the uploaded reader's route on their section problems, and today's words")
+    func fallbackRouteOnProblems() throws {
+        let instance = try Self.instance(Self.world("reader_missing"))
+        #expect(instance.problems.allSatisfy { $0.readerRoute == .uploadedKey })
+        #expect(instance.problem(in: .spend)?.sentence
+            == ProblemText.sentence(.spend, .credentialMissing))
+        let nothing = try Self.instance(Self.world("nothing_read"))
+        #expect(nothing.problems.allSatisfy { $0.readerRoute == .uploadedKey })
+        #expect(nothing.problem(in: .spend)?.sentence == ProblemText.sentence(.spend, .credentialRefused))
+    }
+
+    /// A listing's entry or pending entry, as Go wrote it, for the keys it
+    /// holds.
+    static func keys(_ path: String, _ list: String) throws -> [[String: [String]]] {
+        let object = try #require(try JSONSerialization.jsonObject(with: try Vectors.data(path)) as? [String: Any])
+        let entries = try #require(object[list] as? [[String: Any]])
+        return entries.map { entry in
+            var keys: [String: [String]] = ["": entry.keys.sorted()]
+            if let identity = entry["identity"] as? [String: Any] {
+                keys["identity"] = identity.keys.sorted()
+                keys["routes"] = (identity["routes"] as? [String: Any])?.keys.sorted()
+            }
+            return keys
+        }
+    }
+
+    @Test("instances/pending.json: each pending entry its kind, state and age by the listing's own time; stale passed through; the errored one a name and a problem")
+    func pendingVector() throws {
+        let listing = try CLIDocuments.instances(try Vectors.data("instances/pending.json"))
+        #expect(listing.instances.map(\.name) == ["atlas"])
+        #expect(listing.instances[0].identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader, .writer], anchor: .noAnchor))
+        let pending = listing.pending
+        #expect(pending.map(\.name) == ["beacon", "comet", "delta", "ember"])
+        #expect(pending.map(\.kind) == [.install, .install, .deviceAdd, .unknown])
+        #expect(pending.map(\.state) == [.keysMade, .setupShown, .coordinatesReceived, .unknown])
+        #expect(pending.map(\.ageDays) == [1, 8, 2, nil])
+        #expect(pending.map(\.stale) == [false, true, false, false])
+        #expect(pending.map(\.since) == [
+            Date(timeIntervalSince1970: 1_794_391_200), Date(timeIntervalSince1970: 1_793_786_400),
+            Date(timeIntervalSince1970: 1_794_304_800), nil,
+        ])
+        for entry in pending.prefix(3) {
+            #expect(entry.problem == nil, "\(entry.name)")
+        }
+        let ember = pending[3]
+        #expect(ember.problem?.section == .record && ember.problem?.kind == .recordUnreadable)
+        #expect(ember.problem?.message.hasPrefix("pending/ember/pending.yaml") == true)
+        #expect(ember.problem?.readerRoute == nil)
+        #expect(pending.map(\.note) == [
+            "pending install · keys made · 1 day",
+            "pending install · setup shown · 8 days · stale",
+            "pending device add · coordinates received · 2 days",
+            nil,
+        ])
+        // Pending names are never read.
+        #expect(listing.readableNames == ["atlas"])
+        // Go wrote an errored entry as its name and its error alone, and
+        // every other entry with its five keys.
+        #expect(try Self.keys("instances/pending.json", "pending").map { $0[""] ?? [] } == [
+            ["kind", "name", "since", "stale", "state"], ["kind", "name", "since", "stale", "state"],
+            ["kind", "name", "since", "stale", "state"], ["error", "name"],
+        ])
+    }
+
+    @Test("instances/certificate.json: routes, roles and anchor through the tables; the identity holds exactly its three keys")
+    func certificateVector() throws {
+        let listing = try CLIDocuments.instances(try Vectors.data("instances/certificate.json"))
+        #expect(listing.pending.isEmpty)
+        #expect(listing.instances.map(\.name) == ["atlas", "beacon"])
+        #expect(listing.instances[0].identity == InstanceIdentity(readerRoute: .certificate, writerRoute: .certificate, roles: [.reader, .writer], anchor: .expiring))
+        #expect(listing.instances[1].identity == InstanceIdentity(readerRoute: .certificate, writerRoute: .noRoute, roles: [.reader], anchor: .ok))
+        #expect(listing.instances.allSatisfy { $0.reader == .granted && $0.problem == nil })
+        // JSONDecoder passes over a key it does not decode, so a key Go
+        // added by mistake, an ID say, would never show here: the keys are
+        // held to the three, and the routes to the two.
+        for name in ["certificate.json", "pending.json", "unreadable.json"] {
+            for entry in try Self.keys("instances/\(name)", "instances") where entry["identity"] != nil {
+                #expect(entry["identity"] == ["anchor", "roles", "routes"], "\(name)")
+                #expect(entry["routes"] == ["reader", "writer"], "\(name)")
+            }
+        }
+        #expect(ReaderStep.next(for: listing.instances[0])?.note == "reader granted · this Mac's anchor ends within 45 days; a human paste renews it")
+        #expect(ReaderStep.writer(for: listing.instances[0]) == "writer: certificate")
+        #expect(ReaderStep.next(for: listing.instances[1]) == ReaderStep(note: "reader granted", tone: .settled))
+        #expect(ReaderStep.writer(for: listing.instances[1]) == "writer: none on this Mac")
     }
 
     @Test("the app's argv: three commands, flags first, -- before the instance")

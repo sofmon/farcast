@@ -1,6 +1,6 @@
 import Foundation
 
-// The CLI's JSON documents as the wire carries them, schema 2: mirrors of
+// The CLI's JSON documents as the wire carries them, schema 3: mirrors of
 // the Go types in farsight/cli/internal/cli (worlddoc.go, instances.go,
 // version.go), decoded as they are and mapped into the model by
 // `CLIDocuments`, never used by anything else.
@@ -32,12 +32,14 @@ struct WireListing: Decodable {
     let generatedAt: Date
     let farcast: WireStamp
     let instances: [WireListingEntry]
+    let pending: [WirePending]
 
     enum CodingKeys: String, CodingKey {
         case schema
         case generatedAt = "generated_at"
         case farcast
         case instances
+        case pending
     }
 
     init(from decoder: any Decoder) throws {
@@ -47,12 +49,15 @@ struct WireListing: Decodable {
         farcast = try c.decode(WireStamp.self, forKey: .farcast)
         // Required, but null reads as none, as every array does.
         instances = try c.decode([WireListingEntry]?.self, forKey: .instances) ?? []
+        // Absent or null reads as none, as every array may be.
+        pending = try c.decodeIfPresent([WirePending].self, forKey: .pending) ?? []
     }
 }
 
 /// `instanceEntry`: only the name is required. An entry with an error
 /// carries its name and its error and nothing else. `reader` is one of a
-/// closed set of words (`CLIDocuments.readerState`).
+/// closed set of words (`CLIDocuments.readerState`); `identity`'s words are
+/// mapped by tables of their own.
 struct WireListingEntry: Decodable {
     let name: String
     let status: String?
@@ -60,6 +65,7 @@ struct WireListingEntry: Decodable {
     let cloudLogging: String?
     let components: WireRecordedComponents?
     let reader: String?
+    let identity: WireListingIdentity?
     let error: WireProblem?
 
     enum CodingKeys: String, CodingKey {
@@ -68,8 +74,45 @@ struct WireListingEntry: Decodable {
         case cloudLogging = "cloud_logging"
         case components
         case reader
+        case identity
         case error
     }
+}
+
+/// `identityRoutes`: each role's route, one of config's words
+/// (`CLIDocuments.identityRoute`).
+struct WireIdentityRoutes: Decodable {
+    let reader: String
+    let writer: String
+}
+
+/// `identityEntry`: the routes, the roles this machine holds keys for and
+/// the anchor's grade, words only.
+struct WireListingIdentity: Decodable {
+    let routes: WireIdentityRoutes
+    let roles: [String]
+    let anchor: String
+
+    enum CodingKeys: String, CodingKey { case routes, roles, anchor }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        routes = try c.decode(WireIdentityRoutes.self, forKey: .routes)
+        roles = try c.decodeIfPresent([String].self, forKey: .roles) ?? []
+        anchor = try c.decode(String.self, forKey: .anchor)
+    }
+}
+
+/// `pendingEntry`: only the name is required. An entry with an error
+/// carries its name and its error and nothing else; `kind` and `state` are
+/// words mapped by tables (`CLIDocuments.pendingKind`, `pendingState`).
+struct WirePending: Decodable {
+    let name: String
+    let kind: String?
+    let state: String?
+    let since: Date?
+    let stale: Bool?
+    let error: WireProblem?
 }
 
 struct WireCostLimit: Decodable {
@@ -130,11 +173,13 @@ struct WireInstance: Decodable {
     let network: WireNetwork?
     let components: [WireComponent]
     let caveats: [String]
+    /// Null for a record whose identity farcast refused.
+    let identity: WireWorldIdentity?
 
     enum CodingKeys: String, CodingKey {
         case name, status
         case cloudLogging = "cloud_logging"
-        case spend, network, components, caveats
+        case spend, network, components, caveats, identity
     }
 
     init(from decoder: any Decoder) throws {
@@ -146,7 +191,16 @@ struct WireInstance: Decodable {
         network = try c.decodeIfPresent(WireReadable<WireNetwork>.self, forKey: .network)?.value
         components = try c.decodeIfPresent([WireComponent].self, forKey: .components) ?? []
         caveats = try c.decodeIfPresent([String].self, forKey: .caveats) ?? []
+        identity = try c.decodeIfPresent(WireWorldIdentity.self, forKey: .identity)
     }
+}
+
+/// `worldIdentity`: the routes and the anchor's grade. The providers'
+/// counts are not read: the `unknown_provider` alert carries what the map
+/// draws of them.
+struct WireWorldIdentity: Decodable {
+    let routes: WireIdentityRoutes
+    let anchor: String
 }
 
 /// A part of the document that is `{"read": false}` when it was not read,
@@ -443,6 +497,7 @@ struct WireSections: Decodable {
     let policy: WireSectionStatus
     let network: WireSectionStatus
     let seal: WireSectionStatus
+    let identity: WireSectionStatus
 }
 
 struct WireSectionStatus: Decodable {

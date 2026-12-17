@@ -1073,7 +1073,9 @@ func statInstance(t *testing.T, dir config.Dir, name string, writer config.Route
 // record_unreadable, in fixed words naming no path. A FIFO in the reader's
 // leaf.key, which any open of it would block on, and a writer/ at mode 000
 // change nothing: instances answers in bound, having asked the store for
-// nothing but its open and the reader's role, for the state.
+// nothing but its open and the roles' state, for the state: the reader's,
+// and since ADR 0024 M3b.12 the writer's where it is on the certificate
+// route (heldRoles), a stat that holds a writer/ at mode 000 as present.
 func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 	dir := vectorConfigDir(t)
 	fake := kubetest.NewFederation(t)
@@ -1213,10 +1215,20 @@ func TestInstancesToldTheCertificateReaderByAStat(t *testing.T) {
 	if len(states)+len(errs) != 0 {
 		t.Errorf("instances did not list %d of the records", len(states)+len(errs))
 	}
+	var writerStates int
 	for _, c := range log.Calls() {
-		if c.Op == "OpenForRead" || c.Role != kube.Reader || c.Purpose != purposeState {
-			t.Errorf("instances asked the identity store for %+v; want only the reader's open and role, for the state", c)
+		switch {
+		case c.Purpose != purposeState || (c.Op != "Open" && c.Op != "RoleState"):
+			t.Errorf("instances asked the identity store for %+v; want only its open and the roles' state, for the state", c)
+		case c.Role == kube.Writer && c.Op == "RoleState":
+			writerStates++
+		case c.Role != kube.Reader:
+			t.Errorf("instances asked the identity store for %+v; want the writer's role state alone of the writer", c)
 		}
+	}
+	// granted and norole hold the writer on the certificate route.
+	if writerStates != 2 {
+		t.Errorf("instances asked %d writer role states; want granted's and norole's", writerStates)
 	}
 	if len(log.Calls()) == 0 {
 		t.Error("instances never asked the identity store")
@@ -1621,11 +1633,15 @@ func gateRefusals(name string, opens, google, summary bool, step, state string) 
 }
 
 // An anchor that has expired on this machine (the store enrolled 391 days
-// ago; an anchor lasts 390) is credential_refused, through the router as a
-// command reports it and in world's cluster sections, which stop asking the
-// cluster on it; nothing is sent, and no leaf is renewed under it.
-func TestAnExpiredAnchorIsCredentialRefused(t *testing.T) {
-	s, fake, dir, meta, f, _ := certInstanceAt(t, "atlas", testRoutes{Now: time.Now().Add(-391 * 24 * time.Hour), Granted: true}, []string{"web"})
+// ago; an anchor lasts 390) is credential_expired since ADR 0024 M3b.12,
+// through the router as a command reports it, after the router's warning
+// that it has ended, and in world's cluster sections, which stop asking the
+// cluster on it, and its identity section, which carries the cluster open's
+// refusal and opens nothing again; nothing is sent, and no leaf is renewed
+// under it. The writer's expired anchor, opened after the command's
+// consent, is the same kind.
+func TestAnExpiredAnchorIsCredentialExpired(t *testing.T) {
+	s, fake, dir, meta, f, log := certInstanceAt(t, "atlas", testRoutes{Now: time.Now().Add(-391 * 24 * time.Hour), Granted: true}, []string{"web"})
 	seedReadCommands(t, s, dir, meta)
 	store := treeOf(t, f.Dir)
 	want := `instance "atlas"'s reader on the certificate route was not opened at the role's keys: the role's anchor on this machine has expired, and a human paste renews it; nothing was sent`
@@ -1640,10 +1656,15 @@ func TestAnExpiredAnchorIsCredentialRefused(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &env); err != nil || code != 1 {
 		t.Fatalf("ps: exit %d, stderr %q; not an envelope", code, printable(errOut))
 	}
-	if env.Error.Kind != kindCredentialRefused || env.Error.Message != want {
+	if env.Error.Kind != kindCredentialExpired || env.Error.Message != want {
 		t.Errorf("ps refused (kind %s)\n got %q\nwant %q", env.Error.Kind, printable(env.Error.Message), want)
 	}
+	ended := "warning: instance \"atlas\"'s reader anchor on this machine ended on "
+	if !strings.HasPrefix(errOut, ended) {
+		t.Errorf("ps's stderr does not begin with the router's warning that the anchor ended: %q", printable(errOut))
+	}
 
+	before := len(log.Calls())
 	out, _, code = farcastIn(t, dir, "-o", "json", "world", "atlas")
 	var doc struct {
 		Sections map[string]struct {
@@ -1653,15 +1674,33 @@ func TestAnExpiredAnchorIsCredentialRefused(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil || code != 0 {
 		t.Fatalf("world: exit %d; not a document", code)
 	}
-	for _, section := range []string{"apps", "policy"} {
-		if p := doc.Sections[section].Error; p == nil || p.Kind != kindCredentialRefused || p.Message != want {
-			t.Errorf("world's %s section is not the expired anchor's credential_refused (an error %v)", section, p != nil)
+	for _, section := range []string{"apps", "policy", "identity"} {
+		if p := doc.Sections[section].Error; p == nil || p.Kind != kindCredentialExpired || p.Message != want {
+			t.Errorf("world's %s section is not the expired anchor's credential_expired (an error %v)", section, p != nil)
 		}
+	}
+	// The cluster open's alone: the identity section opened nothing again.
+	if calls := log.Calls()[before:]; !slices.Equal(calls, r5Calls(purposeRead)) {
+		t.Errorf("world: the identity store saw %+v; want the cluster open's alone", calls)
 	}
 	if n := len(fake.Requests()) + len(s.Requests()); n != 0 {
 		t.Errorf("an expired anchor sent %d requests", n)
 	}
 	sameTree(t, "an expired anchor's open", store, treeOf(t, f.Dir))
+
+	t.Run("the writer after consent", func(t *testing.T) {
+		_, fake, dir, meta, f, _ := certInstanceAt(t, "atlas", testRoutes{Writer: config.RouteCertificate, Now: time.Now().Add(-391 * 24 * time.Hour), Granted: true}, nil)
+		store := treeOf(t, f.Dir)
+		_, err := openRole(clusterRef{Dir: dir, Meta: meta, Identity: kube.Writer, Consent: writerConsent(consentYes, true)}, purposeWrite)
+		want := `instance "atlas"'s writer on the certificate route was not opened at the role's keys: the role's anchor on this machine has expired, and a human paste renews it`
+		if err == nil || err.Error() != want || !errors.Is(err, errCredentialExpired) || kindOf(classified(err)) != kindCredentialExpired {
+			t.Errorf("the writer's open = %v; want credential_expired, %q", err, want)
+		}
+		if n := len(fake.Requests()); n != 0 {
+			t.Errorf("the writer's expired anchor sent %d requests", n)
+		}
+		sameTree(t, "the writer's expired anchor's open", store, treeOf(t, f.Dir))
+	})
 }
 
 // countedProvider registers f under a name of its own, and counts each
@@ -2225,8 +2264,10 @@ func TestReleaseAndStorageQuoteTheNameGivenForARecordItRefuses(t *testing.T) {
 // gate does not judge by it. The reader's own renewal interrupted is
 // refused in fixed words, credential_missing, by each gate and by openRole
 // (and so by ps), and is the instances entry's error, record_unreadable,
-// with nothing sent. The identity store is asked of the reader alone, and
-// the writer's staged directory is left as it was.
+// with nothing sent. The identity store is asked of the reader alone, but
+// for instances' stat of the writer's role (heldRoles, ADR 0024 M3b.12),
+// which holds an interrupted renewal as held and refuses nothing for it,
+// and the writer's staged directory is left as it was.
 func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
 	// interrupt stages role's directory as a commit that never finished.
 	interrupt := func(t *testing.T, f *certificateFixture, role string) {
@@ -2261,13 +2302,14 @@ func TestAWritersInterruptedRenewalBlocksNoReader(t *testing.T) {
 		return "", nil
 	}
 	// readerOnly fails t unless every call through the identity seam was
-	// for the reader's role, and there was one.
+	// for the reader's role, but a stat of the writer's role for a state
+	// (instances' heldRoles), and there was one.
 	readerOnly := func(t *testing.T, log *identityLog) {
 		t.Helper()
 		calls := log.Calls()
 		for _, c := range calls {
-			if c.Role != kube.Reader {
-				t.Errorf("the identity store was asked %+v; want the reader's role alone", c)
+			if c.Role != kube.Reader && (c.Op != "RoleState" || c.Purpose != purposeState) {
+				t.Errorf("the identity store was asked %+v; want the reader's role alone, and the writer's state", c)
 			}
 		}
 		if len(calls) == 0 {
@@ -2608,6 +2650,21 @@ func TestReaderGrantNamesNoCertificateReaderEmailInItsRefusals(t *testing.T) {
 			prefix: named + ` still cannot read instance "atlas"'s cluster after 8m0s: `,
 			suffix: "; its RBAC is applied and nothing was recorded. Check that the Cloud Shell script granted it roles/container.clusterViewer, " +
 				"then run 'farcast reader grant atlas' again"},
+		// ADR 0024 M3b.12 (F8): the same 403 in the API server's own words,
+		// as kubetest writes them for the account it authenticated, the
+		// reader's email among them: kube withholds it, so the refusal
+		// carries the cluster's words, the account withheld between them
+		// (and the checks below find no email in what it printed).
+		{name: "a 403 in the cluster's own words that outlasts the propagation", clock: true,
+			fail: func(s *kubetest.Server) {
+				for range 12 {
+					s.Fail(http.MethodGet, "/api/v1/namespaces", http.StatusForbidden, kube.Status{})
+				}
+			},
+			prefix: named + ` still cannot read instance "atlas"'s cluster after 8m0s: kube: GET /api/v1/namespaces: 403 Forbidden: ` +
+				`namespaces is forbidden: User "`,
+			suffix: `" cannot list resource "namespaces" in API group "" at the cluster scope; its RBAC is applied and nothing was recorded. ` +
+				"Check that the Cloud Shell script granted it roles/container.clusterViewer, then run 'farcast reader grant atlas' again"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, _, dir, _, f, _ := certificateReaderInstance(t, "atlas", config.RouteGoogleMadeKey, row.granted, []string{"farcast-system"}, row.opts...)

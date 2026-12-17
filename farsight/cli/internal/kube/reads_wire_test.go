@@ -609,8 +609,9 @@ func TestWarningsAreDistinctAndInOrder(t *testing.T) {
 
 // TestAPIErrorTellsANonStatus403FromRBAC: a 403 whose body is not a Status
 // (the DNS endpoint's IAM check answers Google's JSON error) is an APIError
-// with KubernetesStatus false; an RBAC refusal is a Status. Both unwrap to
-// tkube.ErrForbidden, and neither is retried or re-minted.
+// with KubernetesStatus false; an RBAC refusal is a Status, whose words name
+// the caller with its account withheld (ADR 0024 M3b.12, F8). Both unwrap
+// to tkube.ErrForbidden, and neither is retried or re-minted.
 func TestAPIErrorTellsANonStatus403FromRBAC(t *testing.T) {
 	s := kubetest.New(t)
 	c, _ := connect(t, s, "reader")
@@ -631,8 +632,10 @@ func TestAPIErrorTellsANonStatus403FromRBAC(t *testing.T) {
 
 	s.Fail(http.MethodGet, path, http.StatusForbidden, kube.Status{})
 	_, err = c.GetConfigMap(t.Context(), "web", "x")
-	if !errors.As(err, &ae) || !ae.KubernetesStatus || ae.Status.Reason != "Forbidden" || !strings.Contains(ae.Status.Message, "reader@kubetest.invalid") {
-		t.Errorf("RBAC 403 = %+v; want a Status naming the caller", ae)
+	if !errors.As(err, &ae) || !ae.KubernetesStatus || ae.Status.Reason != "Forbidden" ||
+		!strings.Contains(ae.Status.Message, `User "`+kube.MsgAccountWithheld+`" cannot get resource "configmaps"`) ||
+		strings.Contains(err.Error(), "reader@kubetest.invalid") {
+		t.Errorf("RBAC 403 = %+v; want a Status naming the caller, its account withheld", ae)
 	}
 	if n := len(requestsTo(s, http.MethodGet, path)); n != 2 {
 		t.Errorf("%d requests for two 403s, want 2", n)

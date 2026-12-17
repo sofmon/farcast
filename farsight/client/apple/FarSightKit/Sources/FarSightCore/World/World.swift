@@ -195,11 +195,21 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
     public var kind: Kind
     /// Written by the CLI; shown through `Display.message`.
     public var message: String
+    /// The reader's route the instance's record names, which says which
+    /// remedy is true (`ProblemText.remedy`). Set only on the problems of
+    /// the world document's six sections, by the world mapping, and there
+    /// `.unknown` where farcast refused the record's identity. Nil
+    /// everywhere else: the listing's problems, the record's, the figures'
+    /// and the read's, fixtures and the app's own. It takes part in
+    /// equality, so a problem the listing and a read both make about the
+    /// record stays one problem.
+    public var readerRoute: IdentityRoute?
 
-    public init(section: Section, kind: Kind, message: String) {
+    public init(section: Section, kind: Kind, message: String, readerRoute: IdentityRoute? = nil) {
         self.section = section
         self.kind = kind
         self.message = message
+        self.readerRoute = readerRoute
     }
 
     /// Which part failed: one of the world document's sections, the local
@@ -215,6 +225,9 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         case policy
         case network
         case seal
+        /// The instance's pool's providers, read at IAM's API on the
+        /// certificate route; skipped on every other route.
+        case identity
         case figures
         case unknown
     }
@@ -235,10 +248,17 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         case notCheckpointed
         case versionSkew
         /// No usable reader identity on this Mac: none recorded, uploaded or
-        /// granted, or its key missing.
+        /// granted, or its key missing; on the certificate route, no usable
+        /// reader keys or identity store on this Mac.
         case credentialMissing
-        /// Google's token endpoint refused to mint a token from the reader's key.
+        /// Google refused the reader's credential: its token endpoint
+        /// refused to mint a token from the reader's key, or, on the
+        /// certificate route, an STS exchange or an impersonation was
+        /// refused.
         case credentialRefused
+        /// An anchor on this Mac has ended: a human paste renews it, and
+        /// nothing was sent.
+        case credentialExpired
         /// farcast's process environment would have made it print a
         /// credential, so it sent nothing. The app's child environment never
         /// carries the variable that does this.
@@ -247,9 +267,9 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         /// no endpoint is recorded; nothing was sent.
         case endpointRefused
         case clusterUnreachable
-        /// The API server refused the reader's token.
+        /// The API server, or IAM's API, refused the reader's token.
         case unauthorized
-        /// The API server refused the reader this read.
+        /// The API server, or IAM's API, refused the reader this read.
         case forbidden
         case clusterRejected
         case documentUnreadable
@@ -270,6 +290,7 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .versionSkew: "version skew"
             case .credentialMissing: "credential missing"
             case .credentialRefused: "credential refused"
+            case .credentialExpired: "credential expired"
             case .unsafeEnvironment: "environment refused"
             case .endpointRefused: "endpoint refused"
             case .clusterUnreachable: "cluster unreachable"
@@ -886,6 +907,16 @@ public struct WorldAlert: Codable, Sendable, Equatable, Identifiable {
         case releaseIncomplete
         case hostsOmitted
         case drift
+        /// An anchor on this Mac ends within 45 days, by role.
+        case anchorExpiring
+        /// An anchor on this Mac has ended, by role.
+        case anchorExpired
+        /// The instance's pool trusts a provider this Mac does not know.
+        case unknownProvider
+        /// A role on a fallback route. Reserved: farcast raises it from
+        /// ADR 0024 M3b.14, where a fallback is chosen beside an open
+        /// certificate route.
+        case fallbackRoute
         case unknown
     }
 

@@ -76,6 +76,42 @@ struct CLIReaderTests {
         await refusesAll("after a listing that dropped the name")
     }
 
+    @Test("a pending name is never read, and nor is a name in both lists, by readWorld or terminalCommand; nothing runs")
+    func refusesPendingNames() async throws {
+        // Every listed instance answers, so only the listing's rule refuses.
+        let worlds: [String: Step] = Dictionary(uniqueKeysWithValues: ["atlas", "beacon", "comet", "delta", "ember"].map {
+            ($0, Step.result(Fixture.exited(0, (try? Vectors.data("world/healthy.json")) ?? Data())))
+        })
+        let executor = try Fixture.executor(instances: "instances/pending.json", worlds: worlds)
+        let reader = Fixture.reader(executor)
+        let listing = try await reader.listing()
+        #expect(listing.pending.map(\.name) == ["beacon", "comet", "delta", "ember"])
+        #expect(listing.readableNames == ["atlas"])
+        let before = executor.invocations.count
+        for name in ["beacon", "comet", "delta", "ember"] {
+            #expect(await awaitFailure { _ = try await reader.readWorld(name) }?.kind == .notFound, "\(name)")
+            #expect(await awaitFailure { _ = try await reader.terminalCommand(for: name) }?.kind == .notFound, "\(name)")
+        }
+        #expect(executor.invocations.count == before)
+        #expect(try await reader.readWorld("atlas").instances.count == 1)
+        #expect(try await reader.terminalCommand(for: "atlas").hasSuffix("'atlas'"))
+
+        // atlas both an instance and a pending install: a broken state,
+        // read under neither.
+        let both = try Fixture.executor(worlds: worlds)
+        both.answer(try Self.argv("instances"), with: .result(Fixture.exited(
+            0, try Vectors.data("instances/pending.json", replacing: #""name":"beacon""#, with: #""name":"atlas""#)
+        )))
+        let bothReader = Fixture.reader(both)
+        let twice = try await bothReader.listing()
+        #expect(twice.instances.map(\.name) == ["atlas"] && twice.pending.map(\.name).contains("atlas"))
+        #expect(twice.readableNames.isEmpty)
+        let count = both.invocations.count
+        #expect(await awaitFailure { _ = try await bothReader.readWorld("atlas") }?.kind == .notFound)
+        #expect(await awaitFailure { _ = try await bothReader.terminalCommand(for: "atlas") }?.kind == .notFound)
+        #expect(both.invocations.count == count)
+    }
+
     @Test("a build without its commit reads nothing, and runs nothing")
     func noCommitRunsNothing() async throws {
         let executor = try Fixture.executor()
@@ -119,7 +155,7 @@ struct CLIReaderTests {
 
     @Test("every way a run can end maps to a kind", arguments: [
         (ExecutionResult(outcome: .exited(0), stdout: Data("not json".utf8)), SectionProblem.Kind.internal, "farcast's world output is not a JSON object"),
-        (ExecutionResult(outcome: .exited(0), stdout: Data(#"{"schema":3}"#.utf8)), .versionSkew, "farcast wrote schema 3"),
+        (ExecutionResult(outcome: .exited(0), stdout: Data(#"{"schema":4}"#.utf8)), .versionSkew, "farcast wrote schema 4"),
         (ExecutionResult(outcome: .exited(2), stderr: Data("flag provided but not defined: -x\n".utf8)), .internal,
          "farcast refused the command line FarCast gave it (exit 2): flag provided but not defined: -x"),
         (ExecutionResult(outcome: .exited(3)), .internal, "farcast world atlas exited 3 and printed nothing"),

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -392,8 +393,11 @@ func drain(r io.Reader) { _, _ = io.Copy(io.Discard, io.LimitReader(r, drainLimi
 // only for a Status object (kind "Status"); any other body, such as the JSON
 // error of the DNS endpoint's IAM check, keeps the code and, from a Google
 // error, its message. The answer's code is the HTTP status, whatever the body
-// says. Every bearer in sent is withheld from the words it keeps
-// (withholdStatus).
+// says. Every bearer in sent, and every account, is withheld from the words it
+// keeps (withholdStatus), on every route, a key's credential or a federated
+// one: an RBAC refusal names the account the call ran as, the instance's
+// reader or writer, and no error farcast prints carries it (ADR 0024
+// M3b.12, F8).
 func readAPIError(ctx context.Context, cl call, resp *http.Response, sent []string) error {
 	body, err := readCapped(ctx, resp.Body, cl)
 	if err != nil {
@@ -424,25 +428,40 @@ func readAPIError(ctx context.Context, cl call, resp *http.Response, sent []stri
 // carried.
 const msgBearerWithheld = "(bearer withheld)"
 
+// msgAccountWithheld stands, in an answer's own words, for anything shaped
+// like an account (ADR 0024 M3b.12, F8).
+const msgAccountWithheld = "(account withheld)"
+
+// accountLike is anything shaped like an account, a person's or a service
+// account's, in either case: cli's emailLike class. An RBAC refusal names the
+// user the call ran as, which on GKE is the reader's or the writer's service
+// account email (…@<project>.iam.gserviceaccount.com), and a test cluster's
+// …@<name>.invalid is one too.
+var accountLike = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+
 // withheld is s with every non-empty bearer in sent replaced by
-// msgBearerWithheld. The API server's own words are kept (a Status's, a
-// Google error's message, a Warning's text), and a server, or a proxy before
-// it, that echoes the request's Authorization header into them would hand
-// the bearer back in an error or a warning. The words are compared after the
-// JSON string or quoted-string carrying them is decoded, so no escape hides
-// an exact echo. An echo the server altered is not found.
+// msgBearerWithheld, then every account by msgAccountWithheld. The API
+// server's own words are kept (a Status's, a Google error's message, a
+// Warning's text), and a server, or a proxy before it, that echoes the
+// request's Authorization header into them would hand the bearer back in an
+// error or a warning. The words are compared after the JSON string or
+// quoted-string carrying them is decoded, so no escape hides an exact echo.
+// An echo the server altered is not found. The bearers go first, so an
+// account's replacement never splits a bearer that holds one. Only an
+// account's own shape is withheld: the verb, the resource and the group a
+// refusal names are kept.
 func withheld(s string, sent []string) string {
 	for _, b := range sent {
 		if b != "" {
 			s = strings.ReplaceAll(s, b, msgBearerWithheld)
 		}
 	}
-	return s
+	return accountLike.ReplaceAllLiteralString(s, msgAccountWithheld)
 }
 
-// withholdStatus withholds every bearer in sent from each of st's words:
-// its status, message and reason, and its details' name, group, kind and
-// each cause's reason, message and field.
+// withholdStatus withholds every bearer in sent, and every account, from
+// each of st's words: its status, message and reason, and its details'
+// name, group, kind and each cause's reason, message and field.
 func withholdStatus(st *Status, sent []string) {
 	for _, s := range []*string{&st.Status.Status, &st.Message, &st.Reason} {
 		*s = withheld(*s, sent)
@@ -566,7 +585,8 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 }
 
 // noteWarnings keeps each distinct text of an answer's Warning headers, in
-// the order first seen, with every bearer in sent withheld from it.
+// the order first seen, with every bearer in sent, and every account,
+// withheld from it.
 func (c *Client) noteWarnings(h http.Header, sent []string) {
 	texts := parseWarnings(h.Values("Warning"))
 	if len(texts) == 0 {

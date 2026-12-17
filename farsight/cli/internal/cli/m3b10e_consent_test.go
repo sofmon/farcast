@@ -745,6 +745,9 @@ var installerKeyAllowed = []installerKeyRule{
 		"until M3b.14, whose install takes the certificate route: it records the operator's --credentials key"},
 	{watchKeyWritten, "farsight/cli/internal/rehearsal/layout.go:makeLayout", ""},
 	{watchCredentialsExist, "farsight/cli/internal/cli/identity.go:writerKeyHere", ""},
+	// ADR 0024 M3b.12: instances tells the roles this machine holds keys
+	// for by stats, credentials.yaml's among them (heldRoles).
+	{watchCredentialsExist, "farsight/cli/internal/cli/instances.go:installerKeyHere", ""},
 	{watchReaderKey, "farsight/cli/internal/cli/identity.go:uploadedReaderCredential", ""},
 	{watchReaderKey, "farsight/cli/internal/cli/readerinit.go:renderReaderScript", ""},
 }
@@ -894,8 +897,9 @@ func staleInstallerKeyRules(seen map[[2]string]bool) []installerKeyRule {
 // LoadInstanceCredentials, loadInstallerKey, InstanceCredentialsExist or
 // ServiceAccountKey to the sites installerKeyAllowed names: config's own
 // load, loadInstallerKey's call of it, the writer on the Google-made-key
-// route after consent (installerKeyCredential), writerKeyHere's stat, and
-// install's and the rehearsal's writes. Since M3b.11 the plan's and the
+// route after consent (installerKeyCredential), writerKeyHere's stat and,
+// since M3b.12, instances' (installerKeyHere), and install's and the
+// rehearsal's writes. Since M3b.11 the plan's and the
 // storage reads' role sources are the reader's, and read it nowhere; and
 // the scan holds LoadReaderKey, the read of reader.key, to the reader's
 // open on the uploaded-key route (uploadedReaderCredential) and reader

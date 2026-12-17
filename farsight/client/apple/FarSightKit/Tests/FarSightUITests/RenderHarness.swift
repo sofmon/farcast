@@ -45,7 +45,7 @@ struct RenderHarness {
         // vector holds it, since the CLI never writes one.
         let refusal = ReadFailure(
             kind: .versionSkew,
-            message: "farcast wrote schema 3 and this FarCast reads schema 2; build both from the same commit"
+            message: "farcast wrote schema 4 and this FarCast reads schema 3; build both from the same commit"
         )
         let refused = try await Self.feedWorld("atlas", read: .world(Self.vector("healthy")), then: .failure(refusal))
         // (2) No reader: spend, apps and policy not read, network read.

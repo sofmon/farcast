@@ -294,6 +294,10 @@ struct AlertBar: View {
         case .releaseIncomplete: "trash.slash.fill"
         case .hostsOmitted: "ellipsis.circle.fill"
         case .drift: "arrow.triangle.branch"
+        case .anchorExpiring: "calendar.badge.clock"
+        case .anchorExpired: "calendar.badge.exclamationmark"
+        case .unknownProvider: "person.crop.circle.badge.questionmark"
+        case .fallbackRoute: "key.horizontal"
         case .unknown: "exclamationmark.triangle.fill"
         }
     }

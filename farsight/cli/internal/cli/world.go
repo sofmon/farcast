@@ -34,17 +34,21 @@ const (
 	clusterReadTimeout   = 20 * time.Second
 	tunnelConnectTimeout = 15 * time.Second
 	sealReadTimeout      = 10 * time.Second
+	// identityReadTimeout is the identity section's own deadline (ADR 0024
+	// M3b.12): IAM's API, read beside the cluster under the same ceiling.
+	identityReadTimeout = 20 * time.Second
 )
 
 // worldTimeouts are the deadlines one read runs under. They are fields rather
 // than the constants alone so a test can make a silent control plane cost
 // milliseconds instead of the seconds it costs an operator.
 type worldTimeouts struct {
-	ceiling, cluster, connect, seal time.Duration
+	ceiling, cluster, connect, seal, identity time.Duration
 }
 
 var defaultWorldTimeouts = worldTimeouts{
 	ceiling: worldCeiling, cluster: clusterReadTimeout, connect: tunnelConnectTimeout, seal: sealReadTimeout,
+	identity: identityReadTimeout,
 }
 
 // worldCluster is the slice of the cluster client the read needs: workloads,
@@ -104,9 +108,10 @@ attention. It is the document the FarCast app's map draws, and it changes
 nothing in the cloud or the cluster (on the certificate route it may renew
 the reader's leaf on this machine, below).
 
-It reads in five sections — spend, apps, policy, network, seal — each on its
-own. A section that cannot be read says why, with a kind, and the rest still
-come back; what it would have told is marked unknown, never left out.
+It reads in six sections — spend, apps, policy, network, seal, identity —
+each on its own. A section that cannot be read says why, with a kind, and the
+rest still come back; what it would have told is marked unknown, never left
+out.
 
 The cluster reads run in-process as the instance's own read-only service
 account ('farcast reader'), and never without a reader that 'farcast reader
@@ -122,6 +127,14 @@ address and the time; opening the reader's keys may renew its leaf in this
 machine's identity store (identity/reader/), which changes nothing in the
 cloud or the cluster. Each read then reaches the provider's API server,
 which may log who, when and from where (ADR 0019).
+
+On the certificate route the identity section lists the instance's pool's
+providers at IAM's API (iam.googleapis.com) as the reader, impersonating it
+once more for that read, which tells Google that the reader read its pool's
+providers, when and from where. It reports how many of them this machine
+knows and how many it does not, never an ID, and an unknown one is an alert.
+On any other route it is skipped and sends nothing. The document also marks
+the route of each role and how near this machine's anchors are to their end.
 
 The network and seal reads ride one FatLine tunnel. The provider sees its
 source address, timing, sizes and the server name that names the instance —
@@ -171,6 +184,9 @@ func (c *worldCommand) ensureDefaults() {
 	if c.timeouts == (worldTimeouts{}) {
 		c.timeouts = defaultWorldTimeouts
 	}
+	if c.timeouts.identity == 0 {
+		c.timeouts.identity = identityReadTimeout
+	}
 }
 
 func (c *worldCommand) Run(ctx context.Context, env *Env, args []string) error {
@@ -187,6 +203,7 @@ func (c *worldCommand) Run(ctx context.Context, env *Env, args []string) error {
 		return err
 	}
 	g := &gatherer{name: name, meta: meta, timeouts: c.timeouts, paths: localPaths(env.ConfigDir, c.environ())}
+	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}
 	// The cluster is read as the instance's reader, and only as it (ADR 0023
 	// M2.4). A record that names another instance, or a reader that cannot
 	// read, is no refusal of the whole command: the cluster sections carry
@@ -199,32 +216,41 @@ func (c *worldCommand) Run(ctx context.Context, env *Env, args []string) error {
 	// (spend).
 	if err := recordNamed(meta, name); err != nil {
 		g.refused(err)
-	} else if cl, err := c.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Reader, Warn: env.Err}); err != nil {
+	} else if cl, err := c.newCluster(ref); err != nil {
 		g.refused(err)
 	} else {
 		g.cl = cl
 	}
 
-	// The cluster and the tunnel are read side by side. Neither waits on the
-	// other, so a control plane that does not answer cannot spend the
-	// tunnel's share of the ceiling, nor a carrier that does not answer the
-	// cluster's: each section is read on its own.
+	// The cluster, the tunnel and the identity section are read side by
+	// side. None waits on another, so a control plane that does not answer
+	// cannot spend the tunnel's share of the ceiling, nor a carrier or IAM's
+	// API that does not answer the cluster's: each section is read on its
+	// own. The identity section is handed the cluster open's refusal and
+	// this machine's paths before any read starts, and touches nothing of
+	// the gatherer, whose reads write g.fatal later (ADR 0024 M3b.12).
 	var (
-		network networkInput
-		seal    sealInput
-		wg      sync.WaitGroup
+		network  networkInput
+		seal     sealInput
+		identity identityInput
+		wg       sync.WaitGroup
 	)
-	wg.Add(1)
+	opened, paths := g.fatal, g.paths
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		network, seal = c.throughTunnel(ctx, env, name, meta)
+	}()
+	go func() {
+		defer wg.Done()
+		identity = readIdentity(ctx, name, ref, opened, paths, c.timeouts.identity)
 	}()
 	in := worldInputs{Stamp: c.stamp(), Name: name, Meta: meta}
 	in.Apps = g.apps(ctx, meta)
 	in.Spend = g.spend(ctx, name, meta)
 	in.Policy = g.policy(ctx)
 	wg.Wait()
-	in.Network, in.Seal = network, seal
+	in.Network, in.Seal, in.Identity = network, seal, identity
 	in.Now = c.now()
 	return env.Printer.Print(buildWorld(in))
 }
@@ -346,7 +372,7 @@ type gatherer struct {
 // cluster cannot be reached. forbidden is not among them: RBAC is per object,
 // so one refusal says nothing of the next read.
 var worldFatal = map[string]bool{
-	kindCredentialMissing: true, kindCredentialRefused: true, kindUnsafeEnvironment: true,
+	kindCredentialMissing: true, kindCredentialRefused: true, kindCredentialExpired: true, kindUnsafeEnvironment: true,
 	kindEndpointRefused: true, kindUnauthorized: true, kindClusterUnreachable: true,
 }
 

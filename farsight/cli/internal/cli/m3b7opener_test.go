@@ -389,7 +389,7 @@ func TestOpenRoleOnEachRoute(t *testing.T) {
 				if err.Error() != want {
 					t.Errorf("refused\n got %q\nwant %q", printable(err.Error()), want)
 				}
-				if !errors.Is(err, errCredentialMissing) || errors.Is(err, errCredentialRefused) || kindOf(classified(err)) != kindCredentialMissing {
+				if !errors.Is(err, errCredentialMissing) || errors.Is(err, errCredentialExpired) || kindOf(classified(err)) != kindCredentialMissing {
 					t.Errorf("refused as kind %s; want credential_missing alone", kindOf(classified(err)))
 				}
 				if holdsSecretShape(err.Error(), dir.Path()) {
@@ -550,7 +550,7 @@ func TestOpenRoleNamesTheGrantRemedyByTheWritersRoute(t *testing.T) {
 		if err.Error() != want {
 			t.Errorf("refused\n got %q\nwant %q", printable(err.Error()), want)
 		}
-		if !errors.Is(err, errCredentialMissing) || errors.Is(err, errCredentialRefused) || kindOf(classified(err)) != kindCredentialMissing {
+		if !errors.Is(err, errCredentialMissing) || errors.Is(err, errCredentialExpired) || kindOf(classified(err)) != kindCredentialMissing {
 			t.Errorf("refused as kind %s; want credential_missing alone", kindOf(classified(err)))
 		}
 		if holdsSecretShape(err.Error(), append([]string{dir.Path()}, secrets...)...) {
@@ -684,7 +684,7 @@ func TestOpenRoleChecksTheRecordBeforeTheCache(t *testing.T) {
 // Each way this machine's identity store can fail the reader's open is a
 // refusal in fixed words naming the instance, the role and the step, never
 // devicekey's or config's text, which names an absolute path; it wraps one
-// sentinel of cli's (credential_missing, or credential_refused for an
+// sentinel of cli's (credential_missing, or credential_expired for an
 // expired anchor) and not the store's own, sends nothing, leaves nothing in
 // the cache and changes nothing in the store. Each row is a real store on
 // disk, through openCluster as a read command opens it.
@@ -779,7 +779,7 @@ func TestOpenRoleRefusesAStoreInFixedWords(t *testing.T) {
 				stepFailed(t, "os.Chmod", err)
 			}
 		}, true, stepKeys, wordsPermission, errCredentialMissing, []error{fs.ErrPermission}},
-		{"an expired anchor", 391 * day, nil, false, stepKeys, wordsExpired, errCredentialRefused, []error{devicekey.ErrAnchorExpired}},
+		{"an expired anchor", 391 * day, nil, false, stepKeys, wordsExpired, errCredentialExpired, []error{devicekey.ErrAnchorExpired}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, fake, dir, meta, f, log := certInstanceAt(t, "atlas", testRoutes{Now: time.Now().Add(-row.enrolled), Granted: true}, nil)
@@ -851,8 +851,8 @@ func TestOpenRoleRefusesAStoreInFixedWords(t *testing.T) {
 				t.Errorf("the refusal (kind %s) does not match its sentinel", kindOf(classified(err)))
 			}
 			wantKind := kindCredentialMissing
-			if row.sentinel == errCredentialRefused {
-				wantKind = kindCredentialRefused
+			if row.sentinel == errCredentialExpired {
+				wantKind = kindCredentialExpired
 				if errors.Is(err, errCredentialMissing) {
 					t.Error("an expired anchor also matches errCredentialMissing")
 				}
@@ -977,7 +977,7 @@ func TestIdentityStoreRefusedMapsEveryError(t *testing.T) {
 		sentinel error // nil: kind internal
 		words    string
 	}{
-		{"an expired anchor", fmt.Errorf("devicekey: %s: %w", abs, devicekey.ErrAnchorExpired), errCredentialRefused,
+		{"an expired anchor", fmt.Errorf("devicekey: %s: %w", abs, devicekey.ErrAnchorExpired), errCredentialExpired,
 			"the role's anchor on this machine has expired, and a human paste renews it"},
 		{"no role", fmt.Errorf("devicekey: %s: %w", abs, devicekey.ErrNoRole), errCredentialMissing,
 			"this machine holds no keys for the role"},
@@ -1013,7 +1013,7 @@ func TestIdentityStoreRefusedMapsEveryError(t *testing.T) {
 			if errors.Is(err, row.err) || errors.Unwrap(row.err) != nil && errors.Is(err, errors.Unwrap(row.err)) {
 				t.Error("the refusal wraps the error it was made from")
 			}
-			for _, s := range []error{errCredentialMissing, errCredentialRefused} {
+			for _, s := range []error{errCredentialMissing, errCredentialExpired} {
 				if errors.Is(err, s) != (s == row.sentinel) {
 					t.Errorf("matches %v: %v; want only %v", s, errors.Is(err, s), row.sentinel)
 				}
@@ -1022,8 +1022,8 @@ func TestIdentityStoreRefusedMapsEveryError(t *testing.T) {
 			switch row.sentinel {
 			case errCredentialMissing:
 				wantKind = kindCredentialMissing
-			case errCredentialRefused:
-				wantKind = kindCredentialRefused
+			case errCredentialExpired:
+				wantKind = kindCredentialExpired
 			}
 			if got := kindOf(classified(err)); got != wantKind {
 				t.Errorf("kind %s; want %s", got, wantKind)
@@ -1098,7 +1098,7 @@ func TestOpenRoleNamesTheStepAndPassesKubesRefusals(t *testing.T) {
 		{"the keys' open", loopback, func(string, kube.Identity, rolePurpose) (identityStore, error) {
 			return m3b7Store{openErr: fmt.Errorf("devicekey: %s: %w", abs, devicekey.ErrAnchorExpired), opened: &opened}, nil
 		}, `instance "atlas"'s reader on the certificate route was not opened at the role's keys: the role's anchor on this machine has expired, and a human paste renews it; nothing was sent`,
-			kindCredentialRefused, errCredentialRefused},
+			kindCredentialExpired, errCredentialExpired},
 		{"an environment kube refuses", func() (*kube.Federation, error) {
 			return nil, errUnsafeHere
 		}, func(string, kube.Identity, rolePurpose) (identityStore, error) {

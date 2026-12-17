@@ -245,6 +245,10 @@ type worldVector struct {
 }
 
 func worldVectors() []worldVector {
+	return append(baseWorldVectors(), certificateVectors()...)
+}
+
+func baseWorldVectors() []worldVector {
 	return []worldVector{
 		{"healthy", healthyInputs},
 		{"never_connected", func(t *testing.T) worldInputs {

@@ -34,12 +34,19 @@ Usage: farcast instances
 List every instance this machine holds, from each one's local record alone:
 its status, region, cost limit, which of FarCast's components the record says
 were deployed, how many keepers are enrolled, whether a reader identity is
-recorded and how far it is set up ('farcast reader'). It opens no credential,
-no kubeconfig, no CA key, no reader key and no keyring, and touches no network:
-whether the reader's key is on this machine is told from the file's presence
-alone, or, for a reader on the certificate route, from the identity store's
-directories, by a stat. A record that names no identity route, which a
-farcast before M3b.7 wrote, is listed with its error.`)
+recorded and how far it is set up ('farcast reader'), and its identity: the
+route each role is on, the roles this machine holds keys for, and how near
+its anchor is to its end (ok, expiring within 45 days, expired, or none where
+no role is on the certificate route). It also lists the pending installs and
+device adds on this machine, with their state and age, stale after 7 days,
+from each one's pending.yaml, never the keys beside it.
+
+It opens no credential, no kubeconfig, no CA key, no reader key, no
+device key and no keyring, and touches no network: whether a role's keys are
+on this machine is told by stats alone, of the identity store's role
+directories on the certificate route, of reader.key for an uploaded reader
+key, and of credentials.yaml for the installer's key. A record that names no
+identity route, which a farcast before M3b.7 wrote, is listed with its error.`)
 }
 
 // msgPinGCloudRetired is what 'instances pin-gcloud' says since ADR 0023 M2
@@ -72,17 +79,28 @@ func (c *instancesCommand) Run(_ context.Context, env *Env, args []string) error
 	if err != nil {
 		return fmt.Errorf("list the instances on this machine: %w", err)
 	}
-	res := instancesResult{Schema: worldSchema, GeneratedAt: wireTime(c.now().UTC().Truncate(time.Second)), FarCast: c.stamp(),
-		Instances: make([]instanceEntry, 0, len(names))}
+	// A pending store config refuses, a symbolic link in pending/ among
+	// it, fails the command as a refused instances directory does: no kind
+	// of its own, so internal (ADR 0024 M3b.12, C5).
+	pending, err := env.ConfigDir.ListPending()
+	if err != nil {
+		return fmt.Errorf("list the pending installs on this machine: %w", err)
+	}
+	now := c.now()
+	res := instancesResult{Schema: worldSchema, GeneratedAt: wireTime(now.UTC().Truncate(time.Second)), FarCast: c.stamp(),
+		Instances: make([]instanceEntry, 0, len(names)), Pending: make([]pendingEntry, 0, len(pending))}
 	for _, name := range names {
-		res.Instances = append(res.Instances, instanceEntryOf(env.ConfigDir, name))
+		res.Instances = append(res.Instances, instanceEntryOf(env.ConfigDir, name, now))
+	}
+	for _, name := range pending {
+		res.Pending = append(res.Pending, pendingEntryOf(env.ConfigDir, name, now))
 	}
 	return env.Printer.Print(res)
 }
 
 // instanceEntryOf is one instance as its record states it, or why the
-// record could not be read.
-func instanceEntryOf(dir config.Dir, name string) instanceEntry {
+// record could not be read. now grades its anchor.
+func instanceEntryOf(dir config.Dir, name string, now time.Time) instanceEntry {
 	meta, err := dir.LoadInstanceMetadata(name)
 	if err != nil {
 		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: recordError(name, err).Error()}}
@@ -95,9 +113,18 @@ func instanceEntryOf(dir config.Dir, name string) instanceEntry {
 	if err := checkRecordIdentity(name, meta); err != nil {
 		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindCredentialMissing, Message: err.Error()}}
 	}
-	reader, err := readerStateOf(dir, name, meta)
+	// The roles this machine holds keys for, by stats alone (ADR 0024
+	// M3b.12), and on the certificate route the reader's state from the
+	// same open of the identity store; on any other route the reader's
+	// state is readerStateOf's. Either failure is the entry's.
+	held, reader, err := heldRoles(dir, name, meta)
 	if err != nil {
 		return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: err.Error()}}
+	}
+	if routeOf(meta, config.RoleReader) != config.RouteCertificate {
+		if reader, err = readerStateOf(dir, name, meta); err != nil {
+			return instanceEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: err.Error()}}
+		}
 	}
 	e := instanceEntry{
 		Name: name, Provider: meta.Provider, Region: meta.Region, Status: meta.Status,
@@ -110,7 +137,8 @@ func instanceEntryOf(dir config.Dir, name string) instanceEntry {
 			Kernel:    meta.Kernel != nil && meta.Kernel.Deployed,
 			Keyholder: meta.Keyholder != nil && meta.Keyholder.Deployed,
 		},
-		Reader: reader,
+		Reader:   reader,
+		Identity: &identityEntry{Routes: routesOf(meta), Roles: held, Anchor: anchorGrade(meta, now)},
 	}
 	for _, k := range meta.Keepers {
 		if !k.Revoked {
@@ -155,14 +183,9 @@ func readerStateOf(dir config.Dir, name string, meta *config.InstanceMetadata) (
 	if meta.Reader == nil {
 		return readerNone, nil
 	}
-	exists, err := dir.ReaderKeyExists(name)
+	exists, err := readerKeyHere(dir, name)
 	if err != nil {
-		// The stat's own words, without the absolute path they carry.
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
-		return "", fmt.Errorf("%s could not be checked: %v", filepath.Join("instances", name, "reader.key"), err)
+		return "", err
 	}
 	switch {
 	case !exists:
@@ -175,14 +198,124 @@ func readerStateOf(dir config.Dir, name string, meta *config.InstanceMetadata) (
 	return readerGranted, nil
 }
 
-// instancesResult is 'farcast instances -o json', schema 2. Project ids,
-// cluster names, endpoints, addresses and the reader's account itself are
-// never in it.
+// readerKeyHere reports whether instance name's reader.key is on this
+// machine, told by a stat and never by opening it. A key file whose
+// presence cannot be told is an error naming it relative to the config
+// directory, with the stat's own words and not the absolute path they carry.
+func readerKeyHere(dir config.Dir, name string) (bool, error) {
+	exists, err := dir.ReaderKeyExists(name)
+	if err != nil {
+		return false, statRefused(name, "reader.key", err)
+	}
+	return exists, nil
+}
+
+// installerKeyHere reports whether instance name's credentials.yaml, the
+// installer's key, is on this machine, told by a stat and never by opening
+// it, worded as readerKeyHere words its own.
+func installerKeyHere(dir config.Dir, name string) (bool, error) {
+	exists, err := dir.InstanceCredentialsExist(name)
+	if err != nil {
+		return false, statRefused(name, "credentials.yaml", err)
+	}
+	return exists, nil
+}
+
+// statRefused is a stat of instance name's file that failed for another
+// reason than its absence: the file relative to the config directory, and
+// the stat's own words without the absolute path they carry.
+func statRefused(name, file string, err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return fmt.Errorf("%s could not be checked: %v", filepath.Join("instances", name, file), err)
+}
+
+// pendingStaleAfter is how long a pending install or device add waits
+// before 'instances' marks it stale and the router warns of it (ADR 0024
+// M3b.12, R18b).
+const pendingStaleAfter = 7 * 24 * time.Hour
+
+// pendingStale reports whether a pending entry made at created is stale at
+// now: at or past pendingStaleAfter.
+func pendingStale(created, now time.Time) bool {
+	return !now.Before(created.Add(pendingStaleAfter))
+}
+
+// pendingEntryOf is one pending install or device add as its pending.yaml
+// states it, or why it could not be read (pendingError): its kind and
+// state, config's words, when it began, to the second, and whether it is
+// stale at now. It never says the entry's project, region, cost limit,
+// drawn IDs, route or project number, and never looks under its identity/.
+func pendingEntryOf(dir config.Dir, name string, now time.Time) pendingEntry {
+	p, err := dir.LoadPending(name)
+	if err != nil {
+		return pendingEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: pendingError(name, err).Error()}}
+	}
+	return pendingEntry{
+		Name: name, Kind: string(p.Kind), State: string(p.State),
+		Since: wireTime(p.CreatedAt.UTC().Truncate(time.Second)), Stale: pendingStale(p.CreatedAt, now),
+	}
+}
+
+// pendingError is why a pending entry's pending.yaml could not be read,
+// recordError's rule for pending/<name>/pending.yaml: a file error by its
+// system error alone; a file that does not parse by the kind of fault and
+// its line (config.ParseFault), never the parser's words, which can quote
+// the file's lines and so its project and its drawn IDs; a record config
+// refuses, or an unsafe path, in config's own words, which name a field or
+// a relative path and never a value; anything else as not parsed.
+func pendingError(name string, err error) error {
+	rel := filepath.Join("pending", name, "pending.yaml")
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s could not be read: %v", rel, pe.Err)
+	}
+	if fault, ok := config.ParseFault(err); ok {
+		return fmt.Errorf("%s could not be parsed: %s", rel, fault)
+	}
+	if errors.Is(err, config.ErrPendingRecord) || errors.Is(err, config.ErrUnsafePath) {
+		return err
+	}
+	return fmt.Errorf("%s could not be parsed", rel)
+}
+
+// instancesResult is 'farcast instances -o json', schema 3 (ADR 0024
+// M3b.12): each instance with its identity, and the pending installs and
+// device adds. Project ids, project numbers, cluster names, endpoints,
+// addresses, drawn IDs and the reader's account itself are never in it.
 type instancesResult struct {
 	Schema      int             `json:"schema"`
 	GeneratedAt wireTime        `json:"generated_at"`
 	FarCast     buildStamp      `json:"farcast"`
 	Instances   []instanceEntry `json:"instances"`
+	Pending     []pendingEntry  `json:"pending"`
+}
+
+// pendingEntry is one pending install or device add: its name, kind, state,
+// when it began and whether it is stale; or its name and why its record
+// could not be read.
+type pendingEntry struct {
+	Name  string          `json:"name"`
+	Kind  string          `json:"kind"`
+	State string          `json:"state"`
+	Since wireTime        `json:"since"`
+	Stale bool            `json:"stale"`
+	Error *sectionProblem `json:"error,omitempty"`
+}
+
+// MarshalJSON keeps an unreadable entry to its name and its error, as
+// instanceEntry's does.
+func (e pendingEntry) MarshalJSON() ([]byte, error) {
+	type plain pendingEntry
+	if e.Error != nil {
+		return marshalJSON(struct {
+			Name  string          `json:"name"`
+			Error *sectionProblem `json:"error"`
+		}{e.Name, e.Error})
+	}
+	return marshalJSON(plain(e))
 }
 
 type instanceEntry struct {
@@ -195,6 +328,7 @@ type instanceEntry struct {
 	Components   *componentsEntry `json:"components,omitempty"`
 	Keepers      int              `json:"keepers"`
 	Reader       string           `json:"reader"`
+	Identity     *identityEntry   `json:"identity,omitempty"`
 	Error        *sectionProblem  `json:"error,omitempty"`
 }
 
@@ -226,10 +360,41 @@ type componentsEntry struct {
 }
 
 func (r instancesResult) Human(w io.Writer) error {
-	if len(r.Instances) == 0 {
+	if len(r.Instances) == 0 && len(r.Pending) == 0 {
 		fprintln(w, "No instances on this machine. 'farcast install' provisions one.")
 		return nil
 	}
+	if len(r.Instances) == 0 {
+		fprintln(w, "No instances on this machine yet.")
+	} else {
+		r.humanInstances(w)
+	}
+	if len(r.Pending) == 0 {
+		return nil
+	}
+	fprintln(w, "\nPending installs and device adds (not yet instances):")
+	fprintf(w, "%-18s %-12s %-22s %s\n", "NAME", "KIND", "STATE", "SINCE")
+	for _, p := range r.Pending {
+		if p.Error != nil {
+			fprintf(w, "%-18s %s: %s\n", terminalText(p.Name), p.Error.Kind, terminalText(p.Error.Message))
+			continue
+		}
+		since := time.Time(p.Since).UTC()
+		age := int(time.Time(r.GeneratedAt).Sub(since) / (24 * time.Hour))
+		line := fmt.Sprintf("%s (%s)", since.Format("2006-01-02"), plural(max(age, 0), "day", "days"))
+		if p.Stale {
+			line += " · stale"
+		}
+		fprintf(w, "%-18s %-12s %-22s %s\n", terminalText(p.Name), terminalText(strings.ReplaceAll(p.Kind, "_", " ")),
+			terminalText(strings.ReplaceAll(p.State, "_", " ")), line)
+	}
+	return nil
+}
+
+// humanInstances is the instances' table: one row each, an unreadable one
+// as its kind and message, and the reader's cell followed by its anchor's
+// grade where it is expiring or expired.
+func (r instancesResult) humanInstances(w io.Writer) {
 	yes := func(b bool) string {
 		if b {
 			return "yes"
@@ -244,10 +409,13 @@ func (r instancesResult) Human(w io.Writer) error {
 			continue
 		}
 		limit := fmt.Sprintf("%s %.0f/%s", e.CostLimit.Currency, float64(e.CostLimit.Cents)/100, e.CostLimit.Period)
+		reader := strings.ReplaceAll(e.Reader, "_", " ")
+		if e.Identity != nil && (e.Identity.Anchor == anchorExpiring || e.Identity.Anchor == anchorExpired) {
+			reader += " · anchor " + e.Identity.Anchor
+		}
 		fprintf(w, "%-18s %-12s %-16s %-18s %-8s %-8s %-8s %-8d %s\n",
 			terminalText(e.Name), terminalText(e.Status), terminalText(e.Region), terminalText(limit),
 			yes(e.Components.FatLine), yes(e.Components.Kernel), yes(e.Components.Keyholder), e.Keepers,
-			strings.ReplaceAll(e.Reader, "_", " "))
+			reader)
 	}
-	return nil
 }

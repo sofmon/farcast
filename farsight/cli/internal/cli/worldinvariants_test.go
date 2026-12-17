@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ import (
 var arrayKeys = map[string]bool{
 	"groups": true, "hosts": true, "lines": true, "devices": true, "alerts": true, "apps": true,
 	"ports": true, "components": true, "seen_as": true, "not_metered": true, "caveats": true, "instances": true,
-	"levers": true,
+	"levers": true, "pending": true, "roles": true,
 }
 
 func walkJSON(t *testing.T, path string, v any, visit func(path, key string, v any)) {
@@ -38,15 +40,37 @@ func walkJSON(t *testing.T, path string, v any, visit func(path, key string, v a
 var rfc3339Seconds = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
 
 func TestEveryVectorKeepsTheWireRules(t *testing.T) {
+	type vec struct {
+		name string
+		raw  func(t *testing.T) []byte
+	}
+	var vecs []vec
 	for _, v := range worldVectors() {
+		vecs = append(vecs, vec{v.name, func(t *testing.T) []byte { return vectorBytes(t, buildWorld(v.inputs(t))) }})
+	}
+	// ADR 0024 M3b.12: the instances vectors keep them too.
+	for _, name := range []string{"empty", "unreadable", "pending", "certificate"} {
+		vecs = append(vecs, vec{"instances " + name, func(t *testing.T) []byte {
+			raw, err := os.ReadFile(filepath.Join("testdata", "instances", name+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}})
+	}
+	never := []string{"proj-atlas", "203.0.113.7", "gke-1a2b3c", "farcast-atlas-5f3a9c21", "operator@example.org", "planned",
+		strconv.FormatInt(fixtureProjectNumber, 10)}
+	for _, v := range vecs {
 		t.Run(v.name, func(t *testing.T) {
-			raw := vectorBytes(t, buildWorld(v.inputs(t)))
+			raw := v.raw(t)
 			var doc map[string]any
 			if err := json.Unmarshal(raw, &doc); err != nil {
 				t.Fatal(err)
 			}
 			walkJSON(t, "", doc, func(path, key string, val any) {
-				if arrayKeys[key] && path != ".sections" {
+				// An instances entry's components is the record's object
+				// of what was deployed, not world's list.
+				if arrayKeys[key] && path != ".sections" && (path != ".instances[]" || key != "components") {
 					if _, ok := val.([]any); !ok {
 						t.Errorf("%s.%s is %v, not an array", path, key, val)
 					}
@@ -69,9 +93,9 @@ func TestEveryVectorKeepsTheWireRules(t *testing.T) {
 					t.Errorf("%s carries %q", path, key)
 				}
 			})
-			for _, never := range []string{"proj-atlas", "203.0.113.7", "gke-1a2b3c", "farcast-atlas-5f3a9c21", "operator@example.org", "planned"} {
+			for _, never := range append(never, vecCertSecrets(t)...) {
 				if strings.Contains(string(raw), never) {
-					t.Errorf("the document carries %q", never)
+					t.Errorf("the document carries %q", printable(never))
 				}
 			}
 		})

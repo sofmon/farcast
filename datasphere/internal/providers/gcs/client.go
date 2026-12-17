@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
 	"time"
 
 	"cloud.google.com/go/auth"
@@ -311,12 +312,23 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // apiError is a failed Google API call. It carries the status so callers can
 // treat "already exists" and "not found" as success, and the service's message
 // so an operator sees why a call failed — but never the request, which names
-// the project and the credential's audience.
+// the project and the credential's audience, and never an account the
+// message names (parseAPIError).
 type apiError struct {
 	Code    int    // HTTP status
 	Status  string // canonical status, e.g. NOT_FOUND
 	Message string
 }
+
+// msgAccountWithheld stands, in Google's message, for anything shaped like an
+// account (ADR 0024 M3b.12, F8).
+const msgAccountWithheld = "(account withheld)"
+
+// accountLike is anything shaped like an account, a person's or a service
+// account's, in either case (farsight's cli and kube withhold the same
+// shape). A refusal at Cloud Storage may name the caller, the instance's
+// reader or writer, by its email.
+var accountLike = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 
 func (e *apiError) Error() string {
 	switch {
@@ -331,7 +343,10 @@ func (e *apiError) Error() string {
 
 // parseAPIError builds an apiError from a non-2xx response, falling back to
 // the HTTP status when the body is not the JSON error envelope (a proxy or a
-// captive portal answering instead of the API).
+// captive portal answering instead of the API). Every account in the
+// message is withheld before it is kept, so no error carries one, whoever
+// the caller (ADR 0024 M3b.12, F8); the permission and resource words are
+// kept.
 func parseAPIError(status int, body []byte) error {
 	out := &apiError{Code: status}
 	var envelope struct {
@@ -342,7 +357,7 @@ func parseAPIError(status int, body []byte) error {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &envelope); err == nil {
-		out.Message = envelope.Error.Message
+		out.Message = accountLike.ReplaceAllLiteralString(envelope.Error.Message, msgAccountWithheld)
 		out.Status = envelope.Error.Status
 		if envelope.Error.Code != 0 {
 			out.Code = envelope.Error.Code

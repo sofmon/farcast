@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
@@ -98,6 +99,11 @@ func hardenEnvironment() error {
 // answer the refusal without GODEBUG. Its default is the real one, in the
 // tests too.
 var unsafeEnvironment = kube.UnsafeEnvironment
+
+// routerNow is the router's clock, which grades the warnings it prints
+// before a command runs (routerWarnings, ADR 0024 M3b.12): a seam its tests
+// set.
+var routerNow = time.Now
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	reg := defaultRegistry()
@@ -205,6 +211,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		Log:       logger,
 		Argv:      append([]string(nil), args[1:]...),
 		Flags:     cfs,
+	}
+
+	// What this machine holds that needs a human (ADR 0024 M3b.12): a
+	// pending install or device add left 7 days or more, and an anchor
+	// within 45 days of its end or past it. Every command says it, in both
+	// output modes, on stderr alone and before it runs, so stdout is the
+	// command's own and the warning comes before any question.
+	for _, line := range routerWarnings(dir, routerNow()) {
+		fprintf(stderr, "warning: %s\n", line)
 	}
 
 	err = cmd.Run(ctx, env, cmdArgs)

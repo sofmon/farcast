@@ -573,9 +573,9 @@ const (
 // M3b.8, S10d): the writer's route as the instance's record names it, a
 // config.Route word ("certificate", "google_made_key", and so on, "none" for
 // a record that names no writer). It names the writer alone, since the
-// consent a plan gives is to the writer; the reader's route is in the
-// read documents from M3b.12. A record edited to another route changes the
-// digest.
+// consent a plan gives is to the writer; the reader's route is in the read
+// documents, 'instances' and 'world', as identity.routes.reader (since ADR
+// 0024 M3b.12). A record edited to another route changes the digest.
 type IdentityRouteFact struct {
 	Type   string `json:"type"`
 	Writer string `json:"writer"`

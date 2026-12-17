@@ -179,6 +179,8 @@ type worldDoc struct {
 			FatLineReplicas *int    `json:"fatline_replicas"`
 		} `json:"network"`
 		Caveats []string `json:"caveats"`
+		// Identity is the instance's identity object, as world wrote it.
+		Identity json.RawMessage `json:"identity"`
 	} `json:"instance"`
 	Groups []struct {
 		Namespace string `json:"namespace"`
@@ -282,6 +284,38 @@ func (d worldDoc) sections(t *testing.T, scenario, want string, names ...string)
 	}
 }
 
+// The rehearsal's record keeps the reader on uploaded_key and the writer on
+// google_made_key (ADR 0024 M3b.12's F5), so world names those routes, grades
+// no anchor and reads no provider, and instances holds both keys' roles.
+const (
+	rehearsalWorldIdentity     = `{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"anchor":"none","providers":{"read":false}}`
+	rehearsalInstancesIdentity = `{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"roles":["reader","writer"],"anchor":"none"}`
+)
+
+// identitySkipped checks that world skipped the identity section as it does
+// on a record whose reader is not on the certificate route: nothing opened,
+// nothing sent.
+func (d worldDoc) identitySkipped(t *testing.T, scenario string) {
+	t.Helper()
+	if s, ok := d.Sections["identity"]; !ok || s.Read || s.Error != nil || s.Skipped != "not_federated" {
+		t.Errorf("%s: section identity is %s (skipped %q), want skipped not_federated (%s)",
+			scenario, d.sectionKind("identity"), s.Skipped, d.sectionMessage("identity"))
+	}
+}
+
+// compactJSON is raw without insignificant space, "" for nothing.
+func compactJSON(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 {
+		return ""
+	}
+	var b bytes.Buffer
+	if err := json.Compact(&b, raw); err != nil {
+		t.Fatalf("not JSON: %v: %s", err, raw)
+	}
+	return b.String()
+}
+
 func calls(t *testing.T, rig *rehearsal.Rig) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(rig.Dir, "calls.log"))
@@ -334,6 +368,13 @@ func clusterCalls(t *testing.T, rig *rehearsal.Rig) []callLine {
 func checkHealthy(t *testing.T, doc worldDoc) {
 	t.Helper()
 	doc.sections(t, "healthy", "read", "spend", "apps", "policy", "network", "seal")
+	// The rehearsal's reader is on uploaded_key (ADR 0024 M3b.12's F5): the
+	// identity section is skipped and sends nothing, which world's calls.log
+	// check holds.
+	doc.identitySkipped(t, "healthy")
+	if got := compactJSON(t, doc.Instance.Identity); got != rehearsalWorldIdentity {
+		t.Errorf("instance identity %s, want %s", got, rehearsalWorldIdentity)
+	}
 	if n := doc.Instance.Network; !n.Read || n.Replica == nil || *n.Replica != "fatline-rehearsal-0" ||
 		n.FatLineReplicas == nil || *n.FatLineReplicas != 1 {
 		t.Errorf("network: %+v, want replica fatline-rehearsal-0, 1 of 1", n)
@@ -434,17 +475,27 @@ func TestWorldReadsTheRehearsalWhole(t *testing.T) {
 	var list struct {
 		Schema    int `json:"schema"`
 		Instances []struct {
-			Name   string `json:"name"`
-			Reader string `json:"reader"`
-			Status string `json:"status"`
+			Name     string          `json:"name"`
+			Reader   string          `json:"reader"`
+			Status   string          `json:"status"`
+			Identity json.RawMessage `json:"identity"`
 		} `json:"instances"`
+		Pending json.RawMessage `json:"pending"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
 		t.Fatal(err)
 	}
-	if list.Schema != 2 || len(list.Instances) != 1 || list.Instances[0].Name != instance ||
+	if list.Schema != 3 || len(list.Instances) != 1 || list.Instances[0].Name != instance ||
 		list.Instances[0].Reader != "granted" || list.Instances[0].Status != "running" {
 		t.Fatalf("instances: %s", out)
+	}
+	// Schema 3's identity entry, told by stats alone, and no pending install:
+	// a rehearsal makes none (ADR 0024 M3b.12).
+	if got := compactJSON(t, list.Instances[0].Identity); got != rehearsalInstancesIdentity {
+		t.Errorf("instances: identity %s, want %s", got, rehearsalInstancesIdentity)
+	}
+	if got := compactJSON(t, list.Pending); got != "[]" {
+		t.Errorf("instances: pending %s, want []", got)
 	}
 	if n := len(calls(t, rig)); n != 0 {
 		t.Fatalf("version and instances read files only, yet calls.log has %d lines", n)
@@ -452,7 +503,11 @@ func TestWorldReadsTheRehearsalWhole(t *testing.T) {
 
 	checkHealthy(t, world(t, rig, argv))
 
+	// Exactly the lines world wrote at ADR 0024 M3b.11: one mint and each of
+	// its reads once. The identity section, skipped on the rehearsal's
+	// uploaded_key reader, adds none (M3b.12's F5).
 	reads, mints := 0, 0
+	read := map[string]int{}
 	for _, l := range calls(t, rig) {
 		c, ok := parseCall(l)
 		switch {
@@ -467,6 +522,7 @@ func TestWorldReadsTheRehearsalWhole(t *testing.T) {
 			}
 		default:
 			reads++
+			read[c.target]++
 			if c.method != http.MethodGet || !slices.Contains(worldsReads(), c.target) {
 				t.Errorf("a cluster call that is not one of world's reads: %s", l)
 			}
@@ -479,6 +535,11 @@ func TestWorldReadsTheRehearsalWhole(t *testing.T) {
 	}
 	if reads != len(worldsReads()) || mints != 1 {
 		t.Errorf("world made %d reads and %d mints; want each of its %d reads once, and one mint", reads, mints, len(worldsReads()))
+	}
+	for _, target := range worldsReads() {
+		if n := read[target]; n != 1 {
+			t.Errorf("world read %s %d times, want once", target, n)
+		}
 	}
 }
 
@@ -570,21 +631,30 @@ func TestScenariosShowInWorld(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Every scenario's world skips the identity section: the rehearsal's
+	// reader stays on uploaded_key whatever it rehearses (ADR 0024 M3b.12's
+	// F5), its key moved aside included.
+	read := func(scenario string) worldDoc {
+		t.Helper()
+		doc := world(t, rig, argv)
+		doc.identitySkipped(t, scenario)
+		return doc
+	}
 	cluster := []string{"spend", "apps", "policy"}
 	tunnelSections := []string{"network", "seal"}
 
 	set(rehearsal.ScenarioSealed)
-	if doc := world(t, rig, argv); !doc.hasAlert("sealed") || doc.sectionKind("seal") != "read" {
+	if doc := read("sealed"); !doc.hasAlert("sealed") || doc.sectionKind("seal") != "read" {
 		t.Errorf("sealed: alerts %+v, seal %s", doc.Alerts, doc.sectionKind("seal"))
 	}
 
 	set(rehearsal.ScenarioStaleCheckpoint)
-	if doc := world(t, rig, argv); !doc.hasAlert("checkpoint_stale") || !doc.Instance.Spend.CheckpointStale {
+	if doc := read("stale-checkpoint"); !doc.hasAlert("checkpoint_stale") || !doc.Instance.Spend.CheckpointStale {
 		t.Errorf("stale-checkpoint: alerts %+v, spend %+v", doc.Alerts, doc.Instance.Spend)
 	}
 
 	set(rehearsal.ScenarioCostReached)
-	doc := world(t, rig, argv)
+	doc := read("cost-reached")
 	critical := false
 	for _, a := range doc.Alerts {
 		critical = critical || (a.Kind == "cost" && a.Severity == "critical")
@@ -606,19 +676,19 @@ func TestScenariosShowInWorld(t *testing.T) {
 	}
 
 	set(rehearsal.ScenarioTokenRefused)
-	doc = world(t, rig, argv)
+	doc = read("token-refused")
 	doc.sections(t, "token-refused", "credential_refused", cluster...)
 	doc.sections(t, "token-refused", "read", tunnelSections...)
 
 	set(rehearsal.ScenarioUnauthorized)
-	doc = world(t, rig, argv)
+	doc = read("unauthorized")
 	doc.sections(t, "unauthorized", "unauthorized", cluster...)
 	doc.sections(t, "unauthorized", "read", tunnelSections...)
 
 	// Only the checkpoint and the policy are refused: the metered-namespace
 	// list still answers, so apps reads.
 	set(rehearsal.ScenarioForbidden)
-	doc = world(t, rig, argv)
+	doc = read("forbidden")
 	doc.sections(t, "forbidden", "forbidden", "spend", "policy")
 	doc.sections(t, "forbidden", "read", "apps", "network", "seal")
 	for _, s := range []string{"spend", "policy"} {
@@ -628,19 +698,24 @@ func TestScenariosShowInWorld(t *testing.T) {
 	}
 
 	set(rehearsal.ScenarioReaderMissing)
-	doc = world(t, rig, argv)
+	doc = read("reader-missing")
 	doc.sections(t, "reader-missing", "credential_missing", cluster...)
 	doc.sections(t, "reader-missing", "read", tunnelSections...)
 	code, out, errOut := farcast(t, rig, argv.Instances)
 	if code != 0 || errOut != "" || !strings.Contains(string(out), `"reader":"key_missing"`) {
 		t.Errorf("reader-missing: instances exited %d: %s %s; want the reader's key missing", code, out, errOut)
 	}
+	// The identity entry holds the roles whose keys a stat finds: the
+	// writer's credentials.yaml, and no reader.key (ADR 0024 M3b.12).
+	if want := `"identity":{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"roles":["writer"],"anchor":"none"}`; !strings.Contains(string(out), want) {
+		t.Errorf("reader-missing: instances %s; want %s", out, want)
+	}
 
 	// Every other scenario puts the reader's key back: this read's cluster
 	// sections read. The tunnel stops within a moment.
 	set(rehearsal.ScenarioTunnelDown)
 	waitFor(t, "the tunnel stopping", func() bool { return !listening(rig.TunnelAddr) })
-	doc = world(t, rig, argv)
+	doc = read("tunnel-down")
 	doc.sections(t, "tunnel-down", "tunnel_unreachable", tunnelSections...)
 	doc.sections(t, "tunnel-down", "read", cluster...)
 	if !listening(rig.ClusterAddr) {
@@ -650,7 +725,7 @@ func TestScenariosShowInWorld(t *testing.T) {
 	// And every other scenario brings the tunnel back.
 	set(rehearsal.ScenarioDenied)
 	waitFor(t, "the tunnel listening again", func() bool { return listening(rig.TunnelAddr) })
-	doc = world(t, rig, argv)
+	doc = read("denied")
 	denied := false
 	for _, a := range doc.Alerts {
 		denied = denied || (a.Kind == "denied" && a.Subject["app"] == "shop/web")
@@ -703,6 +778,7 @@ func TestTheAtFloorScenarioShowsWhatTheKernelRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := world(t, rig, argv)
+	doc.identitySkipped(t, "at-floor")
 
 	for _, g := range doc.Groups {
 		if g.Namespace != "shop" {
@@ -1642,7 +1718,7 @@ func TestSummarizeSaysNoNames(t *testing.T) {
 }
 
 // TestSummarizeKnowsEveryKind (A18-18, mutation O45): summarize's closed set
-// of error kinds is the CLI's 20, from the kinds vector the CLI's own test
+// of error kinds is the CLI's 21, from the kinds vector the CLI's own test
 // pins: each prints as itself, and each kind ADR 0023 M2 or M2.9a retired as
 // "other".
 // A kind missing from summarize's hand copy would print as "other" with
@@ -1655,7 +1731,7 @@ func TestSummarizeKnowsEveryKind(t *testing.T) {
 	var v struct {
 		Kinds []string `json:"kinds"`
 	}
-	if err := json.Unmarshal(data, &v); err != nil || len(v.Kinds) != 20 {
+	if err := json.Unmarshal(data, &v); err != nil || len(v.Kinds) != 21 {
 		t.Fatalf("the kinds vector: %v, %d kinds", err, len(v.Kinds))
 	}
 	// The kinds cli's retiredKinds names (ADR 0023 M2; not_migrated at
@@ -1892,6 +1968,7 @@ func TestLedgerIgnoresTheCalendar(t *testing.T) {
 	asTheApp(t, rig)
 	doc := world(t, rig, argv)
 	doc.sections(t, "expired", "cluster_rejected", "spend", "apps", "policy")
+	doc.identitySkipped(t, "expired")
 	if m := doc.sectionMessage("spend"); !strings.Contains(m, "older than its 30-day period") {
 		t.Errorf("an expired rehearsal's spend says %q", m)
 	}

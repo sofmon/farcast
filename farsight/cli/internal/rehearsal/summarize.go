@@ -203,13 +203,13 @@ func Summarize(r io.Reader, w io.Writer) error {
 
 // The closed sets, as farsight/cli/README.md fixes them.
 var (
-	sectionNames = []string{"spend", "apps", "policy", "network", "seal"}
-	// errorKinds are the 20 since ADR 0023 M2.9a, in the README's order.
+	sectionNames = []string{"spend", "apps", "policy", "network", "seal", "identity"}
+	// errorKinds are the 21 since ADR 0024 M3b.12, in the README's order.
 	// The six retired (M2.4's five, which the gcloud identity's kubectl reads
 	// had, and M2.9a's not_migrated) read as "other".
 	errorKinds = []string{
 		"record_unreadable", "not_found", "not_connected", "tunnel_unreachable", "kernel_absent", "not_checkpointed",
-		"version_skew", "credential_missing", "credential_refused", "unsafe_environment", "endpoint_refused",
+		"version_skew", "credential_missing", "credential_refused", "credential_expired", "unsafe_environment", "endpoint_refused",
 		"cluster_unreachable", "unauthorized", "forbidden", "cluster_rejected", "document_unreadable",
 		"rollout_stalled", "plan_changed", "timeout", "internal",
 	}
@@ -217,15 +217,18 @@ var (
 	cloudLoggings = []string{"system_only", "unverified", "unknown"}
 	levels        = []string{"ok", "warn50", "warn75", "warn90", "reached", "unknown"}
 	states        = []string{"running", "starting", "stopped", "not_deployed", "unknown"}
-	skips         = []string{"not_deployed"}
+	skips         = []string{"not_deployed", "not_federated"}
 	roles         = []string{"boundary", "monitor", "kernel", "storage"}
 	lineKinds     = []string{"egress", "tunnel", "keeper", "watch", "storage"}
 	evidences     = []string{"observed", "denied", "declared", "planned"}
 	deviceRoles   = []string{"operator", "keeper"}
 	healths       = []string{"healthy", "expired", "revoked", "unseen", "unknown"}
-	alertKinds    = []string{
-		"cost", "checkpoint_stale", "sealed", "denied", "unattributed_denials", "not_ready", "keeper",
+	// alertKinds are every kind world raises, and fallback_route, which is
+	// reserved and raised from ADR 0024 M3b.14.
+	alertKinds = []string{
+		"cost", "checkpoint_stale", "at_floor", "sealed", "denied", "unattributed_denials", "not_ready", "keeper",
 		"unmetered_namespace", "logging_unverified", "release_incomplete", "hosts_omitted", "drift",
+		"anchor_expiring", "anchor_expired", "unknown_provider", "fallback_route",
 	}
 	severities = []string{"critical", "warning"}
 )

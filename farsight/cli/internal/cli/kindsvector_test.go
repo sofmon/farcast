@@ -33,6 +33,8 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 	produced := map[string]bool{
 		"instances/empty.json":         true, // TestInstancesVectors
 		"instances/unreadable.json":    true,
+		"instances/pending.json":       true, // ADR 0024 M3b.12
+		"instances/certificate.json":   true,
 		"version/version.json":         true, // TestVersionVector
 		"kinds/kinds.json":             true, // TestKindsVector
 		"world/error_not_found.json":   true, // TestWorldErrorVectors

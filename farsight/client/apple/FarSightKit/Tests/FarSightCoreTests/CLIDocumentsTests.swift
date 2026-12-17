@@ -7,9 +7,9 @@ import Testing
 /// map cannot draw, a field Go omits.
 @Suite("Reading farcast's documents")
 struct CLIDocumentsTests {
-    /// A world document, schema 2, about `atlas`, each part replaceable.
+    /// A world document, schema 3, about `atlas`, each part replaceable.
     struct Doc {
-        var schema: String? = "2"
+        var schema: String? = "3"
         var name = "atlas"
         var status = "running"
         var level = "ok"
@@ -24,12 +24,15 @@ struct CLIDocumentsTests {
         var lines = #"[{"kind":"egress","from":{"app":"shop/api"},"to":{"host":"api.example"},"evidence":"observed","ports":[{"port":443,"evidence":"observed","count":3,"fails":0,"reason":null,"last_seen":null,"no_longer_declared":false}],"stale":false,"drift":false,"last_seen":null,"since":null},{"kind":"tunnel","from":{"device":"operator"},"to":{"component":"boundary"},"evidence":"observed","label_hint":"read_now"}]"#
         var devices = #"[{"id":"operator","role":"operator"},{"id":"atlas/phone","role":"keeper","name":"phone","health":"healthy"}]"#
         var alerts = "[]"
-        var sections = #"{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true}}"#
+        var sections = #"{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true},"identity":{"read":false,"skipped":"not_federated"}}"#
+        /// The record's identity, as `install` and `reader init` write it;
+        /// `null` for a record whose identity farcast refused.
+        var identity = #"{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"anchor":"none","providers":{"read":false}}"#
 
         var json: String {
             let spend = self.spend ?? #"{"read":true,"currency":"USD","period":"monthly","total_cents":\#(total),"expected_cents":\#(expected),"confirmed_cents":464,"has_confirmation":true,"confirmed_through":"2026-11-08T00:00:00Z","limit_cents":\#(limit),"recorded_limit_cents":\#(recorded),"level":"\#(level)","checkpoint_stale":false,"not_metered":null,"caveats":null}"#
             let schema = self.schema.map { #""schema":\#($0),"# } ?? ""
-            return #"{\#(schema)"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instance":{"name":"\#(name)","status":"\#(status)","cloud_logging":"system_only","spend":\#(spend),"network":{"read":true,"replica":"fatline-0","since":null,"fatline_replicas":2},"components":\#(components),"hosts_omitted":0,"caveats":null},"groups":\#(groups),"hosts":\#(hosts),"lines":\#(lines),"devices":\#(devices),"alerts":\#(alerts),"sections":\#(sections)}"#
+            return #"{\#(schema)"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instance":{"name":"\#(name)","status":"\#(status)","cloud_logging":"system_only","spend":\#(spend),"network":{"read":true,"replica":"fatline-0","since":null,"fatline_replicas":2},"components":\#(components),"hosts_omitted":0,"caveats":null,"identity":\#(identity)},"groups":\#(groups),"hosts":\#(hosts),"lines":\#(lines),"devices":\#(devices),"alerts":\#(alerts),"sections":\#(sections)}"#
         }
 
         var data: Data { Data(json.utf8) }
@@ -59,8 +62,8 @@ struct CLIDocumentsTests {
     }
 
     @Test("a schema this build does not read is skew; no schema number is refused", arguments: [
-        ("1", SectionProblem.Kind.versionSkew), ("3", .versionSkew), (nil, .internal), (#""2""#, .internal), ("2.5", .internal),
-        ("null", .internal),
+        ("1", SectionProblem.Kind.versionSkew), ("2", .versionSkew), ("4", .versionSkew), (nil, .internal), (#""3""#, .internal),
+        ("3.5", .internal), ("null", .internal),
     ] as [(String?, SectionProblem.Kind)])
     func schema(number: String?, kind: SectionProblem.Kind) {
         var doc = Doc()
@@ -71,12 +74,31 @@ struct CLIDocumentsTests {
         #expect(failure { _ = try CLIDocuments.instances(listing) }?.kind == kind)
     }
 
-    @Test("a schema-3 document of another shape reads as skew, not as one that could not be read")
+    @Test("schema 3 is the one read: the hand-made world and listing read")
+    func schemaThreeReads() throws {
+        #expect(CLIDocuments.schema == 3)
+        #expect(throws: Never.self) { try Doc().world() }
+        let listing = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[]}"#.utf8)
+        #expect(try CLIDocuments.instances(listing).instances.isEmpty)
+    }
+
+    @Test("a schema-4 document of another shape reads as skew, not as one that could not be read")
     func skewBeforeShape() {
-        let data = Data(#"{"schema":3,"instances":"a string now"}"#.utf8)
+        let data = Data(#"{"schema":4,"instances":"a string now"}"#.utf8)
         let refusal = failure { _ = try CLIDocuments.instances(data) }
         #expect(refusal?.kind == .versionSkew)
-        #expect(refusal?.message == "farcast wrote schema 3 and this FarCast reads schema 2; build both from the same commit")
+        #expect(refusal?.message == "farcast wrote schema 4 and this FarCast reads schema 3; build both from the same commit")
+    }
+
+    @Test("a schema-2 world, as a farcast before ADR 0024 M3b.12 wrote it, five sections and no identity, reads as skew")
+    func schemaTwoIsSkew() {
+        var doc = Doc()
+        doc.schema = "2"
+        doc.sections = #"{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true}}"#
+        #expect(doc.refusal == ReadFailure(
+            kind: .versionSkew,
+            message: "farcast wrote schema 2 and this FarCast reads schema 3; build both from the same commit"
+        ))
     }
 
     @Test("a schema-1 listing, with its gcloud pin, reads as skew: the app and its farcast were built from different commits")
@@ -85,7 +107,7 @@ struct CLIDocumentsTests {
         let refusal = failure { _ = try CLIDocuments.instances(data) }
         #expect(refusal == ReadFailure(
             kind: .versionSkew,
-            message: "farcast wrote schema 1 and this FarCast reads schema 2; build both from the same commit"
+            message: "farcast wrote schema 1 and this FarCast reads schema 3; build both from the same commit"
         ))
     }
 
@@ -118,7 +140,7 @@ struct CLIDocumentsTests {
 
     @Test("an envelope in a document gives the envelope's kind")
     func envelopeInDocument() {
-        let data = Data(#"{"schema":2,"error":{"message":"took too long","code":1,"kind":"timeout"}}"#.utf8)
+        let data = Data(#"{"schema":3,"error":{"message":"took too long","code":1,"kind":"timeout"}}"#.utf8)
         #expect(failure { _ = try CLIDocuments.world(data, asReadOf: "atlas") } == ReadFailure(kind: .timeout, message: "took too long"))
         #expect(failure { _ = try CLIDocuments.version(data) }?.kind == .timeout)
     }
@@ -291,11 +313,11 @@ struct CLIDocumentsTests {
         var doc = Doc()
         doc.spend = #"{"read":false}"#
         doc.groups = #"[{"namespace":"shop","metered":true,"provenance":null,"apps":[{"name":"api","state":"running","month_cents":null}]}]"#
-        doc.sections = #"{"spend":{"read":false},"apps":{"read":true},"policy":{"read":true},"network":{"read":false,"error":{"kind":"tunnel_unreachable","message":"no tunnel"}},"seal":{"read":false,"skipped":"not_deployed"}}"#
+        doc.sections = #"{"spend":{"read":false},"apps":{"read":true},"policy":{"read":true},"network":{"read":false,"error":{"kind":"tunnel_unreachable","message":"no tunnel"}},"seal":{"read":false,"skipped":"not_deployed"},"identity":{"read":false,"skipped":"not_federated"}}"#
         let instance = try #require(try doc.world().instances.first)
         #expect(instance.problems == [
-            SectionProblem(section: .spend, kind: .unknown, message: "not read"),
-            SectionProblem(section: .network, kind: .tunnelUnreachable, message: "no tunnel"),
+            SectionProblem(section: .spend, kind: .unknown, message: "not read", readerRoute: .uploadedKey),
+            SectionProblem(section: .network, kind: .tunnelUnreachable, message: "no tunnel", readerRoute: .uploadedKey),
         ])
         #expect(instance.spending == Spending())
         #expect(instance.groups.last?.apps.first?.costNote == "spending not read")
@@ -313,7 +335,7 @@ struct CLIDocumentsTests {
 
     @Test("a listing entry carries only what it has: one omitted field never fails the listing")
     func sparseListing() throws {
-        let data = Data(#"{"schema":2,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[{"name":"atlas"},{"name":"Bad_Name","status":"running","components":{"fatline":true,"kernel":false,"keyholder":false}},{"name":"x","error":{"kind":"record_unreadable","message":"m"}}]}"#.utf8)
+        let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[{"name":"atlas"},{"name":"Bad_Name","status":"running","components":{"fatline":true,"kernel":false,"keyholder":false}},{"name":"x","error":{"kind":"record_unreadable","message":"m"}}]}"#.utf8)
         let listing = try CLIDocuments.instances(data)
         #expect(listing.instances[0] == InstanceListing(name: "atlas"))
         #expect(listing.instances[1].problem == SectionProblem(
@@ -322,9 +344,9 @@ struct CLIDocumentsTests {
         ))
         #expect(listing.instances[1].components == [.boundary: true, .kernel: false, .storage: false])
         #expect(listing.instances[2].problem?.kind == .recordUnreadable)
-        let nullList = Data(#"{"schema":2,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":null}"#.utf8)
+        let nullList = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":null}"#.utf8)
         #expect(try CLIDocuments.instances(nullList).instances.isEmpty)
-        let noList = Data(#"{"schema":2,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"}}"#.utf8)
+        let noList = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"}}"#.utf8)
         #expect(failure { _ = try CLIDocuments.instances(noList) }?.message.hasPrefix("farcast's instances output could not be read: instances") == true)
     }
 
@@ -341,12 +363,10 @@ struct CLIDocumentsTests {
         for word in ["Granted", "keyMissing", "", "pinned", "granted "] {
             #expect(CLIDocuments.readerState(word) == .unknown, "\(word)")
         }
-        // `migrated`, which farcast printed from ADR 0023 M2.4 to M2.8, is a
-        // key this build ignores. Entries a and b keep it, and c never had
-        // it, so a schema-2 listing reads with it or without it: why M2.9a
-        // removed it without a new schema.
+        // A key this build does not decode is ignored: entries a and b carry
+        // one, c none.
         let entries = #"[{"name":"a","status":"running","reader":"not_granted","migrated":false},{"name":"b","status":"running","reader":"rotating","migrated":true},{"name":"c","status":"running"}]"#
-        let data = Data(#"{"schema":2,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":\#(entries)}"#.utf8)
+        let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":\#(entries)}"#.utf8)
         let listing = try CLIDocuments.instances(data).instances
         #expect(listing.map(\.reader) == [.notGranted, .unknown, nil])
     }
@@ -374,6 +394,196 @@ struct CLIDocumentsTests {
         doc.groups = #"[{"namespace":"shop","metered":false,"provenance":{"repository":"ssh://git.example/shop.git/","ref":"refs/tags/v1","commit":"abcdef0123","manifest_digest":"x","storage_wired":false},"apps":[]}]"#
         doc.lines = "[]"
         #expect(try doc.world().instances.first?.groups.last?.source == "git.example/shop · v1 at abcdef0 · not metered")
+    }
+
+    // MARK: - ADR 0024 M3b.12: identity and pending
+
+    @Test("the identity's and pending entry's words: each by an explicit table, an unknown word as unknown")
+    func identityWords() {
+        let routes: [(String, IdentityRoute)] = [
+            ("certificate", .certificate), ("public_key", .publicKey), ("uploaded_key", .uploadedKey),
+            ("google_made_key", .googleMadeKey), ("none", .noRoute),
+        ]
+        #expect(Set(routes.map(\.1)) == Set(IdentityRoute.allCases).subtracting([.unknown]))
+        for (word, route) in routes {
+            #expect(CLIDocuments.identityRoute(word) == route, "\(word)")
+        }
+        let roles: [(String, IdentityRole)] = [("reader", .reader), ("writer", .writer)]
+        #expect(Set(roles.map(\.1)) == Set(IdentityRole.allCases).subtracting([.unknown]))
+        for (word, role) in roles {
+            #expect(CLIDocuments.identityRole(word) == role, "\(word)")
+        }
+        let anchors: [(String, AnchorState)] = [("ok", .ok), ("expiring", .expiring), ("expired", .expired), ("none", .noAnchor)]
+        #expect(Set(anchors.map(\.1)) == Set(AnchorState.allCases).subtracting([.unknown]))
+        for (word, anchor) in anchors {
+            #expect(CLIDocuments.anchorState(word) == anchor, "\(word)")
+        }
+        let kinds: [(String, PendingKind)] = [("install", .install), ("device_add", .deviceAdd)]
+        #expect(Set(kinds.map(\.1)) == Set(PendingKind.allCases).subtracting([.unknown]))
+        for (word, kind) in kinds {
+            #expect(CLIDocuments.pendingKind(word) == kind, "\(word)")
+        }
+        let states: [(String, PendingState)] = [
+            ("keys_made", .keysMade), ("setup_shown", .setupShown), ("coordinates_received", .coordinatesReceived), ("verified", .verified),
+        ]
+        #expect(Set(states.map(\.1)) == Set(PendingState.allCases).subtracting([.unknown]))
+        for (word, state) in states {
+            #expect(CLIDocuments.pendingState(word) == state, "\(word)")
+        }
+        // Never a raw value, nor a case's name, nor a near miss.
+        for word in ["", "Certificate", "certificate ", "uploadedKey", "noRoute", "publicKey", "googleMadeKey", "unknown", "fallback"] {
+            #expect(CLIDocuments.identityRoute(word) == .unknown, "\(word)")
+        }
+        for word in ["", "Reader", "operator", "unknown"] {
+            #expect(CLIDocuments.identityRole(word) == .unknown, "\(word)")
+        }
+        for word in ["", "OK", "noAnchor", "unknown", "expiring "] {
+            #expect(CLIDocuments.anchorState(word) == .unknown, "\(word)")
+        }
+        for word in ["", "deviceAdd", "device add", "release"] {
+            #expect(CLIDocuments.pendingKind(word) == .unknown, "\(word)")
+        }
+        for word in ["", "keysMade", "done", "verified "] {
+            #expect(CLIDocuments.pendingState(word) == .unknown, "\(word)")
+        }
+    }
+
+    @Test("every alert word world raises, and the reserved fallback_route, by an explicit table; any other word is unknown")
+    func alertWords() {
+        let words: [(String, WorldAlert.Kind)] = [
+            ("cost", .cost), ("checkpoint_stale", .checkpointStale), ("at_floor", .atFloor), ("sealed", .sealed),
+            ("denied", .denied), ("unattributed_denials", .unattributedDenials), ("not_ready", .notReady), ("keeper", .keeper),
+            ("unmetered_namespace", .unmeteredNamespace), ("logging_unverified", .loggingUnverified),
+            ("release_incomplete", .releaseIncomplete), ("hosts_omitted", .hostsOmitted), ("drift", .drift),
+            ("anchor_expiring", .anchorExpiring), ("anchor_expired", .anchorExpired), ("unknown_provider", .unknownProvider),
+            ("fallback_route", .fallbackRoute),
+        ]
+        #expect(Set(words.map(\.1)) == Set(WorldAlert.Kind.allCases).subtracting([.unknown]))
+        for (word, kind) in words {
+            #expect(CLIDocuments.alertKind(word) == kind, "\(word)")
+        }
+        for word in ["", "anchorExpired", "fallbackRoute", "Anchor_expired", "unknown_provider ", "unknown"] {
+            #expect(CLIDocuments.alertKind(word) == .unknown, "\(word)")
+        }
+    }
+
+    @Test("a listing's identity and pending entries: words through the tables, unknown ones unknown, absence nil or none")
+    func listingIdentity() throws {
+        let entries = #"[{"name":"a","status":"running","reader":"granted","identity":{"routes":{"reader":"certificate","writer":"pigeon"},"roles":["writer","reader","writer","seer"],"anchor":"rusty"}},{"name":"b","status":"running","reader":"none","identity":{"routes":{"reader":"none","writer":"google_made_key"},"roles":null,"anchor":"none"}},{"name":"c","status":"running"},{"name":"d","error":{"kind":"record_unreadable","message":"m"}}]"#
+        let pending = #"[{"name":"p","kind":"teleport","state":"warp","since":"2026-11-13T10:00:00Z","stale":false},{"name":"q","kind":"install","state":"verified"},{"name":"r","error":{"kind":"solar_flare","message":"m"}}]"#
+        let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":\#(entries),"pending":\#(pending)}"#.utf8)
+        let listing = try CLIDocuments.instances(data)
+        #expect(listing.instances[0].identity == InstanceIdentity(readerRoute: .certificate, writerRoute: .unknown, roles: [.reader, .writer, .unknown], anchor: .unknown))
+        #expect(listing.instances[1].identity == InstanceIdentity(readerRoute: .noRoute, writerRoute: .googleMadeKey, roles: [], anchor: .noAnchor))
+        #expect(listing.instances[2].identity == nil)
+        #expect(listing.instances[3].identity == nil)
+        // A pending entry since after the listing was made is no age at all;
+        // one with no time has none; unknown words read as unknown.
+        #expect(listing.pending == [
+            PendingInstall(name: "p", kind: .unknown, state: .unknown, since: Date(timeIntervalSince1970: 1_794_564_000), ageDays: 0, stale: false),
+            PendingInstall(name: "q", kind: .install, state: .verified, since: nil, ageDays: nil, stale: false),
+            PendingInstall(name: "r", problem: SectionProblem(section: .record, kind: .unknown, message: "m")),
+        ])
+        #expect(listing.pending[1].note == "pending install · verified")
+        #expect(listing.pending[0].note == "pending, of a kind this FarCast does not know · in a state this FarCast does not know · 0 days")
+        // Absent and null both read as none.
+        for tail in [#""pending":null"#, #""pending":[]"#] {
+            let doc = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[],\#(tail)}"#.utf8)
+            #expect(try CLIDocuments.instances(doc).pending.isEmpty, "\(tail)")
+        }
+        let none = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[]}"#.utf8)
+        #expect(try CLIDocuments.instances(none).pending.isEmpty)
+    }
+
+    @Test("a pending entry's age: whole days by the listing's own time, rounded down, never fewer than none")
+    func pendingAge() {
+        let now = Date(timeIntervalSince1970: 1_794_477_600)
+        let day: TimeInterval = 86_400
+        #expect(CLIDocuments.ageDays(from: now, to: now) == 0)
+        #expect(CLIDocuments.ageDays(from: now.addingTimeInterval(-day + 1), to: now) == 0)
+        #expect(CLIDocuments.ageDays(from: now.addingTimeInterval(-day), to: now) == 1)
+        #expect(CLIDocuments.ageDays(from: now.addingTimeInterval(-7 * day + 1), to: now) == 6)
+        #expect(CLIDocuments.ageDays(from: now.addingTimeInterval(-7 * day), to: now) == 7)
+        #expect(CLIDocuments.ageDays(from: now.addingTimeInterval(3 * day), to: now) == 0)
+        #expect(CLIDocuments.ageDays(from: .distantPast, to: .distantFuture) > 0)
+    }
+
+    @Test("the readable names: the readable instances, less every pending name, so a name in both is read under neither")
+    func readableNames() {
+        let stamp = CLIStamp(version: "v0", commit: "0e54eb1")
+        let listing = CLIListing(
+            stamp: stamp,
+            instances: [InstanceListing(name: "atlas"), InstanceListing(name: "Bad_Name"), InstanceListing(name: "beacon"), InstanceListing(name: "lab")],
+            pending: [PendingInstall(name: "beacon"), PendingInstall(name: "comet"), PendingInstall(name: "x", problem: SectionProblem(section: .record, kind: .recordUnreadable, message: "m"))]
+        )
+        #expect(listing.readableNames == ["atlas", "lab"])
+        #expect(CLIListing(stamp: stamp, instances: [InstanceListing(name: "atlas")]).readableNames == ["atlas"])
+        let errored = CLIListing(stamp: stamp, instances: [InstanceListing(name: "atlas")], pending: [PendingInstall(name: "atlas", problem: SectionProblem(section: .record, kind: .recordUnreadable, message: "m"))])
+        #expect(errored.readableNames.isEmpty)
+    }
+
+    @Test("a world whose record's identity farcast refused: its section problems carry the unknown route and no reader step")
+    func refusedIdentity() throws {
+        var doc = Doc()
+        doc.identity = "null"
+        doc.spend = #"{"read":false}"#
+        doc.groups = "[]"
+        doc.lines = "[]"
+        doc.hosts = "[]"
+        let refused = #"{"read":false,"error":{"kind":"credential_missing","message":"instance atlas's record names no route"}}"#
+        doc.sections = #"{"spend":\#(refused),"apps":\#(refused),"policy":\#(refused),"network":\#(refused),"seal":\#(refused),"identity":{"read":false,"skipped":"not_federated"}}"#
+        let instance = try #require(try doc.world().instances.first)
+        #expect(instance.problems.map(\.section) == [.spend, .apps, .policy, .network, .seal])
+        #expect(instance.problems.allSatisfy { $0.kind == .credentialMissing && $0.readerRoute == .unknown })
+        for problem in instance.problems {
+            #expect(!problem.sentence.contains(" — "), "\(problem.sentence)")
+            #expect(problem.sentence == "\(ProblemText.what(problem.section, .credentialMissing)) · credential missing")
+        }
+        // credential_refused there likewise; credential_expired keeps its
+        // renewal, which is true on every route.
+        doc.sections = doc.sections.replacingOccurrences(of: "credential_missing", with: "credential_refused")
+        #expect(try #require(try doc.world().instances.first).problems.allSatisfy { !$0.sentence.contains(" — ") })
+        doc.sections = doc.sections.replacingOccurrences(of: "credential_refused", with: "credential_expired")
+        #expect(try #require(try doc.world().instances.first).problems.allSatisfy { $0.sentence.contains(" — this Mac's enrolment has ended") })
+    }
+
+    @Test("the reader's route reaches only the six sections' problems: never the record's, a figure's or the read's")
+    func routeOnlyOnSections() throws {
+        var doc = Doc()
+        doc.identity = #"{"routes":{"reader":"certificate","writer":"certificate"},"anchor":"ok","providers":{"read":true,"known":2,"unknown":0}}"#
+        doc.recorded = "null"
+        doc.limit = "null"
+        doc.expected = "-5"
+        doc.sections = #"{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true},"identity":{"read":false,"error":{"kind":"cluster_unreachable","message":"dial tcp"}}}"#
+        let instance = try #require(try doc.world().instances.first)
+        #expect(instance.problems == [
+            SectionProblem(section: .identity, kind: .clusterUnreachable, message: "dial tcp", readerRoute: .certificate),
+            SectionProblem(section: .figures, kind: .internal, message: "expected spending is not one: -5 cents"),
+            SectionProblem(section: .record, kind: .internal, message: "the record holds no cost limit"),
+        ])
+        // The record's problem equals the listing's own, so the feed says it once.
+        #expect(instance.problem(in: .record) == InstanceListing(name: "atlas", status: .running).recordProblems.first)
+        #expect(instance.problem(in: .identity)?.sentence == "identity not read · IAM unreachable — check the network")
+        // An uploaded reader's route, and an unknown word.
+        doc = Doc()
+        doc.sections = #"{"spend":{"read":true},"apps":{"read":false,"error":{"kind":"forbidden","message":"m"}},"policy":{"read":true},"network":{"read":true},"seal":{"read":true},"identity":{"read":false,"skipped":"not_federated"}}"#
+        #expect(try #require(try doc.world().instances.first).problems.map(\.readerRoute) == [.uploadedKey])
+        doc.identity = #"{"routes":{"reader":"carrier_pigeon","writer":"none"},"anchor":"rusty","providers":{"read":false}}"#
+        #expect(try #require(try doc.world().instances.first).problems.map(\.readerRoute) == [.unknown])
+    }
+
+    @Test("a world without the identity section, or without the instance's identity, is refused or read as the wire rule says")
+    func identityShape() throws {
+        var noSection = Doc()
+        noSection.sections = #"{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true}}"#
+        #expect(noSection.refusal?.kind == .internal)
+        #expect(noSection.refusal?.message.contains("sections.identity") == true)
+        // The instance's identity is a pointer in Go: absent reads as null.
+        var json = Doc().json
+        json = json.replacingOccurrences(of: #","identity":{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"anchor":"none","providers":{"read":false}}"#, with: "")
+        #expect(!json.contains(#""anchor""#))
+        let world = try CLIDocuments.world(Data(json.utf8), asReadOf: "atlas").world
+        #expect(world.instances.first?.problems.isEmpty == true)
     }
 
     @Test("the names install creates are the only ones read", arguments: [

@@ -53,17 +53,19 @@ struct CountedByTests {
     }
 
     static let document = #"""
-    {"schema":2,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},
+    {"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},
      "instance":{"name":"atlas","status":"running","cloud_logging":"system_only",
       "spend":{"read":true,"currency":"USD","period":"monthly","total_cents":10,"expected_cents":10,"has_confirmation":false,
                "limit_cents":5000,"recorded_limit_cents":5000,"level":"ok","checkpoint_stale":false},
       "network":{"read":true,"replica":"fatline-0","fatline_replicas":2},
       "components":[{"role":"boundary","name":"fatline","state":"running","ready":2,"desired":2},
                     {"role":"monitor","name":"shrike","state":"running","ready":2,"desired":2}],
-      "caveats":["shop/worker is named‮","a second\nline"]},
+      "caveats":["shop/worker is named‮","a second\nline"],
+      "identity":{"routes":{"reader":"uploaded_key","writer":"google_made_key"},"anchor":"none","providers":{"read":false}}},
      "groups":[],"hosts":[],"devices":[{"id":"operator","role":"operator"}],"alerts":[],
      "lines":[{"kind":"watch","from":{"component":"monitor"},"to":{"component":"boundary"},"evidence":"observed"}],
-     "sections":{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true}}}
+     "sections":{"spend":{"read":true},"apps":{"read":true},"policy":{"read":true},"network":{"read":true},"seal":{"read":true},
+                "identity":{"read":false,"skipped":"not_federated"}}}
     """#
 }
 

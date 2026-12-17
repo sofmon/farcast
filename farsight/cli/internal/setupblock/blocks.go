@@ -11,7 +11,8 @@ import "strings"
 // neutral, versioned tag). On the routes with no pool (InstancePart and
 // GoogleMadeKey) the pool and both providers are AbsentField, and the line
 // carries the number and the accounts alone. M3b.6's parser reads it, and
-// the Swift vectors follow at M3b.12.
+// so does the Swift client's (FarSightCore's Setup/SetupLines.swift, since
+// ADR 0024 M3b.12), held to the same vectors.
 const SetupLineTag = "s1"
 
 // AbsentField stands in the setup line for a value a setup does not have.

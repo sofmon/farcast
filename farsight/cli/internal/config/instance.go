@@ -783,6 +783,22 @@ func mergeSystemImages(base, mine, newer map[string]SystemImage) (map[string]Sys
 	return out, nil
 }
 
+// CheckInstanceRecordFile refuses, with ErrUnsafePath, anything at
+// instance name's metadata.yaml but a regular file, read by Lstat, so a FIFO
+// or a symbolic link in its place is refused before anything opens it
+// (ADR 0024 M3b.12: the router reads every record before each command, and
+// LoadInstanceMetadata reads with no such check, so a FIFO there would hang
+// every command). Nothing there is no refusal. name is one directory
+// ListInstances listed, whatever its name, so only a name that is not one
+// path segment is refused; the error names the file relative to the config
+// directory.
+func (d Dir) CheckInstanceRecordFile(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("instance name %q is not one directory under instances/", name)
+	}
+	return d.checkFile(filepath.Join(d.instanceDir(name), metadataFile))
+}
+
 // LoadInstanceMetadata reads metadata.yaml for an instance.
 //
 // No record at all is an error marked ErrNoInstanceRecord, with the file

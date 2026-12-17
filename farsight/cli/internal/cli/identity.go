@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"sync"
 	"time"
 
@@ -813,11 +815,11 @@ const (
 	stepKeysOpen    = "the role's keys"
 )
 
-// errCredentialRefused is a credential this machine holds that is no longer
-// valid: on the certificate route, a role's anchor that has expired
-// (devicekey.ErrAnchorExpired), which a human paste renews. It is the kind
-// credential_refused, until M3b.12 gives an expired anchor its own kind.
-var errCredentialRefused = errors.New("a stored credential is no longer valid")
+// errCredentialExpired is an anchor on this machine that has expired
+// (devicekey.ErrAnchorExpired), on the certificate route, which a human
+// paste renews. It is the kind credential_expired (ADR 0024 M3b.12):
+// farcast tells it before anything is sent.
+var errCredentialExpired = errors.New("an anchor on this machine has expired")
 
 // identityStoreRefused is err, from config's InstanceIdentityDir or
 // devicekey's store at step, re-refused in fixed words: neither package's
@@ -832,8 +834,8 @@ var errCredentialRefused = errors.New("a stored credential is no longer valid")
 //     hold together, has an anchor renewal interrupted, is missing or cannot
 //     be read, and an identity directory that is not private, are
 //     errCredentialMissing (credential_missing);
-//   - an anchor that has expired is errCredentialRefused
-//     (credential_refused);
+//   - an anchor that has expired is errCredentialExpired
+//     (credential_expired);
 //   - anything else, a refusal without consent and a renewal that could not
 //     be written among them, wraps none (internal), naming the step.
 //
@@ -850,7 +852,7 @@ func identityStoreRefused(name, role, step string, err error) error {
 	head := fmt.Sprintf("instance %q's %s on the certificate route was not opened at %s: ", name, role, step)
 	switch {
 	case errors.Is(err, devicekey.ErrAnchorExpired):
-		return refuse(errCredentialRefused, "%s", head+"the role's anchor on this machine has expired, and a human paste renews it"+tail)
+		return refuse(errCredentialExpired, "%s", head+"the role's anchor on this machine has expired, and a human paste renews it"+tail)
 	case errors.Is(err, devicekey.ErrNoRole):
 		return refuse(errCredentialMissing, "%s", head+noRole+tail)
 	case errors.Is(err, devicekey.ErrUnsafeMode):
@@ -887,23 +889,56 @@ func certificateReaderState(dir config.Dir, name string, meta *config.InstanceMe
 	if meta.Reader == nil {
 		return readerKeyMissing, nil
 	}
-	idDir, err := dir.InstanceIdentityDir(name)
+	store, err := openStateStore(dir, name)
 	if err != nil {
 		return "", stateRefused(name, err)
+	}
+	return certificateReaderWord(name, meta, roleStateIn(store, devicekey.Reader))
+}
+
+// openStateStore opens instance name's identity store for a state, as
+// certificateReaderState and heldRoles do (ADR 0024 M3b.12 shares it): the
+// instance's identity directory (config's InstanceIdentityDir), then the
+// store, through identityOpener for the reader's state (purposeState), which
+// stats only. A store that is not there is nil, with no error; any other
+// failure is returned as it came, for stateRefused to word.
+func openStateStore(dir config.Dir, name string) (identityStore, error) {
+	idDir, err := dir.InstanceIdentityDir(name)
+	if err != nil {
+		return nil, err
 	}
 	store, err := identityOpener(idDir, kube.Reader, purposeState)
 	if errors.Is(err, fs.ErrNotExist) {
-		return readerKeyMissing, nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", stateRefused(name, err)
+		return nil, err
 	}
-	err = store.RoleState(devicekey.Reader)
+	return store, nil
+}
+
+// roleStateIn is store's RoleState for r, a stat that opens no key, and
+// devicekey.ErrNoRole for a store that is not there (nil): no store holds no
+// role.
+func roleStateIn(store identityStore, r devicekey.Role) error {
+	if store == nil {
+		return devicekey.ErrNoRole
+	}
+	return store.RoleState(r)
+}
+
+// certificateReaderWord is the certificate route's reader state from the
+// reader role's state on this machine, roleErr (roleStateIn's answer): no
+// meta.Reader or no reader role is key_missing; any other failure is
+// stateRefused's; and a reader role present is not_granted or granted from
+// meta.Reader.GrantedAt. certificateReaderState and instances (heldRoles)
+// share it, so a plan's gate and the listing say one word.
+func certificateReaderWord(name string, meta *config.InstanceMetadata, roleErr error) (string, error) {
 	switch {
-	case errors.Is(err, devicekey.ErrNoRole):
+	case meta.Reader == nil, errors.Is(roleErr, devicekey.ErrNoRole):
 		return readerKeyMissing, nil
-	case err != nil:
-		return "", stateRefused(name, err)
+	case roleErr != nil:
+		return "", stateRefused(name, roleErr)
 	case meta.Reader.GrantedAt.IsZero():
 		return readerNotGranted, nil
 	}
@@ -952,4 +987,326 @@ func recordedMode(dir config.Dir, meta *config.InstanceMetadata) kube.Mode {
 		}
 	}
 	return mode
+}
+
+// What instances, world and the router tell of an instance's identity (ADR
+// 0024 M3b.12). Every call to devicekey they need is made here: the anchor's
+// grades (AnchorWarnsAt and AnchorExpiredAt, from the record's
+// AnchorNotAfter alone), the roles this machine holds (RoleState and the
+// store's sentinels, by stats) and the pool's providers (ParseProviders).
+// The other files take the grades as the words below, and import no
+// devicekey (devicekey/custody_scan_test.go's custodyImporters).
+
+// identityRoutes is the route a record names for each role (routeOf),
+// config's own words, none for a role it leaves out: what both documents
+// carry of the routes, and no ID, number or account.
+type identityRoutes struct {
+	Reader string `json:"reader"`
+	Writer string `json:"writer"`
+}
+
+// routesOf is meta's identityRoutes.
+func routesOf(meta *config.InstanceMetadata) identityRoutes {
+	return identityRoutes{Reader: string(routeOf(meta, config.RoleReader)), Writer: string(routeOf(meta, config.RoleWriter))}
+}
+
+// The anchor's grades, as both documents and the router say them. none is
+// a record with no role on the certificate route: every fallback role's
+// AnchorNotAfter is zero, which devicekey's helpers grade as ended, so a
+// grade is computed for certificate-route roles alone.
+const (
+	anchorOK       = "ok"
+	anchorExpiring = "expiring"
+	anchorExpired  = "expired"
+	anchorNone     = "none"
+)
+
+// roleAnchor is one certificate-route role's anchor as the record holds its
+// end: the role, its NotAfter, its grade at the time asked, and the whole
+// days left until it, rounded up, 0 at or after the instant. The router and
+// world's alerts read these fields alone.
+type roleAnchor struct {
+	Role     string
+	NotAfter time.Time
+	Grade    string
+	Days     int
+}
+
+// anchorEnds is each certificate-route role's anchor in meta, the reader
+// first, graded at now: expired when devicekey.AnchorExpiredAt (strictly
+// after the NotAfter, the instant the openers refuse it), else expiring when
+// devicekey.AnchorWarnsAt (at or after 45 days before it), else ok. It reads
+// the record alone, never a certificate or a key. Its callers call it only
+// once checkRecordIdentity has passed, which requires the NotAfter on that
+// route, so a zero one is never graded.
+func anchorEnds(meta *config.InstanceMetadata, now time.Time) []roleAnchor {
+	if meta == nil || meta.Identity == nil {
+		return nil
+	}
+	var out []roleAnchor
+	for _, role := range []string{config.RoleReader, config.RoleWriter} {
+		for _, r := range meta.Identity.Roles {
+			if r.Role != role || r.Route != config.RouteCertificate {
+				continue
+			}
+			a := roleAnchor{Role: role, NotAfter: r.AnchorNotAfter, Grade: anchorOK}
+			switch {
+			case devicekey.AnchorExpiredAt(r.AnchorNotAfter, now):
+				a.Grade = anchorExpired
+			case devicekey.AnchorWarnsAt(r.AnchorNotAfter, now):
+				a.Grade = anchorExpiring
+			}
+			a.Days = daysUntil(now, r.AnchorNotAfter)
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// daysUntil is the whole days from now to end, rounded up, and 0 at or
+// after end. It divides before it rounds, so an end far off cannot overflow.
+func daysUntil(now, end time.Time) int {
+	left := end.Sub(now)
+	if left <= 0 {
+		return 0
+	}
+	const day = 24 * time.Hour
+	days := left / day
+	if left%day != 0 {
+		days++
+	}
+	return int(days)
+}
+
+// anchorGrade is the worst grade of meta's certificate-route anchors at now
+// (anchorEnds): expired, then expiring, then ok; or none where no role is on
+// the certificate route.
+func anchorGrade(meta *config.InstanceMetadata, now time.Time) string {
+	grade := anchorNone
+	for _, a := range anchorEnds(meta, now) {
+		if anchorRank(a.Grade) > anchorRank(grade) {
+			grade = a.Grade
+		}
+	}
+	return grade
+}
+
+// anchorRank orders the grades, the worst highest.
+func anchorRank(grade string) int {
+	switch grade {
+	case anchorExpired:
+		return 3
+	case anchorExpiring:
+		return 2
+	case anchorOK:
+		return 1
+	}
+	return 0
+}
+
+// identityEntry is an instance's identity as 'instances' lists it: the
+// routes, the roles this machine holds keys for (heldRoles), sorted and
+// never null, and its anchor's grade (anchorGrade).
+type identityEntry struct {
+	Routes identityRoutes `json:"routes"`
+	Roles  []string       `json:"roles"`
+	Anchor string         `json:"anchor"`
+}
+
+// heldRoles is the roles this machine holds keys for, of instance name whose
+// record is meta, sorted, never nil, told by stats alone and never by opening
+// a key (ADR 0024 M3b.12, for 'instances'):
+//   - a role on the certificate route by the identity store, opened once for
+//     a state (openStateStore, which stats only), and RoleState for each such
+//     role, the reader first: nil, or an interrupted anchor renewal, is held,
+//     since the keys are on this machine and the opener says what is wrong
+//     when they are used, so the writer's renewal never blocks the reader's
+//     listing; no role, or no store, is not held; anything else is the
+//     entry's error, in stateRefused's words;
+//   - the reader on the uploaded-key route by a stat of reader.key, as the
+//     reader's state is told (readerKeyHere);
+//   - the writer on the Google-made-key route by a stat of credentials.yaml,
+//     as writerKeyHere tells it (installerKeyHere);
+//   - a role on the public-key route or on none is not held.
+//
+// certReader is the reader's state on the certificate route, from the same
+// open and the same RoleState (certificateReaderWord), so the listing opens
+// the store once; it is "" on any other reader route.
+func heldRoles(dir config.Dir, name string, meta *config.InstanceMetadata) (held []string, certReader string, err error) {
+	held = []string{}
+	readerRoute, writerRoute := routeOf(meta, config.RoleReader), routeOf(meta, config.RoleWriter)
+	if readerRoute == config.RouteCertificate || writerRoute == config.RouteCertificate {
+		store, err := openStateStore(dir, name)
+		if err != nil {
+			return nil, "", stateRefused(name, err)
+		}
+		for _, r := range []struct {
+			name  string
+			role  devicekey.Role
+			route config.Route
+		}{{config.RoleReader, devicekey.Reader, readerRoute}, {config.RoleWriter, devicekey.Writer, writerRoute}} {
+			if r.route != config.RouteCertificate {
+				continue
+			}
+			state := roleStateIn(store, r.role)
+			switch {
+			case state == nil, errors.Is(state, devicekey.ErrRenewalInterrupted):
+				held = append(held, r.name)
+			case errors.Is(state, devicekey.ErrNoRole):
+			default:
+				return nil, "", stateRefused(name, state)
+			}
+			if r.role == devicekey.Reader {
+				if certReader, err = certificateReaderWord(name, meta, state); err != nil {
+					return nil, "", err
+				}
+			}
+		}
+	}
+	if readerRoute == config.RouteUploadedKey {
+		ok, err := readerKeyHere(dir, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			held = append(held, config.RoleReader)
+		}
+	}
+	if writerRoute == config.RouteGoogleMadeKey {
+		ok, err := installerKeyHere(dir, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			held = append(held, config.RoleWriter)
+		}
+	}
+	slices.Sort(held)
+	return held, certReader, nil
+}
+
+// The identity section's own refusals (ADR 0024 M3b.12). Neither names a
+// pool, a provider, a number or an account.
+const (
+	// msgIdentityFederationMismatch is a reader federation of another mode
+	// than the record's cluster endpoint: the cluster path refuses that
+	// pairing before it mints (kube's pair), and IAM's API has no endpoint
+	// to pair with, so the section refuses it before anything is dialled.
+	msgIdentityFederationMismatch = "instance %q's reader federation does not match its cluster endpoint; nothing was sent"
+	// msgProvidersUnreadable is a page of IAM's answer that
+	// devicekey.ParseProviders refuses; the parser's words are not kept.
+	msgProvidersUnreadable = "instance %q's pool's providers could not be read"
+)
+
+// readIdentity is world's identity section (ADR 0024 M3b.12): the
+// instance's pool's providers, listed at IAM's API as the reader 'reader
+// grant' verified, and counted. Its steps, in order:
+//  1. the record must name the instance given and an identity farcast
+//     accepts (recordNamed): a refusal is carried as the other sections
+//     carry it (refusalOf);
+//  2. a reader on any route but the certificate route is the zero input,
+//     which the document says is skipped: nothing is opened or sent;
+//  3. opened, the cluster open's refusal, nil when the cluster opened, is
+//     carried as it is, and nothing is opened again: a refusal is not
+//     cached, and opening again would open the store, and the reader's
+//     keys, a second time;
+//  4. the reader's credential (openRole, for a read), which the cluster open
+//     cached, so the store is not opened again; a refusal here arises only
+//     where the cluster was opened by something else (a test's seam);
+//  5. the federation's mode must be the recorded endpoint's (recordedMode),
+//     or the section is endpoint_refused and nothing is dialled: a loopback
+//     record never sends this machine's reader leaf to Google's STS, nor a
+//     Google one to a loopback fake;
+//  6. kube.NewIAMReader and ListProviders, under timeout: a failure is its
+//     cluster kind (kindOfCluster, internal for one clusterKind does not
+//     know) and its words, this machine's paths replaced, and a deadline or
+//     the ceiling reached is timeout;
+//  7. each page through devicekey.ParseProviders: a page it refuses is
+//     document_unreadable, in msgProvidersUnreadable's words;
+//  8. the counts (countProviders): no ID enters the input.
+//
+// name is the instance the command was given; ref names the record, its
+// directory and the reader. It touches nothing of world's gatherer, so it
+// runs in a goroutine of its own beside the cluster's reads.
+func readIdentity(ctx context.Context, name string, ref clusterRef, opened *sectionProblem, paths []localPath, timeout time.Duration) identityInput {
+	meta := ref.Meta
+	if meta == nil {
+		return identityInput{Problem: refusalOf(errors.New("cli: readIdentity needs the instance's record"), paths)}
+	}
+	if err := recordNamed(meta, name); err != nil {
+		return identityInput{Problem: refusalOf(err, paths)}
+	}
+	if routeOf(meta, config.RoleReader) != config.RouteCertificate {
+		return identityInput{}
+	}
+	if opened != nil {
+		return identityInput{Problem: opened}
+	}
+	cred, err := openRole(clusterRef{Dir: ref.Dir, Meta: meta, Identity: kube.Reader}, purposeRead)
+	if err != nil {
+		return identityInput{Problem: refusalOf(err, paths)}
+	}
+	if mode, ok := cred.FederationMode(); ok && mode != recordedMode(ref.Dir, meta) {
+		return identityInput{Problem: refusalOf(refuse(kube.ErrEndpointRefused, msgIdentityFederationMismatch, name), paths)}
+	}
+	iam, err := kube.NewIAMReader(cred)
+	if err != nil {
+		return identityInput{Problem: identityReadProblem(ctx, err, paths)}
+	}
+	id := meta.Identity
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	pages, err := iam.ListProviders(rctx, id.ProjectNumber, id.Pool)
+	if err != nil {
+		return identityInput{Problem: identityReadProblem(rctx, err, paths)}
+	}
+	var listed []devicekey.ListedProvider
+	for _, page := range pages {
+		ps, _, err := devicekey.ParseProviders(page, id.ProjectNumber, id.Pool)
+		if err != nil {
+			return identityInput{Problem: &sectionProblem{Kind: kindDocumentUnreadable, Message: fmt.Sprintf(msgProvidersUnreadable, name)}}
+		}
+		listed = append(listed, ps...)
+	}
+	return countProviders(id, listed)
+}
+
+// identityReadProblem is a failed IAM read as the identity section carries
+// it: its cluster kind (internal for one clusterKind does not know) and its
+// words with this machine's paths replaced; ctx done, the section's own
+// deadline or the command's ceiling, makes it timeout, whatever the error
+// says.
+func identityReadProblem(ctx context.Context, err error, paths []localPath) *sectionProblem {
+	p := &sectionProblem{Kind: kindOfCluster(err), Message: scrubPaths(err.Error(), paths)}
+	if ctx.Err() != nil {
+		p.Kind = kindTimeout
+	}
+	return p
+}
+
+// countProviders counts the listed providers of id's pool: every one that
+// is not DELETED, a disabled one included, is known when its ID is one of
+// id's roles' providers or one 'device known' recorded (id.Known), and
+// unknown otherwise. It gives the counts alone, so no ID leaves it.
+func countProviders(id *config.Identity, listed []devicekey.ListedProvider) identityInput {
+	known := map[string]bool{}
+	for _, r := range id.Roles {
+		if r.Provider != "" {
+			known[r.Provider] = true
+		}
+	}
+	for _, k := range id.Known {
+		known[k.Provider] = true
+	}
+	in := identityInput{Read: true}
+	for _, p := range listed {
+		switch {
+		case p.State == devicekey.ProviderDeleted:
+		case known[p.ID]:
+			in.Known++
+		default:
+			in.Unknown++
+		}
+	}
+	return in
 }

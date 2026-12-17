@@ -849,7 +849,7 @@ func TestLineRenderers(t *testing.T) {
 		}
 	}
 	if !slices.Equal([]string{SetupLineTag, DeviceCoordinatesTag, DeviceLineTag}, []string{"s1", "c1", "d1"}) || AbsentField != "-" {
-		t.Error("a tag or AbsentField changed: the Swift copy (M3b.12) reads them as they are")
+		t.Error("a tag or AbsentField changed: the Swift parser (FarSightCore's Setup/SetupLines.swift) reads them as they are")
 	}
 }
 

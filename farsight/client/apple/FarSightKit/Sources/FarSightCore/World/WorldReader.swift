@@ -48,6 +48,10 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
     /// farcast did not say. `farcast world` reads no cluster section until
     /// it is `granted`.
     public var reader: ReaderState?
+    /// The record's routes, the roles this Mac holds keys for and how near
+    /// its anchor is to its end (ADR 0024 M3b.12); nil when the record
+    /// could not be read, or farcast did not say.
+    public var identity: InstanceIdentity?
 
     public var id: String { name }
 
@@ -83,7 +87,8 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         recordedLimitCents: Int? = nil,
         components: [SystemRole: Bool] = [:],
         problem: SectionProblem? = nil,
-        reader: ReaderState? = nil
+        reader: ReaderState? = nil,
+        identity: InstanceIdentity? = nil
     ) {
         self.name = name
         self.status = status
@@ -92,7 +97,154 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         self.components = components
         self.problem = problem
         self.reader = reader
+        self.identity = identity
     }
+}
+
+/// An install or a device add this Mac began and has not finished, as
+/// `farcast instances` lists it (`pending`): not yet an instance, so never
+/// read, never drawn on the map, and never a name a read may use
+/// (`CLIListing.readableNames`). Settings' Check says it.
+public struct PendingInstall: Sendable, Equatable, Identifiable {
+    public var name: String
+    public var kind: PendingKind
+    public var state: PendingState
+    /// When it began; nil when farcast did not say.
+    public var since: Date?
+    /// Whole days from `since` to the listing's own time, never this Mac's
+    /// clock, as farcast counts them; nil without `since`.
+    public var ageDays: Int?
+    /// farcast's own verdict, after 7 days, passed through and never
+    /// worked out here.
+    public var stale: Bool
+    /// Set when its `pending.yaml` could not be read: the entry is then its
+    /// name and this.
+    public var problem: SectionProblem?
+
+    public var id: String { name }
+
+    public init(
+        name: String,
+        kind: PendingKind = .unknown,
+        state: PendingState = .unknown,
+        since: Date? = nil,
+        ageDays: Int? = nil,
+        stale: Bool = false,
+        problem: SectionProblem? = nil
+    ) {
+        self.name = name
+        self.kind = kind
+        self.state = state
+        self.since = since
+        self.ageDays = ageDays
+        self.stale = stale
+        self.problem = problem
+    }
+
+    /// What Settings says after its name, with no command: its kind, its
+    /// state, its age and whether it is stale, as
+    /// "pending install · setup shown · 8 days · stale"; nil where it has a
+    /// problem, which says itself.
+    public var note: String? {
+        guard problem == nil else { return nil }
+        let kind = switch self.kind {
+        case .install: "pending install"
+        case .deviceAdd: "pending device add"
+        case .unknown: "pending, of a kind this FarCast does not know"
+        }
+        let state = switch self.state {
+        case .keysMade: "keys made"
+        case .setupShown: "setup shown"
+        case .coordinatesReceived: "coordinates received"
+        case .verified: "verified"
+        case .unknown: "in a state this FarCast does not know"
+        }
+        var parts = [kind, state]
+        if let ageDays { parts.append(Plural.count(ageDays, "day", "days")) }
+        if stale { parts.append("stale") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// What a pending entry is the start of (`kind`). Mapped from the wire's
+/// words by an explicit table (`CLIDocuments.pendingKind`).
+public enum PendingKind: Sendable, Equatable, Hashable, CaseIterable {
+    case install
+    case deviceAdd
+    /// A word this build does not know, or none.
+    case unknown
+}
+
+/// How far a pending entry has come (`state`), in the order its steps are
+/// taken. Mapped by an explicit table (`CLIDocuments.pendingState`).
+public enum PendingState: Sendable, Equatable, Hashable, CaseIterable {
+    case keysMade
+    case setupShown
+    case coordinatesReceived
+    case verified
+    /// A word this build does not know, or none.
+    case unknown
+}
+
+/// An instance's identity as `farcast instances` tells it (ADR 0024
+/// M3b.12): the routes its record names for its two roles, the roles this
+/// Mac holds keys for, told by stats alone, and how near the anchor of a
+/// role on the certificate route is to its end. No ID, account or number.
+public struct InstanceIdentity: Sendable, Equatable, Hashable {
+    public var readerRoute: IdentityRoute
+    public var writerRoute: IdentityRoute
+    public var roles: Set<IdentityRole>
+    public var anchor: AnchorState
+
+    public init(readerRoute: IdentityRoute, writerRoute: IdentityRoute, roles: Set<IdentityRole> = [], anchor: AnchorState) {
+        self.readerRoute = readerRoute
+        self.writerRoute = writerRoute
+        self.roles = roles
+        self.anchor = anchor
+    }
+}
+
+/// How a role reaches the provider, as the record names it: this Mac's
+/// certificate, or one of the three fallbacks, or none recorded. Mapped
+/// from the wire's words by an explicit table (`CLIDocuments.identityRoute`);
+/// the raw values are the cases' names, the model's encoding, never the
+/// wire's.
+public enum IdentityRoute: String, Codable, Sendable, Equatable, Hashable, CaseIterable, UnknownDecodable {
+    case certificate
+    /// Fallback 1.
+    case publicKey
+    /// Fallback 2: the instance's reader since ADR 0023 M2.4.
+    case uploadedKey
+    /// Fallback 3: the provider-made secret.
+    case googleMadeKey
+    /// None recorded for the role.
+    case noRoute
+    /// A word this build does not know.
+    case unknown
+}
+
+/// A role this Mac may hold keys for. Mapped by an explicit table
+/// (`CLIDocuments.identityRole`).
+public enum IdentityRole: Sendable, Equatable, Hashable, CaseIterable {
+    case reader
+    case writer
+    /// A word this build does not know.
+    case unknown
+}
+
+/// How near this Mac's anchor is to its end, for the record's roles on the
+/// certificate route, the worst of them. Mapped by an explicit table
+/// (`CLIDocuments.anchorState`).
+public enum AnchorState: Sendable, Equatable, Hashable, CaseIterable {
+    case ok
+    /// It ends within 45 days.
+    case expiring
+    /// It has ended; a human paste renews it.
+    case expired
+    /// No role is on the certificate route, so there is no anchor.
+    case noAnchor
+    /// A word this build does not know.
+    case unknown
 }
 
 /// Where an instance's reader identity stands, as `farcast instances` says

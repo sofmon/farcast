@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +100,74 @@ func TestInstancesVectors(t *testing.T) {
 		}
 		checkVector(t, "instances", "unreadable", got)
 	})
+	// ADR 0024 M3b.12, V1: one instance, then the pending installs and
+	// device adds, a fresh one, a stale one, a device add and one whose
+	// pending.yaml does not parse, by name. No pending entry's project or
+	// drawn ID is carried.
+	t.Run("pending", func(t *testing.T) {
+		dir := instancesPendingVectorDir(t)
+		got := runInstancesJSON(t, dir)
+		instancesLeakCheck(t, dir, got, vecCertSecrets(t))
+		checkVector(t, "instances", "pending", got)
+	})
+	// V2: two records on the certificate route, one holding both roles and
+	// its writer's anchor 30 days from its end, one holding the reader
+	// alone; no pending entry. The identity store is told by stats.
+	t.Run("certificate", func(t *testing.T) {
+		dir, log, roleIDs := instancesCertificateVectorDir(t)
+		got := runInstancesJSON(t, dir)
+		secrets := roleIDs
+		for _, name := range []string{"atlas", "beacon"} {
+			meta, err := dir.LoadInstanceMetadata(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			secrets = append(secrets, identitySecrets(meta)...)
+		}
+		instancesLeakCheck(t, dir, got, secrets)
+		want := append(certificateStateCalls(true), certificateStateCalls(false)...)
+		if calls := log.Calls(); !slices.Equal(calls, want) {
+			t.Errorf("the identity store saw %+v; want %+v", calls, want)
+		}
+		checkVector(t, "instances", "certificate", got)
+	})
+}
+
+// instancesLeakCheck fails t if the listing got carries the config
+// directory's path, any of the fallback vectors' values, or any of extra.
+func instancesLeakCheck(t *testing.T, dir config.Dir, got []byte, extra []string) {
+	t.Helper()
+	if bytes.Contains(got, []byte(dir.Path())) {
+		t.Fatalf("the listing names the config directory's absolute path:\n%s", got)
+	}
+	meta := vectorMeta()
+	for _, secret := range append([]string{"proj-atlas", "proj-lab", "farcast-atlas", "203.0.113.7", "gke.goog",
+		meta.Reader.Email, meta.Reader.KeyID, strconv.FormatInt(fixtureProjectNumber, 10)}, extra...) {
+		if secret != "" && bytes.Contains(got, []byte(secret)) {
+			t.Errorf("the listing carries %q", printable(secret))
+		}
+	}
+}
+
+// identitySecrets are meta's identity values and the emails of its three
+// accounts: what no listing or document may carry.
+func identitySecrets(meta *config.InstanceMetadata) []string {
+	var out []string
+	for _, v := range identityValues(meta) {
+		out = append(out, v[0])
+	}
+	if id := meta.Identity; id != nil {
+		out = append(out, id.ProjectNumber)
+		for _, acc := range []string{id.ReaderAccount, id.WriterAccount, id.NodeAccount} {
+			if email, err := config.ServiceAccountEmail(acc, meta.Project); err == nil {
+				out = append(out, email)
+			}
+		}
+	}
+	if meta.Reader != nil {
+		out = append(out, meta.Reader.Email)
+	}
+	return out
 }
 
 func TestVersionVector(t *testing.T) {

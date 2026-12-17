@@ -32,6 +32,7 @@ const (
 	kindVersionSkew        = "version_skew"
 	kindCredentialMissing  = "credential_missing"
 	kindCredentialRefused  = "credential_refused"
+	kindCredentialExpired  = "credential_expired"
 	kindUnsafeEnvironment  = "unsafe_environment"
 	kindEndpointRefused    = "endpoint_refused"
 	kindClusterUnreachable = "cluster_unreachable"
@@ -50,7 +51,7 @@ const (
 var errorKinds = []string{
 	kindRecordUnreadable, kindNotFound, kindNotConnected, kindTunnelUnreachable,
 	kindKernelAbsent, kindNotCheckpointed, kindVersionSkew,
-	kindCredentialMissing, kindCredentialRefused, kindUnsafeEnvironment, kindEndpointRefused,
+	kindCredentialMissing, kindCredentialRefused, kindCredentialExpired, kindUnsafeEnvironment, kindEndpointRefused,
 	kindClusterUnreachable, kindUnauthorized, kindForbidden, kindClusterRejected,
 	kindDocumentUnreadable, kindRolloutStalled, kindPlanChanged,
 	kindTimeout, kindInternal,
@@ -173,10 +174,11 @@ func clusterKind(err error) string {
 		// Any other IAM refusal, and one that carries no status, is a
 		// rejection, as a cluster API answer of another status is.
 		return kindClusterRejected
-	case errors.Is(err, errCredentialRefused):
-		// ADR 0024 M3b.7: a role's anchor on this machine that has expired
-		// (openRole), until M3b.12 gives it a kind of its own.
-		return kindCredentialRefused
+	case errors.Is(err, errCredentialExpired):
+		// ADR 0024 M3b.12: a role's anchor on this machine that has expired
+		// (openRole), which a human paste renews. farcast tells it before
+		// anything is sent, so it is no answer of Google's.
+		return kindCredentialExpired
 	case errors.As(err, &k):
 		return k.ErrorKind()
 	}

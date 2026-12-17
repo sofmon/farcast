@@ -51,6 +51,21 @@ func (c Credential) Role() Identity {
 	return ""
 }
 
+// FederationMode is the mode of a federated credential's Federation, where
+// its three hosts are (ModeGoogle for NewFederation's, ModeLoopback for
+// NewLoopbackFederation's), and true; it is zero and false for a
+// service-account key, which has none. A caller that sends the credential
+// somewhere no Endpoint pairs it with (IAM's API) compares it with the
+// recorded endpoint's mode first, as pair does for the cluster (ADR 0024
+// M3b.12).
+func (c Credential) FederationMode() (Mode, bool) {
+	fc := c.fed()
+	if fc == nil || fc.fed == nil {
+		return 0, false
+	}
+	return fc.fed.mode, true
+}
+
 // fed is the federated part; nil for a service-account key.
 func (c Credential) fed() *federatedCredential {
 	if c.federated == nil {

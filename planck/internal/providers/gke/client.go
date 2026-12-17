@@ -195,9 +195,31 @@ func (c *gkeClient) validate(ctx context.Context) error {
 	if _, err := c.svc.ListClusters(ctx, &containerpb.ListClustersRequest{
 		Parent: c.locationPath("-"),
 	}); err != nil {
-		return fmt.Errorf("gke: validate credentials: %w", err)
+		return fmt.Errorf("gke: validate credentials: %w", withheldStatus(err))
 	}
 	return nil
+}
+
+// withheldStatus is an error the container API's client returned, with every
+// account in its words withheld (ADR 0024 M3b.12, F8). An error that carries
+// a gRPC status, as the client's calls return them, wrapped by gax with the
+// status's details, is rebuilt from its code and its message alone, the
+// message's accounts withheld: the code stays, so status.Code still reads
+// it, and the details, whose ErrorInfo and help lines follow the message in
+// gax's text and may name the project or the resource, are dropped. A status
+// whose code is OK, which no failed call carries, is rebuilt as Unknown, so
+// an error never becomes nil. Any other error, a context's or a transport's
+// own, is returned as it is. nil is nil.
+func withheldStatus(err error) error {
+	st, ok := status.FromError(err)
+	if err == nil || !ok {
+		return err
+	}
+	code := st.Code()
+	if code == codes.OK {
+		code = codes.Unknown
+	}
+	return status.Error(code, withholdAccounts(st.Message()))
 }
 
 func (c *gkeClient) get(ctx context.Context, ref planck.ClusterRef) (clusterState, bool, error) {
@@ -206,7 +228,7 @@ func (c *gkeClient) get(ctx context.Context, ref planck.ClusterRef) (clusterStat
 		return clusterState{}, false, nil
 	}
 	if err != nil {
-		return clusterState{}, false, err
+		return clusterState{}, false, withheldStatus(err)
 	}
 	// FarCast clusters expose only the DNS endpoint to operators (ADR 0004); the
 	// public IP endpoint is disabled, so cl.GetEndpoint() is not used.
@@ -227,7 +249,7 @@ func (c *gkeClient) create(ctx context.Context, in createInput) error {
 		Parent:  c.locationPath(in.Location),
 		Cluster: buildCluster(in),
 	})
-	return err
+	return withheldStatus(err)
 }
 
 // buildCluster is the cluster FarCast asks GKE for. It is pure so a test can
@@ -369,11 +391,11 @@ func (c *gkeClient) delete(ctx context.Context, ref planck.ClusterRef) (string, 
 		return "", nil // already gone — deletion is idempotent
 	}
 	if err != nil {
-		return "", err
+		return "", withheldStatus(err)
 	}
 	if op.GetStatus() == containerpb.Operation_DONE {
 		if e := op.GetError(); e != nil && e.GetCode() != 0 {
-			return "", fmt.Errorf("operation %s failed: %s (code %d)", op.GetName(), e.GetMessage(), e.GetCode())
+			return "", fmt.Errorf("operation %s failed: %s (code %d)", op.GetName(), withholdAccounts(e.GetMessage()), e.GetCode())
 		}
 		return "", nil
 	}
@@ -396,10 +418,10 @@ func (c *gkeClient) operationPath(location, op string) string {
 func (c *gkeClient) operationDone(ctx context.Context, op string) (bool, error) {
 	got, err := c.svc.GetOperation(ctx, &containerpb.GetOperationRequest{Name: op})
 	if err != nil {
-		return false, err
+		return false, withheldStatus(err)
 	}
 	if e := got.GetError(); e != nil && e.GetCode() != 0 {
-		return true, fmt.Errorf("operation %s failed: %s (code %d)", op, e.GetMessage(), e.GetCode())
+		return true, fmt.Errorf("operation %s failed: %s (code %d)", op, withholdAccounts(e.GetMessage()), e.GetCode())
 	}
 	return got.GetStatus() == containerpb.Operation_DONE, nil
 }

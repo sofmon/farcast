@@ -188,7 +188,8 @@ func (f *worldFixture) run(t *testing.T) (worldDoc, map[string]any) {
 
 func sectionKinds(s worldSections) map[string]string {
 	out := map[string]string{}
-	for name, st := range map[string]sectionStatus{"spend": s.Spend, "apps": s.Apps, "policy": s.Policy, "network": s.Network, "seal": s.Seal} {
+	for name, st := range map[string]sectionStatus{"spend": s.Spend, "apps": s.Apps, "policy": s.Policy, "network": s.Network, "seal": s.Seal,
+		"identity": s.Identity} {
 		switch {
 		case st.Error != nil:
 			out[name] = st.Error.Kind
@@ -211,13 +212,16 @@ func wantSections(t *testing.T, s worldSections, want map[string]string) {
 	}
 }
 
-// Everything readable is read: five sections, over one tunnel, and the seal
-// read keeps phase and generation and drops the key ids it was sent. The
-// cluster is opened as the instance's reader, with the record as read.
+// Everything readable is read: the five sections a reader on the
+// uploaded-key route reads, over one tunnel, and the sixth, identity,
+// skipped on that route (ADR 0024 M3b.12); the seal read keeps phase and
+// generation and drops the key ids it was sent. The cluster is opened as
+// the instance's reader, with the record as read.
 func TestWorldReadsEverySectionOverOneTunnel(t *testing.T) {
 	f := newWorldFixture(t)
 	doc, raw := f.run(t)
-	wantSections(t, doc.Sections, map[string]string{"spend": "read", "apps": "read", "policy": "read", "network": "read", "seal": "read"})
+	wantSections(t, doc.Sections, map[string]string{"spend": "read", "apps": "read", "policy": "read", "network": "read", "seal": "read",
+		"identity": "skipped"})
 	if f.ref.Identity != kube.Reader || f.ref.Meta == nil || f.ref.Meta.Name != "atlas" || f.ref.Warn == nil || f.ref.Verifying {
 		t.Errorf("world opened the cluster with %+v; want the reader, the record and stderr, never verifying", f.ref)
 	}

@@ -201,3 +201,87 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
   - One line of `reader grant`'s help is no longer wrapped.
 - **Why it waited.** Wording.
 - **Fix.** Reword each to match the code, and pin the texts in the usage tests and release rows.
+
+## From ADR 0024's M3b.12 (build, 2026-12-16)
+
+### B34. `world`'s scrub keeps a project number escaped twice
+- **What.** `world` replaces the project's number in a section's message only where no digit stands beside it, and undoes one URL escape before it: in `projects%20<number>` the number is replaced, but in a twice-escaped `projects%2520<number>` the escape's `0` is taken for a digit beside the number, and the number stays in the document (`replaceNumber`, `farsight/cli/internal/cli/worlddoc.go`).
+- **Why it waited.** No Google message is known to escape a path twice, and the number is the project's, which the provider knows. M3b.12 fixed the scrub's case and its principal composition (F8b), and left this limit recorded.
+- **Fix.** Let the escape check walk back over any number of `%25` repeats, as the principal's separators do, with rows for `%2520`, `%252520` and a lower-case escape.
+
+### B35. Only `world`'s identity section checks that a federation has the record's endpoint mode
+- **What.** M3b.12's mode guard refuses, before anything is sent, a certificate-route record whose reader federation's mode differs from its cluster endpoint's, but only in `world`'s identity section. The certificate route's two openers, `certificateReaderCredential` and `certificateWriterCredential`, do not compare the federation's mode (`kube.Credential.FederationMode`) with the record's before the store opens. The cluster path is paired when it mints, and the storage and registry token sources have no mode check.
+- **Why it waited.** A shipped farcast's federation is always Google's, so a mismatch needs a hand-edited record with a loopback endpoint and its `cluster-ca.crt`. A guard in the openers could refuse existing certificate-route tests whose records pair the loopback federation with a Google-mode endpoint; they were not counted.
+- **Fix.** Compare the modes in both openers, before the store opens, refusing `endpoint_refused` with nothing opened or sent; move the fixtures that pair them otherwise; rows for both openers, in both directions.
+
+### B36. `instances` hangs on a FIFO `metadata.yaml`
+- **What.** `LoadInstanceMetadata` reads a record with no check that it is a regular file, so a FIFO at an instance's `metadata.yaml` blocks `instances`, and any command that names that instance, until something writes to it. Since M3b.12 the router checks each record before it reads it for its warnings (`CheckInstanceRecordFile`), so the router itself does not hang, but `instances`' own read of the record is not checked.
+- **Why it waited.** It predates M3b.12 and needs a FIFO planted in the operator's own config directory; nothing is lost or sent.
+- **Fix.** Check the file in `LoadInstanceMetadata` itself, as `CheckInstanceRecordFile` does (a regular file, or nothing), so every reader of a record refuses a FIFO, a symbolic link or a directory in config's words, `record_unreadable` in `instances`; rows for `instances` and one command, each returning within a bound.
+
+## From ADR 0024's M3b.12 (review round 1, 2026-12-16)
+
+### B37. `install`'s registry calls pass a token endpoint's answer through unwithheld
+- **What.** With a key, which farcast hands planck only in `install`, the registry's client mints its tokens through Google's auth library. A refused mint comes back with the token endpoint's whole answer in its text, and planck returns it as it is, so it reaches `install`'s registry warning without the account withholding M3b.12 added to Google's other messages.
+- **Why it waited.** No known answer of Google's token endpoint names the account, and only `install` reaches it, until M3b.14 replaces its key.
+- **Fix.** Classify a refused mint as kube's token errors do: keep the status and the OAuth error code, drop the body. A gke row with a loopback token endpoint whose answer names an account.
+
+### B38. `credential_expired` is documented as told before anything is sent
+- **What.** Two code comments, on `errCredentialExpired` and on its case in `clusterKind`, say an expired anchor is reported "before anything is sent"; the README's kinds table said so too, until M3b.12's records rewrote its row. That holds for the reader. The writer's anchor is found when the writer opens, after the command's consent, which under `--confirm`, and in a terminal run on a record that names a reader route, comes after the plan's reads as the reader.
+- **Why it waited.** Wording; the error itself is right.
+- **Fix.** Say that the reader's is told at its open with nothing sent, and the writer's when the writer opens, after consent and after any reads the plan made as the reader.
+
+### B39. Three Swift remedies name steps that cannot work
+- **What.**
+  - A reader recorded on the public-key or Google-made-key route is offered `reader init`, the script, `reader record` and `reader grant`, each of which refuses that route. No command writes such a record today.
+  - On the certificate route, a record with no reader block but this Mac's reader keys present is told "this Mac holds no reader keys", while the listing's roles name the reader.
+  - On the certificate route, a reader not yet granted is offered `reader grant` even when this Mac's anchor has ended, which `reader grant` then refuses.
+- **Why it waited.** Wording in the app's remedies; every case needs a record that only fixtures make until M3b.14, and nothing is sent or changed.
+- **Fix.** No remedy for those two reader routes; branch the certificate `key_missing` step on the roles; name the ended anchor in place of `reader grant`. Rows for each.
+
+### B40. Settings' text on what a Refresh tells Google lost a clause
+- **What.** M3b.12 rewrote Settings' disclosure. On the uploaded-key route, which every reader a command writes today is on, it no longer says that Google can time each read; on the certificate route it does not say that each exchange shows Google a stable ID for this Mac's reader leaf, which AGENTS.md states.
+- **Why it waited.** Wording: nothing new is sent on the uploaded-key route, and the README states both facts.
+- **Fix.** Make the "Google learns the account, this Mac's address and the time of each read" clause cover both routes, and name the leaf's stable ID on the certificate route.
+
+### B41. The Swift decoders' strictness on a malformed identity is untested
+- **What.** The decoders refuse a present but malformed `instance.identity` or listing `identity.routes`, which is right, but two mutants that make them lenient survive every Swift test. No world vector carries a refused record's `"identity": null`, and the hand-made test document for that case skips its identity section, where Go reports an error in all six.
+- **Why it waited.** The behaviour is right today.
+- **Fix.** Rows that expect a shape refusal for each malformed form; the refused-record test document made as Go makes it; optionally a world vector for a refused record.
+
+### B42. The reader tests no longer check that only `world` reaches IAM's API
+- **What.** M3b.12 let a test helper accept any request to the fake IAM API that carries the reader's token, for every caller, because `world`'s identity section now makes one. The plans and `ps`, `logs`, `costs` and `usage` lost the check that they send nothing there.
+- **Why it waited.** Nothing else builds an IAM API client today; the check is a guard against a later change.
+- **Fix.** Give the helper an expected count of IAM API requests: one for `world`, none for the others.
+
+### B43. The router skips the anchor warning of an instance whose name holds a backslash
+- **What.** The router's record check refuses a name with a backslash as "not one directory", though on macOS and Linux a backslash is an ordinary filename byte. `instances` lists such an instance; the router gives it no anchor warning.
+- **Why it waited.** It needs a hand-made directory name; nothing is lost or sent.
+- **Fix.** Refuse only an empty name, `.`, `..` and names holding `/` or the platform's separator; rows for a backslash name in the check and the router.
+
+### B44. The router's anchor warning says "ends in 1 days" and "ends in 0 days"
+- **What.** The warning counts days with no singular, and on the anchor's last instant it says 0 days. `world`'s alert for the same fact says "1 day".
+- **Why it waited.** Wording.
+- **Fix.** Use the same plural helper as `world`, and "ends today" at 0, with the router tests' rows updated.
+
+### B45. No test reaches `heldRoles` with the writer alone on the certificate route
+- **What.** `instances` opens the identity store when either role is on the certificate route, and the code is right, but every test record that reaches it has the reader there. A writer on the certificate route beside a reader on the uploaded-key route or none is untested.
+- **Why it waited.** The behaviour is right.
+- **Fix.** Rows for a certificate writer with a reader on the uploaded-key route (with and without `reader.key`) and with none.
+
+## From ADR 0024's M3b.12 (review rounds 2 to 4, 2026-12-17)
+
+### B46. A token answer's decode error can quote four bytes of an account
+- **What.** When the registry's token answer is not valid JSON, `fetchToken`'s refusal carries Go's own decoder message beside the excerpt. For a `\u` escape followed by bytes that are not hex, that message quotes the four bytes after `\u`; if they start an account, the first four bytes of its ID reach the error. The excerpt itself is withheld.
+- **Why it waited.** It needs a token endpoint that answers malformed JSON with an account right after a broken escape, which no known registry does, and it shows four bytes at most.
+- **Fix.** Stop quoting the decoder's words where `oci` decodes a registry's body: name the failure by its kind and offset alone; a row with a broken escape before an account.
+
+### B47. No test cuts a body labelled as JSON
+- **What.** Every test that cuts a registry body labels it `text/html` or not at all, while Artifact Registry and Google's token endpoint label theirs `application/json`. A change that skipped the trailing-run drop for JSON-labelled bodies would pass every test.
+- **Why it waited.** The code is right: it looks at no header.
+- **Fix.** Let the test server take the content type, and run the close-framed and cut-transfer rows again labelled `application/json; charset=utf-8`.
+
+### B48. Decide: accounts written as `%40` or `&#64;`
+- **What.** M3b.12 withholds an account whose `@` is literal or JSON-escaped. One written with `%40` (at any escaping depth) or as an HTML entity is withheld by no source, whole or cut. No Google message is known to write an account that way in what farcast quotes; kube never keeps a request's URL.
+- **Why it waited.** It is a decision about how far the withholding reaches, not a defect in what M3b.12 set out to do.
+- **Fix.** Decide whether the account pattern also takes `%40` and `&#64;`; if so, widen it in every source alike, with rows.

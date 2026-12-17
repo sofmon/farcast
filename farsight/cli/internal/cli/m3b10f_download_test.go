@@ -1018,13 +1018,9 @@ func TestM3b10fDownloadOfTheWholeBucketWithoutRIsRefused(t *testing.T) {
 				t.Errorf("cp prod: through the router: exit %d, stdout %s, stderr %s; want exit 2, nothing on stdout and %q",
 					code, printable(fmt.Sprintf("%q", out)), printable(fmt.Sprintf("%q", errOut)), hinted)
 			}
-			own := filepath.Join(string(r.dir), "config.yaml")
-			for _, p := range reads() {
-				if p != own {
-					t.Errorf("cp prod: through the router read %s of the configuration directory; want its config.yaml alone",
-						printable(fmt.Sprintf("%q", filepath.Base(p))))
-				}
-			}
+			// The router's own reads of the records (ADR 0024 M3b.12)
+			// aside, nothing but config.yaml.
+			routerReadsAlone(t, "cp prod: through the router", r.dir, reads())
 			untouched(t, "cp prod: through the router", r, base, before)
 		})
 	}

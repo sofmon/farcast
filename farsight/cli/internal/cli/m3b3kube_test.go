@@ -90,8 +90,12 @@ func TestM3b3FederatedReaderChain(t *testing.T) {
 	if _, err := c.ListNamespaces(ctx, ""); err != nil {
 		t.Fatalf("the reader's namespaces read: %v", err)
 	}
-	if _, err := c.ListPods(ctx, "kube-system", ""); !errors.Is(err, tkube.ErrForbidden) || !strings.Contains(err.Error(), `User "`+readerAccount+`"`) {
-		t.Errorf("a read the reader's RBAC does not grant: %v; want a 403 naming the reader's account", err)
+	// The 403 names the caller with its account withheld (ADR 0024 M3b.12,
+	// F8); that the refusal was the reader's account's is in the requests'
+	// As below.
+	if _, err := c.ListPods(ctx, "kube-system", ""); !errors.Is(err, tkube.ErrForbidden) || !strings.Contains(err.Error(), `User "(account withheld)" cannot list resource "pods"`) ||
+		strings.Contains(strings.ToLower(err.Error()), strings.ToLower(readerAccount)) {
+		t.Errorf("a read the reader's RBAC does not grant: %v; want a 403 with the reader's account withheld", err)
 	}
 	for _, r := range s.Requests() {
 		if r.As != "reader" {

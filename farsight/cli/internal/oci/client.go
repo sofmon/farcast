@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,10 +29,22 @@ const defaultMaxBlobSize = 512 << 20
 // HTML into a terminal.
 const errorBodyLimit = 4 << 10
 
+// errorBodySlack is how much more than errorBodyLimit newError reads. It is
+// for what the error says, not for what it withholds: each account withheld
+// becomes the shorter msgAccountWithheld, so the words read past
+// errorBodyLimit fill what the accounts gave up, and an account that crosses
+// errorBodyLimit, and ends before the slack does, is read whole and shows as
+// withheld, where a window ending inside it would drop it. It is more than
+// the longest email, 254 bytes, 259 with its @ JSON-escaped (\u0040). No part
+// of an account depends on it: wherever the read stops, the run of an
+// account's characters the body ends in is dropped (dropTrailingAccountRun).
+const errorBodySlack = 512
+
 // maxTokenSize bounds a token-endpoint response. Registry bearer tokens are
 // JWTs and can run to several kilobytes, so this is deliberately generous —
-// truncating one would surface as an unhelpful JSON decode error — while still
-// refusing an unbounded body from a host we do not control.
+// refusing one would fail the pull — while still refusing an unbounded body
+// from a host we do not control. fetchToken reads one byte more than this and
+// refuses a longer answer, quoting none of it.
 const maxTokenSize = 64 << 10
 
 // defaultHTTP is the transport used when a Client does not supply its own. The
@@ -431,9 +444,18 @@ func (c *Client) fetchToken(ctx context.Context, registry string, ch challenge, 
 		return "", newError("GET token", u.Redacted(), resp)
 	}
 	var tr tokenResponse
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenSize))
+	// One byte more than maxTokenSize tells an answer that fits from one
+	// that does not. Neither a longer answer nor one whose read failed is
+	// quoted at all (ADR 0024 M3b.12, F8; review round 2, F-2). An answer that
+	// fits may still have been cut inside an account, by a connection whose
+	// close ends its body, so excerpt drops the run of an account's characters
+	// it ends in (review round 3, G-1).
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenSize+1))
 	if err != nil {
 		return "", fmt.Errorf("oci: read token response: %w", err)
+	}
+	if len(body) > maxTokenSize {
+		return "", fmt.Errorf("oci: token endpoint %s answered with more than %d bytes", u.Host, maxTokenSize)
 	}
 	// The body is the test, not the Content-Type header.
 	//
@@ -464,15 +486,85 @@ func (c *Client) fetchToken(ctx context.Context, registry string, ch challenge, 
 func pullScope(repo string) string { return "repository:" + repo + ":pull" }
 func pushScope(repo string) string { return "repository:" + repo + ":pull,push" }
 
-// newError captures a failed response for the caller, truncating the body.
+// newError captures a failed response for the caller, quoting at most
+// errorBodyLimit bytes of its body and no part of an account (ADR 0024
+// M3b.12, F8; review round 1, P-2; review rounds 2 and 3, F-1, K-1, G-1).
+//
+// It reads up to errorBodySlack more than it keeps. Every body it reads then
+// loses the run of an account's characters it ends in
+// (dropTrailingAccountRun), whole or cut, because a body may be cut inside an
+// account by the read window, by a transfer cut short, or by a connection
+// that closed early where its close is what ends the body, and that last
+// reads exactly like a body read whole. So a body cut anywhere, by any
+// framing, keeps no part of an account. A JSON body, which ends in a closing
+// brace, loses nothing; a plain-text body that ends in a word loses that
+// word. How the read ended is not looked at, and its error is not reported.
+//
+// Then every account left is withheld (withholdAccounts), and the body is
+// cut to errorBodyLimit and trimmed. The drop leaves the body ending in a
+// byte that is no account's, so every run of an account's characters in it
+// is whole, and withholding takes each account in it before the cut. The cut
+// can then end inside msgAccountWithheld, or inside a run accountLike did not
+// take for an account, never inside one it did.
 func newError(op, ref string, resp *http.Response) *Error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+errorBodySlack))
+	s := withholdAccounts(string(dropTrailingAccountRun(body)))
+	if len(s) > errorBodyLimit {
+		s = s[:errorBodyLimit]
+	}
 	return &Error{
 		Op:     op,
 		Ref:    ref,
 		Status: resp.StatusCode,
-		Body:   strings.TrimSpace(string(body)),
+		Body:   strings.TrimSpace(s),
 	}
+}
+
+// dropTrailingAccountRun is b without the run of an account's characters
+// (isAccountByte) it ends in, all of it, however long, with no floor: b may
+// have been cut inside an account, and a stump of one is not an account
+// accountLike takes, so the whole run goes, and with it any account the cut
+// stopped in. A b that ends in any other byte, a closing brace, a quote,
+// white space, is returned as it is; a b that is one run is left empty.
+// newError and excerpt run it on every body they quote, before they
+// withhold.
+func dropTrailingAccountRun(b []byte) []byte {
+	end := len(b)
+	for end > 0 && isAccountByte(b[end-1]) {
+		end--
+	}
+	return b[:end]
+}
+
+// isAccountByte reports whether c may be part of an account accountLike
+// takes: a letter in either case, a digit, one of ._%+-, the @, or the
+// backslash of a JSON-escaped one (\u0040, whose other bytes are letters and
+// digits). dropTrailingAccountRun drops the run of them every quoted body
+// ends in.
+func isAccountByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte(`._%+-@\`, c) >= 0
+}
+
+// msgAccountWithheld stands, in a registry's words, for anything shaped like
+// an account (ADR 0024 M3b.12, F8).
+const msgAccountWithheld = "(account withheld)"
+
+// accountLike is anything shaped like an account, a person's or a service
+// account's, in either case (cli's emailLike class, which kube withholds
+// too), its @ as it is or JSON-escaped (\u0040): a registry's body is
+// withheld as it arrives, never decoded first. A registry's refusal may name
+// the caller, the instance's reader or writer, by its email.
+var accountLike = regexp.MustCompile(`[A-Za-z0-9._%+-]+(?:@|\\u0040)[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+
+// withholdAccounts is s, a registry's own words, with every account in it
+// replaced by msgAccountWithheld, so no error carries one; the rest of the
+// words are kept.
+func withholdAccounts(s string) string {
+	return accountLike.ReplaceAllLiteralString(s, msgAccountWithheld)
 }
 
 // drain consumes and closes a response body so the connection can be reused.
@@ -485,9 +577,15 @@ func drain(resp *http.Response) {
 }
 
 // excerpt is a short, single-line view of a response body, for an error that
-// has to say what arrived without pasting a page into the terminal.
+// has to say what arrived without pasting a page into the terminal. Like
+// newError's, every body it quotes first loses the run of an account's
+// characters it ends in (dropTrailingAccountRun), whole or cut, so a body cut
+// inside an account, by any framing, keeps no part of it: a JSON body loses
+// nothing, and a plain-text one that ends in a word loses that word. Every
+// account left is withheld before the text is cut to 120 bytes, so that cut
+// never leaves part of one behind either.
 func excerpt(body []byte) string {
-	s := strings.Join(strings.Fields(string(body)), " ")
+	s := withholdAccounts(strings.Join(strings.Fields(string(dropTrailingAccountRun(body))), " "))
 	if len(s) > 120 {
 		s = s[:120] + "…"
 	}

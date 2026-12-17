@@ -356,6 +356,67 @@ func (b *worldBuilder) raiseAlerts() {
 		b.alert("drift", severityWarning, alertSubject{App: tenant}, "",
 			fmt.Sprintf("%s reached a host its egress policy does not declare", tenant))
 	}
+
+	b.identityAlerts()
+}
+
+// identityAlerts are the alerts of the instance's identity (ADR 0024
+// M3b.12), raised only for a record whose identity farcast accepts, each
+// with the instance as its subject, since the operator's device is drawn
+// once for every instance and its anchors are each instance's own:
+//   - per certificate-route role, by its anchor's grade (anchorEnds, at the
+//     document's time), anchor_expired, critical, for an anchor that has
+//     ended, and anchor_expiring, a warning, for one within 45 days of its
+//     end, the role as the id's discriminator;
+//   - unknown_provider, critical, when the identity section read the pool's
+//     providers and counted one this machine does not know: until 'device
+//     add', a single-device instance has none that is legitimate.
+//
+// No alert names a role on a fallback route: fallback_route is reserved,
+// raised from M3b.14 (the operator's F9).
+func (b *worldBuilder) identityAlerts() {
+	if recordNamed(b.meta, b.in.Name) != nil {
+		return
+	}
+	instance := alertSubject{Instance: true}
+	for _, a := range anchorEnds(b.meta, b.now) {
+		switch a.Grade {
+		case anchorExpired:
+			b.alert("anchor_expired", severityCritical, instance, a.Role,
+				fmt.Sprintf("This machine's %s anchor has ended", a.Role))
+		case anchorExpiring:
+			b.alert("anchor_expiring", severityWarning, instance, a.Role,
+				fmt.Sprintf("This machine's %s anchor ends in %s", a.Role, plural(a.Days, "day", "days")))
+		}
+	}
+	if b.identityRead() && b.in.Identity.Unknown > 0 {
+		b.alert("unknown_provider", severityCritical, instance, "",
+			fmt.Sprintf("The instance's pool trusts %s this machine does not know", plural(b.in.Identity.Unknown, "provider", "providers")))
+	}
+}
+
+// identity is the instance's identity in the document (ADR 0024 M3b.12):
+// null for a record whose identity farcast refuses, or that names another
+// instance; otherwise its routes, its anchor's grade at the document's time
+// and its pool's providers, counted where the identity section read them
+// and not read otherwise.
+func (b *worldBuilder) identity() {
+	if recordNamed(b.meta, b.in.Name) != nil {
+		return
+	}
+	id := &worldIdentity{Routes: routesOf(b.meta), Anchor: anchorGrade(b.meta, b.now), Providers: notRead{}}
+	if b.identityRead() {
+		id.Providers = providerCounts{Read: true, Known: b.in.Identity.Known, Unknown: b.in.Identity.Unknown}
+	}
+	b.doc.Instance.Identity = id
+}
+
+// identityRead reports whether the identity section read the pool's
+// providers: no problem, the reader on the certificate route, and the
+// reading's own word for it.
+func (b *worldBuilder) identityRead() bool {
+	in := b.in.Identity
+	return in.Problem == nil && in.Read && routeOf(b.meta, config.RoleReader) == config.RouteCertificate
 }
 
 // floorTitle is the at_floor alert's title, naming the levers the kernel
@@ -431,6 +492,21 @@ func (b *worldBuilder) sections() {
 				break
 			}
 		}
+	}
+	// The identity section, by the first rule that applies (ADR 0024
+	// M3b.12): its problem, scrubbed as every section's is; skipped where
+	// the record's reader is not on the certificate route; read where the
+	// reading says so; and otherwise not read, with no error, so a reading
+	// never made is never read as no providers.
+	switch id := b.in.Identity; {
+	case id.Problem != nil:
+		s.Identity = sectionStatus{Error: b.problem(id.Problem)}
+	case routeOf(b.meta, config.RoleReader) != config.RouteCertificate:
+		s.Identity = sectionStatus{Skipped: stateNotFederated}
+	case id.Read:
+		s.Identity = sectionStatus{Read: true}
+	default:
+		s.Identity = sectionStatus{}
 	}
 }
 

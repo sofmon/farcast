@@ -413,13 +413,9 @@ func TestM3b10gKeyedRmOfTheWholeBucketWithoutRIsRefused(t *testing.T) {
 				t.Errorf("rm of the whole bucket through the router, %s: exit %d, stdout %s, stderr %s; want exit 2, nothing on stdout and %q",
 					row.name, code, printable(fmt.Sprintf("%q", out)), printable(fmt.Sprintf("%q", errOut)), hinted)
 			}
-			own := filepath.Join(string(r.dir), "config.yaml")
-			for _, p := range reads() {
-				if p != own {
-					t.Errorf("rm of the whole bucket through the router, %s, read %s of the configuration directory; want its config.yaml alone",
-						row.name, printable(fmt.Sprintf("%q", filepath.Base(p))))
-				}
-			}
+			// The router's own reads of the records (ADR 0024 M3b.12)
+			// aside, nothing but config.yaml.
+			routerReadsAlone(t, "rm of the whole bucket through the router, "+row.name, r.dir, reads())
 			m3b10gNothingRead(t, "rm of the whole bucket through the router, "+row.name, r)
 		})
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 )
@@ -98,9 +99,23 @@ func TestWorldNeverOpensAWriterCredential(t *testing.T) {
 	}
 
 	// world, through its default cluster seam, identity loader and seal
-	// client.
+	// client. Its identity section is skipped on the uploaded-key route,
+	// with no federation built and no identity store opened (ADR 0024
+	// M3b.12).
+	federations, stores := 0, 0
+	prevFed, prevOpener := newFederation, identityOpener
+	newFederation = func() (*kube.Federation, error) { federations++; return nil, errRefusingDefault }
+	identityOpener = func(string, kube.Identity, rolePurpose) (identityStore, error) {
+		stores++
+		return nil, errRefusingDefault
+	}
+	t.Cleanup(func() { newFederation, identityOpener = prevFed, prevOpener })
 	sections, _, _ := f.run(t)
-	wantSections(t, sections, map[string]string{"network": "read", "seal": kindTunnelUnreachable, "apps": "read", "spend": "read", "policy": "read"})
+	wantSections(t, sections, map[string]string{"network": "read", "seal": kindTunnelUnreachable, "apps": "read", "spend": "read", "policy": "read",
+		"identity": "skipped"})
+	if sections.Identity.Skipped != stateNotFederated || federations+stores != 0 {
+		t.Errorf("the identity section is skipped %q, with %d federations and %d stores; want not_federated and none", sections.Identity.Skipped, federations, stores)
+	}
 	onlyTheReader(t, f.s)
 	for _, r := range f.s.Requests() {
 		if r.Path == "/token" && r.As == "writer" {

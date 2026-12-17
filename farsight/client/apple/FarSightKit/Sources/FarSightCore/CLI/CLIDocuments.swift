@@ -20,6 +20,17 @@ public struct CLIListing: Sendable, Equatable {
     /// The instances document's `farcast.version` and `farcast.commit`.
     public var stamp: CLIStamp
     public var instances: [InstanceListing]
+    /// The installs and device adds this Mac began and has not finished:
+    /// never instances, never drawn, never read.
+    public var pending: [PendingInstall] = []
+
+    /// The names a read may use: those of `instances` that `farcast install`
+    /// could have created, less every pending name. A name in both lists is
+    /// a broken state (`install` refuses to make one), and is read under
+    /// neither: the reader and Settings fail closed on it.
+    public var readableNames: Set<String> {
+        Set(instances.map(\.name).filter(InstanceName.isReadable)).subtracting(pending.map(\.name))
+    }
 }
 
 /// `farcast world <name>`, as the map draws it, with the CLI that wrote it.
@@ -42,13 +53,14 @@ public struct CLIWorld: Sendable, Equatable {
 /// or alert — reads as unknown. A figure the map cannot draw becomes a
 /// problem with that figure, never a refusal of the instance.
 public enum CLIDocuments {
-    /// The one schema this build reads (Go: `worldSchema`). Schema 2 is ADR
-    /// 0023 M2.4's: the instances document carries `reader` in place of
-    /// `gcloud_pinned`, and a world's errors carry the in-process client's
-    /// kinds, never one ADR 0023 M2 retired. The `migrated` an M2.4 to M2.8
-    /// farcast printed is a key this build ignores (M2.9a removed it without
-    /// a new schema).
-    public static let schema = 2
+    /// The one schema this build reads (Go: `worldSchema`). Schema 3 is ADR
+    /// 0024 M3b.12's: the instances document carries each record's
+    /// `identity` (its routes, the roles this Mac holds keys for, its
+    /// anchor's grade) and the `pending` installs and device adds; a world
+    /// carries the instance's `identity` and a sixth section, `identity`,
+    /// the pool's providers; and an error's kind may be `credential_expired`.
+    /// A key this build does not decode is ignored.
+    public static let schema = 3
 
     /// `farcast version -o json`: only `version` and `commit` are read; every
     /// other field is ignored.
@@ -61,7 +73,11 @@ public enum CLIDocuments {
     /// `farcast instances -o json`.
     public static func instances(_ stdout: Data) throws(ReadFailure) -> CLIListing {
         let wire = try document(WireListing.self, stdout, "instances")
-        return CLIListing(stamp: CLIStamp(wire.farcast), instances: wire.instances.map(listing))
+        return CLIListing(
+            stamp: CLIStamp(wire.farcast),
+            instances: wire.instances.map(listing),
+            pending: wire.pending.map { pendingInstall($0, at: wire.generatedAt) }
+        )
     }
 
     /// `farcast world <name> -o json`. Refuses a document about any other
@@ -98,6 +114,7 @@ public enum CLIDocuments {
         case "version_skew": .versionSkew
         case "credential_missing": .credentialMissing
         case "credential_refused": .credentialRefused
+        case "credential_expired": .credentialExpired
         case "unsafe_environment": .unsafeEnvironment
         case "endpoint_refused": .endpointRefused
         case "cluster_unreachable": .clusterUnreachable
@@ -138,11 +155,11 @@ public enum CLIDocuments {
         }
     }
 
-    /// A schema-2 document, checked in this order: a JSON object; not an
-    /// error envelope; a schema number; schema 2, before the rest is
-    /// decoded, so a schema-1 or schema-3 document of another shape reads as
-    /// skew rather than as a document that could not be read; then the whole
-    /// of it.
+    /// A schema-3 document, checked in this order: a JSON object; not an
+    /// error envelope; a schema number; schema 3, before the rest is
+    /// decoded, so a document of any other schema, of whatever shape, reads
+    /// as skew rather than as a document that could not be read; then the
+    /// whole of it.
     private static func document<T: Decodable>(_ type: T.Type, _ data: Data, _ what: String) throws(ReadFailure) -> T {
         let top = try head(data, what)
         if top.hasError { throw envelope(data, what) }
@@ -224,8 +241,44 @@ public enum CLIDocuments {
             recordedLimitCents: entry.costLimit?.cents,
             components: components,
             problem: problem,
-            reader: entry.reader.map(readerState)
+            reader: entry.reader.map(readerState),
+            identity: entry.identity.map { identity in
+                InstanceIdentity(
+                    readerRoute: identityRoute(identity.routes.reader),
+                    writerRoute: identityRoute(identity.routes.writer),
+                    roles: Set(identity.roles.map(identityRole)),
+                    anchor: anchorState(identity.anchor)
+                )
+            }
         )
+    }
+
+    /// A pending entry, its age counted from the listing's own time, as
+    /// farcast counts it: whole days, never fewer than none. An entry with
+    /// an error is its name and that.
+    private static func pendingInstall(_ entry: WirePending, at listed: Date) -> PendingInstall {
+        if let error = entry.error {
+            return PendingInstall(
+                name: entry.name,
+                problem: SectionProblem(section: .record, kind: kind(error.kind), message: error.message)
+            )
+        }
+        return PendingInstall(
+            name: entry.name,
+            kind: entry.kind.map(pendingKind) ?? .unknown,
+            state: entry.state.map(pendingState) ?? .unknown,
+            since: entry.since,
+            ageDays: entry.since.map { ageDays(from: $0, to: listed) },
+            stale: entry.stale ?? false
+        )
+    }
+
+    /// Whole days from `since` to `now`, rounded down, and none when `since`
+    /// is later (Go: the listing's own time less `since`, in whole days).
+    static func ageDays(from since: Date, to now: Date) -> Int {
+        let days = (now.timeIntervalSince(since) / 86_400).rounded(.down)
+        guard days > 0 else { return 0 }
+        return days < Double(Int.max) ? Int(days) : Int.max
     }
 
     // MARK: - Tables (explicit; never a raw value on a snake_case word)
@@ -250,6 +303,58 @@ public enum CLIDocuments {
         case "not_uploaded": .notUploaded
         case "not_granted": .notGranted
         case "granted": .granted
+        default: .unknown
+        }
+    }
+
+    /// A role's route as the record names it (config's five words).
+    static func identityRoute(_ wire: String) -> IdentityRoute {
+        switch wire {
+        case "certificate": .certificate
+        case "public_key": .publicKey
+        case "uploaded_key": .uploadedKey
+        case "google_made_key": .googleMadeKey
+        case "none": .noRoute
+        default: .unknown
+        }
+    }
+
+    /// A role this Mac holds keys for.
+    static func identityRole(_ wire: String) -> IdentityRole {
+        switch wire {
+        case "reader": .reader
+        case "writer": .writer
+        default: .unknown
+        }
+    }
+
+    /// How near the anchor is to its end.
+    static func anchorState(_ wire: String) -> AnchorState {
+        switch wire {
+        case "ok": .ok
+        case "expiring": .expiring
+        case "expired": .expired
+        case "none": .noAnchor
+        default: .unknown
+        }
+    }
+
+    /// What a pending entry is the start of.
+    static func pendingKind(_ wire: String) -> PendingKind {
+        switch wire {
+        case "install": .install
+        case "device_add": .deviceAdd
+        default: .unknown
+        }
+    }
+
+    /// How far a pending entry has come.
+    static func pendingState(_ wire: String) -> PendingState {
+        switch wire {
+        case "keys_made": .keysMade
+        case "setup_shown": .setupShown
+        case "coordinates_received": .coordinatesReceived
+        case "verified": .verified
         default: .unknown
         }
     }
@@ -308,6 +413,10 @@ public enum CLIDocuments {
         case "release_incomplete": .releaseIncomplete
         case "hosts_omitted": .hostsOmitted
         case "drift": .drift
+        case "anchor_expiring": .anchorExpiring
+        case "anchor_expired": .anchorExpired
+        case "unknown_provider": .unknownProvider
+        case "fallback_route": .fallbackRoute
         default: .unknown
         }
     }
@@ -425,16 +534,24 @@ private struct WorldMapping {
         var problems: [SectionProblem] = []
         let sections: [(SectionProblem.Section, WireSectionStatus)] = [
             (.spend, wire.sections.spend), (.apps, wire.sections.apps), (.policy, wire.sections.policy),
-            (.network, wire.sections.network), (.seal, wire.sections.seal),
+            (.network, wire.sections.network), (.seal, wire.sections.seal), (.identity, wire.sections.identity),
         ]
+        // The reader's route, which says which remedy is true. A record
+        // whose identity farcast refused has none (`identity` is null), and
+        // is `.unknown`: no reader step is offered for it.
+        let route = instance.identity.map { CLIDocuments.identityRoute($0.routes.reader) } ?? .unknown
         for (section, status) in sections {
+            let found: (kind: SectionProblem.Kind, message: String)
             if let error = status.error {
-                problems.append(SectionProblem(section: section, kind: CLIDocuments.kind(error.kind), message: error.message))
+                found = (CLIDocuments.kind(error.kind), error.message)
             } else if status.skipped != nil {
-                continue  // not deployed, so there is nothing to read
+                continue  // not deployed, or not federated: there is nothing to read
             } else if !status.read {
-                problems.append(SectionProblem(section: section, kind: .unknown, message: "not read"))
+                found = (.unknown, "not read")
+            } else {
+                continue
             }
+            problems.append(SectionProblem(section: section, kind: found.kind, message: found.message, readerRoute: route))
         }
         problems += figureProblems
         // As `InstanceListing.recordProblems` says it, so validation never

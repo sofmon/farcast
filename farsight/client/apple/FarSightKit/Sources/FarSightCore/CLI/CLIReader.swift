@@ -8,7 +8,9 @@ import Foundation
 /// - It runs three commands and no other, with flags fixed in code
 ///   (`CLICommand`): `version` and `instances`, which read only files on the
 ///   Mac, and `world <name>`, only for a name the latest successful listing
-///   returned and `farcast install` could have created.
+///   returned among its instances, never among its pending installs and
+///   device adds, and that `farcast install` could have created
+///   (`CLIListing.readableNames`).
 /// - Each runs with an environment built from an allowlist
 ///   (`ChildEnvironment`), never the app's own.
 /// - It reads nothing from a farcast built from another commit than this
@@ -44,8 +46,9 @@ public actor CLIReader: WorldReader {
     private let probe: any FileProbe
     private let bundlePath: String
     private let timeouts: Timeouts
-    /// The readable names from the latest successful listing; empty before
-    /// one, and after any listing that failed: the reader fails closed.
+    /// The readable names from the latest successful listing, less its
+    /// pending names; empty before one, and after any listing that failed:
+    /// the reader fails closed.
     private var allowed: Set<String> = []
 
     public init(
@@ -76,7 +79,7 @@ public actor CLIReader: WorldReader {
             try check(stamp, against: commit)
             let listing = try CLIDocuments.instances(try await run(.instances, environment, timeouts.instances))
             try check(listing.stamp, against: commit)
-            allowed = Set(listing.instances.map(\.name).filter(InstanceName.isReadable))
+            allowed = listing.readableNames
             return listing
         } catch {
             allowed = []

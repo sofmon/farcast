@@ -296,7 +296,7 @@ func TestSummarizeCommand(t *testing.T) {
 	if code := run(t.Context(), []string{"summarize"}, bytes.NewReader(data), &out, &errb); code != 0 {
 		t.Fatalf("summarize exited %d: %s", code, errb.String())
 	}
-	if s := out.String(); !strings.Contains(s, "schema 2") || strings.Contains(s, "atlas") || strings.Contains(s, "stripe") {
+	if s := out.String(); !strings.Contains(s, "schema 3") || strings.Contains(s, "atlas") || strings.Contains(s, "stripe") {
 		t.Errorf("summary:\n%s", s)
 	}
 	if code := run(t.Context(), []string{"summarize", "extra"}, nil, &out, &errb); code != 2 {

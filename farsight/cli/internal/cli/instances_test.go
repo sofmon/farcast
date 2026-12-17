@@ -17,11 +17,21 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 )
 
-// 'instances' reads each instance's metadata.yaml and nothing else: no
-// credential, no kubeconfig, no mTLS material, no keyring.
+// 'instances' reads each instance's metadata.yaml and each pending entry's
+// pending.yaml (ADR 0024 M3b.12, S2a) and nothing else: no credential, no
+// kubeconfig, no mTLS material, no keyring, and nothing under a pending
+// entry's identity/.
 func TestInstancesReadsOnlyTheRecords(t *testing.T) {
 	dir := config.Dir(t.TempDir())
 	connectedInstance(t, dir, "atlas") // credentials, kubeconfig and mTLS on disk beside the record
+	writePendingVector(t, dir, pendingVectorEntry{"beacon", config.PendingInstall, config.PendingSetupShown, vectorNow})
+	pendingKeys := filepath.Join(dir.PendingDir(), "beacon", "identity")
+	if err := os.MkdirAll(filepath.Join(pendingKeys, "reader"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pendingKeys, "reader", "leaf.key"), []byte("not read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// The premise: the files instances must not open are there to be opened.
 	// Nothing writes kubeconfig.yaml since ADR 0023 M2.7, so the fixture
 	// writes the one an older install left (installedInstance, A30-34).
@@ -44,8 +54,8 @@ func TestInstancesReadsOnlyTheRecords(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(opened, []string{filepath.Join(dir.InstancePath("atlas"), "metadata.yaml")}) {
-		t.Errorf("read %v, want the one record", opened)
+	if !slices.Equal(opened, []string{filepath.Join(dir.InstancePath("atlas"), "metadata.yaml"), filepath.Join(dir.PendingDir(), "beacon", "pending.yaml")}) {
+		t.Errorf("read %v, want the one record and the one pending.yaml", opened)
 	}
 	if !strings.Contains(out.String(), "atlas") || !strings.Contains(out.String(), " READER\n") || !strings.Contains(out.String(), " none\n") {
 		t.Errorf("listing:\n%s", out.String())
@@ -57,6 +67,9 @@ func TestInstancesReadsOnlyTheRecords(t *testing.T) {
 func TestInstancesHumanQuotesNames(t *testing.T) {
 	r := instancesResult{Instances: []instanceEntry{
 		{Name: "evil\x1b[2J", Error: &sectionProblem{Kind: kindRecordUnreadable, Message: "x\u202ey"}},
+	}, Pending: []pendingEntry{
+		{Name: "pend\x1b]0;x\x07", Kind: "install", State: "keys_made"},
+		{Name: "pend\u202eing", Error: &sectionProblem{Kind: kindRecordUnreadable, Message: "y\x1b[1m"}},
 	}}
 	var b strings.Builder
 	if err := r.Human(&b); err != nil {
@@ -66,8 +79,13 @@ func TestInstancesHumanQuotesNames(t *testing.T) {
 		t.Errorf("the listing carries a character that acts on the terminal: %q", b.String())
 	}
 	b.Reset()
-	if err := (instancesResult{}).Human(&b); err != nil || !strings.Contains(b.String(), "No instances") {
+	if err := (instancesResult{}).Human(&b); err != nil || b.String() != "No instances on this machine. 'farcast install' provisions one.\n" {
 		t.Errorf("an empty listing: %q", b.String())
+	}
+	b.Reset()
+	if err := (instancesResult{Pending: []pendingEntry{{Name: "beacon", Kind: "install", State: "keys_made"}}}).Human(&b); err != nil ||
+		!strings.HasPrefix(b.String(), "No instances on this machine yet.\n") || strings.Contains(b.String(), "provisions one") {
+		t.Errorf("a listing of a pending entry alone: %q", b.String())
 	}
 }
 

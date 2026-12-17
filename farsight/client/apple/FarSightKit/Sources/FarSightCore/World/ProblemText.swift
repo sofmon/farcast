@@ -31,7 +31,7 @@ public enum ProblemText {
         case .figures:
             // Its section was read: only this figure is not drawn.
             "spending figure not drawn"
-        case .spend, .apps, .policy, .network, .seal:
+        case .spend, .apps, .policy, .network, .seal, .identity:
             "\(name(section)) not read"
         }
     }
@@ -48,15 +48,59 @@ public enum ProblemText {
             // No kind, or one this build does not know: the CLI gave no
             // reason the map can say.
             "no reason given"
+        // The identity section reads IAM's API, not the cluster.
+        case (.identity, .clusterUnreachable):
+            "IAM unreachable"
+        case (.identity, .clusterRejected):
+            "IAM rejected"
         default:
             kind.label
         }
     }
 
-    /// The one thing the operator can do about it, where there is one.
-    public static func remedy(_ section: SectionProblem.Section, _ kind: SectionProblem.Kind) -> String? {
+    /// The one thing the operator can do about it, where there is one, for
+    /// a reader on `readerRoute` (`SectionProblem.readerRoute`):
+    ///
+    /// - nil, no route given (fixtures, problems the app makes, the
+    ///   listing's own, the record's, the figures' and the read's), keeps
+    ///   the words of the records `install` writes;
+    /// - `.uploadedKey` and `.noRoute`, and `.publicKey`, a reader route no
+    ///   record holds, keep them too;
+    /// - `.certificate` has words of its own, since `reader init` and
+    ///   `reader record` refuse a reader there;
+    /// - `.unknown`, a record whose identity farcast refused, offers no
+    ///   reader step: the CLI's message behind the chip says why.
+    public static func remedy(
+        _ section: SectionProblem.Section,
+        _ kind: SectionProblem.Kind,
+        readerRoute: IdentityRoute? = nil
+    ) -> String? {
         guard section != .figures else { return nil }
-        return switch kind {
+        switch (section, kind, readerRoute) {
+        // A record farcast refuses is refused by every reader step too.
+        case (.record, .credentialMissing, _):
+            return nil
+        case (_, .credentialMissing, .unknown?), (_, .credentialRefused, .unknown?):
+            return nil
+        case (_, .credentialMissing, .certificate?):
+            return "the reader on the certificate route is not usable on this Mac; Check in Settings says what is left"
+        case (_, .credentialRefused, .certificate?):
+            return "check this Mac's clock; then that the reader's provider is still enabled in the instance's pool"
+        case (_, .credentialExpired, _):
+            return "this Mac's enrolment has ended; a human paste renews it, with farcast device renew from a later FarCast"
+        case (.identity, .forbidden, _):
+            return "the reader may not list the pool's providers; check the setup's pool viewer grant; "
+                + "IAM changes can take 7 minutes or longer"
+        case (.identity, .unauthorized, _):
+            return "IAM refused the reader's token; check this Mac's clock"
+        default:
+            return installRemedy(section, kind)
+        }
+    }
+
+    /// The remedy on the routes `install` writes, the cluster's.
+    private static func installRemedy(_ section: SectionProblem.Section, _ kind: SectionProblem.Kind) -> String? {
+        switch kind {
         case .notConnected: "farcast connect opens one"
         case .kernelAbsent: "farcast kernel deploy starts one"
         case .notCheckpointed: "the kernel writes one within minutes of starting"
@@ -84,15 +128,21 @@ public enum ProblemText {
         // refuses, and in a terminal the CLI's message says what to unset.
         case .unsafeEnvironment, .endpointRefused, .clusterRejected, .documentUnreadable,
              .rolloutStalled, .planChanged: nil
+        // Said by the routed remedy above, on every route.
+        case .credentialExpired: nil
         case .recordUnreadable, .notFound, .tunnelUnreachable, .timeout, .internal, .unknown: nil
         }
     }
 
     /// The sentence: what, then why after " · ", then the remedy after " — ".
-    public static func sentence(_ section: SectionProblem.Section, _ kind: SectionProblem.Kind) -> String {
+    public static func sentence(
+        _ section: SectionProblem.Section,
+        _ kind: SectionProblem.Kind,
+        readerRoute: IdentityRoute? = nil
+    ) -> String {
         what(section, kind)
             + (why(section, kind).map { " · \($0)" } ?? "")
-            + (remedy(section, kind).map { " — \($0)" } ?? "")
+            + (remedy(section, kind, readerRoute: readerRoute).map { " — \($0)" } ?? "")
     }
 
     /// What a group whose applications were not read says on the map,
@@ -112,6 +162,7 @@ public enum ProblemText {
         case .policy: "egress policy"
         case .network: "network"
         case .seal: "seal"
+        case .identity: "identity"
         case .figures: "figures"
         case .record: "record"
         case .read: "read"
@@ -176,6 +227,6 @@ public enum ProblemText {
 extension SectionProblem {
     /// This problem as the map says it (`ProblemText.sentence`).
     public var sentence: String {
-        ProblemText.sentence(section, kind)
+        ProblemText.sentence(section, kind, readerRoute: readerRoute)
     }
 }
