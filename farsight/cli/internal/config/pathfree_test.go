@@ -197,6 +197,24 @@ func configPathCases() []pathCase {
 			chmodFor(t, sub, 0o500)
 			return d.RemoveInstance("prod")
 		}, rel: "instances/prod/sub", is: []error{fs.ErrPermission}},
+		{name: "RemoveInstanceState with a file that cannot be removed", modes: true, run: func(t *testing.T, d Dir) error {
+			sub := filepath.Join(inst(t, d), "sub")
+			must(t, os.Mkdir(sub, 0o700))
+			must(t, os.WriteFile(filepath.Join(sub, "f"), nil, 0o600))
+			chmodFor(t, sub, 0o500)
+			return d.RemoveInstanceState("prod")
+		}, rel: "instances/prod/sub", is: []error{fs.ErrPermission}},
+		{name: "RemoveInstanceState with a link in place of the instance", run: func(t *testing.T, d Dir) error {
+			must(t, d.Ensure())
+			must(t, os.Mkdir(d.instancesDir(), 0o700))
+			must(t, os.Symlink(t.TempDir(), d.InstancePath("prod")))
+			return d.RemoveInstanceState("prod")
+		}, rel: "instances/prod", is: []error{ErrUnsafePath}},
+		{name: "InstanceIdentityDirToRemove with a link in place of identity", run: func(t *testing.T, d Dir) error {
+			must(t, os.Symlink(t.TempDir(), filepath.Join(inst(t, d), identitySubdir)))
+			_, err := d.InstanceIdentityDirToRemove("prod")
+			return err
+		}, rel: "instances/prod/identity", is: []error{ErrUnsafePath}},
 		{name: "ListInstances, instances/ that cannot be listed", run: func(t *testing.T, d Dir) error {
 			must(t, d.Ensure())
 			must(t, os.WriteFile(d.instancesDir(), nil, 0o600))

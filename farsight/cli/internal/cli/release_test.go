@@ -501,11 +501,11 @@ func TestReleaseConfirmRetypeName(t *testing.T) {
 	meta := &config.InstanceMetadata{Name: "prod"}
 	cmd := &releaseCommand{}
 
-	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil)
+	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil, nil, false)
 	if err != nil || !ok {
 		t.Fatalf("confirm(correct name) = %v,%v; want true,nil", ok, err)
 	}
-	ok, err = cmd.confirm(true, newPrompter(strings.NewReader("nope\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil)
+	ok, err = cmd.confirm(true, newPrompter(strings.NewReader("nope\n"), io.Discard), io.Discard, meta, releaseStorage{}, nil, nil, nil, false)
 	if err != nil || ok {
 		t.Fatalf("confirm(wrong name) = %v,%v; want false,nil", ok, err)
 	}
@@ -1072,7 +1072,7 @@ func TestReleaseConfirmationNamesTheStoredData(t *testing.T) {
 
 	var buf strings.Builder
 	ok, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf,
-		meta, releaseStorage{Usage: datasphere.Usage{Objects: 3, StoredBytes: 4096}}, nil, nil)
+		meta, releaseStorage{Usage: datasphere.Usage{Objects: 3, StoredBytes: 4096}}, nil, nil, nil, false)
 	if err != nil || !ok {
 		t.Fatalf("confirm = %v,%v; want true,nil", ok, err)
 	}
@@ -1085,7 +1085,7 @@ func TestReleaseConfirmationNamesTheStoredData(t *testing.T) {
 	// An empty bucket produces no extra line, so a routine teardown reads
 	// exactly as it did before the gate existed.
 	buf.Reset()
-	if _, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, releaseStorage{}, nil, nil); err != nil {
+	if _, err := cmd.confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, releaseStorage{}, nil, nil, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "storage:") {
@@ -1107,7 +1107,7 @@ func TestReleaseConfirmationNamesTheStoredData(t *testing.T) {
 	} {
 		buf.Reset()
 		uncounted := releaseStorage{uncounted: fmt.Sprintf(msgReleaseReaderMayNotRead, "none"), afterConsent: true}
-		if _, err := (&releaseCommand{deleteData: row.deleteData}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, uncounted, nil, nil); err != nil {
+		if _, err := (&releaseCommand{deleteData: row.deleteData}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &buf, meta, uncounted, nil, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(buf.String(), row.want) || strings.Contains(buf.String(), "objects,") {

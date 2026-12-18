@@ -5,7 +5,8 @@ package cli
 // run under sh against the fake gcloud; what that left in the project,
 // loaded into kubetest's federation; the setup line the block printed,
 // checked by setupblock against what was drawn; and verifyEnrolment over the
-// loaded fakes. No product file of this package calls setupblock yet.
+// loaded fakes. No product file of this package renders a setup block
+// before M3b.14; since M3b.13 release.go renders its teardown block.
 
 import (
 	"crypto/rand"

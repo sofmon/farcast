@@ -276,7 +276,9 @@ func (c *secretSetCommand) ensureDefaults() {
 
 // Run's order (ADR 0024 M3b.10, D2), each step before anything the next one
 // does: the operands; the record, its identity and its name
-// (storageRecord); the writer's route, from the record alone
+// (storageRecord); a record a release left at status deleting, refused
+// from the record alone, in every mode (releasingRefused, ADR 0024 M3b.13,
+// fix round 1); the writer's route, from the record alone
 // (googleWriterRefused); the value; the application's scope, from this
 // machine's keyring, with nothing of Google, refused in
 // msgSecretSetNoKeyring's words when this machine holds none, and the
@@ -299,6 +301,9 @@ func (c *secretSetCommand) Run(ctx context.Context, env *Env, args []string) err
 	}
 	meta, err := storageRecord(env.ConfigDir, instance)
 	if err != nil {
+		return err
+	}
+	if err := releasingRefused(instance, meta); err != nil {
 		return err
 	}
 	if err := googleWriterRefused(instance, meta); err != nil {

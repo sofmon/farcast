@@ -1068,6 +1068,9 @@ func (s m3b7Store) OpenForWrite(c devicekey.Consent, _ io.Reader, _ time.Time) (
 	return s.ident, s.openErr
 }
 
+// Erase erases nothing (ADR 0024 M3b.13): no test of this store releases.
+func (s m3b7Store) Erase() error { return nil }
+
 // openRole names the step at which the store failed it, the store's open or
 // its keys'; the federation is built before any key is opened, so an
 // environment kube refuses renews no leaf, and its refusal, like every

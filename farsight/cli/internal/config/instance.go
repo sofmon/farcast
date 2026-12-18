@@ -388,6 +388,15 @@ type InstanceMetadata struct {
 	CreatedAt time.Time `yaml:"created_at"`
 	UpdatedAt time.Time `yaml:"updated_at"`
 
+	// CloudDeleted is release's mark that a run of it deleted the instance's
+	// cloud resources and stopped before it finished on this machine (ADR
+	// 0024 M3b.13). release sets it, with Status deleting, once every cloud
+	// delete has returned, and saves it before anything local is erased; it
+	// reads it only together with that status. It is not checked at load: a
+	// hand edit that sets both only skips cloud deletes the operator then
+	// confirms at a question that says so.
+	CloudDeleted bool `yaml:"cloud_deleted,omitempty"`
+
 	// Reader is the instance's read-only identity (ADR 0023 M2.3): a
 	// per-instance service account whose key this machine made. Nil until
 	// 'farcast reader init'. Pointer-typed like Registry, so a record written
@@ -546,7 +555,25 @@ func (d Dir) InstanceIdentityDir(name string) (string, error) {
 	if err := ValidateInstanceName(name); err != nil {
 		return "", err
 	}
-	if err := d.checkTree(d.instancesDir(), name, identitySubdir); err != nil {
+	if err := d.checkTree(d.instancesDir(), name, identitySubdir, true); err != nil {
+		return "", err
+	}
+	return filepath.Join(d.instanceDir(name), identitySubdir), nil
+}
+
+// InstanceIdentityDirToRemove is InstanceIdentityDir for a removal, which
+// opens no key: release's erase of an instance's device keys (ADR 0024
+// M3b.13). It refuses a name 'farcast install' would refuse before it builds
+// the path, and a symbolic link or a non-directory in place of instances/,
+// instances/<name>/ or identity/, where each is there (ErrUnsafePath); a
+// directory other accounts can reach it accepts, as config's removals do,
+// because a widened mode is when the keys are exposed, and it must not keep
+// them on disk. It needs none of them to be there.
+func (d Dir) InstanceIdentityDirToRemove(name string) (string, error) {
+	if err := ValidateInstanceName(name); err != nil {
+		return "", err
+	}
+	if err := d.checkTree(d.instancesDir(), name, identitySubdir, false); err != nil {
 		return "", err
 	}
 	return filepath.Join(d.instanceDir(name), identitySubdir), nil
@@ -585,6 +612,49 @@ func (d Dir) CreateInstance(name string) error {
 // RemoveInstance deletes an instance directory and all of its state.
 func (d Dir) RemoveInstance(name string) error {
 	return d.relPath(os.RemoveAll(d.instanceDir(name)))
+}
+
+// RemoveInstanceState removes everything in an instance's directory but its
+// record, metadata.yaml, which it never touches: release removes the rest
+// before it writes its result, and the record only after (ADR 0024 M3b.13),
+// so a failure here leaves a record that still loads. A temporary file of a
+// record whose write did not finish goes with the rest.
+//
+// It refuses a name 'farcast install' would refuse before it builds a path,
+// and a symbolic link or a non-directory in place of instances/ or
+// instances/<name>/, read by Lstat so neither is followed (ErrUnsafePath); a
+// widened mode does not stop it, as it does not stop RemoveInstance. An
+// instance directory that is not there holds nothing to remove. Each entry
+// is removed with os.RemoveAll, which unlinks a symbolic link and does not
+// follow it; a failing entry does not stop the others, and the first error
+// is returned, naming its file relative to the config directory.
+func (d Dir) RemoveInstanceState(name string) error {
+	if err := ValidateInstanceName(name); err != nil {
+		return err
+	}
+	for _, p := range []string{d.instancesDir(), d.instanceDir(name)} {
+		present, err := d.checkDir(p, false)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return nil
+		}
+	}
+	entries, err := os.ReadDir(d.instanceDir(name))
+	if err != nil {
+		return fmt.Errorf("remove instance %q's local state: %w", name, d.relPath(err))
+	}
+	var first error
+	for _, e := range entries {
+		if e.Name() == metadataFile {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(d.instanceDir(name), e.Name())); err != nil && first == nil {
+			first = fmt.Errorf("remove instance %q's local state: %w", name, d.relPath(err))
+		}
+	}
+	return first
 }
 
 // ListInstances returns the names of installed instances, sorted.

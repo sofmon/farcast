@@ -161,6 +161,33 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+// OpenForRemoval is Open for a removal: it checks only that dir is a real
+// directory, read by Lstat so a symbolic link in its place is not followed,
+// whatever its mode, and reads no file. dir not there is fs.ErrNotExist,
+// wrapped; a symbolic link or a non-directory is ErrUnsafeMode. A directory
+// other accounts can reach it accepts, because that is when the keys are
+// most exposed, and Erase exists to remove them (ADR 0024 M3b.13: release
+// erases an instance's keys through it, after every cloud delete).
+//
+// Only Erase and RemoveRole are meant for the Store it returns; they open no
+// file and check the directory again as they remove. Every other method
+// re-checks every mode through openRoot, so a widened store opens no key
+// through it.
+func OpenForRemoval(dir string) (*Store, error) {
+	s := &Store{dir: dir}
+	if dir == "" {
+		return nil, errors.New("devicekey: no key directory")
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: %w", err)
+	}
+	if !realDir(fi) {
+		return nil, s.unsafeMode(".")
+	}
+	return s, nil
+}
+
 // Roles lists the roles whose directory exists, by stat only, reading no file.
 // A role whose directory is missing while <role>.next exists is
 // ErrRenewalInterrupted.

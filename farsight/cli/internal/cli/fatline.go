@@ -606,8 +606,30 @@ func embeddedNeedsRegistry(err error) error {
 // msgRegistryAnswered's words, which name what was asked and nothing of the
 // answer. Every caller refuses before its first push, with what its own
 // wrap says was not pushed or deployed.
+//
+// A record a release left at status deleting is refused first, before the
+// provider is opened (releasingRefused, ADR 0024 M3b.13, fix round 1):
+// every command that ensures refuses that record when it loads it, and this
+// refuses a later caller that does not. Then, at the point of creation,
+// the record on disk is checked (fix round 2, the operator's decision of
+// 2026-12-18, "Re-check on disk"), before the provider, and so the writer,
+// is opened: a record that no longer loads is refused as loadRecord
+// refuses it, not_found when it is gone, and one at status deleting by
+// releasingRefused, so a command whose record a release marked, or
+// removed, after the command loaded it, its question waiting, ensures
+// nothing.
 func ensureRegistryAs(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata,
 	src roleSource, open providerOpener) (*registryAccess, error) {
+	if err := releasingRefused(name, meta); err != nil {
+		return nil, err
+	}
+	onDisk, err := loadRecord(env.ConfigDir, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := releasingRefused(name, onDisk); err != nil {
+		return nil, err
+	}
 	p, err := open(meta, src)
 	if err != nil {
 		return nil, err

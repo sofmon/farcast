@@ -430,6 +430,14 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	if err := recordNamed(meta, name); err != nil {
 		return err
 	}
+	// A record a release left at status deleting is refused next, from the
+	// record alone, in every mode, --plan and --confirm included, before
+	// anything is read, opened or asked (ADR 0024 M3b.13, fix round 1): the
+	// deploy mints the bucket and ensures the registry, which that release
+	// deleted or is to delete.
+	if err := releasingRefused(name, meta); err != nil {
+		return err
+	}
 	if !meta.FatLineDeployed {
 		// The keyholder is only reachable through the tunnel, so deploying it
 		// into an instance with no tunnel would produce something nobody can

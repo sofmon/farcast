@@ -30,21 +30,27 @@ const farcastModule = "github.com/sofmon/farcast"
 // M3a: only tests and the walk probe imported devicekey. M3b.5 added
 // setupblock's one importer, which renders public bytes (role IDs, anchors'
 // certificates, the trust store, the condition and the mapping) and opens no
-// key; nothing shipped imports setupblock until M3b.13 and M3b.14. M3b.6
-// added cli's enrolment verification, which takes the identities its caller
-// opened, reads their leaves, signers, anchors and IDs, and checks provider
-// answers (CheckNamedProvider); it opens no key and calls no watched
-// function, and no command calls it until M3b.14. Through it farcast links
-// devicekey from M3b.6. M3b.7 added cli's role opener, cli/identity.go,
-// which every cluster read and plan read on the certificate route goes
-// through: it opens the identity store (Open), stats the reader's role
-// (RoleState(Reader)) and opens the reader's keys for a read (OpenForRead),
-// and named no watched function until M3b.8, which opens the writer there
-// too. Before a command's question it opens the store and stats the
-// writer's role (RoleState(Writer), writerReadyHere), opening no key; the
-// writer's keys it opens only through OpenForWrite, after consent: it names
-// GiveConsent and OpenForWrite, each at the one site custodyCallers lists.
-// Every file added here is reviewed under ADR 0024's custody rules.
+// key; since M3b.13 release (cli/release.go) imports setupblock, for its
+// teardown block, and install does from M3b.14. M3b.6 added cli's enrolment
+// verification, which takes the identities its caller opened, reads their
+// leaves, signers, anchors and IDs, and checks provider answers
+// (CheckNamedProvider); it opens no key and calls no watched function, and
+// no command calls it until M3b.14. Through it farcast links devicekey from
+// M3b.6. M3b.7 added cli's role opener, cli/identity.go, which every cluster
+// read and plan read on the certificate route goes through: it opens the
+// identity store (Open), stats the reader's role (RoleState(Reader)) and
+// opens the reader's keys for a read (OpenForRead), and named no watched
+// function until M3b.8, which opens the writer there too. Before a command's
+// question it opens the store and stats the writer's role (RoleState(Writer),
+// writerReadyHere), opening no key; the writer's keys it opens only through
+// OpenForWrite, after consent: it names GiveConsent and OpenForWrite, each at
+// the one site custodyCallers lists. M3b.13 added no importer: release's
+// erase of this machine's keys for an instance, asked for by release alone
+// after every cloud delete, goes through the same opener, identityOpener
+// with purposeErase, which opens the store with OpenForRemoval (a check that
+// the directory is a real one, opening no file) and calls Erase; both are
+// unwatched (custodyUnwatched), so custodyCallers is unchanged. Every file
+// added here is reviewed under ADR 0024's custody rules.
 var custodyImporters = []string{
 	"farsight/cli/internal/cli/enrolverify.go",
 	"farsight/cli/internal/cli/identity.go",
@@ -106,6 +112,7 @@ var custodyUnwatched = map[string]string{
 	"EnrolmentVerified":   "opens no file; it closes an enrolment window",
 	// Package functions.
 	"Open":                "stats only",
+	"OpenForRemoval":      "checks the directory is a real one; opens no file",
 	"NewRoleID":           "draws an ID; no key",
 	"ParseRoleID":         "parses text; no key",
 	"NewObjectID":         "draws an ID; no key",
@@ -412,10 +419,11 @@ func thisModule(t *testing.T) string {
 
 // TestNothingShippedImportsDevicekey: no non-test file outside devicekey
 // imports it, but those custodyImporters lists (none in M3a; setupblock's one
-// from M3b.5, itself unwired; cli's enrolment verification from M3b.6, which
-// no command calls yet; cli's role opener from M3b.7, the writer's consent
-// and opener among it from M3b.8). The files are parsed for their imports
-// only.
+// from M3b.5, which release wires since M3b.13; cli's enrolment verification
+// from M3b.6, which no command calls yet; cli's role opener from M3b.7, the
+// writer's consent and opener among it from M3b.8, and release's erase,
+// through OpenForRemoval and Erase, from M3b.13). The files are parsed for
+// their imports only.
 func TestNothingShippedImportsDevicekey(t *testing.T) {
 	root := thisModule(t)
 	files, err := shippedGoFiles(root)

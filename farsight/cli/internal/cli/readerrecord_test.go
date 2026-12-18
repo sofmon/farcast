@@ -418,7 +418,7 @@ func releasePrinted(t *testing.T, env *Env, dir config.Dir, mode string, out, er
 			t.Fatal(err)
 		}
 		var gate bytes.Buffer
-		if _, err := (&releaseCommand{}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &gate, meta, releaseStorage{}, nil, releaseReaderOf("prod", meta)); err != nil {
+		if _, err := (&releaseCommand{}).confirm(true, newPrompter(strings.NewReader("prod\n"), io.Discard), &gate, meta, releaseStorage{}, nil, releaseReaderOf("prod", meta), nil, false); err != nil {
 			t.Fatal(err)
 		}
 		return gate.String()

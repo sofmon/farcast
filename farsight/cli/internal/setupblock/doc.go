@@ -52,6 +52,8 @@
 // The role table (roles.go) is the one source of the grants for the blocks,
 // the guide and the tests. The package opens no key and makes no call: it
 // imports the standard library and devicekey alone, and no file I/O, exec or
-// network package. Nothing outside it but tests calls it until M3b.13 and
-// M3b.14 wire it: imports_test.go lists those tests.
+// network package. Since M3b.13 release calls Release, for the teardown
+// block it prints once its cloud resources are deleted, and nothing else
+// outside it but tests calls it; install calls it from M3b.14.
+// imports_test.go lists every file outside it that imports it.
 package setupblock

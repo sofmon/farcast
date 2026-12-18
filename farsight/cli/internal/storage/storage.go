@@ -82,7 +82,8 @@ type Options struct {
 	// for a bucket the record names as created when the call begins
 	// (KeyringNotHereError). Read-only commands leave it false so that a
 	// typo in an instance name cannot quietly provision anything. Only the
-	// writer mints (ErrMintNeedsWriter).
+	// writer mints (ErrMintNeedsWriter), and nothing is minted for a record
+	// at status deleting (ErrReleasing).
 	Mint bool
 
 	// Role is who the session is opened as (ADR 0024 M3b.10): RoleRead or
@@ -179,6 +180,19 @@ type CreatedThenFailedError struct {
 func (e *CreatedThenFailedError) Error() string { return e.Err.Error() }
 func (e *CreatedThenFailedError) Unwrap() error { return e.Err }
 
+// ErrReleasing is Open's refusal of a mint (Options.Mint) of an instance
+// whose record, as Open reads it from disk at the point of creation, is at
+// status deleting, marked cloud_deleted or not (ADR 0024 M3b.13, fix round
+// 2, the operator's decision of 2026-12-18, "Re-check on disk"): a release
+// deleted, or is to delete, the bucket, and its finish removes the record
+// with no cloud call, so a bucket made again would be left billing with no
+// record that finds it. Open returns it as it is, before this machine's
+// keyring is stat'ed or created, the provider opened or anything sent or
+// ensured. Its text names no value; the cli tells it in its own words,
+// naming the instance (openStorageWriter). An open with no mint, release's
+// own among them, is not refused.
+var ErrReleasing = errors.New("storage: the instance is being released, so nothing is created for it")
+
 // Open resolves an instance's storage as opt.Role, with the provider opened
 // on opt.Tokens alone (ADR 0024 M3b.10). Its options are checked first,
 // before anything is read (ErrNoRole, ErrMintNeedsWriter, ErrNoTokens).
@@ -186,12 +200,16 @@ func (e *CreatedThenFailedError) Unwrap() error { return e.Err }
 // with the record's reader on the uploaded-key or the certificate route
 // and is ErrReaderRoute on any other; a writer's session goes on with the
 // record's writer on the Google-made-key or the certificate route and is
-// ErrWriterRoute on any other, none among them. Then, for a session with a keyring whose record names a created bucket
-// or that mints, this machine's keyring, by one stat, whose error is
-// returned as it is: with none here for a record whose bucket was created,
-// a mint and a read alike are KeyringNotHereError (D8); with none here on
-// a mint, the keyring is created and saved (D9). Either way nothing has
-// been sent, the provider is not opened yet and the record is as it was.
+// ErrWriterRoute on any other, none among them. Then a mint of a record at
+// status deleting is ErrReleasing (ADR 0024 M3b.13, fix round 2): the
+// record is the one Open reads from disk here, at the point of creation,
+// so a caller whose own copy was loaded before a release marked the record
+// is refused too. Then, for a session with a keyring whose record names a
+// created bucket or that mints, this machine's keyring, by one stat, whose
+// error is returned as it is: with none here for a record whose bucket was
+// created, a mint and a read alike are KeyringNotHereError (D8); with none
+// here on a mint, the keyring is created and saved (D9). Either way nothing
+// has been sent, the provider is not opened yet and the record is as it was.
 // Only then the provider, the bucket (ensureBucket), its validation and
 // the keyring's load (openKeyring). An error after the call created the
 // keyring or the bucket is a CreatedThenFailedError saying what it
@@ -213,6 +231,12 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 	}
 	if err := roleRouteRefused(meta, opt); err != nil {
 		return nil, err
+	}
+	// ADR 0024 M3b.13, fix round 2: a mint of a record a release left at
+	// status deleting, read here from disk, creates nothing, before the
+	// keyring's stat and before the provider is opened.
+	if opt.Mint && meta.Status == config.InstanceDeleting {
+		return nil, ErrReleasing
 	}
 
 	// The operator's decisions D8 and D9 (ADR 0024 M3b.10), both local, the

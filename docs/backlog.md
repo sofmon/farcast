@@ -41,11 +41,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** The product maps kinds and exit codes in router code shared by every mode, and the human `--yes` rows pin them, so no command-specific JSON code is unpinned.
 - **Fix.** Optional rows through the router under `-o json --yes` asserting exit code, kind and stream.
 
-### B5. `release`'s confirmation: one reader case is untested
-- **What.** On the certificate route, the confirmation says the reader's account, pool and providers stay in Google. No test covers a record whose reader block is not recorded; the existing rows all record one.
-- **Why it waited.** The behaviour is right; the code is M3b.7's.
-- **Fix.** A terminal row on a certificate-route record with no reader block that asserts the reader line before the retyped name is read.
-
 ### B6. JSON-mode warnings of `storage ls` and the download are untested
 - **What.** Under `-o json`, `storage ls`'s listing warning (an object whose name does not authenticate) and the download's skip warning (a key that would leave the destination) are printed on stderr, but no test checks either in that mode.
 - **Why it waited.** The behaviour is right; both predate M3b.10.
@@ -285,3 +280,81 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** M3b.12 withholds an account whose `@` is literal or JSON-escaped. One written with `%40` (at any escaping depth) or as an HTML entity is withheld by no source, whole or cut. No Google message is known to write an account that way in what farcast quotes; kube never keeps a request's URL.
 - **Why it waited.** It is a decision about how far the withholding reaches, not a defect in what M3b.12 set out to do.
 - **Fix.** Decide whether the account pattern also takes `%40` and `&#64;`; if so, widen it in every source alike, with rows.
+
+## From ADR 0024's M3b.13 (build, 2026-12-18)
+
+### B49. `world` says a record `release` marked `cloud_deleted` may still be billing
+- **What.** A release whose cloud deletes all returned and that then failed on this machine leaves its record at `deleting` with `cloud_deleted`. `world`'s `release_incomplete` alert reads the status alone and still says "A release did not finish: this instance may still be billing" (`cli/worldbuild.go`), though nothing of the instance is left to bill.
+- **Why it waited.** Wording: the alert is right that the release did not finish, and a rerun of `release` finishes it. The title is held by a world vector and shown by the Swift client, which this step does not touch.
+- **Fix.** A second title for a marked record (its cloud resources are deleted, and `farcast release <name>` finishes on this machine and prints its teardown block), with a world vector and the Swift client's copy.
+
+### B50. `release` kinds a missing or unreadable record `internal`
+- **What.** `release` of a name with no instance directory says "no such instance", since M3b.13 with a pending entry's clause, and of a record that does not parse "load instance …"; neither wraps a kind, so both are `internal`. `world` and the read commands say the same of a missing record as `not_found`, and of an unreadable one as `record_unreadable` (`cli/world.go`, `loadRecord`). Only a missing `metadata.yaml` in an instance's directory is `not_found` in `release`.
+- **Why it waited.** It predates M3b.13 and lies outside it; the words are right, and the exit code is the same.
+- **Fix.** Kind them as `loadRecord` does, in `release` and in the other commands that say "no such instance" (`connect`, `redeploy`, `git-credential`, `storage`), with rows through the router under `-o json`.
+
+### B51. `release`'s status write drops its error
+- **What.** Before its first cloud delete, `release` saves the record at `deleting` and ignores the save's error (`cli/release.go`, `_ = env.ConfigDir.SaveInstanceMetadata`). A record that could not be written stays at its earlier status while its cluster is deleted, so `world` does not show the release as unfinished if it then stops. The `cloud_deleted` mark M3b.13 saves after the cloud deletes is checked; this save is not.
+- **Why it waited.** It predates M3b.13. A failed save there loses nothing: the deletes go on, and a rerun of `release` converges.
+- **Fix.** Refuse before the first delete when the save fails, in `msgReleaseNothingDeleted`'s words, with a row that makes the instance's directory read-only before the run.
+
+### B52. A marked record `release` cannot print a block from is told its cluster was not deleted
+- **What.** On a record an earlier release marked `cloud_deleted`, `release` still renders the teardown block before its question. If a hand edit since made the record one the block cannot be rendered from, the refusal (`msgTeardownRefused`) says the cluster "was not deleted and may still be running and billing", though the earlier run deleted it.
+- **Why it waited.** Wording, reached only by a hand edit of a marked record; the refusal itself is right, since the record holds the only copy of the IDs the block deletes.
+- **Fix.** A form of the text for a marked record that says an earlier run deleted the cloud resources, with a row on a marked record whose project is out of shape.
+
+## From ADR 0024's M3b.13 (review round 1, 2026-12-18)
+
+### B53. `release`'s finish names this machine's wiped keeper as still holding the bundle
+- **What.** A finish, a rerun on a record an earlier release marked `cloud_deleted`, lists every device in the record's keepers under "elsewhere", this machine's own included, though the earlier run wiped its bundle (`keepersElsewhere(meta.Keepers, nil)`, `cli/release.go`). That run's keeper line ("wiped", "NOT wiped", "kept") is never printed, because its result was not written.
+- **Why it waited.** Wording in a rare result, reached only by a failure on this machine after the keeper's wipe. Following it loses nothing: `keeper uninstall` wipes again, idempotently, and keeps the ledger.
+- **Fix.** In the finish, read this machine's keeper store locally (`keeper.OpenStore`, then `Config`: no key, no cloud call), leave its device out of "elsewhere" when `WipedAt` is set, and report the wipe as the full path does; a row with this machine as a keeper and a local failure after the wipe, in human and JSON.
+
+### B54. `RemoveInstanceState` can follow an instance directory swapped for a link during its run
+- **What.** `config`'s `RemoveInstanceState` checks `instances/` and `instances/<name>/` by `Lstat`, then lists and removes by path (`os.ReadDir`, `os.RemoveAll`), resolving the name again. A symbolic link put in place of the instance's directory between the two is followed, and everything in its target but a file named `metadata.yaml` is removed. `RemoveInstance` does not follow such a swap. The doc's "neither is followed" holds only when nothing races it.
+- **Why it waited.** Hardening: it needs another local account with write access to `instances/`, which farcast creates `0700`, and such an account can already replace the record `release` acts on.
+- **Fix.** Open `instances/<name>` with `os.OpenRoot`, require `os.SameFile` with the `Lstat` result, and list and remove through the root (`root.RemoveAll`); correct the doc; a row with a hook between the check and the listing.
+
+### B55. No test sees a finish skip the storage gate
+- **What.** A finish skips `gateOnStoredData`, but T7 b's rig records no bucket, so its check that the finish opens no storage cannot fail; a mutant that runs the gate on a finish survives.
+- **Why it waited.** The code is right.
+- **Fix.** A finish row on a record with a bucket, asserting no storage session, no token and no count.
+
+### B56. No test sees a finish's M2 reader lines under `--yes`
+- **What.** Under `--yes` a finish sets the reader after the consent (`releaseReaderOf`), so a record with an `uploaded_key` reader keeps M2's two lines in the finish's result. No test runs that case, and a mutant that drops it survives.
+- **Why it waited.** The code is right.
+- **Fix.** A `--yes` finish row on `reader init`'s record, asserting M2's reader lines in human and JSON.
+
+### B57. No test sees the teardown block's SHA-256 kept out of the question
+- **What.** T1 and T10 check that nothing of the block reaches stderr before the cloud deletes, but neither looks for its SHA-256; a mutant that prints it in the gate line survives.
+- **Why it waited.** The code is right.
+- **Fix.** Assert the digest absent from stderr in T1's and T10's rows.
+
+### B58. T10's bucket exemption is by line prefix
+- **What.** T10 (`TestReleaseTeardownGoesToStdoutAlone`) lets the bucket's name appear in lines that begin `  storage:` and in the JSON `bucket` field (the build's departure C-1), so a new line beginning so that names it, in a finish's result for instance, goes unseen.
+- **Why it waited.** The code is right: no new line names the bucket.
+- **Fix.** Exempt exactly the lines and the field `release` printed before M3b.13, by their whole text, and fail on any other occurrence of the bucket.
+
+### B59. `release`'s help says a rerun after a local failure calls no cloud API
+- **What.** `release`'s usage says a failure on this machine after the cloud deletes keeps the record and that "running release again calls no cloud API". When the `cloud_deleted` mark's own save fails, the record is not marked, and a rerun repeats the deletes, which find nothing, as `msgReleaseNotRecorded` says. `Run`'s comment lists the mark's save under `finishLocal`, which does not save it.
+- **Why it waited.** Wording: the refusal's own text is right, and the rerun's deletes come after its consent.
+- **Fix.** Usage: "running release again finishes and prints it, calling no cloud API once the record is marked, and otherwise repeating the deletes, which find nothing"; in `Run`'s comment, the mark before "(finishLocal)"; pin the sentence in the usage test.
+
+## From ADR 0024's M3b.13 (review round 2, 2026-12-18)
+
+### B60. No test sees the bucket's other reads and deletes still run at `deleting`
+- **What.** Fix round 1 refuses a record at `deleting` only where a bucket or registry is created, and keeps reads and deletes allowed. `TestM3b13Fix1ReadsStillRunAtDeleting` covers `storage cp`'s download and `storage ls` alone; a mutant that also refuses `storage usage`, `storage rm`, `secret ls`, `secret rm` and `storage key rekey` there passes every test.
+- **Why it waited.** A missing test for behaviour that is already right: none of the five calls `releasingRefused` or opens with a mint.
+- **Fix.** Add rows on a marked and an unmarked record, human and JSON, for `storage usage`, `secret ls`, `storage rm --yes`, `secret rm --yes` and `storage key rekey --yes`, each asserting no refusal, nothing ensured or minted, and the record unchanged; the mutant must then die.
+
+## From ADR 0024's M3b.13 (review round 3, 2026-12-18)
+
+### B61. No window row for `storage deploy`'s bucket mint, `connect` or `redeploy`
+- **What.** Fix round 2 re-reads the record on disk where a bucket or registry is created. Its window rows answer a question after a release has marked the record, for `storage cp`'s upload, `secret set`, `toolchain`, `kernel deploy` and `storage deploy`; but `storage deploy`'s row runs on a record that already names a bucket, so it reaches only the registry's re-read, and no row runs `connect` or `redeploy`, which reach it through `realizeRegistry`. A mutant whose `mintStorage` bypasses `openStorageWriter` passes every test; it creates nothing, since `storage.Open` still refuses the mint, but resolves the writer's token source and refuses in the sentinel's own words.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** A `storage deploy` window row on a record that names no bucket, with the real `mintStorage`, asserting the refusal's words, kind internal, exit 1, no storage source resolved, nothing ensured or applied and the record still marked; rows for `connect`'s first deploy, its resume, its resume that mints, and `redeploy`, marking the record at their question and asserting the ensure refused with nothing pushed, built or deployed.
+
+### B62. A second save after a merged one merges against no base
+- **What.** `SaveInstanceMetadata` keeps no merge base after a save that merged: the merged copy carries no `loadedRaw`, and only `LoadInstanceMetadata` sets it. A command's later save that meets a changed record then reports every field it holds that another writer moved as a conflict. `release`'s `cloud_deleted` save, new in M3b.13 and made after its status write, meets this when two other record writes land during one release (a scheduled `kernel confirm --yes` or `kernel meter`, which do not check the status): the mark is not saved, and `release` says the file system refused it.
+- **Why it waited.** Nothing is lost or stranded: every cloud delete has returned, the keys stay whole, the record stays at `deleting` unmarked, and a rerun repeats the deletes, which find nothing, then marks and finishes, as the refusal says. The merge-base gap predates the step and lives in `config`; the cause words are wording.
+- **Fix.** After a successful write, set `loadedRaw` to the bytes written, beside `loaded` and `loadedSum`; give `localWords` a case for `config.ErrMetadataConflict` in fixed words ("another farcast command changed the record at the same time"); a `config` row with two saves, each after a foreign write, expecting a clean merge, and a `release` row with one foreign write during its question and one during the cluster delete, expecting the mark saved and the finish done.

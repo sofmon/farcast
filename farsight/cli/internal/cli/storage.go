@@ -484,13 +484,42 @@ func dryRunNeedsReader(meta *config.InstanceMetadata, state string) error {
 
 // openStorageWriter opens meta's storage as its writer, with the command's
 // consent c (storageWriterSource); opt carries Mint and WithoutKeyring
-// alone.
+// alone. A mint on a record a release left at status deleting is refused
+// first, before anything is opened (releasingRefused, ADR 0024 M3b.13, fix
+// round 1): every command that mints refuses that record when it loads it,
+// and this refuses a later caller that does not. Then, at the point of
+// creation, the mint checks the record on disk (fix round 2, the
+// operator's decision of 2026-12-18, "Re-check on disk"), before the
+// writer's source is built or its token source resolved: a record that no
+// longer loads is refused as loadRecord refuses it, not_found when it is
+// gone, and one at status deleting by releasingRefused, so a command whose
+// record a release marked, or removed, after the command loaded it, its
+// question waiting, is refused with nothing opened. storage.Open checks the
+// record it reads once more (storage.ErrReleasing), which is told here in
+// releasingRefused's words, kind internal. An open with no mint, release's
+// bucket delete among them, is not refused.
 func openStorageWriter(ctx context.Context, env *Env, meta *config.InstanceMetadata, c roleConsent, opt storage.Options) (*storage.Session, error) {
+	if opt.Mint && meta != nil {
+		if err := releasingRefused(meta.Name, meta); err != nil {
+			return nil, err
+		}
+		onDisk, err := loadRecord(env.ConfigDir, meta.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := releasingRefused(meta.Name, onDisk); err != nil {
+			return nil, err
+		}
+	}
 	src, err := storageWriterSource(env.ConfigDir, meta, c)
 	if err != nil {
 		return nil, err
 	}
-	return openStorageAs(ctx, env, meta, src, opt)
+	session, err := openStorageAs(ctx, env, meta, src, opt)
+	if errors.Is(err, storage.ErrReleasing) {
+		return nil, fmt.Errorf(msgReleaseUnfinished, meta.Name, meta.Name)
+	}
+	return session, err
 }
 
 // noteCreatedBucket tells the operator, after a writer's session that
@@ -1558,7 +1587,9 @@ const (
 )
 
 // upload's order (ADR 0024 M3b.10, D1), each step before anything the next
-// one does: the record, its identity and its name (storageRecord); the
+// one does: the record, its identity and its name (storageRecord); a record
+// a release left at status deleting, refused from the record alone, in
+// every mode (releasingRefused, ADR 0024 M3b.13, fix round 1); the
 // writer's route, from the record alone (googleWriterRefused); the local
 // files to upload (uploadPlan), which reads nothing of the instance and
 // refuses what it cannot size as it is streamed; each planned key, the key
@@ -1586,6 +1617,9 @@ const (
 func (c *storageCpCommand) upload(ctx context.Context, env *Env, src, dst locator) error {
 	meta, err := storageRecord(env.ConfigDir, dst.Instance)
 	if err != nil {
+		return err
+	}
+	if err := releasingRefused(dst.Instance, meta); err != nil {
 		return err
 	}
 	if err := googleWriterRefused(dst.Instance, meta); err != nil {

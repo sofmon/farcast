@@ -152,23 +152,36 @@ func modulePath(p string) string {
 	return ""
 }
 
+// allowedProductImporters are the product files outside this package's
+// subtree that may import it, sorted: release, which renders its teardown
+// block since M3b.13 (install renders its setup block from M3b.14).
+var allowedProductImporters = []string{
+	"farsight/cli/internal/cli/release.go",
+}
+
 // allowedTestImporters are the test files outside this package's subtree
 // that may import it, sorted: the cli test that holds the bucket prefix
 // FarCast passes to the one it mints (M3b.5); the cli test that writes the
 // three lines' Go vectors for the Swift copy (M3b.6); the cli test that runs
 // the setup block under gcloudtest and verifies the enrolment it made
-// (M3b.6); and cli's TestMain, which answers as gcloudtest's gcloud when that
-// test's blocks start the cli test binary as gcloud (M3b.6).
+// (M3b.6); the cli test that holds release's printed teardown block to the
+// generator's (M3b.13); the cli test that runs that block under gcloudtest
+// to each of its four endings (M3b.13); and cli's TestMain, which answers as
+// gcloudtest's gcloud when those tests' blocks start the cli test binary as
+// gcloud (M3b.6).
 var allowedTestImporters = []string{
+	"farsight/cli/internal/cli/m3b13b_release_test.go",
+	"farsight/cli/internal/cli/m3b13c_teardown_test.go",
 	"farsight/cli/internal/cli/m3b5setupblock_test.go",
 	"farsight/cli/internal/cli/m3b6lines_test.go",
 	"farsight/cli/internal/cli/m3b6paste_test.go",
 	"farsight/cli/internal/cli/main_test.go",
 }
 
-// Unwired until M3b.13 and M3b.14: no file of the module outside this
-// package's subtree imports it, but the cli tests allowedTestImporters
-// names.
+// Wired since M3b.13 by release alone, and by install from M3b.14: no file
+// of the module outside this package's subtree imports it but the product
+// files allowedProductImporters names and the cli tests
+// allowedTestImporters names.
 // It skips vendor/, sdk/ (its own module), testdata, and directories whose
 // name starts with a dot or that hold a go.mod of their own.
 func TestNothingOutsideItCallsIt(t *testing.T) {
@@ -222,7 +235,9 @@ func TestNothingOutsideItCallsIt(t *testing.T) {
 	// one importer.
 	slices.Sort(importers)
 	importers = slices.Compact(importers)
-	if !slices.Equal(importers, allowedTestImporters) {
-		t.Errorf("the files outside the package that import it are %v, want %v: it is unwired until M3b.13 and M3b.14", importers, allowedTestImporters)
+	allowed := slices.Concat(allowedProductImporters, allowedTestImporters)
+	slices.Sort(allowed)
+	if !slices.Equal(importers, allowed) {
+		t.Errorf("the files outside the package that import it are %v, want %v: release wires it since M3b.13, and install from M3b.14", importers, allowed)
 	}
 }

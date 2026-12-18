@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -61,7 +62,11 @@ import (
 // after consent. It names two of devicekey's watched functions, each at
 // one site the custody scan lists (custodyCallers): GiveConsent in
 // writerConsent, the one place a command's answer becomes the writer's
-// consent, and OpenForWrite in certificateWriterCredential.
+// consent, and OpenForWrite in certificateWriterCredential. And it erases
+// an instance's store with Erase, which opens no file, asked for by release
+// alone, after every cloud delete, through identityOpener with purposeErase,
+// whose default opens the store with OpenForRemoval (eraseInstanceKeys; ADR
+// 0024 M3b.13).
 
 // rolePurpose is what a role is opened for. The test seam's log records it;
 // it decides nothing else.
@@ -74,6 +79,7 @@ const (
 	purposeVerify rolePurpose = "verify" // reader grant's verifying read and reviews
 	purposeWrite  rolePurpose = "write"  // a writing command's cluster calls
 	purposeState  rolePurpose = "state"  // either role's state, told by a stat (instances, a plan's gate, writerReadyHere)
+	purposeErase  rolePurpose = "erase"  // release's erase of every role's keys, after every cloud delete (eraseInstanceKeys)
 )
 
 // identityStore is the part of devicekey's Store the certificate route
@@ -88,11 +94,15 @@ const (
 // The reader's RoleState and OpenForRead judge the reader role by the same
 // check, and neither looks at the writer's directories beyond the store's
 // open; OpenForWrite refuses a zero consent before it opens or stats
-// anything.
+// anything. Erase removes every role's keys and certificates and then the
+// store's directory, and opens no file; it is asked for by release alone,
+// after every cloud delete, of a store opened for purposeErase (ADR 0024
+// M3b.13, eraseInstanceKeys).
 type identityStore interface {
 	RoleState(r devicekey.Role) error
 	OpenForRead(rnd io.Reader, now time.Time) (devicekey.Identity, error)
 	OpenForWrite(c devicekey.Consent, rnd io.Reader, now time.Time) (devicekey.Identity, error)
+	Erase() error
 }
 
 // roleConsent is the consent a command gave its writer (ADR 0024 M3b.8):
@@ -140,11 +150,12 @@ func writerConsent(m consentMode, answered bool) roleConsent {
 //
 // identityOpener opens an instance's identity store, dir, for role and
 // purpose; the default is devicekey.Open, which stats only, and ignores the
-// two, which a test's replacement logs. newFederation is the federation every
-// certificate-route credential exchanges through: Google's hosts
-// (kube.NewFederation); a test sets kube.NewLoopbackFederation over
-// kubetest's fakes, never a shipped file (kube's
-// TestOnlyTheRehearsalCallsNewLoopbackFederation).
+// role, which a test's replacement logs with the purpose; for purposeErase
+// alone it is devicekey.OpenForRemoval (openDeviceStore). newFederation is
+// the federation every certificate-route credential exchanges through:
+// Google's hosts (kube.NewFederation); a test sets
+// kube.NewLoopbackFederation over kubetest's fakes, never a shipped file
+// (kube's TestOnlyTheRehearsalCallsNewLoopbackFederation).
 var (
 	identityOpener = openDeviceStore
 	newFederation  = kube.NewFederation
@@ -158,14 +169,66 @@ var (
 var installerKeyRead func(clusterRef)
 
 // openDeviceStore is identityOpener's default: devicekey.Open, which checks
-// the store's and each role directory's mode by a stat and reads no file.
-func openDeviceStore(dir string, _ kube.Identity, _ rolePurpose) (identityStore, error) {
-	s, err := devicekey.Open(dir)
+// the store's and each role directory's mode by a stat and reads no file;
+// and for purposeErase, release's erase (ADR 0024 M3b.13),
+// devicekey.OpenForRemoval, which checks only that the store's directory is
+// a real one, whatever its mode, and reads no file, so a store other
+// accounts can reach is erased rather than kept on disk.
+func openDeviceStore(dir string, _ kube.Identity, purpose rolePurpose) (identityStore, error) {
+	open := devicekey.Open
+	if purpose == purposeErase {
+		open = devicekey.OpenForRemoval
+	}
+	s, err := open(dir)
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
 }
+
+// eraseInstanceKeys erases this machine's keys for instance name, release's
+// last use of them (ADR 0024 M3b.13), after every cloud delete and after
+// the record's cloud_deleted mark is saved. A record with neither role on
+// the certificate route has no store farcast made, and nothing is stat'ed
+// or opened: the instance's directory's removal takes what is there
+// (config's RemoveInstanceState). Otherwise the identity directory is
+// found by config's InstanceIdentityDirToRemove, which refuses a symbolic
+// link or a non-directory on its path and accepts any mode; one that is not
+// there is already erased, and the seam is not called; and the store is
+// opened through identityOpener for the writer and purposeErase, whose
+// default opens no file, and erased. A store gone between the stat and the
+// open is erased too. Every other error is returned as it is, and its
+// caller words it (localWords): devicekey's errors name the store's
+// absolute path.
+func eraseInstanceKeys(dir config.Dir, name string, meta *config.InstanceMetadata) error {
+	if routeOf(meta, config.RoleReader) != config.RouteCertificate && routeOf(meta, config.RoleWriter) != config.RouteCertificate {
+		return nil
+	}
+	idDir, err := dir.InstanceIdentityDirToRemove(name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(idDir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	store, err := identityOpener(idDir, kube.Writer, purposeErase)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return store.Erase()
+}
+
+// unsafeKeyStore reports whether err is devicekey's refusal of a store
+// whose directory is a symbolic link or not a directory, or whose mode
+// other accounts can reach (devicekey.ErrUnsafeMode), for release's fixed
+// words (localWords), which name no path: release.go does not import
+// devicekey.
+func unsafeKeyStore(err error) bool { return errors.Is(err, devicekey.ErrUnsafeMode) }
 
 // roleCacheKey names one federated credential: the identity store's
 // directory and the role.

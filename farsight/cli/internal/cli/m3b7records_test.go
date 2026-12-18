@@ -1817,14 +1817,17 @@ func TestReleaseRefusesEveryWriterRouteButTheGoogleMadeKey(t *testing.T) {
 }
 
 // release on a record whose reader is on the certificate route and whose
-// writer is on google_made_key goes ahead, and says of the reader only that
-// it, its account, its pool and its providers stay in Google until M3b.13
-// prints their teardown: never M2's two Cloud Shell lines, and nowhere, in
-// the human form or the JSON, the drawn reader's email or any ID the record
-// holds. It says so of a record that holds no reader block as well: the
-// route, not the block, says where the reader is.
-func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
-	const line = `instance "atlas"'s reader on the certificate route, with its account, its pool and its providers, stays in Google; release prints their teardown from M3b.13`
+// writer is on google_made_key goes ahead (ADR 0024 M3b.13), and prints
+// the teardown block of what the instance's setup made in Google, in the
+// human result after its state line and in the JSON result's teardown,
+// with a sha256 that is its bytes' SHA-256, in place of any reader's line
+// or field: never M2's two Cloud Shell lines. It does so of a record that
+// holds no reader block as well: the route, not the block, says where the
+// reader is. The identity store is erased, and the record removed. Outside
+// the block nothing names the drawn IDs, the reader's email, "@", or M2's
+// commands; nowhere, the block included, do the project's number, the
+// condition's title or the reader's role ID appear.
+func TestReleasePrintsACertificateReadersTeardown(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		mode    output.Mode
@@ -1832,8 +1835,8 @@ func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
 	}{
 		{"human", output.ModeHuman, false},
 		{"json", output.ModeJSON, false},
-		{"human, no reader block", output.ModeHuman, true},
-		{"json, no reader block", output.ModeJSON, true},
+		{"human no reader block", output.ModeHuman, true},
+		{"json no reader block", output.ModeJSON, true},
 	} {
 		mode := row.mode
 		t.Run(row.name, func(t *testing.T) {
@@ -1863,30 +1866,63 @@ func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
 			if err := dir.SaveInstanceCredentials("atlas", &config.InstanceCredentials{Provider: prov, ServiceAccountKey: standInKey}); err != nil {
 				stepFailed(t, "dir.SaveInstanceCredentials", err)
 			}
+			// The erase opens the identity store through the seam (C8).
+			log := useCertificateSeams(t, kubetest.NewFederation(t))
 			if err := (&releaseCommand{assumeYes: true}).Run(context.Background(), env, []string{"atlas"}); err != nil {
 				t.Fatalf("release: %s", printable(err.Error()))
 			}
 			if f.deleteCalls != 1 {
 				t.Errorf("release deleted the cluster %d times; want once", f.deleteCalls)
 			}
-			all := out.String() + errb.String()
+			var block, sum string
 			if mode == output.ModeJSON {
 				var res struct {
-					Reader *releaseReader `json:"reader"`
+					Reader   *releaseReader `json:"reader"`
+					Teardown *struct {
+						Block  string `json:"block"`
+						SHA256 string `json:"sha256"`
+					} `json:"teardown"`
 				}
 				if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 					t.Fatal("release printed no JSON result")
 				}
-				if res.Reader == nil || res.Reader.Unprintable != line || res.Reader.Email != "" || len(res.Reader.CloudShell) != 0 {
-					var got string
-					if res.Reader != nil {
-						got = printable(res.Reader.Unprintable)
-					}
-					t.Errorf("the result's reader: %q, an email %v, Cloud Shell lines %v; want %q alone", got,
-						res.Reader != nil && res.Reader.Email != "", res.Reader != nil && len(res.Reader.CloudShell) != 0, line)
+				if res.Reader != nil {
+					t.Error("the result has a reader field")
 				}
-			} else if !strings.Contains(out.String(), "  reader:      "+line+"\n") {
-				t.Errorf("the human result does not say %q of the reader:\n%s", line, printable(out.String()))
+				if res.Teardown != nil {
+					block, sum = res.Teardown.Block, res.Teardown.SHA256
+				}
+			} else {
+				var ok bool
+				if sum, block, ok = m3b13bHumanTeardown(out.String()); !ok {
+					block, sum = "", ""
+				}
+				if strings.Contains(out.String(), "  reader:") {
+					t.Error("the human result has a reader's line")
+				}
+			}
+			if block == "" || sum != m3b13bSum(block) {
+				t.Fatalf("release printed no teardown block, or its sha256 is not its bytes' (a block of %d bytes)", len(block))
+			}
+			if n := len(m3b13bLogOps(log, "Erase")); n != 1 {
+				t.Errorf("the identity store was erased %d times; want once", n)
+			}
+			if exists, _ := dir.InstanceExists("atlas"); exists {
+				t.Error("the released instance's directory is still there")
+			}
+			all := out.String() + errb.String()
+			outside := strings.Replace(all, block, "", 1)
+			if mode == output.ModeJSON {
+				var keys map[string]json.RawMessage
+				if err := json.Unmarshal(out.Bytes(), &keys); err != nil {
+					t.Fatal("release's JSON result is not an object")
+				}
+				delete(keys, "teardown")
+				rest, err := json.Marshal(keys)
+				if err != nil {
+					t.Fatal("the result could not be encoded again")
+				}
+				outside = string(rest) + errb.String()
 			}
 			id := meta.Identity
 			for what, v := range map[string]string{
@@ -1898,13 +1934,20 @@ func TestReleaseSaysACertificateReaderStaysInGoogle(t *testing.T) {
 				if v == "" {
 					t.Fatalf("the fixture has no %s; the check tests nothing", what)
 				}
+				if strings.Contains(strings.ToLower(outside), strings.ToLower(v)) {
+					t.Errorf("release printed %s outside the block", what)
+				}
+			}
+			for what, v := range map[string]string{
+				"the condition's title": id.ConditionTitle, "the project's number": id.ProjectNumber, "the reader's role ID": cf.Reader.ID().Hex(),
+			} {
 				if strings.Contains(strings.ToLower(all), strings.ToLower(v)) {
 					t.Errorf("release printed %s", what)
 				}
 			}
 			for _, m2 := range []string{"remove-iam-policy-binding", "service-accounts delete", "@"} {
-				if strings.Contains(all, m2) {
-					t.Errorf("release printed %q, which a reader on the certificate route has no line for", m2)
+				if strings.Contains(outside, m2) {
+					t.Errorf("release printed %q outside the block", m2)
 				}
 			}
 		})

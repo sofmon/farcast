@@ -159,18 +159,18 @@ func (d Dir) PendingIdentityDir(name string) (string, error) {
 	if err := ValidateInstanceName(name); err != nil {
 		return "", err
 	}
-	if err := d.checkTree(d.PendingDir(), name, identitySubdir); err != nil {
+	if err := d.checkTree(d.PendingDir(), name, identitySubdir, true); err != nil {
 		return "", err
 	}
 	return filepath.Join(d.pendingEntry(name), identitySubdir), nil
 }
 
-// checkTree checks root, root/name and root/name/sub with checkDir, each
-// that is there, top down; the first one absent ends it, as nothing below it
-// can be there.
-func (d Dir) checkTree(root, name, sub string) error {
+// checkTree checks root, root/name and root/name/sub with checkDir, private
+// as given, each that is there, top down; the first one absent ends it, as
+// nothing below it can be there.
+func (d Dir) checkTree(root, name, sub string, private bool) error {
 	for _, p := range []string{root, filepath.Join(root, name), filepath.Join(root, name, sub)} {
-		present, err := d.checkDir(p, true)
+		present, err := d.checkDir(p, private)
 		if err != nil {
 			return err
 		}

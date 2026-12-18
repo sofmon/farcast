@@ -3,9 +3,9 @@ package cli
 // ADR 0024 M3b.5, from package cli: the bucket prefix FarCast passes to the
 // setup block's storage condition (setupblock.Instance.BucketPrefix, which
 // M3b.14 wires as datasphere.BucketNamePrefix) is the prefix of every bucket
-// FarCast mints and acts on. No product file of this package calls
-// setupblock yet; only tests import it (setupblock/imports_test.go,
-// allowedTestImporters).
+// FarCast mints and acts on. Since M3b.13 release.go is the one product
+// file of this package that calls setupblock, for its teardown block; the
+// files that import it are those setupblock/imports_test.go lists.
 
 import (
 	"crypto/rand"

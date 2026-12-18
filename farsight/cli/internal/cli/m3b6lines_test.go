@@ -4,9 +4,10 @@ package cli
 // (setupblock/lines.go). check.sh copies them, byte for byte, to the Swift
 // client's Tests/FarSightCoreTests/Vectors/coordinates/, where
 // SetupLinesTests holds FarSightCore's line parser (Setup/SetupLines.swift)
-// to every entry (since ADR 0024 M3b.12). No product file of this package
-// calls setupblock yet; the tests that import it are those
-// setupblock/imports_test.go lists.
+// to every entry (since ADR 0024 M3b.12). Since M3b.13 release.go is the
+// one product file of this package that calls setupblock, for its teardown
+// block; the files that import it are those setupblock/imports_test.go
+// lists.
 
 import (
 	"bytes"

@@ -300,6 +300,13 @@ func (s loggedStore) OpenForWrite(c devicekey.Consent, rnd io.Reader, now time.T
 	return s.s.OpenForWrite(c, rnd, now)
 }
 
+// Erase logs release's erase of the store (ADR 0024 M3b.13) with the role
+// and purpose the store was opened for, and erases it.
+func (s loggedStore) Erase() error {
+	s.log.add(identityCall{Op: "Erase", Role: s.role, Purpose: s.purpose})
+	return s.s.Erase()
+}
+
 // useCertificateSeams sets the certificate route's two seams for the rest of
 // the test: the identity store's opener to devicekey's, logged (devicekey's
 // reads bypass config.ObserveReads), and the federation to a loopback one

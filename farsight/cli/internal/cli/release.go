@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/keeper"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/farsight/cli/internal/setupblock"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
 	_ "github.com/sofmon/farcast/planck/providers" // register cloud adapters (gke)
@@ -101,6 +104,20 @@ final. Copy it out with 'farcast storage cp' first, or pass --delete-data.
 the confirmation you click through daily cannot destroy the irreplaceable
 thing. A bucket with no objects needs neither.
 
+Where the record names the workload identity pool or the service accounts
+its setup made, release prints a teardown block, with its SHA-256, for a
+project Owner to paste into Cloud Shell, once its cloud resources are
+deleted. The block removes the pool, its providers, the three accounts and
+their roles in the project, the node account last; the question says they
+stay in Google until then. A failure before the cloud resources are deleted
+keeps the record, and running release again prints the same block. A failure
+on this machine afterwards keeps the record too: running release again calls
+no cloud API, finishes, and prints it. This machine's keys for the instance
+are erased after the cloud deletes. Once the record is removed, the printed
+block, or the JSON result's teardown, is the only copy. release reads none
+of the block's results: "Teardown not complete" asks for the same block
+again, and a stop at the project number or the IAM API changes nothing.
+
 release waits until the cloud reports the cluster gone, up to 15 minutes.
 Interrupting it, or the wait running out, once the cloud has accepted the
 delete stops the waiting and not the delete: the cloud carries on, the
@@ -142,18 +159,33 @@ func (c *releaseCommand) ensureDefaults() {
 	}
 }
 
-// Run's order (ADR 0024 M3b.10, M3b.11), each step before anything the
-// next one does: the record, its identity and its name; the writer's
-// route, from the record alone; the writer's key, by a stat; the gate
-// before the question (gateOnStoredData), which, but under --yes, reads a
-// recorded bucket's object count as the instance's reader where it may
-// read the bucket (N11); but under --yes, the keeper's plan and the
-// reader's line; the retyped name, or --yes; then, under --yes or for a
-// bucket the reader did not count, the gate as the writer (gateAsWriter),
-// and under --yes the keeper's plan and the reader's line after it; and
-// only then the writer's source and planck opened as the writer, the
-// status write, the cluster's, the registry's and the bucket's deletes,
-// the last as the writer too, and the local removal.
+// Run's order (ADR 0024 M3b.10, M3b.11, M3b.13), each step before anything
+// the next one does: the record, its identity and its name; an install's
+// hand-off that did not finish (handOffUnfinished); the writer's route,
+// from the record alone; the writer's key, by a stat; the teardown block,
+// rendered from the record (releaseTeardownOf), which reads no key and
+// sends nothing; the gate before the question (gateOnStoredData), which,
+// but under --yes, reads a recorded bucket's object count as the
+// instance's reader where it may read the bucket (N11); but under --yes,
+// the keeper's plan and the reader's line; the retyped name, or --yes,
+// whose question names what stays in Google until the block is pasted;
+// then, under --yes or for a bucket the reader did not count, the gate as
+// the writer (gateAsWriter), and under --yes the keeper's plan and the
+// reader's line after it; and only then the writer's source and planck
+// opened as the writer, the status write, the cluster's, the registry's
+// and the bucket's deletes, the last as the writer too, and the keeper's
+// wipe. Then, on this machine (finishLocal): the record's cloud_deleted
+// mark saved, this machine's keys erased, the instance's other files
+// removed, the result written, its teardown block included, and only then
+// the record removed, so the block is never printed before every cloud
+// delete has returned and the record is never removed before the block is
+// written.
+//
+// A record an earlier release marked deleting and cloud_deleted is one
+// whose cloud resources are gone and whose finish on this machine stopped
+// (branch F): release then asks its own question, or takes --yes, and
+// finishes, with no writer, no token, no provider, no storage and no
+// cloud call.
 func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("release requires an instance name")
@@ -169,10 +201,13 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		return fmt.Errorf("check instance %q: %w", name, err)
 	}
 	if !exists {
-		return fmt.Errorf("no such instance %q", name)
+		return noSuchInstance(env.ConfigDir, name)
 	}
 	meta, err := env.ConfigDir.LoadInstanceMetadata(name)
 	if err != nil {
+		if clause := pendingClause(env.ConfigDir, name); clause != "" && errors.Is(err, config.ErrNoInstanceRecord) {
+			return fmt.Errorf("load instance %q: %w; %s", name, err, clause)
+		}
 		return fmt.Errorf("load instance %q: %w", name, err)
 	}
 	if err := checkRecordIdentity(name, meta); err != nil {
@@ -184,6 +219,12 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if err := recordNamed(meta, name); err != nil {
 		return err
 	}
+	// An install whose hand-off stopped after its record was written is
+	// refused before anything is opened, read or sent (ADR 0024 M3b.13, G4):
+	// its resume is install's, from M3b.14.
+	if err := handOffUnfinished(env.ConfigDir, name, meta); err != nil {
+		return err
+	}
 	// release's Google calls are the writer's (ADR 0024 M3b.10): on the
 	// Google-made-key route the installer's key, and on the certificate
 	// route the federated writer, each after the retyped name or --yes. A
@@ -192,13 +233,27 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if err := googleWriterRefused(name, meta); err != nil {
 		return err
 	}
+	// An earlier release deleted the cloud resources and stopped on this
+	// machine (ADR 0024 M3b.13, G2): this run finishes, and opens nothing of
+	// the writer, so neither its key nor the bucket is looked at.
+	finishing := meta.Status == config.InstanceDeleting && meta.CloudDeleted
 	// The writer's key, told by a stat alone (writerKeyHere), in a terminal,
 	// under --yes and with neither alike: on the Google-made-key route
 	// credentials.yaml is stat'ed, not read; on the certificate route the
 	// writer role's state is asked, and no key is opened. Not
 	// writerReadyHere, whose first step needs a cluster endpoint: release
 	// calls no Kubernetes API, and releases a record that names none.
-	if err := writerKeyHere(env.ConfigDir, name, meta); err != nil {
+	if !finishing {
+		if err := writerKeyHere(env.ConfigDir, name, meta); err != nil {
+			return err
+		}
+	}
+	// The teardown block, rendered from the record before the question
+	// (ADR 0024 M3b.13): nothing but the gate line is shown of it before
+	// every cloud delete has returned, and a record it cannot be rendered
+	// from is refused here, before anything is read or deleted (G3).
+	teardown, err := releaseTeardownOf(name, meta)
+	if err != nil {
 		return err
 	}
 
@@ -206,33 +261,53 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// asked to confirm a teardown whose scope they have not been shown,
 	// where its reader may count the bucket; otherwise the question says it
 	// was not counted, and the writer counts it after the answer (N11).
-	stored, err := c.gateOnStoredData(ctx, env, name, meta)
-	if err != nil {
-		return err
+	var stored releaseStorage
+	if !finishing {
+		if stored, err = c.gateOnStoredData(ctx, env, name, meta); err != nil {
+			return err
+		}
 	}
 
 	// The keeper's plan and the reader's line are decided before anything is
 	// deleted, and shown in the question. Under --yes, which asks nothing,
 	// they are decided after the writer's gate (gateAsWriter), so a gate that
 	// refuses still comes before the keeper's files are read, as it does in
-	// a terminal (fix round 7, M3).
+	// a terminal (fix round 7, M3). A finish has no keeper to plan: the
+	// earlier run wiped it.
 	var plan *keeperPlan
 	var reader *releaseReader
 	if !c.assumeYes {
-		plan = planKeeper(env, name, meta)
+		if !finishing {
+			plan = planKeeper(env, name, meta)
+		}
 		// The reader's account outlives the instance in Google, and what to
 		// delete is decided before anything is.
 		reader = releaseReaderOf(name, meta)
 	}
 
 	interactive := isInteractive(env)
-	ok, err := c.confirm(interactive, newPrompter(env.In, env.Err), env.Err, meta, stored, plan, reader)
+	ok, err := c.confirm(interactive, newPrompter(env.In, env.Err), env.Err, meta, stored, plan, reader, teardown, finishing)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		fprintln(env.Err, "Aborted.")
 		return nil
+	}
+	if finishing {
+		if c.assumeYes {
+			reader = releaseReaderOf(name, meta)
+		}
+		return finishLocal(env, name, meta, teardown, releaseResult{
+			Name:      name,
+			Provider:  meta.Provider,
+			Cluster:   meta.Cluster,
+			Elsewhere: keepersElsewhere(meta.Keepers, nil),
+			CloudLogs: cloudLogsAfterRelease(meta, c.clock()()),
+			Reader:    reader,
+			Teardown:  teardown,
+			Status:    "released",
+		})
 	}
 
 	// The writer, only now: the retyped name (ConsentAnswered) or --yes
@@ -266,7 +341,12 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	}
 
 	// Mark deleting so an interrupted release stays visible in local state.
+	// A cloud_deleted mark a hand edit left on a record of another status
+	// goes with it: only a run whose cloud deletes have all returned marks
+	// the record (ADR 0024 M3b.13), so a failed delete never leaves a
+	// record a rerun finishes without deleting.
 	meta.Status = config.InstanceDeleting
+	meta.CloudDeleted = false
 	meta.UpdatedAt = time.Now().UTC()
 	_ = env.ConfigDir.SaveInstanceMetadata(name, meta)
 
@@ -336,15 +416,16 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	keeperDone := plan.execute(env)
 	elsewhere := keepersElsewhere(meta.Keepers, plan)
 
-	if err := env.ConfigDir.RemoveInstance(name); err != nil {
-		return fmt.Errorf("cloud resources destroyed but removing local state failed: %w", err)
+	// Every cloud delete has returned: the record says so before anything
+	// on this machine is erased (ADR 0024 M3b.13, G2), so a failure from here
+	// on leaves a record a rerun finishes from, with no cloud call. A mark
+	// that cannot be saved leaves everything else as it is.
+	meta.CloudDeleted = true
+	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
+		return releaseLocalFailure(name, teardown, msgReleaseNotRecorded, msgReleaseNotRecordedNoBlock, err)
 	}
 
-	now := time.Now
-	if c.now != nil {
-		now = c.now
-	}
-	return env.Printer.Print(releaseResult{
+	return finishLocal(env, name, meta, teardown, releaseResult{
 		Name:        name,
 		Provider:    meta.Provider,
 		Cluster:     meta.Cluster,
@@ -353,10 +434,359 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		DeletedData: stored.Objects,
 		Keeper:      keeperDone,
 		Elsewhere:   elsewhere,
-		CloudLogs:   cloudLogsAfterRelease(meta, now()),
+		CloudLogs:   cloudLogsAfterRelease(meta, c.clock()()),
 		Reader:      reader,
+		Teardown:    teardown,
 		Status:      "released",
 	})
+}
+
+// clock is the clock the provider-log dates run from: c.now, or time.Now.
+func (c *releaseCommand) clock() func() time.Time {
+	if c.now != nil {
+		return c.now
+	}
+	return time.Now
+}
+
+// finishLocal is release's finish on this machine (ADR 0024 M3b.13, G2),
+// once every cloud delete has returned and the record says so, in this run
+// or an earlier one: this machine's keys for the instance are erased
+// (eraseInstanceKeys), then every other file of the instance's directory is
+// removed but its record (config's RemoveInstanceState), then res is
+// written, its teardown block included, and only then is the record
+// removed. A failure before the write is an error, in fixed words that name
+// no path (localWords), with the record kept and nothing written: a rerun
+// calls no cloud API, finishes, and writes the same block. A failure to
+// remove the record after the write is a warning on stderr, and release
+// succeeds: its result is out.
+func finishLocal(env *Env, name string, meta *config.InstanceMetadata, teardown *releaseTeardown, res releaseResult) error {
+	if err := eraseInstanceKeys(env.ConfigDir, name, meta); err != nil {
+		return releaseLocalFailure(name, teardown, msgReleaseKeysNotErased, msgReleaseKeysNotErased, err)
+	}
+	if err := env.ConfigDir.RemoveInstanceState(name); err != nil {
+		return releaseLocalFailure(name, teardown, msgReleaseStateNotRemoved, msgReleaseStateNotRemovedNoBlock, err)
+	}
+	if err := env.Printer.Print(res); err != nil {
+		text := msgReleaseNotPrinted
+		if teardown == nil {
+			text = msgReleaseNotPrintedNoBlock
+		}
+		return fmt.Errorf(text, name, name)
+	}
+	if err := env.ConfigDir.RemoveInstance(name); err != nil {
+		text := msgReleaseRecordLeft
+		if teardown == nil {
+			text = msgReleaseRecordLeftNoBlock
+		}
+		fprintf(env.Err, text+"\n", name, name, localWords(err))
+	}
+	return nil
+}
+
+// releaseTeardown is the teardown block of an instance whose record names
+// what its setup made in Google (ADR 0024 M3b.13): setupblock.Release of the
+// record's identity, its text, which an Owner pastes into Cloud Shell whole,
+// and the full lowercase hex of its SHA-256. pool is whether the record
+// names a workload identity pool, which picks the question's gate line.
+type releaseTeardown struct {
+	Block  string `json:"block"`
+	SHA256 string `json:"sha256"`
+	pool   bool
+}
+
+// The teardown's texts (ADR 0024 M3b.13). None names an ID, an email or the
+// project: the block alone does, and it goes to stdout alone, in the result.
+//
+// msgTeardownGatePool and msgTeardownGateNoPool are the question's gate
+// line, by whether the record names a pool, said before the retype and
+// never under --yes. msgTeardownResult is the human result's line above the
+// block, naming its SHA-256. msgTeardownRefused is a record the block
+// cannot be rendered from (G3), before the question, kind
+// credential_missing: the instance, what is wrong in the record's own terms
+// (one of the msgTeardown words below), the cluster and the instance again.
+const (
+	msgTeardownGatePool = "instance %q's workload identity pool, its providers and its three service accounts stay in Google, " +
+		"every provider of the pool trusted and every account, the writer's among them, holding its roles in the project, " +
+		"until a paste of the teardown block release prints once the cloud resources are deleted ends \"Teardown complete.\""
+	msgTeardownGateNoPool = "instance %q's three service accounts stay in Google, each holding its roles in the project and any key made for it, " +
+		"the writer's among them, until a paste of the teardown block release prints once the cloud resources are deleted ends \"Teardown complete.\""
+	msgTeardownResult = "  teardown:    paste the block below into Cloud Shell as a project Owner (sha256 %s), and keep it until a paste of it " +
+		"ends \"Teardown complete.\": the instance's record is removed, so farcast cannot print it again"
+	msgTeardownRefused = "instance %q's record does not hold its teardown in a shape release can print (%s); release deleted nothing, " +
+		"and cluster %q was not deleted and may still be running and billing: restore that field as farcast wrote it, then re-run 'farcast release %s'"
+
+	msgTeardownProject    = "project is not 6 to 30 of a-z, 0-9 and -, starting with a letter and not ending with -"
+	msgTeardownAccounts   = "identity.reader_account, identity.writer_account or identity.node_account is empty while another of them or identity.pool is named"
+	msgTeardownPool       = "identity.pool is empty while identity.roles[].provider or identity.known[].provider is named"
+	msgTeardownUnrendered = "the record's identity is not one a teardown block is rendered from"
+)
+
+// gateLine is the question's line of what stays in Google until the block
+// is pasted, for instance name.
+func (t *releaseTeardown) gateLine(name string) string {
+	if t.pool {
+		return fmt.Sprintf(msgTeardownGatePool, name)
+	}
+	return fmt.Sprintf(msgTeardownGateNoPool, name)
+}
+
+// releaseTeardownOf is meta's teardown block (ADR 0024 M3b.13), or nil when
+// the record names nothing a setup made in Google: no pool, none of the
+// three accounts and no provider, which is install's record and reader
+// init's (C1). It is pure: it opens no file and no key, reads no clock and
+// calls nothing. A record whose identity config refuses is refused as every
+// command refuses it (checkRecordIdentity); one the block cannot be
+// rendered from (teardownRecordRefused, then setupblock.Release) is refused
+// in msgTeardownRefused's words, which never quote setupblock's: those name
+// its inputs and the sorted providers' index, not the record's fields.
+func releaseTeardownOf(name string, meta *config.InstanceMetadata) (*releaseTeardown, error) {
+	id, err := config.CheckedIdentity(meta)
+	if err != nil {
+		return nil, identityRecordRefused(name, err)
+	}
+	providers := teardownProviders(id)
+	if id.Pool == "" && id.ReaderAccount == "" && id.WriterAccount == "" && id.NodeAccount == "" && len(providers) == 0 {
+		return nil, nil
+	}
+	if words := teardownRecordRefused(meta, id, providers); words != "" {
+		return nil, refuse(errCredentialMissing, msgTeardownRefused, name, words, meta.Cluster, name)
+	}
+	inst := setupblock.Instance{Project: meta.Project, Pool: id.Pool,
+		ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount}
+	b, err := setupblock.Release(inst, providers)
+	if err != nil {
+		return nil, refuse(errCredentialMissing, msgTeardownRefused, name, msgTeardownUnrendered, meta.Cluster, name)
+	}
+	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != ""}, nil
+}
+
+// teardownProviders is every provider the record names, sorted (C2): each
+// of this machine's roles' that names one, then each other device's
+// ('device known'). Sorted, the block's bytes depend on the set alone, not
+// on the order a merged record keeps them in. config refuses a provider
+// named twice.
+func teardownProviders(id *config.Identity) []string {
+	var out []string
+	for _, r := range id.Roles {
+		if r.Provider != "" {
+			out = append(out, r.Provider)
+		}
+	}
+	for _, k := range id.Known {
+		out = append(out, k.Provider)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// teardownRecordRefused is what keeps the block from being rendered from a
+// record that names something it deletes, in the record's own terms and
+// never a value, or "" (G3): a project out of Google's shape; some but not
+// all of the three accounts, or a pool with none; and providers with no
+// pool. Only a hand edit or a fixture makes such a record: config accepts
+// the last two where no role is on the certificate route.
+func teardownRecordRefused(meta *config.InstanceMetadata, id *config.Identity, providers []string) string {
+	all := id.ReaderAccount != "" && id.WriterAccount != "" && id.NodeAccount != ""
+	some := id.ReaderAccount != "" || id.WriterAccount != "" || id.NodeAccount != "" || id.Pool != ""
+	switch {
+	case !projectIDShape.MatchString(meta.Project):
+		return msgTeardownProject
+	case some && !all:
+		return msgTeardownAccounts
+	case id.Pool == "" && len(providers) > 0:
+		return msgTeardownPool
+	}
+	return ""
+}
+
+// The failures on this machine after every cloud delete has returned (ADR
+// 0024 M3b.13, G2), each kind internal: the cloud_deleted mark's save, the
+// keys' erase, the removal of the instance's other files, and the result's
+// write. Each keeps the record, says what a rerun does, and names no path:
+// localWords gives the cause. Where the record has no teardown block,
+// install's and reader init's, the NoBlock form says nothing of one.
+// msgReleaseRecordLeft is a warning, on stderr alone, of a record that
+// could not be removed after the result was written: release succeeds.
+// None makes a billing claim: by then every cloud delete has returned.
+const (
+	msgReleaseNotRecorded = "release of %q deleted its cloud resources and could not record that on this machine (%s); the instance is kept, " +
+		"its record holds the only copy of its teardown block, and this machine's keys for it are whole: re-run 'farcast release %s', " +
+		"whose deletes find nothing, and it prints the block"
+	msgReleaseNotRecordedNoBlock = "release of %q deleted its cloud resources and could not record that on this machine (%s); the instance is kept, " +
+		"and this machine's keys for it are whole: re-run 'farcast release %s', whose deletes find nothing"
+	msgReleaseKeysNotErased = "release of %q deleted its cloud resources, and this machine's keys for it were not erased (%s); the instance is kept, " +
+		"and its record holds the only copy of its teardown block, so do not remove its directory by hand: correct that and re-run " +
+		"'farcast release %s', which calls no cloud API, erases the keys and prints the block"
+	msgReleaseStateNotRemoved = "release of %q deleted its cloud resources, and its local files were not all removed (%s); the instance is kept, " +
+		"and its record holds the only copy of its teardown block, so do not remove its directory by hand: correct that and re-run " +
+		"'farcast release %s', which calls no cloud API, removes them and prints the block"
+	msgReleaseStateNotRemovedNoBlock = "release of %q deleted its cloud resources, and its local files were not all removed (%s); the instance is kept: " +
+		"correct that and re-run 'farcast release %s', which calls no cloud API and removes them"
+	msgReleaseNotPrinted = "release of %q deleted its cloud resources and could not write its result (the write to standard output failed); " +
+		"the instance is kept, and its record holds the only copy of its teardown block, so do not remove its directory by hand: " +
+		"re-run 'farcast release %s', which calls no cloud API and prints it"
+	msgReleaseNotPrintedNoBlock = "release of %q deleted its cloud resources and could not write its result (the write to standard output failed); " +
+		"the instance is kept: re-run 'farcast release %s', which calls no cloud API and prints it"
+	msgReleaseRecordLeft = "warning: release of %q wrote its result, teardown included, and then could not remove instances/%s/ (%s); " +
+		"its cloud resources and this machine's keys for it are gone, so that directory may be removed by hand"
+	msgReleaseRecordLeftNoBlock = "warning: release of %q wrote its result, and then could not remove instances/%s/ (%s); " +
+		"its cloud resources and this machine's keys for it are gone, so that directory may be removed by hand"
+)
+
+// msgReleaseFinishSummary is a finish's question's summary (branch F of
+// Run), on stderr, in place of the release summary: what an earlier release
+// did, and what this one does. msgReleaseFinishPrints is its %s where the
+// record has a teardown block, and "" is where it has none.
+const (
+	msgReleaseFinishSummary = "An earlier release of %q deleted its cloud resources and stopped before it finished on this machine. " +
+		"This erases this machine's keys for it, removes its record%s; it calls no cloud API."
+	msgReleaseFinishPrints = " and prints its teardown block"
+)
+
+// releaseLocalFailure is err, a failure on this machine after every cloud
+// delete, as release says it: withBlock's words where the record has a
+// teardown block and noBlock's where it has none, each with the instance,
+// localWords of err, and the instance again. err's own text is never
+// quoted.
+func releaseLocalFailure(name string, teardown *releaseTeardown, withBlock, noBlock string, err error) error {
+	text := withBlock
+	if teardown == nil {
+		text = noBlock
+	}
+	return fmt.Errorf(text, name, localWords(err), name)
+}
+
+// localWords is the cause of a failure on this machine, in fixed words:
+// config's, devicekey's and a write's own texts can name an absolute path
+// (devicekey's store, /dev/stdout), so none is quoted.
+func localWords(err error) string {
+	switch {
+	case errors.Is(err, config.ErrUnsafePath):
+		return "a directory on its path is a symbolic link or not a directory"
+	case unsafeKeyStore(err):
+		return "the key store's directory is a symbolic link or not a directory"
+	case errors.Is(err, fs.ErrPermission):
+		return "permission denied"
+	}
+	return "the file system refused it"
+}
+
+// The clauses of a pending entry beside a name release was given (ADR 0024
+// M3b.13, C9), in the router's words (warnings.go), each by its kind, and
+// for an entry that cannot be read only that 'farcast instances' lists it.
+// No clause quotes anything the entry holds.
+const (
+	msgPendingInstallHere = "a pending install of it is on this machine: 'farcast install --name %s --coordinates <line>' resumes it " +
+		"and 'farcast install --name %s --abandon' removes it, from M3b.14"
+	msgPendingDeviceAddHere = "a pending device add of it is on this machine: 'farcast device add %s' resumes it " +
+		"and 'farcast device add %s --abandon' removes it, from M3b.16"
+	msgPendingEntryHere = "a pending entry of it is on this machine, which 'farcast instances' lists"
+)
+
+// The refusals of a record whose install's hand-off did not finish (ADR
+// 0024 M3b.13, G4), before anything is opened, read or sent, kind internal:
+// a pending install beside it, and an entry that cannot be read beside a
+// record at provisioning, which only an install's hand-off leaves.
+const (
+	msgHandOffInstall = "instance %q's record has a pending install beside it, so its hand-off did not finish; release deleted nothing, " +
+		"and cluster %q, if the install created it, was not deleted: 'farcast install --name %s --coordinates <line>' resumes the install, " +
+		"from M3b.14, and 'farcast release %s' then releases it"
+	msgHandOffUnreadable = "instance %q's record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off " +
+		"did not finish; release deleted nothing, and cluster %q, if an install created it, was not deleted"
+)
+
+// pendingHere is name's pending entry: ok when there is one, readable when
+// config's LoadPending reads it, and then its kind. PendingExists, which
+// refuses a name 'farcast install' would refuse and an unsafe pending/, and
+// reads no file, failing is no entry; LoadPending refuses a pending.yaml
+// that is not a plain file before it opens it. Nothing it holds is quoted.
+func pendingHere(dir config.Dir, name string) (kind config.PendingKind, ok, readable bool) {
+	exists, err := dir.PendingExists(name)
+	if err != nil || !exists {
+		return "", false, false
+	}
+	p, err := dir.LoadPending(name)
+	if err != nil {
+		return "", true, false
+	}
+	return p.Kind, true, true
+}
+
+// pendingClause is the clause release adds of name's pending entry, or ""
+// when there is none.
+func pendingClause(dir config.Dir, name string) string {
+	kind, ok, readable := pendingHere(dir, name)
+	switch {
+	case !ok:
+		return ""
+	case readable && kind == config.PendingInstall:
+		return fmt.Sprintf(msgPendingInstallHere, name, name)
+	case readable && kind == config.PendingDeviceAdd:
+		return fmt.Sprintf(msgPendingDeviceAddHere, name, name)
+	}
+	return msgPendingEntryHere
+}
+
+// noSuchInstance is release's refusal of a name with no instance directory:
+// "no such instance" alone, and with a pending entry of the name on this
+// machine, its clause (pendingClause). It wraps no sentinel, so its kind is
+// internal, as before ADR 0024 M3b.13.
+func noSuchInstance(dir config.Dir, name string) error {
+	if clause := pendingClause(dir, name); clause != "" {
+		return fmt.Errorf("no such instance %q; %s", name, clause)
+	}
+	return fmt.Errorf("no such instance %q", name)
+}
+
+// handOffUnfinished refuses a record whose install's hand-off did not
+// finish (G4): a pending install beside it, or an entry that cannot be read
+// beside a record at provisioning. A pending device add, an unreadable
+// entry beside a record in any other status, and no entry stop nothing: a
+// device add's record is one whose cluster already runs and bills, and
+// release's rule is that such state never keeps a billing cluster up.
+func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadata) error {
+	kind, ok, readable := pendingHere(dir, name)
+	switch {
+	case !ok:
+		return nil
+	case readable && kind == config.PendingInstall:
+		return fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name)
+	case !readable && meta.Status == config.InstanceProvisioning:
+		return fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster)
+	}
+	return nil
+}
+
+// msgReleaseUnfinished refuses a command that can create the instance's
+// storage bucket or image registry, or write into its bucket, on a record a
+// release left at status deleting (ADR 0024 M3b.13, fix round 1, D-1, the
+// operator's decision of 2026-12-18): the instance as given, twice. A
+// release that stopped after its cloud deletes leaves the record marked
+// cloud_deleted, and its finish removes the record with no cloud call, so a
+// bucket or a registry made again before it would be left billing with no
+// record that finds it.
+const msgReleaseUnfinished = "instance %q is being released, so farcast creates nothing for it in the cloud: run 'farcast release %s' to finish the release"
+
+// releasingRefused is msgReleaseUnfinished's refusal of a record at status
+// deleting, marked cloud_deleted or not, told from the record alone, and nil
+// for a record in any other status. It wraps no sentinel, so its kind is
+// internal, as connect's and redeploy's refusal of the same record is.
+// Every command that can create a bucket or a registry calls it right after
+// its record is loaded and its name checked, before anything is opened,
+// read or asked, in every mode; openStorageWriter's mint and
+// ensureRegistryAs call it again, before anything is opened, on the record
+// they are handed and on the record as it is on disk at the point of
+// creation (fix round 2), so a later caller is refused too, and so is a
+// command whose record a release marked after the command loaded it. A
+// read or a delete of the instance's bucket is not refused, so its data
+// can still be copied out or removed before the release is finished; and
+// release itself never mints or ensures.
+func releasingRefused(name string, meta *config.InstanceMetadata) error {
+	if meta == nil || meta.Status != config.InstanceDeleting {
+		return nil
+	}
+	return fmt.Errorf(msgReleaseUnfinished, name, name)
 }
 
 // msgReaderUnprintable is what release says of a reader record that
@@ -378,26 +808,20 @@ type releaseReader struct {
 	// every value single-quoted.
 	CloudShell []string `json:"cloud_shell,omitempty"`
 	// Unprintable is said instead of Email and CloudShell when checkedReader
-	// refuses the record, or when the reader is on the certificate route
-	// (msgReaderOnCertificateRoute). release never refuses on it.
+	// refuses the record. release never refuses on it.
 	Unprintable string `json:"unprintable,omitempty"`
 
 	project string // for the human rendering of the binding command
 }
 
-// msgReaderOnCertificateRoute is what release says of a reader on the
-// certificate route (ADR 0024 M3b.7): its account, its pool and its
-// providers stay in Google, and the teardown that removes them is printed
-// from M3b.13. It names no drawn ID and no email.
-const msgReaderOnCertificateRoute = "instance %q's reader on the certificate route, with its account, its pool and its providers, stays in Google; release prints their teardown from M3b.13"
-
 // releaseReaderOf is what release says about the instance's reader, or nil
-// when none is recorded. A reader on the certificate route is said in
-// msgReaderOnCertificateRoute's words, never as M2's two Cloud Shell lines,
-// which would name its drawn account and leave its pool and providers.
+// when none is recorded, and nil for a reader on the certificate route (ADR
+// 0024 M3b.13): the teardown block removes its account, its pool and its
+// providers (releaseTeardownOf), and M2's two Cloud Shell lines would name
+// its drawn account and leave its pool and providers.
 func releaseReaderOf(name string, meta *config.InstanceMetadata) *releaseReader {
 	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
-		return &releaseReader{Unprintable: fmt.Sprintf(msgReaderOnCertificateRoute, name)}
+		return nil
 	}
 	if meta.Reader == nil {
 		return nil
@@ -758,33 +1182,51 @@ func deleteRegistry(ctx context.Context, p planck.Provider, meta *config.Instanc
 // silently. Otherwise it requires an interactive session and asks the operator
 // to retype the instance name (stronger than a y/N, because release is
 // destructive); a non-interactive session without --yes is a usage error.
-func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, meta *config.InstanceMetadata, stored releaseStorage, plan *keeperPlan, reader *releaseReader) (bool, error) {
+//
+// With a teardown (ADR 0024 M3b.13), the question says, in the gate line
+// that names no ID, what stays in Google until its block, printed once the
+// cloud resources are deleted, is pasted; the block itself is never shown
+// here. A finish (branch F of Run) says what an earlier release did and what
+// this one does, in place of the summary and the storage and keeper lines.
+func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, meta *config.InstanceMetadata, stored releaseStorage, plan *keeperPlan, reader *releaseReader,
+	teardown *releaseTeardown, finishing bool) (bool, error) {
 	if c.assumeYes {
 		return true, nil
 	}
 	if !interactive {
 		return false, usagef("refusing to destroy %q without confirmation; pass --yes", meta.Name)
 	}
-	printReleaseSummary(errw, meta)
-	switch {
-	case stored.uncounted != "" && meta.Storage != nil:
-		after := msgReleaseUncountedStops
-		if c.deleteData {
-			after = msgReleaseUncountedDestroyed
+	if finishing {
+		prints := ""
+		if teardown != nil {
+			prints = msgReleaseFinishPrints
 		}
-		fprintf(errw, msgReleaseStorageUncounted+"\n", meta.Storage.Bucket, stored.uncounted, after)
-	case stored.Objects > 0:
-		fprintf(errw, "  storage:     %s (%d objects, %s) — PERMANENTLY UNREADABLE after this\n",
-			meta.Storage.Bucket, stored.Objects, humanBytes(stored.StoredBytes))
-	}
-	if plan != nil && plan.store != nil {
-		fprintf(errw, "  keeper:      this machine's bundle and leaf key for %q — its ledger is kept\n", meta.Name)
-	}
-	if others := keepersElsewhere(meta.Keepers, plan); len(others) > 0 {
-		fprintf(errw, "  keepers:     %d other device(s) hold this instance's bundle; release cannot reach them\n", len(others))
+		fprintf(errw, msgReleaseFinishSummary+"\n", meta.Name, prints)
+	} else {
+		printReleaseSummary(errw, meta)
+		switch {
+		case stored.uncounted != "" && meta.Storage != nil:
+			after := msgReleaseUncountedStops
+			if c.deleteData {
+				after = msgReleaseUncountedDestroyed
+			}
+			fprintf(errw, msgReleaseStorageUncounted+"\n", meta.Storage.Bucket, stored.uncounted, after)
+		case stored.Objects > 0:
+			fprintf(errw, "  storage:     %s (%d objects, %s) — PERMANENTLY UNREADABLE after this\n",
+				meta.Storage.Bucket, stored.Objects, humanBytes(stored.StoredBytes))
+		}
+		if plan != nil && plan.store != nil {
+			fprintf(errw, "  keeper:      this machine's bundle and leaf key for %q — its ledger is kept\n", meta.Name)
+		}
+		if others := keepersElsewhere(meta.Keepers, plan); len(others) > 0 {
+			fprintf(errw, "  keepers:     %d other device(s) hold this instance's bundle; release cannot reach them\n", len(others))
+		}
 	}
 	if reader != nil {
 		fprintf(errw, "  reader:      %s\n", reader.gateLine())
+	}
+	if teardown != nil {
+		fprintf(errw, "  teardown:    %s\n", teardown.gateLine(meta.Name))
 	}
 	typed, err := p.line(fmt.Sprintf("Retype the instance name %q to confirm destruction", meta.Name))
 	if err != nil {
@@ -826,12 +1268,29 @@ type releaseResult struct {
 	// gone (ADR 0019).
 	CloudLogs *releaseCloudLogs `json:"cloud_logs,omitempty"`
 	// Reader is the reader service account the instance leaves in Google,
-	// when one was recorded.
+	// when one was recorded and is not on the certificate route.
 	Reader *releaseReader `json:"reader,omitempty"`
-	Status string         `json:"status"`
+	// Teardown is the block that removes what the instance's setup made in
+	// Google (ADR 0024 M3b.13), where the record names any of it: once the
+	// record is removed, it is the only copy.
+	Teardown *releaseTeardown `json:"teardown,omitempty"`
+	Status   string           `json:"status"`
 }
 
+// Human writes the result into a buffer and then to w at once, and returns
+// that write's error (ADR 0024 M3b.13): a result that did not reach w is
+// not one release may remove the record after. The teardown's block comes
+// last, at column 0, as it is: an indent would leave its here-document
+// unterminated.
 func (r releaseResult) Human(w io.Writer) error {
+	b := &strings.Builder{}
+	r.human(b)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// human is Human's lines.
+func (r releaseResult) human(w io.Writer) {
 	fprintf(w, "✓ instance %q released\n", r.Name)
 	fprintf(w, "  provider:    %s\n", r.Provider)
 	fprintf(w, "  cluster:     %s (deleted)\n", r.Cluster)
@@ -881,7 +1340,10 @@ func (r releaseResult) Human(w io.Writer) error {
 		r.Reader.human(w)
 	}
 	fprintln(w, "  state:       removed")
-	return nil
+	if t := r.Teardown; t != nil {
+		fprintf(w, msgTeardownResult+"\n", t.SHA256)
+		_, _ = io.WriteString(w, t.Block)
+	}
 }
 
 // clusterDeleteTimeout bounds how long release waits for the cluster to be

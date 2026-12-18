@@ -138,12 +138,13 @@ func (c *toolchainCommand) ensureDefaults() {
 
 // Run's order (ADR 0024 M3b.9, N2), each step before anything the next
 // one does: the record and its identity; the report, with no flags, which
-// writes nothing; the record naming the instance given, and a recorded
-// registry; the writer's route, from the record alone; settle, the anonymous
-// upstream resolve and its refusal of tags; with no terminal and no --yes,
-// the usage refusal; the writer's key, by a stat; the question; and only
-// after the yes, or under --yes, the writer's provider, the ensure, the
-// pushes and the record.
+// writes nothing; the record naming the instance given, a record a release
+// left at status deleting refused (releasingRefused, ADR 0024 M3b.13, fix
+// round 1), and a recorded registry; the writer's route, from the record
+// alone; settle, the anonymous upstream resolve and its refusal of tags;
+// with no terminal and no --yes, the usage refusal; the writer's key, by a
+// stat; the question; and only after the yes, or under --yes, the writer's
+// provider, the ensure, the pushes and the record.
 func (c *toolchainCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 1 {
 		return usagef("toolchain takes one instance argument")
@@ -171,6 +172,14 @@ func (c *toolchainCommand) Run(ctx context.Context, env *Env, args []string) err
 	// ensure), and creates none: a record that names none is refused, with
 	// what creates it (registryRemedy), from the record alone.
 	if err := recordNamed(meta, name); err != nil {
+		return err
+	}
+	// A record a release left at status deleting is refused next, from the
+	// record alone, before an image is resolved, a key looked at, anything
+	// opened or a question asked (ADR 0024 M3b.13, fix round 1): the ensure
+	// would create the registry that release deleted. The report above
+	// reads the record alone and is not refused.
+	if err := releasingRefused(name, meta); err != nil {
 		return err
 	}
 	if meta.Registry == nil || meta.Registry.Prefix == "" {

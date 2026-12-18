@@ -351,10 +351,10 @@ func TestM3b10bReleaseOnTheCertificateRouteWithABucketCountsAsTheReaderOrTheWrit
 // for Artifact Registry's scopes alone, and no key; the writer's keys are
 // opened once, with the run's consent, never before the answer; nothing is
 // sent to the federation (the fake mints no token); the cluster is deleted
-// once, the record removed, credentials.yaml never read, and the reader's
-// line says what stays in Google.
+// once, the record removed, credentials.yaml never read, and the result
+// prints the teardown block, whose sha256 is its bytes', in place of a
+// reader's line (ADR 0024 M3b.13).
 func TestM3b10bReleaseOnTheCertificateRouteWithNoBucketIsTheFederatedWriter(t *testing.T) {
-	line := fmt.Sprintf(msgReaderOnCertificateRoute, "atlas")
 	for _, row := range []struct {
 		name  string
 		asked bool
@@ -399,8 +399,11 @@ func TestM3b10bReleaseOnTheCertificateRouteWithNoBucketIsTheFederatedWriter(t *t
 			if exists, _ := dir.InstanceExists("atlas"); exists {
 				t.Error("the released instance's record was kept")
 			}
-			if !strings.Contains(out.String(), "  reader:      "+line+"\n") {
-				t.Errorf("the result does not say %q of the reader:\n%s", line, printable(out.String()))
+			if strings.Contains(out.String(), "  reader:") {
+				t.Errorf("the result has a reader's line, which a reader on the certificate route has none of:\n%s", printable(out.String()))
+			}
+			if sum, block, ok := m3b13bHumanTeardown(out.String()); !ok || block == "" || sum != m3b13bSum(block) {
+				t.Errorf("the result's teardown is missing (%t), or its sha256 is not its block's bytes'", !ok)
 			}
 			if got := fake.Requests(); len(got) != 0 {
 				t.Errorf("release sent %d requests to the federation", len(got))
@@ -1361,16 +1364,16 @@ func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 }
 
 // Fix round 8, N4 (the mode sweep): release's question names this
-// machine's keeper and the instance's reader, each decided before the
+// machine's keeper and what stays in Google, each decided before the
 // retype. In a terminal (setInteractive) whose answer, on stdin, would
 // retype the name and one whose answer would not: on keeperRelease's
 // "prod", a keeper enrolled here, stderr at the first read of the answer
 // holds the keeper's line, and once the name is retyped its bundle.yaml
 // and leaf.key are gone, while a wrong name leaves them; on
 // m3b10bCertificateRecord's "atlas", its reader on the certificate route,
-// stderr at the first read holds the reader's line,
-// msgReaderOnCertificateRoute's words. Each line comes before the retype's
-// question.
+// stderr at the first read holds the teardown's gate line,
+// msgTeardownGatePool's words, since ADR 0024 M3b.13 in place of the
+// reader's. Each line comes before the retype's question.
 func TestM3b10bReleaseShowsTheKeeperAndTheReaderBeforeTheRetype(t *testing.T) {
 	for _, consents := range []bool{true, false} {
 		how := "a terminal that would decline"
@@ -1413,9 +1416,9 @@ func TestM3b10bReleaseShowsTheKeeperAndTheReaderBeforeTheRetype(t *testing.T) {
 			if err := c.Run(t.Context(), env, []string{"atlas"}); err != nil {
 				t.Fatalf("release: %s", m3b9dSaid(err))
 			}
-			line := "  reader:      " + fmt.Sprintf(msgReaderOnCertificateRoute, "atlas") + "\n"
+			line := "  teardown:    " + fmt.Sprintf(msgTeardownGatePool, "atlas") + "\n"
 			if i, q := strings.Index(said, line), strings.Index(said, "Retype the instance name"); i < 0 || q < i {
-				t.Errorf("stderr at the first read of the answer was\n%s\nwant the reader's line before the question", printable(said))
+				t.Errorf("stderr at the first read of the answer was\n%s\nwant the teardown's gate line before the question", printable(said))
 			}
 		})
 	}
@@ -1423,10 +1426,10 @@ func TestM3b10bReleaseShowsTheKeeperAndTheReaderBeforeTheRetype(t *testing.T) {
 
 // Fix round 9, P4 (the dimension sweep, disclosures): under --delete-data,
 // in a terminal that answers a wrong name, the keeper's line on
-// keeperRelease's "prod" (a keeper enrolled here) and the reader's line on
-// m3b10bCertificateRecord's "atlas" (its reader on the certificate route)
-// are each said word for word before the retype's prompt, at the first read
-// of the answer.
+// keeperRelease's "prod" (a keeper enrolled here) and the teardown's gate
+// line on m3b10bCertificateRecord's "atlas" (its reader on the certificate
+// route; ADR 0024 M3b.13) are each said word for word right before the
+// retype's prompt, at the first read of the answer.
 func TestM3b10bReleaseShowsTheKeeperAndTheReaderUnderDeleteData(t *testing.T) {
 	t.Run("a keeper enrolled here", func(t *testing.T) {
 		setInteractive(t, true)
@@ -1459,9 +1462,9 @@ func TestM3b10bReleaseShowsTheKeeperAndTheReaderUnderDeleteData(t *testing.T) {
 		if err := c.Run(t.Context(), env, []string{"atlas"}); err != nil {
 			t.Fatalf("release: %s", m3b9dSaid(err))
 		}
-		line := "  reader:      " + fmt.Sprintf(msgReaderOnCertificateRoute, "atlas") + "\n"
+		line := "  teardown:    " + fmt.Sprintf(msgTeardownGatePool, "atlas") + "\n"
 		if !strings.HasSuffix(said, line+"Retype the instance name \"atlas\" to confirm destruction: ") {
-			t.Errorf("stderr at the first read of the answer was\n%s\nwant the reader's line, then the question", printable(said))
+			t.Errorf("stderr at the first read of the answer was\n%s\nwant the teardown's gate line, then the question", printable(said))
 		}
 	})
 }
