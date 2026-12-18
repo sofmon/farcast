@@ -9,33 +9,18 @@ import AppKit
 #endif
 
 /// FarCast's cards as the sheet draws them (the spec's §14.3 and §14.4):
-/// the full card laid out at the camera's size and never cut, what
-/// VoiceOver and Copy say of it, its glance, its level and its border.
+/// the full card an app panel, its title bar and its page laid out once at
+/// 1120 points and drawn at the panel's scale, never cut; what VoiceOver
+/// and Copy say of it, its glance, its level and its border.
 @Suite("FarCast's cards")
 struct FarCastCardTests {
-    /// The units a full card is laid out at: the least a card turns full
-    /// at on the smallest screens (0.875 to 0.91), and up to the camera's
-    /// closest, a scale of 2, which is 7.
-    static let units: [CGFloat] = [0.875, 0.91, 1, 1.25, 1.5, 2, 2.5, 3.5, 5, 7]
-
-    /// The cards whose layout at a unit is taller than their world height
-    /// and the foot's allowance (`FarCastCard.footAllowance`) allow, and so
-    /// are drawn by the scaled fallback there, each "<preset>/<component>
-    /// at k=<k>". Each was looked at before it was added. The fixture's
-    /// must stay out of it.
-    ///
-    /// At the floor, TechnoCore: the vector's caveat ("the kernel is
-    /// enforcing USD 20.00 and this machine has …") takes three lines at
-    /// unit 1 and four where the system font is set a little wider, which
-    /// is not at the same units on the Mac and on iOS. On the Mac, at 0.91:
-    /// the card is 714.9 layout points tall there against 702.9 of room,
-    /// and at 0.875 the caveat breaks as at 1 again. On iOS, from about
-    /// 0.86 to 0.94: 688.8 to 690.5 against 674.3 of room.
-    #if os(macOS)
-    static let needsFallback: Set<String> = ["at the floor/TechnoCore at k=0.91"]
-    #else
-    static let needsFallback: Set<String> = ["at the floor/TechnoCore at k=0.875", "at the floor/TechnoCore at k=0.91"]
-    #endif
+    /// The scales a card is drawn full at: where it turns full at its
+    /// narrowest, a phone on its side (280 points), then 300 and 320 points
+    /// wide, and on to the camera's closest.
+    static let fullScales: [CGFloat] = [
+        WorldModel.leastFullPanelWidth / Metrics.panel.width, 300 / Metrics.panel.width, 320 / Metrics.panel.width, 0.5, 1,
+        Camera.scales.upperBound,
+    ]
 
     /// The fixture's two instances, then every preset.
     static func worlds() throws -> [(name: String, model: WorldModel, instances: [String])] {
@@ -54,90 +39,382 @@ struct FarCastCardTests {
         }
     }
 
-    @Test("the fit guard: at k = 0.875, 0.91, 1, 1.25, 1.5, 2, 2.5, 3.5, 5 and 7 the native layout fits the card's world height, for every component of the fixture and every preset; the scaled fallback fits at every k")
-    func fitGuard() throws {
-        var found: Set<String> = []
+    /// `role`'s component of `instance` and its app.
+    static func card(_ model: WorldModel, _ instance: String, _ role: SystemRole) throws -> (app: Application, component: SystemGlance.Component) {
+        let found = try components(model, instance).first { $0.component.role == role }
+        return try #require(found, "\(instance) has no \(role)")
+    }
+
+    /// The fixture with a third app in borealis's lab, so borealis is wide
+    /// enough to reach under atlas's sheet.
+    static func widened() throws -> World {
+        var world = try Fixtures.world()
+        let i = try #require(world.instances.firstIndex { $0.id == "borealis" })
+        let g = try #require(world.instances[i].groups.firstIndex { $0.id == "borealis/lab" })
+        world.instances[i].groups[g].apps.append(Application(id: "borealis/lab/archive", name: "archive", role: "an archive", state: .running))
+        try world.validate()
+        return world
+    }
+
+    @Test("a card's page is measured once, 1120 points wide, to a page's size, for every component of the fixture and every preset; at every scale a card is drawn full at, its 32-point title bar takes no more of the card than the page's bottom padding gives up")
+    func pageFits() throws {
         var measured: [String] = []
         for (name, model, instances) in try Self.worlds() {
             for instance in instances {
                 let preset = name == "fixture" ? "fixture \(instance)" : name
                 for (app, component) in try Self.components(model, instance) {
-                    let card = SystemGlance.name(component.role)
+                    let card = "\(preset)/\(SystemGlance.name(component.role))"
                     let reference = FarCastCard.referenceHeight(app: app, model: model, palette: .standard)
-                    // Finite and of a card's size: a spacer that took the
+                    // Finite and of a page's size: a spacer that took the
                     // unbounded height it was offered would show here.
-                    #expect(reference.isFinite && reference > 100 && reference < 1000, "\(preset)/\(card): \(reference)")
+                    #expect(reference.isFinite && reference > 60 && reference < 1000, "\(card): \(reference)")
                     let height = FarCastSheet.cardHeight(reference: reference)
-                    measured.append("\(preset)/\(card) \(reference) → \(height)")
-                    for k in Self.units {
-                        let native = FarCastCard.nativeHeight(app: app, model: model, palette: .standard, unit: k)
-                        #expect(native.isFinite && native > 0 && native / k < 1000, "\(preset)/\(card) at \(k): \(native)")
-                        // The card is height × k / 3.5 points tall on
-                        // screen, and its content may run on into its foot.
-                        let drawn = height * k / FarCastSheet.unitsPerPoint
-                        if native > drawn + FarCastCard.footAllowance * k { found.insert("\(preset)/\(card) at k=\(k)") }
-                        // The fallback is the reference layout scaled by k.
-                        #expect(reference * k <= drawn, "\(preset)/\(card) at \(k)")
+                    measured.append("\(card) \(reference) → \(height)")
+                    for scale in Self.fullScales {
+                        // On screen: the bar's 32 points at every scale,
+                        // then the page at the scale, its last line ending
+                        // its bottom padding above the page's foot.
+                        let used = AppPanel.titleBarHeight + (reference - FarCastCardPage.padding.bottom) * scale
+                        #expect(used <= height * scale + 1e-9, "\(card) at \(scale): \(used) of \(height * scale)")
                     }
                 }
             }
         }
-        #expect(measured.count == 8 + 4 * (try Presets.all()).count)
-        #expect(found == Self.needsFallback, "\(found.sorted())\n\(measured.joined(separator: "\n"))")
-        #expect(!found.contains { $0.hasPrefix("fixture ") })
+        #expect(measured.count == 8 + 4 * (try Presets.all()).count, "\(measured.joined(separator: "\n"))")
     }
 
-    @Test("a full card's role stands beside its name, as the mockup's does, where it fits at every unit a card is full at, and under it elsewhere")
-    func roleBeside() throws {
-        let pills: [String?] = [nil, "stopped", "starting", "starting · 1 of 2 ready", "not deployed", "state not read"]
-        var stacked: [String] = []
-        for role in SystemGlance.order {
-            for pill in pills {
-                guard FarCastCard.roleBeside(role, pill: pill) else {
-                    stacked.append("\(SystemGlance.name(role)) \(pill ?? "running")")
-                    continue
-                }
-                // The name, 6 points and the role, in the room beside the
-                // symbol less the pill and its gap, measured at each unit.
-                for k in Self.units {
-                    let used = FarCastSheetLayer.textWidth(SystemGlance.name(role), size: 13 * k, weight: .bold) + 6 * k
-                        + FarCastSheetLayer.textWidth(SystemGlance.roleLine(role), size: 11 * k)
-                    let pillWidth = pill.map { FarCastSheetLayer.textWidth($0, size: 10 * k, weight: .semibold) + 22 * k } ?? 0
-                    #expect(used <= FarCastCard.titleRoom * k - pillWidth, "\(role) \(pill ?? "running") at \(k): \(used)")
-                }
-            }
-        }
-        // Running, every card's role is beside its name, as in the mockup;
-        // a pill puts it under where the two do not fit beside it.
-        #expect(stacked == [
-            "TechnoCore stopped", "TechnoCore starting", "TechnoCore starting · 1 of 2 ready", "TechnoCore not deployed",
-            "TechnoCore state not read", "DataSphere starting · 1 of 2 ready", "DataSphere not deployed", "DataSphere state not read",
-            "FatLine starting · 1 of 2 ready",
-        ], "\(stacked)")
-        // The card chooses by its component, at unit 1 whatever unit it is
-        // laid out at.
+    @Test("a full card draws its title bar 32 points tall at every scale and its page at the panel's scale, from its top left under the bar, its last line inside the card")
+    func pageDrawn() throws {
+        let palette = Palette.standard
+        let ground = try NameKnockoutTests.paint(palette.panelBar)
         let fixture = FarCastSummaryTests.model(try Fixtures.world())
-        for (_, component) in try Self.components(fixture, "atlas") {
-            #expect(FarCastCard.roleBeside(component) == FarCastCard.roleBeside(component.role, pill: FarCastCard.pill(component)))
+        let floor = FarCastSummaryTests.model(try RenderHarness.vector("at_floor"))
+        // TechnoCore at the floor, the tallest page; borealis's DataSphere,
+        // sealed, with its alert's banner.
+        let cards: [(String, WorldModel, String, SystemRole)] = [
+            ("at the floor/TechnoCore", floor, Presets.instance, .kernel), ("borealis/DataSphere", fixture, "borealis", .storage),
+        ]
+        for (name, model, instance, role) in cards {
+            let (app, component) = try Self.card(model, instance, role)
+            let summary = SystemSummary(app: app, model: model, palette: palette)
+            let reference = FarCastCard.referenceHeight(app: app, model: model, palette: palette)
+            let height = FarCastSheet.cardHeight(reference: reference)
+            let nameWidth = FarCastSheetLayer.textWidth(SystemGlance.name(role), size: 13, weight: .semibold)
+            for scale in [WorldModel.leastFullPanelWidth / Metrics.panel.width, 0.5, 1] as [CGFloat] {
+                let size = CGSize(width: Metrics.panel.width * scale, height: height * scale)
+                let drawn = try WallpaperTests.render(
+                    FarCastCardFull(summary: summary, component: component, size: size, scale: scale).background(palette.panelBar),
+                    size: size
+                )
+                let at = "\(name) at \(scale)"
+                /// The ink in `rect`: the bounds of the pixels that are not
+                /// the panel bar, in points.
+                func ink(_ rect: CGRect) -> CGRect {
+                    let (xs, ys) = NameKnockoutTests.pixels(inside: rect, drawn)
+                    var box = CGRect.null
+                    for y in ys {
+                        for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) {
+                            box = box.union(CGRect(x: CGFloat(x) / 2, y: CGFloat(y) / 2, width: 0.5, height: 0.5))
+                        }
+                    }
+                    return box
+                }
+                // The title bar: the name at 13 points, as tall at every
+                // scale, in the bar's middle; the hairline at its foot.
+                let bar = ink(CGRect(x: 20, y: 0, width: nameWidth + 8, height: AppPanel.titleBarHeight - 1))
+                #expect(!bar.isNull && bar.height >= 8 && bar.height <= 13 && abs(bar.midY - 16) <= 3, "\(at): the name's ink \(bar)")
+                let hairline = ink(CGRect(x: 0, y: AppPanel.titleBarHeight - 1, width: size.width, height: 1))
+                #expect(!hairline.isNull && hairline.width >= size.width - 1, "\(at): the hairline \(hairline)")
+                // The page: its ink starts at its padding, scaled, from the
+                // bar's foot, and its last line, the state line, ends its
+                // bottom padding above the page's foot, inside the card.
+                let page = ink(CGRect(x: 0, y: AppPanel.titleBarHeight, width: size.width, height: size.height - AppPanel.titleBarHeight))
+                let top = AppPanel.titleBarHeight + FarCastCardPage.padding.top * scale
+                let foot = AppPanel.titleBarHeight + (reference - FarCastCardPage.padding.bottom) * scale
+                try #require(!page.isNull, "\(at): no page is drawn")
+                #expect(page.minY >= top - 1 && page.minY <= top + 14 * scale + 1, "\(at): the page's ink starts at \(page.minY), its first line at \(top)")
+                #expect(abs(page.minX - FarCastCardPage.padding.leading * scale) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
+                #expect(page.maxX <= (Metrics.panel.width - FarCastCardPage.padding.trailing) * scale + 1, "\(at): the page's ink ends at x \(page.maxX)")
+                #expect(page.maxY <= foot + 1 && page.maxY >= foot - 16 * scale - 1, "\(at): the page's ink ends at \(page.maxY), its last line at \(foot)")
+                #expect(page.maxY <= size.height - 0.5, "\(at): the page's ink reaches the card's foot, \(size.height)")
+            }
         }
     }
 
-    @Test("a full card keeps its content where it runs no more than the allowance into its foot, and takes the fallback past it")
-    func footAllowance() {
-        // The content as a block `content` tall in a card 300 tall; the
-        // fallback is 10 × 10, so the size says which was taken.
-        func taken(_ content: CGFloat, allowance: CGFloat) -> CGSize {
-            let card = ViewThatFits(in: .vertical) {
-                CardFit(allowance: allowance) { Color.clear.frame(width: 100, height: content) }
-                Color.clear.frame(width: 10, height: 10)
+    @Test("on the sheet a full card draws its page at the camera's scale: its ink starts at the page's padding, scaled, under the 32-point title bar, and ends inside its scaled width")
+    func pageOnTheSheet() throws {
+        let model = try FarCastMenuTests.model()
+        model.toggleFarCast("borealis")
+        let sheet = try #require(model.farcastSheet)
+        let ground = try NameKnockoutTests.paint(Palette.standard.panelBar)
+        let card = try #require(sheet.cards[.storage])
+        for scale: CGFloat in [0.3, 0.6] {
+            let viewport = CGSize(width: (card.width * scale + 40).rounded(.up), height: (card.height * scale + 40).rounded(.up))
+            let camera = Camera(center: CGPoint(x: card.midX, y: card.midY), scale: scale)
+            let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+            let rect = try #require(layout.cards[.storage])
+            try #require(layout.levels[.storage] == .full, "at \(scale)")
+            let drawn = try WallpaperTests.render(
+                ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+                size: viewport
+            )
+            // The page's ink, clear of the card's ring, the bar's hairline
+            // and the card's rounded foot.
+            let area = CGRect(
+                x: rect.minX + 4, y: rect.minY + AppPanel.titleBarHeight + 1,
+                width: rect.width - 8, height: rect.height - AppPanel.titleBarHeight - 5 - layout.cardRadius
+            )
+            let (xs, ys) = NameKnockoutTests.pixels(inside: area, drawn)
+            var page = CGRect.null
+            for y in ys {
+                for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) {
+                    page = page.union(CGRect(x: CGFloat(x) / 2, y: CGFloat(y) / 2, width: 0.5, height: 0.5))
+                }
             }
-            return FarCastCard.size(of: card, proposed: CGSize(width: 100, height: 300))
+            let at = "at \(scale)"
+            try #require(!page.isNull, "\(at): no page is drawn")
+            let top = rect.minY + AppPanel.titleBarHeight + FarCastCardPage.padding.top * scale
+            #expect(page.minY >= top - 1 && page.minY <= top + 14 * scale + 1, "\(at): the page's ink starts at \(page.minY), its first line at \(top)")
+            #expect(abs(page.minX - (rect.minX + FarCastCardPage.padding.leading * scale)) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
+            #expect(page.maxX <= rect.minX + (Metrics.panel.width - FarCastCardPage.padding.trailing) * scale + 1, "\(at): the page's ink ends at x \(page.maxX)")
         }
-        #expect(taken(250, allowance: 3) == CGSize(width: 100, height: 300))
-        #expect(taken(303, allowance: 3) == CGSize(width: 100, height: 300))
-        #expect(taken(304, allowance: 3) == CGSize(width: 10, height: 10))
-        #expect(taken(301, allowance: 0) == CGSize(width: 10, height: 10))
-        #expect(taken(300, allowance: 0) == CGSize(width: 100, height: 300))
+    }
+
+    @Test("a full card's title bar holds its dot, its name, its pill and its state whole where it turns full on a Mac or a phone upright, 320 points, its role cut to an ellipsis at least; where it turns full at its narrowest, 280, its pill is cut too, never its name or its state; for every component of the fixture and every preset")
+    func titleBarFits() throws {
+        var widest = (0.0 as CGFloat, "")
+        let ellipsis = FarCastSheetLayer.textWidth("…", size: 11)
+        for (name, model, instances) in try Self.worlds() {
+            for instance in instances {
+                for (app, component) in try Self.components(model, instance) {
+                    let summary = SystemSummary(app: app, model: model)
+                    let problem = FarCastCard.problem(summary, component: component)
+                    // The padding, the dot and the gaps of `PanelTitleBar`:
+                    // 12, the dot's 8 and 8; the name and 8; the role, cut
+                    // to an ellipsis, 8, the spacer's 4 and 8; the pill, its
+                    // 7 a side, and 8; the state and 12.
+                    let fixed = 12 + 8 + 8 + FarCastSheetLayer.textWidth(SystemGlance.name(component.role), size: 13, weight: .semibold) + 8
+                        + ellipsis + 8 + 4 + 8 + FarCastSheetLayer.textWidth(FarCastCard.stateWord(component), size: 11) + 12
+                    let pill = { (text: String) in FarCastSheetLayer.textWidth(text, size: 10, weight: .semibold) + 2 * 7 + 8 }
+                    let whole = fixed + (problem.map { pill($0.text) } ?? 0)
+                    let least = fixed + (problem == nil ? 0 : pill("…"))
+                    let card = "\(name) \(app.id)"
+                    #expect(whole <= 320, "\(card): \(whole)")
+                    #expect(least <= WorldModel.leastFullPanelWidth, "\(card): \(least)")
+                    if whole > widest.0 { widest = (whole, card) }
+                }
+            }
+        }
+        // Some pill is cut at 280.
+        #expect(widest.0 > WorldModel.leastFullPanelWidth, "\(widest)")
+    }
+
+    @Test("drawn, a full card's title bar keeps its name and its state whole where it turns full at 280 points, and its pill whole at 320, as on a card 1120 wide; at 280 its pill is cut")
+    func titleBarDrawn() throws {
+        // The widest title bar of the fixture's and the presets' cards
+        // (`titleBarFits`): FatLine's, with an alert about refusals no app
+        // is tied to.
+        let world = try #require(try Presets.all().first { $0.name == "unattributed denials" }).world
+        let model = FarCastSummaryTests.model(world)
+        let (app, component) = try Self.card(model, Presets.instance, .boundary)
+        let summary = SystemSummary(app: app, model: model)
+        try #require(FarCastCard.problem(summary, component: component)?.text == "refusals not tied to an app")
+        let ground = try NameKnockoutTests.paint(Palette.standard.panelBar)
+        /// The runs of ink across the bar drawn `width` wide, left to right,
+        /// each its first and last pixel column: a dot, a word or words, a
+        /// pill. Two runs are 5 points apart or more.
+        func runs(_ width: CGFloat) throws -> [ClosedRange<Int>] {
+            let size = CGSize(width: width, height: 60)
+            let drawn = try WallpaperTests.render(
+                FarCastCardFull(summary: summary, component: component, size: size, scale: width / Metrics.panel.width)
+                    .background(Palette.standard.panelBar),
+                size: size
+            )
+            var found: [ClosedRange<Int>] = []
+            for x in 0..<Int(width * 2) where (4..<60).contains(where: { NameKnockoutTests.differs(drawn.pixels.rgb(x, $0), ground) }) {
+                if let last = found.last, x - last.upperBound < 10 {
+                    found[found.count - 1] = last.lowerBound...x
+                } else {
+                    found.append(x...x)
+                }
+            }
+            return found
+        }
+        let roomy = try runs(Metrics.panel.width), mac = try runs(320), least = try runs(WorldModel.leastFullPanelWidth)
+        func width(_ run: ClosedRange<Int>?) -> Int { run.map { $0.upperBound - $0.lowerBound } ?? -1 }
+        try #require(roomy.count >= 5 && mac.count >= 4 && least.count >= 4, "\(roomy) \(mac) \(least)")
+        // The name, after the dot; the state, last; the pill, before it.
+        for (drawn, at) in [(mac, "320"), (least, "280")] {
+            #expect(abs(width(drawn[1]) - width(roomy[1])) <= 1, "the name at \(at): \(drawn) against \(roomy)")
+            #expect(abs(width(drawn.last) - width(roomy.last)) <= 1, "the state at \(at): \(drawn) against \(roomy)")
+        }
+        #expect(abs(width(mac[mac.count - 2]) - width(roomy[roomy.count - 2])) <= 1, "the pill at 320: \(mac) against \(roomy)")
+        #expect(width(least[least.count - 2]) < width(roomy[roomy.count - 2]) - 4, "the pill at 280 is whole: \(least) against \(roomy)")
+    }
+
+    @Test("a full card's pill is its most urgent problem: its headline's first part of the most urgent kind, a warning or worse, else its first alert's phrase, the alert's where it is more urgent; none for a card with neither")
+    func pills() throws {
+        let fixture = FarCastSummaryTests.model(try Fixtures.world())
+        func pill(_ model: WorldModel, _ instance: String, _ role: SystemRole) throws -> FarCastCard.Problem? {
+            let found = try Self.card(model, instance, role)
+            return FarCastCard.problem(SystemSummary(app: found.app, model: model), component: found.component)
+        }
+        typealias Problem = FarCastCard.Problem
+        // The mockup's: borealis's level and its seal.
+        #expect(try pill(fixture, "borealis", .kernel) == Problem(text: "level 90%", tone: .level(.warn90)))
+        #expect(try pill(fixture, "borealis", .storage) == Problem(text: "sealed", tone: .critical))
+        #expect(try pill(fixture, "borealis", .boundary) == nil)
+        #expect(try pill(fixture, "borealis", .monitor) == nil)
+        // atlas's FatLine: "1 refused", the worst of its headline.
+        #expect(try pill(fixture, "atlas", .boundary) == Problem(text: "1 refused", tone: .denied))
+        #expect(try pill(fixture, "atlas", .kernel) == nil)
+        let presets = try Presets.all()
+        func preset(_ name: String) throws -> WorldModel {
+            FarCastSummaryTests.model(try #require(presets.first { $0.name == name }).world)
+        }
+        #expect(try pill(try preset("at the floor"), Presets.instance, .kernel) == Problem(text: "at the floor", tone: .critical))
+        #expect(try pill(try preset("checkpoint stale"), Presets.instance, .kernel) == Problem(text: "checkpoint stale", tone: .critical))
+        // An alert the headline does not say: its phrase, in its severity.
+        #expect(try pill(try preset("unattributed denials"), Presets.instance, .boundary) == Problem(text: "refusals not tied to an app", tone: .warning))
+        // A state is said after the pill, never as one.
+        #expect(try pill(try preset("FatLine stopped"), Presets.instance, .boundary) == nil)
+
+        // An alert more urgent than the headline's worst part: the alert's
+        // phrase; as urgent, the headline's part.
+        let (app, component) = try Self.card(fixture, "borealis", .storage)
+        var summary = SystemSummary(app: app, model: fixture)
+        try #require(summary.alerts.first?.severity == .critical && component.word == "storage sealed")
+        summary.headline = [SystemSummary.HeadlinePart(text: "1 keeper needing attention", tone: .warning, bold: true)]
+        #expect(FarCastCard.problem(summary, component: component) == Problem(text: "storage sealed", tone: .critical))
+        summary.headline.append(SystemSummary.HeadlinePart(text: "sealed", tone: .critical, bold: true))
+        #expect(FarCastCard.problem(summary, component: component) == Problem(text: "sealed", tone: .critical))
+        summary.alerts = []
+        summary.headline = [SystemSummary.HeadlinePart(text: "2 apps storing", tone: .text, bold: false)]
+        #expect(FarCastCard.problem(summary, component: component) == nil)
+    }
+
+    @Test("a page's figures fill rows of six, each row as tall as its tallest figure; its notes fill three columns in reading order, split where the tallest column is shortest")
+    func pageColumns() {
+        #expect(EqualColumns.rowHeights([1, 5, 2, 3, 4, 6, 7], count: 6) == [6, 7])
+        #expect(EqualColumns.rowHeights([3, 2], count: 6) == [3])
+        #expect(EqualColumns.rowHeights([], count: 6) == [])
+        #expect(EqualColumns.columnWidth(1072, count: 6, spacing: 14) == 167 as CGFloat)
+        typealias Split = [Range<Int>]
+        #expect(NoteColumns.split([], count: 3, spacing: 6) == [0..<0, 0..<0, 0..<0] as Split)
+        // One note: the first column; the others empty after it.
+        #expect(NoteColumns.split([10], count: 3, spacing: 6) == [0..<1, 1..<1, 1..<1] as Split)
+        #expect(NoteColumns.split([10, 10, 10], count: 3, spacing: 6) == [0..<1, 1..<2, 2..<3] as Split)
+        // A tall first note stands alone; the rest share the other two,
+        // more in the earlier of two as short.
+        #expect(NoteColumns.split([50, 10, 10, 10], count: 3, spacing: 6) == [0..<1, 1..<3, 3..<4] as Split)
+        // Four alike: two, then one and one, the tallest 26 either way.
+        #expect(NoteColumns.split([10, 10, 10, 10], count: 3, spacing: 6) == [0..<2, 2..<3, 3..<4] as Split)
+        // The spacing between notes counts: in two columns, three short
+        // notes over one long one are 42 tall with it, 6 between each, and
+        // two and two 41, so two and two; with none between, 30 against 35,
+        // so three and one.
+        #expect(NoteColumns.split([10, 10, 10, 25], count: 2, spacing: 6) == [0..<2, 2..<4] as Split)
+        #expect(NoteColumns.split([10, 10, 10, 25], count: 2, spacing: 0) == [0..<3, 3..<4] as Split)
+        // Every split is every note once, in order.
+        for heights in [[CGFloat](), [5], [9, 1, 1, 1, 1, 1, 1], [1, 2, 3, 4, 5, 6, 7, 8]] {
+            let runs = NoteColumns.split(heights, count: 3, spacing: 6)
+            #expect(runs.count == 3 && runs.flatMap { Array($0) } == Array(heights.indices), "\(heights): \(runs)")
+        }
+    }
+
+    @Test("a glance draws as many of its headline's lines as fit whole under its name, and keeps its name inside a glance too short for its padding")
+    func glanceLines() {
+        let line: CGFloat = 13
+        // 10 and 20 for the name, then 4 and 13 a line, and 4 at least
+        // under the last.
+        #expect(FarCastSheetLayer.glanceLineCount(height: 50, lineHeight: line) == 0)
+        #expect(FarCastSheetLayer.glanceLineCount(height: 51, lineHeight: line) == 1)
+        #expect(FarCastSheetLayer.glanceLineCount(height: 67, lineHeight: line) == 1)
+        #expect(FarCastSheetLayer.glanceLineCount(height: 68, lineHeight: line) == 2)
+        #expect(FarCastSheetLayer.glanceLineCount(height: 30, lineHeight: line) == 0)
+        #expect(FarCastSheetLayer.glanceLineCount(height: .infinity, lineHeight: line) == 0)
+        #expect(FarCastSheetLayer.glancePadding(height: 100) == 10)
+        #expect(FarCastSheetLayer.glancePadding(height: 30) == 5)
+        #expect(FarCastSheetLayer.glancePadding(height: 12) == 0)
+        // The system font's line at 11 points.
+        #expect((12...16).contains(FarCastSheetLayer.glanceLineHeight), "\(FarCastSheetLayer.glanceLineHeight)")
+    }
+
+    @Test("a glance says its name and as many of its headline's lines as fit whole under it; where none fits, a component that is not running says its state's first part on the name's row, whole, the name cut first, and the rest of its state where the whole name fits beside it; a running one says no more")
+    func glanceText() throws {
+        let presets = try Presets.all()
+        func cards(_ preset: String) throws -> [SystemRole: FarCastCardText] {
+            let model = try FarCastMenuTests.model(world: try #require(presets.first { $0.name == preset }).world)
+            model.toggleFarCast(Presets.instance)
+            return model.farcastCards
+        }
+        let stopped = try cards("FatLine stopped"), starting = try cards("TechnoCore starting 1 of 2")
+        let fatline = try #require(stopped[.boundary]), kernel = try #require(stopped[.kernel]), technocore = try #require(starting[.kernel])
+        #expect(fatline.stateWords == "stopped" && fatline.glanceParts.first == "stopped" && kernel.stateWords == nil)
+        #expect(technocore.stateWords == "starting · 1 of 2 ready")
+        let line = FarCastSheetLayer.glanceLineHeight
+        func fits(_ text: FarCastSheetLayer.GlanceText, width: CGFloat) -> Bool {
+            let row = FarCastSheetLayer.textWidth(text.name, size: 13, weight: .semibold)
+                + (text.state.map { 6 + FarCastSheetLayer.textWidth($0, size: 11) } ?? 0)
+            return 10 + 7 + 6 + row + 10 <= width
+        }
+        // Two lines, then one: the state is the first line's start, and
+        // nothing stands beside the name.
+        for (height, count) in [(200, 2), (34 + line + 4, 1)] as [(CGFloat, Int)] {
+            let text = FarCastSheetLayer.glanceText(fatline, size: CGSize(width: 160, height: height))
+            #expect(text.name == "FatLine" && text.state == nil && text.lines.count == count, "\(height): \(text)")
+            #expect(text.lines.first?.hasPrefix("stopped") == true, "\(height): \(text)")
+        }
+        // None: 1 point short of a line, the least a glance is wide, and a
+        // card at the glance's least scale, 252 units tall.
+        for size in [CGSize(width: 160, height: 34 + line + 3), CGSize(width: 120, height: 43), CGSize(width: 120, height: 27)] {
+            let text = FarCastSheetLayer.glanceText(fatline, size: size)
+            #expect(text.lines.isEmpty && text.state == "stopped" && fits(text, width: size.width), "\(size): \(text)")
+            // A running component says only its name.
+            #expect(FarCastSheetLayer.glanceText(kernel, size: size) == .init(name: "TechnoCore", state: nil, lines: []), "\(size)")
+            // TechnoCore starting: "starting" whole, its name cut first
+            // where the glance is at its least.
+            let start = FarCastSheetLayer.glanceText(technocore, size: size)
+            #expect(start.lines.isEmpty && start.state == "starting" && fits(start, width: size.width), "\(size): \(start)")
+            if size.width == 120 { #expect(start.name.hasSuffix("…") && start.name.count > 1, "\(size): \(start)") }
+        }
+        // Wide enough for the whole name beside it, all of the state.
+        let wide = FarCastSheetLayer.glanceText(technocore, size: CGSize(width: 300, height: 43))
+        #expect(wide == .init(name: "TechnoCore", state: "starting · 1 of 2 ready", lines: []), "\(wide)")
+    }
+
+    @Test("drawn, a glance with no room for a line under its name draws a stopped component's state on the name's row, after the name")
+    func glanceStateDrawn() throws {
+        let presets = try Presets.all()
+        let model = try FarCastMenuTests.model(world: try #require(presets.first { $0.name == "FatLine stopped" }).world)
+        model.toggleFarCast(Presets.instance)
+        let sheet = try #require(model.farcastSheet)
+        let card = try #require(model.farcastCards[.boundary])
+        // A glance 123 points wide, too short for a line under its name.
+        let scale: CGFloat = 0.11
+        let viewport = CGSize(width: (sheet.frame.width * scale + 40).rounded(.up), height: (sheet.frame.height * scale + 40).rounded(.up))
+        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
+        let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+        let rect = try #require(layout.cards[.boundary])
+        let text = FarCastSheetLayer.glanceText(card, size: rect.size)
+        try #require(layout.levels[.boundary] == .glance && text.lines.isEmpty && text.state == "stopped", "\(rect): \(text)")
+        let drawn = try WallpaperTests.render(
+            ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+            size: viewport
+        )
+        // The card's ground, in its empty lower right corner.
+        let ground = drawn.pixels.rgb(Int((rect.maxX - 8) * 2), Int((rect.maxY - 4) * 2))
+        let padding = FarCastSheetLayer.glancePadding(height: rect.height)
+        let after = rect.minX + 10 + 7 + 6 + FarCastSheetLayer.textWidth(text.name, size: 13, weight: .semibold) + 3
+        let row = CGRect(x: after, y: rect.minY + padding + 3, width: rect.maxX - 10 - after, height: 14)
+        let (xs, ys) = NameKnockoutTests.pixels(inside: row, drawn)
+        var ink = 0
+        for y in ys {
+            for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) {
+                ink += 1
+            }
+        }
+        #expect(xs.count > 40 && ink > 30, "\(ink) pixels of ink after the name in \(row)")
     }
 
     @Test("nothing lost: every value, label, problem and note SystemSummary builds, the headline and the state line, are in a full card's accessibility label and value, for the fixture and every preset")
@@ -321,15 +598,14 @@ struct FarCastCardTests {
 
     // MARK: - The sheet on the map
 
-    @Test("the sheet lies over the map and under nothing on it, an over-tier line included, and never in its own header row")
+    @Test("the sheet's cards lie over the map and under nothing on it, an over-tier line and another instance's header row included, and the sheet never lies in its own header row")
     func zOrder() throws {
         typealias Drawn = NameKnockoutTests.Drawn
         let viewport = FarCastMenuTests.mac
-        // A tall TechnoCore, so atlas's sheet hangs past atlas's foot onto
-        // borealis's header row.
-        var heights = FarCastMenuTests.heights
-        heights["atlas/farcast-system/technocore"] = 700
-        let model = try FarCastMenuTests.model(heights: heights)
+        // Tall pages, so atlas's sheet hangs past atlas's foot, and a third
+        // app in borealis's lab, so borealis reaches under the sheet: it
+        // lies on borealis's header row.
+        let model = try FarCastMenuTests.model(heights: FarCastMenuTests.tall, world: try Self.widened())
         model.show(.world)
         let library = WallpaperLibrary(seed: 1, builtIn: nil)
         func screen() throws -> Drawn {
@@ -372,67 +648,67 @@ struct FarCastCardTests {
         )
         let tail = try #require(layout.tail)
 
-        // An over-tier line under the sheet: a point on a line that crosses
-        // a wall, on the sheet's ground, clear of its cards and its title
-        // row. Closed, a line is drawn there; open, the ground is.
+        // The sheet drawn alone. Inside a card, clear of the title row and
+        // of the card's edge, the screen is the sheet as it is drawn alone:
+        // a card is opaque, and nothing on the map is drawn over it. The
+        // ground between and round the cards is glass, which an offscreen
+        // render does not draw as a window does (drawn alone, not at all),
+        // so the ground is not checked here.
+        let alone = try WallpaperTests.render(
+            FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true), size: viewport
+        )
+        let insides = layout.cards.values.map { $0.insetBy(dx: 3, dy: 3) }
+        func onCard(_ p: CGPoint) -> Bool {
+            insides.contains { $0.contains(p) } && !layout.title.insetBy(dx: -1, dy: -1).contains(p)
+        }
+
+        // An over-tier line under a card: a point on a line that crosses a
+        // wall, inside a card by 20 units, clear of the title row. Closed, a
+        // line is drawn there; open, the card is.
         var found: (id: String, point: CGPoint)?
         search: for connection in model.world.connections where connection.crossesWall {
             guard let route = model.routes[connection.id] else { continue }
             for segment in route.segments {
-                for t in stride(from: 0.0, through: 1.0, by: 0.01) {
+                for t in stride(from: 0.0, through: 1.0, by: 0.001) {
                     let w = segment.point(at: t)
-                    guard sheet.frame.insetBy(dx: 40, dy: 40).contains(w),
-                          !sheet.titleBand.insetBy(dx: -40, dy: -40).contains(w),
-                          !sheet.cards.values.contains(where: { $0.insetBy(dx: -40, dy: -40).contains(w) }) else { continue }
+                    guard sheet.cards.values.contains(where: { $0.insetBy(dx: 20, dy: 20).contains(w) }),
+                          !sheet.titleBand.insetBy(dx: -20, dy: -20).contains(w) else { continue }
                     let p = camera.screen(w, in: viewport)
-                    guard clear.contains(p), NameKnockoutTests.differs(at(closed, p), at(unlined, p)) else { continue }
+                    guard clear.contains(p), onCard(p), NameKnockoutTests.differs(at(closed, p), at(unlined, p)) else { continue }
                     found = (connection.id, p)
                     break search
                 }
             }
         }
-        let (line, point) = try #require(found, "no line that crosses a wall runs on the sheet's ground")
-        #expect(!NameKnockoutTests.differs(at(open, point), panel), "\(line) shows through the sheet at \(point): \(at(open, point))")
+        let (line, point) = try #require(found, "no line that crosses a wall runs under a card")
+        #expect(!NameKnockoutTests.differs(at(open, point), at(alone, point)), "\(line) shows through a card at \(point): \(at(open, point))")
 
-        // The ground, beside and between the cards: the panel's colour.
-        let kernel = try #require(sheet.cards[.kernel]), storage = try #require(sheet.cards[.storage])
-        let boundary = try #require(sheet.cards[.boundary])
-        var grounds: [CGPoint] = [CGPoint(x: kernel.midX, y: (kernel.maxY + boundary.minY) / 2)]
-        for y in stride(from: kernel.minY + 100, to: boundary.maxY - 100, by: 200) {
-            grounds += [CGPoint(x: sheet.frame.minX + 30, y: y), CGPoint(x: (kernel.maxX + storage.minX) / 2, y: y), CGPoint(x: sheet.frame.maxX - 30, y: y)]
-        }
-        let onScreen = grounds.map { camera.screen($0, in: viewport) }.filter { clear.contains($0) }
-        #expect(onScreen.count > 10, "\(onScreen.count) points of the ground on screen")
-        let unlike = onScreen.filter { NameKnockoutTests.differs(at(open, $0), panel) }
-        #expect(unlike.isEmpty, "the ground is not the panel's colour at \(unlike)")
-
-        // Inside its ground the screen is the sheet as it is drawn alone:
-        // nothing on the map is drawn over it, the lines over the panels
-        // and borealis's header row included.
-        let alone = try WallpaperTests.render(
-            FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true), size: viewport
-        )
-        let inside = layout.ground.insetBy(dx: 3, dy: 3).intersection(clear)
-        let (xs, ys) = NameKnockoutTests.pixels(inside: inside, open)
+        // Every card, as it is drawn alone: nothing on the map is drawn over
+        // it, the lines over the panels and borealis's header row included.
+        var checked = 0
         var differ: [String] = []
-        for y in ys where y % 2 == 0 {
-            for x in xs where x % 2 == 0 && NameKnockoutTests.differs(open.pixels.rgb(x, y), alone.pixels.rgb(x, y)) {
-                differ.append("(\(x), \(y))")
+        for inside in insides {
+            let (xs, ys) = NameKnockoutTests.pixels(inside: inside.intersection(clear), open)
+            for y in ys where y % 2 == 0 {
+                for x in xs where x % 2 == 0 && onCard(CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)) {
+                    checked += 1
+                    if NameKnockoutTests.differs(open.pixels.rgb(x, y), alone.pixels.rgb(x, y)) { differ.append("(\(x), \(y))") }
+                }
             }
         }
-        #expect(!xs.isEmpty && !ys.isEmpty && differ.isEmpty, "the map shows over the sheet at \(differ.count) pixels: \(differ.prefix(6))")
-        // borealis's header row, where the sheet lies over it: the sheet's,
+        #expect(checked > 2000 && differ.isEmpty, "the map shows over a card at \(differ.count) of \(checked) pixels: \(differ.prefix(6))")
+        // borealis's header row, where a card lies over it: the card's,
         // where it was borealis's closed.
-        let row = camera.screen(borealis.header, in: viewport).intersection(layout.ground.insetBy(dx: 3, dy: 3)).intersection(clear)
+        let row = camera.screen(borealis.header, in: viewport).intersection(clear)
         let (rx, ry) = NameKnockoutTests.pixels(inside: row, open)
         var covered = 0, shown = 0
         for y in ry {
-            for x in rx {
+            for x in rx where onCard(CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)) {
                 if NameKnockoutTests.differs(closed.pixels.rgb(x, y), alone.pixels.rgb(x, y)) { covered += 1 }
                 if NameKnockoutTests.differs(open.pixels.rgb(x, y), alone.pixels.rgb(x, y)) { shown += 1 }
             }
         }
-        #expect(covered > 100 && shown == 0, "borealis's header row under the sheet: \(covered) pixels covered, \(shown) shown")
+        #expect(covered > 100 && shown == 0, "borealis's header row under a card: \(covered) pixels covered, \(shown) shown")
 
         // atlas's own chip, as it was closed.
         let (cx, cy) = NameKnockoutTests.pixels(inside: chip.rect, open)
@@ -462,6 +738,53 @@ struct FarCastCardTests {
         #expect(!ax.isEmpty && !ay.isEmpty, "the header row above the tail: \(above)")
         #expect(ground == 0, "the ground is drawn in atlas's header row at \(ground) pixels")
         #expect(moved == 0, "atlas's header row changed at \(moved) pixels")
+    }
+
+    @Test("the cards are opaque at marker, glance and full, a stopped one's faded glance and marker too: drawn over red and over blue, a card's inside is the same")
+    func opaqueCards() throws {
+        let presets = try Presets.all()
+        let stopped = try #require(presets.first { $0.name == "FatLine stopped" }).world
+        let cases: [(String, WorldModel, String)] = [
+            ("fixture", try FarCastMenuTests.model(), "borealis"),
+            ("FatLine stopped", try FarCastMenuTests.model(world: stopped), Presets.instance),
+        ]
+        var checked = 0
+        for (name, model, instance) in cases {
+            model.toggleFarCast(instance)
+            let sheet = try #require(model.farcastSheet)
+            for scale: CGFloat in [0.1, 0.15, 0.3] {
+                let viewport = CGSize(width: (sheet.frame.width * scale + 40).rounded(.up), height: (sheet.frame.height * scale + 40).rounded(.up))
+                let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
+                let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+                func drawn(over color: Color) throws -> NameKnockoutTests.Drawn {
+                    try WallpaperTests.render(
+                        ZStack { color; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+                        size: viewport
+                    )
+                }
+                let red = try drawn(over: .red), blue = try drawn(over: .blue)
+                for role in FarCastSheet.order {
+                    let card = try #require(layout.cards[role])
+                    let at = "\(name) \(role) at \(scale), \(String(describing: layout.levels[role]))"
+                    // Inside its rounded corners, clear of its edge and of the
+                    // title row.
+                    let inside = card.insetBy(dx: 3, dy: 3)
+                    let shape = Path(roundedRect: inside, cornerRadius: layout.cardRadius, style: .continuous)
+                    let (xs, ys) = NameKnockoutTests.pixels(inside: inside, red)
+                    var differ = 0
+                    for y in ys where y % 2 == 0 {
+                        for x in xs where x % 2 == 0 {
+                            let p = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
+                            guard shape.contains(p), !layout.title.contains(p) else { continue }
+                            checked += 1
+                            if NameKnockoutTests.differs(red.pixels.rgb(x, y), blue.pixels.rgb(x, y)) { differ += 1 }
+                        }
+                    }
+                    #expect(!xs.isEmpty && !ys.isEmpty && differ == 0, "\(at): \(differ) pixels show what is under the card")
+                }
+            }
+        }
+        #expect(checked > 3000, "\(checked)")
     }
 
     @Test("each card is one element: its label at marker, glance and full; its default action frames it")
@@ -513,77 +836,77 @@ struct FarCastCardTests {
         ])
     }
 
-    @Test("the marker names are cut to their column's pitch and the ground drops under the bottom row's names")
+    @Test("a marker's name is drawn on its own marker, where that holds its ink, cut to the sheet's width less 6, and nowhere else on the sheet: not on another card, the ground between them or the title row, whose words are not drawn at marker level; the ground is the sheet's")
     func markerNames() throws {
         let viewport = FarCastMenuTests.mac
         let model = try FarCastMenuTests.model()
         model.toggleFarCast("atlas")
         let sheet = try #require(model.farcastSheet)
+        let ink = try NameKnockoutTests.paint(Palette.standard.text)
+        var namedAt: [CGFloat: Int] = [:]
         for scale: CGFloat in [0.03, 0.056] {
             let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
             let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
             #expect(layout.levels.count == 4 && layout.levels.values.allSatisfy { $0 == .marker }, "at \(scale)")
-            let kernel = try #require(layout.cards[.kernel]), storage = try #require(layout.cards[.storage])
-            #expect(kernel.width >= 30, "a marker \(kernel.width) wide at \(scale) has no name")
-            // Two names side by side, each centred under its marker and cut
-            // to its column's pitch less 6, keep 6 points between them.
-            let width = FarCastSheet.markerNameWidth(cardWidth: kernel.width, scale: scale)
-            #expect(abs(width - (1280 * scale - 6)) < 1e-9)
-            #expect(abs((storage.midX - width / 2) - (kernel.midX + width / 2) - 6) < 1e-6)
-            // The ground is let down under the bottom row by 16 points less
-            // the 60-unit inset, so each name's foot, 14 under its marker,
-            // stays on it.
             let frame = camera.screen(sheet.frame, in: viewport)
-            #expect(abs(layout.ground.maxY - (frame.maxY + 16 - 60 * scale)) < 1e-6, "at \(scale)")
-            for role in [SystemRole.boundary, .monitor] {
+            #expect(NameKnockoutTests.same(layout.ground, frame), "at \(scale): \(layout.ground)")
+            for role in FarCastSheet.order {
                 let marker = try #require(layout.cards[role])
-                #expect(marker.maxY + 14 <= layout.ground.maxY + 1e-9, "\(role)'s name at \(scale)")
+                #expect(marker.width >= 30, "a marker \(marker.width) wide at \(scale) has no name")
+                // Centred on its marker and cut to the sheet's width less
+                // 6, a name keeps 3 points inside each side.
+                let width = FarCastSheet.markerNameWidth(cardWidth: marker.width, scale: scale)
+                #expect(abs(width - (1240 * scale - 6)) < 1e-9, "\(role) at \(scale)")
+                #expect(abs((marker.midX - width / 2) - (frame.minX + 3)) < 1e-6 && abs((marker.midX + width / 2) - (frame.maxX - 3)) < 1e-6, "\(role) at \(scale)")
             }
+            // Drawn over black: the names' colour on each named marker,
+            // within its height and the halo's 1.5 points, and nowhere else
+            // on the sheet.
+            let drawn = try WallpaperTests.render(
+                ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+                size: viewport
+            )
+            func names(in rect: CGRect) -> Int {
+                let (xs, ys) = NameKnockoutTests.pixels(inside: rect, drawn)
+                var count = 0
+                for y in ys {
+                    for x in xs where !NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ink) {
+                        count += 1
+                    }
+                }
+                return count
+            }
+            var rows: [CGRect] = []
+            for role in FarCastSheet.order {
+                let marker = try #require(layout.cards[role])
+                let row = CGRect(x: frame.minX, y: marker.minY - 1.5, width: frame.width, height: marker.height + 3)
+                rows.append(row)
+                let named = FarCastSheetLayer.named(marker, level: .marker)
+                namedAt[scale, default: 0] += named ? 1 : 0
+                let count = names(in: row)
+                #expect(named ? count > 10 : count == 0, "\(role) at \(scale), named \(named): \(count) pixels of a name's colour on its row")
+            }
+            // The rest of the sheet, rows apart: the title row, the gaps and
+            // the ground under the last card.
+            var edges = [frame.minY] + rows.flatMap { [$0.minY, $0.maxY] } + [frame.maxY]
+            edges.sort()
+            var elsewhere = 0
+            for i in stride(from: 0, to: edges.count - 1, by: 2) where edges[i + 1] > edges[i] {
+                elsewhere += names(in: CGRect(x: frame.minX, y: edges[i], width: frame.width, height: edges[i + 1] - edges[i]))
+            }
+            #expect(elsewhere == 0, "at \(scale): \(elsewhere) pixels of a name's colour off the markers")
         }
-        // At 0.03 TechnoCore's name is wider than its column: it is cut.
+        // At 0.03 only DataSphere's marker, atlas's tallest, holds a name;
+        // at 0.056 every one does.
+        #expect(namedAt[0.03] == 1 && namedAt[0.056] == 4, "\(namedAt)")
+        // At 0.03 TechnoCore's name is wider than the sheet: it is cut.
         #expect(FarCastSheetLayer.textWidth("TechnoCore", size: 10) > FarCastSheet.markerNameWidth(cardWidth: 1120 * 0.03, scale: 0.03))
-        // Glances have no names under them: the ground is the sheet's.
+        // Glances have no names on them, and the ground is the sheet's.
         let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.15)
         let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
         #expect(layout.levels.values.allSatisfy { $0 == .glance })
-        #expect(layout.ground == camera.screen(sheet.frame, in: viewport))
-    }
-
-    @Test("a marker's name is part of its card: a tap or a pointer counts in the marker's width and 16 points under it, which hold the name and the gap to the next row")
-    func markerNameTaps() throws {
-        let viewport = FarCastMenuTests.mac
-        let model = try FarCastMenuTests.model()
-        model.toggleFarCast("atlas")
-        let sheet = try #require(model.farcastSheet)
-        // From the least a name is drawn at to the most a marker is drawn
-        // at; 0.0616 is a 1440 × 900 Mac's floor.
-        for scale: CGFloat in [0.03, 0.05, 0.0616, 0.1] {
-            let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
-            let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
-            #expect(layout.levels.values.allSatisfy { $0 == .marker }, "at \(scale)")
-            for (top, below) in [(SystemRole.kernel, SystemRole.boundary), (.storage, .monitor)] {
-                let marker = try #require(layout.cards[top]), next = try #require(layout.cards[below])
-                let area = FarCastSheetLayer.nameTapArea(marker: marker)
-                #expect(area == CGRect(x: marker.minX, y: marker.maxY, width: marker.width, height: 16), "\(top) at \(scale)")
-                // The name, 10 points with its foot 14 under its marker,
-                // lies in it, and so does the gap to the next row: a tap on
-                // the name's upper part, over the sheet's ground, frames
-                // its card rather than doing nothing.
-                #expect(area.minY <= marker.maxY + 14 - 12 && marker.maxY + 14 <= area.maxY, "\(top) at \(scale)")
-                #expect(area.maxY >= next.minY - 1e-9, "\(top) at \(scale): the gap to \(below)")
-                // Where the next row starts above the name's foot, the name's
-                // lower part lies over that row's marker; the name is drawn
-                // after every card, so its card takes that tap (the
-                // mockup's `hitSheet`).
-                if next.minY < marker.maxY + 14 {
-                    #expect(area.intersects(next) && area.contains(CGPoint(x: next.midX, y: (next.minY + marker.maxY + 14) / 2)), "\(top) at \(scale)")
-                }
-                // The bottom row's names stay on the ground let down under
-                // them.
-                let bottom = FarCastSheetLayer.nameTapArea(marker: next)
-                #expect(bottom.maxY <= layout.ground.maxY + 1e-6, "\(below) at \(scale)")
-            }
-        }
+        #expect(layout.cards.values.allSatisfy { !FarCastSheetLayer.named($0, level: .glance) })
+        #expect(NameKnockoutTests.same(layout.ground, camera.screen(sheet.frame, in: viewport)), "\(layout.ground)")
     }
 
     @Test("a marker is filled in its state's colour and carries an alert on its border")
@@ -592,10 +915,13 @@ struct FarCastCardTests {
         let model = try FarCastMenuTests.model()
         model.toggleFarCast("borealis")
         let sheet = try #require(model.farcastSheet)
-        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.05)
+        // At 0.1, a marker as wide as a marker is drawn, so its inside
+        // shows on each side of its name, which lies on it.
+        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.1)
         let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
         let marker = try #require(layout.cards[.storage])
-        #expect(layout.levels[.storage] == .marker)
+        let name = FarCastSheetLayer.textWidth("DataSphere", size: 10, weight: .medium)
+        #expect(layout.levels[.storage] == .marker && FarCastSheetLayer.named(marker, level: .marker) && marker.width - name > 40, "\(marker), \(name)")
         #expect(model.farcastCards[.storage]?.state == .running && model.farcastCards[.storage]?.alert == .critical)
         let drawn = try WallpaperTests.render(
             FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true), size: viewport
@@ -605,20 +931,21 @@ struct FarCastCardTests {
             ZStack { palette.panel; palette.state(.running).opacity(0.8) }, size: CGSize(width: 4, height: 4)
         ).pixels.rgb(4, 4)
         let critical = try NameKnockoutTests.paint(palette.critical)
-        // Inside, clear of its border and of the title row over the top
-        // row's tops: its state's colour at 0.8 over the ground.
-        let interior = CGRect(x: marker.minX + 4, y: max(marker.minY, layout.title.maxY) + 2, width: marker.width - 8, height: 0)
-        let inside = CGRect(x: interior.minX, y: interior.minY, width: interior.width, height: marker.maxY - 4 - interior.minY)
+        // Inside, clear of its border, on each side of its name and its
+        // halo, 4 points clear: its state's colour at 0.8 over the ground.
+        let inside = marker.insetBy(dx: 4, dy: 4)
+        let words = CGRect(x: marker.midX - name / 2 - 4, y: inside.minY, width: name + 8, height: inside.height)
         let (xs, ys) = NameKnockoutTests.pixels(inside: inside, drawn)
-        var unlike = 0
+        var unlike = 0, sampled = 0
         for y in ys {
-            for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), fill) {
-                unlike += 1
+            for x in xs where !words.contains(CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)) {
+                sampled += 1
+                if NameKnockoutTests.differs(drawn.pixels.rgb(x, y), fill) { unlike += 1 }
             }
         }
-        #expect(xs.count > 20 && ys.count > 20 && unlike == 0, "the marker's inside is not its state's colour at \(unlike) pixels")
-        // Its border, a point in from each side, below the title row: the
-        // alert's critical colour.
+        #expect(sampled > 2000 && ys.count > 20 && unlike == 0, "the marker's inside is not its state's colour at \(unlike) of \(sampled) pixels")
+        // Its border, a point in from each side: the alert's critical
+        // colour.
         var points: [CGPoint] = []
         for y in stride(from: inside.minY, to: inside.maxY, by: 4) {
             points += [CGPoint(x: marker.minX + 1, y: y), CGPoint(x: marker.maxX - 1, y: y)]
@@ -708,14 +1035,14 @@ struct FarCastCardTests {
         #expect(words == "FarCast in atlas · 4 of 4 running")
 
         /// The sheet's container among the hosting view's elements, and the
-        /// element read just before it.
-        func sheet() throws -> (sheet: AnyObject, before: AnyObject) {
+        /// element read just before it, if one is.
+        func sheet() throws -> (sheet: AnyObject, before: AnyObject?) {
             let top = children(host.root)
             let i = try #require(top.firstIndex { label($0) == words }, "no element is labelled '\(words)' among \(top.map(label))")
-            try #require(i > 0, "the sheet is read first")
-            return (top[i], top[i - 1])
+            return (top[i], i > 0 ? top[i - 1] : nil)
         }
-        let (container, before) = try sheet()
+        let (container, read) = try sheet()
+        let before = try #require(read, "the sheet is read first")
         // Just before it, atlas's label: its chip, then its FarCast button.
         let row = children(before)
         #expect(row.count == 2 && label(row.first ?? before).hasPrefix("atlas, ") && label(row.last ?? before) == glance.spoken, "\(row.map(label))")
@@ -743,7 +1070,9 @@ struct FarCastCardTests {
         #expect(pressed == true)
         #expect(model.farcastSurface?.target == .monitor)
 
-        // Full: DataSphere framed, with its value and every link's action.
+        // Full: DataSphere framed, at one to one, with its value and every
+        // link's action. atlas's header row is above the screen, and the
+        // sheet is read first.
         model.frameCard(.storage)
         model.show(.card("atlas/farcast-system/datasphere"))
         host.settle()

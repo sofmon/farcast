@@ -358,3 +358,35 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** `SaveInstanceMetadata` keeps no merge base after a save that merged: the merged copy carries no `loadedRaw`, and only `LoadInstanceMetadata` sets it. A command's later save that meets a changed record then reports every field it holds that another writer moved as a conflict. `release`'s `cloud_deleted` save, new in M3b.13 and made after its status write, meets this when two other record writes land during one release (a scheduled `kernel confirm --yes` or `kernel meter`, which do not check the status): the mark is not saved, and `release` says the file system refused it.
 - **Why it waited.** Nothing is lost or stranded: every cloud delete has returned, the keys stay whole, the record stays at `deleting` unmarked, and a rerun repeats the deletes, which find nothing, then marks and finishes, as the refusal says. The merge-base gap predates the step and lives in `config`; the cause words are wording.
 - **Fix.** After a successful write, set `loadedRaw` to the bytes written, beside `loaded` and `loadedSum`; give `localWords` a case for `config.ErrMetadataConflict` in fixed words ("another farcast command changed the record at the same time"); a `config` row with two saves, each after a foreign write, expecting a clean merge, and a `release` row with one foreign write during its question and one during the cluster delete, expecting the mark saved and the finish done.
+
+## From FarSight's cards as app panels (build and review, 2026-12-18)
+
+### B63. A card framed at one to one shows empty page under its foot
+- **What.** A card is 112 units of title bar, the 32 points a bar takes where a panel turns full, over its page's height rounded up to 20. The bar is 32 points at every zoom, so at scale 1 it takes 32 of its 112 units, and a card framed at one to one shows about 80 to 100 points of empty page under its state line (seen in a 1440 × 900 Mac window).
+- **Why it waited.** Cosmetic: it follows the approved geometry, and nothing is cut.
+- **Fix.** Decide with the operator. One way: end the page at its last note and draw the state line (B65) at the card's foot, so the space reads as a short page's margin; another: reserve less for the bar and let the page's bottom padding take the overrun where a card turns full, checking that no line is cut at 280 and 320 points.
+
+### B64. At glance level the title row's own ground covers TechnoCore's top edge
+- **What.** From about 0.107 to 0.15 the sheet's title row is taller than its 140-unit band, and below the band it draws on its own panel ground, over the top padding of TechnoCore's glance: a dark strip across the card's top edge (seen in a 1440 × 900 Mac window at the whole world).
+- **Why it waited.** Cosmetic: the card's name and lines stay whole.
+- **Fix.** At glance level, size the title row's words to the band, as marker level already keeps the row to the band; drop its own ground, and check the title row's contrast on the glass (B67).
+
+### B65. A card's page repeats its title bar's state
+- **What.** The page ends in a state and version line, so a running card says "running" in its title bar and again at its foot.
+- **Why it waited.** Wording.
+- **Fix.** Keep the version alone at the foot, or drop the line where the title bar shows the state whole; decide with B63.
+
+### B66. The menu's camera tests use the mockup's page heights
+- **What.** `FarCastMenuTests` gives borealis the mockup's page heights (220/260/180/160) and atlas made-up ones. The drawn pages measure about 14 points taller (borealis 232/274/194/176), partly because the state line is on the page, so the sheet and card cameras are tested on heights the app never draws.
+- **Why it waited.** Test data: the geometry's rules are the same at either height.
+- **Fix.** Take both instances' heights from `measureCard` on the fixture, and keep one made-up set only where a test needs unrounded heights.
+
+### B67. Some text on the menu is not held to a contrast test
+- **What.** The title row on the glass, in the sheet's title band, is not checked: an offscreen render does not draw the glass, and it was checked by eye over the fixture's wallpaper only. A pill's words and an alert banner's text are checked against the panel bar, not against their own tints.
+- **Why it waited.** Missing tests for text that reads on the fixture's wallpaper, by eye on a Mac and an iPhone 17 Pro simulator.
+- **Fix.** `WallpaperTests` rows for the pill's and the banner's text against each tint composited on the panel bar; a by-eye check of the title row over the library's lightest wallpaper, recorded in the client README, and a darker tint for the band alone if it fails.
+
+### B68. No test tells the title bar's name and state priorities apart
+- **What.** `titleBarDrawn` cannot tell the name's and the state's layout priority apart: with the fixture's widest card SwiftUI already cuts the longer pill first, so a mutant that swaps them passes.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** A row at 280 points with a short pill and a long state word, asserting the name and the state whole while the role, then the pill, yield.

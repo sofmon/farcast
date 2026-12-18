@@ -1241,21 +1241,31 @@ struct WorldModelTests {
 /// FarCast's menu on the map as `WorldModel` keeps it (the spec's §14.7 to
 /// §14.9): opening and closing, the camera's reach while it is open, the
 /// cards' and the sheet's cameras, every way it closes, and a refresh. The
-/// cards' reference heights are the fixture's of §14.2, so the numbers are
-/// the spec's.
+/// cards' reference heights, their pages', are `FarCastSheetTests`', so the
+/// numbers are the same in both.
 @Suite("FarCast's menu on the map")
 struct FarCastMenuTests {
     static let mac = CGSize(width: 1440, height: 900)
     static let phone = CGSize(width: 393, height: 852)
     static let shrike = "borealis/farcast-system/shrike"
 
-    /// The fixture's reference heights, in layout points (§14.2).
+    /// The cards' reference heights, their pages' in layout points:
+    /// borealis's as the approved mockup measured them, atlas's
+    /// illustrative (`FarCastSheetTests`).
     static let heights: [String: CGFloat] = [
-        "atlas/farcast-system/technocore": 386, "atlas/farcast-system/datasphere": 335,
-        "atlas/farcast-system/fatline": 271, "atlas/farcast-system/shrike": 181,
-        "borealis/farcast-system/technocore": 407, "borealis/farcast-system/datasphere": 375,
-        "borealis/farcast-system/fatline": 271, "borealis/farcast-system/shrike": 181,
+        "atlas/farcast-system/technocore": 183, "atlas/farcast-system/datasphere": 231,
+        "atlas/farcast-system/fatline": 164, "atlas/farcast-system/shrike": 137,
+        "borealis/farcast-system/technocore": 220, "borealis/farcast-system/datasphere": 260,
+        "borealis/farcast-system/fatline": 180, "borealis/farcast-system/shrike": 160,
     ]
+
+    /// Pages 1000 points tall, far taller than any card's, for atlas's
+    /// four cards: its sheet hangs over borealis.
+    static var tall: [String: CGFloat] {
+        var tall = heights
+        for role in ["technocore", "datasphere", "fatline", "shrike"] { tall["atlas/farcast-system/\(role)"] = 1000 }
+        return tall
+    }
 
     static func model(
         _ viewport: CGSize = mac, compact: Bool = false, heights: [String: CGFloat] = heights, world: World? = nil
@@ -1287,12 +1297,12 @@ struct FarCastMenuTests {
         #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: nil, viaAlert: false))
         #expect(model.farcastSheet?.instance == "atlas")
         #expect(Set(model.farcastCards.keys) == Set(SystemGlance.order))
-        // The fixture's sheet (§14.2): two columns, 2520 × 2680.
-        #expect(model.farcastSheet?.frame.size == CGSize(width: 2520, height: 2680))
+        // The fixture's sheet (§14.2): one column, 1240 × 1588.
+        #expect(model.farcastSheet?.frame.size == CGSize(width: 1240, height: 1588))
         model.toggleFarCast("borealis")
         #expect(model.farcastSurface?.instance == "borealis")
         #expect(model.farcastSheet?.instance == "borealis")
-        #expect(model.farcastSheet?.frame.size == CGSize(width: 2520, height: 2760))
+        #expect(model.farcastSheet?.frame.size == CGSize(width: 1240, height: 1648))
         model.toggleFarCast("borealis")
         #expect(model.farcastSurface == nil && model.farcastSheet == nil && model.farcastCards.isEmpty)
     }
@@ -1398,10 +1408,13 @@ struct FarCastMenuTests {
         #expect(model.farcastSurface?.instance == "atlas")
     }
 
-    @Test("a tapped card is framed full: a Mac 1440 × 900 and an iPhone 393 × 852, and at the floor's TechnoCore on the iPhone, by its head")
+    @Test("a tapped card is framed full: on a Mac 1440 × 900 at one to one, in the smallest Mac window and on an iPhone 393 × 852 as wide as the free area, and a very tall one on the iPhone by its head")
     func framingCards() throws {
-        // The whole card, as an app is fitted.
-        for (screen, compact, scale) in [(Self.mac, false, 0.472), (Self.phone, true, 0.315)] as [(CGSize, Bool, CGFloat)] {
+        // The whole card, as an app is fitted: on a Mac 1440 × 900 at scale
+        // 1, so its page reads at one to one; in the smallest Mac window, at
+        // 595 of its 1120 units.
+        let cases: [(CGSize, Bool, CGFloat)] = [(Self.mac, false, 1), (WorldScreen.minimumWindow, false, 0.53125), (Self.phone, true, 0.315)]
+        for (screen, compact, scale) in cases {
             let model = try Self.model(screen, compact: compact)
             model.toggleFarCast("atlas")
             model.frameCard(.kernel)
@@ -1413,16 +1426,18 @@ struct FarCastMenuTests {
             #expect(model.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "\(screen): \(drawn)")
             #expect(abs(model.camera.scale - scale) < 0.001, "\(screen): \(model.camera.scale)")
         }
-        // At the floor, TechnoCore's card is 2160 units tall: whole, it
-        // would be 298 points wide, a glance, so its head, 12 points under
-        // the free area's top.
-        var floor = Self.heights
-        floor["atlas/farcast-system/technocore"] = 614
-        let model = try Self.model(Self.phone, compact: true, heights: floor)
+        // A page 2040 points tall, far taller than any card's, makes a
+        // card 2152 units tall: whole, it would be 299 points wide, a
+        // glance, so its head, 12 points under the free area's top.
+        var long = Self.heights
+        long["atlas/farcast-system/technocore"] = 2040
+        let model = try Self.model(Self.phone, compact: true, heights: long)
         model.toggleFarCast("atlas")
         model.frameCard(.kernel)
         let card = try #require(model.frame(of: .card("atlas/farcast-system/technocore")))
-        #expect(card.height == 2160)
+        #expect(card.height == 2152)
+        let whole = Camera.fitting(card, in: Self.phone, insets: WorldModel.compactInsets, margin: 12, maxScale: 1)
+        #expect(card.width * whole.scale < model.fullPanelWidth && abs(card.width * whole.scale - 298.7) < 0.1)
         let drawn = model.camera.screen(card, in: Self.phone)
         let free = model.bounds.free
         #expect(drawn.width >= model.fullPanelWidth)
@@ -1434,11 +1449,8 @@ struct FarCastMenuTests {
 
     @Test("F toggles the menu of the instance in view, and over a hanging sheet closes that one")
     func fKey() throws {
-        // Tall cards, as at the floor, so atlas's sheet hangs over
-        // borealis.
-        var tall = Self.heights
-        for role in ["technocore", "datasphere", "fatline", "shrike"] { tall["atlas/farcast-system/\(role)"] = 614 }
-        let model = try Self.model(heights: tall)
+        // Tall pages, so atlas's sheet hangs over borealis.
+        let model = try Self.model(heights: Self.tall)
         model.show(.instance("atlas"))
         let atlas = model.camera
         model.toggleFarCast(try #require(model.currentInstanceID))
@@ -1533,9 +1545,8 @@ struct FarCastMenuTests {
 
     @Test("a refresh that grows the open sheet over the camera's centre puts the camera over its instance, and one that shrinks it off puts it over the instance below, the camera still")
     func refreshUnderTheCamera() throws {
-        // At the floor's heights atlas's sheet hangs over borealis.
-        var tall = Self.heights
-        for role in ["technocore", "datasphere", "fatline", "shrike"] { tall["atlas/farcast-system/\(role)"] = 614 }
+        // With tall pages atlas's sheet hangs over borealis.
+        let tall = Self.tall
         let probe = try Self.model(heights: tall)
         probe.toggleFarCast("atlas")
         let grown = try #require(probe.farcastSheet).frame
@@ -1701,34 +1712,40 @@ struct FarCastMenuTests {
 
     @Test("the title row frames the sheet at the scale its cards turn full, with the header row in view, where it fits")
     func titleRow() throws {
-        // A large display: borealis's sheet with its header row fits at
-        // the full scale.
-        let large = CGSize(width: 2560, height: 1440)
-        let model = try Self.model(large)
-        model.toggleFarCast("borealis")
-        model.fly(to: .farcast("borealis"))
-        #expect(model.farcastSurface?.instance == "borealis")
-        #expect(abs(model.camera.scale - model.fullPanelWidth / Metrics.panel.width) < 1e-12)
-        let sheet = try #require(model.farcastSheet)
-        let header = try #require(model.geometry.territories["borealis"]).header
-        let row = CGRect(x: sheet.frame.minX, y: header.minY, width: sheet.frame.width, height: header.height)
-        let free = model.bounds.free
-        #expect(free.contains(model.camera.screen(row, in: large)))
-        #expect(free.contains(model.camera.screen(sheet.frame, in: large)))
-        // Each card is drawn full there.
-        for card in sheet.cards.values {
-            #expect(PanelLevel(width: model.camera.screen(card, in: large).width, fullWidth: model.fullPanelWidth) == .full)
+        // A large display, a Mac 1440 × 900 and an iPhone 393 × 852:
+        // borealis's sheet with its header row fits at the full scale. On
+        // the iPhone its cards keep 12 points a side of the free area, and
+        // its own 60-unit sides run into them.
+        for (screen, compact) in [(CGSize(width: 2560, height: 1440), false), (Self.mac, false), (Self.phone, true)] {
+            let model = try Self.model(screen, compact: compact)
+            model.toggleFarCast("borealis")
+            model.fly(to: .farcast("borealis"))
+            #expect(model.farcastSurface?.instance == "borealis")
+            #expect(abs(model.camera.scale - model.fullPanelWidth / Metrics.panel.width) < 1e-12, "\(screen)")
+            let sheet = try #require(model.farcastSheet)
+            let header = try #require(model.geometry.territories["borealis"]).header
+            let row = CGRect(x: sheet.frame.minX, y: header.minY, width: sheet.frame.width, height: header.height)
+            let free = model.bounds.free
+            #expect(free.contains(model.camera.screen(row, in: screen)), "\(screen)")
+            #expect(free.contains(model.camera.screen(sheet.frame, in: screen)), "\(screen)")
+            // Each card is drawn full there.
+            for card in sheet.cards.values {
+                #expect(PanelLevel(width: model.camera.screen(card, in: screen).width, fullWidth: model.fullPanelWidth) == .full, "\(screen)")
+            }
         }
 
-        // On a Mac 1440 × 900 it does not fit there, and is fitted as a
-        // group is, header row and all.
-        let mac = try Self.model()
+        // In the smallest Mac window it does not fit there, and is fitted
+        // as a group is, header row and all.
+        let small = WorldScreen.minimumWindow
+        let mac = try Self.model(small)
         mac.toggleFarCast("borealis")
         mac.fly(to: .farcast("borealis"))
         let frame = try #require(mac.farcastSheet).frame
+        let header = try #require(mac.geometry.territories["borealis"]).header
         let both = frame.union(CGRect(x: frame.minX, y: header.minY, width: frame.width, height: header.height))
-        #expect(mac.camera == mac.reach.clamped(CameraBounds.fitting(both, in: Self.mac, insets: WorldModel.regularInsets)))
-        #expect(mac.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(mac.camera.screen(both, in: Self.mac)))
+        #expect(both.height * mac.fullPanelWidth / Metrics.panel.width > mac.bounds.free.height - 24)
+        #expect(mac.camera == mac.reach.clamped(CameraBounds.fitting(both, in: small, insets: WorldModel.regularInsets)))
+        #expect(mac.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(mac.camera.screen(both, in: small)))
     }
 
     @Test("⌘K opens the palette over the open sheet: presenting it keeps the sheet; Esc closes the palette first, then the sheet")

@@ -85,9 +85,11 @@ public final class WorldModel {
     /// instance's sheet, or the same card again. Opening the sheet by its
     /// button targets nothing, and leaves it as it is.
     private(set) var farcastFocusRequests = 0
-    /// Measures a card's reference height, in layout points. Nil measures
-    /// it as the card is drawn (`FarCastCard.referenceHeight`); tests set
-    /// it, so their numbers are the spec's.
+    /// Measures a card's reference height: its page's, title bar not
+    /// included, in layout points at one to one in the page's 1120-point
+    /// width (`FarCastSheet.cardHeight`). Nil measures it as the card is
+    /// drawn (`FarCastCard.referenceHeight`); tests set it, so their
+    /// numbers are the spec's.
     @ObservationIgnored var measureCard: ((Application) -> CGFloat)?
     /// The open sheet's reference heights, by app id: measured once while
     /// it is open, and again for each new world.
@@ -413,8 +415,9 @@ public final class WorldModel {
     var fullPanelWidth: CGFloat { max(min(320, focusedPanelWidth * 0.95), Self.leastFullPanelWidth) }
 
     /// The narrowest a panel or a FarCast card is drawn full, anywhere: a
-    /// phone on its side. A card turns full there at k = 280/320 = 0.875,
-    /// where the fit guard (`FarCastCardTests`) holds it whole.
+    /// phone on its side. A card's 32-point title bar takes 128 world units
+    /// there, 16 more than the 112 the card leaves it
+    /// (`FarCastSheet.titleBar`), which the bottom of its page gives up.
     static let leastFullPanelWidth: CGFloat = 280
 
     func frame(of target: Target) -> CGRect? {
@@ -482,7 +485,10 @@ public final class WorldModel {
     /// An open sheet's camera, from its title row (the spec's §14.7): the
     /// sheet with its instance's header row over it, centred in the free
     /// area at the scale its cards turn full, where that fits the free area
-    /// less 12 points a side; otherwise fitted as a group is.
+    /// less 12 points a side; otherwise fitted as a group is. The sheet's
+    /// own 60-unit sides are not held to the 12 points: they may run into
+    /// them, as on an iPhone 393 points wide, and past them by at most 5 a
+    /// side.
     private func sheetView(_ sheet: CGRect, instance: String) -> Camera? {
         guard let header = geometry.territories[instance]?.header else { return nil }
         let rect = sheet.union(CGRect(x: sheet.minX, y: header.minY, width: sheet.width, height: header.height))
@@ -491,7 +497,8 @@ public final class WorldModel {
         // a glance at the scale that turns it full.
         var full = fullPanelWidth / Metrics.panel.width
         if Metrics.panel.width * full < fullPanelWidth { full = full.nextUp }
-        guard rect.width * full <= free.width - 24, rect.height * full <= free.height - 24 else {
+        let cards = rect.width - 2 * Metrics.groupInset.side
+        guard cards * full <= free.width - 24, rect.height * full <= free.height - 24 else {
             return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
         }
         return Camera(
@@ -1070,12 +1077,6 @@ public final class WorldModel {
             fly(to: .device(id))
         }
         return true
-    }
-
-    /// A card's height at unit 1, in layout points, as it was measured when
-    /// the open sheet was laid out; nil for a card it does not hold.
-    func cardReference(_ role: SystemRole) -> CGFloat? {
-        farcastCards[role].flatMap { cardHeights[$0.appID] }
     }
 
     /// Closes the menu, its target and its hover with it. A camera that was

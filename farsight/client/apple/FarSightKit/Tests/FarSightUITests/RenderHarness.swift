@@ -8,7 +8,7 @@ import FarSightCore
 import FarSightFixtures
 
 /// Draws FarCast's button in its forms and folded, its cards at marker,
-/// glance and full level, a card drawn by its fallback, its sheet on the
+/// glance and full level, a card's page at one to one, its sheet on the
 /// map, the tunnel's and the keepers' line ends at each IN gate, the
 /// instances' header rows, what their disclosures open, a host card and a
 /// group the reader may not read, at 2x, and writes them as PNGs to look
@@ -107,33 +107,30 @@ struct RenderHarness {
             try Self.write(try Self.sheet(phone, scale: phone.fullPanelWidth / Metrics.panel.width), to: out, "\(name)-cards-phone.png")
         }
 
-        // One card drawn by its fallback (`FarCastCardTests.needsFallback`):
-        // at the floor, TechnoCore at k 0.91. Its layout at that k, which
-        // runs past the card's foot; the fallback alone; and the card as the
-        // sheet draws it.
+        // A full card as a Mac framing it draws it, at a scale of 1, its
+        // page at one to one; and where a card turns full at its narrowest,
+        // a phone on its side: at the floor, TechnoCore, the tallest page,
+        // and the fixture's borealis DataSphere, sealed, with its banner.
+        let fixtureModel = Self.model(fixture)
         let floorModel = Self.model(floor)
-        let kernel = try #require(floorModel.index.apps[Presets.id(.kernel)])
-        let component = try #require(SystemGlance(instanceID: "atlas", world: floor, index: floorModel.index).component(.kernel))
-        let summary = SystemSummary(app: kernel, model: floorModel)
-        let reference = FarCastCard.referenceHeight(app: kernel, model: floorModel, palette: .standard)
-        let k: CGFloat = 0.91
-        let card = CGSize(width: FarCastCard.column * k, height: FarCastSheet.cardHeight(reference: reference) * k / FarCastSheet.unitsPerPoint)
-        try Self.write(
-            FarCastCardContent(summary: summary, component: component, unit: k, roleBeside: FarCastCard.roleBeside(component)).frame(width: card.width).fixedSize(horizontal: false, vertical: true)
-                .background(Palette.standard.panelBar).padding(12).background(Palette.standard.ground),
-            to: out, "floor-technocore-0.91-layout.png"
-        )
-        try Self.write(
-            FarCastCardFull.fallback(summary: summary, component: component, unit: k, reference: reference, roleBeside: FarCastCard.roleBeside(component))
-                .frame(width: card.width, height: card.height, alignment: .topLeading)
-                .background(Palette.standard.panelBar).padding(12).background(Palette.standard.ground),
-            to: out, "floor-technocore-0.91-fallback.png"
-        )
-        try Self.write(
-            FarCastCardFull(summary: summary, component: component, size: card, unit: k, reference: reference, roleBeside: FarCastCard.roleBeside(component))
-                .background(Palette.standard.panelBar).padding(12).background(Palette.standard.ground),
-            to: out, "floor-technocore-0.91.png"
-        )
+        let pages: [(String, WorldModel, String, SystemRole)] = [
+            ("floor-technocore", floorModel, "atlas", .kernel), ("borealis-datasphere", fixtureModel, "borealis", .storage),
+        ]
+        for (name, model, instance, role) in pages {
+            let component = try #require(SystemGlance(instanceID: instance, world: model.world, index: model.index).component(role))
+            let id = try #require(component.appID)
+            let app = try #require(model.index.apps[id])
+            let summary = SystemSummary(app: app, model: model)
+            let height = FarCastSheet.cardHeight(reference: FarCastCard.referenceHeight(app: app, model: model, palette: .standard))
+            for scale in [1, WorldModel.leastFullPanelWidth / Metrics.panel.width] as [CGFloat] {
+                let size = CGSize(width: Metrics.panel.width * scale, height: height * scale)
+                try Self.write(
+                    FarCastCardFull(summary: summary, component: component, size: size, scale: scale)
+                        .background(Palette.standard.panelBar).padding(12).background(Palette.standard.ground),
+                    to: out, "\(name)-card-\(scale == 1 ? "1" : "least").png"
+                )
+            }
+        }
 
         // The sheet on the map: the fixture, atlas's menu open. At 0.05 in
         // the smallest Mac window, where the camera reaches it; at 0.149,

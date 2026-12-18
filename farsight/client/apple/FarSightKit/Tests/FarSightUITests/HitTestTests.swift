@@ -104,17 +104,19 @@ struct HitTestTests {
             let under = { (p: CGPoint) in (panels + headers).filter { $0.1.contains(p) }.map(\.0) }
 
             // Each card's middle, below the title row where that lies over
-            // its top: the card, never what lies under it.
+            // its top padding at glance level: the card, never what lies
+            // under it. At marker level the title row lies over no card.
             for role in FarCastSheet.order {
                 let card = try #require(layout.cards[role])
                 let top = max(card.minY, layout.title.maxY)
+                try #require(top + 2 < card.maxY, "\(at): \(role)'s card lies under the title row")
                 let p = CGPoint(x: card.midX, y: (top + card.maxY) / 2)
                 let found = tree.hit(p), isCard = found === cards[role]
                 #expect(isCard, "\(at): \(role)'s middle \(p), over \(under(p)), finds \(Tree.describe(found))")
             }
-            // TechnoCore's card lies over photos, and DataSphere's over
-            // forge: where they meet, below the title row, the card.
-            for (role, app) in [(SystemRole.kernel, "atlas/home/photos"), (.storage, "atlas/dev/forge")] {
+            // DataSphere's card lies over forge, and Shrike's over worker:
+            // where they meet, below the title row, the card.
+            for (role, app) in [(SystemRole.storage, "atlas/dev/forge"), (.monitor, "atlas/shop/worker")] {
                 let card = try #require(layout.cards[role])
                 let panel = try #require(model.geometry.apps[app].map { camera.screen($0, in: size) })
                 let left = max(card.minX, panel.minX), right = min(card.maxX, panel.maxX)
@@ -159,7 +161,7 @@ struct HitTestTests {
                     if !fine { wrong.append("\(p) over \(under(p)) finds \(Tree.describe(found))") }
                 }
             }
-            #expect(checked > 300 && overMap > 100, "\(at): \(checked) points on the ground, \(overMap) over a panel or a group's header")
+            #expect(checked > 200 && overMap > 100, "\(at): \(checked) points on the ground, \(overMap) over a panel or a group's header")
             #expect(wrong.isEmpty, "\(at): \(wrong.count) of \(checked) points: \(wrong.prefix(6))")
         }
         #endif
@@ -199,24 +201,30 @@ struct HitTestTests {
             let others = elements.filter { element in !palette.contains { $0 === element } }.map { Tree.describe($0) }
             #expect(others.isEmpty, "\(beneath): \(others.count) more elements are read: \(others.prefix(8))")
 
-            // Each row's middle finds the row, never what lies under it.
+            // Each row's middle finds the row, never what lies under it; and
+            // where a row lies over one of the sheet's cards, so does a
+            // point of it over the card's middle.
             let sheet = model.farcastSheet.map {
                 FarCastSheetLayer.layout($0, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: nil)
             }
             let panels = model.appOrder.compactMap { app in model.geometry.apps[app.id].map { camera.screen($0, in: size) } }
             var overCards = 0, overPanels = 0
             for row in rows {
-                let frame = Tree.frame(row)
-                let found = tree.hit(screen: NSPoint(x: frame.midX, y: frame.midY))
-                let middle = tree.viewport(frame)
-                let p = CGPoint(x: middle.midX, y: middle.midY)
-                if sheet?.cards.values.contains(where: { $0.contains(p) }) == true { overCards += 1 }
-                if panels.contains(where: { $0.contains(p) }) { overPanels += 1 }
-                let isRow = found === row
-                #expect(isRow, "\(beneath): the row '\(Tree.label(row))' at \(p) finds \(Tree.describe(found))")
+                let middle = tree.viewport(Tree.frame(row))
+                var points = [CGPoint(x: middle.midX, y: middle.midY)]
+                if let card = sheet?.cards.values.first(where: { $0.minY < middle.midY && middle.midY < $0.maxY && middle.minX < $0.midX && $0.midX < middle.maxX }) {
+                    points.append(CGPoint(x: card.midX, y: middle.midY))
+                    overCards += 1
+                }
+                if panels.contains(where: { $0.contains(points[0]) }) { overPanels += 1 }
+                for p in points {
+                    let found = tree.hit(p)
+                    let isRow = found === row
+                    #expect(isRow, "\(beneath): the row '\(Tree.label(row))' at \(p) finds \(Tree.describe(found))")
+                }
             }
             switch beneath {
-            case .atlasSheet: #expect(overCards >= 4, "\(overCards) rows' middles lie over atlas's cards")
+            case .atlasSheet: #expect(overCards >= 2, "\(overCards) rows lie over atlas's cards")
             case .map: #expect(overPanels >= 2, "\(overPanels) rows' middles lie over a panel")
             }
 
@@ -236,7 +244,7 @@ struct HitTestTests {
     }
 
     @Test(
-        "known issue, on the Mac: where the HUD lies over atlas's open sheet, framed on TechnoCore's card, a hit test on the World button, Jump to… or the minimap finds the sheet, which is read before them",
+        "known issue, on the Mac: where the HUD lies over atlas's open sheet, framed on TechnoCore's card, a hit test on the minimap finds the sheet, which is read before it; on the World button and Jump to…, above the sheet, they are found",
         .enabled(if: LegendFilterTests.onTheMac, "NSHostingView's accessibility tree; an iOS test run has no window scene")
     )
     func hudOverTheSheet() throws {
@@ -252,7 +260,11 @@ struct HitTestTests {
                 sheet, camera: model.camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size)
             )
             let tree = Tree(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
-            let (container, cards) = try Self.sheetElements(tree, model, "atlas")
+            // Framed at one to one, the cards on screen: TechnoCore's and
+            // DataSphere's.
+            let drawn = FarCastSheet.order.filter { layout.cards[$0]?.intersects(FarCastSheetLayer.screen(size)) == true }
+            #expect(drawn == [.kernel, .storage], "\(drawn)")
+            let (container, cards) = try Self.sheetElements(tree, model, "atlas", drawn: drawn)
             let ground = FarCastSheetLayer.ground(layout.ground, radius: layout.radius, tail: nil)
             let elements = tree.elements
             let hud = try ["World", "Jump to…", "Minimap"].map { name in
@@ -265,20 +277,47 @@ struct HitTestTests {
             // from the iOS simulator's. A change that makes the HUD found
             // where it lies over the sheet fails this test, which is then
             // turned round to expect the HUD.
+            var over: [String] = []
             for element in hud {
-                // In the middle across, 3 points above its foot, where it is
-                // drawn over the sheet's ground. Today the sheet, or a card
-                // of it, is found there, not the HUD's element.
+                // In the middle across, 3 points above its foot. Where that
+                // is drawn over the sheet's ground, today the sheet, or a
+                // card of it, is found there, not the HUD's element; off the
+                // sheet, the element.
                 let frame = tree.viewport(Tree.frame(element))
                 let p = CGPoint(x: frame.midX, y: frame.maxY - 3)
                 let found = tree.hit(p)
-                let onGround = ground.contains(p)
-                #expect(onGround, "\(Tree.label(element)) at \(p) is not over the sheet's ground \(layout.ground)")
-                let isSheet = found === container || cards.values.contains { $0 === found }
-                #expect(isSheet, "\(Tree.label(element)) at \(p) finds \(Tree.describe(found)), not the sheet: has the known issue gone?")
+                if ground.contains(p) {
+                    over.append(Tree.label(element))
+                    let isSheet = found === container || cards.values.contains { $0 === found }
+                    #expect(isSheet, "\(Tree.label(element)) at \(p) finds \(Tree.describe(found)), not the sheet: has the known issue gone?")
+                } else {
+                    let isElement = found === element
+                    #expect(isElement, "\(Tree.label(element)) at \(p), off the sheet, finds \(Tree.describe(found))")
+                }
             }
+            // Framed at one to one, the sheet's title band starts below the
+            // top bar: the minimap lies over the sheet, the World button and
+            // Jump to… above it.
+            #expect(over == ["Minimap"], "\(over) lie over the sheet's ground \(layout.ground)")
         }
         #endif
+    }
+}
+
+extension HitTestTests {
+    /// Where `instance`'s chip and FarCast button are drawn, as the sheet
+    /// reads them (`FarCastSheetLayer.rows`).
+    static func header(_ model: WorldModel, _ instance: String, size: CGSize) throws -> FarCastSheetLayer.HeaderRow {
+        let published = HeaderLadderTests.Published()
+        _ = try WallpaperTests.render(
+            WorldViewport(model: model, wallpapers: []).overlayPreferenceValue(HeaderFrames.self) { frames in
+                GeometryReader { proxy in published.record(frames, in: proxy) }
+            },
+            size: size
+        )
+        let chip = published.frames.first { $0.instance == instance && $0.part == .chip }
+        let button = published.frames.first { $0.instance == instance && $0.part == .button }
+        return FarCastSheetLayer.HeaderRow(chip: chip?.rect, button: button?.rect, anchorWidth: button?.anchorWidth ?? 0)
     }
 }
 
@@ -313,24 +352,12 @@ extension HitTestTests {
         return (tree.hit(CGPoint(x: 200, y: 200)).map { Tree.label($0) }, Tree.children(tree.host.root).map { Tree.label($0) })
     }
 
-    /// Where `instance`'s chip and FarCast button are drawn, as the sheet
-    /// reads them (`FarCastSheetLayer.rows`).
-    static func header(_ model: WorldModel, _ instance: String, size: CGSize) throws -> FarCastSheetLayer.HeaderRow {
-        let published = HeaderLadderTests.Published()
-        _ = try WallpaperTests.render(
-            WorldViewport(model: model, wallpapers: []).overlayPreferenceValue(HeaderFrames.self) { frames in
-                GeometryReader { proxy in published.record(frames, in: proxy) }
-            },
-            size: size
-        )
-        let chip = published.frames.first { $0.instance == instance && $0.part == .chip }
-        let button = published.frames.first { $0.instance == instance && $0.part == .button }
-        return FarCastSheetLayer.HeaderRow(chip: chip?.rect, button: button?.rect, anchorWidth: button?.anchorWidth ?? 0)
-    }
-
     /// `instance`'s open sheet among the hosting view's elements, by its
-    /// title row's words, and its cards, each by its name.
-    static func sheetElements(_ tree: Tree, _ model: WorldModel, _ instance: String) throws -> (container: AnyObject, cards: [SystemRole: AnyObject]) {
+    /// title row's words, and its cards, each by its name: those `drawn`,
+    /// and no other.
+    static func sheetElements(
+        _ tree: Tree, _ model: WorldModel, _ instance: String, drawn: [SystemRole] = FarCastSheet.order
+    ) throws -> (container: AnyObject, cards: [SystemRole: AnyObject]) {
         let words = FarCastSheetLayer.titleWords(
             glance: model.glances[instance], instance: model.world.instances.first { $0.id == instance },
             source: model.world.source, name: instance
@@ -341,7 +368,7 @@ extension HitTestTests {
         for role in FarCastSheet.order {
             cards[role] = Tree.children(container).first { Tree.label($0).hasPrefix(SystemGlance.name(role) + ", ") }
         }
-        try #require(cards.count == 4, "\(Tree.children(container).map(Tree.label))")
+        try #require(Set(cards.keys) == Set(drawn), "\(Tree.children(container).map(Tree.label))")
         return (container, cards)
     }
 

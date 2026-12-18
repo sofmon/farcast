@@ -137,24 +137,12 @@ struct AppPanel: View {
     // MARK: - Full panel parts
 
     private var titleBar: some View {
-        HStack(spacing: 8) {
-            Circle().fill(stateColor).frame(width: 8, height: 8)
-            Text(Display.name(app.name))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.text)
-            Text(Display.name(group.namespace))
-                .font(.system(size: 11))
-                .foregroundStyle(palette.secondaryText)
-            Spacer(minLength: 4)
+        PanelTitleBar(dot: stateColor, name: Display.name(app.name), detail: Display.name(group.namespace)) {
             badge
             Text(Format.cost(of: app))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(palette.money)
         }
-        .lineLimit(1)
-        .padding(.horizontal, 12)
-        .frame(height: Self.titleBarHeight)
-        .background(palette.panelBar)
         .mapName()
         .contentShape(Rectangle())
         .moveHandle(model, .app(app.id))
@@ -215,7 +203,13 @@ struct AppPanel: View {
     // MARK: - Appearance
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: min(max(40 * scale, 4), 18), style: .continuous)
+        RoundedRectangle(cornerRadius: Self.cornerRadius(scale: scale), style: .continuous)
+    }
+
+    /// A glance's and a full panel's corner radius at `scale`: 40 world
+    /// units, between 4 and 18 points. A FarCast card's is the same.
+    static func cornerRadius(scale: CGFloat) -> CGFloat {
+        min(max(40 * scale, 4), 18)
     }
 
     private var stateColor: Color {
@@ -279,19 +273,51 @@ struct AppPanel: View {
     }
 }
 
-/// A small outlined label. `unit` scales it, for a FarCast card drawn at
-/// the camera's size.
+/// A full panel's title bar, an app's or a FarCast card's, 32 points tall
+/// at every zoom on the panel bar: its dot, its name, what it belongs to
+/// (an app's namespace, a card's role), then `trailing` at its end. Where
+/// it is short of room, what it belongs to is cut first, then what of
+/// `trailing` has no higher layout priority than 0; its name last.
+struct PanelTitleBar<Trailing: View>: View {
+    let dot: Color
+    let name: String
+    let detail: String
+    @ViewBuilder let trailing: Trailing
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(dot).frame(width: 8, height: 8)
+            Text(verbatim: name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.text)
+                .layoutPriority(1)
+            Text(verbatim: detail)
+                .font(.system(size: 11))
+                .foregroundStyle(palette.secondaryText)
+                .layoutPriority(-1)
+            Spacer(minLength: 4)
+                .layoutPriority(-2)
+            trailing
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(height: AppPanel.titleBarHeight)
+        .background(palette.panelBar)
+    }
+}
+
+/// A small outlined label.
 struct Pill: View {
     let text: String
     let color: Color
-    var unit: CGFloat = 1
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10 * unit, weight: .semibold))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(color)
-            .padding(.horizontal, 7 * unit)
-            .padding(.vertical, 2 * unit)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
             .background(color.opacity(0.14), in: Capsule())
     }
 }

@@ -3,7 +3,9 @@ import SwiftUI
 // Liquid Glass is the HUD's material: everything that floats over the map —
 // the top bar, the alerts, the legend, the minimap, the app strip and the
 // jump palette. Nothing on the map itself is glass; the map is content, and
-// glass is for the layer that navigates it.
+// glass is for the layer that navigates it. The one glass laid on the map is
+// FarCast's menu's ground (`FarCastSheetLayer`): the menu is a layer over the
+// map, as the HUD is, and its cards on it are opaque panels, as apps are.
 //
 // visionOS has no `glassEffect`, `GlassEffectContainer` or glass button
 // styles: there every window is glass already. The helpers below fall back to

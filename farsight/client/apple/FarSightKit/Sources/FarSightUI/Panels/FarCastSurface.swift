@@ -6,252 +6,296 @@ import AppKit
 import UIKit
 #endif
 
-/// One FarCast component's card at full level (the spec's §14.4), laid out
-/// in a 320-point column with every size times `unit`: the title row, the
-/// headline, where it is on the map, its alerts, the kernel's spending
-/// bar, its figures, what the read could not say, its notes, and its state
-/// and version line at the foot.
+/// One FarCast component's page (the spec's §14.4): what its card says
+/// under its title bar, laid out once `FarCastSheet.pageWidth` (1120)
+/// points wide at one to one, as an app's web page is, and drawn at the
+/// panel's own scale (`FarCastCardFull`). Top to bottom: the headline,
+/// where the component is on the map, its alerts as banners and what the
+/// read could not say under them, the kernel's spending bar, its figures
+/// in rows of six, its notes in three columns in reading order, and its
+/// state and version line at the foot.
 ///
 /// Nothing scrolls and nothing is cut: no scroll view, no line limit, no
 /// "more". The text is not selectable, so a drag on it pans the map. The
-/// sizes are fixed points, not Dynamic Type: the camera scales them, as it
-/// scales the map's names.
+/// sizes are fixed points, not Dynamic Type: the camera scales the page,
+/// as it scales an app's.
 ///
-/// It draws the content only. The card's ground and border are the sheet's
-/// (`FarCastCard.border`).
-struct FarCastCardContent: View {
+/// Its where line and its state line are in the secondary text colour, not
+/// the mockup's tertiary one, which falls short of 4.5:1 on the panel bar
+/// over some wallpapers (`WallpaperTests`). It draws the content only. The
+/// card's ground and border are the sheet's (`FarCastCard.border`).
+struct FarCastCardPage: View {
     let summary: SystemSummary
     let component: SystemGlance.Component
-    /// Screen points per layout point: 3.5 times the camera's scale on the
-    /// map, and 1 where the card is measured.
-    let unit: CGFloat
-    /// Whether the role stands beside the name, chosen once at unit 1
-    /// (`FarCastCard.roleBeside`), so the card is laid out the same way at
-    /// every unit as where it was measured.
-    let roleBeside: Bool
     @Environment(\.palette) private var palette
 
+    /// The page's padding, in layout points. Its bottom is what a card's
+    /// title bar may take of the page where a card turns full at its
+    /// narrowest (`FarCastSheet.titleBar`), so no line is cut.
+    static let padding = EdgeInsets(top: 16, leading: 24, bottom: 20, trailing: 24)
+    /// Figures a row.
+    static let figuresPerRow = 6
+    /// Note columns.
+    static let noteColumns = 3
+
     var body: some View {
-        let k = unit
-        VStack(alignment: .leading, spacing: 10 * k) {
-            titleRow(k)
-            Text(FarCastCard.headline(summary, palette: palette, size: 12 * k))
+        VStack(alignment: .leading, spacing: 0) {
+            Text(FarCastCard.headline(summary, palette: palette, size: 14))
                 .fixedSize(horizontal: false, vertical: true)
             Text(FarCastCard.whereLine(component.role))
-                .font(.system(size: 10 * k))
+                .font(.system(size: 11.5))
                 .foregroundStyle(palette.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(summary.alerts.enumerated()), id: \.offset) { _, alert in
-                row(AlertBar.symbol(alert.kind), Display.message(alert.title), weight: .semibold, color: palette.severity(alert.severity), k)
+                .padding(.top, 2)
+            if !summary.alerts.isEmpty || !summary.problems.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(summary.alerts.enumerated()), id: \.offset) { _, alert in
+                        banner(alert)
+                    }
+                    ForEach(Array(summary.problems.enumerated()), id: \.offset) { _, problem in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text(problem)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.warning)
+                    }
+                }
+                .padding(.top, 12)
             }
             if component.role == .kernel, let spending = summary.spending {
                 SpendingBar(spending: spending)
-                    .frame(height: 8 * k)
+                    .frame(height: 8)
+                    .padding(.top, 12)
             }
             if !summary.facts.isEmpty {
-                figures(k)
-            }
-            ForEach(Array(summary.problems.enumerated()), id: \.offset) { _, problem in
-                row("exclamationmark.triangle.fill", problem, weight: .regular, color: palette.warning, k)
+                EqualColumns(count: Self.figuresPerRow, spacing: 14) {
+                    ForEach(Array(summary.facts.enumerated()), id: \.offset) { _, fact in
+                        figure(fact)
+                    }
+                }
+                .padding(.top, 14)
             }
             if !summary.noteParts.isEmpty {
-                VStack(alignment: .leading, spacing: 6 * k) {
+                NoteColumns(count: Self.noteColumns, gap: 28, spacing: 6) {
                     ForEach(Array(summary.noteParts.enumerated()), id: \.offset) { _, line in
                         Text(FarCastCard.note(line, link: palette.focus))
-                            .font(.system(size: 12 * k))
+                            .font(.system(size: 12.5))
+                            .lineSpacing(3)
                             .foregroundStyle(palette.text)
                             .tint(palette.focus)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .padding(.top, 14)
             }
-            // At the foot, so the shorter card of a row ends with it. The
-            // spacer takes no height where the card is measured at its
-            // ideal height.
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 0)
-                Text(summary.stateLine)
-                    .font(.system(size: 10 * k))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(summary.stateLine)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14)
         }
-        .padding(EdgeInsets(top: 13 * k, leading: 14 * k, bottom: 14 * k, trailing: 14 * k))
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(Self.padding)
+        .frame(width: FarCastSheet.pageWidth, alignment: .topLeading)
     }
 
-    /// The symbol in its circle, tinted with the component's dot colour;
-    /// the name, and the role beside it where it fits, else under it, 3
-    /// points down, as the mockup has them; the state pill when it is not
-    /// running, 3 points down too.
-    private func titleRow(_ k: CGFloat) -> some View {
-        let dot = palette.tone(summary.dotTone)
-        let name = Text(SystemGlance.name(component.role))
-            .font(.system(size: 13 * k, weight: .bold))
-            .foregroundStyle(palette.text)
-        let role = Text(SystemGlance.roleLine(component.role))
-            .font(.system(size: 11 * k))
-            .foregroundStyle(palette.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-        return HStack(alignment: .top, spacing: 8 * k) {
-            ZStack {
-                Circle().fill(dot.opacity(0.18))
-                Image(systemName: SystemGlance.symbol(component.role))
-                    .font(.system(size: 12 * k))
-                    .foregroundStyle(dot)
-            }
-            .frame(width: 22 * k, height: 22 * k)
-            Group {
-                if roleBeside {
-                    HStack(alignment: .firstTextBaseline, spacing: 6 * k) {
-                        name
-                        role
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        name
-                        role
-                    }
-                }
-            }
-            .padding(.top, 3 * k)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let pill = FarCastCard.pill(component) {
-                Pill(text: pill, color: palette.state(component.state), unit: k)
-                    .padding(.top, 3 * k)
-            }
-        }
-    }
-
-    /// An alert or a problem: its symbol, then its words, wrapping.
-    private func row(_ symbol: String, _ text: String, weight: Font.Weight, color: Color, _ k: CGFloat) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6 * k) {
-            Image(systemName: symbol)
-            Text(text)
+    /// An alert, as a banner tinted in its severity's colour: its symbol,
+    /// then its title, wrapping.
+    private func banner(_ alert: WorldAlert) -> some View {
+        let color = palette.severity(alert.severity)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: AlertBar.symbol(alert.kind))
+            Text(Display.message(alert.title))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.system(size: 12 * k, weight: weight))
+        .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(color)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.45), lineWidth: 1))
     }
 
-    /// Two columns of value over label, a row as tall as its taller figure.
-    private func figures(_ k: CGFloat) -> some View {
-        let facts = summary.facts
-        let rows = stride(from: 0, to: facts.count, by: 2).map { Array(facts[$0..<min($0 + 2, facts.count)]) }
-        return VStack(alignment: .leading, spacing: 9 * k) {
-            ForEach(rows.indices, id: \.self) { r in
-                HStack(alignment: .top, spacing: 12 * k) {
-                    ForEach(rows[r].indices, id: \.self) { c in
-                        fact(rows[r][c], k)
-                    }
-                    if rows[r].count == 1 {
-                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
-                    }
-                }
-            }
-        }
-    }
-
-    private func fact(_ fact: SystemSummary.Fact, _ k: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 1 * k) {
+    /// A figure: its value over its label.
+    private func figure(_ fact: SystemSummary.Fact) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
             Text(fact.value)
-                .font(.system(size: 13 * k, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(fact.tone)
                 .fixedSize(horizontal: false, vertical: true)
             Text(fact.label)
-                .font(.system(size: 10 * k))
+                .font(.system(size: 11))
                 .foregroundStyle(palette.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// A full card on the map, `size` on screen, at `unit` points a layout
-/// point. Its content is laid out again at that unit, so its text is crisp
-/// at every zoom.
-///
-/// The system font is not linear in size. Its lines are set a little
-/// taller at some sizes than at others, by up to about 2 layout points a
-/// card, so the content may take up to `FarCastCard.footAllowance` of its
-/// bottom padding (`CardFit`). And a line may break differently at `unit`
-/// than at 1: where the content would then not fit even so, the card draws
-/// its layout at 1, which `reference` measured, scaled by `unit`. That is
-/// softer when scaled up, and kept rare (`FarCastCardTests`).
+/// `count` columns of equal width, `spacing` apart across and down, filled
+/// a row at a time in order: a page's figures. Each row is as tall as its
+/// tallest view; each view is offered its column's width and takes its own
+/// height.
+struct EqualColumns: Layout {
+    let count: Int
+    let spacing: CGFloat
+
+    /// A column's width in `width`.
+    static func columnWidth(_ width: CGFloat, count: Int, spacing: CGFloat) -> CGFloat {
+        max((width - CGFloat(max(count, 1) - 1) * spacing) / CGFloat(max(count, 1)), 0)
+    }
+
+    /// Each row's height, from each view's.
+    static func rowHeights(_ heights: [CGFloat], count: Int) -> [CGFloat] {
+        stride(from: 0, to: heights.count, by: max(count, 1)).map { start in
+            heights[start..<min(start + max(count, 1), heights.count)].max() ?? 0
+        }
+    }
+
+    private func heights(_ subviews: Subviews, column: CGFloat) -> [CGFloat] {
+        subviews.map { $0.sizeThatFits(ProposedViewSize(width: column, height: nil)).height }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? CGFloat(count) * 160
+        let rows = Self.rowHeights(heights(subviews, column: Self.columnWidth(width, count: count, spacing: spacing)), count: count)
+        return CGSize(width: width, height: rows.reduce(0, +) + CGFloat(max(rows.count - 1, 0)) * spacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = Self.columnWidth(bounds.width, count: count, spacing: spacing)
+        let rows = Self.rowHeights(heights(subviews, column: column), count: count)
+        var y = bounds.minY
+        for (r, height) in rows.enumerated() {
+            for c in 0..<max(count, 1) {
+                let i = r * max(count, 1) + c
+                guard i < subviews.count else { break }
+                subviews[i].place(
+                    at: CGPoint(x: bounds.minX + CGFloat(c) * (column + spacing), y: y), anchor: .topLeading,
+                    proposal: ProposedViewSize(width: column, height: nil)
+                )
+            }
+            y += height + spacing
+        }
+    }
+}
+
+/// A page's notes in `count` columns `gap` apart, in reading order, as a
+/// web page's text columns are: the first column takes the first notes,
+/// the next column the next ones, `spacing` between two notes, and a note
+/// is never split. Where the notes split is where the tallest column is
+/// shortest (`split`).
+struct NoteColumns: Layout {
+    let count: Int
+    let gap: CGFloat
+    let spacing: CGFloat
+
+    /// The notes of `heights`, in order, as at most `count` runs, one a
+    /// column: the split whose tallest column, `spacing` between its notes,
+    /// is shortest; of splits as short, the one that puts more in the
+    /// earlier columns. A column may be empty only after the last that is
+    /// not.
+    static func split(_ heights: [CGFloat], count: Int, spacing: CGFloat) -> [Range<Int>] {
+        func height(_ run: Range<Int>) -> CGFloat {
+            run.isEmpty ? 0 : heights[run].reduce(0, +) + CGFloat(run.count - 1) * spacing
+        }
+        // The best split of the notes from `start` into `columns` runs:
+        // its tallest column and its runs.
+        func best(from start: Int, columns: Int) -> (tallest: CGFloat, runs: [Range<Int>]) {
+            guard columns > 1 else { return (height(start..<heights.count), [start..<heights.count]) }
+            var found: (tallest: CGFloat, runs: [Range<Int>])?
+            // The longest first run first, so a tie keeps more in it.
+            for end in stride(from: heights.count, through: start, by: -1) {
+                let first = start..<end
+                let rest = best(from: end, columns: columns - 1)
+                let tallest = max(height(first), rest.tallest)
+                if found.map({ tallest < $0.tallest }) ?? true {
+                    found = (tallest, [first] + rest.runs)
+                }
+            }
+            return found ?? (0, [])
+        }
+        return best(from: 0, columns: max(count, 1)).runs
+    }
+
+    private func layout(_ subviews: Subviews, width: CGFloat) -> (column: CGFloat, heights: [CGFloat], runs: [Range<Int>]) {
+        let column = EqualColumns.columnWidth(width, count: count, spacing: gap)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: column, height: nil)).height }
+        return (column, heights, Self.split(heights, count: count, spacing: spacing))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? CGFloat(count) * 320
+        let (_, heights, runs) = layout(subviews, width: width)
+        let tallest = runs.map { run in run.isEmpty ? 0 : heights[run].reduce(0, +) + CGFloat(run.count - 1) * spacing }.max() ?? 0
+        return CGSize(width: width, height: tallest)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (column, heights, runs) = layout(subviews, width: bounds.width)
+        for (c, run) in runs.enumerated() {
+            var y = bounds.minY
+            for i in run {
+                subviews[i].place(
+                    at: CGPoint(x: bounds.minX + CGFloat(c) * (column + gap), y: y), anchor: .topLeading,
+                    proposal: ProposedViewSize(width: column, height: nil)
+                )
+                y += heights[i] + spacing
+            }
+        }
+    }
+}
+
+/// A full card on the map, `size` on screen, as an app panel is drawn full
+/// (`AppPanel`): an app's title bar (`PanelTitleBar`), 32 points tall at
+/// every zoom, with the card's dot, name and role, the pill of its most
+/// urgent problem (`FarCastCard.problem`) and its state, the role cut
+/// first where it is short of room, then the pill; under it, a
+/// hairline, and its page (`FarCastCardPage`), laid out once at 1120
+/// points and drawn at `scale`, the panel's own, from its top left, cut
+/// at the card's foot. The page never reflows with the zoom: at a scale of
+/// 1 it reads at one to one, as an app's web page does, and on a phone a
+/// card framed whole draws it at about a third of that.
 struct FarCastCardFull: View {
     let summary: SystemSummary
     let component: SystemGlance.Component
     /// The card's size on screen, in points.
     let size: CGSize
-    let unit: CGFloat
-    /// Its height at unit 1, in layout points (`FarCastCard.referenceHeight`).
-    let reference: CGFloat
-    /// Whether its role stands beside its name (`FarCastCard.roleBeside`).
-    let roleBeside: Bool
+    /// The camera's scale: screen points per world unit, and so per layout
+    /// point of the page.
+    let scale: CGFloat
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            CardFit(allowance: FarCastCard.footAllowance * unit) {
-                FarCastCardContent(summary: summary, component: component, unit: unit, roleBeside: roleBeside)
+        let problem = FarCastCard.problem(summary, component: component)
+        VStack(spacing: 0) {
+            PanelTitleBar(dot: palette.state(component.state), name: SystemGlance.name(component.role), detail: SystemGlance.roleLine(component.role)) {
+                if let problem {
+                    Pill(text: problem.text, color: palette.color(problem.tone))
+                }
+                Text(verbatim: FarCastCard.stateWord(component))
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondaryText)
+                    .layoutPriority(1)
             }
-            Self.fallback(summary: summary, component: component, unit: unit, reference: reference, roleBeside: roleBeside)
+            .overlay(alignment: .bottom) {
+                palette.panelStroke.frame(height: 1)
+            }
+            FarCastCardPage(summary: summary, component: component)
+                .fixedSize(horizontal: false, vertical: true)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: size.width, height: max(size.height - AppPanel.titleBarHeight, 0), alignment: .topLeading)
+                .clipped()
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-    }
-
-    /// The card as it is drawn where its layout at `unit` does not fit: its
-    /// layout at 1, `reference` tall, scaled by `unit`.
-    static func fallback(
-        summary: SystemSummary, component: SystemGlance.Component, unit: CGFloat, reference: CGFloat, roleBeside: Bool
-    ) -> some View {
-        FarCastCardContent(summary: summary, component: component, unit: 1, roleBeside: roleBeside)
-            .frame(width: FarCastCard.column, height: reference)
-            .scaleEffect(unit, anchor: .topLeading)
-            .frame(width: FarCastCard.column * unit, height: reference * unit, alignment: .topLeading)
-    }
-}
-
-/// Lays a full card's content out top first, at the card's height, or at
-/// its own where that is taller, so the content runs on into its bottom
-/// padding. Asked for its ideal height, it says the content's less
-/// `allowance`: so `ViewThatFits` keeps the content where it overruns the
-/// card by no more than that, and draws the fallback past it.
-struct CardFit: Layout {
-    let allowance: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let content = subviews.first else { return .zero }
-        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: proposal.width ?? ideal.width, height: proposal.height ?? max(ideal.height - allowance, 0))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let content = subviews.first else { return }
-        let ideal = content.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-        content.place(
-            at: bounds.origin,
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: max(bounds.height, ideal.height))
-        )
     }
 }
 
 /// What a FarCast card says and how it is measured, apart from drawing it.
 enum FarCastCard {
-    /// The width a card is laid out at, in layout points.
-    static let column = FarCastSheet.column
-
-    /// How much of its 14-point bottom padding a full card's content may
-    /// take, in layout points, before the card draws its scaled fallback:
-    /// the most the system font's line heights add at one size over
-    /// another. A sweep of the fixture's and the test presets' cards from
-    /// unit 0.86 to 2 by 0.01 found at most 2.9 points a card on iOS, and
-    /// none on the Mac, a line that breaks differently aside. The state and
-    /// version line keeps at least 11 points under it.
-    static let footAllowance: CGFloat = 3
-
     /// Where the component is on the map now that it has no panel (§4.3,
     /// item 3).
     static func whereLine(_ role: SystemRole) -> String {
@@ -263,35 +307,10 @@ enum FarCastCard {
         }
     }
 
-    /// The room beside a card's symbol for its name and role, in layout
-    /// points: the column less the 14-point padding each side, the
-    /// 22-point symbol and the 8 points after it.
-    static let titleRoom: CGFloat = column - 2 * 14 - 22 - 8
-
-    /// Whether a full card's role stands beside its name, as the mockup
-    /// sets it where it fits, rather than under it. Chosen once, at unit 1:
-    /// the name at 13 bold, 6 points, then the role at 11, within
-    /// `titleRoom`, less the state pill and the 8 points before it where
-    /// there is one, and less 8 more, since the system font is set a little
-    /// wider at the least unit a card is full at (about 4 points at 0.875).
-    /// So every unit lays the title row out as the reference did.
-    static func roleBeside(_ component: SystemGlance.Component) -> Bool {
-        roleBeside(component.role, pill: pill(component))
-    }
-
-    /// Whether `role`'s card, with the state pill `pill` or none, sets its
-    /// role beside its name (`roleBeside(_:)`).
-    static func roleBeside(_ role: SystemRole, pill: String?) -> Bool {
-        let name = FarCastSheetLayer.textWidth(SystemGlance.name(role), size: 13, weight: .bold)
-        let line = FarCastSheetLayer.textWidth(SystemGlance.roleLine(role), size: 11)
-        let pill = pill.map { FarCastSheetLayer.textWidth($0, size: 10, weight: .semibold) + 2 * 7 + 8 } ?? 0
-        return name + 6 + line <= titleRoom - pill - 8
-    }
-
-    /// The state pill's words, when the component is not running:
-    /// "stopped", "starting · 1 of 2 ready", "not deployed", "state not
-    /// read". Nil when it runs.
-    static func pill(_ component: SystemGlance.Component) -> String? {
+    /// The component's state in words, when it is not running: "stopped",
+    /// "starting · 1 of 2 ready", "not deployed", "state not read". Nil
+    /// when it runs.
+    static func stateWords(_ component: SystemGlance.Component) -> String? {
         switch component.state {
         case .running: nil
         case .starting:
@@ -306,10 +325,43 @@ enum FarCastCard {
         }
     }
 
+    /// The state a full card's title bar ends in: "running", or
+    /// `stateWords`.
+    static func stateWord(_ component: SystemGlance.Component) -> String {
+        stateWords(component) ?? "running"
+    }
+
     /// The component's state in words, as VoiceOver says it: "running", or
-    /// the pill's words with a comma for the dot.
+    /// the state's words with a comma for the dot.
     static func stateSpoken(_ component: SystemGlance.Component) -> String {
-        pill(component).map { $0.replacingOccurrences(of: " · ", with: ", ") } ?? "running"
+        stateWords(component).map { $0.replacingOccurrences(of: " · ", with: ", ") } ?? "running"
+    }
+
+    /// A card's most urgent problem, as its title bar's pill says it.
+    struct Problem: Equatable {
+        let text: String
+        let tone: SystemSummary.HeadlinePart.Tone
+    }
+
+    /// The pill on a full card's title bar: its most urgent problem, so it
+    /// reads wherever the card is full. Its headline's first part of the
+    /// most urgent kind, a warning or worse ("level 90%", "sealed", "1
+    /// refused"), in its tone; else, or where an alert about the component
+    /// is more urgent, its first alert's phrase (`SystemGlance.Component.word`)
+    /// in the alert's severity. Nil for a card with neither. Its state is
+    /// not a pill: the title bar says it after the pill.
+    static func problem(_ summary: SystemSummary, component: SystemGlance.Component) -> Problem? {
+        let worst = summary.headline.map(\.severity).max() ?? 0
+        let part = worst > 0 ? summary.headline.first { $0.severity == worst } : nil
+        let alert = summary.alerts.first
+        let alertRank = alert.map { $0.severity == .critical ? 2 : 1 } ?? 0
+        if let part, part.severity >= alertRank {
+            return Problem(text: part.words, tone: part.tone)
+        }
+        if let alert {
+            return Problem(text: component.word, tone: alert.severity == .critical ? .critical : .warning)
+        }
+        return nil
     }
 
     /// The headline, each part in its tone and bold where marked, its
@@ -356,11 +408,11 @@ enum FarCastCard {
         return out
     }
 
-    /// The glance's line before it is cut to two lines (§14.3): the state
-    /// pill's words first when the component is not running, so the glance
-    /// never says a state in colour alone, then the headline's parts.
+    /// The glance's line before it is cut to two lines (§14.3): the state's
+    /// words first when the component is not running (`stateWords`), so the
+    /// glance never says a state in colour alone, then the headline's parts.
     static func glanceParts(summary: SystemSummary, component: SystemGlance.Component) -> [String] {
-        (pill(component).map { [$0] } ?? []) + summary.headline.map(\.words)
+        (stateWords(component).map { [$0] } ?? []) + summary.headline.map(\.words)
     }
 
     /// The glance line's one colour, its worst problem's (§14.3): the tone
@@ -401,7 +453,7 @@ enum FarCastCard {
     /// version line last.
     static func copyText(summary: SystemSummary, component: SystemGlance.Component) -> String {
         let head = "\(SystemGlance.name(component.role)), \(SystemGlance.roleLine(component.role))"
-            + (pill(component).map { ", \($0)" } ?? "")
+            + (stateWords(component).map { ", \($0)" } ?? "")
         let lines = [head, summary.headlineText] + summary.alerts.map { Display.message($0.title) }
             + [summary.spoken, summary.stateLine]
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
@@ -447,22 +499,18 @@ enum FarCastCard {
 
     // MARK: - Measuring
 
-    /// The card's height at unit 1 in its 320-point column, at its ideal
-    /// height, in layout points: what `FarCastSheet` makes its world height
-    /// from. Measured through the platform's hosting controller.
+    /// The card's reference height: its page's ideal height laid out
+    /// `FarCastSheet.pageWidth` (1120) points wide, in layout points, which
+    /// is the page's height in world units, since it is drawn at one to one
+    /// at a scale of 1 (`FarCastSheet.cardHeight`). Measured through the
+    /// platform's hosting controller; 0 for an app that is not a component.
     static func referenceHeight(app: Application, model: WorldModel, palette: Palette) -> CGFloat {
-        nativeHeight(app: app, model: model, palette: palette, unit: 1)
-    }
-
-    /// The card's ideal height laid out at `unit`, 320 × `unit` wide, in
-    /// points; 0 for an app that is not a component.
-    static func nativeHeight(app: Application, model: WorldModel, palette: Palette, unit: CGFloat) -> CGFloat {
         guard let role = app.system, let instanceID = model.index.instanceID(ofApp: app.id),
               let component = SystemGlance(instanceID: instanceID, world: model.world, index: model.index).component(role) else { return 0 }
         let summary = SystemSummary(app: app, model: model, palette: palette)
-        let content = FarCastCardContent(summary: summary, component: component, unit: unit, roleBeside: roleBeside(component))
+        let page = FarCastCardPage(summary: summary, component: component)
             .environment(\.palette, palette)
-        return idealHeight(content, width: column * unit)
+        return idealHeight(page, width: FarCastSheet.pageWidth)
     }
 
     /// `view`'s ideal height at `width`. Fixed to its ideal vertically, so
@@ -484,6 +532,7 @@ enum FarCastCard {
     }
 }
 
+
 /// What a FarCast card says, without colour: what the sheet draws at
 /// marker and glance level, what VoiceOver says at each level, what Copy
 /// copies, and the names its notes link to. Worked out once when the sheet
@@ -504,6 +553,9 @@ struct FarCastCardText: Equatable {
     /// Its first alert's severity, critical first.
     let alert: WorldAlert.Severity?
     let glanceParts: [String]
+    /// The state's words where the component is not running
+    /// (`FarCastCard.stateWords`), which `glanceParts` start with.
+    let stateWords: String?
     let glanceTone: SystemGlance.Tone
     /// VoiceOver's label at each level.
     let labels: [PanelLevel: String]
@@ -513,9 +565,6 @@ struct FarCastCardText: Equatable {
     let copyText: String
     /// Each name linked in the notes, once, in the order the notes say them.
     let links: [Link]
-    /// Whether the full card's role stands beside its name
-    /// (`FarCastCard.roleBeside`).
-    let roleBeside: Bool
 
     /// The card's context menu and VoiceOver's actions on it, in order
     /// (§14.8, §14.11): "Copy", then "Show <name>" for each link.
@@ -532,6 +581,7 @@ struct FarCastCardText: Equatable {
         state = component.state
         alert = summary.alerts.first?.severity
         glanceParts = FarCastCard.glanceParts(summary: summary, component: component)
+        stateWords = FarCastCard.stateWords(component)
         glanceTone = FarCastCard.glanceTone(summary: summary, component: component, glance: glance)
         var labels: [PanelLevel: String] = [:]
         for level in [PanelLevel.marker, .glance, .full] {
@@ -546,7 +596,6 @@ struct FarCastCardText: Equatable {
             links.append(Link(name: name, url: url))
         }
         self.links = links
-        roleBeside = FarCastCard.roleBeside(component)
     }
 }
 
@@ -570,15 +619,27 @@ extension Palette {
 /// name, panel and card on the map, its own instance's and any other's,
 /// and under the HUD. It marks no name: nothing is drawn over it.
 ///
-/// Bottom first: its ground, with the tail toward its button in the same
-/// path; the four cards, each at the apps' own level (`PanelLevel`); the
-/// markers' names, each on the panel's halo; and the title row, on its own
-/// ground, over the cards' tops where it grows down. A drag anywhere on it
-/// pans the map. A tap on a marker or its name, or on a glance, frames that
+/// Bottom first: a focused panel's shadow round it; its ground, with the
+/// tail toward its button in the same path, the HUD's glass tinted lightly
+/// (`hudGlass`), so the map is seen to go on under it, blurred, and an
+/// outline; the four cards, each at the apps' own level (`PanelLevel`) and
+/// opaque, as an app's panel is; the markers' names, each on its own
+/// marker, on the panel's halo; and the title row, on the glass in the
+/// title band, and on its own ground where at glance level it grows down
+/// over the first card's top padding. At marker level the title row is the
+/// band alone, with no words, so it lies over no marker, and no name lies
+/// over another card's marker (`MarkerName`). Reduce Transparency turns
+/// the glass opaque, as the system's does everywhere.
+/// An offscreen render (`ImageRenderer`) does not draw the glass as a
+/// window does: on the Mac host a grey ground with a little of the map
+/// blurred in it, on the iOS simulator a dark one. So the tests check the
+/// cards, which are opaque, not the glass, which was checked by eye in the
+/// running app on a Mac and an iPhone 17 Pro simulator. A drag anywhere on it
+/// pans the map. A tap on a marker, its name on it included, or on a glance, frames that
 /// card, one on the title row frames the sheet, and one on the ground or
 /// the tail, or on a full card outside a link, does nothing. A link in a
 /// full card closes the sheet and goes to what it names
-/// (`WorldModel.follow`). A pointer over a card, or a marker's name, lifts
+/// (`WorldModel.follow`). A pointer over a card lifts
 /// its lines (`hovered`). The layer works out which card that is from where
 /// the pointer was last seen over the sheet and where the cards are drawn,
 /// whenever either changes, so a zoom or a pan under a still pointer, or a
@@ -606,9 +667,9 @@ extension Palette {
 /// on top. So there, at the whole world in four window sizes, a hit test
 /// on a grid over the ground finds the card there, or the sheet itself on
 /// bare ground and the title row, never a panel or a group's header under
-/// it; and where the HUD lies over the sheet (the World button, Jump to…
-/// and the minimap, with a card framed), it finds the sheet, not the HUD:
-/// a known issue, kept by that order (`HitTestTests`). While ⌘K's palette
+/// it; and where the HUD lies over the sheet (the minimap, with TechnoCore's
+/// card framed), it finds the sheet, not the HUD: a known issue, kept by
+/// that order (`HitTestTests`). While ⌘K's palette
 /// is up the sheet is hidden from accessibility with the rest of the map
 /// (`WorldScreen`). None of this is checked with VoiceOver running.
 ///
@@ -662,23 +723,31 @@ struct FarCastSheetLayer: View {
     /// The sheet as it is drawn, on screen.
     struct Layout: Equatable {
         /// The ground: the sheet's frame, its top kept 2 points under its
-        /// own header's chip and button (`FarCastSheet.drawnTop`), its foot
-        /// let down at marker level under the bottom row's names
-        /// (`FarCastSheet.markerGroundDrop`).
+        /// own header's chip and button (`FarCastSheet.drawnTop`).
         let ground: CGRect
         /// The ground's corner radius, a group frame's.
         let radius: CGFloat
         let tail: FarCastSheet.Tail?
+        /// Each card where its world rect is, on screen: a zoom keeps what
+        /// is under the pointer there.
         let cards: [SystemRole: CGRect]
         let levels: [SystemRole: PanelLevel]
         /// A glance's and a full card's corner radius, an app panel's.
         let cardRadius: CGFloat
         /// The title row: the sheet's top 140 units, or its type size and
-        /// 10 points where that is more, never past the ground's foot.
+        /// 10 points where that is more, never past the ground's foot; at
+        /// marker level the 140 units alone, so it lies over no marker, and
+        /// too short for its words (`titleWords`).
         let title: CGRect
+        /// Whether the title row draws its words: not at marker level.
+        let titleWords: Bool
         /// The title row's type size and its padding across.
         let titleSize: CGFloat
         let titlePadding: CGFloat
+        /// Where the sheet's title band ends on screen: below it, at glance
+        /// level, the title row lies over the first card's top padding, on
+        /// its own ground.
+        let titleBandFoot: CGFloat
     }
 
     static func layout(_ sheet: FarCastSheet, camera: Camera, viewport: CGSize, fullWidth: CGFloat, header: HeaderRow?) -> Layout {
@@ -687,55 +756,130 @@ struct FarCastSheetLayer: View {
         let cards = sheet.cards.mapValues { camera.screen($0, in: viewport) }
         let levels = cards.mapValues { PanelLevel(width: $0.width, fullWidth: fullWidth) }
         let top = FarCastSheet.drawnTop(sheet: frame, ownHeader: [header?.chip, header?.button].compactMap { $0 })
-        // At marker level the bottom row's names hang under its markers.
-        let bottom = sheet.cards.values.map(\.minY).max()
-        let names = sheet.cards.contains { role, world in
-            world.minY == bottom && cards[role].map { named($0, level: levels[role]) } == true
-        }
-        let foot = frame.maxY + (names ? FarCastSheet.markerGroundDrop(scale: scale) : 0)
-        let ground = CGRect(x: frame.minX, y: top, width: frame.width, height: max(foot - top, 1))
+        let ground = CGRect(x: frame.minX, y: top, width: frame.width, height: max(frame.maxY - top, 1))
         let radius = max(3, 44 * scale)
         let tail = FarCastSheet.tail(
             sheet: ground, radius: radius, capsule: header?.button, chip: header?.chip, anchorWidth: header?.anchorWidth ?? 0
         )
         let size = min(max(54 * scale, 11), 22)
         let band = camera.screen(sheet.titleBand, in: viewport)
-        let title = CGRect(x: ground.minX, y: ground.minY, width: ground.width, height: min(max(band.maxY - ground.minY, size + 10), ground.height))
+        // Every card is at the same level: they are as wide.
+        let markers = levels.values.contains(.marker)
+        let height = markers ? max(band.maxY - ground.minY, 0) : max(band.maxY - ground.minY, size + 10)
+        let title = CGRect(x: ground.minX, y: ground.minY, width: ground.width, height: min(height, ground.height))
         return Layout(
             ground: ground, radius: radius, tail: tail, cards: cards, levels: levels, cardRadius: cardRadius(scale: scale),
-            title: title, titleSize: size, titlePadding: min(max(60 * scale, 6), 24)
+            title: title, titleWords: !markers, titleSize: size, titlePadding: min(max(60 * scale, 6), 24), titleBandFoot: band.maxY
         )
     }
 
-    /// A card's corner radius at `scale`, an app panel's.
+    /// A card's corner radius at `scale`, an app panel's
+    /// (`AppPanel.cornerRadius`).
     static func cardRadius(scale: CGFloat) -> CGFloat {
-        min(max(40 * scale, 4), 18)
+        AppPanel.cornerRadius(scale: scale)
     }
 
-    /// Whether a card has a name under it: a marker at least 30 points
-    /// wide.
-    static func named(_ card: CGRect, level: PanelLevel?) -> Bool {
-        level == .marker && card.width >= 30
+    /// A glance's padding top and bottom, in points: 10, as an app's
+    /// glance's, or less on a glance too short for its name's 20 points
+    /// and 10 each side, so the name stays inside it.
+    static func glancePadding(height: CGFloat) -> CGFloat {
+        min(10, max((height - 20) / 2, 0))
     }
+
+    /// How many of its headline's lines (`FarCastSheet.glanceLines`) a
+    /// glance `height` points tall draws: as many as fit whole under its top
+    /// padding and its name's 20 points, each 4 points under the last and
+    /// `lineHeight` tall, with at least 4 points under the last, so none
+    /// runs past its foot.
+    static func glanceLineCount(height: CGFloat, lineHeight: CGFloat = glanceLineHeight) -> Int {
+        let room = height - glancePadding(height: height) - 20 - 4
+        guard room.isFinite, lineHeight > 0 else { return 0 }
+        return max(Int((room / (lineHeight + 4)).rounded(.down)), 0)
+    }
+
+    /// What a glance says, as it draws it (`glanceText`).
+    struct GlanceText: Equatable {
+        /// Its name, cut where its state's words need the room.
+        let name: String
+        /// The state's words on the name's row, where no line fits under it.
+        let state: String?
+        /// The headline's lines under the name.
+        let lines: [String]
+    }
+
+    /// What a glance `size` big says (§14.3): its name, and as many of its
+    /// headline's lines (`FarCastSheet.glanceLines`) as fit whole under it
+    /// (`glanceLineCount`), so none runs past its foot. Where none fits and
+    /// the component is not running, its state's words stand on the name's
+    /// row after the name, so the glance never says a state in colour alone
+    /// (`FarCastCard.glanceParts`): their first part ("stopped",
+    /// "starting") whole, cut only where the row itself is narrower, and
+    /// each further one ("1 of 2 ready") only where the whole name fits
+    /// beside it; the name takes the rest of the row, cut where it is
+    /// short. The row is the glance's width less its 10 points a side, the
+    /// dot's 7 and 6 after it, and 6 between the name and the state; the
+    /// name is measured at 13 points semibold, the state at 11.
+    static func glanceText(_ card: FarCastCardText, size: CGSize) -> GlanceText {
+        let name = SystemGlance.name(card.role)
+        let inner = max(size.width - 20, 1)
+        let small = { (text: String) in textWidth(text, size: 11) }
+        let lines = FarCastSheet.glanceLines(card.glanceParts, width: inner, measure: small)
+            .prefix(glanceLineCount(height: size.height))
+        guard lines.isEmpty, let words = card.stateWords else { return GlanceText(name: name, state: nil, lines: Array(lines)) }
+        let row = max(inner - 7 - 6 - 6, 0)
+        let parts = words.components(separatedBy: " · ")
+        let whole = textWidth(name, size: 13, weight: .semibold)
+        var state = FarCastSheet.cut(parts[0], width: row, measure: small)
+        for part in parts.dropFirst() {
+            let longer = state + " · " + part
+            guard small(longer) + whole <= row else { break }
+            state = longer
+        }
+        let room = max(row - small(state), 0)
+        return GlanceText(name: FarCastSheet.cut(name, width: room) { textWidth($0, size: 13, weight: .semibold) }, state: state, lines: [])
+    }
+
+    /// A glance's line's height: the system font's at 11 points, rounded
+    /// up to a point.
+    static let glanceLineHeight: CGFloat = {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: 11)
+        return (font.ascender - font.descender + font.leading).rounded(.up)
+        #else
+        return UIFont.systemFont(ofSize: 11).lineHeight.rounded(.up)
+        #endif
+    }()
+
+    /// Whether a card has its name on it (`MarkerName`): a marker at least
+    /// 30 points wide and `markerNameHeight` tall.
+    static func named(_ card: CGRect, level: PanelLevel?) -> Bool {
+        level == .marker && card.width >= 30 && card.height >= markerNameHeight
+    }
+
+    /// A marker's name's height, its ink's: the system font's at 10 points,
+    /// medium, from its capitals' tops to its descenders' feet, rounded up
+    /// to a point.
+    static let markerNameHeight: CGFloat = {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        #else
+        let font = UIFont.systemFont(ofSize: 10, weight: .medium)
+        #endif
+        return (font.capHeight - font.descender).rounded(.up)
+    }()
 
     /// The card a pointer at `point` is over, on screen, of the cards
     /// `drawn` (§4.7): the one whose lines it lifts. It is read from where
     /// the pointer and the cards are, not from a view's hover, so a zoom or
     /// a pan under a still pointer reads it again. Top first, as the sheet
-    /// takes a tap: the title row, which lies over the top row's markers
-    /// far out, is no card; a marker's name (`nameTapArea`), drawn after
-    /// every card, is its card's, over the next row's marker; then a card:
-    /// a marker by its rect, a glance or a full card by its rounded shape.
-    /// Nil on bare ground, off the sheet, and with no point.
+    /// takes a tap: the title row is no card, and at marker level lies over
+    /// none; then a card: a marker by its rect, its name on it taking no
+    /// tap, a glance or a full card by its rounded shape. Nil on bare
+    /// ground, off the sheet, and with no point.
     static func hovered(at point: CGPoint?, layout: Layout, drawn: Set<SystemRole>) -> SystemRole? {
         guard let point, !layout.title.contains(point) else { return nil }
         // The last drawn lies on top.
         let roles = FarCastSheet.order.reversed().filter { drawn.contains($0) }
-        let name = roles.first { role in
-            guard let card = layout.cards[role] else { return false }
-            return named(card, level: layout.levels[role]) && nameTapArea(marker: card).contains(point)
-        }
-        if let name { return name }
         return roles.first { role in
             guard let card = layout.cards[role], let level = layout.levels[role] else { return false }
             switch level {
@@ -747,9 +891,30 @@ struct FarCastSheetLayer: View {
         }
     }
 
+    /// The ground and the tail as a shape, for the glass (`ground`), its
+    /// coordinates the screen's: it is drawn in a view that fills the
+    /// viewport. Inset, as the glass may inset it for its edge, the rect and
+    /// its corners shrink, and the tail stays where it is.
+    nonisolated struct GroundShape: InsettableShape {
+        let rect: CGRect
+        let radius: CGFloat
+        let tail: FarCastSheet.Tail?
+        var inset: CGFloat = 0
+
+        func path(in _: CGRect) -> Path {
+            FarCastSheetLayer.ground(rect.insetBy(dx: inset, dy: inset), radius: max(radius - inset, 0), tail: tail)
+        }
+
+        func inset(by amount: CGFloat) -> GroundShape {
+            var shape = self
+            shape.inset += amount
+            return shape
+        }
+    }
+
     /// The ground and the tail as one path, so the fill and the outline run
     /// round both: a rounded rect, the tail spliced into its top edge.
-    static func ground(_ rect: CGRect, radius: CGFloat, tail: FarCastSheet.Tail?) -> Path {
+    nonisolated static func ground(_ rect: CGRect, radius: CGFloat, tail: FarCastSheet.Tail?) -> Path {
         let r = max(min(radius, rect.width / 2, rect.height / 2), 0)
         var path = Path()
         path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
@@ -841,13 +1006,6 @@ struct FarCastSheetLayer: View {
         return (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
     }
 
-    /// Where a tap or a pointer on a marker's name counts as on its card,
-    /// on screen: the marker's width, 16 points from its foot down, which
-    /// holds the name and the gap to the next row (the mockup's).
-    static func nameTapArea(marker: CGRect) -> CGRect {
-        CGRect(x: marker.minX, y: marker.maxY, width: marker.width, height: 16)
-    }
-
     /// Where views are placed: the viewport grown by 60 points.
     static func screen(_ viewport: CGSize) -> CGRect {
         CGRect(origin: .zero, size: viewport).insetBy(dx: -60, dy: -60)
@@ -924,22 +1082,42 @@ struct FarCastSheetLayer: View {
         let words = Self.titleWords(glance: glance, instance: instance, source: model.world.source, name: sheet.instance)
         return ZStack(alignment: .topLeading) {
             // A focused panel's shadow, cut at the sheet's top, as the
-            // mockup's is, so its own header row above it is never darkened.
+            // mockup's is, so its own header row above it is never darkened,
+            // and drawn only outside the ground, so none of it shows through
+            // the glass.
             Self.ground(layout.ground, radius: layout.radius, tail: nil)
                 .fill(palette.panel)
                 .shadow(color: .black.opacity(0.5), radius: 24, y: 6)
                 .mask(alignment: .topLeading) {
-                    Rectangle()
-                        .frame(width: viewport.width + 200, height: max(viewport.height - layout.ground.minY + 100, 0))
-                        .offset(x: -100, y: layout.ground.minY)
+                    Path { path in
+                        path.addRect(CGRect(
+                            x: -100, y: layout.ground.minY, width: viewport.width + 200,
+                            height: max(viewport.height - layout.ground.minY + 100, 0)
+                        ))
+                        path.addPath(Self.ground(layout.ground, radius: layout.radius, tail: nil))
+                    }
+                    .fill(style: FillStyle(eoFill: true))
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            // The ground and the tail: the HUD's glass, tinted lightly with
+            // the panel's colour so the title row reads over a light
+            // wallpaper or a web page, and an outline. Lightly: on the
+            // iPhone 17 Pro simulator (iOS 26.0) a tint of 0.35 drew the
+            // glass all but opaque, with nothing of the map seen under it;
+            // at 0.15 the instance's wall, its foot and the lines show
+            // through, as they do untinted.
+            Color.clear
+                .hudGlass(tint: palette.panel.opacity(0.15), in: GroundShape(rect: layout.ground, radius: layout.radius, tail: layout.tail))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            ground
+                .stroke(palette.systemGroupStroke, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             // The ground and the tail take a tap, and do nothing with it, so
             // nothing under them does.
-            ground
-                .fill(palette.panel)
-                .overlay { ground.stroke(palette.systemGroupStroke, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round)) }
+            Color.clear
                 .contentShape(ground)
                 .onTapGesture {}
                 .accessibilityHidden(true)
@@ -951,15 +1129,14 @@ struct FarCastSheetLayer: View {
                     )
                 }
             }
-            // The markers' names, after every card, so none lies under the
-            // row below, and a tap on one goes to its card, not to the
-            // marker under it. Only under a marker that is drawn, so no name
-            // stands, or takes a tap, where a component has no card.
+            // The markers' names, each on its own marker, after every card.
+            // Only on a marker that is drawn, so no name stands where a
+            // component has no card.
             ForEach(FarCastSheet.order, id: \.self) { role in
                 if let rect = layout.cards[role], Self.named(rect, level: layout.levels[role]), rect.intersects(screen),
                    model.farcastCards[role] != nil {
                     MarkerName(
-                        model: model, role: role, marker: rect,
+                        role: role, marker: rect,
                         width: FarCastSheet.markerNameWidth(cardWidth: rect.width, scale: camera.scale)
                     )
                 }
@@ -986,8 +1163,11 @@ struct FarCastSheetLayer: View {
         .accessibilitySortPriority(1)
     }
 
-    /// The title row (§14.5), a group header's: on its own ground, clipped
-    /// to the sheet's top corners. A tap frames the sheet.
+    /// The title row (§14.5), a group header's: on the glass in the sheet's
+    /// title band, and on its own ground below it, where at glance level it
+    /// grows down over the first card's top padding; clipped to the sheet's
+    /// top corners. At marker level it is the band alone and draws no words
+    /// (`Layout.titleWords`). A tap frames the sheet.
     private func titleRow(_ sheet: FarCastSheet, layout: Layout, glance: SystemGlance?, instance: Instance?) -> some View {
         let size = layout.titleSize, small = size * 0.72
         let said = glance?.say(chipSays: [])
@@ -1005,8 +1185,11 @@ struct FarCastSheetLayer: View {
         }
         .lineLimit(1)
         .padding(.horizontal, layout.titlePadding)
+        .opacity(layout.titleWords ? 1 : 0)
         .frame(width: layout.title.width, height: layout.title.height, alignment: .leading)
-        .background(palette.panel)
+        .background(alignment: .bottom) {
+            palette.panel.frame(height: max(layout.title.maxY - max(layout.titleBandFoot, layout.title.minY), 0))
+        }
         .contentShape(Rectangle())
         .onTapGesture { model.fly(to: .farcast(sheet.instance)) }
         return VStack(spacing: 0) {
@@ -1088,8 +1271,10 @@ struct FarCastSheetLayer: View {
 
 /// One card on FarCast's sheet, at its level (§14.3), as an app panel at
 /// that level: a marker, filled in its state's colour; a glance, its name
-/// and its headline's two lines; or the full card (`FarCastCardFull`),
-/// whose links go where they name. A pointer over it lifts its lines, as
+/// and as many of its headline's two lines as fit, or its state beside its
+/// name (`FarCastSheetLayer.glanceText`); or the full card
+/// (`FarCastCardFull`), its title bar and its page, whose links go where
+/// they name. A pointer over it lifts its lines, as
 /// the sheet layer reads it (`FarCastSheetLayer.hovered`): the card has no
 /// hover of its own, since a level's view that goes or comes under a still
 /// pointer is told nothing. Its context menu gives "Copy" and "Show <name>"
@@ -1184,9 +1369,12 @@ private struct FarCastCardOnSheet: View {
         RoundedRectangle(cornerRadius: FarCastSheetLayer.cardRadius(scale: scale), style: .continuous)
     }
 
+    /// A marker, filled in its state's colour as an app's is, over the
+    /// panel's colour, so it is as opaque on the glass as a card is.
     private var marker: some View {
         RoundedRectangle(cornerRadius: 3, style: .continuous)
             .fill(palette.state(card.state).opacity(card.state.isDormant ? 0.35 : 0.8))
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .strokeBorder(borderColor, style: StrokeStyle(lineWidth: border.width, dash: dash))
@@ -1196,44 +1384,45 @@ private struct FarCastCardOnSheet: View {
     }
 
     private var glanceCard: some View {
-        let lines = FarCastSheet.glanceLines(card.glanceParts, width: max(rect.width - 20, 1)) {
-            FarCastSheetLayer.textWidth($0, size: 11)
-        }
+        let text = FarCastSheetLayer.glanceText(card, size: rect.size)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Circle().fill(palette.state(card.state)).frame(width: 7, height: 7)
-                Text(verbatim: SystemGlance.name(card.role))
+                Text(verbatim: text.name)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.text)
+                if let state = text.state {
+                    Text(verbatim: state)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.tone(card.glanceTone))
+                }
             }
             .frame(height: 20)
-            ForEach(lines.indices, id: \.self) { i in
-                Text(verbatim: lines[i])
+            ForEach(text.lines.indices, id: \.self) { i in
+                Text(verbatim: text.lines[i])
                     .font(.system(size: 11))
                     .foregroundStyle(palette.tone(card.glanceTone))
             }
             Spacer(minLength: 0)
         }
         .lineLimit(1)
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, FarCastSheetLayer.glancePadding(height: rect.height))
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .background(palette.panelBar, in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: border.width, dash: dash)))
         .opacity(card.state.isDormant ? 0.75 : 1)
+        // Faded over the panel's colour, so it is opaque on the glass.
+        .background(palette.panel, in: shape)
         .contentShape(shape)
         .onTapGesture { model.frameCard(card.role) }
     }
 
     @ViewBuilder
     private var full: some View {
-        let unit = FarCastSheet.unitsPerPoint * scale
         if let app = model.index.apps[card.appID], let component = glance?.component(card.role) {
-            FarCastCardFull(
-                summary: SystemSummary(app: app, model: model, palette: palette), component: component,
-                size: rect.size, unit: unit, reference: model.cardReference(card.role) ?? rect.height / unit,
-                roleBeside: card.roleBeside
-            )
+            FarCastCardFull(summary: SystemSummary(app: app, model: model, palette: palette), component: component, size: rect.size, scale: scale)
             .background(palette.panelBar, in: shape)
             .clipShape(shape)
             .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: border.width, dash: dash)))
@@ -1247,19 +1436,18 @@ private struct FarCastCardOnSheet: View {
     }
 }
 
-/// A marker's name on FarCast's sheet (§14.3): 10 points, under the
-/// marker, its foot 14 points below the marker's, cut to its column's pitch
-/// so two never meet, on the panel's halo, so it reads where it lies over
-/// the next row's marker. Not a map name: nothing is drawn over the sheet.
+/// A marker's name on FarCast's sheet (§14.3): 10 points, its ink centred
+/// on its own marker, cut to the sheet's width
+/// (`FarCastSheet.markerNameWidth`), on the panel's halo, so it reads over
+/// the marker's colour. Only on a marker as tall as its ink
+/// (`FarCastSheetLayer.named`), so it lies over no other card: the cards
+/// are 60 units apart, too little at marker level for a name under its
+/// marker, as an app's is, which would lie over the next card's marker.
+/// Not a map name: nothing is drawn over the sheet.
 ///
-/// The name is part of its card, as the mockup's is: a tap in the marker's
-/// width and 16 points under it (`FarCastSheetLayer.nameTapArea`) frames
-/// the card, and a pointer there lifts its lines (`FarCastSheetLayer.hovered`,
-/// which the layer reads; the name has no hover of its own). Drawn after
-/// every card, it takes that tap, and that pointer, over the next row's
-/// marker.
+/// It takes no tap: one there is on its marker, which frames the card, and
+/// a pointer there is over its marker (`FarCastSheetLayer.hovered`).
 private struct MarkerName: View {
-    let model: WorldModel
     let role: SystemRole
     /// The marker, on screen.
     let marker: CGRect
@@ -1274,30 +1462,34 @@ private struct MarkerName: View {
         CGSize(width: 1.06, height: 1.06), CGSize(width: 1.06, height: -1.06), CGSize(width: -1.06, height: 1.06), CGSize(width: -1.06, height: -1.06),
     ]
 
+    /// How far the name's line is raised from the marker's middle so its
+    /// ink, capitals to descenders, is centred there: half its ascender
+    /// over its capitals.
+    static let raise: CGFloat = {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        #else
+        let font = UIFont.systemFont(ofSize: 10, weight: .medium)
+        #endif
+        return (font.ascender - font.capHeight) / 2
+    }()
+
     var body: some View {
         let label = Text(verbatim: SystemGlance.name(role))
             .font(.system(size: 10, weight: .medium))
             .lineLimit(1)
             .truncationMode(.tail)
-        let area = FarCastSheetLayer.nameTapArea(marker: marker)
-        Group {
-            ZStack {
-                ForEach(Self.halo.indices, id: \.self) { i in
-                    label
-                        .foregroundStyle(palette.panel.opacity(0.8))
-                        .offset(Self.halo[i])
-                }
-                label.foregroundStyle(palette.text)
+        ZStack {
+            ForEach(Self.halo.indices, id: \.self) { i in
+                label
+                    .foregroundStyle(palette.panel.opacity(0.8))
+                    .offset(Self.halo[i])
             }
-            .frame(width: max(width, 1), height: 40, alignment: .bottom)
-            .position(x: marker.midX, y: marker.maxY + 14 - 20)
-            .allowsHitTesting(false)
-            Color.clear
-                .frame(width: area.width, height: area.height)
-                .contentShape(Rectangle())
-                .onTapGesture { model.frameCard(role) }
-                .position(x: area.midX, y: area.midY)
+            label.foregroundStyle(palette.text)
         }
+        .frame(width: max(width, 1), height: 40)
+        .position(x: marker.midX, y: marker.midY - Self.raise)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }

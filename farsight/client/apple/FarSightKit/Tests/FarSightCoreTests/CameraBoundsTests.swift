@@ -198,10 +198,10 @@ struct CameraBoundsTests {
 
     @Test("with a FarCast sheet over an instance, the sheet and every card are framed inside the reach on every screen with room for them, and borealis's Shrike card lies outside the world's bounds")
     func sheetFittedInReach() throws {
-        // The fixture's reference heights, as the mockup measured them.
+        // The cards' page heights of `FarCastSheetTests`.
         let heights: [String: [SystemRole: CGFloat]] = [
-            "atlas": [.kernel: 386, .storage: 335, .boundary: 271, .monitor: 181],
-            "borealis": [.kernel: 407, .storage: 375, .boundary: 271, .monitor: 181],
+            "atlas": FarCastSheetTests.atlas,
+            "borealis": FarCastSheetTests.borealis,
         ]
         for (instance, reference) in heights.sorted(by: { $0.key < $1.key }) {
             let territory = try #require(geometry.territories[instance]?.frame)
@@ -226,7 +226,7 @@ struct CameraBoundsTests {
             if instance == "borealis" {
                 let shrike = try #require(sheet.cards[.monitor])
                 #expect(shrike.minY > geometry.bounds.maxY)
-                #expect(sheet.frame.maxY - territory.maxY == 1660)
+                #expect(sheet.frame.maxY - territory.maxY == 548)
             }
         }
     }

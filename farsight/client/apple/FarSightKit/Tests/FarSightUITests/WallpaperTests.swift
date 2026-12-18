@@ -28,8 +28,10 @@ import FarSightFixtures
 ///   alert, and an app's state colour on its card;
 /// - the text on a panel: in what the instance chip's disclosure opens, and
 ///   an app's cost and pill on its glance card;
-/// - the text on a FarCast card, on its panel bar, its state pill included,
-///   and on the sheet's title row, on its panel;
+/// - the text on a FarCast card, on its panel bar, its pill's words
+///   included, against the bar, not the pill's or an alert banner's tint;
+///   and the sheet's title row where it lies on its own ground, on its
+///   panel;
 /// - the FarCast button's glyphs on its chip, its chevron and its gear, at
 ///   3:1, as a glyph.
 /// So the contract is checked against every colour under the cap and every
@@ -48,7 +50,9 @@ import FarSightFixtures
 /// - the expected part of the spending bar, lighter than the confirmed part
 ///   on purpose (`Theme.expectedShare`), whose figure is also written out;
 /// - the HUD's Liquid Glass, which adapts to what is under it and was
-///   checked by eye on the iPad simulator, not here;
+///   checked by eye on the iPad simulator, not here, and FarCast's menu's
+///   ground, the same glass tinted dark, with the sheet's title row on it
+///   in the title band, not yet checked by eye;
 /// - the casing itself, against the wallpaper: it is what a line is held
 ///   against, and it is no brighter than the ground.
 @Suite("The wallpaper")
@@ -722,10 +726,11 @@ struct WallpaperTests {
             ("operator device", palette.focus), ("keeper device", palette.keeper), ("unhealthy device", palette.warning),
             ("warning alert", palette.severity(.warning)), ("critical alert", palette.severity(.critical)),
         ] + devices + AppState.allCases.map { ("app \($0.label)", palette.state($0)) }
-        // Text on a panel: the sheet's title row, its phrase in its
-        // severity's colour; what the instance chip's disclosure opens, what
-        // the read could not say in the warning colour; and an app's cost
-        // and pill on its glance card, "would be live" in focus blue.
+        // Text on a panel: the sheet's title row where it lies on its own
+        // ground, its phrase in its severity's colour; what the instance
+        // chip's disclosure opens, what the read could not say in the
+        // warning colour; and an app's cost and pill on its glance card,
+        // "would be live" in focus blue.
         let panelText: [(String, Color)] = [
             ("text", palette.text), ("secondary text", palette.secondaryText), ("problem", palette.warning),
             ("would be live", palette.focus), ("critical", palette.critical), ("observed", palette.observed), ("declared", palette.declared),
@@ -735,14 +740,17 @@ struct WallpaperTests {
         let titleBar: [(String, Color)] = [
             ("text", palette.text), ("secondary text", palette.secondaryText), ("money", palette.money),
         ]
-        // A FarCast card, on its panel bar: its name and notes, its role,
-        // where line and state and version line, its problems, alerts and
-        // figures in their tones, its links, its spending level, and its
-        // state pill's words in the state's colour.
+        // A FarCast card, on its panel bar: its name, notes and headline;
+        // its role, its title bar's state, its where line, its figures'
+        // labels and its state and version line in the secondary colour
+        // (the tertiary one falls to 4.25:1 here); its problems, alerts and
+        // figures in their tones, its links, its spending level and its
+        // pill's words in its problem's tone; and a glance's line in its
+        // worst problem's colour, the stopped one too.
         let cardText: [(String, Color)] = [
-            ("text", palette.text), ("secondary text", palette.secondaryText), ("warning", palette.warning),
-            ("critical", palette.critical), ("observed", palette.observed), ("declared", palette.declared),
-            ("refused", palette.denied), ("storage", palette.storage), ("a link", palette.focus),
+            ("text", palette.text), ("secondary text", palette.secondaryText),
+            ("warning", palette.warning), ("critical", palette.critical), ("observed", palette.observed),
+            ("declared", palette.declared), ("refused", palette.denied), ("storage", palette.storage), ("a link", palette.focus),
             ("stopped and not deployed", palette.state(.stopped)), ("starting", palette.state(.starting)),
             ("state not read", palette.state(.unknown)),
         ] + levels
