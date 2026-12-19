@@ -167,6 +167,11 @@ func TestTheWritersAndThePlansRefusalsNameNoCertificateRouteEmail(t *testing.T) 
 						Prefix: "us-central1-docker.pkg.dev/proj-test1/farcast-" + writeName}
 				}
 				fx := m3b8dInstance(t, p, m3b8dCertificate)
+				if p.fakes != nil && p.fakes.provider != nil {
+					// Its pull granted to the node account the record names
+					// (ADR 0024 M3b.14).
+					grantsPullOf(t, p.fakes.provider, fx.dir, writeName)
+				}
 				if row.command == "reader grant" {
 					m3b11cProbeStorage(t, fx.dir, writeName)
 				}

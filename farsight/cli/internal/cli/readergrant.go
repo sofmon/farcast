@@ -244,11 +244,11 @@ blocked, and its --confirm refuses.
 
 The RBAC is applied in-process, with server-side apply, as the instance's
 writer, on the route its record names: on fallback 3 the installer's key in
-credentials.yaml (the key 'farcast install --credentials' stored); on the
-certificate route this machine's writer certificate, an mTLS exchange at
-Google's STS and then generateAccessToken as the writer's account. The
-writer opens only after consent, and opening it on the certificate route may
-renew its leaf on this machine.`)
+credentials.yaml (the Google-made key 'farcast install --google-made-key'
+stored); on the certificate route this machine's writer certificate, an mTLS
+exchange at Google's STS and then generateAccessToken as the writer's
+account. The writer opens only after consent, and opening it on the
+certificate route may renew its leaf on this machine.`)
 }
 
 func (c *readerGrantCommand) SetFlags(fs *flag.FlagSet) {

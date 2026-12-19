@@ -31,12 +31,12 @@ const farcastModule = "github.com/sofmon/farcast"
 // setupblock's one importer, which renders public bytes (role IDs, anchors'
 // certificates, the trust store, the condition and the mapping) and opens no
 // key; since M3b.13 release (cli/release.go) imports setupblock, for its
-// teardown block, and install does from M3b.14. M3b.6 added cli's enrolment
-// verification, which takes the identities its caller opened, reads their
-// leaves, signers, anchors and IDs, and checks provider answers
-// (CheckNamedProvider); it opens no key and calls no watched function, and
-// no command calls it until M3b.14. Through it farcast links devicekey from
-// M3b.6. M3b.7 added cli's role opener, cli/identity.go, which every cluster
+// teardown block, and since M3b.14 install's setup glue does. M3b.6 added
+// cli's enrolment verification, which takes the identities its caller
+// opened, reads their leaves, signers, anchors and IDs, and checks provider
+// answers (CheckNamedProvider); it opens no key and calls no watched
+// function, and install calls it since M3b.14. Through it farcast links
+// devicekey from M3b.6. M3b.7 added cli's role opener, cli/identity.go, which every cluster
 // read and plan read on the certificate route goes through: it opens the
 // identity store (Open), stats the reader's role (RoleState(Reader)) and
 // opens the reader's keys for a read (OpenForRead), and named no watched
@@ -49,11 +49,29 @@ const farcastModule = "github.com/sofmon/farcast"
 // after every cloud delete, goes through the same opener, identityOpener
 // with purposeErase, which opens the store with OpenForRemoval (a check that
 // the directory is a real one, opening no file) and calls Erase; both are
-// unwatched (custodyUnwatched), so custodyCallers is unchanged. Every file
-// added here is reviewed under ADR 0024's custody rules.
+// unwatched (custodyUnwatched), so custodyCallers is unchanged. M3b.14 added
+// install's setup glue, cli/installsetup.go, which draws a pending install's
+// IDs (NewObjectID), opens its pending store by a stat (Open) or for a
+// removal (OpenForRemovalIn, through the root on the pending entry the
+// abandon opened, unwatched as OpenForRemoval is), and reads anchors'
+// certificates alone
+// (CurrentCertificates, and AnchorToRemove for an abandon's teardown before
+// its erase); it opens no key and names no watched function, and install's
+// --abandon (cli/installabandon.go, which imports no devicekey) erases the
+// store it opened for a removal (Erase). M3b.14 added install itself,
+// cli/install.go, which makes a pending install's keys (Enrol, through its
+// package-level seam), opens both roles' enrolling keys for a resumed
+// verification (OpenForEnrolment, at one site per role, listed in
+// custodyCallers), opens the verified reader's for a read (OpenForRead),
+// closes the enrolment windows (EnrolmentVerified) and reads the anchors'
+// certificates (CurrentCertificates); the writer's keys it opens after the
+// cost question only through identity.go's openRole. Every file added here
+// is reviewed under ADR 0024's custody rules.
 var custodyImporters = []string{
 	"farsight/cli/internal/cli/enrolverify.go",
 	"farsight/cli/internal/cli/identity.go",
+	"farsight/cli/internal/cli/install.go",
+	"farsight/cli/internal/cli/installsetup.go",
 	"farsight/cli/internal/setupblock/input.go",
 }
 
@@ -65,10 +83,18 @@ var custodyImporters = []string{
 // cli's writerConsent, the one place a command's answer (--confirm once its
 // plan matched, a terminal's yes, --yes) becomes the writer's consent, and
 // cli's certificateWriterCredential, which opens the writer's keys with
-// that consent, only after openRole refused a zero one.
+// that consent, only after openRole refused a zero one. M3b.14 added
+// install's three: Enrol, named by install.go's package-level seam
+// enrolDevice, which makes a pending install's keys; and OpenForEnrolment
+// for each role, in openPendingEnrolment, a verification resumed in a later
+// process (--coordinates), which devicekey opens only while each role's
+// enrolment window is open.
 var custodyCallers = map[string][]string{
-	"GiveConsent":  {"farsight/cli/internal/cli/identity.go:writerConsent"},
-	"OpenForWrite": {"farsight/cli/internal/cli/identity.go:certificateWriterCredential"},
+	"Enrol":                    {"farsight/cli/internal/cli/install.go:package level"},
+	"GiveConsent":              {"farsight/cli/internal/cli/identity.go:writerConsent"},
+	"OpenForEnrolment(Reader)": {"farsight/cli/internal/cli/install.go:openPendingEnrolment"},
+	"OpenForEnrolment(Writer)": {"farsight/cli/internal/cli/install.go:openPendingEnrolment"},
+	"OpenForWrite":             {"farsight/cli/internal/cli/identity.go:certificateWriterCredential"},
 }
 
 // custodyPackageFuncs are the watched package-level functions, found through
@@ -106,6 +132,7 @@ var custodyUnwatched = map[string]string{
 	"Certificates":        "reads certificates, never a key",
 	"CurrentCertificates": "reads certificates, never a key",
 	"StagedCertificates":  "reads certificates, never a key",
+	"AnchorToRemove":      "reads certificates, never a key",
 	"RemoveRole":          "opens no file; it removes keys",
 	"Erase":               "opens no file; it removes keys",
 	"DiscardStaged":       "opens no file; it removes staged keys Google does not trust",
@@ -113,6 +140,7 @@ var custodyUnwatched = map[string]string{
 	// Package functions.
 	"Open":                "stats only",
 	"OpenForRemoval":      "checks the directory is a real one; opens no file",
+	"OpenForRemovalIn":    "checks the directory is a real one, through its caller's root; opens no file",
 	"NewRoleID":           "draws an ID; no key",
 	"ParseRoleID":         "parses text; no key",
 	"NewObjectID":         "draws an ID; no key",
@@ -420,10 +448,10 @@ func thisModule(t *testing.T) string {
 // TestNothingShippedImportsDevicekey: no non-test file outside devicekey
 // imports it, but those custodyImporters lists (none in M3a; setupblock's one
 // from M3b.5, which release wires since M3b.13; cli's enrolment verification
-// from M3b.6, which no command calls yet; cli's role opener from M3b.7, the
-// writer's consent and opener among it from M3b.8, and release's erase,
-// through OpenForRemoval and Erase, from M3b.13). The files are parsed for
-// their imports only.
+// from M3b.6; cli's role opener from M3b.7, the writer's consent and opener
+// among it from M3b.8, and release's erase, through OpenForRemoval and
+// Erase, from M3b.13; and install and its setup glue since M3b.14). The
+// files are parsed for their imports only.
 func TestNothingShippedImportsDevicekey(t *testing.T) {
 	root := thisModule(t)
 	files, err := shippedGoFiles(root)
@@ -587,6 +615,7 @@ func TestEveryExportedFunctionIsClassified(t *testing.T) {
 	src := "package devicekey\n\ntype Store struct{}\n\ntype Certs struct{}\n\n" +
 		"func Enrol() {}\n\nfunc NewOpener() {}\n\nfunc helper() {}\n\n" +
 		"func (s *Store) OpenForRead() {}\n\nfunc (s *Store) OpenForWrite() {}\n\nfunc (s *Store) OpenWriterKey() {}\n\n" +
+		"func (s *Store) AnchorToRemove() {}\n\n" +
 		"func (s Store) Peek() {}\n\nfunc (s *Store) open() {}\n\nfunc (c Certs) Leak() {}\n"
 	for name, body := range map[string]string{"a.go": src, "a_test.go": "package devicekey\n\nfunc (s *Store) TestOnly() {}\n"} {
 		if err := os.WriteFile(filepath.Join(made, name), []byte(body), 0o600); err != nil {
@@ -600,7 +629,7 @@ func TestEveryExportedFunctionIsClassified(t *testing.T) {
 	if want := []string{"Enrol", "NewOpener"}; !slices.Equal(sortedSet(gotFuncs), want) {
 		t.Errorf("exportedAPI's functions %v, want %v", gotFuncs, want)
 	}
-	if want := []string{"OpenForRead", "OpenForWrite", "OpenWriterKey", "Peek"}; !slices.Equal(sortedSet(gotMethods), want) {
+	if want := []string{"AnchorToRemove", "OpenForRead", "OpenForWrite", "OpenWriterKey", "Peek"}; !slices.Equal(sortedSet(gotMethods), want) {
 		t.Errorf("exportedAPI's methods %v, want %v", gotMethods, want)
 	}
 	problems := strings.Join(unclassified(gotFuncs, gotMethods), "\n")
@@ -609,7 +638,9 @@ func TestEveryExportedFunctionIsClassified(t *testing.T) {
 			t.Errorf("the classifier let the new %s through: %q", name, problems)
 		}
 	}
-	for _, name := range []string{"Enrol", "OpenForRead", "OpenForWrite"} {
+	// AnchorToRemove (ADR 0024 M3b.14) is classified as unwatched: it reads
+	// an anchor's certificate, never a key.
+	for _, name := range []string{"Enrol", "OpenForRead", "OpenForWrite", "AnchorToRemove"} {
 		if strings.Contains(problems, " "+name+":") {
 			t.Errorf("the classifier refused %s, which is classified: %q", name, problems)
 		}

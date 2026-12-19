@@ -601,8 +601,9 @@ func embeddedNeedsRegistry(err error) error {
 //
 // The registry the ensure answered is checked before it is recorded
 // (answeredAsAsked): one that is not the registry the ensure asked for, in
-// its location, under its name, or whose prefix is not an image path a push
-// can name, is refused, kind internal, nothing recorded, in
+// its location, under its name, with its pull granted to the node account
+// it asked for (since ADR 0024 M3b.14), or whose prefix is not an image path
+// a push can name, is refused, kind internal, nothing recorded, in
 // msgRegistryAnswered's words, which name what was asked and nothing of the
 // answer. Every caller refuses before its first push, with what its own
 // wrap says was not pushed or deployed.
@@ -671,7 +672,10 @@ const registryNamePrefix = "farcast-"
 // answeredAsAsked reports whether reg, the registry an ensure of spec
 // answered, is the one spec asked for: named for the instance (spec.Name,
 // or it under registryNamePrefix); in spec.Location, where spec names one;
-// and under a prefix that is an image path a push can name: not empty, not
+// with its pull granted to spec's node account, "serviceAccount:" and its
+// email, where spec names one (ADR 0024 M3b.14), so the puller
+// recordRegistry records is the account the ensure asked to grant; and
+// under a prefix that is an image path a push can name: not empty, not
 // ending in "/", with no "//", and with prefix+"/x" an image reference that
 // names a registry host and reads back as itself (oci.ParseReference).
 func answeredAsAsked(spec planck.RegistrySpec, reg *planck.Registry) bool {
@@ -681,6 +685,8 @@ func answeredAsAsked(spec planck.RegistrySpec, reg *planck.Registry) bool {
 	case reg.Ref.Name != spec.Name && reg.Ref.Name != registryNamePrefix+spec.Name:
 		return false
 	case spec.Location != "" && reg.Ref.Location != spec.Location:
+		return false
+	case spec.NodeServiceAccount != "" && reg.Puller != "serviceAccount:"+spec.NodeServiceAccount:
 		return false
 	case reg.Prefix == "" || strings.HasSuffix(reg.Prefix, "/") || strings.Contains(reg.Prefix, "//"):
 		return false

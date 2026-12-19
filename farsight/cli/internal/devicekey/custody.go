@@ -152,10 +152,11 @@ const (
 	// applied and read the fetch Job and computed the deploy plan, before
 	// any deploy write; and --embedded's skew refusal comes after the plan's
 	// reads (the writer's, under --yes), before anything is pushed or
-	// written. "--yes never selects fallback 3" is
-	// read as install's choice of route (M3b.14): opening a writer the record
-	// already names on fallback 3 under --yes widens nothing. On the Mac at
-	// M5 the broker admits --confirm alone, which Confirmed tells apart.
+	// written. "--yes never selects fallback 3" is install's choice of
+	// route: install refuses --google-made-key under --yes (ADR 0024
+	// M3b.14), and opening a writer the record already names on fallback 3
+	// under --yes widens nothing. On the Mac at M5 the broker admits
+	// --confirm alone, which Confirmed tells apart.
 	ConsentYes ConsentKind = 3
 )
 
@@ -448,7 +449,9 @@ func (s *Store) OpenForWrite(c Consent, rnd io.Reader, now time.Time) (Identity,
 // writer's keys open only after a consent (OpenForWrite), and enrolling the
 // writer again is a new AddRole, which refuses a writer already there.
 //
-// Only a resumed `install --coordinates` and `device add` may call it.
+// Only a resumed `install --coordinates` (cli's openPendingEnrolment, since
+// ADR 0024 M3b.14; a fresh install verifies with the identities Enrol
+// returned) and `device add`, from M3b.16, may call it.
 // TestCustodyCallSitesAreReviewed watches each site, keyed by its role: a
 // site whose role the scan cannot read as devicekey.Reader is the writer's.
 // OpenForEnrolment(Reader) never opens a file under writer/ or reader.next/;

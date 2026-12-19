@@ -221,7 +221,8 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	}
 	// An install whose hand-off stopped after its record was written is
 	// refused before anything is opened, read or sent (ADR 0024 M3b.13, G4):
-	// its resume is install's, from M3b.14.
+	// its resume is install's, 'farcast install --coordinates', which runs
+	// config's ResumeAdoption (ADR 0024 M3b.14).
 	if err := handOffUnfinished(env.ConfigDir, name, meta); err != nil {
 		return err
 	}
@@ -678,7 +679,7 @@ func localWords(err error) string {
 // No clause quotes anything the entry holds.
 const (
 	msgPendingInstallHere = "a pending install of it is on this machine: 'farcast install --name %s --coordinates <line>' resumes it " +
-		"and 'farcast install --name %s --abandon' removes it, from M3b.14"
+		"and 'farcast install --name %s --abandon' removes it"
 	msgPendingDeviceAddHere = "a pending device add of it is on this machine: 'farcast device add %s' resumes it " +
 		"and 'farcast device add %s --abandon' removes it, from M3b.16"
 	msgPendingEntryHere = "a pending entry of it is on this machine, which 'farcast instances' lists"
@@ -687,13 +688,19 @@ const (
 // The refusals of a record whose install's hand-off did not finish (ADR
 // 0024 M3b.13, G4), before anything is opened, read or sent, kind internal:
 // a pending install beside it, and an entry that cannot be read beside a
-// record at provisioning, which only an install's hand-off leaves.
+// record at provisioning, which only an install's hand-off leaves. Each
+// names install's resume, which finishes the hand-off (ADR 0024 M3b.14):
+// an entry that holds no pending.yaml beside a record is the hand-off's
+// last step stopped inside RemovePending, which that resume finishes
+// through config's finishRemoval.
 const (
 	msgHandOffInstall = "instance %q's record has a pending install beside it, so its hand-off did not finish; release deleted nothing, " +
 		"and cluster %q, if the install created it, was not deleted: 'farcast install --name %s --coordinates <line>' resumes the install, " +
-		"from M3b.14, and 'farcast release %s' then releases it"
+		"and 'farcast release %s' then releases it"
 	msgHandOffUnreadable = "instance %q's record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off " +
-		"did not finish; release deleted nothing, and cluster %q, if an install created it, was not deleted"
+		"did not finish; release deleted nothing, and cluster %q, if an install created it, was not deleted: " +
+		"where the entry holds no pending.yaml, 'farcast install --name %s --coordinates <line>' finishes the hand-off, " +
+		"and 'farcast release %s' then releases it"
 )
 
 // pendingHere is name's pending entry: ok when there is one, readable when
@@ -753,7 +760,7 @@ func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadat
 	case readable && kind == config.PendingInstall:
 		return fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name)
 	case !readable && meta.Status == config.InstanceProvisioning:
-		return fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster)
+		return fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster, name, name)
 	}
 	return nil
 }
@@ -761,7 +768,8 @@ func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadat
 // msgReleaseUnfinished refuses a command that can create the instance's
 // storage bucket or image registry, or write into its bucket, on a record a
 // release left at status deleting (ADR 0024 M3b.13, fix round 1, D-1, the
-// operator's decision of 2026-12-18): the instance as given, twice. A
+// operator's decision of 2026-12-18), and since ADR 0024 M3b.14's fix round
+// 2 install's cluster on such a record: the instance as given, twice. A
 // release that stopped after its cloud deletes leaves the record marked
 // cloud_deleted, and its finish removes the record with no cloud call, so a
 // bucket or a registry made again before it would be left billing with no
@@ -778,7 +786,10 @@ const msgReleaseUnfinished = "instance %q is being released, so farcast creates 
 // ensureRegistryAs call it again, before anything is opened, on the record
 // they are handed and on the record as it is on disk at the point of
 // creation (fix round 2), so a later caller is refused too, and so is a
-// command whose record a release marked after the command loaded it. A
+// command whose record a release marked after the command loaded it.
+// install's provision does the same before it opens the writer to create
+// the cluster (ADR 0024 M3b.14, fix round 2), and a stopped hand-off's
+// resume calls it on the record it reloads after its cost question. A
 // read or a delete of the instance's bucket is not refused, so its data
 // can still be copied out or removed before the release is finished; and
 // release itself never mints or ensures.

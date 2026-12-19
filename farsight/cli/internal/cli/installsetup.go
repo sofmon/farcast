@@ -1,0 +1,484 @@
+package cli
+
+import (
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sofmon/farcast/datasphere"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
+	"github.com/sofmon/farcast/farsight/cli/internal/setupblock"
+)
+
+// install's setup glue (ADR 0024 M3b.14): the draw of a pending install's
+// IDs, the setup it shows (the Cloud Shell block, the console guide and the
+// anchors), the teardown --abandon prints, and the check of the line, or the
+// bare number, the human gives back. It is the one cli file beside
+// release.go that imports setupblock. It imports devicekey too, and names no
+// watched devicekey function (devicekey/custody_scan_test.go): it draws IDs
+// (NewObjectID), opens a pending store by a stat (Open) or for a removal
+// (OpenForRemovalIn), and reads anchors' certificates alone
+// (CurrentCertificates; AnchorToRemove for an abandon). Rendering is pure:
+// what it renders from pending.yaml and the store's certificates is the same
+// bytes every time, so a re-show is the setup first shown (H4).
+
+// errDrawRepeated is a draw that gave one ID twice, which the pending store
+// refuses: two accounts or two providers sharing an ID. It names no ID.
+var errDrawRepeated = errors.New("cli: the draw of a pending install's IDs gave one ID twice")
+
+// drawInstall draws a pending install's IDs from rnd for route (ADR 0024
+// D7): on the certificate route the pool, both roles' providers, the three
+// accounts and the condition's title; on google_made_key (fallback 3) the
+// three accounts and the title alone, as its setup makes no pool and no
+// provider. A draw's error is returned as it is: devicekey's names no ID.
+func drawInstall(rnd io.Reader, route config.Route) (config.PendingDraw, error) {
+	type slot struct {
+		kind devicekey.ObjectKind
+		to   *string
+	}
+	var d config.PendingDraw
+	var slots []slot
+	if route == config.RouteCertificate {
+		slots = append(slots, slot{devicekey.PoolID, &d.Pool}, slot{devicekey.ProviderID, &d.ReaderProvider}, slot{devicekey.ProviderID, &d.WriterProvider})
+	}
+	slots = append(slots,
+		slot{devicekey.ServiceAccountID, &d.ReaderAccount}, slot{devicekey.ServiceAccountID, &d.WriterAccount},
+		slot{devicekey.ServiceAccountID, &d.NodeAccount}, slot{devicekey.ConditionTitle, &d.ConditionTitle})
+	for _, s := range slots {
+		id, err := devicekey.NewObjectID(s.kind, rnd)
+		if err != nil {
+			return config.PendingDraw{}, err
+		}
+		*s.to = id
+	}
+	if d.ReaderProvider != "" && d.ReaderProvider == d.WriterProvider ||
+		d.ReaderAccount == d.WriterAccount || d.ReaderAccount == d.NodeAccount || d.WriterAccount == d.NodeAccount {
+		return config.PendingDraw{}, errDrawRepeated
+	}
+	return d, nil
+}
+
+// setupInstance is p's coordinates as setupblock renders them: the project,
+// the pool on the certificate route alone, the three accounts, the
+// condition's title, and the prefix every bucket FarCast mints begins with
+// (C28: Q13 stays open, and its farcast- mark is wired).
+func setupInstance(p *config.Pending) setupblock.Instance {
+	inst := setupblock.Instance{Project: p.Project, ReaderAccount: p.Draw.ReaderAccount, WriterAccount: p.Draw.WriterAccount,
+		NodeAccount: p.Draw.NodeAccount, ConditionTitle: p.Draw.ConditionTitle, BucketPrefix: datasphere.BucketNamePrefix}
+	if p.Route == config.RouteCertificate {
+		inst.Pool = p.Draw.Pool
+	}
+	return inst
+}
+
+// setupRole is one of a pending install's roles as its setup and its
+// teardown render it: the role, its role ID and its anchor's DER, all public.
+type setupRole struct {
+	role      devicekey.Role
+	id        devicekey.RoleID
+	anchorDER []byte
+}
+
+// rolesOfIdentities is the roles of the identities Enrol made, in their
+// order (the reader first).
+func rolesOfIdentities(ids []devicekey.Identity) []setupRole {
+	out := make([]setupRole, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, setupRole{role: id.Role(), id: id.ID(), anchorDER: id.AnchorDER()})
+	}
+	return out
+}
+
+// pendingRoles is the roles a pending store holds, the reader first, read
+// through CurrentCertificates, which opens no key: a role the store does
+// not hold is left out, and any other error is returned as it is, for the
+// caller's fixed words (pendingStoreWords).
+func pendingRoles(store *devicekey.Store) ([]setupRole, error) {
+	var out []setupRole
+	for _, r := range []devicekey.Role{devicekey.Reader, devicekey.Writer} {
+		c, err := store.CurrentCertificates(r)
+		if errors.Is(err, devicekey.ErrNoRole) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, setupRole{role: r, id: c.ID(), anchorDER: c.AnchorDER()})
+	}
+	return out, nil
+}
+
+// removalRoles is the roles whose anchors an abandon can read from a store
+// opened for a removal (H7), through AnchorToRemove, which reads whatever
+// the mode and never a key: the reader first, then the writer only beside a
+// reader (setupblock's reader-first rule: a device holds a writer only
+// beside a reader). A role whose anchor does not read is left out, as is
+// every role of no store. What is left out is kept in Google by the block,
+// which the result says (msgAbandonPartial).
+func removalRoles(store *devicekey.Store) []setupRole {
+	if store == nil {
+		return nil
+	}
+	var out []setupRole
+	for _, r := range []devicekey.Role{devicekey.Reader, devicekey.Writer} {
+		der, id, err := store.AnchorToRemove(r)
+		if err != nil {
+			continue
+		}
+		if r == devicekey.Writer && len(out) == 0 {
+			continue
+		}
+		out = append(out, setupRole{role: r, id: id, anchorDER: der})
+	}
+	return out
+}
+
+// setupDevice is roles as setupblock's Device, each with the provider p
+// drew for it.
+func setupDevice(p *config.Pending, roles []setupRole) setupblock.Device {
+	var dev setupblock.Device
+	for _, r := range roles {
+		provider := p.Draw.ReaderProvider
+		if r.role == devicekey.Writer {
+			provider = p.Draw.WriterProvider
+		}
+		dev.Roles = append(dev.Roles, setupblock.Anchor{Role: r.role, Provider: provider, RoleID: r.id, AnchorDER: r.anchorDER})
+	}
+	return dev
+}
+
+// openPendingStore opens name's pending store by a stat, devicekey.Open,
+// which reads no file and refuses a store other accounts can reach
+// (ErrUnsafeMode); present is false, with no error, when the entry holds no
+// identity/. The directory is config's PendingIdentityDir, which refuses a
+// widened or linked path on its way. Its errors are config's and
+// devicekey's, which can name an absolute path: a caller words them
+// (pendingStoreWords).
+func openPendingStore(dir config.Dir, name string) (store *devicekey.Store, present bool, err error) {
+	idDir, err := dir.PendingIdentityDir(name)
+	if err != nil {
+		return nil, false, err
+	}
+	return openStoreAt(idDir, devicekey.Open)
+}
+
+// openPendingStoreToRemove is openPendingStore for an abandon (H7): config's
+// PendingIdentityDirToRemove, then devicekey's OpenForRemovalIn on entry,
+// the root on name's pending entry the abandon opened
+// (config's OpenPendingEntryToRemove). Each refuses a symbolic link or a
+// non-directory on the way and accepts any mode, and neither reads a file.
+// The store it gives is identity/ in entry: its anchors' reads and its
+// erase act on the directory the abandon's checks saw, never on whatever a
+// later link at pending/<name> points to. present is false, with no error,
+// when the entry holds no identity/. entry must stay open while the store
+// is used.
+func openPendingStoreToRemove(dir config.Dir, name string, entry *os.Root) (store *devicekey.Store, present bool, err error) {
+	idDir, err := dir.PendingIdentityDirToRemove(name)
+	if err != nil {
+		return nil, false, err
+	}
+	// config names the store's directory; its last element is the store's
+	// name in the entry.
+	s, err := devicekey.OpenForRemovalIn(entry, filepath.Base(idDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return s, true, nil
+}
+
+// openStoreAt opens the store at idDir with open, after an Lstat: none
+// there, or gone before the open, is no store and no error.
+func openStoreAt(idDir string, open func(string) (*devicekey.Store, error)) (*devicekey.Store, bool, error) {
+	if _, err := os.Lstat(idDir); errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	s, err := open(idDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return s, true, nil
+}
+
+// The setup document's texts (ADR 0024 M3b.14). The header names the
+// instance, the project and the block's SHA-256, never an ID; every ID is in
+// the block, the guide and the anchors, which go to stdout alone.
+const (
+	msgSetupHeader = "Set up instance %q in project %s: paste the block below into Cloud Shell as a project Owner (sha256 %s), " +
+		"or make the same setup by hand with the console steps after it. Then give this install the line the block prints, " +
+		"or the project number the console steps end with."
+	msgSetupHeaderKey = "Set up instance %q in project %s: paste the block below into Cloud Shell as a project Owner (sha256 %s). " +
+		"It prints a line to give this install, then the console steps that make the writer account's key."
+	msgSetupAnchors = "Trust anchors (public certificates, which the block and the steps carry too):"
+	// msgSetupThen is the human form's last line after a --setup-only show
+	// (§3.2 F9), and msgSetupThenKey fallback 3's.
+	msgSetupThen    = "Then: farcast install --name %s --coordinates '<the line>'"
+	msgSetupThenKey = "Then: farcast install --name %s --coordinates '<the line>' --google-made-key <file>"
+	// errSetupUnrendered is a setup a renderer refused, in fixed words: the
+	// instance and its abandon, never setupblock's words.
+	errSetupUnrendered = "instance %q's setup could not be rendered from its pending install; nothing was shown or sent: " +
+		"'farcast install --name %s --abandon' removes it"
+)
+
+// installSetup is the setup document install prints (§2.4): the instance,
+// each anchor's certificate (the reader's first), the Cloud Shell block
+// with its SHA-256, and on the certificate route the console guide, as
+// text with its SHA-256 and as steps. On fallback 3 the guide is omitted
+// and the anchors are empty: its block prints the key's console steps after
+// its line. It goes to stdout alone (§2.10).
+type installSetup struct {
+	Name    string        `json:"name"`
+	Anchors []setupAnchor `json:"anchors"`
+	Block   string        `json:"block"`
+	SHA256  string        `json:"sha256"`
+	Guide   *setupGuide   `json:"guide,omitempty"`
+	// project and route pick the header; setupOnly adds the line that says
+	// what to run next (§3.2 F9), which a run that waits at its prompt does
+	// not print.
+	project   string
+	route     config.Route
+	setupOnly bool
+}
+
+// setupAnchor is one role's anchor certificate, as PEM.
+type setupAnchor struct {
+	Role string `json:"role"`
+	PEM  string `json:"pem"`
+}
+
+// setupGuide is the console guide, as its text and digest and as steps.
+type setupGuide struct {
+	Text   string           `json:"text"`
+	SHA256 string           `json:"sha256"`
+	Steps  []setupGuideStep `json:"steps"`
+}
+
+// setupGuideStep is one of the guide's steps.
+type setupGuideStep struct {
+	Title  string            `json:"title"`
+	Prose  string            `json:"prose"`
+	Values []setupGuideValue `json:"values"`
+}
+
+// setupGuideValue is one value a step has the human copy.
+type setupGuideValue struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// Human writes the document into a buffer, then to w at once, and returns
+// that write's error: a setup that did not reach w was not shown. The
+// block and the guide start at column 0, as they are: an indent would leave
+// the block's here-document unterminated.
+func (s installSetup) Human(w io.Writer) error {
+	b := &strings.Builder{}
+	header := msgSetupHeader
+	if s.route != config.RouteCertificate {
+		header = msgSetupHeaderKey
+	}
+	fprintf(b, header+"\n", s.Name, s.project, s.SHA256)
+	fprintln(b)
+	b.WriteString(s.Block)
+	if s.Guide != nil {
+		fprintln(b)
+		b.WriteString(s.Guide.Text)
+		fprintln(b)
+		fprintln(b, msgSetupAnchors)
+		for _, a := range s.Anchors {
+			fprintf(b, "%s:\n", a.Role)
+			b.WriteString(a.PEM)
+		}
+	}
+	if s.setupOnly {
+		then := msgSetupThen
+		if s.route != config.RouteCertificate {
+			then = msgSetupThenKey
+		}
+		fprintf(b, then+"\n", s.Name)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// renderSetup is p's setup document from its roles (§2.4): on the
+// certificate route setupblock's Setup and ConsoleGuide, for the reader's
+// and the writer's anchors, each with the provider p drew for it; on
+// google_made_key setupblock's GoogleMadeKey, with no role. Any other route,
+// a certificate route without both roles, and a renderer's refusal are
+// errSetupUnrendered, which quotes none of setupblock's words. It is pure.
+func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
+	unrendered := fmt.Errorf(errSetupUnrendered, p.Name, p.Name)
+	doc := installSetup{Name: p.Name, Anchors: []setupAnchor{}, project: p.Project, route: p.Route}
+	inst := setupInstance(p)
+	switch p.Route {
+	case config.RouteCertificate:
+		if len(roles) != 2 || roles[0].role != devicekey.Reader || roles[1].role != devicekey.Writer {
+			return installSetup{}, unrendered
+		}
+		dev := setupDevice(p, roles)
+		block, err := setupblock.Setup(inst, dev)
+		if err != nil {
+			return installSetup{}, unrendered
+		}
+		guide, err := setupblock.ConsoleGuide(inst, dev)
+		if err != nil {
+			return installSetup{}, unrendered
+		}
+		doc.Block, doc.SHA256 = block.Text, block.SHA256
+		doc.Guide = &setupGuide{Text: guide.Block.Text, SHA256: guide.Block.SHA256, Steps: []setupGuideStep{}}
+		for _, st := range guide.Steps {
+			step := setupGuideStep{Title: st.Title, Prose: st.Prose, Values: []setupGuideValue{}}
+			for _, v := range st.Values {
+				step.Values = append(step.Values, setupGuideValue{Label: v.Label, Value: v.Value})
+			}
+			doc.Guide.Steps = append(doc.Guide.Steps, step)
+		}
+		for _, r := range roles {
+			doc.Anchors = append(doc.Anchors, setupAnchor{Role: r.role.String(),
+				PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.anchorDER}))})
+		}
+	case config.RouteGoogleMadeKey:
+		if len(roles) != 0 {
+			return installSetup{}, unrendered
+		}
+		block, err := setupblock.GoogleMadeKey(inst)
+		if err != nil {
+			return installSetup{}, unrendered
+		}
+		doc.Block, doc.SHA256 = block.Text, block.SHA256
+	default:
+		return installSetup{}, unrendered
+	}
+	return doc, nil
+}
+
+// renderAbandon is the teardown of p's setup, as --abandon prints it (ADR
+// 0024 D7, M3b.14): setupblock's Abandon of p's project and three accounts,
+// with the pool and the roles whose anchors read on the certificate route
+// (removalRoles), each with the provider p drew for it. With no role there
+// it removes the grants and the three accounts and keeps the pool and its
+// providers; on every other route the block names no pool. A refusal is
+// msgAbandonUnrendered, in fixed words.
+func renderAbandon(p *config.Pending, roles []setupRole) (*releaseTeardown, error) {
+	inst := setupblock.Instance{Project: p.Project, ReaderAccount: p.Draw.ReaderAccount,
+		WriterAccount: p.Draw.WriterAccount, NodeAccount: p.Draw.NodeAccount}
+	var dev setupblock.Device
+	if p.Route == config.RouteCertificate {
+		inst.Pool = p.Draw.Pool
+		dev = setupDevice(p, roles)
+	}
+	b, err := setupblock.Abandon(inst, dev)
+	if err != nil {
+		return nil, fmt.Errorf(msgAbandonUnrendered, p.Name)
+	}
+	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != ""}, nil
+}
+
+// setupWant is what an answer at install's prompt, or in --coordinates, is
+// checked against: the setup line's values but the number, which the line
+// gives (setupblock.CheckSetupLine); the number a verified entry or a
+// record holds, which an answer must give again; and whether the bare
+// number is taken (H6, C27).
+type setupWant struct {
+	line       setupblock.SetupLine
+	number     string
+	bareNumber bool
+}
+
+// wantOfPending is p's setupWant: the project, the pool and both providers
+// on the certificate route (none on google_made_key, whose line names no
+// pool, DES:1912), and the three accounts; the number p holds once
+// verified; and the bare number taken on the certificate route, the console
+// guide's, at every state, and on google_made_key only once verified, where
+// it must equal the verified number: before then the line is the only
+// evidence that fallback 3's block completed (C27).
+func wantOfPending(p *config.Pending) setupWant {
+	w := setupWant{line: setupblock.SetupLine{Project: p.Project, ReaderAccount: p.Draw.ReaderAccount,
+		WriterAccount: p.Draw.WriterAccount, NodeAccount: p.Draw.NodeAccount}}
+	if p.Route == config.RouteCertificate {
+		w.line.Pool, w.line.ReaderProvider, w.line.WriterProvider = p.Draw.Pool, p.Draw.ReaderProvider, p.Draw.WriterProvider
+		w.bareNumber = true
+	}
+	if p.State == config.PendingVerified {
+		w.number, w.bareNumber = p.ProjectNumber, true
+	}
+	return w
+}
+
+// wantOfRecord is the setupWant of a record whose install's hand-off did
+// not finish (§3.4): the line's values from the record's identity, its
+// providers from its roles, and the number it holds, which the answer must
+// give again, a bare number included.
+func wantOfRecord(meta *config.InstanceMetadata, id *config.Identity) setupWant {
+	return setupWant{
+		line: setupblock.SetupLine{Project: meta.Project, Pool: id.Pool,
+			ReaderProvider: roleProvider(id, config.RoleReader), WriterProvider: roleProvider(id, config.RoleWriter),
+			ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount},
+		number:     id.ProjectNumber,
+		bareNumber: true,
+	}
+}
+
+// The answer's refusals beyond setupblock's (H6, C27), in fixed words that
+// quote nothing of the answer.
+var (
+	errBareNumberNeedsLine = errors.New("a project number alone is taken on the console route; this setup's block prints a line once it completed, so paste that line")
+	errNumberNotVerified   = errors.New("the answer gives another project number than the one this setup was verified with; paste the line this setup's block printed")
+)
+
+// checkAnswer checks answer, the human's line or bare number, against w
+// and returns the project's number it gives. Surrounding white space is
+// trimmed. An answer of 1 to 20 digits alone (config.CheckProjectNumber) is
+// the bare number, taken only where w takes one (errBareNumberNeedsLine);
+// anything else is a setup line, which setupblock.CheckSetupLine holds to
+// w's values field by field, its *LineError returned wrapped as it is, in
+// its fixed words. Where w holds a number, the answer must give that one
+// (errNumberNotVerified). Nothing returned quotes the answer.
+func checkAnswer(answer string, w setupWant) (number string, err error) {
+	a := strings.TrimSpace(answer)
+	if config.CheckProjectNumber(a) == nil {
+		if !w.bareNumber {
+			return "", errBareNumberNeedsLine
+		}
+		number = a
+	} else {
+		got, err := setupblock.CheckSetupLine(a, w.line)
+		if err != nil {
+			return "", fmt.Errorf("%w", err)
+		}
+		number = got.Number
+	}
+	if w.number != "" && number != w.number {
+		return "", errNumberNotVerified
+	}
+	return number, nil
+}
+
+// pendingStoreWords is a pending store's refusal in fixed words, for
+// instance name: config's and devicekey's own words can name an absolute
+// path (the store's), so none is quoted.
+func pendingStoreWords(name string, err error) string {
+	switch {
+	case errors.Is(err, devicekey.ErrUnsafeMode), errors.Is(err, config.ErrUnsafePath):
+		return "other accounts on this machine can reach it, or it is a symbolic link or not a plain file or directory: make pending/" + name +
+			"/ private (chmod -R go-rwx) and run it again, or 'farcast install --name " + name + " --abandon' removes it"
+	case errors.Is(err, devicekey.ErrAnchorExpired):
+		return "its anchor has ended"
+	case errors.Is(err, devicekey.ErrStoreExists):
+		return "the key directory already holds keys"
+	}
+	return localWords(err)
+}

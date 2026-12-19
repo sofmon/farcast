@@ -75,10 +75,10 @@ change is confirmed, before anything is pushed.
 In a terminal the instance's writer opens only once the change is confirmed;
 --yes is the writer's consent, given up front. The writer applies the
 workload as the route the instance's record names: on fallback 3 the
-installer's key in credentials.yaml (the key 'farcast install --credentials'
-stored); on the certificate route this machine's writer certificate, an mTLS
-exchange at Google's STS and then generateAccessToken as the writer's
-account. The registry's ensure and the pushes are the writer's, so on a
+installer's key in credentials.yaml (the Google-made key 'farcast install
+--google-made-key' stored); on the certificate route this machine's writer
+certificate, an mTLS exchange at Google's STS and then generateAccessToken
+as the writer's account. The registry's ensure and the pushes are the writer's, so on a
 record whose writer is on neither of those two routes a redeploy is refused
 before the writer opens.
 

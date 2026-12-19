@@ -32,9 +32,9 @@ import (
 
 // ADR 0024 M3b.13, builder B: release's teardown block, wired (T1-T4, T6;
 // T7 is in m3b13b_finish_test.go). Every record here is a fixture's: no
-// FarCast instance runs anywhere, and no product code writes a
-// certificate-route record before M3b.14. No assertion quotes an ID, an
-// email, the project's number or a path: a failure names counts and
+// FarCast instance runs anywhere, and no product code wrote a
+// certificate-route record before M3b.14's install. No assertion quotes an
+// ID, an email, the project's number or a path: a failure names counts and
 // fields.
 
 // m3b13bPrompt is release's question for atlas, as the terminal shows it.
@@ -498,9 +498,14 @@ func TestReleaseRendersBeforeRemove(t *testing.T) {
 		{"a project out of shape", config.RouteCertificate, config.RouteCertificate,
 			func(m *config.InstanceMetadata) { m.Project = "Bad_Project_ID" },
 			"project is not 6 to 30 of a-z, 0-9 and -, starting with a letter and not ending with -", true},
-		{"a pool and two accounts", config.RouteGoogleMadeKey, config.RouteCertificate,
-			func(m *config.InstanceMetadata) { m.Identity.WriterAccount = "" },
-			"identity.reader_account, identity.writer_account or identity.node_account is empty while another of them or identity.pool is named", false},
+		// Since ADR 0024 M3b.14 (H8) config refuses a writer on
+		// google_made_key that names some but not all of the three
+		// accounts and the title, before release reads it, so this row's
+		// writer is on the certificate route, and the account emptied is
+		// the reader's, on none.
+		{"a pool and two accounts", config.RouteCertificate, config.RouteNone,
+			func(m *config.InstanceMetadata) { m.Identity.ReaderAccount = "" },
+			"identity.reader_account, identity.writer_account or identity.node_account is empty while another of them or identity.pool is named", true},
 		{"a known provider and no pool", config.RouteGoogleMadeKey, config.RouteUploadedKey,
 			func(m *config.InstanceMetadata) {
 				m.Identity.Known = []config.KnownProvider{{Provider: m3b13bID("q", 32), Role: config.RoleWriter}}
@@ -901,6 +906,10 @@ func TestReleaseTeardownByRoute(t *testing.T) {
 			r.edit(func(meta *config.InstanceMetadata) {
 				meta.Identity.ReaderAccount, meta.Identity.WriterAccount, meta.Identity.NodeAccount =
 					m3b13bID("r", 30), m3b13bID("w", 30), m3b13bID("n", 30)
+				// A writer on google_made_key that names its accounts names
+				// the title and the number too (ADR 0024 M3b.14, H8), as
+				// install's fallback-3 record does.
+				meta.Identity.ConditionTitle, meta.Identity.ProjectNumber = m3b13bID("c", 30), testProjectNumber
 			})
 			want := m3b13bWant(t, r.record())
 			if strings.Contains(want.Text, "POOL=") {
@@ -964,6 +973,7 @@ func TestReleaseTeardownByRoute(t *testing.T) {
 		r.edit(func(meta *config.InstanceMetadata) {
 			meta.Identity.ReaderAccount, meta.Identity.WriterAccount, meta.Identity.NodeAccount =
 				m3b13bID("r", 30), m3b13bID("w", 30), m3b13bID("n", 30)
+			meta.Identity.ConditionTitle, meta.Identity.ProjectNumber = m3b13bID("c", 30), testProjectNumber
 		})
 		want := m3b13bWant(t, r.record())
 		run := r.run(output.ModeHuman, "atlas\n")

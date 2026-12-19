@@ -190,6 +190,11 @@ func TestReaderGrantsNeverUnderYes(t *testing.T) {
 				if before.repository != "" || before.bucket != "" {
 					t.Fatal("the fixture's reader is granted the registry or the bucket; the row shows nothing")
 				}
+				record, err := run.dir.LoadInstanceMetadata(run.name)
+				if err != nil {
+					t.Fatal("the instance's record did not load")
+				}
+				nodeEmail := nodeAccountEmail(record)
 				stdout, stderr, err := run.run(t)
 				if err != nil {
 					t.Fatalf("%s --yes = %s\n%s", row.name, m3b9dSaid(err), printable(stderr))
@@ -204,9 +209,16 @@ func TestReaderGrantsNeverUnderYes(t *testing.T) {
 					if len(fp.roleGrants)+len(fp.readableRefs) != 0 {
 						t.Errorf("%s --yes granted the reader %d registry reads and probed %d", row.name, len(fp.roleGrants), len(fp.readableRefs))
 					}
+					// The pull grant names the node account the record
+					// names, the drawn one on a certificate record, and
+					// never the reader (ADR 0024 M3b.14).
 					for _, spec := range fp.ensured {
-						if spec.NodeServiceAccount != "" {
-							t.Errorf("%s --yes ensured the registry binding a named account, not the nodes' default", row.name)
+						if spec.NodeServiceAccount != nodeEmail {
+							t.Errorf("%s --yes ensured the registry binding another account than its record's node account (named: %t)",
+								row.name, spec.NodeServiceAccount != "")
+						}
+						if record.Reader != nil && record.Reader.Email != "" && spec.NodeServiceAccount == record.Reader.Email {
+							t.Errorf("%s --yes ensured the registry binding the reader", row.name)
 						}
 					}
 				}

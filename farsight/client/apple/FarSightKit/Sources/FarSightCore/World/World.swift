@@ -913,9 +913,11 @@ public struct WorldAlert: Codable, Sendable, Equatable, Identifiable {
         case anchorExpired
         /// The instance's pool trusts a provider this Mac does not know.
         case unknownProvider
-        /// A role on a fallback route. Reserved: farcast raises it from
-        /// ADR 0024 M3b.14, where a fallback is chosen beside an open
-        /// certificate route.
+        /// The instance's writer is a key Google made, which does not
+        /// expire until it is deleted: farcast raises it since ADR 0024
+        /// M3b.14 for the record `farcast install --google-made-key`
+        /// writes, a fallback chosen beside a certificate route FarCast did
+        /// not see closed, by role.
         case fallbackRoute
         case unknown
     }

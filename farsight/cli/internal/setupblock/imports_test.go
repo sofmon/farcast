@@ -153,9 +153,11 @@ func modulePath(p string) string {
 }
 
 // allowedProductImporters are the product files outside this package's
-// subtree that may import it, sorted: release, which renders its teardown
-// block since M3b.13 (install renders its setup block from M3b.14).
+// subtree that may import it, sorted: install's setup glue, which renders
+// its setup block, console guide and abandon's teardown since M3b.14; and
+// release, which renders its teardown block since M3b.13.
 var allowedProductImporters = []string{
+	"farsight/cli/internal/cli/installsetup.go",
 	"farsight/cli/internal/cli/release.go",
 }
 
@@ -166,21 +168,28 @@ var allowedProductImporters = []string{
 // the setup block under gcloudtest and verifies the enrolment it made
 // (M3b.6); the cli test that holds release's printed teardown block to the
 // generator's (M3b.13); the cli test that runs that block under gcloudtest
-// to each of its four endings (M3b.13); and cli's TestMain, which answers as
-// gcloudtest's gcloud when those tests' blocks start the cli test binary as
-// gcloud (M3b.6).
+// to each of its four endings (M3b.13); the cli tests that hold install's
+// setup document and its abandon's teardown to the generators', and run the
+// abandon's block under gcloudtest to each of its four endings (M3b.14);
+// the cli test that runs install's own setup block, and fallback 3's,
+// under gcloudtest and gives install the line it prints (M3b.14);
+// and cli's TestMain, which answers as gcloudtest's gcloud when those
+// tests' blocks start the cli test binary as gcloud (M3b.6).
 var allowedTestImporters = []string{
 	"farsight/cli/internal/cli/m3b13b_release_test.go",
 	"farsight/cli/internal/cli/m3b13c_teardown_test.go",
+	"farsight/cli/internal/cli/m3b14b_abandon_test.go",
+	"farsight/cli/internal/cli/m3b14b_setup_test.go",
+	"farsight/cli/internal/cli/m3b14c_paste_test.go",
 	"farsight/cli/internal/cli/m3b5setupblock_test.go",
 	"farsight/cli/internal/cli/m3b6lines_test.go",
 	"farsight/cli/internal/cli/m3b6paste_test.go",
 	"farsight/cli/internal/cli/main_test.go",
 }
 
-// Wired since M3b.13 by release alone, and by install from M3b.14: no file
-// of the module outside this package's subtree imports it but the product
-// files allowedProductImporters names and the cli tests
+// Wired since M3b.13 by release, and since M3b.14 by install's setup glue:
+// no file of the module outside this package's subtree imports it but the
+// product files allowedProductImporters names and the cli tests
 // allowedTestImporters names.
 // It skips vendor/, sdk/ (its own module), testdata, and directories whose
 // name starts with a dot or that hold a go.mod of their own.
@@ -238,6 +247,6 @@ func TestNothingOutsideItCallsIt(t *testing.T) {
 	allowed := slices.Concat(allowedProductImporters, allowedTestImporters)
 	slices.Sort(allowed)
 	if !slices.Equal(importers, allowed) {
-		t.Errorf("the files outside the package that import it are %v, want %v: release wires it since M3b.13, and install from M3b.14", importers, allowed)
+		t.Errorf("the files outside the package that import it are %v, want %v: release wires it since M3b.13, and install since M3b.14", importers, allowed)
 	}
 }

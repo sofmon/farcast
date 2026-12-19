@@ -41,7 +41,8 @@ const fix2Missing = `no instance named "atlas" on this machine; 'farcast instanc
 const fix2Bucket = "farcast-atlas-0d47ab1e"
 
 // fix2Registry is the rig's registry, as the record names it and its
-// ensure answers it.
+// ensure answers it; the rig's answer grants the pull to the node account
+// its record names (grantsPullOf, ADR 0024 M3b.14).
 var fix2Registry = planck.Registry{Ref: planck.RegistryRef{Name: "farcast-atlas", Location: "us-central1"},
 	Prefix: "us-central1-docker.pkg.dev/proj-test1/farcast-atlas", Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com"}
 
@@ -82,6 +83,7 @@ func newFix2Rig(t *testing.T, writer config.Route) *fix2Rig {
 	r.cloud.reset()
 	reg := fix2Registry
 	r.fp.registry = &reg
+	grantsPullOf(t, r.fp, r.dir, "atlas")
 	r.tokens = recordStorageTokens(t)
 	return r
 }

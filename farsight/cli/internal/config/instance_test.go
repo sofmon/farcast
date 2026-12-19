@@ -86,7 +86,7 @@ func TestInstanceRegistryRoundTrip(t *testing.T) {
 			Prefix:        "us-central1-docker.pkg.dev/proj-1/farcast-prod",
 			Repository:    "farcast-prod",
 			Location:      "us-central1",
-			Puller:        "serviceAccount:1234-compute@developer.gserviceaccount.com",
+			Puller:        "serviceAccount:n0de0account0abcdefghijklmnopq@proj-1.iam.gserviceaccount.com",
 			FatLineDigest: "us-central1-docker.pkg.dev/proj-1/farcast-prod/system/fatline@sha256:abc",
 		},
 	}

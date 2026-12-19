@@ -125,10 +125,11 @@ type roleConsent = devicekey.Consent
 // applied and read the fetch Job and computed the deploy plan, before any
 // deploy write; and --embedded's skew refusal comes after the plan's reads
 // (the writer's, under --yes), before anything is pushed or written. "--yes
-// never selects fallback 3" is install's choice of route (M3b.14), and
-// opening a recorded Google-made-key writer under --yes widens nothing. It
-// is the only devicekey.GiveConsent site (devicekey/custody_scan_test.go's
-// custodyCallers).
+// never selects fallback 3" is install's choice of route: install refuses
+// --google-made-key under --yes (ADR 0024 M3b.14,
+// TestGoogleMadeKeyNeverUnderYes), and opening a recorded Google-made-key
+// writer under --yes widens nothing. It is the only devicekey.GiveConsent
+// site (devicekey/custody_scan_test.go's custodyCallers).
 func writerConsent(m consentMode, answered bool) roleConsent {
 	var k devicekey.ConsentKind
 	switch {
@@ -587,16 +588,17 @@ func grantRemedy(meta *config.InstanceMetadata) string {
 // instance, never the account's email, the project's number, a pool, a
 // provider or a role ID.
 const (
-	msgCertificateReaderUnrecorded = "instance %q's reader on the certificate route is not recorded on this machine; this machine's enrolment records it (from M3b.14); nothing was sent"
+	msgCertificateReaderUnrecorded = "instance %q's reader on the certificate route is not recorded on this machine; 'farcast device add %s' records it, from M3b.16; nothing was sent"
 	msgCertificateReaderNotOurs    = "instance %q records a reader email that is not its reader account's on the certificate route; nothing was sent"
 )
 
 // noReaderRecorded is the refusal of a record that holds no reader: on the
-// certificate route, which 'reader init' refuses, the enrolment records it;
-// on any other, 'reader init' makes it.
+// certificate route, which 'reader init' refuses, 'device add' records it,
+// from M3b.16 (install records it at its hand-off); on any other, 'reader
+// init' makes it.
 func noReaderRecorded(meta *config.InstanceMetadata) error {
 	if routeOf(meta, config.RoleReader) == config.RouteCertificate {
-		return refuse(errCredentialMissing, msgCertificateReaderUnrecorded, meta.Name)
+		return refuse(errCredentialMissing, msgCertificateReaderUnrecorded, meta.Name, meta.Name)
 	}
 	return refuse(errCredentialMissing, msgNoReaderIdentity, meta.Name, meta.Name)
 }
@@ -762,7 +764,7 @@ func certificateReaderCredential(r clusterRef, purpose rolePurpose) (kube.Creden
 		return kube.Credential{}, identityRecordRefused(name, err)
 	}
 	if meta.Reader == nil {
-		return kube.Credential{}, refuse(errCredentialMissing, msgCertificateReaderUnrecorded, name)
+		return kube.Credential{}, refuse(errCredentialMissing, msgCertificateReaderUnrecorded, name, name)
 	}
 	email, err := certificateReaderEmail(meta)
 	if err != nil {
@@ -1058,7 +1060,9 @@ func recordedMode(dir config.Dir, meta *config.InstanceMetadata) kube.Mode {
 // AnchorNotAfter alone), the roles this machine holds (RoleState and the
 // store's sentinels, by stats) and the pool's providers (ParseProviders).
 // The other files take the grades as the words below, and import no
-// devicekey (devicekey/custody_scan_test.go's custodyImporters).
+// devicekey but install's two, install.go and installsetup.go, which make,
+// verify, show and abandon a pending install's keys (ADR 0024 M3b.14;
+// devicekey/custody_scan_test.go's custodyImporters).
 
 // identityRoutes is the route a record names for each role (routeOf),
 // config's own words, none for a role it leaves out: what both documents

@@ -223,8 +223,8 @@ var (
 	evidences     = []string{"observed", "denied", "declared", "planned"}
 	deviceRoles   = []string{"operator", "keeper"}
 	healths       = []string{"healthy", "expired", "revoked", "unseen", "unknown"}
-	// alertKinds are every kind world raises, and fallback_route, which is
-	// reserved and raised from ADR 0024 M3b.14.
+	// alertKinds are every kind world raises, fallback_route among them
+	// since ADR 0024 M3b.14.
 	alertKinds = []string{
 		"cost", "checkpoint_stale", "at_floor", "sealed", "denied", "unattributed_denials", "not_ready", "keeper",
 		"unmetered_namespace", "logging_unverified", "release_incomplete", "hosts_omitted", "drift",

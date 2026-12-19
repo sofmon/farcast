@@ -154,9 +154,11 @@ const msgProjectNumberUnusable = "instance %q's recorded project number is not o
 // int64, and otherwise an internal refusal (msgProjectNumberUnusable). No
 // plan reads the number from the provider (planck.GrantReader's
 // ProjectNumber): on the certificate route every exchange's audience names
-// the number the record holds [inf], and on the Google-made-key route,
-// until 'farcast install' records it (M3b.14), the printed commands read it
-// into PROJNUM.
+// the number the record holds [inf], and on the Google-made-key route
+// 'farcast install' records it since ADR 0024 M3b.14 (the setup line's,
+// held to the project's by its one projects.get); only a record that holds
+// none, which no install since then writes, leaves the printed commands to
+// read it into PROJNUM.
 func recordedProjectNumber(meta *config.InstanceMetadata) (int64, error) {
 	if meta.Identity == nil || meta.Identity.ProjectNumber == "" {
 		return 0, nil

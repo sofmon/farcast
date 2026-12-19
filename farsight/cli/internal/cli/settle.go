@@ -15,8 +15,8 @@ import (
 // m3aClock, m3aWait, m3aNextTry and m3aPositive), under names of its own:
 // the probe's copies stay as they were walked.
 //
-// No command calls it: M3b.6 builds it for enrolment verification, which no
-// command calls either.
+// M3b.6 built it for enrolment verification, which install calls since ADR
+// 0024 M3b.14.
 
 // settleBound is how long after its mark a step is still retried. Every
 // settle time M3a's walk measured is inside it (design §6, the walk's note).

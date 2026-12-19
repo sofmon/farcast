@@ -115,9 +115,9 @@ func TestEveryVectorSummarizesInClosedWords(t *testing.T) {
 var otherWord = regexp.MustCompile(`\bother\b`)
 
 // reservedAlertKinds are alert kinds summarize knows before world raises
-// them: fallback_route, reserved by ADR 0024 M3b.12 (F9) and raised from
-// M3b.14.
-var reservedAlertKinds = []string{"fallback_route"}
+// them: none since ADR 0024 M3b.14, whose world raises fallback_route, the
+// one M3b.12 reserved (F9).
+var reservedAlertKinds []string
 
 // scanAlertKinds reads the kinds world can raise from the Go files in dir,
 // test files aside: the first argument of every call of a method named

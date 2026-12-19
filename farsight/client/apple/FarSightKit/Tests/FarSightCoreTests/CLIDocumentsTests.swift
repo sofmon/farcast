@@ -448,7 +448,7 @@ struct CLIDocumentsTests {
         }
     }
 
-    @Test("every alert word world raises, and the reserved fallback_route, by an explicit table; any other word is unknown")
+    @Test("every alert word world raises, fallback_route among them, by an explicit table; any other word is unknown")
     func alertWords() {
         let words: [(String, WorldAlert.Kind)] = [
             ("cost", .cost), ("checkpoint_stale", .checkpointStale), ("at_floor", .atFloor), ("sealed", .sealed),

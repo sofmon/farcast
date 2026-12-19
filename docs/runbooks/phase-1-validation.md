@@ -92,7 +92,7 @@ chmod 600 "$KEY"
 > role that can create a repository (`repoAdmin` cannot) and it also carries the
 > repository-level `setIamPolicy` the node-SA pull grant needs — so the stored
 > credential never holds project-IAM power. If your SA is already Owner/Editor you
-> can skip the bindings. *(2026-11-22, [ADR 0024](../adr/0024-paste-the-certificate.md): the key this step downloads is a provider-made secret. By the operator's rule of that day, once the certificate route is built (ADR 0024's M3b, proposed), it is used only where that route is closed, named and consented (proposed fallback 3). Until then it is `install`'s only installer credential, and in ADR 0023's M2 walk under [B] it is an exception the operator approves at its G0a, time-boxed and deleted at teardown.)* *(2026-11-24, ADR 0023's M2 walked: the walk used the installer's existing key as that exception, approved at G0a on 2026-11-23. The installer held the three roles above with no condition, and `roles/storage.admin` under its bucket condition. The key was deleted in Google and on the Mac at W6.2, so the installer holds no user-managed key ([its Results](adr-0023-m2-walk.md#results)).)*
+> can skip the bindings. *(2026-11-22, [ADR 0024](../adr/0024-paste-the-certificate.md): the key this step downloads is a provider-made secret. By the operator's rule of that day, once the certificate route is built (ADR 0024's M3b, proposed), it is used only where that route is closed, named and consented (proposed fallback 3). Until then it is `install`'s only installer credential, and in ADR 0023's M2 walk under [B] it is an exception the operator approves at its G0a, time-boxed and deleted at teardown.)* *(2026-11-24, ADR 0023's M2 walked: the walk used the installer's existing key as that exception, approved at G0a on 2026-11-23. The installer held the three roles above with no condition, and `roles/storage.admin` under its bucket condition. The key was deleted in Google and on the Mac at W6.2, so the installer holds no user-managed key ([its Results](adr-0023-m2-walk.md#results)).)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: the certificate route is built, and a key this step downloads is no longer `install`'s: `install` takes no `--credentials`, and fallback 3, `install --google-made-key`, takes only a key of the writer account the instance's own setup block made, which the block's last steps have the human make in the console, and refuses any other account's key.)*
 
 ## 3. Build the binaries
 
@@ -264,7 +264,7 @@ against a local API server only. This step is still not walked.)* *(2026-11-24, 
    *(2026-11-15, ADR 0023 M2.5: it also needs step 2's installer key in the instance's
    `credentials.yaml`, which step 5's `--credentials` stored. It opens the instance's
    writer with that key, before it asks anything, to run the apply, though it makes no
-   in-process call as the writer. Not yet walked.)*
+   in-process call as the writer. Not yet walked.)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: `install` takes no `--credentials`. `reader grant` opens the writer the instance's record names: the certificate route's federated writer after an install from the paste, or on fallback 3 the key `install --google-made-key` staged and moved into the instance's `credentials.yaml`.)*
 
    *(2026-11-18, ADR 0023 M2.7, built, not walked: the apply runs in-process as the
    instance's writer, with that key, and so mints its token. It needs no kubectl and no
@@ -352,7 +352,7 @@ gcloud iam service-accounts keys list --iam-account "$SA"  # then delete keys if
 
 | Symptom | Cause & fix |
 |---|---|
-| `could not find default credentials` | You omitted `--credentials`. Pass `--credentials "$KEY"`. Do not reach for `gcloud auth application-default login`: this project never uses Application Default Credentials — FarCast gets the explicit service-account key, and `gcloud` runs under the operator's own configuration. *(Corrected 2026-10-08: this row used to suggest ADC.)* *(2026-11-15, ADR 0023 M2.5: `farcast install` itself now refuses a missing `--credentials`, with `--credentials is required: …`, before anything is created.)* |
+| `could not find default credentials` | You omitted `--credentials`. Pass `--credentials "$KEY"`. Do not reach for `gcloud auth application-default login`: this project never uses Application Default Credentials — FarCast gets the explicit service-account key, and `gcloud` runs under the operator's own configuration. *(Corrected 2026-10-08: this row used to suggest ADC.)* *(2026-11-15, ADR 0023 M2.5: `farcast install` itself now refuses a missing `--credentials`, with `--credentials is required: …`, before anything is created.)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: `install` takes no `--credentials` any more; it installs from the setup block's paste, or on fallback 3 with `--google-made-key`.)* |
 | `PERMISSION_DENIED` on create | The installer SA lacks `roles/container.admin`. Re-check Step 2. |
 | `... does not have permission to act as ... compute@developer` | Missing `roles/iam.serviceAccountUser` (Step 2), or the **default compute SA is disabled** on the project (org-policy). Enable it or grant actAs on the node SA. |
 | `Kubernetes Engine API has not been used/enabled` | Step 1 not done (or still propagating — wait a minute). |
@@ -365,7 +365,7 @@ gcloud iam service-accounts keys list --iam-account "$SA"  # then delete keys if
 ## Optional — exercise the interactive flows
 
 Run in a real terminal (a TTY) **without** `--yes` and with some flags omitted to
-test prompting and the destructive confirmation:
+test prompting and the destructive confirmation *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: the `install` line below no longer runs, since `install` takes no `--credentials`; an interactive install now shows the setup block and asks for the line the block printed, or the project number the console steps end with.)*:
 
 ```bash
 ./farcast install --project "$PROJECT_ID" --credentials "$KEY"   # prompts for name, region, cost limit, confirm
@@ -377,7 +377,7 @@ test prompting and the destructive confirmation:
 If `install` fails and you want to tell whether the problem is Planck or the CLI,
 drive the provider directly (this creates/deletes a real cluster too). The
 harness turns client certificates and executable credential sources off in its
-own process, as above (ADR 0023 M0, 2026-11-13):
+own process, as above (ADR 0023 M0, 2026-11-13) *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: the harness's `create` now requires `--node-service-account`, the email of the instance's node account, and exits 2 without it, so the `create` line below needs it.)*:
 
 ```bash
 go run ./planck/cmd/planck create --provider gke --project "$PROJECT_ID" --location "$REGION" --name farcast-probe --credentials "$KEY"

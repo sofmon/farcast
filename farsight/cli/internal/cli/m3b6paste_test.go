@@ -5,8 +5,8 @@ package cli
 // run under sh against the fake gcloud; what that left in the project,
 // loaded into kubetest's federation; the setup line the block printed,
 // checked by setupblock against what was drawn; and verifyEnrolment over the
-// loaded fakes. No product file of this package renders a setup block
-// before M3b.14; since M3b.13 release.go renders its teardown block.
+// loaded fakes. Since M3b.13 release.go renders its teardown block, and
+// since M3b.14 installsetup.go renders install's setup block.
 
 import (
 	"crypto/rand"
@@ -335,7 +335,7 @@ func TestSetupPasteThenVerify(t *testing.T) {
 				t.Fatal(err)
 			}
 			clock := &enrolClock{t: settleT0}
-			err = verifyEnrolment(t.Context(), enrolmentDeps{federation: fed}, enrolmentIDs{
+			_, err = verifyEnrolment(t.Context(), enrolmentDeps{federation: fed}, enrolmentIDs{
 				reader: enrolmentRole{identity: reader, provider: line.ReaderProvider},
 				writer: &enrolmentRole{identity: writer, provider: line.WriterProvider},
 			}, enrolmentCoordinates{

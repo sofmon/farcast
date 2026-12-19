@@ -6,7 +6,7 @@ One instance, one session, every Phase 5 criterion still open, and every check t
 
 **Keepers stay in `--once` mode for the whole session — never as a running daemon.** A running keeper re-seeds every restart-sealed replica, and most of the checks below need a replica to *stay* sealed until the step says otherwise.
 
-Throughout: the operator's own gcloud configuration only, and `--credentials <service-account-key.json>` on every `farcast` command that takes it. No Application Default Credentials. Never paste a project id, bucket name, address or key into the results — `$INSTANCE` and placeholders only.
+Throughout: the operator's own gcloud configuration only, and `--credentials <service-account-key.json>` on every `farcast` command that takes it. No Application Default Credentials. Never paste a project id, bucket name, address or key into the results — `$INSTANCE` and placeholders only. *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: `install` takes no `--credentials` any more, and it was the only `farcast` command that did; a re-walk installs from the setup block's paste, or on fallback 3 with `--google-made-key`.)*
 
 *Checked against the code on 2026-11-09, before the walk, in two passes: twenty-two places where following this runbook as written would have gone wrong — one of them a rotation left unfinished in 7d that broke 7g and 7h — are corrected below, and the one that was the code's (`keeper status` read no fleet budget total, 5.4 c9) is fixed.*
 

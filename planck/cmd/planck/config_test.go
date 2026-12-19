@@ -59,14 +59,27 @@ func (*harnessProvider) DeleteCluster(context.Context, planck.ClusterRef) error 
 
 // ADR 0024 M3b.4 (review): create names the node account --node-service-account
 // gives as the nodes' account, and opens the provider as Ambient when it is
-// given no key.
+// given no key. Since M3b.14 (R15) the flag is required for create: without
+// it create exits 2 before any provider opens, and before a key file it
+// names is read, so an absent one is not what refuses it.
 func TestHarnessCreateNamesTheNodeAccount(t *testing.T) {
 	fake := &harnessProvider{}
 	name := "harness-fake-" + t.Name()
+	opened := 0
 	planck.Register(name, func(cfg planck.Config) (planck.Provider, error) {
+		opened++
 		fake.cfg = cfg
 		return fake, nil
 	})
+	for row, args := range map[string][]string{
+		"no key":        nil,
+		"an absent key": {"--credentials", filepath.Join(t.TempDir(), "absent.json")},
+	} {
+		code := run(append([]string{"planck", "create", "--provider", name, "--project", "proj", "--location", "us-central1", "--name", "demo"}, args...))
+		if code != 2 || opened != 0 || fake.spec != nil {
+			t.Fatalf("create without --node-service-account, %s: run = %d, %d opens, spec %+v; want 2 and no provider opened", row, code, opened, fake.spec)
+		}
+	}
 	const account = "node-account@proj.iam.gserviceaccount.com"
 	if code := run([]string{"planck", "create", "--provider", name, "--project", "proj", "--location", "us-central1",
 		"--name", "demo", "--node-service-account", account}); code != 0 {

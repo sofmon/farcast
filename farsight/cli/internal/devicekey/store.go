@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -117,7 +118,9 @@ func errNoSuchRole(r Role) error { return fmt.Errorf("devicekey: %s is not a rol
 // the store uses is checked to be a real one, not a symlink, with
 // perm&0o077 == 0. Erase and RemoveRole, which open no file, check the
 // store's directory for a real directory only: a widened mode, which is when
-// the keys are exposed to other accounts, does not keep them on disk.
+// the keys are exposed to other accounts, does not keep them on disk. So
+// does AnchorToRemove, which reads a role's anchor certificate alone for an
+// abandon's teardown before the erase (ADR 0024 M3b.14).
 //
 // The mode bits are all it checks. An access control list is not a mode bit:
 // on macOS a directory whose parent carries an inheritable ACL entry gives
@@ -131,8 +134,14 @@ func errNoSuchRole(r Role) error { return fmt.Errorf("devicekey: %s is not a rol
 // store's directory and its parent shows no "+". The M3a probe's runbook does
 // this at P0.2; M3b, wherever it places the store.
 type Store struct {
-	dir   string
-	hooks storeHooks // zero in product code; tests set them
+	dir string
+	// parent and name are a store OpenForRemovalIn opened: its directory is
+	// name in parent, a root its caller holds, and every Lstat, open and
+	// removal of that directory goes through parent, never through dir,
+	// which then names it in errors alone. parent is nil otherwise.
+	parent *os.Root
+	name   string
+	hooks  storeHooks // zero in product code; tests set them
 }
 
 // storeHooks are the test seams. readFile is every read. afterCreate runs
@@ -170,7 +179,9 @@ func Open(dir string) (*Store, error) {
 // erases an instance's keys through it, after every cloud delete).
 //
 // Only Erase and RemoveRole are meant for the Store it returns; they open no
-// file and check the directory again as they remove. Every other method
+// file and check the directory again as they remove; and AnchorToRemove,
+// for install --abandon (ADR 0024 M3b.14), which reads a role's anchor
+// certificate whatever the mode and never a key. Every other method
 // re-checks every mode through openRoot, so a widened store opens no key
 // through it.
 func OpenForRemoval(dir string) (*Store, error) {
@@ -186,6 +197,65 @@ func OpenForRemoval(dir string) (*Store, error) {
 		return nil, s.unsafeMode(".")
 	}
 	return s, nil
+}
+
+// OpenForRemovalIn is OpenForRemoval for a store that is name, one path
+// element, in parent, a root its caller opened on the directory that holds
+// the store: install --abandon's pending entry, whose path other accounts
+// can write where pending/ is widened (ADR 0024 M3b.14, H7). It checks name
+// as OpenForRemoval checks dir, through parent: a real directory, read by
+// Lstat so a symbolic link in its place is not followed, whatever its mode;
+// and it reads no file. name not there is fs.ErrNotExist, wrapped; a
+// symbolic link or a non-directory is ErrUnsafeMode; no parent, or a name
+// that is not one path element, is refused.
+//
+// The Store keeps parent and name. Its Erase, RemoveRole and AnchorToRemove
+// Lstat and open name through parent, and Erase removes it through parent,
+// so none of them resolves a path outside the handle: a symbolic link put
+// in place of the directory parent was opened on, after its caller opened
+// it, redirects nothing. Every other method re-checks every mode, as on
+// OpenForRemoval's Store. parent stays its caller's: it must stay open while
+// the Store is used, and the caller closes it.
+func OpenForRemovalIn(parent *os.Root, name string) (*Store, error) {
+	if parent == nil || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return nil, errors.New("devicekey: no key directory")
+	}
+	s := &Store{dir: filepath.Join(parent.Name(), name), parent: parent, name: name}
+	fi, err := s.lstatStoreDir()
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: %w", err)
+	}
+	if !realDir(fi) {
+		return nil, s.unsafeMode(".")
+	}
+	return s, nil
+}
+
+// lstatStoreDir is the Lstat of the store's directory: through parent on a
+// Store from OpenForRemovalIn, by dir otherwise.
+func (s *Store) lstatStoreDir() (fs.FileInfo, error) {
+	if s.parent != nil {
+		return s.parent.Lstat(s.name)
+	}
+	return os.Lstat(s.dir)
+}
+
+// openStoreDir opens the store's directory as a root, where lstatStoreDir
+// looks.
+func (s *Store) openStoreDir() (*os.Root, error) {
+	if s.parent != nil {
+		return s.parent.OpenRoot(s.name)
+	}
+	return os.OpenRoot(s.dir)
+}
+
+// removeStoreDir removes the store's directory, empty by then, where
+// lstatStoreDir looks.
+func (s *Store) removeStoreDir() error {
+	if s.parent != nil {
+		return s.parent.Remove(s.name)
+	}
+	return os.Remove(s.dir)
 }
 
 // Roles lists the roles whose directory exists, by stat only, reading no file.
@@ -429,12 +499,14 @@ func (c Certs) LogValue() slog.Value { return slog.StringValue(c.text()) }
 // then dir. A directory that does not exist is already erased. It refuses
 // only a dir that is not a real directory (a symlink in its place); a dir
 // whose mode other accounts can reach is erased like any other, because its
-// keys are the ones most exposed (openRemovalRoot).
+// keys are the ones most exposed (openRemovalRoot). On a Store from
+// OpenForRemovalIn every step, the last removal of dir included, goes
+// through the root its caller opened, never through dir's path.
 func (s *Store) Erase() error {
 	if s == nil || s.dir == "" {
 		return errors.New("devicekey: no key directory")
 	}
-	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.lstatStoreDir(); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	root, err := s.openRemovalRoot()
@@ -453,10 +525,97 @@ func (s *Store) Erase() error {
 	if err != nil {
 		return fmt.Errorf("devicekey: erase %s: %w", s.dir, err)
 	}
-	if err := os.Remove(s.dir); err != nil {
+	if err := s.removeStoreDir(); err != nil {
 		return fmt.Errorf("devicekey: erase %s: %w", s.dir, err)
 	}
 	return nil
+}
+
+// AnchorToRemove reads role r's anchor certificate for a removal, and the
+// role's ID from its CN: what install --abandon renders a pending install's
+// teardown from before it erases the store (ADR 0024 M3b.14, H7). Only
+// removals use it, on a Store from OpenForRemoval or OpenForRemovalIn. It
+// reads <role>/anchor.crt alone, never a .key file and no other file,
+// through a root opened as
+// Erase's is (openRemovalRoot): the store's directory and the role's must be
+// real directories, read by Lstat so a symbolic link in place of either is
+// refused, whatever their mode, and anchor.crt a regular file, the one the
+// root opened (os.SameFile), whatever its mode. A store other accounts can
+// reach is when its keys are most exposed, and the abandon that reads it
+// erases them next. The certificate is held to readAnchorCert's checks: it
+// parses, is a CA, and carries a role ID as its CN; else ErrInconsistent.
+// An absent role is ErrNoRole; a symbolic link or anything but a real
+// directory or a regular file is ErrUnsafeMode.
+func (s *Store) AnchorToRemove(r Role) (anchorDER []byte, id RoleID, err error) {
+	if !r.valid() {
+		return nil, RoleID{}, errNoSuchRole(r)
+	}
+	root, err := s.openRemovalRoot()
+	if err != nil {
+		return nil, RoleID{}, err
+	}
+	defer func() { _ = root.Close() }()
+	dir := roleDirName(r)
+	fi, err := root.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, RoleID{}, fmt.Errorf("devicekey: the %s role: %w", r, ErrNoRole)
+	case err != nil:
+		return nil, RoleID{}, fmt.Errorf("devicekey: %w", err)
+	case !realDir(fi):
+		return nil, RoleID{}, s.unsafeMode(dir)
+	}
+	rel := path.Join(dir, anchorCertName)
+	data, err := s.readRemovalFile(root, rel)
+	if err != nil {
+		return nil, RoleID{}, err
+	}
+	cert, ok := decodeCert(data)
+	if !ok || !cert.BasicConstraintsValid || !cert.IsCA {
+		return nil, RoleID{}, inconsistent(rel)
+	}
+	id, err = ParseRoleID(cert.Subject.CommonName)
+	if err != nil {
+		return nil, RoleID{}, inconsistent(rel)
+	}
+	return bytes.Clone(cert.Raw), id, nil
+}
+
+// readRemovalFile reads rel through root as readFileDefault does, but for a
+// removal (AnchorToRemove): the file must be a regular file, read by Lstat
+// so a symbolic link is refused and not followed, and the one the open gave
+// (os.SameFile), whatever its mode; at most 64 KiB is read.
+func (s *Store) readRemovalFile(root *os.Root, rel string) ([]byte, error) {
+	before, err := root.Lstat(rel)
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: %w", err)
+	}
+	if !before.Mode().IsRegular() {
+		return nil, s.unsafeMode(rel)
+	}
+	if s.hooks.afterLstat != nil {
+		s.hooks.afterLstat(rel)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: %w", err)
+	}
+	if !os.SameFile(before, opened) || !opened.Mode().IsRegular() {
+		return nil, s.unsafeMode(rel)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStoreFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("devicekey: read %s: %w", s.path(rel), err)
+	}
+	if len(data) > maxStoreFile {
+		return nil, fmt.Errorf("devicekey: %s is larger than %d bytes; a key or certificate is not", s.path(rel), maxStoreFile)
+	}
+	return data, nil
 }
 
 // readDirNames lists root's own entries.
@@ -519,14 +678,14 @@ func (s *Store) openRootIf(ok func(fs.FileInfo) bool) (*os.Root, error) {
 	if s == nil || s.dir == "" {
 		return nil, errors.New("devicekey: no key directory")
 	}
-	fi, err := os.Lstat(s.dir)
+	fi, err := s.lstatStoreDir()
 	if err != nil {
 		return nil, fmt.Errorf("devicekey: %w", err)
 	}
 	if !ok(fi) {
 		return nil, s.unsafeMode(".")
 	}
-	root, err := os.OpenRoot(s.dir)
+	root, err := s.openStoreDir()
 	if err != nil {
 		return nil, fmt.Errorf("devicekey: %w", err)
 	}

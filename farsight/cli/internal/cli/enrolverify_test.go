@@ -182,7 +182,8 @@ func (f *enrolFixture) ids() enrolmentIDs {
 }
 
 func (f *enrolFixture) verify(ctx context.Context) error {
-	return verifyEnrolment(ctx, enrolmentDeps{federation: f.fed}, f.ids(), f.coords, f.clock.clock())
+	_, err := verifyEnrolment(ctx, enrolmentDeps{federation: f.fed}, f.ids(), f.coords, f.clock.clock())
+	return err
 }
 
 // secrets is every value no verification error may quote: the coordinates,
@@ -254,7 +255,12 @@ func (f *enrolFixture) reads(i int) int {
 // account once with the cluster's scopes; the read-back reads each provider
 // once, the reader's first, every read as the reader's account, and its
 // token is the reader's: the writer is never exchanged or impersonated for
-// it.
+// it. The clock is read three times: the mark, once the tokens passed, and
+// once the read-backs passed (ADR 0024 M3b.14, C6). What it hands on is the
+// reader's federated credential, for its own account, and the two settle
+// times, each from the mark by the fake clock: none here, and, where the
+// reader's binding lands at the second wait and its pool viewer grant at
+// the third, 15 s to the last token and 20 s to the last read-back.
 func TestVerifyEnrolmentPasses(t *testing.T) {
 	for _, writer := range []bool{true, false} {
 		name := "reader-only"
@@ -267,9 +273,10 @@ func TestVerifyEnrolmentPasses(t *testing.T) {
 			if err := f.verify(t.Context()); err != nil {
 				t.Fatalf("verification: %v", err)
 			}
-			if f.clock.sleeps != 0 || f.clock.nows != 1 {
-				t.Errorf("the clock was read %d times and slept %d; want one read, the mark, and no sleep", f.clock.nows, f.clock.sleeps)
+			if f.clock.sleeps != 0 || f.clock.nows != 3 {
+				t.Errorf("the clock was read %d times and slept %d; want three reads, the mark and each step's end, and no sleep", f.clock.nows, f.clock.sleeps)
 			}
+
 			var gets []string
 			for _, r := range f.fake.Requests() {
 				switch r.Server {
@@ -321,8 +328,43 @@ func TestVerifyEnrolmentPasses(t *testing.T) {
 			if !slices.Equal(tokens, wantTokens) {
 				t.Errorf("IAM Credentials issued %d tokens, not one per role for its own account and the reader's for the read-back", len(tokens))
 			}
+			// What it hands on, from a second verification.
+			v, err := verifyEnrolment(t.Context(), enrolmentDeps{federation: f.fed}, f.ids(), f.coords, f.clock.clock())
+			if err != nil {
+				t.Fatalf("verification again: %v", err)
+			}
+			if !v.reader.Federated() || v.reader.Role() != kube.Reader || v.reader.Email != f.emails[0] {
+				t.Errorf("it handed on a credential (federated %t, role %q) that is not the reader's own", v.reader.Federated(), v.reader.Role())
+			}
+			if v.tokens != 0 || v.readBack != 0 {
+				t.Errorf("it took %s to the tokens and %s to the read-backs; want none, every step at its first try", v.tokens, v.readBack)
+			}
 		})
 	}
+	t.Run("its settle times", func(t *testing.T) {
+		f := newEnrolFixture(t, enrolSetup{writer: true})
+		f.provide(0)
+		f.provide(1)
+		f.bind(1)
+		f.clock.onSleep = func(n int) {
+			switch n {
+			case 2:
+				f.bind(0)
+			case 3:
+				f.fake.GrantPoolViewer(f.emails[0])
+			}
+		}
+		v, err := verifyEnrolment(t.Context(), enrolmentDeps{federation: f.fed}, f.ids(), f.coords, f.clock.clock())
+		if err != nil {
+			t.Fatalf("verification: %v", err)
+		}
+		if v.tokens != 15*time.Second || v.readBack != 20*time.Second {
+			t.Errorf("it took %s to the tokens and %s to the read-backs; want 15s and 20s", v.tokens, v.readBack)
+		}
+		if v.reader.Email != f.emails[0] || v.reader.Role() != kube.Reader {
+			t.Error("it handed on a credential that is not the reader's own")
+		}
+	})
 }
 
 // TestVerifyEnrolmentNamesTheFailure: each way Google may hold other than
@@ -967,7 +1009,7 @@ func TestVerifyEnrolmentRefusesItsInput(t *testing.T) {
 			deps, ids, co, clock := enrolmentDeps{federation: f.fed}, f.ids(), f.coords, f.clock.clock()
 			c.edit(f, &deps, &ids, &co, &clock)
 			secrets := append(f.secrets(), co.project, co.number, co.pool, co.readerAccount, co.writerAccount, ids.reader.provider, ids.writer.provider)
-			err := verifyEnrolment(t.Context(), deps, ids, co, clock)
+			_, err := verifyEnrolment(t.Context(), deps, ids, co, clock)
 			var ie *enrolmentInputError
 			if !errors.As(err, &ie) || ie.field != c.field {
 				t.Fatalf("got %v; want the %s refused", err, c.field)

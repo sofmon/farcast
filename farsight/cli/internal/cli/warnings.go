@@ -24,8 +24,9 @@ const (
 	msgAnchorEndsWarning  = "instance %q's %s anchor on this machine ends in %d days (%s); 'farcast device renew %s' renews it, from M3b.16"
 	// msgPendingInstallWarning and msgPendingDeviceAddWarning are a pending
 	// entry that has waited pendingStaleAfter or more. install's
-	// --coordinates and --abandon are M3b.14's; device add is M3b.16's.
-	msgPendingInstallWarning   = "pending install %q has waited since %s (%d days); 'farcast install --name %s --coordinates <line>' resumes it and 'farcast install --name %s --abandon' removes it, from M3b.14"
+	// --coordinates and --abandon are built (ADR 0024 M3b.14); device add
+	// is M3b.16's.
+	msgPendingInstallWarning   = "pending install %q has waited since %s (%d days); 'farcast install --name %s --coordinates <line>' resumes it and 'farcast install --name %s --abandon' removes it"
 	msgPendingDeviceAddWarning = "pending device add %q has waited since %s (%d days); 'farcast device add %s' resumes it and 'farcast device add %s --abandon' removes it, from M3b.16"
 )
 

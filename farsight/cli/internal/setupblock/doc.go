@@ -53,7 +53,10 @@
 // the guide and the tests. The package opens no key and makes no call: it
 // imports the standard library and devicekey alone, and no file I/O, exec or
 // network package. Since M3b.13 release calls Release, for the teardown
-// block it prints once its cloud resources are deleted, and nothing else
-// outside it but tests calls it; install calls it from M3b.14.
-// imports_test.go lists every file outside it that imports it.
+// block it prints once its cloud resources are deleted; since M3b.14
+// install calls Setup, GoogleMadeKey and ConsoleGuide, for the setup it
+// shows, Abandon, for the teardown --abandon prints, and CheckSetupLine,
+// for the line that comes back, all through cli/installsetup.go; nothing
+// else outside it but tests calls it. imports_test.go lists every file
+// outside it that imports it.
 package setupblock

@@ -224,16 +224,27 @@ func (p *provider) waitDeleted(ctx context.Context, api clusterAPI, ref planck.C
 	}
 }
 
+// msgNodeAccountRequired refuses a spec that names no node account (ADR
+// 0024, D4; R15), before anything is sent: %s is the spec's field. It names
+// no value. Since ADR 0024 M3b.14 the nodes never run as the project's
+// default compute account, which every workload in the project shares.
+const msgNodeAccountRequired = "gke: %s is required: the instance's dedicated node account (ADR 0024, D4); " +
+	"the project's default compute account is not used"
+
 // planCreate resolves a ClusterSpec into a defaults-filled createInput. It is
-// the cost/shape decision point: Autopilot is always enabled.
+// the cost/shape decision point: Autopilot is always enabled. A spec that
+// names no node account is refused (msgNodeAccountRequired), and one that
+// names an account that is not the project's (checkNodeServiceAccount),
+// before anything is sent.
 func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 	if err := validateName(spec.Name); err != nil {
 		return createInput{}, err
 	}
-	if spec.NodeServiceAccount != "" {
-		if err := checkNodeServiceAccount("ClusterSpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
-			return createInput{}, err
-		}
+	if spec.NodeServiceAccount == "" {
+		return createInput{}, fmt.Errorf(msgNodeAccountRequired, "ClusterSpec.NodeServiceAccount")
+	}
+	if err := checkNodeServiceAccount("ClusterSpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
+		return createInput{}, err
 	}
 	loc := spec.Location
 	if loc == "" {
@@ -261,11 +272,10 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 // cluster that fails the check is reported as an error and left for
 // 'farcast release'; FarCast does not reconfigure it.
 //
-// When a node account was asked for, the nodes must read back as running as
-// it, by the same rule: a cluster found under the name whose nodes hold
-// another identity is not adopted (ADR 0024, D4). An empty nodeAccount asks
-// for the default compute account and checks nothing, until M3b.14 makes the
-// dedicated account required.
+// The nodes must also read back as running as the node account asked for,
+// by the same rule: a cluster found under the name whose nodes hold another
+// identity, or none, is not adopted (ADR 0024, D4). planCreate has refused a
+// spec that names no account, so the comparison is made every time.
 func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string) (*planck.Cluster, error) {
 	for {
 		st, exists, err := api.get(ctx, ref)
@@ -280,7 +290,7 @@ func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.Clu
 						"its applications' output would be sent to the provider's logging, which FarCast refuses (ADR 0019)",
 						ref.Name, st.Logging)
 				}
-				if nodeAccount != "" && st.NodeServiceAccount != nodeAccount {
+				if st.NodeServiceAccount != nodeAccount {
 					return nil, fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
 						"FarCast refuses a cluster whose nodes hold another identity (ADR 0024, D4)",
 						ref.Name, describeNodeAccount(st.NodeServiceAccount))

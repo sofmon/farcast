@@ -566,12 +566,12 @@ struct VectorTests {
 
     // MARK: - ADR 0024 M3b.12: the identity
 
-    @Test("every alert a world vector raises is of a kind this build knows, and no vector raises the reserved fallback alert")
+    @Test("every alert a world vector raises is of a kind this build knows, and only fallback_route's vector raises the fallback alert")
     func everyAlertKindIsKnown() throws {
         for name in try Vectors.names("world") where name != "error_not_found.json" {
             let world = try Self.world(String(name.dropLast(".json".count)))
             #expect(!world.alerts.contains { $0.kind == .unknown }, "\(name)")
-            #expect(!world.alerts.contains { $0.kind == .fallbackRoute }, "\(name)")
+            #expect(world.alerts.contains { $0.kind == .fallbackRoute } == (name == "fallback_route.json"), "\(name)")
         }
     }
 
@@ -641,7 +641,7 @@ struct VectorTests {
         #expect(world.alerts.isEmpty)
     }
 
-    @Test("fallback_route: install's record, its reader on none, said with the reader's steps; the identity skipped; no alert yet")
+    @Test("fallback_route: install's record, its reader on none, said with the reader's steps; the identity skipped; the writer's alert a warning on the instance")
     func fallbackRoute() throws {
         let world = try Self.world("fallback_route")
         let instance = try Self.instance(world)
@@ -651,7 +651,14 @@ struct VectorTests {
             + "in a terminal: farcast reader init <instance>, the printed Cloud Shell script, reader record and reader grant; "
             + "farcast instances shows the reader's state")
         #expect(instance.problem(in: .identity) == nil)
-        #expect(world.alerts.isEmpty)
+        let alert = try #require(world.alerts.first)
+        #expect(world.alerts.count == 1)
+        #expect(alert.kind == .fallbackRoute)
+        #expect(alert.severity == .warning)
+        #expect(alert.subject == .instance("atlas"))
+        #expect(alert.id == "atlas/fallback_route:instance:writer")
+        #expect(alert.title == "This instance's writer is a key Google made, which does not expire until it is deleted")
+        #expect(!world.alerts.contains { if case .device = $0.subject { true } else { false } })
     }
 
     @Test("the fallback vectors carry the uploaded reader's route on their section problems, and today's words")

@@ -12,8 +12,8 @@ import (
 
 // TestSummarizeSaysTheIdentityWords (ADR 0024 M3b.12, T15): every word
 // schema 3 added prints as itself, never as "other": the sixth section,
-// its skip, credential_expired, the three alerts world raises, at_floor,
-// and fallback_route, which is reserved.
+// its skip, credential_expired, the four alerts world raises of the
+// identity, fallback_route among them since M3b.14, and at_floor.
 func TestSummarizeSaysTheIdentityWords(t *testing.T) {
 	summary := func(t *testing.T, doc []byte) string {
 		t.Helper()
@@ -42,15 +42,12 @@ func TestSummarizeSaysTheIdentityWords(t *testing.T) {
 		{"anchor_expired", "alerts 1: anchor_expired (critical) 1\n"},
 		{"anchor_expiring", "alerts 1: anchor_expiring (warning) 1\n"},
 		{"unknown_provider", "alerts 1: unknown_provider (critical) 1\n"},
+		{"fallback_route", "alerts 1: fallback_route (warning) 1\n"},
 		{"at_floor", "at_floor (critical)"},
 	} {
 		if s := summary(t, vector(t, row.vector)); !strings.Contains(s, row.want) || strings.Contains(s, "other") {
 			t.Errorf("%s: the summary lacks %q, or says other:\n%s", row.vector, row.want, s)
 		}
-	}
-	reserved := summary(t, []byte(`{"schema":3,"sections":{},"alerts":[{"kind":"fallback_route","severity":"warning","title":"t"}]}`))
-	if !strings.Contains(reserved, "alerts 1: fallback_route (warning) 1\n") {
-		t.Errorf("the reserved alert:\n%s", reserved)
 	}
 	// A skip no CLI writes is still other.
 	odd := summary(t, []byte(`{"schema":3,"sections":{"identity":{"read":false,"skipped":"not_today"}}}`))

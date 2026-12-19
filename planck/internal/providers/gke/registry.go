@@ -28,19 +28,20 @@ import (
 // cluster runs comes from a feed outside the operator's control.
 //
 // The seven REST calls it needs (repository create/delete, one long-running
-// operation poll, repository getIamPolicy/setIamPolicy, and a project lookup)
-// are issued with net/http and encoding/json over the Google auth stack this
-// module already vendors. ADR 0007 decision 2 named the generated
-// google.golang.org/api/artifactregistry/v1 client instead, on the measured
-// premise that it costs zero new modules. Re-measured here, that premise is
-// false by one: every generated REST client imports
-// google.golang.org/api/internal/gensupport, which imports github.com/google/uuid
-// — `go mod vendor` goes from 31 modules to 32. The dependency budget for this
-// feature is zero in a binary that holds the operator's cloud credentials, so
-// the ADR's own fallback applies (the same stdlib-over-vendored-auth trade the
-// CLI's OCI client takes). What is *not* re-owned is auth: token minting and
-// refresh stay inside cloud.google.com/go/auth, which answers ADR 0006's K3
-// objection to hand-rolled REST.
+// operation poll, repository getIamPolicy/setIamPolicy, and a project lookup,
+// which only ProjectNumber makes) are issued with net/http and encoding/json
+// over the Google auth stack this module already vendors. ADR 0007 decision 2
+// named the generated google.golang.org/api/artifactregistry/v1 client
+// instead, on the measured premise that it costs zero new modules. Re-measured
+// here, that premise is false by one: every generated REST client imports
+// google.golang.org/api/internal/gensupport, which imports
+// github.com/google/uuid — `go mod vendor` goes from 31 modules to 32. The
+// dependency budget for this feature is zero in a binary that holds the
+// operator's cloud credentials, so the ADR's own fallback applies (the same
+// stdlib-over-vendored-auth trade the CLI's OCI client takes). What is *not*
+// re-owned is auth: token minting and refresh stay inside
+// cloud.google.com/go/auth, which answers ADR 0006's K3 objection to
+// hand-rolled REST.
 
 const (
 	// repositoryNamePrefix names the registry after the instance exactly as the
@@ -60,15 +61,6 @@ const (
 	// is bound on the one repository, never on the project: a project-level
 	// grant would let every workload in the project read the instance's images.
 	pullRole = "roles/artifactregistry.reader"
-
-	// nodeServiceAccountFmt is the Compute Engine default service account, the
-	// identity GKE Autopilot nodes run as when no node account is named. The
-	// cluster object reports its service account as the literal "default", so
-	// the email has to be rebuilt from the project *number* (see
-	// projectNumber). A dedicated per-instance node account, named by
-	// RegistrySpec.NodeServiceAccount, replaces it (ADR 0007's recorded
-	// follow-up; ADR 0024, D4), and M3b.14 makes it required.
-	nodeServiceAccountFmt = "serviceAccount:%d-compute@developer.gserviceaccount.com"
 
 	// registryHostSuffix completes an Artifact Registry Docker host, e.g.
 	// us-central1-docker.pkg.dev.
@@ -128,8 +120,10 @@ type registryAPI interface {
 	getPolicy(ctx context.Context, ref planck.RegistryRef) (iamPolicy, error)
 	// setPolicy writes a complete IAM policy back onto the repository.
 	setPolicy(ctx context.Context, ref planck.RegistryRef, pol iamPolicy) error
-	// projectNumber resolves the configured project's number, which the node
-	// service account's email is built from.
+	// projectNumber resolves the configured project's number, for
+	// ProjectNumber alone: install's one read of it on fallback 3 (ADR 0024
+	// M3b.14), which holds the setup line's number to the project's. No
+	// ensure reads it: the pull grant names the node account's email.
 	projectNumber(ctx context.Context) (int64, error)
 	// token mints a short-lived registry credential.
 	token(ctx context.Context) (planck.RegistryToken, error)
@@ -199,13 +193,14 @@ func (p *provider) registryClient() (registryAPI, error) {
 // so `install` and every later deploying command, which re-ensures after its
 // consent (ADR 0024 M3b.9), converge on the same state.
 //
-// The IAM grant is repository-scoped on purpose (ADR 0007 decision 3): the node
-// service account is the *shared* Compute Engine default account, so a
-// project-level reader role would hand every workload in the project the
-// instance's images. Nor does this rely on that account's automatic project
-// Editor grant — that grant is org-policy-conditional and Google recommends
-// disabling it, so pulls leaning on it work by accident and break on a hardened
-// project.
+// The IAM grant names the instance's dedicated node account (ADR 0024, D4),
+// spec.NodeServiceAccount, which planEnsureRegistry requires, and is
+// repository-scoped on purpose (ADR 0007 decision 3): a project-level reader
+// role would hand the instance's images to whatever else the account is
+// granted in the project, and to no purpose. The project's default compute
+// account, which every workload in the project shares, is never granted, and
+// nothing relies on its automatic project Editor grant, which is
+// org-policy-conditional and which Google recommends disabling.
 //
 // Errors keep their HTTP status reachable within this package, so a
 // caller can tell "the installer service account predates roles/
@@ -304,9 +299,10 @@ func (p *provider) RegistryToken(ctx context.Context) (planck.RegistryToken, err
 }
 
 // ProjectNumber is the configured project's number (planck.GrantReader),
-// which the principals of the cluster's workload identities are named by. It
-// is the number grantPull builds the node account's email from, read again
-// on every call.
+// which the principals of the cluster's workload identities are named by,
+// read again on every call. Since ADR 0024 M3b.14 it serves install's one
+// read of it on fallback 3, as the Google-made key's writer, which holds the
+// setup line's number to the project's; no ensure reads it.
 func (p *provider) ProjectNumber(ctx context.Context) (int64, error) {
 	api, err := p.registryClient()
 	if err != nil {
@@ -440,19 +436,21 @@ func grantState(held bool) planck.GrantState {
 }
 
 // planEnsureRegistry resolves a RegistrySpec into a defaults-filled
-// repositoryInput, and refuses a node account that is not one of the
-// project's (checkNodeServiceAccount), before anything is sent. spec.Cluster
-// is not read here: the nodes' identity is spec.NodeServiceAccount when it is
-// given, and otherwise the project's default compute account, which the
-// project number alone determines (see grantPull).
+// repositoryInput, and refuses a spec that names no node account
+// (msgNodeAccountRequired) or one that is not the project's
+// (checkNodeServiceAccount), before anything is sent. spec.Cluster is not
+// read here: the nodes' identity is spec.NodeServiceAccount, the instance's
+// dedicated node account (ADR 0024, D4), which the pull grant names (see
+// grantPull).
 func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput, error) {
 	if spec.Name == "" {
 		return repositoryInput{}, fmt.Errorf("gke: registry name (the instance name) is required")
 	}
-	if spec.NodeServiceAccount != "" {
-		if err := checkNodeServiceAccount("RegistrySpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
-			return repositoryInput{}, err
-		}
+	if spec.NodeServiceAccount == "" {
+		return repositoryInput{}, fmt.Errorf(msgNodeAccountRequired, "RegistrySpec.NodeServiceAccount")
+	}
+	if err := checkNodeServiceAccount("RegistrySpec.NodeServiceAccount", spec.NodeServiceAccount, p.cfg.Project); err != nil {
+		return repositoryInput{}, err
 	}
 	name := repositoryName(spec.Name)
 	if err := validateRepositoryName(name); err != nil {
@@ -475,9 +473,8 @@ func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput
 // grantPull binds the pull role to the cluster's node service account on this
 // one repository, and returns the principal it granted so the caller can record
 // who can read the instance's images. nodeAccount is the dedicated node
-// account's email, which planEnsureRegistry has shape-checked; when it is
-// given the member is that account and no project number is looked up. Empty
-// keeps the project's default compute account, whose email needs the number.
+// account's email, which planEnsureRegistry has required and shape-checked;
+// the member is that account, and no project number is looked up.
 //
 // The write is skipped when the binding is already there. That keeps the
 // ensure each consented deploying command repeats free of pointless policy
@@ -485,14 +482,6 @@ func (p *provider) planEnsureRegistry(spec planck.RegistrySpec) (repositoryInput
 // binding on the repository instead of replacing the policy with our own.
 func (p *provider) grantPull(ctx context.Context, api registryAPI, ref planck.RegistryRef, nodeAccount string) (string, error) {
 	member := "serviceAccount:" + nodeAccount
-	if nodeAccount == "" {
-		num, err := api.projectNumber(ctx)
-		if err != nil {
-			return "", fmt.Errorf("gke: look up the number of project %q: %w", p.cfg.Project, err)
-		}
-		member = nodeServiceAccountMember(num)
-	}
-
 	pol, err := api.getPolicy(ctx, ref)
 	if err != nil {
 		return "", fmt.Errorf("gke: read the IAM policy of repository %q: %w", ref.Name, err)
@@ -591,11 +580,6 @@ func imagePathPrefix(location, project, repository string) string {
 	return fmt.Sprintf("%s%s/%s/%s", location, registryHostSuffix, project, repository)
 }
 
-// nodeServiceAccountMember builds the IAM principal for the cluster's nodes.
-func nodeServiceAccountMember(projectNumber int64) string {
-	return fmt.Sprintf(nodeServiceAccountFmt, projectNumber)
-}
-
 // validateRepositoryName enforces the intersection of Artifact Registry's
 // repository-ID rules and Docker's reference grammar: 1–63 characters, starting
 // with a lowercase letter, no trailing hyphen, and lowercase letters, digits and
@@ -629,11 +613,12 @@ func validateRepositoryName(name string) error {
 }
 
 // gkeRegistryClient is the real registryAPI: Artifact Registry for the
-// repository and its IAM policy, Resource Manager for the project number, and a
-// token provider of its own for minting registry credentials. One client is
-// scoped to a single GCP project. As with gkeClient, the HTTP client lives for
-// the life of the process — FarCast's callers are short-lived — so nothing is
-// closed; per-call bounds come from ctx.
+// repository and its IAM policy, Resource Manager for the project number
+// (ProjectNumber's read alone), and a token provider of its own for minting
+// registry credentials. One client is scoped to a single GCP project. As with
+// gkeClient, the HTTP client lives for the life of the process — FarCast's
+// callers are short-lived — so nothing is closed; per-call bounds come from
+// ctx.
 //
 // The endpoints and the token provider are fields rather than constants so
 // tests can drive the wire protocol through a fake RoundTripper, with no
@@ -693,10 +678,11 @@ var newRegistryClient = func(cfg planck.Config) (registryAPI, error) {
 // Credentials, matching the cluster client's behaviour; cfg.Check refuses a
 // Config that names none, so a blank key never reaches them.
 //
-// Since ADR 0024 M3b.9 farcast hands this adapter a role's token source for
-// its registry calls (the plan's reads, the writer's ensure and pushes), and
-// since M3b.10 for release's deletes too, the writer's; it hands it a key
-// only for install, until M3b.14.
+// farcast hands this adapter a role's token source on every call (ADR 0024
+// M3b.9: the plan's reads, the writer's ensure and pushes; M3b.10: release's
+// deletes; M3b.14: install's, the writer's ensure and, on fallback 3, the
+// Google-made key's read of the project's number), and never a key: the key
+// loader serves the planck harness alone.
 func registryCredentials(cfg planck.Config) (*auth.Credentials, error) {
 	if err := cfg.Check(); err != nil {
 		return nil, err
@@ -856,6 +842,9 @@ func (c *gkeRegistryClient) setPolicy(ctx context.Context, ref planck.RegistryRe
 	return c.do(ctx, http.MethodPost, target, setPolicyRequest{Policy: toWirePolicy(pol)}, nil)
 }
 
+// projectNumber is one Resource Manager v1 GET of the configured project,
+// for ProjectNumber. A number that does not fit an int64, or zero, is its
+// error, and is never quoted.
 func (c *gkeRegistryClient) projectNumber(ctx context.Context) (int64, error) {
 	var proj projectResource
 	if err := c.do(ctx, http.MethodGet, c.crmBase+"projects/"+url.PathEscape(c.project), nil, &proj); err != nil {
@@ -975,7 +964,7 @@ type setPolicyRequest struct {
 }
 
 // projectResource is the slice of a Resource Manager project this adapter
-// needs: the number the node service account's email is built from.
+// needs: the project's number, which ProjectNumber returns.
 type projectResource struct {
 	ProjectNumber string `json:"projectNumber"`
 }

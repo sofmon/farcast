@@ -5,12 +5,13 @@
 //
 // Usage:
 //
-//	planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL]
+//	planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL (create; required)]
 //
 // Without --credentials the harness runs as the machine's Application Default
-// Credentials (planck.Config.Ambient), which farcast never does. With
-// --node-service-account, create names the account the cluster's nodes run
-// as (ADR 0024, D4).
+// Credentials (planck.Config.Ambient), which farcast never does. create
+// requires --node-service-account, the account the cluster's nodes run as
+// (ADR 0024, D4): without it, create is refused (exit 2) before any file is
+// read or any provider opens.
 package main
 
 import (
@@ -83,8 +84,12 @@ func run(args []string) int {
 	fs.StringVar(&location, "location", "", "region or zone")
 	fs.StringVar(&name, "name", "", "cluster name")
 	fs.StringVar(&creds, "credentials", "", "path to a service-account key JSON file (optional; without it, Application Default Credentials)")
-	fs.StringVar(&nodeAccount, "node-service-account", "", "email of the account the cluster's nodes run as (create; optional)")
+	fs.StringVar(&nodeAccount, "node-service-account", "", "email of the account the cluster's nodes run as (create; required)")
 	if err := fs.Parse(args[2:]); err != nil {
+		return 2
+	}
+	if cmd == "create" && nodeAccount == "" {
+		fail("create needs --node-service-account: the email of the instance's node account\n")
 		return 2
 	}
 
@@ -157,7 +162,7 @@ func harnessConfig(project, location, creds string) (planck.Config, error) {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "usage: planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL]")
+	_, _ = fmt.Fprintln(os.Stderr, "usage: planck <validate|create|status|delete> --provider gke --project P --location REGION [--name NAME] [--credentials key.json] [--node-service-account EMAIL (create; required)]")
 }
 
 func emit(format string, a ...any) { _, _ = fmt.Fprintf(os.Stdout, format, a...) }

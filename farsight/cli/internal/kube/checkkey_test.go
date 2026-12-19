@@ -6,11 +6,12 @@ import (
 )
 
 // TestCheckServiceAccountKeyIsTokenSourceForsKeyArm (ADR 0024 M3b.10, O1
-// (c)): CheckServiceAccountKey, which install calls on --credentials, refuses
-// exactly what TokenSourceFor's key route refuses, by sentinel and by text:
-// each of the four parts, in TokenSourceFor's order, and nothing of a key of
-// Google's shape, which TokenSourceFor then builds a source for, sending
-// nothing. Each refusal names the part, never its value.
+// (c)): CheckServiceAccountKey, which install calls on --google-made-key
+// (M3b.14; on --credentials before it), refuses exactly what
+// TokenSourceFor's key route refuses, by sentinel and by text: each of the
+// four parts, in TokenSourceFor's order, and nothing of a key of Google's
+// shape, which TokenSourceFor then builds a source for, sending nothing.
+// Each refusal names the part, never its value.
 func TestCheckServiceAccountKeyIsTokenSourceForsKeyArm(t *testing.T) {
 	if err := UnsafeEnvironment(); err != nil {
 		t.Fatal("the environment names http2debug, which TokenSourceFor refuses first; the test compares nothing")

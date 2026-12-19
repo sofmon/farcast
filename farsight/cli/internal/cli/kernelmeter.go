@@ -80,11 +80,11 @@ to meter only namespaces already metered, ask nothing and need no answer;
 of the namespaces it names.
 
 The writer applies as the route the instance's record names: on fallback 3
-the installer's key in credentials.yaml (the key 'farcast install
---credentials' stored); on the certificate route this machine's writer
-certificate, an mTLS exchange at Google's STS and then generateAccessToken
-as the writer's account. Opening it on the certificate route may renew its
-leaf on this machine.`)
+the installer's key in credentials.yaml (the Google-made key 'farcast
+install --google-made-key' stored); on the certificate route this machine's
+writer certificate, an mTLS exchange at Google's STS and then
+generateAccessToken as the writer's account. Opening it on the certificate
+route may renew its leaf on this machine.`)
 }
 
 // The texts of kernel meter's question (ADR 0024 M3b.8): the writer opens

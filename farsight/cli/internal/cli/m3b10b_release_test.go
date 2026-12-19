@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -875,102 +874,6 @@ func TestM3b10bReleaseChecksTheRecordNamesTheInstance(t *testing.T) {
 	}
 }
 
-// m3b10bInstallKey is installKeyJSON's key with edit applied to its fields.
-func m3b10bInstallKey(t *testing.T, edit func(map[string]string)) string {
-	t.Helper()
-	b, err := installKeyJSON()
-	if err != nil {
-		t.Fatal("the test key could not be made")
-	}
-	var key map[string]string
-	if err := json.Unmarshal(b, &key); err != nil {
-		t.Fatal("the test key does not decode")
-	}
-	edit(key)
-	out, err := json.Marshal(key)
-	if err != nil {
-		t.Fatal("the test key does not encode")
-	}
-	path := filepath.Join(t.TempDir(), "key.json")
-	if err := os.WriteFile(path, out, 0o600); err != nil {
-		t.Fatal("the key file could not be written")
-	}
-	return path
-}
-
-// Test 42 (O1 (c), departure 21): install refuses, before it opens the
-// provider or writes anything, a --credentials key the key route would
-// refuse: an email that is not <id>@<project>.iam.gserviceaccount.com, a
-// token_uri that is https and not Google's, and a universe other than
-// googleapis.com, each in an otherwise valid key with a real RSA key. Each
-// is a usage error, exit 2, naming the refused part and the key a
-// --credentials file must hold (T-6, fix round 1), and neither the email
-// nor any byte of the key; planck is never opened and the configuration
-// directory is never written. A key of the service-account shape still
-// gets past the check to the provider's open.
-func TestM3b10bInstallRefusesAKeyTheKeyRouteRefuses(t *testing.T) {
-	const shape = "<id>@<project>.iam.gserviceaccount.com"
-	refused := func(part string) string {
-		return "--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-			"kube: the token source has no usable " + part + "; nothing was sent; it must be a JSON key of a service account named " +
-			shape + ", with its RSA private key, Google's token endpoint and Google's universe"
-	}
-	for _, row := range []struct {
-		name string
-		edit func(map[string]string)
-		want string
-	}{
-		{"an email outside Google", func(k map[string]string) { k["client_email"] = "someone@example.com" }, refused("service account")},
-		{"a default compute account", func(k map[string]string) {
-			k["client_email"] = "123456789012-compute@developer.gserviceaccount.com"
-		}, refused("service account")},
-		{"a project part that is no project ID", func(k map[string]string) { k["client_email"] = m3b9cOtherShapeEmail }, refused("service account")},
-		{"another token endpoint", func(k map[string]string) { k["token_uri"] = "https://oauth2.example.com/token" }, refused("token endpoint")},
-		{"another universe", func(k map[string]string) { k["universe_domain"] = "example.com" }, refused("universe")},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			f := &fakeProvider{}
-			prov, opened := countedProvider(t, f)
-			path := m3b10bInstallKey(t, row.edit)
-			for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
-				env, out, errb, dir := newInstallEnv(t, mode)
-				cmd := &installCommand{credentials: path, name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-				err := cmd.Run(t.Context(), env, nil)
-				if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != row.want || exitCodeOf(err) != 2 {
-					t.Errorf("mode %v: %s (exit %d); want the usage error %q", mode, m3b9dSaid(err), exitCodeOf(err), row.want)
-				}
-				said := out.String() + errb.String()
-				if err != nil {
-					said += err.Error()
-				}
-				// The shape the refusal names is no email of the key's.
-				said = strings.ReplaceAll(said, shape, "")
-				if strings.Contains(said, "@") || strings.Contains(said, "PRIVATE") || strings.Contains(said, "example.com") {
-					t.Errorf("mode %v: the refusal quotes the key", mode)
-				}
-				if n := opened.Load(); n != 0 || f.created != nil {
-					t.Errorf("mode %v: planck was opened %d times, a cluster created %t", mode, n, f.created != nil)
-				}
-				if _, err := os.Lstat(dir.Path()); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("mode %v: the configuration directory was written, or could not be told (%v)", mode, err != nil)
-				}
-			}
-		})
-	}
-	t.Run("a key of the service-account shape", func(t *testing.T) {
-		f := &fakeProvider{}
-		prov, opened := countedProvider(t, f)
-		env, _, _, _ := newInstallEnv(t, output.ModeJSON)
-		cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-		if err := cmd.Run(t.Context(), env, nil); err != nil {
-			t.Fatalf("install: %s", m3b9dSaid(err))
-		}
-		if opened.Load() != 1 {
-			t.Errorf("planck was opened %d times; want once", opened.Load())
-		}
-	})
-}
-
 // Fix round 7, M3 (the order sweep): release checks its operand count before
 // the instance's existence. Through the router in JSON mode
 // (m3b10aRefusedThroughTheRouter), from an empty working directory, on
@@ -1215,32 +1118,48 @@ func TestM3b10bReleaseConfirmationIsWholeAtTheRetypedName(t *testing.T) {
 	}
 }
 
-// Fix round 7, M3 (the order sweep): install checks the instance's name
-// before it reads --credentials. With the name Bad_Name and --credentials
-// naming an empty file, under --yes, in human output and in JSON, install
-// is refused in validateInstanceName's words, a usage error, exit 2;
-// nothing is printed, planck is never opened and the configuration
-// directory is never written.
+// Fix round 7, M3 (the order sweep), rewritten for ADR 0024 M3b.14: install
+// checks the instance's name before any key or key file. With the name
+// Bad_Name and --google-made-key naming a FIFO, which an open would block
+// on, install is refused, a usage error, exit 2: at a terminal in human
+// output in validateInstanceName's words; in JSON, where --google-made-key
+// is never taken, in that refusal's words, before the name. Nothing is
+// printed, no key is made, the key file is never opened, planck is never
+// opened and the configuration directory is never written.
 func TestM3b10bInstallChecksTheNameBeforeTheCredentials(t *testing.T) {
-	const want = `instance name "Bad_Name" must start with a lowercase letter`
-	empty := filepath.Join(t.TempDir(), "empty.json")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
-		t.Fatal("the empty key file could not be written")
+	keyFile := filepath.Join(t.TempDir(), "key.json")
+	if err := os.WriteFile(keyFile, nil, 0o600); err != nil {
+		t.Fatal("the key file could not be written")
 	}
+	fifoInPlaceOf(t, keyFile)
 	for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
+		want := `instance name "Bad_Name" must start with a lowercase letter`
+		if mode == output.ModeJSON {
+			want = msgGoogleMadeKeyNeedsTerminal
+		}
+		setInteractive(t, mode == output.ModeHuman)
+		made := countEnrols(t)
 		f := &fakeProvider{}
 		prov, opened := countedProvider(t, f)
 		env, out, errb, dir := newInstallEnv(t, mode)
-		cmd := &installCommand{credentials: empty, name: "Bad_Name", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-		err := cmd.Run(t.Context(), env, nil)
+		cmd := &installCommand{googleMadeKey: keyFile, name: "Bad_Name", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Run(t.Context(), env, nil) }()
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(10 * time.Second):
+			releaseFIFO(keyFile)
+			t.Fatalf("mode %v: install opened the key file: it blocked on a FIFO", mode)
+		}
 		if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != want || exitCodeOf(err) != 2 {
 			t.Errorf("mode %v: %s (exit %d); want the usage error %q", mode, m3b9dSaid(err), exitCodeOf(err), want)
 		}
 		if out.Len() != 0 || errb.Len() != 0 {
 			t.Errorf("mode %v: install printed %d bytes and, on stderr, %q", mode, out.Len(), printable(errb.String()))
 		}
-		if n := opened.Load(); n != 0 {
-			t.Errorf("mode %v: planck was opened %d times", mode, n)
+		if n := opened.Load(); n != 0 || made() != 0 {
+			t.Errorf("mode %v: planck was opened %d times, and %d keys made", mode, n, made())
 		}
 		if _, err := os.Lstat(dir.Path()); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("mode %v: the configuration directory was written, or could not be told (%v)", mode, err != nil)

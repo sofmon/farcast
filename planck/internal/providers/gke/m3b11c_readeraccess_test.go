@@ -214,18 +214,19 @@ func TestRegistryReaderAccess(t *testing.T) {
 	})
 
 	t.Run("EnsureRegistry grants the reader nothing", func(t *testing.T) {
-		api := &fakeRegistryClient{number: 42, policy: iamPolicy{Etag: "e", Version: 3}}
+		api := &fakeRegistryClient{policy: iamPolicy{Etag: "e", Version: 3}}
 		p := newTestRegistryProvider(api)
-		if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
+		if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 			t.Fatalf("EnsureRegistry: %v", err)
 		}
+		noProjectLookup(t, api)
 		if len(api.repoRefs) != 0 {
 			t.Errorf("EnsureRegistry read the repository %d times as RegistryReadable does", len(api.repoRefs))
 		}
 		for _, pol := range api.setPolicies {
 			for _, b := range pol.Bindings {
 				for _, m := range b.Members {
-					if m != nodeServiceAccountMember(42) {
+					if m != testNodeMember {
 						t.Errorf("EnsureRegistry bound %s to %s; want the nodes' account alone", m, b.Role)
 					}
 				}

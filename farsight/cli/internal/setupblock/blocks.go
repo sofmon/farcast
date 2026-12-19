@@ -149,8 +149,9 @@ func InstancePart(inst Instance) (Block, error) {
 // included, then, once nothing was refused, the console steps that make the
 // writer account's key and download it to the operator's computer. The
 // block itself never makes a key, so no secret is written into Cloud Shell's
-// home; the line gives the installer the project's number, which the M3b
-// plan's M3b.14 takes from it for fallback 3.
+// home; the line gives the installer the project's number, which install
+// takes from it for fallback 3 (ADR 0024 M3b.14) and holds to the project's
+// with the key's one projects.get.
 func GoogleMadeKey(inst Instance) (Block, error) {
 	if err := checkInstance(inst, needInstance); err != nil {
 		return Block{}, err

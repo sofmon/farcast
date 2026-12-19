@@ -16,8 +16,10 @@ type Provider interface {
 	// Name is the provider's stable identifier, e.g. "gke".
 	Name() string
 
-	// Validate confirms the configured credentials are usable and carry the
-	// permissions Planck needs. It creates nothing.
+	// Validate confirms the configured credential's token is usable and that
+	// it may read the project's clusters: on GKE, one project-level list of
+	// them. It does not prove that the credential may create or delete
+	// anything, and it creates nothing.
 	Validate(ctx context.Context) error
 
 	// CreateCluster provisions a cluster from spec and blocks until it is
@@ -49,11 +51,12 @@ type ClusterSpec struct {
 	Version  string            // optional Kubernetes version; provider default if empty
 	Labels   map[string]string // optional cloud resource labels
 	// NodeServiceAccount is the email of the service account the cluster's
-	// nodes run as: the instance's dedicated node account (ADR 0024, D4). The
-	// provider refuses one that is not an account of the configured project,
-	// and a cluster, made or found, whose nodes read back as another. Empty
-	// keeps the provider's default node identity, the project's default
-	// compute account on GKE, until M3b.14 makes the dedicated one required.
+	// nodes run as: the instance's dedicated node account (ADR 0024, D4),
+	// required. Empty is refused, before anything is sent, and so is one
+	// that is not an account of the configured project, and a cluster, made
+	// or found, whose nodes read back as another. The provider's default
+	// node identity, the project's default compute account on GKE, is never
+	// used.
 	NodeServiceAccount string
 }
 

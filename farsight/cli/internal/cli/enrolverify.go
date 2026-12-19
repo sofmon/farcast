@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
@@ -15,10 +16,11 @@ import (
 // exchange at its own provider and its token for its own service account,
 // then each of its providers read back as the reader.
 //
-// No command calls it: install (M3b.14) and device add (M3b.16) wire it.
-// This file imports devicekey, so from M3b.6 farcast links devicekey; it
-// opens no key and calls none of devicekey's watched functions (the custody
-// scan, devicekey/custody_scan_test.go): the identities are its caller's.
+// install calls it since ADR 0024 M3b.14, once the human's line came back,
+// and device add (M3b.16) will. This file imports devicekey, so from M3b.6
+// farcast links devicekey; it opens no key and calls none of devicekey's
+// watched functions (the custody scan, devicekey/custody_scan_test.go): the
+// identities are its caller's.
 
 // enrolmentDeps is what verifyEnrolment reaches Google through, built by its
 // caller: kube.NewFederation in a command, kube.NewLoopbackFederation over
@@ -99,6 +101,19 @@ func (e *enrolmentInputError) Error() string {
 	return msg
 }
 
+// enrolmentVerified is what a verification that passed hands its caller
+// (ADR 0024 M3b.14, C6): the reader's federated credential, whose exchange
+// it ran, for install's read of the project's clusters as the reader before
+// the cost question; and how long after its mark the last role's token, and
+// the last provider's read-back, came, the settle times install reports.
+// The writer's credential is not handed on: the writer is opened again
+// after the cost question's consent, from the instance's store, as every
+// command opens it (openRole), at the cost of one more exchange.
+type enrolmentVerified struct {
+	reader           kube.Credential
+	tokens, readBack time.Duration
+}
+
 // enrolmentStep is one role as verifyEnrolment checks it, from checked input.
 type enrolmentStep struct {
 	role     devicekey.Role
@@ -147,35 +162,40 @@ type enrolmentStep struct {
 // It does not close the enrolment window: its caller calls
 // devicekey's EnrolmentVerified for each role once the verification is
 // recorded where a resumed command reads it (design §12).
-func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, coords enrolmentCoordinates, clock settleClock) error {
+//
+// What it returns once every step passed is enrolmentVerified: the reader's
+// credential, and the times from the mark to the last token and to the
+// last read-back, each read from clock once its steps passed.
+func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, coords enrolmentCoordinates, clock settleClock) (enrolmentVerified, error) {
 	steps, err := enrolmentSteps(deps, ids, coords, clock)
 	if err != nil {
-		return err
+		return enrolmentVerified{}, err
 	}
 	since := clock.now()
 	var readerCred kube.Credential
 	for i, s := range steps {
 		cred, err := kube.NewFederatedCredential(deps.federation, s.audience, kube.NewClientIdentity([][]byte{s.identity.LeafDER()}, s.identity.Signer()), s.email, s.as)
 		if err != nil {
-			return &enrolmentError{role: s.role, step: enrolStepToken, err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepToken, err: err}
 		}
 		tokens, err := kube.TokenSourceFor(cred, kube.ScopesCluster)
 		if err != nil {
-			return &enrolmentError{role: s.role, step: enrolStepToken, err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepToken, err: err}
 		}
 		if _, err := settle(ctx, clock, since, func() error {
 			_, _, err := tokens.Token(ctx)
 			return err
 		}, enrolmentRetries); err != nil {
-			return &enrolmentError{role: s.role, step: tokenStep(err), err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: tokenStep(err), err: err}
 		}
 		if i == 0 {
 			readerCred = cred
 		}
 	}
+	tokensAt := clock.now()
 	reader, err := kube.NewIAMReader(readerCred)
 	if err != nil {
-		return &enrolmentError{role: devicekey.Reader, step: enrolStepReadBackRead, err: err}
+		return enrolmentVerified{}, &enrolmentError{role: devicekey.Reader, step: enrolStepReadBackRead, err: err}
 	}
 	for _, s := range steps {
 		var answer []byte
@@ -184,13 +204,13 @@ func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, 
 			answer, err = reader.GetProvider(ctx, coords.number, coords.pool, s.provider)
 			return err
 		}, enrolmentRetries); err != nil {
-			return &enrolmentError{role: s.role, step: enrolStepReadBackRead, err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBackRead, err: err}
 		}
 		if err := devicekey.CheckNamedProvider(answer, coords.number, coords.pool, s.provider, s.identity.AnchorDER(), s.identity.ID()); err != nil {
-			return &enrolmentError{role: s.role, step: enrolStepReadBack, err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBack, err: err}
 		}
 	}
-	return nil
+	return enrolmentVerified{reader: readerCred, tokens: tokensAt.Sub(since), readBack: clock.now().Sub(since)}, nil
 }
 
 // enrolmentSteps checks verifyEnrolment's input and gives its roles, the

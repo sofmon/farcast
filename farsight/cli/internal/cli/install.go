@@ -3,21 +3,51 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/planck"
 	_ "github.com/sofmon/farcast/planck/providers" // register cloud adapters (gke)
 )
+
+// install from the paste (ADR 0024 D7, M3b.14). install draws a pending
+// install's IDs and makes this machine's keys in its pending entry, shows
+// the setup a project Owner pastes, takes back the line the setup's block
+// prints (or, on the console route, the project's number), verifies the
+// enrolment at Google, reads the project's clusters as the instance's
+// reader, asks the cost question, and only after its yes hands the pending
+// entry off to the instance's record, the keys with it, and creates the
+// cluster as the instance's writer. Fallback 3 (--google-made-key) takes a
+// key Google made for the drawn writer account in place of the keys, asked
+// for at a terminal and never under --yes. A pending install is resumed
+// with --coordinates, shown again with --setup-only and removed with
+// --abandon.
+//
+// This file imports devicekey and names three of its watched functions,
+// each at the one site the custody scan lists (devicekey/custody_scan_test.go's
+// custodyCallers): Enrol, through the package-level seam enrolDevice, which
+// makes a pending install's keys; and OpenForEnrolment for the reader and
+// for the writer, in openPendingEnrolment, a resumed verification's one
+// opening of the enrolling keys. The writer's keys open after the cost
+// question only through openRole (identity.go), as every command's do. It
+// renders nothing itself: the setup, the abandon's teardown and the check
+// of the answer are installsetup.go's, the one cli file beside release.go
+// that imports setupblock.
 
 const (
 	defaultProvider = "gke"
@@ -28,14 +58,38 @@ const (
 	maxInstanceName = 32 // so clusterPrefix+name stays within GKE's 40-char limit
 )
 
+// enrolDevice makes a pending install's keys: devicekey.Enrol, which is
+// local. It is a variable so the package's tests count the keys install
+// makes (R19: none for a recorded or pending name).
+var enrolDevice = devicekey.Enrol
+
+// installSettleClock is the settle rule's clock for install's verification:
+// the wall clock. It is a variable so the package's tests end a refused
+// verification at once, rather than after the settle bound.
+var installSettleClock = wallSettleClock
+
 type installCommand struct {
-	name        string
-	provider    string
-	project     string
-	region      string
-	credentials string
-	costLimit   float64
-	assumeYes   bool
+	name     string
+	provider string
+	project  string
+	region   string
+	// setupOnly shows the setup and stops: a fresh install's, or a pending
+	// install's again (H4).
+	setupOnly bool
+	// coordinates is the line the setup's block printed, or the bare
+	// project number on the console route; coordinatesGiven says the flag
+	// was given at all, so --coordinates '' is an answer that is refused,
+	// not a fresh install.
+	coordinates      string
+	coordinatesGiven bool
+	// abandon removes a pending install, printing its setup's teardown.
+	abandon bool
+	// googleMadeKey is fallback 3's key file, a key Google made for the
+	// drawn writer account; googleMadeKeyGiven says the flag was given.
+	googleMadeKey      string
+	googleMadeKeyGiven bool
+	costLimit          float64
+	assumeYes          bool
 }
 
 func (*installCommand) Name() string     { return "install" }
@@ -45,249 +99,314 @@ func (*installCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast install [flags]
 
-Provision a new FarCast instance: validate cloud credentials, create a managed
-Kubernetes cluster through Planck, health-check it, and store the instance's
-metadata and credentials locally. Interactive by default; every prompt has a
-matching flag for unattended use.
+Install a new FarCast instance from a setup a project Owner pastes:
+
+  1. install draws the instance's IDs and makes this machine's keys, then
+     shows the setup: a block to paste into Cloud Shell as a project Owner,
+     the same setup as console steps, and the keys' public certificates;
+  2. the block prints a line, which install takes back at its prompt or
+     with --coordinates (on the console route, the project's number the
+     console steps end with);
+  3. install verifies the setup: each key's exchange and token, and each
+     provider read back, waiting up to 10 minutes for Google's IAM;
+  4. it reads the project's clusters as the instance's reader, then asks
+     the cost question;
+  5. only after the yes it records the instance, its keys moved into it,
+     and creates its cluster, as the instance's writer.
+
+Nothing billable is made before the cost question.
+
+Modes:
+  (none)                 A fresh install, at a terminal: it shows the setup,
+                         then waits for the line its block prints.
+  --setup-only           Show the setup and stop: with no terminal, or with
+                         --output json. On a pending install it shows the
+                         same setup again, and makes nothing.
+  --coordinates <line>   Resume a pending install with the line its block
+                         printed, quoted as one argument, or on the console
+                         route the bare project number.
+  --abandon              Remove a pending install: print the block that
+                         tears down what its setup made, then erase this
+                         machine's keys for it and remove it.
 
 Flags:
-  --name <name>          Instance name (DNS label); basis for the cluster name farcast-<name>
-  --provider <id>        Cloud provider (default: gke)
-  --project <id>         Cloud project (GCP project ID; required for gke)
-  --region <region>      Cloud region (default: us-central1)
-  --credentials <path>   Path to a service-account key JSON (required)
-  --cost-limit <amount>  Monthly spend ceiling in USD (REQUIRED, > 0; no default, no "unlimited")
-  -y, --yes              Skip the confirmation prompt (required when non-interactive)
+  --name <name>             Instance name (DNS label); basis for the cluster name farcast-<name>
+  --provider <id>           Cloud provider (default: gke)
+  --project <id>            Cloud project (GCP project ID; required)
+  --region <region>         Cloud region (default: us-central1)
+  --cost-limit <amount>     Monthly spend ceiling in USD (REQUIRED, > 0; no default, no "unlimited")
+  --google-made-key <file>  Fallback 3: the writer account's key, which Google made and which
+                            does not expire, used as the writer only after a yes at a
+                            terminal; never under --yes, never with --output json
+  -y, --yes                 The writer's consent: skip the cost question, as a script does;
+                            never taken with --google-made-key
 
-With --output json the command prints one JSON result and never prompts.`)
+A resume keeps the values its install began with: --project, --region,
+--provider and --cost-limit are refused with --coordinates, --abandon and a
+second --setup-only.
+
+The keys are made in pending/<name>/identity under the config directory and
+move to instances/<name>/identity with the record. They are kept private by
+their mode bits, which farcast checks; an ACL is not checked, so
+'ls -led' there should show no "+".`)
 }
+
+// installYesUsage is install's --yes (ADR 0024 M3b.14, C23): the writer's
+// consent, which never chooses fallback 3.
+const installYesUsage = "the writer's consent: skip the cost question, as a script does; never taken with --google-made-key"
 
 func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.name, "name", "", "instance name")
 	fs.StringVar(&c.provider, "provider", "", "cloud provider")
 	fs.StringVar(&c.project, "project", "", "cloud project / GCP project ID")
 	fs.StringVar(&c.region, "region", "", "cloud region")
-	fs.StringVar(&c.credentials, "credentials", "", "path to a service-account key JSON (required)")
 	fs.Float64Var(&c.costLimit, "cost-limit", 0, "monthly spend ceiling in USD (required, > 0)")
-	fs.BoolVar(&c.assumeYes, "yes", false, "skip the confirmation prompt")
-	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation prompt")
+	fs.BoolVar(&c.setupOnly, "setup-only", false, "show the setup to paste, and stop")
+	c.coordinates, c.coordinatesGiven = "", false
+	fs.Func("coordinates", "the line the setup's block printed, or on the console route the project number: resume a pending install", func(v string) error {
+		c.coordinates, c.coordinatesGiven = v, true
+		return nil
+	})
+	fs.BoolVar(&c.abandon, "abandon", false, "remove a pending install, printing the block that tears down its setup")
+	c.googleMadeKey, c.googleMadeKeyGiven = "", false
+	fs.Func("google-made-key", "fallback 3: the writer account's key file, a key Google made; asked at a terminal, never under --yes", func(v string) error {
+		c.googleMadeKey, c.googleMadeKeyGiven = v, true
+		return nil
+	})
+	fs.BoolVar(&c.assumeYes, "yes", false, installYesUsage)
+	fs.BoolVar(&c.assumeYes, "y", false, installYesUsage)
+}
+
+// hasCoordinates reports whether --coordinates was given.
+func (c *installCommand) hasCoordinates() bool { return c.coordinatesGiven || c.coordinates != "" }
+
+// hasKey reports whether --google-made-key was given.
+func (c *installCommand) hasKey() bool { return c.googleMadeKeyGiven || c.googleMadeKey != "" }
+
+// install's texts (ADR 0024 M3b.14, §2.8). Kind internal, exit 1, unless a
+// usage error. None names an email, a project number, a pool, a provider, an
+// account or role ID, a principal, a key ID, a token or an absolute path:
+// those are in the setup alone, which goes to stdout.
+const (
+	msgInstallNeedsTerminal = "install shows a setup to paste and then waits for the line it prints, which needs a terminal; " +
+		"without one, or with --output json, run 'farcast install --setup-only …' to show the setup, " +
+		"then 'farcast install --name <name> --coordinates <line> --yes'"
+	msgFlagsConflict              = "--%s does not go with --%s"
+	msgResumeKeepsValues          = "--%s is not given with --%s: the pending install keeps the values it began with"
+	msgUnknownProvider            = "--provider %q is not a provider this farcast has"
+	msgGoogleMadeKeyNeverYes      = "--google-made-key is never taken under --yes: Google made that key, it does not expire, and only a yes at a terminal chooses it"
+	msgGoogleMadeKeyNeedsTerminal = "--google-made-key asks its question at a terminal, never with --output json or --setup-only"
+	msgProvisionNeedsYes          = "refusing to provision without confirmation; pass --yes"
+
+	msgInstallRecorded = "instance %q already exists; choose another name or run 'farcast release %s' first"
+	msgInstallPending  = "instance %q has a pending install on this machine: 'farcast install --name %s --coordinates <line>' resumes it, " +
+		"'farcast install --name %s --setup-only' shows its setup again, and 'farcast install --name %s --abandon' removes it; nothing was made"
+	msgInstallPendingDeviceAdd = "instance %q has a pending device add on this machine, which 'farcast instances' lists: " +
+		"'farcast device add %s --abandon' removes it, from M3b.16; nothing was made"
+	msgInstallPendingEmpty = "instance %q has a pending entry on this machine with no pending.yaml, which an install that stopped as it began leaves; " +
+		"nothing was made: 'farcast install --name %s --abandon' removes it"
+	msgInstallPendingUnreadable = "instance %q has a pending entry on this machine whose pending.yaml cannot be read (%v); nothing was made: " +
+		"it holds the only copy of the IDs its setup's teardown needs, so farcast neither resumes nor removes it; " +
+		"restore it, or remove pending/%s/ under the config directory by hand, and what its setup made in Google in the console"
+	msgInstallHandOffUnfinished = "instance %q's install stopped while it handed off to its record: " +
+		"'farcast install --name %s --coordinates <line>' finishes it; nothing was made"
+	msgNoPendingInstall = "instance %q has no pending install on this machine; 'farcast install --name %s' begins one"
+	// msgInstallDirUnsafe and msgInstallPendingUnsafe are the name's state
+	// that cannot be read safely (§3.1 step 2): its instance directory or
+	// record file, in localWords; its pending entry, in pendingStoreWords.
+	msgInstallDirUnsafe     = "instance %q's directory on this machine cannot be read safely (%s); nothing was made"
+	msgInstallPendingUnsafe = "instance %q's pending entry on this machine cannot be read safely (%s); nothing was made"
+	// msgPendingRouteNotResumed is a pending entry on a route install does
+	// not make (fallbacks 1 and 2, not built), which it never resumes.
+	msgPendingRouteNotResumed = "instance %q's pending install is on the %s route, which install does not resume; nothing was sent: " +
+		"'farcast install --name %s --abandon' removes it"
+
+	msgInstallRaced    = "instance %q's install began in another farcast at the same time; nothing was made here"
+	msgPendingNotBegun = "instance %q's pending install could not be begun (%s); nothing was made"
+	msgKeysNotMade     = "instance %q's keys could not be made on this machine (%s); nothing was shown or sent: " +
+		"'farcast install --name %s --abandon' removes the pending install"
+	msgSetupNotPrinted = "instance %q's setup could not be written to standard output; nothing was sent: " +
+		"'farcast install --name %s --setup-only' shows it again"
+
+	// installResumes is the resume clause R (§2.8): the pending install's
+	// resume and its abandon.
+	installResumes     = "'farcast install --name %s --coordinates <line>' resumes it and 'farcast install --name %s --abandon' removes it"
+	msgPendingNotSaved = "instance %q's pending install could not record that %s (%s); " + installResumes
+	msgLineNotGiven    = "no line was given; instance %q's install is pending: " + installResumes
+
+	// The line's prompt and its refusal, on stderr.
+	msgLinePrompt     = "Paste the line the block printed, or the project number the console steps end with"
+	msgLinePromptKey  = "Paste the line the block printed"
+	msgLineRefused    = "Refused: %v. Paste the line the block printed, or the project number (1 to 20 digits)."
+	msgLineRefusedKey = "Refused: %v. Paste the line the block printed."
+	msgAnswerRefused  = "instance %q's --coordinates is refused: %v; nothing was sent"
+
+	errPendingDraw = "instance %q's pending install's drawn IDs are refused; nothing was sent: 'farcast install --name %s --abandon' removes it"
+	msgNeverShown  = "instance %q's pending install holds no whole keys, so its setup was never shown; nothing was sent: " +
+		"'farcast install --name %s --abandon' removes it"
+	msgEnrolmentClosed = "instance %q's pending install's enrolment closed before its verification was recorded, which farcast never does; " +
+		"nothing was sent: 'farcast install --name %s --abandon' removes it"
+	msgPendingKeys = "instance %q's pending keys could not be opened on this machine (%s); nothing was sent"
+	// pendingKeysAbsent is msgPendingKeys' cause where the pending entry
+	// holds no keys past its setup's show.
+	pendingKeysAbsent = "this machine holds no keys for it"
+
+	msgVerifying   = "Verifying the setup: each role's token, then each provider read back; Google's IAM can take up to 10 minutes to settle…"
+	msgVerified    = "Verified: both roles' tokens after %s, both providers read back after %s."
+	msgNotVerified = "instance %q's setup did not verify: %w; nothing was created: correct the setup " +
+		"(paste the block again, or finish the console steps), then " + installResumes
+	msgReaderNotValidated = "instance %q's reader could not read the project's clusters: %w; nothing was created: " + installResumes
+	msgWriterNotValidated = "instance %q's Google-made writer key could not read the project's clusters: %w; nothing was created: " +
+		"correct the setup, then 'farcast install --name %s --coordinates <line> --google-made-key <file>', " +
+		"or 'farcast install --name %s --abandon' removes it"
+	msgStillPending   = "instance %q's install is pending and verified: " + installResumes
+	msgHandOffAborted = "instance %q is recorded and no cluster was created; install does not resume a recorded instance: " +
+		"'farcast release %s' releases it and prints the block that removes its setup"
+	msgHandOffStopped = "instance %q's hand-off to its record stopped (%v); nothing was created: " +
+		"'farcast install --name %s --coordinates <line>' finishes it"
+	msgProvisionUnopened  = "%w; no cluster was created: 'farcast release %s' releases the instance and prints the block that removes its setup"
+	msgProvisioningFailed = "provisioning failed: %w; run 'farcast release %s', which deletes what was created and prints the block that removes the instance's setup"
+	msgInstallUnreachable = "instance %q provisioned but its control plane is not reachable (recorded 'unreachable' at instances/%s/)"
+
+	// Fallback 3's texts (--google-made-key).
+	msgGoogleMadeKeyQuestion = "Google made the key --google-made-key names: it does not expire, and it acts as this instance's writer account " +
+		"until it is deleted. Once that key file is downloaded, use it as the writer?"
+	// msgGoogleMadeKeyDeclined is R with --google-made-key, after a "no" at
+	// msgGoogleMadeKeyQuestion.
+	msgGoogleMadeKeyDeclined = "instance %q's install is pending: 'farcast install --name %s --coordinates <line> --google-made-key <file>' resumes it " +
+		"and 'farcast install --name %s --abandon' removes it"
+	msgGoogleMadeKeyUnreadable = "--google-made-key names no file that can be read (%v); nothing was sent: download the writer account's key " +
+		"as the block's last steps say, then 'farcast install --name %s --coordinates <line> --google-made-key <file>'"
+	msgGoogleMadeKeyEmpty    = "--google-made-key names an empty file; nothing was sent"
+	msgGoogleMadeKeyUnusable = "--google-made-key does not hold a key the instance's writer could open, so nothing was sent: %v; " +
+		"it must be a JSON key of the writer account the block's last steps name, with its RSA private key, " +
+		"Google's token endpoint and Google's universe"
+	msgGoogleMadeKeyNotTheWriter = "--google-made-key holds a key of another account than this install's writer account, " +
+		"which the block's last steps name; nothing was sent"
+	msgGoogleMadeKeyFlagNeeded = "instance %q's pending install takes its writer from a Google-made key it does not hold yet: " +
+		"resume it at a terminal with --google-made-key <file>"
+	msgGoogleMadeKeyHeld       = "instance %q's pending install holds its Google-made key already: resume it without --google-made-key"
+	msgGoogleMadeKeyHeldRecord = "instance %q's record holds its Google-made key already: resume it without --google-made-key"
+	// msgGoogleMadeKeyRecordRoute is --google-made-key on a stopped hand-off
+	// whose record is on the certificate route.
+	msgGoogleMadeKeyRecordRoute = "instance %q's record is on the certificate route, which --google-made-key does not change: resume it without --google-made-key"
+	msgGoogleMadeKeyWrongRoute  = "instance %q's pending install is on the certificate route, which --google-made-key does not change: " +
+		"'farcast install --name %s --abandon' removes it"
+	msgNumberNotProjects = "instance %q's setup line gives a project number that is not project %s's; nothing was created: " +
+		"paste the line the block printed in 'farcast install --name %s --coordinates <line> --google-made-key <file>', " +
+		"or 'farcast install --name %s --abandon' removes it"
+	msgNumberUnread = "instance %q's writer could not read the project's number: %w; nothing was created: " +
+		"'farcast install --name %s --coordinates <line> --google-made-key <file>' tries again, and 'farcast install --name %s --abandon' removes it"
+	// msgNoGrantReader is a provider whose adapter cannot read its project's
+	// number, which fallback 3 holds the line's number to.
+	msgNoGrantReader = "provider %q cannot read its project's number"
+
+	// The result's lines (human).
+	msgResultReader  = "  reader:      recorded, not granted: after 'farcast connect %s', 'farcast reader grant %s' grants it"
+	msgResultKeyFile = "  writer key:  farcast keeps its own copy in this instance's credentials.yaml; delete the file you downloaded"
+)
+
+// flagConflicts is §3.1's step 0b: --abandon goes only with --name and
+// --yes; --coordinates goes with neither --setup-only nor --abandon; and
+// --setup-only with neither --yes nor --google-made-key.
+func (c *installCommand) flagConflicts() error {
+	for _, r := range []struct {
+		conflict bool
+		a, b     string
+	}{
+		{c.abandon && c.setupOnly, "abandon", "setup-only"},
+		{c.abandon && c.hasCoordinates(), "coordinates", "abandon"},
+		{c.abandon && c.hasKey(), "abandon", "google-made-key"},
+		{c.hasCoordinates() && c.setupOnly, "coordinates", "setup-only"},
+		{c.setupOnly && c.assumeYes, "setup-only", "yes"},
+		{c.setupOnly && c.hasKey(), "setup-only", "google-made-key"},
+	} {
+		if r.conflict {
+			return usagef(msgFlagsConflict, r.a, r.b)
+		}
+	}
+	return nil
+}
+
+// keptValues refuses, with mode's name, a value a pending install keeps
+// from its beginning (C5): --project, --region, --provider and
+// --cost-limit.
+func (c *installCommand) keptValues(mode string) error {
+	for _, f := range []struct {
+		name  string
+		given bool
+	}{
+		{"project", c.project != ""},
+		{"region", c.region != ""},
+		{"provider", c.provider != ""},
+		{"cost-limit", c.costLimit != 0},
+	} {
+		if f.given {
+			return usagef(msgResumeKeepsValues, f.name, mode)
+		}
+	}
+	return nil
+}
+
+// resumeMode is the flag a run that keeps a pending install's values was
+// given: --coordinates or --abandon.
+func (c *installCommand) resumeMode() string {
+	if c.abandon {
+		return "abandon"
+	}
+	return "coordinates"
 }
 
 func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error {
+	// 0a.
 	if len(args) > 0 {
 		return usagef("install takes no positional arguments; got %q", args[0])
 	}
-
-	interactive := env.Printer.Mode == output.ModeHuman && isTerminal(env.In)
+	// 0b.
+	if err := c.flagConflicts(); err != nil {
+		return err
+	}
+	// 0c: fallback 3 is chosen at a terminal alone (Q24).
+	interactive := isInteractive(env)
+	if c.hasKey() {
+		switch {
+		case c.assumeYes:
+			return usagef("%s", msgGoogleMadeKeyNeverYes)
+		case env.Printer.Mode != output.ModeHuman || c.setupOnly || !interactive:
+			return usagef("%s", msgGoogleMadeKeyNeedsTerminal)
+		}
+	}
+	// 0d: no silent pending install (C2).
+	if !c.abandon && !c.setupOnly && !c.hasCoordinates() && !interactive {
+		return usagef("%s", msgInstallNeedsTerminal)
+	}
+	// 0e: a resume and an abandon keep the pending install's values (C5); a
+	// re-show is known only once the name's state is read.
+	if c.abandon || c.hasCoordinates() {
+		if err := c.keptValues(c.resumeMode()); err != nil {
+			return err
+		}
+	}
 	prompt := newPrompter(env.In, env.Err)
-
-	if c.provider == "" {
-		c.provider = defaultProviderName()
-	}
-	if err := c.resolveInputs(interactive, prompt); err != nil {
+	// 1: the name, before every other input (C3).
+	if err := c.resolveName(interactive, prompt); err != nil {
 		return err
 	}
-	if err := validateInstanceName(c.name); err != nil {
-		return usagef("%v", err)
+	// 3, its first row: abandon reads its entry whatever its mode (H7).
+	if c.abandon {
+		return runAbandon(ctx, env, c.name, c.assumeYes)
 	}
-
-	region := c.region
-	if region == "" {
-		region = defaultRegion
-	}
-	clusterName := clusterPrefix + c.name
-
-	cred, err := readCredentials(c.credentials)
+	// 2: the name's state.
+	st, err := readNameState(env.ConfigDir, c.name)
 	if err != nil {
 		return err
 	}
-
-	// Open the provider and validate credentials before creating anything.
-	p, err := planck.Open(c.provider, planck.Config{Project: c.project, Location: region, Credentials: cred})
-	if err != nil {
-		return err
-	}
-	if err := p.Validate(ctx); err != nil {
-		return fmt.Errorf("validate credentials: %w", err)
-	}
-
-	// Refuse to clobber an existing instance.
-	exists, err := env.ConfigDir.InstanceExists(c.name)
-	if err != nil {
-		return fmt.Errorf("check existing instances: %w", err)
-	}
-	if exists {
-		return fmt.Errorf("instance %q already exists; choose another name or run 'farcast release %s' first", c.name, c.name)
-	}
-
-	// The floor check runs on EVERY install path, before the confirmation gate
-	// and regardless of --yes.
-	//
-	// It lived inside printSummary until the 2026-09-01 runbook walk, which is
-	// to say it ran only when a human was watching. Unattended installs — the
-	// place a limit that cannot be met would sit unnoticed for months — never
-	// saw it. Information about money is not a prompt decoration.
-	warnIfBelowFloor(env.Err, config.CostLimit{Amount: c.costLimit, Currency: costCurrency, Period: costPeriod},
-		floorFull(&config.InstanceMetadata{}), "a fully provisioned instance")
-
-	// Confirm before spending money.
-	if !c.assumeYes {
-		if !interactive {
-			return usagef("refusing to provision without confirmation; pass --yes")
-		}
-		c.printSummary(env.Err, region, clusterName)
-		ok, perr := prompt.yesNo("Proceed with installation?")
-		if perr != nil {
-			return perr
-		}
-		if !ok {
-			fprintln(env.Err, "Aborted.")
-			return nil
-		}
-	}
-
-	// Record intent BEFORE provisioning, so a cluster can never exist
-	// un-recorded (cost-safety, ADR 0004 / install spec).
-	if err := env.ConfigDir.CreateInstance(c.name); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	meta := &config.InstanceMetadata{
-		Name:      c.name,
-		Provider:  c.provider,
-		Project:   c.project,
-		Region:    region,
-		Cluster:   clusterName,
-		Status:    config.InstanceProvisioning,
-		CostLimit: config.CostLimit{Amount: c.costLimit, Currency: costCurrency, Period: costPeriod},
-		Version:   buildinfo.Get().Version,
-		CreatedAt: now,
-		UpdatedAt: now,
-		// ADR 0024 M3b.7: every record names its routes. The writer is the
-		// --credentials key, a Google-made one (fallback 3), and this
-		// machine has no reader until 'farcast reader init' makes one
-		// (fallback 2). Every later save keeps them.
-		Identity: &config.Identity{Roles: []config.DeviceRole{
-			{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
-			{Role: config.RoleReader, Route: config.RouteNone},
-		}},
-	}
-	if err := env.ConfigDir.SaveInstanceCredentials(c.name, &config.InstanceCredentials{
-		Provider:          c.provider,
-		ServiceAccountKey: string(cred),
-	}); err != nil {
-		return err
-	}
-	if err := env.ConfigDir.SaveInstanceMetadata(c.name, meta); err != nil {
-		return err
-	}
-
-	// Provision (blocks until RUNNING; minutes).
-	if interactive || env.Verbose {
-		fprintf(env.Err, "Provisioning %s in %s — this can take several minutes…\n", clusterName, region)
-	}
-	cluster, err := p.CreateCluster(ctx, planck.ClusterSpec{
-		Name:     clusterName,
-		Location: region,
-		Labels:   instanceLabels(c.name),
-	})
-	if err != nil {
-		meta.Status = config.InstanceError
-		meta.UpdatedAt = time.Now().UTC()
-		_ = env.ConfigDir.SaveInstanceMetadata(c.name, meta)
-		return fmt.Errorf("provisioning failed: %w; run 'farcast release %s' to clean up", err, c.name)
-	}
-
-	// Finalize: record the endpoint, then health-check.
-	meta.Region = cluster.Ref.Location
-	meta.Endpoint = cluster.Endpoint
-	// Recorded only on the provider's word that it read the cluster back as
-	// system-only (ADR 0019). The GKE adapter fails CreateCluster otherwise, so
-	// an instance that exports its applications' logs is never installed.
-	if cluster.SystemLogsOnly {
-		meta.CloudLogging = config.CloudLoggingSystem
-	}
-	meta.UpdatedAt = time.Now().UTC()
-
-	// The instance's own image registry (ADR 0007). It is instance identity,
-	// like the cluster and the CA, and it must exist before the first image
-	// push — which precedes the first connect. The result lands in meta and is
-	// persisted by the finalizing save below.
-	c.ensureRegistry(ctx, env, p, meta)
-
-	healthy := healthCheck(ctx, p, cluster)
-	if healthy {
-		meta.Status = config.InstanceRunning
-	} else {
-		meta.Status = config.InstanceUnreachable
-	}
-	meta.UpdatedAt = time.Now().UTC()
-	if err := env.ConfigDir.SaveInstanceMetadata(c.name, meta); err != nil {
-		return err
-	}
-	// A cluster the provider found under the name, which is the instance's
-	// own, was not made by this call: a leftover, or another machine's install
-	// of the same instance (ADR 0023 M2.7, M2.9a). Install records nothing
-	// about it and goes on, and says so once.
-	if !cluster.Created {
-		fprintf(env.Err, msgAdoptedCluster, clusterName)
-	}
-
-	if !healthy {
-		// The cluster is kept (it is billable and the failure may be transient);
-		// recorded as unreachable, surfaced as an error so automation notices.
-		return fmt.Errorf("instance %q provisioned but its control plane is not reachable (recorded 'unreachable' at %s)",
-			c.name, env.ConfigDir.InstancePath(c.name))
-	}
-
-	return env.Printer.Print(installResult{
-		Name:         meta.Name,
-		Provider:     meta.Provider,
-		Region:       meta.Region,
-		Cluster:      meta.Cluster,
-		Endpoint:     meta.Endpoint,
-		Registry:     registryPrefix(meta),
-		Status:       meta.Status,
-		CostLimit:    costLimitResult(meta.CostLimit),
-		CloudLogging: cloudLoggingResult(meta.CloudLogging),
-		ConfigPath:   env.ConfigDir.InstancePath(c.name),
-	})
+	return c.dispatch(ctx, env, interactive, prompt, st)
 }
 
-// ensureRegistry creates the instance's image registry and grants its cluster
-// pull access on it (ADR 0007), recording the result in meta.
-//
-// It reports rather than returns failure, on purpose. The cluster above is
-// already created and already billable, so aborting the install here would
-// strand it — the exact outcome the record-before-create ordering exists to
-// prevent. An instance without a registry is still a usable instance: the next
-// `farcast connect` re-ensures it. A provider that cannot host images is skipped
-// in silence; it is still a perfectly good provider for a cluster.
-func (c *installCommand) ensureRegistry(ctx context.Context, env *Env, p planck.Provider, meta *config.InstanceMetadata) {
-	rp, ok := p.(planck.RegistryProvider)
-	if !ok {
-		return
-	}
-	reg, err := rp.EnsureRegistry(ctx, registrySpec(meta))
-	if err != nil {
-		fprintf(env.Err, "Warning: the instance's image registry could not be created: %v\n", err)
-		fprintf(env.Err, "The instance is usable; 'farcast connect %s' will try again.\n", meta.Name)
-		return
-	}
-	recordRegistry(meta, reg)
-}
-
-// instanceLabels are the cloud resource labels every resource an instance owns
-// carries, so one instance reads as one recognisable group in a console and in
-// a bill — which is what makes per-instance cost attribution possible at all.
-func instanceLabels(name string) map[string]string {
-	return map[string]string{"managed-by": "farcast", "farcast-instance": name}
-}
-
-// resolveInputs fills required values from flags, prompting when interactive
-// and erroring (usage) when not. The cost limit is mandatory and never
-// defaulted.
-func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
+// resolveName is §3.1's step 1: --name, or its prompt at a terminal, then
+// validateInstanceName.
+func (c *installCommand) resolveName(interactive bool, p *prompter) error {
 	if c.name == "" {
 		if !interactive {
 			return usagef("--name is required")
@@ -298,7 +417,132 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 		}
 		c.name = strings.TrimSpace(v)
 	}
-	if c.project == "" && c.provider == defaultProvider {
+	if err := validateInstanceName(c.name); err != nil {
+		return usagef("%v", err)
+	}
+	return nil
+}
+
+// installEntry is what a name's pending entry is.
+type installEntry int
+
+const (
+	entryNone      installEntry = iota // no pending entry
+	entryInstall                       // a readable pending install
+	entryDeviceAdd                     // a readable pending device add
+	entryNoYaml                        // an entry with no pending.yaml
+	entryRefused                       // an entry whose pending.yaml is refused
+)
+
+// nameState is a name's state on this machine (§3.1 step 2), from local
+// stats and one read of pending.yaml.
+type nameState struct {
+	dirHere, recorded bool
+	entry             installEntry
+	p                 *config.Pending
+	loadErr           error
+}
+
+// readNameState reads name's state: its instance directory (a stat), its
+// record (metadata.yaml, a plain file, present), and its pending entry
+// (PendingExists, which refuses a widened or linked path, then LoadPending).
+// It reads nothing but pending.yaml, and quotes nothing it holds.
+func readNameState(dir config.Dir, name string) (nameState, error) {
+	var st nameState
+	var err error
+	if st.dirHere, err = dir.InstanceExists(name); err != nil {
+		return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+	}
+	if st.dirHere {
+		if err := dir.CheckInstanceRecordFile(name); err != nil {
+			return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+		}
+		_, err := os.Lstat(filepath.Join(dir.InstancePath(name), "metadata.yaml"))
+		switch {
+		case err == nil:
+			st.recorded = true
+		case !errors.Is(err, fs.ErrNotExist):
+			return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+		}
+	}
+	exists, err := dir.PendingExists(name)
+	if err != nil {
+		return st, fmt.Errorf(msgInstallPendingUnsafe, name, pendingStoreWords(name, err))
+	}
+	if !exists {
+		return st, nil
+	}
+	p, err := dir.LoadPending(name)
+	switch {
+	case err == nil:
+		st.p, st.entry = p, entryInstall
+		if p.Kind != config.PendingInstall {
+			st.entry = entryDeviceAdd
+		}
+	case errors.Is(err, config.ErrNoPending):
+		// Gone since the stat: no entry.
+	case errors.Is(err, fs.ErrNotExist):
+		st.entry = entryNoYaml
+	default:
+		st.entry, st.loadErr = entryRefused, err
+	}
+	return st, nil
+}
+
+// dispatch is §3.1's step 3, the first row that matches. Nothing is drawn,
+// made or written before it passes.
+func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
+	name := c.name
+	switch {
+	case st.recorded && (st.entry == entryInstall || st.entry == entryNoYaml):
+		if c.hasCoordinates() {
+			return c.resumeHandOff(ctx, env, interactive, prompt)
+		}
+		return fmt.Errorf(msgInstallHandOffUnfinished, name, name)
+	case st.recorded && st.entry == entryRefused:
+		return fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name)
+	case st.dirHere && (st.entry == entryNone || st.entry == entryDeviceAdd):
+		return fmt.Errorf(msgInstallRecorded, name, name)
+	case st.entry == entryNoYaml:
+		return fmt.Errorf(msgInstallPendingEmpty, name, name)
+	case st.entry == entryRefused:
+		return fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name)
+	case st.entry == entryDeviceAdd:
+		return fmt.Errorf(msgInstallPendingDeviceAdd, name, name)
+	case st.entry == entryInstall:
+		switch {
+		case c.hasCoordinates():
+			return c.resume(ctx, env, interactive, prompt, st.p)
+		case c.setupOnly:
+			if err := c.keptValues("setup-only"); err != nil {
+				return err
+			}
+			return c.reshow(env, st.p)
+		}
+		return fmt.Errorf(msgInstallPending, name, name, name, name)
+	}
+	if c.hasCoordinates() {
+		return fmt.Errorf(msgNoPendingInstall, name, name)
+	}
+	route := config.RouteCertificate
+	if c.hasKey() {
+		route = config.RouteGoogleMadeKey
+	}
+	return c.fresh(ctx, env, interactive, prompt, route)
+}
+
+// resolveInputs is §3.2's step F1: the provider, which must be registered;
+// the project, prompted at a terminal and checked at once (C3); the region,
+// prompted at a terminal; and the cost limit, mandatory and never
+// defaulted.
+func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
+	if c.provider == "" {
+		c.provider = defaultProviderName()
+	}
+	if !slices.Contains(planck.Providers(), c.provider) {
+		return usagef(msgUnknownProvider, c.provider)
+	}
+	if c.project == "" {
 		if !interactive {
 			return usagef("--project is required for the %q provider", c.provider)
 		}
@@ -308,6 +552,9 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 		}
 		c.project = strings.TrimSpace(v)
 	}
+	if err := config.CheckProjectID(c.project); err != nil {
+		return usagef("--project %v", err)
+	}
 	if c.region == "" && interactive {
 		v, err := p.lineDefault("Region", defaultRegion)
 		if err != nil {
@@ -315,17 +562,8 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 		}
 		c.region = strings.TrimSpace(v)
 	}
-	if c.credentials == "" {
-		if !interactive {
-			return usagef("%s", msgCredentialsRequired)
-		}
-		v, err := p.line("Path to service-account key JSON")
-		if err != nil {
-			return err
-		}
-		if c.credentials = strings.TrimSpace(v); c.credentials == "" {
-			return usagef("%s", msgCredentialsRequired)
-		}
+	if c.region == "" {
+		c.region = defaultRegion
 	}
 	if c.costLimit <= 0 {
 		if !interactive {
@@ -340,15 +578,869 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	return nil
 }
 
-func (c *installCommand) printSummary(w io.Writer, region, clusterName string) {
+// warnFloor is install's floor check (C4): on stderr, on every path, before
+// the confirmation gate and whatever --yes says. It lived inside
+// printSummary until the 2026-09-01 runbook walk, which is to say it ran
+// only when a human was watching; information about money is not a prompt
+// decoration. A fresh run warns after its inputs, before any key; a resume
+// right before the cost question.
+func warnFloor(w io.Writer, amount float64) {
+	warnIfBelowFloor(w, config.CostLimit{Amount: amount, Currency: costCurrency, Period: costPeriod},
+		floorFull(&config.InstanceMetadata{}), "a fully provisioned instance")
+}
+
+// fresh is a fresh install on route (§3.2, and §3.5's G1 to G4 on
+// fallback 3): its inputs and the floor warning; the draw and the pending
+// entry; on the certificate route this machine's keys; the setup shown;
+// and, unless --setup-only, the line at the prompt.
+func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, prompt *prompter, route config.Route) error {
+	dir, name := env.ConfigDir, c.name
+	// F1, F2.
+	if err := c.resolveInputs(interactive, prompt); err != nil {
+		return err
+	}
+	warnFloor(env.Err, c.costLimit)
+	// F3, F4.
+	draw, err := drawInstall(rand.Reader, route)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: c.provider, Project: c.project, Region: c.region,
+		CostLimit: config.CostLimit{Amount: c.costLimit, Currency: costCurrency, Period: costPeriod},
+		CreatedAt: now, State: config.PendingKeysMade, Draw: draw, Route: route}
+	if err := dir.CreatePending(name, p); err != nil {
+		switch {
+		case errors.Is(err, config.ErrPendingExists):
+			return fmt.Errorf(msgInstallRaced, name)
+		case errors.Is(err, config.ErrInstanceRecorded):
+			return fmt.Errorf(msgInstallRecorded, name, name)
+		}
+		return fmt.Errorf(msgPendingNotBegun, name, localWords(err))
+	}
+	// F5.
+	var store *devicekey.Store
+	var ids []devicekey.Identity
+	if route == config.RouteCertificate {
+		idDir, err := dir.PendingIdentityDir(name)
+		if err != nil {
+			return fmt.Errorf(msgKeysNotMade, name, pendingStoreWords(name, err), name)
+		}
+		if store, ids, err = enrolDevice(rand.Reader, idDir, []devicekey.Role{devicekey.Reader, devicekey.Writer}, now); err != nil {
+			return fmt.Errorf(msgKeysNotMade, name, pendingStoreWords(name, err), name)
+		}
+	}
+	// F6 to F9.
+	if err := c.show(env, p, rolesOfIdentities(ids)); err != nil {
+		return err
+	}
+	if c.setupOnly {
+		return nil
+	}
+	// F10, F11.
+	number, err := askLine(env, prompt, p)
+	if err != nil {
+		return err
+	}
+	p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
+	if err := dir.SavePending(name, p); err != nil {
+		return pendingNotSaved(name, "its line came back", err)
+	}
+	if route == config.RouteGoogleMadeKey {
+		return c.googleMadeKeyFromLine(ctx, env, interactive, prompt, p, false)
+	}
+	// F12 to F14.
+	v, err := verifyPending(ctx, env, interactive, p, enrolmentIDs{
+		reader: enrolmentRole{identity: ids[0], provider: p.Draw.ReaderProvider},
+		writer: &enrolmentRole{identity: ids[1], provider: p.Draw.WriterProvider},
+	})
+	if err != nil {
+		return err
+	}
+	if err := markVerified(env, interactive, p, store, v); err != nil {
+		return err
+	}
+	return c.finishCertificate(ctx, env, interactive, prompt, p, store, v.reader, false)
+}
+
+// show renders p's setup from roles, prints it (stdout; JSON with -o
+// json), and only then records that it was shown (F6 to F8).
+func (c *installCommand) show(env *Env, p *config.Pending, roles []setupRole) error {
+	doc, err := renderSetup(p, roles)
+	if err != nil {
+		return err
+	}
+	doc.setupOnly = c.setupOnly
+	if err := env.Printer.Print(doc); err != nil {
+		return fmt.Errorf(msgSetupNotPrinted, p.Name, p.Name)
+	}
+	if p.State == config.PendingKeysMade {
+		p.State = config.PendingSetupShown
+		if err := env.ConfigDir.SavePending(p.Name, p); err != nil {
+			return pendingNotSaved(p.Name, "its setup was shown", err)
+		}
+	}
+	return nil
+}
+
+// pendingNotSaved is msgPendingNotSaved for p's name: what could not be
+// recorded, and why in localWords.
+func pendingNotSaved(name, what string, err error) error {
+	return fmt.Errorf(msgPendingNotSaved, name, what, localWords(err), name, name)
+}
+
+// askLine is F10: the prompt, on stderr, until an answer checkAnswer takes
+// (C8), or the input closes (msgLineNotGiven). A refusal says why in fixed
+// words and never quotes the answer.
+func askLine(env *Env, prompt *prompter, p *config.Pending) (string, error) {
+	label, refused := msgLinePrompt, msgLineRefused
+	if p.Route != config.RouteCertificate {
+		label, refused = msgLinePromptKey, msgLineRefusedKey
+	}
+	want := wantOfPending(p)
+	for {
+		answer, err := prompt.line(label)
+		if err != nil {
+			return "", fmt.Errorf(msgLineNotGiven, p.Name, p.Name, p.Name)
+		}
+		number, err := checkAnswer(answer, want)
+		if err == nil {
+			return number, nil
+		}
+		fprintf(env.Err, refused+"\n", err)
+	}
+}
+
+// verifyPending is F12: the enrolment of ids verified at Google
+// (verifyEnrolment), through newFederation, under installSettleClock's
+// settle rule, msgVerifying said first at a terminal or with -v.
+func verifyPending(ctx context.Context, env *Env, interactive bool, p *config.Pending, ids enrolmentIDs) (enrolmentVerified, error) {
+	name := p.Name
+	fed, err := newFederation()
+	if err != nil {
+		return enrolmentVerified{}, fmt.Errorf(msgNotVerified, name, err, name, name)
+	}
+	if interactive || env.Verbose {
+		fprintln(env.Err, msgVerifying)
+	}
+	v, err := verifyEnrolment(ctx, enrolmentDeps{federation: fed}, ids, enrolmentCoordinates{
+		project: p.Project, number: p.ProjectNumber, pool: p.Draw.Pool,
+		readerAccount: p.Draw.ReaderAccount, writerAccount: p.Draw.WriterAccount,
+	}, installSettleClock())
+	if err != nil {
+		return enrolmentVerified{}, fmt.Errorf(msgNotVerified, name, err, name, name)
+	}
+	return v, nil
+}
+
+// markVerified is F13 and F14: verified recorded first, then each role's
+// enrolment window closed, then msgVerified at a terminal or with -v. A
+// resume that finds verified closes the windows again.
+func markVerified(env *Env, interactive bool, p *config.Pending, store *devicekey.Store, v enrolmentVerified) error {
+	p.State = config.PendingVerified
+	if err := env.ConfigDir.SavePending(p.Name, p); err != nil {
+		return pendingNotSaved(p.Name, "it was verified", err)
+	}
+	if err := closeEnrolment(p.Name, store); err != nil {
+		return err
+	}
+	if interactive || env.Verbose {
+		fprintf(env.Err, msgVerified+"\n", v.tokens.Round(time.Second), v.readBack.Round(time.Second))
+	}
+	return nil
+}
+
+// closeEnrolment closes both roles' enrolment windows in store, each already
+// closed being no error (EnrolmentVerified).
+func closeEnrolment(name string, store *devicekey.Store) error {
+	for _, r := range []devicekey.Role{devicekey.Reader, devicekey.Writer} {
+		if err := store.EnrolmentVerified(r); err != nil {
+			return fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+		}
+	}
+	return nil
+}
+
+// finishCertificate is §3.2's F15 to F18 on the certificate route, from a
+// verified entry: the project's clusters read as the reader (Validate), the
+// floor warning on a resume, the cost question, the hand-off and the
+// cluster.
+func (c *installCommand) finishCertificate(ctx context.Context, env *Env, interactive bool, prompt *prompter,
+	p *config.Pending, store *devicekey.Store, reader kube.Credential, resume bool) error {
+	name := p.Name
+	// F15.
+	tokens, err := kube.TokenSourceFor(reader, kube.ScopesRegistry)
+	if err != nil {
+		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
+	}
+	prov, err := planck.Open(p.Provider, planck.Config{Project: p.Project, Location: p.Region, Tokens: tokens})
+	if err != nil {
+		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
+	}
+	if err := prov.Validate(ctx); err != nil {
+		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
+	}
+	// The anchors' ends the record keeps, read from their certificates
+	// before the question, which open no key.
+	ends, err := pendingAnchorEnds(name, store)
+	if err != nil {
+		return err
+	}
+	if resume {
+		warnFloor(env.Err, p.CostLimit.Amount)
+	}
+	// F16.
+	consent, ok, err := c.costGate(env, interactive, prompt, summaryOfPending(p))
+	if err != nil || !ok {
+		if err == nil {
+			fprintf(env.Err, msgStillPending+"\n", name, name, name)
+		}
+		return err
+	}
+	// F17.
+	meta, err := handOffMeta(p, ends, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := env.ConfigDir.AdoptPending(name, meta); err != nil {
+		return fmt.Errorf(msgHandOffStopped, name, err, name)
+	}
+	// F18.
+	return provision(ctx, env, interactive, meta, consent)
+}
+
+// pendingAnchorEnds is each role's anchor's NotAfter, from the pending
+// store's certificates (CurrentCertificates), which opens no key.
+func pendingAnchorEnds(name string, store *devicekey.Store) (map[string]time.Time, error) {
+	ends := map[string]time.Time{}
+	for r, role := range map[devicekey.Role]string{devicekey.Reader: config.RoleReader, devicekey.Writer: config.RoleWriter} {
+		certs, err := store.CurrentCertificates(r)
+		if err != nil {
+			return nil, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+		}
+		ends[role] = certs.AnchorNotAfter().UTC()
+	}
+	return ends, nil
+}
+
+// installSummary is what the cost question's summary names.
+type installSummary struct {
+	name, provider, project, region, cluster string
+	costLimit                                float64
+	route                                    config.Route // the writer's
+}
+
+// summaryOfPending is p's summary.
+func summaryOfPending(p *config.Pending) installSummary {
+	return installSummary{name: p.Name, provider: p.Provider, project: p.Project, region: p.Region,
+		cluster: clusterPrefix + p.Name, costLimit: p.CostLimit.Amount, route: p.Route}
+}
+
+// summaryOfRecord is meta's summary, a stopped hand-off's.
+func summaryOfRecord(meta *config.InstanceMetadata) installSummary {
+	return installSummary{name: meta.Name, provider: meta.Provider, project: meta.Project, region: meta.Region,
+		cluster: meta.Cluster, costLimit: meta.CostLimit.Amount, route: routeOf(meta, config.RoleWriter)}
+}
+
+// costGate is the cost question (F16): under --yes no question, the
+// writer's consent being --yes; otherwise, at a terminal, the summary on
+// stderr and the question, whose yes is the writer's consent and whose "no"
+// prints "Aborted." and is no error (ok false); with neither, refused. The
+// floor warning is its caller's, before it.
+func (c *installCommand) costGate(env *Env, interactive bool, prompt *prompter, s installSummary) (roleConsent, bool, error) {
+	if !c.assumeYes {
+		if !interactive {
+			return roleConsent{}, false, usagef("%s", msgProvisionNeedsYes)
+		}
+		c.printSummary(env.Err, s)
+		ok, err := prompt.yesNo("Proceed with installation?")
+		if err != nil {
+			return roleConsent{}, false, err
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted.")
+			return roleConsent{}, false, nil
+		}
+		return writerConsent(consentAsk, true), true, nil
+	}
+	return writerConsent(consentYes, false), true, nil
+}
+
+func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 	fprintln(w, "About to install a FarCast instance:")
-	fprintf(w, "  name:        %s\n", c.name)
-	fprintf(w, "  provider:    %s\n", c.provider)
-	fprintf(w, "  project:     %s\n", c.project)
-	fprintf(w, "  region:      %s\n", region)
-	fprintf(w, "  cluster:     %s\n", clusterName)
-	fprintf(w, "  cost limit:  %s %.2f / %s\n", costCurrency, c.costLimit, costPeriod)
+	fprintf(w, "  name:        %s\n", s.name)
+	fprintf(w, "  provider:    %s\n", s.provider)
+	fprintf(w, "  project:     %s\n", s.project)
+	fprintf(w, "  region:      %s\n", s.region)
+	fprintf(w, "  cluster:     %s\n", s.cluster)
+	fprintf(w, "  cost limit:  %s %.2f / %s\n", costCurrency, s.costLimit, costPeriod)
+	if s.route == config.RouteGoogleMadeKey {
+		fprintln(w, "  writer:      a key Google made (fallback 3)")
+	} else {
+		fprintln(w, "  identity:    certificate route, this machine's keys")
+	}
 	fprintln(w, "This creates billable cloud resources.")
+}
+
+// handOffMeta is the record the hand-off writes (§3.6): today's fields from
+// p and now, at provisioning, and the identity p drew with its number. On
+// the certificate route both roles are on it, each with its provider and
+// its anchor's NotAfter (ends), the reader recorded under its account's
+// email and not yet granted (C11), and EnrolledAt now; on fallback 3 the
+// writer is on google_made_key and the reader on none (N14), with all five
+// of H8's values. config.CheckedIdentity passes it; AdoptPending holds every
+// drawn value and the number to the entry's.
+func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*config.InstanceMetadata, error) {
+	meta := &config.InstanceMetadata{
+		Name: p.Name, Provider: p.Provider, Project: p.Project, Region: p.Region, Cluster: clusterPrefix + p.Name,
+		Status: config.InstanceProvisioning, CostLimit: p.CostLimit, Version: buildinfo.Get().Version,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	id := &config.Identity{ProjectNumber: p.ProjectNumber, ReaderAccount: p.Draw.ReaderAccount, WriterAccount: p.Draw.WriterAccount,
+		NodeAccount: p.Draw.NodeAccount, ConditionTitle: p.Draw.ConditionTitle}
+	switch p.Route {
+	case config.RouteCertificate:
+		email, err := config.ServiceAccountEmail(p.Draw.ReaderAccount, p.Project)
+		if err != nil {
+			return nil, fmt.Errorf(errPendingDraw, p.Name, p.Name)
+		}
+		id.Pool, id.EnrolledAt = p.Draw.Pool, now
+		id.Roles = []config.DeviceRole{
+			{Role: config.RoleWriter, Route: config.RouteCertificate, Provider: p.Draw.WriterProvider, AnchorNotAfter: ends[config.RoleWriter]},
+			{Role: config.RoleReader, Route: config.RouteCertificate, Provider: p.Draw.ReaderProvider, AnchorNotAfter: ends[config.RoleReader]},
+		}
+		meta.Reader = &config.Reader{Email: email}
+	case config.RouteGoogleMadeKey:
+		id.Roles = []config.DeviceRole{
+			{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
+			{Role: config.RoleReader, Route: config.RouteNone},
+		}
+	default:
+		return nil, fmt.Errorf(msgPendingRouteNotResumed, p.Name, p.Route, p.Name)
+	}
+	meta.Identity = id
+	return meta, nil
+}
+
+// provision is §3.7, after the hand-off, on both routes: the writer opened
+// with the cost question's consent, the cluster created as it with the
+// instance's node account, the registry ensured through ensureRegistryAs,
+// the health check and the result. Every refusal before the create names
+// release, which prints the block that removes the instance's setup.
+//
+// Before the writer is opened, a release's mark is refused (ADR 0024
+// M3b.14, fix round 2), as ensureRegistryAs refuses it (M3b.13, the
+// operator's decision of 2026-12-18, "Re-check on disk"): meta at status
+// deleting by releasingRefused, and then the record as it is on disk, one
+// that no longer loads as loadRecord refuses it, not_found when it is
+// gone, and one at status deleting by releasingRefused. A release can mark
+// or remove the record while a question waits, a stopped hand-off's cost
+// question among them, whose ResumeAdoption has removed the entry that
+// keeps release off; so every caller is held to the record on disk at the
+// point of creation, and creates no cluster for an instance being
+// released. These refusals are returned as they are: no cluster was
+// created, and release is already what they name, or there is no record
+// to release.
+func provision(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent) error {
+	dir, name := env.ConfigDir, meta.Name
+	// P1.
+	id, err := config.CheckedIdentity(meta)
+	if err != nil {
+		return fmt.Errorf(msgProvisionUnopened, identityRecordRefused(name, err), name)
+	}
+	nodeEmail, err := config.ServiceAccountEmail(id.NodeAccount, meta.Project)
+	if err != nil {
+		return fmt.Errorf(msgProvisionUnopened, identityRecordRefused(name, err), name)
+	}
+	if err := releasingRefused(name, meta); err != nil {
+		return err
+	}
+	onDisk, err := loadRecord(dir, name)
+	if err != nil {
+		return err
+	}
+	if err := releasingRefused(name, onDisk); err != nil {
+		return err
+	}
+	src, err := writerSource(dir, meta, consent)
+	if err != nil {
+		return fmt.Errorf(msgProvisionUnopened, err, name)
+	}
+	p, err := defaultProviderOpener(meta, src)
+	if err != nil {
+		return fmt.Errorf(msgProvisionUnopened, err, name)
+	}
+	// P2, P3.
+	if interactive || env.Verbose {
+		fprintf(env.Err, "Provisioning %s in %s — this can take several minutes…\n", meta.Cluster, meta.Region)
+	}
+	cluster, err := p.CreateCluster(ctx, planck.ClusterSpec{
+		Name:               meta.Cluster,
+		Location:           meta.Region,
+		Labels:             instanceLabels(name),
+		NodeServiceAccount: nodeEmail,
+	})
+	if err != nil {
+		meta.Status = config.InstanceError
+		meta.UpdatedAt = time.Now().UTC()
+		_ = dir.SaveInstanceMetadata(name, meta)
+		return fmt.Errorf(msgProvisioningFailed, err, name)
+	}
+	// P4: the endpoint, and the logging the provider read back (ADR 0019:
+	// the GKE adapter fails CreateCluster otherwise, so an instance that
+	// exports its applications' logs is never installed).
+	meta.Region = cluster.Ref.Location
+	meta.Endpoint = cluster.Endpoint
+	if cluster.SystemLogsOnly {
+		meta.CloudLogging = config.CloudLoggingSystem
+	}
+	meta.UpdatedAt = time.Now().UTC()
+	// P5: the instance's own image registry (ADR 0007), through the one
+	// ensure every command makes (C14), with the writer's provider already
+	// open. A failure is a warning: the cluster is created and billable,
+	// and an instance without a registry is still usable.
+	if _, err := ensureRegistryAs(ctx, env, name, meta, src, func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+		return p, nil
+	}); err != nil && !errors.Is(err, planck.ErrRegistryUnsupported) {
+		fprintf(env.Err, "Warning: the instance's image registry could not be created: %v\n", err)
+		fprintf(env.Err, "The instance is usable; 'farcast connect %s' will try again.\n", name)
+	}
+	// P6.
+	healthy := healthCheck(ctx, p, cluster)
+	if healthy {
+		meta.Status = config.InstanceRunning
+	} else {
+		meta.Status = config.InstanceUnreachable
+	}
+	meta.UpdatedAt = time.Now().UTC()
+	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
+		return err
+	}
+	// A cluster the provider found under the name, which is the instance's
+	// own, was not made by this call (ADR 0023 M2.7, M2.9a): install says so
+	// once, and goes on.
+	if !cluster.Created {
+		fprintf(env.Err, msgAdoptedCluster, meta.Cluster)
+	}
+	if !healthy {
+		// The cluster is kept (it is billable and the failure may be
+		// transient); recorded as unreachable, surfaced as an error.
+		return fmt.Errorf(msgInstallUnreachable, name, name)
+	}
+	// P7.
+	return env.Printer.Print(installResult{
+		Name:          meta.Name,
+		Provider:      meta.Provider,
+		Region:        meta.Region,
+		Cluster:       meta.Cluster,
+		Endpoint:      meta.Endpoint,
+		Registry:      registryPrefix(meta),
+		Status:        meta.Status,
+		CostLimit:     costLimitResult(meta.CostLimit),
+		CloudLogging:  cloudLoggingResult(meta.CloudLogging),
+		IdentityRoute: string(routeOf(meta, config.RoleWriter)),
+		Roles:         routesOf(meta),
+		ConfigPath:    dir.InstancePath(name),
+	})
+}
+
+// reshow is R (H4): a pending install's own setup again, from pending.yaml
+// and, on the certificate route, the store's certificates, which open no
+// key. It draws nothing, makes no key, and writes setup_shown alone, where
+// the entry was at keys_made.
+func (c *installCommand) reshow(env *Env, p *config.Pending) error {
+	var roles []setupRole
+	if p.Route == config.RouteCertificate {
+		var err error
+		if roles, err = wholeRoles(env.ConfigDir, p.Name); err != nil {
+			return err
+		}
+	}
+	return c.show(env, p, roles)
+}
+
+// wholeRoles is a pending certificate install's two roles, from its store's
+// certificates (CurrentCertificates), which open no key: msgPendingKeys
+// where the store cannot be opened; msgNeverShown where it is absent, or
+// where both roles' certificates do not read, whose setup was then never
+// shown (C9: Enrol makes the store whole or absent, and the setup is shown
+// only after it).
+func wholeRoles(dir config.Dir, name string) ([]setupRole, error) {
+	store, present, err := openPendingStore(dir, name)
+	if err != nil {
+		return nil, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+	}
+	if !present {
+		return nil, fmt.Errorf(msgNeverShown, name, name)
+	}
+	roles, err := pendingRoles(store)
+	if err != nil || len(roles) != 2 {
+		return nil, fmt.Errorf(msgNeverShown, name, name)
+	}
+	return roles, nil
+}
+
+// resume is §3.3: a pending install resumed with --coordinates, on the
+// certificate route; fallback 3's is resumeGoogleMadeKey.
+func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool, prompt *prompter, p *config.Pending) error {
+	dir, name := env.ConfigDir, p.Name
+	switch p.Route {
+	case config.RouteGoogleMadeKey:
+		return c.resumeGoogleMadeKey(ctx, env, interactive, prompt, p)
+	case config.RouteCertificate:
+	default:
+		return fmt.Errorf(msgPendingRouteNotResumed, name, p.Route, name)
+	}
+	// R1, R2.
+	if c.hasKey() {
+		return usagef(msgGoogleMadeKeyWrongRoute, name, name)
+	}
+	if !interactive && !c.assumeYes {
+		return usagef("%s", msgProvisionNeedsYes)
+	}
+	// R3.
+	number, err := checkAnswer(c.coordinates, wantOfPending(p))
+	if err != nil {
+		return fmt.Errorf(msgAnswerRefused, name, err)
+	}
+	var reader kube.Credential
+	var store *devicekey.Store
+	if p.State != config.PendingVerified {
+		// R4: a whole store at keys_made goes on as setup_shown.
+		if p.State == config.PendingKeysMade {
+			if _, err := wholeRoles(dir, name); err != nil {
+				return err
+			}
+		}
+		// R5.
+		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
+		if err := dir.SavePending(name, p); err != nil {
+			return pendingNotSaved(name, "its line came back", err)
+		}
+		if store, err = openStoreOf(dir, name); err != nil {
+			return err
+		}
+		ids, err := openPendingEnrolment(store, p, time.Now())
+		if errors.Is(err, devicekey.ErrNotEnrolling) {
+			return fmt.Errorf(msgEnrolmentClosed, name, name)
+		}
+		if err != nil {
+			return fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+		}
+		v, err := verifyPending(ctx, env, interactive, p, ids)
+		if err != nil {
+			return err
+		}
+		if err := markVerified(env, interactive, p, store, v); err != nil {
+			return err
+		}
+		reader = v.reader
+	} else {
+		// R6.
+		if store, err = openStoreOf(dir, name); err != nil {
+			return err
+		}
+		if err := closeEnrolment(name, store); err != nil {
+			return err
+		}
+		if reader, err = pendingReaderCredential(dir, p); err != nil {
+			return err
+		}
+	}
+	// R7.
+	return c.finishCertificate(ctx, env, interactive, prompt, p, store, reader, true)
+}
+
+// openStoreOf is name's pending store, opened by a stat (openPendingStore),
+// in msgPendingKeys' words where it cannot be, or is not there.
+func openStoreOf(dir config.Dir, name string) (*devicekey.Store, error) {
+	store, present, err := openPendingStore(dir, name)
+	if err != nil {
+		return nil, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+	}
+	if !present {
+		return nil, fmt.Errorf(msgPendingKeys, name, pendingKeysAbsent)
+	}
+	return store, nil
+}
+
+// openPendingEnrolment opens both roles' enrolling keys of a pending store,
+// for a verification resumed in a later process (§3.3 R5): the one
+// OpenForEnrolment site, the reader's and the writer's, which devicekey
+// opens only while each role's enrolment window is open (ErrNotEnrolling
+// otherwise), each with the provider p drew for it.
+func openPendingEnrolment(store *devicekey.Store, p *config.Pending, now time.Time) (enrolmentIDs, error) {
+	reader, err := store.OpenForEnrolment(devicekey.Reader, rand.Reader, now)
+	if err != nil {
+		return enrolmentIDs{}, err
+	}
+	writer, err := store.OpenForEnrolment(devicekey.Writer, rand.Reader, now)
+	if err != nil {
+		return enrolmentIDs{}, err
+	}
+	return enrolmentIDs{
+		reader: enrolmentRole{identity: reader, provider: p.Draw.ReaderProvider},
+		writer: &enrolmentRole{identity: writer, provider: p.Draw.WriterProvider},
+	}, nil
+}
+
+// pendingReaderCredential is a verified pending install's reader (C7): its
+// account's email, its provider's audience, and its keys in the pending
+// store opened for a read (OpenForRead, unwatched), exchanged at STS
+// through newFederation. A drawn ID the email or the audience refuses is
+// errPendingDraw; the store's refusals are msgPendingKeys'.
+func pendingReaderCredential(dir config.Dir, p *config.Pending) (kube.Credential, error) {
+	name := p.Name
+	email, err := config.ServiceAccountEmail(p.Draw.ReaderAccount, p.Project)
+	if err != nil {
+		return kube.Credential{}, fmt.Errorf(errPendingDraw, name, name)
+	}
+	aud, err := kube.Audience(p.ProjectNumber, p.Draw.Pool, p.Draw.ReaderProvider)
+	if err != nil {
+		return kube.Credential{}, fmt.Errorf(errPendingDraw, name, name)
+	}
+	fed, err := newFederation()
+	if err != nil {
+		return kube.Credential{}, err
+	}
+	store, err := openStoreOf(dir, name)
+	if err != nil {
+		return kube.Credential{}, err
+	}
+	ident, err := store.OpenForRead(rand.Reader, time.Now())
+	if err != nil {
+		return kube.Credential{}, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+	}
+	return kube.NewFederatedCredential(fed, aud, kube.NewClientIdentity([][]byte{ident.LeafDER()}, ident.Signer()), email, kube.Reader)
+}
+
+// resumeHandOff is §3.4: a record beside its pending entry, a hand-off that
+// stopped, finished by --coordinates: the line checked against the record,
+// then ResumeAdoption, which is local, then the floor warning and the cost
+// question, then the writer. There is no Validate: it passed before that
+// hand-off began.
+func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactive bool, prompt *prompter) error {
+	dir, name := env.ConfigDir, c.name
+	// H1.
+	meta, err := loadRecord(dir, name)
+	if err != nil {
+		return err
+	}
+	if err := recordNamed(meta, name); err != nil {
+		return err
+	}
+	if meta.Status != config.InstanceProvisioning {
+		return fmt.Errorf(msgInstallRecorded, name, name)
+	}
+	if c.hasKey() {
+		if routeOf(meta, config.RoleWriter) == config.RouteGoogleMadeKey {
+			return usagef(msgGoogleMadeKeyHeldRecord, name)
+		}
+		return usagef(msgGoogleMadeKeyRecordRoute, name)
+	}
+	// H2, H3.
+	if !interactive && !c.assumeYes {
+		return usagef("%s", msgProvisionNeedsYes)
+	}
+	if _, err := checkAnswer(c.coordinates, wantOfRecord(meta, meta.Identity)); err != nil {
+		return fmt.Errorf(msgAnswerRefused, name, err)
+	}
+	// H4.
+	if err := dir.ResumeAdoption(name); err != nil {
+		return fmt.Errorf(msgHandOffStopped, name, err, name)
+	}
+	// H5.
+	warnFloor(env.Err, meta.CostLimit.Amount)
+	consent, ok, err := c.costGate(env, interactive, prompt, summaryOfRecord(meta))
+	if err != nil || !ok {
+		if err == nil {
+			fprintf(env.Err, msgHandOffAborted+"\n", name, name)
+		}
+		return err
+	}
+	// H6: the record reloaded. ResumeAdoption removed the entry that keeps
+	// release off, so a release may have marked it while the question
+	// waited: that is refused in releasingRefused's words, and any other
+	// status but provisioning as H1 refuses it, as the record is no longer
+	// this hand-off's (ADR 0024 M3b.14, fix round 2). provision holds the
+	// record on disk to the same once more, before the writer opens.
+	if meta, err = loadRecord(dir, name); err != nil {
+		return err
+	}
+	if err := releasingRefused(name, meta); err != nil {
+		return err
+	}
+	if meta.Status != config.InstanceProvisioning {
+		return fmt.Errorf(msgInstallRecorded, name, name)
+	}
+	return provision(ctx, env, interactive, meta, consent)
+}
+
+// resumeGoogleMadeKey is §3.5's resume of a fallback-3 entry: before
+// verified it needs --google-made-key and a terminal, and runs R3, the
+// number's save and G5 to G11; at verified it refuses --google-made-key,
+// takes --yes, and runs R2, R3, the floor warning, the cost question, the
+// hand-off and the cluster.
+func (c *installCommand) resumeGoogleMadeKey(ctx context.Context, env *Env, interactive bool, prompt *prompter, p *config.Pending) error {
+	dir, name := env.ConfigDir, p.Name
+	if p.State != config.PendingVerified {
+		if !c.hasKey() {
+			return usagef(msgGoogleMadeKeyFlagNeeded, name)
+		}
+		number, err := checkAnswer(c.coordinates, wantOfPending(p))
+		if err != nil {
+			return fmt.Errorf(msgAnswerRefused, name, err)
+		}
+		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
+		if err := dir.SavePending(name, p); err != nil {
+			return pendingNotSaved(name, "its line came back", err)
+		}
+		return c.googleMadeKeyFromLine(ctx, env, interactive, prompt, p, true)
+	}
+	if c.hasKey() {
+		return usagef(msgGoogleMadeKeyHeld, name)
+	}
+	if !interactive && !c.assumeYes {
+		return usagef("%s", msgProvisionNeedsYes)
+	}
+	if _, err := checkAnswer(c.coordinates, wantOfPending(p)); err != nil {
+		return fmt.Errorf(msgAnswerRefused, name, err)
+	}
+	warnFloor(env.Err, p.CostLimit.Amount)
+	return c.handOffGoogleMadeKey(ctx, env, interactive, prompt, p)
+}
+
+// googleMadeKeyFromLine is §3.5's G5 to G11, from an entry at
+// coordinates_received: the question, then the key file read and checked,
+// then the writer's two reads, the number's and Validate, then the key
+// staged and verified recorded, then (on a resume) the floor warning, the
+// cost question, the hand-off and the cluster.
+func (c *installCommand) googleMadeKeyFromLine(ctx context.Context, env *Env, interactive bool, prompt *prompter, p *config.Pending, resume bool) error {
+	dir, name := env.ConfigDir, p.Name
+	// G5: the question comes before the key file is read.
+	ok, err := prompt.yesNo(msgGoogleMadeKeyQuestion)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fprintln(env.Err, "Aborted.")
+		fprintf(env.Err, msgGoogleMadeKeyDeclined+"\n", name, name, name)
+		return nil
+	}
+	// G6.
+	key, cred, err := readGoogleMadeKey(c.googleMadeKey, p)
+	if err != nil {
+		return err
+	}
+	// G7: as the key's writer, the project's number, held to the line's,
+	// then the project's clusters.
+	tokens, err := kube.TokenSourceFor(cred, kube.ScopesRegistry)
+	if err != nil {
+		return usagef(msgGoogleMadeKeyUnusable, err)
+	}
+	prov, err := planck.Open(p.Provider, planck.Config{Project: p.Project, Location: p.Region, Tokens: tokens})
+	if err != nil {
+		return fmt.Errorf(msgNumberUnread, name, err, name, name)
+	}
+	gr, ok := prov.(planck.GrantReader)
+	if !ok {
+		return fmt.Errorf(msgNumberUnread, name, fmt.Errorf(msgNoGrantReader, p.Provider), name, name)
+	}
+	num, err := gr.ProjectNumber(ctx)
+	if err != nil {
+		return fmt.Errorf(msgNumberUnread, name, err, name, name)
+	}
+	if strconv.FormatInt(num, 10) != p.ProjectNumber {
+		return fmt.Errorf(msgNumberNotProjects, name, p.Project, name, name)
+	}
+	if err := prov.Validate(ctx); err != nil {
+		return fmt.Errorf(msgWriterNotValidated, name, err, name, name)
+	}
+	// G8.
+	if err := stageGoogleMadeKey(dir, name, p.Provider, key); err != nil {
+		return pendingNotSaved(name, "it was verified", err)
+	}
+	p.State = config.PendingVerified
+	if err := dir.SavePending(name, p); err != nil {
+		return pendingNotSaved(name, "it was verified", err)
+	}
+	if resume {
+		warnFloor(env.Err, p.CostLimit.Amount)
+	}
+	return c.handOffGoogleMadeKey(ctx, env, interactive, prompt, p)
+}
+
+// handOffGoogleMadeKey is §3.5's G9 to G11 from a verified fallback-3
+// entry: the cost question, the hand-off, which moves the staged key into
+// the instance, and the cluster.
+func (c *installCommand) handOffGoogleMadeKey(ctx context.Context, env *Env, interactive bool, prompt *prompter, p *config.Pending) error {
+	name := p.Name
+	// G9.
+	consent, ok, err := c.costGate(env, interactive, prompt, summaryOfPending(p))
+	if err != nil || !ok {
+		if err == nil {
+			fprintf(env.Err, msgStillPending+"\n", name, name, name)
+		}
+		return err
+	}
+	// G10.
+	meta, err := handOffMeta(p, nil, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := env.ConfigDir.AdoptPending(name, meta); err != nil {
+		return fmt.Errorf(msgHandOffStopped, name, err, name)
+	}
+	// G11.
+	return provision(ctx, env, interactive, meta, consent)
+}
+
+// readGoogleMadeKey is §3.5's G6: the file --google-made-key names, read
+// once its question was answered yes, and held to a service-account key the
+// writer can open (kube's parse and the key route's checks) of the drawn
+// writer account's email. No refusal quotes the file or its email.
+func readGoogleMadeKey(path string, p *config.Pending) ([]byte, kube.Credential, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		var cause any = localWords(err)
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			cause = pe.Err
+		}
+		return nil, kube.Credential{}, fmt.Errorf(msgGoogleMadeKeyUnreadable, cause, p.Name)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, kube.Credential{}, usagef("%s", msgGoogleMadeKeyEmpty)
+	}
+	cred, err := kube.ParseServiceAccountJSON(data)
+	if err != nil {
+		return nil, kube.Credential{}, usagef(msgGoogleMadeKeyUnusable, err)
+	}
+	if err := kube.CheckServiceAccountKey(cred); err != nil {
+		return nil, kube.Credential{}, usagef(msgGoogleMadeKeyUnusable, err)
+	}
+	want, err := config.ServiceAccountEmail(p.Draw.WriterAccount, p.Project)
+	if err != nil {
+		return nil, kube.Credential{}, fmt.Errorf(errPendingDraw, p.Name, p.Name)
+	}
+	if cred.Email != want {
+		return nil, kube.Credential{}, usagef("%s", msgGoogleMadeKeyNotTheWriter)
+	}
+	return data, cred, nil
+}
+
+// stageGoogleMadeKey stages key, fallback 3's Google-made key, in name's
+// pending entry (H2), from which the hand-off moves it into the instance:
+// the one site install writes a service-account key.
+func stageGoogleMadeKey(dir config.Dir, name, provider string, key []byte) error {
+	return dir.SavePendingCredentials(name, &config.InstanceCredentials{Provider: provider, ServiceAccountKey: string(key)})
+}
+
+// instanceLabels are the cloud resource labels every resource an instance owns
+// carries, so one instance reads as one recognisable group in a console and in
+// a bill — which is what makes per-instance cost attribution possible at all.
+func instanceLabels(name string) map[string]string {
+	return map[string]string{"managed-by": "farcast", "farcast-instance": name}
 }
 
 // healthCheck confirms the instance is alive without assuming a public control-
@@ -369,68 +1461,6 @@ func healthCheck(ctx context.Context, p planck.Provider, cluster *planck.Cluster
 // succeeds.
 const msgAdoptedCluster = "Warning: cluster %q already existed under this instance's name, " +
 	"so this farcast did not create it and cannot tell what else wrote to it.\n"
-
-// msgCredentialsRequired is install's refusal of a missing --credentials
-// (ADR 0023 M2.5, A20-1; its text since M2.7, design A30-25): every
-// cluster-writing command reads and writes the cluster as the installer's
-// stored key, so an instance installed without one could never be connected
-// or deployed into, only released. It names the writing commands alone:
-// world, ps, costs, usage, logs and the reader's plans read as the instance's
-// reader.
-const msgCredentialsRequired = "--credentials is required: since ADR 0023 M2.7 the commands that write to an instance's cluster read and write it " +
-	"as the service account whose key --credentials names, never as Application Default Credentials"
-
-// msgCredentialsEmpty is install's refusal of a --credentials file that holds
-// nothing: /dev/null, an empty process substitution, a key whose download
-// failed. Before ADR 0024 M3b.4 Planck read an empty key as "use Application
-// Default Credentials", so such an install would have created, and billed, a
-// cluster as whatever this machine's ADC is; since then planck.Config.Check
-// refuses it too. This refusal comes first and says what to give instead.
-const msgCredentialsEmpty = "--credentials names an empty file: since ADR 0023 M2.7 the commands that write to an instance's cluster read and write it " +
-	"as the service account whose key --credentials names, never as Application Default Credentials"
-
-// readCredentials loads the service-account key file --credentials names, and
-// refuses, before the provider is opened or anything is recorded, every key
-// the instance's writer could never open (openCluster's writerCredential): an
-// empty path, as resolveInputs refuses it; a file that is empty or holds only
-// white space; one that is not a service-account key farcast uses, by the
-// writer's own parse; and, since ADR 0024 M3b.10, one that kube's key route
-// refuses (kube.CheckServiceAccountKey): an email that is not
-// <id>@<project>.iam.gserviceaccount.com, a token_uri other than Google's
-// and a universe other than googleapis.com. release and every storage and
-// secret command open the installer's key through that route since M3b.10,
-// so an instance installed with such a key could not be torn down by
-// farcast, nor its data copied out, while its cluster billed. farcast no
-// longer installs an instance with Application Default Credentials. No
-// refusal holds the file's bytes.
-func readCredentials(path string) ([]byte, error) {
-	if path == "" {
-		return nil, usagef("%s", msgCredentialsRequired)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read credentials file: %w", err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, usagef("%s", msgCredentialsEmpty)
-	}
-	cred, err := kube.ParseServiceAccountJSON(data)
-	if err != nil {
-		return nil, usagef(msgCredentialsUnusable, err)
-	}
-	if err := kube.CheckServiceAccountKey(cred); err != nil {
-		return nil, usagef(msgCredentialsUnusable, err)
-	}
-	return data, nil
-}
-
-// msgCredentialsUnusable is install's refusal of a --credentials file whose
-// key the instance's writer could not open: kube's refusal, which names the
-// field or the part and never its value, then the key a --credentials file
-// must hold, by its shape and never by a value of the file's.
-const msgCredentialsUnusable = "--credentials does not hold a key the instance's writer could open, so nothing was created: %v; " +
-	"it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, with its RSA private key, " +
-	"Google's token endpoint and Google's universe"
 
 // defaultProviderName picks the provider when none is given: the sole
 // registered one, else the GKE default.
@@ -482,7 +1512,11 @@ type installResult struct {
 	// and Events only — the provider's word, honoured in M2's walk; ADR 0019) or
 	// "unverified".
 	CloudLogging string `json:"cloud_logging"`
-	ConfigPath   string `json:"config_path"`
+	// IdentityRoute is the writer's route, and Roles each role's (ADR 0024
+	// M3b.14, C24): routes alone, never an ID.
+	IdentityRoute string         `json:"identity_route"`
+	Roles         identityRoutes `json:"roles"`
+	ConfigPath    string         `json:"config_path"`
 }
 
 // cloudLoggingResult reports an instance's recorded CloudLogging, naming the
@@ -513,6 +1547,13 @@ func (r installResult) Human(w io.Writer) error {
 		fprintf(w, "  registry:    %s (instance images, %s/mo)\n", r.Registry, registryMonthlyCost)
 	}
 	fprintf(w, "  cost limit:  %s %.2f / %s\n", r.CostLimit.Currency, r.CostLimit.Amount, r.CostLimit.Period)
+	fprintf(w, "  identity:    writer %s, reader %s\n", r.Roles.Writer, r.Roles.Reader)
+	switch config.Route(r.IdentityRoute) {
+	case config.RouteCertificate:
+		fprintf(w, msgResultReader+"\n", r.Name, r.Name)
+	case config.RouteGoogleMadeKey:
+		fprintln(w, msgResultKeyFile)
+	}
 	if r.CloudLogging == config.CloudLoggingSystem {
 		// Said at install because it is a property of the cluster, fixed at
 		// creation (ADR 0019).

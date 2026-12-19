@@ -183,11 +183,11 @@ const (
 // first (googleRouteUsage).
 const (
 	writerUsage = `The writer is opened in-process, and only after the command's consent: on
-the Google-made-key route, the installer's key in credentials.yaml (the key
-'farcast install --credentials' stored); on the certificate route, this
-machine's writer certificate, an mTLS exchange at Google's STS and then
-generateAccessToken as the writer's account, which may renew its leaf in
-this machine's identity store.`
+the Google-made-key route, the installer's key in credentials.yaml (the
+Google-made key 'farcast install --google-made-key' stored, fallback 3); on
+the certificate route, this machine's writer certificate, an mTLS exchange
+at Google's STS and then generateAccessToken as the writer's account, which
+may renew its leaf in this machine's identity store.`
 	askUsage = `In a terminal, without --plan, --confirm or --yes, it first refuses a writer
 this machine could not open: the recorded endpoint, the record and
 cluster-ca.crt, as the writer's open checks them, then the installer key,
@@ -354,21 +354,23 @@ func ungrantedReader(dir config.Dir, meta *config.InstanceMetadata) (string, err
 // (A23-21). A state that is not one of the four (granted needs none) is
 // given the last step's.
 //
-// On the certificate route (ADR 0024 M3b.7) key_missing names no command:
-// 'reader init', 'reader record' and --rotate each refuse that route. A
-// record that holds no reader is recorded by this machine's enrolment, from
-// M3b.14, whatever keys the store holds; otherwise the reader's keys are
-// made when this machine is enrolled, from M3b.14 and M3b.16. And where this
-// machine does not open the writer (writerOpensHere), the last step, 'reader
-// grant', which opens the writer first, is not named as a step to run: the
-// remedy says when it verifies the reader (grantRemedy).
+// On the certificate route (ADR 0024 M3b.7) key_missing names no command
+// of 'farcast reader': 'reader init', 'reader record' and --rotate each
+// refuse that route. install records the reader at its hand-off (ADR 0024
+// M3b.14, C11), and cannot enrol this machine for a recorded instance, so a
+// record that holds no reader, whatever keys the store holds, and a machine
+// that holds no reader keys for a recorded one, are each answered by 'device
+// add', from M3b.16 (C20). And where this machine does not open the writer
+// (writerOpensHere), the last step, 'reader grant', which opens the writer
+// first, is not named as a step to run: the remedy says when it verifies
+// the reader (grantRemedy).
 func readerRemedy(state string, meta *config.InstanceMetadata) string {
 	name := meta.Name
 	if state == readerKeyMissing && routeOf(meta, config.RoleReader) == config.RouteCertificate {
 		if meta.Reader == nil {
-			return "its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14"
+			return fmt.Sprintf("its reader on the certificate route is not recorded on this machine; 'farcast device add %s' records it, from M3b.16", name)
 		}
-		return "this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16"
+		return fmt.Sprintf("this machine holds no reader keys for it on the certificate route; 'farcast device add %s' makes them, from M3b.16", name)
 	}
 	opens := writerOpensHere(meta)
 	switch {

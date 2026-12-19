@@ -759,20 +759,28 @@ func TestAdoptPendingRefusals(t *testing.T) {
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
 			t.Error("the refusal changed the config dir")
 		}
-		// A fallback route keeps no keys in identity/, and hands off with none.
+		// A fallback route keeps no keys in identity/, and hands off with
+		// none: fallback 3 hands off its staged Google-made key alone, and
+		// its record names all five of its values (ADR 0024 M3b.14, H2 and
+		// H8).
 		m := adoptMeta("atlas")
 		m.Identity = &Identity{Pool: longID('0'), ReaderAccount: shortID('1'), WriterAccount: shortID('2'), NodeAccount: shortID('3'),
-			ConditionTitle: shortID('4'), Roles: []DeviceRole{{Role: RoleWriter, Route: RouteGoogleMadeKey}, {Role: RoleReader, Route: RouteNone}}}
-		p.Route, p.ProjectNumber = RouteGoogleMadeKey, ""
+			ConditionTitle: shortID('4'), ProjectNumber: "123456789012",
+			Roles: []DeviceRole{{Role: RoleWriter, Route: RouteGoogleMadeKey}, {Role: RoleReader, Route: RouteNone}}}
+		p.Route = RouteGoogleMadeKey
 		p.Draw.ReaderProvider, p.Draw.WriterProvider = "", ""
 		if err := d.SavePending("atlas", p); err != nil {
 			t.Fatal(err)
 		}
+		stageKey(t, d, "atlas")
 		if err := d.AdoptPending("atlas", m); err != nil {
 			t.Fatalf("a fallback 3 hand-off: %v", err)
 		}
 		if _, err := os.Lstat(filepath.Join(d.InstancePath("atlas"), identitySubdir)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a hand-off with no keys made identity/: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(d.InstancePath("atlas"), credentialsFile)); err != nil {
+			t.Errorf("the fallback 3 hand-off did not move its staged key: %v", err)
 		}
 		if ok, _ := d.PendingExists("atlas"); ok {
 			t.Error("the entry is still pending")
@@ -870,6 +878,9 @@ func TestAdoptPendingRefusals(t *testing.T) {
 		editPending(func(p *Pending) { p.Draw.WriterProvider = "" })(t, d)
 		m := adoptMeta("atlas")
 		m.Identity.Roles[1] = DeviceRole{Role: RoleWriter, Route: RouteGoogleMadeKey}
+		// The writer on google_made_key hands off a staged key (ADR 0024
+		// M3b.14), which moves before the keys.
+		stageKey(t, d, "atlas")
 		stopBefore(t, adoptRemove)
 		if err := d.AdoptPending("atlas", m); !errors.Is(err, errInjected) {
 			t.Fatal(err)

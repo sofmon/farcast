@@ -50,8 +50,12 @@ type fakeRegistryClient struct {
 	setPolicies []iamPolicy
 	setErr      error
 
-	number    int64
-	numberErr error
+	// number and numberErr answer projectNumber, which counts its calls in
+	// numberCalls: ProjectNumber's read alone makes one, and no ensure does
+	// (ADR 0024 M3b.14).
+	number      int64
+	numberErr   error
+	numberCalls int
 
 	tok    planck.RegistryToken
 	tokErr error
@@ -115,6 +119,7 @@ func (f *fakeRegistryClient) setPolicy(_ context.Context, _ planck.RegistryRef, 
 }
 
 func (f *fakeRegistryClient) projectNumber(context.Context) (int64, error) {
+	f.numberCalls++
 	if f.numberErr != nil {
 		return 0, f.numberErr
 	}
@@ -137,6 +142,19 @@ func newTestRegistryProvider(api registryAPI) *provider {
 	}
 }
 
+// testNodeMember is testNodeAccount as a pull grant's member names it.
+const testNodeMember = "serviceAccount:" + testNodeAccount
+
+// noProjectLookup fails t when an ensure looked the project's number up:
+// the pull grant names the node account's email, and no ensure makes a
+// projects.get (ADR 0024 M3b.14).
+func noProjectLookup(t *testing.T, api *fakeRegistryClient) {
+	t.Helper()
+	if api.numberCalls != 0 {
+		t.Errorf("the ensure looked the project's number up %d times, want none", api.numberCalls)
+	}
+}
+
 // fastRegistryPolling shortens the long-running-operation poll so waiting tests
 // finish instantly.
 func fastRegistryPolling(t *testing.T) {
@@ -147,12 +165,13 @@ func fastRegistryPolling(t *testing.T) {
 }
 
 func TestEnsureRegistryCreatesAndGrantsPull(t *testing.T) {
-	api := &fakeRegistryClient{number: 42}
+	api := &fakeRegistryClient{}
 	p := newTestRegistryProvider(api)
 
 	reg, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{
-		Name:   "demo",
-		Labels: map[string]string{"farcast-instance": "demo"},
+		Name:               "demo",
+		Labels:             map[string]string{"farcast-instance": "demo"},
+		NodeServiceAccount: testNodeAccount,
 	})
 	if err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
@@ -175,9 +194,10 @@ func TestEnsureRegistryCreatesAndGrantsPull(t *testing.T) {
 	if want := "us-central1-docker.pkg.dev/proj/farcast-demo"; reg.Prefix != want {
 		t.Errorf("prefix = %q, want %q", reg.Prefix, want)
 	}
-	if want := "serviceAccount:42-compute@developer.gserviceaccount.com"; reg.Puller != want {
-		t.Errorf("puller = %q, want %q", reg.Puller, want)
+	if reg.Puller != testNodeMember {
+		t.Errorf("puller = %q, want the node account's member", reg.Puller)
 	}
+	noProjectLookup(t, api)
 
 	if len(api.setPolicies) != 1 {
 		t.Fatalf("setPolicy called %d times, want 1", len(api.setPolicies))
@@ -187,7 +207,7 @@ func TestEnsureRegistryCreatesAndGrantsPull(t *testing.T) {
 		t.Fatalf("policy = %+v, want a single %s binding", got, pullRole)
 	}
 	// The grant must be repository-scoped and reader-only: a wider role here
-	// would hand the shared node account write access to the instance's images.
+	// would hand the node account write access to the instance's images.
 	if pullRole != "roles/artifactregistry.reader" {
 		t.Errorf("pullRole = %q, want the read-only role", pullRole)
 	}
@@ -200,10 +220,11 @@ func TestEnsureRegistryUsesSpecLocation(t *testing.T) {
 	api := &fakeRegistryClient{}
 	p := newTestRegistryProvider(api)
 
-	reg, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", Location: "europe-west1"})
+	reg, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", Location: "europe-west1", NodeServiceAccount: testNodeAccount})
 	if err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
 	}
+	noProjectLookup(t, api)
 	if api.created.Location != "europe-west1" {
 		t.Errorf("location = %q, want the spec's", api.created.Location)
 	}
@@ -216,20 +237,20 @@ func TestEnsureRegistryUsesSpecLocation(t *testing.T) {
 // carries the grant, so a second EnsureRegistry writes nothing.
 func TestEnsureRegistryIdempotent(t *testing.T) {
 	api := &fakeRegistryClient{
-		number: 42,
 		policy: iamPolicy{
 			Etag: "abc",
 			Bindings: []iamBinding{{
 				Role:    pullRole,
-				Members: []string{"serviceAccount:42-compute@developer.gserviceaccount.com"},
+				Members: []string{testNodeMember},
 			}},
 		},
 	}
 	p := newTestRegistryProvider(api)
 
-	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
+	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
 	}
+	noProjectLookup(t, api)
 	if len(api.setPolicies) != 0 {
 		t.Errorf("setPolicy called %d times, want 0 when the binding already exists", len(api.setPolicies))
 	}
@@ -239,7 +260,6 @@ func TestEnsureRegistryIdempotent(t *testing.T) {
 // adapter replaces the whole policy, so anything it drops is a grant it deleted.
 func TestEnsureRegistryPreservesOtherBindings(t *testing.T) {
 	api := &fakeRegistryClient{
-		number: 42,
 		policy: iamPolicy{
 			Etag:    "etag-1",
 			Version: 3,
@@ -255,9 +275,10 @@ func TestEnsureRegistryPreservesOtherBindings(t *testing.T) {
 	}
 	p := newTestRegistryProvider(api)
 
-	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
+	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
 	}
+	noProjectLookup(t, api)
 	if len(api.setPolicies) != 1 {
 		t.Fatalf("setPolicy called %d times, want 1", len(api.setPolicies))
 	}
@@ -275,8 +296,8 @@ func TestEnsureRegistryPreservesOtherBindings(t *testing.T) {
 		t.Error("the conditional binding lost its condition — that widens someone else's grant")
 	}
 	added := got.Bindings[2]
-	if added.Role != pullRole || added.Condition != nil {
-		t.Errorf("added binding = %+v, want an unconditional %s", added, pullRole)
+	if added.Role != pullRole || added.Condition != nil || !slices.Equal(added.Members, []string{testNodeMember}) {
+		t.Errorf("added binding = %+v, want an unconditional %s for the node account", added, pullRole)
 	}
 }
 
@@ -291,9 +312,10 @@ func TestEnsureRegistryWaitsForCreate(t *testing.T) {
 	}
 	p := newTestRegistryProvider(api)
 
-	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
+	if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
 	}
+	noProjectLookup(t, api)
 	if api.opCalls != 3 {
 		t.Errorf("operationDone called %d times, want 3 (polled to completion)", api.opCalls)
 	}
@@ -311,10 +333,11 @@ func TestEnsureRegistryFailedOperation(t *testing.T) {
 	}
 	p := newTestRegistryProvider(api)
 
-	_, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"})
+	_, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want the operation's failure", err)
 	}
+	noProjectLookup(t, api)
 	if len(api.setPolicies) != 0 {
 		t.Error("no IAM grant may be attempted after a failed create")
 	}
@@ -322,12 +345,23 @@ func TestEnsureRegistryFailedOperation(t *testing.T) {
 
 func TestEnsureRegistryRejectsBadNames(t *testing.T) {
 	// "9lives" is deliberately absent: the farcast- prefix supplies the leading
-	// letter, so an instance name starting with a digit is fine.
+	// letter, so an instance name starting with a digit is fine. Each spec
+	// names a valid node account, so what is refused is the name.
 	for _, name := range []string{"", "Bad_Name", "trailing-", strings.Repeat("a", 64)} {
-		p := newTestRegistryProvider(&fakeRegistryClient{})
-		if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: name}); err == nil {
+		api := &fakeRegistryClient{}
+		p := newTestRegistryProvider(api)
+		_, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: name, NodeServiceAccount: testNodeAccount})
+		if err == nil {
 			t.Errorf("EnsureRegistry(%q): expected an error", name)
+			continue
 		}
+		if !strings.Contains(err.Error(), "registry name") || strings.Contains(err.Error(), "NodeServiceAccount") {
+			t.Errorf("EnsureRegistry(%q) = %v, want the name refused", name, err)
+		}
+		if api.created != nil || len(api.policyRefs) != 0 {
+			t.Errorf("EnsureRegistry(%q) asked the registry before it refused the name", name)
+		}
+		noProjectLookup(t, api)
 	}
 }
 
@@ -338,10 +372,11 @@ func TestEnsureRegistryErrorStaysClassifiable(t *testing.T) {
 	api := &fakeRegistryClient{createErr: &apiError{Code: 403, Status: "PERMISSION_DENIED", Message: "missing artifactregistry.repositories.create"}}
 	p := newTestRegistryProvider(api)
 
-	_, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"})
+	_, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount})
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+	noProjectLookup(t, api)
 	var apiErr *apiError
 	if !errors.As(err, &apiErr) || apiErr.Code != 403 {
 		t.Fatalf("err = %v, want a 403 reachable through errors.As", err)
@@ -464,9 +499,10 @@ func TestLazyRegistryClientWiring(t *testing.T) {
 		t.Fatal("the GKE provider must satisfy planck.RegistryProvider")
 	}
 	ctx := context.Background()
-	if _, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{Name: "demo"}); err != nil {
+	if _, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
 	}
+	noProjectLookup(t, fake)
 	if _, err := rp.RegistryToken(ctx); err != nil {
 		t.Fatalf("RegistryToken: %v", err)
 	}
@@ -498,13 +534,6 @@ func TestImagePathPrefix(t *testing.T) {
 	}
 }
 
-func TestNodeServiceAccountMember(t *testing.T) {
-	got := nodeServiceAccountMember(123456789012)
-	if want := "serviceAccount:123456789012-compute@developer.gserviceaccount.com"; got != want {
-		t.Errorf("nodeServiceAccountMember = %q, want %q", got, want)
-	}
-}
-
 func TestValidateRepositoryName(t *testing.T) {
 	valid := []string{"farcast-demo", "farcast-a1", "f"}
 	for _, name := range valid {
@@ -529,7 +558,7 @@ func TestValidateRepositoryName(t *testing.T) {
 }
 
 func TestGrantRole(t *testing.T) {
-	const member = "serviceAccount:42-compute@developer.gserviceaccount.com"
+	const member = testNodeMember
 
 	t.Run("empty policy", func(t *testing.T) {
 		got, changed := grantRole(iamPolicy{}, pullRole, member)
@@ -994,17 +1023,19 @@ func TestEnsureRegistryAlwaysStampsOwnership(t *testing.T) {
 		name string
 		spec planck.RegistrySpec
 	}{
-		{"no labels at all", planck.RegistrySpec{Name: "demo", Location: "us-central1"}},
-		{"caller labels only", planck.RegistrySpec{Name: "demo", Location: "us-central1", Labels: map[string]string{"team": "infra"}}},
+		{"no labels at all", planck.RegistrySpec{Name: "demo", Location: "us-central1", NodeServiceAccount: testNodeAccount}},
+		{"caller labels only", planck.RegistrySpec{Name: "demo", Location: "us-central1", Labels: map[string]string{"team": "infra"},
+			NodeServiceAccount: testNodeAccount}},
 		{"caller tries to displace the identity", planck.RegistrySpec{Name: "demo", Location: "us-central1",
-			Labels: map[string]string{"managed-by": "someone-else", "farcast-instance": "other"}}},
+			Labels: map[string]string{"managed-by": "someone-else", "farcast-instance": "other"}, NodeServiceAccount: testNodeAccount}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &fakeRegistryClient{number: 42}
+			api := &fakeRegistryClient{}
 			p := newTestRegistryProvider(api)
 			if _, err := p.EnsureRegistry(context.Background(), tc.spec); err != nil {
 				t.Fatalf("EnsureRegistry: %v", err)
 			}
+			noProjectLookup(t, api)
 			if api.created == nil {
 				t.Fatal("no repository was created")
 			}
@@ -1166,9 +1197,10 @@ func TestRegistryGrantStates(t *testing.T) {
 	}
 }
 
-// TestProviderProjectNumberIsExported: the number grantPull builds the node
-// account from is a GrantReader method of the provider New returns, read
-// again on each call, and its failure names the project.
+// TestProviderProjectNumberIsExported: the project's number, which install
+// reads once on fallback 3 (ADR 0024 M3b.14), is a GrantReader method of the
+// provider New returns, read again on each call, and its failure names the
+// project.
 func TestProviderProjectNumberIsExported(t *testing.T) {
 	orig := newRegistryClient
 	t.Cleanup(func() { newRegistryClient = orig })
@@ -1218,15 +1250,16 @@ func TestEnsureRegistryNeverGrantsPush(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			api := &fakeRegistryClient{number: 42, policy: pol}
+			api := &fakeRegistryClient{policy: pol}
 			p := newTestRegistryProvider(api)
-			if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
+			if _, err := p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 				t.Fatalf("EnsureRegistry: %v", err)
 			}
+			noProjectLookup(t, api)
 			if len(api.setPolicies) != 1 {
 				t.Fatalf("setPolicy called %d times, want 1", len(api.setPolicies))
 			}
-			want, _ := grantRole(pol, pullRole, nodeServiceAccountMember(42))
+			want, _ := grantRole(pol, pullRole, testNodeMember)
 			if got := api.setPolicies[0]; !reflect.DeepEqual(got, want) {
 				t.Errorf("the policy written is\n  %+v\nwant the read one with only the node account's pull grant added\n  %+v", got, want)
 			}

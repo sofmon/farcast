@@ -23,8 +23,9 @@ func newNodeAccountProvider(api clusterAPI) *provider {
 // ADR 0024 M3b.4, R15 (S7a): the create request names the dedicated node
 // account as the auto-provisioned nodes' account, and sets nothing else of
 // the autoscaling config: no access scopes, so the account's IAM roles bound
-// the nodes. With no account named the request carries no autoscaling
-// config, and the nodes keep the default compute account.
+// the nodes. Since M3b.14 planCreate refuses a spec that names none, and the
+// request carries the account's field whatever it holds: there is no request
+// that leaves the nodes to the default compute account.
 func TestBuildClusterNamesTheNodeAccount(t *testing.T) {
 	c := buildCluster(createInput{Name: "demo", Autopilot: true, PrivateControlPlane: true, NodeServiceAccount: testNodeAccount})
 	defaults := c.GetAutoscaling().GetAutoprovisioningNodePoolDefaults()
@@ -42,8 +43,8 @@ func TestBuildClusterNamesTheNodeAccount(t *testing.T) {
 		t.Error("naming the node account dropped another of the request's settings")
 	}
 
-	if a := buildCluster(createInput{Name: "demo", Autopilot: true}).GetAutoscaling(); a != nil {
-		t.Errorf("with no node account the request sets an autoscaling config: %v", a)
+	if a := buildCluster(createInput{Name: "demo", Autopilot: true}).GetAutoscaling(); a == nil || a.GetAutoprovisioningNodePoolDefaults() == nil {
+		t.Errorf("a request carries no node account's field: %v", a)
 	}
 }
 
@@ -51,8 +52,23 @@ func TestBuildClusterNamesTheNodeAccount(t *testing.T) {
 // an account of the configured project: an ID of 6 to 30 characters in
 // Google's shape at <project>.iam.gserviceaccount.com. The refusal names the
 // field and never the value. CreateCluster carries an accepted one into the
-// create request.
+// create request. Since M3b.14 (R15) a spec that names none is refused too,
+// in words of its own, before anything is sent.
 func TestPlanCreateChecksTheNodeAccount(t *testing.T) {
+	t.Run("none", func(t *testing.T) {
+		api := &fakeClient{states: []stateResult{{err: errors.New("the cloud was asked")}}}
+		p := newNodeAccountProvider(api)
+		_, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo"})
+		const want = "gke: ClusterSpec.NodeServiceAccount is required: the instance's dedicated node account (ADR 0024, D4); " +
+			"the project's default compute account is not used"
+		if err == nil || err.Error() != want {
+			t.Fatalf("CreateCluster = %v, want %q", err, want)
+		}
+		if api.getCalls != 0 || api.created != nil {
+			t.Errorf("the refusal came after the cloud was asked: %d gets, create %v", api.getCalls, api.created != nil)
+		}
+	})
+
 	for name, email := range map[string]string{
 		"another project's":          "node-account@other.iam.gserviceaccount.com",
 		"the default compute":        "123456789012-compute@developer.gserviceaccount.com",
@@ -112,8 +128,9 @@ func TestPlanCreateChecksTheNodeAccount(t *testing.T) {
 // ADR 0024 M3b.4: a cluster whose nodes read back as running as another
 // account than the one asked for is refused once it is running, whether this
 // call created it or found it under the name, and the refusal never quotes
-// the account it read. With no account asked for, nothing is compared, until
-// M3b.14 makes the dedicated account required.
+// the account it read. Since M3b.14 a spec that asks for none is refused at
+// planCreate, before the cluster is looked up, so no cluster is adopted
+// without a comparison.
 func TestCreateClusterRefusesNodesThatReadBackAsAnotherAccount(t *testing.T) {
 	running := func(account string) stateResult {
 		return stateResult{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true, NodeServiceAccount: account}, exists: true}
@@ -130,8 +147,8 @@ func TestCreateClusterRefusesNodesThatReadBackAsAnotherAccount(t *testing.T) {
 		"found, read back as another":        {asked: testNodeAccount, read: "other-account@proj.iam.gserviceaccount.com", found: true, refused: "another account"},
 		"made, read back as asked":           {asked: testNodeAccount, read: testNodeAccount},
 		"found, read back as asked":          {asked: testNodeAccount, read: testNodeAccount, found: true},
-		"none asked, read back as another":   {asked: "", read: "other-account@proj.iam.gserviceaccount.com"},
-		"none asked, read back as a default": {asked: "", read: "default", found: true},
+		"none asked, read back as another":   {asked: "", read: "other-account@proj.iam.gserviceaccount.com", refused: "required"},
+		"none asked, read back as a default": {asked: "", read: "default", found: true, refused: "required"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := stateResult{exists: false}
@@ -150,6 +167,13 @@ func TestCreateClusterRefusesNodesThatReadBackAsAnotherAccount(t *testing.T) {
 			if err == nil || c != nil {
 				t.Fatalf("CreateCluster = %v, %v; want a refusal", c, err)
 			}
+			if row.asked == "" {
+				if !strings.Contains(err.Error(), "ClusterSpec.NodeServiceAccount is required") || api.getCalls != 0 || api.created != nil {
+					t.Errorf("CreateCluster refused with %q after %d gets, create %v; want it refused at planCreate, before any get",
+						err, api.getCalls, api.created != nil)
+				}
+				return
+			}
 			if !strings.Contains(err.Error(), "read back as running as "+row.refused) || !strings.Contains(err.Error(), "ADR 0024, D4") {
 				t.Errorf("CreateCluster refused with %q, want it to say the nodes read back as %s", err, row.refused)
 			}
@@ -164,9 +188,10 @@ func TestCreateClusterRefusesNodesThatReadBackAsAnotherAccount(t *testing.T) {
 }
 
 // ADR 0024 M3b.4: with a node account named, the pull grant names it and
-// nothing looks up the project's number; with none named, the default compute
-// account is granted as before, from the number. A node account that is not
-// the project's is refused before anything is sent.
+// nothing looks up the project's number. Since M3b.14 (R15) a spec that
+// names none is refused before any create or policy call, and the default
+// compute account is never granted. A node account that is not the
+// project's is refused before anything is sent.
 func TestEnsureRegistryGrantsTheNamedNodeAccount(t *testing.T) {
 	fastRegistryPolling(t)
 	api := &fakeRegistryClient{numberErr: errors.New("the project number was looked up")}
@@ -191,14 +216,19 @@ func TestEnsureRegistryGrantsTheNamedNodeAccount(t *testing.T) {
 	if !slices.Equal(granted, []string{member}) {
 		t.Errorf("the pull role's members = %v, want only the node account", granted)
 	}
+	noProjectLookup(t, api)
 
 	api = &fakeRegistryClient{number: 42}
 	p = newTestRegistryProvider(api)
-	if reg, err = p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"}); err != nil {
-		t.Fatalf("EnsureRegistry: %v", err)
+	reg, err = p.EnsureRegistry(context.Background(), planck.RegistrySpec{Name: "demo"})
+	const want = "gke: RegistrySpec.NodeServiceAccount is required: the instance's dedicated node account (ADR 0024, D4); " +
+		"the project's default compute account is not used"
+	if err == nil || err.Error() != want || reg != nil {
+		t.Fatalf("with no node account EnsureRegistry = %v, %v; want %q", reg, err, want)
 	}
-	if reg.Puller != "serviceAccount:42-compute@developer.gserviceaccount.com" {
-		t.Errorf("with no node account Puller = %q, want the default compute account", reg.Puller)
+	if api.created != nil || len(api.policyRefs) != 0 || len(api.setPolicies) != 0 || api.numberCalls != 0 {
+		t.Errorf("with no node account the refusal came after the registry was asked: create %v, %d policy reads, %d writes, %d number reads",
+			api.created != nil, len(api.policyRefs), len(api.setPolicies), api.numberCalls)
 	}
 
 	api = &fakeRegistryClient{}
@@ -210,4 +240,5 @@ func TestEnsureRegistryGrantsTheNamedNodeAccount(t *testing.T) {
 	if api.created != nil || len(api.policyRefs) != 0 || len(api.setPolicies) != 0 {
 		t.Error("the refusal came after the registry was asked")
 	}
+	noProjectLookup(t, api)
 }

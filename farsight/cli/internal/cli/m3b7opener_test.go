@@ -424,7 +424,7 @@ func TestOpenRoleHoldsTheCertificateReaderToItsRecord(t *testing.T) {
 		want string
 	}{
 		{"no reader recorded", func(m *config.InstanceMetadata) { m.Reader = nil },
-			`instance "atlas"'s reader on the certificate route is not recorded on this machine; this machine's enrolment records it (from M3b.14); nothing was sent`},
+			`instance "atlas"'s reader on the certificate route is not recorded on this machine; 'farcast device add atlas' records it, from M3b.16; nothing was sent`},
 		{"the writer's account recorded as the reader", func(m *config.InstanceMetadata) {
 			email, err := config.ServiceAccountEmail(m.Identity.WriterAccount, m.Project)
 			if err != nil {

@@ -83,7 +83,7 @@ func warningLines(stderr string) []string {
 func TestRouterWarnsOfAStalePendingInstall(t *testing.T) {
 	made := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	install := "warning: pending install \"comet\" has waited since 2026-11-01 (7 days); 'farcast install --name comet --coordinates <line>' " +
-		"resumes it and 'farcast install --name comet --abandon' removes it, from M3b.14"
+		"resumes it and 'farcast install --name comet --abandon' removes it"
 	deviceAdd := "warning: pending device add \"delta\" has waited since 2026-11-01 (7 days); 'farcast device add delta' resumes it " +
 		"and 'farcast device add delta --abandon' removes it, from M3b.16"
 	for _, row := range []struct {

@@ -53,9 +53,9 @@ type createInput struct {
 	// (ADR 0004): public IP endpoint off, internal endpoint on, IAM-gated DNS
 	// endpoint on. Always true for FarCast.
 	PrivateControlPlane bool
-	// NodeServiceAccount is the email of the account the nodes run as, shape
-	// checked by planCreate; empty keeps the project's default compute
-	// account.
+	// NodeServiceAccount is the email of the account the nodes run as, the
+	// instance's dedicated node account (ADR 0024, D4), which planCreate
+	// requires and shape checks.
 	NodeServiceAccount string
 }
 
@@ -257,22 +257,23 @@ func (c *gkeClient) create(ctx context.Context, in createInput) error {
 // but is never wired in is the defect ADR 0019 records.
 //
 // Logging is set unconditionally: there is no FarCast cluster that ships its
-// applications' output to the provider, so there is no knob.
+// applications' output to the provider, so there is no knob. So is the nodes'
+// account (nodeAccountAutoscaling): planCreate refuses a createInput that
+// names none, so there is no FarCast cluster whose nodes run as the
+// project's default compute account (ADR 0024, D4).
 func buildCluster(in createInput) *containerpb.Cluster {
 	cluster := &containerpb.Cluster{
 		Name:           in.Name,
 		ResourceLabels: in.Labels,
 		Autopilot:      &containerpb.Autopilot{Enabled: in.Autopilot},
 		LoggingConfig:  systemOnlyLogging(),
+		Autoscaling:    nodeAccountAutoscaling(in.NodeServiceAccount),
 	}
 	if in.Version != "" {
 		cluster.InitialClusterVersion = in.Version
 	}
 	if in.PrivateControlPlane {
 		cluster.ControlPlaneEndpointsConfig = privateControlPlaneConfig()
-	}
-	if in.NodeServiceAccount != "" {
-		cluster.Autoscaling = nodeAccountAutoscaling(in.NodeServiceAccount)
 	}
 	return cluster
 }

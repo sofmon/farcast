@@ -183,11 +183,12 @@ func tokenSourceFor(cred Credential, s Scopes, tokenAt Endpoint) (*RoleTokens, e
 // signer and sends nothing. A federated credential holds no key, and is
 // refused as one.
 //
-// install calls it on --credentials before it opens the provider, so no
-// instance is created whose installer's key the key route would refuse:
-// since M3b.10 release and every storage and secret command open that key
-// through it. tokenSourceFor calls it for every key, so the two cannot
-// drift.
+// install calls it on fallback 3's --google-made-key (ADR 0024 M3b.14)
+// before it reads the project's number or opens the provider with that
+// key, so no instance is created whose installer's key the key route would
+// refuse: since M3b.10 release and every storage and secret command open
+// that key through it. tokenSourceFor calls it for every key, so the two
+// cannot drift.
 func CheckServiceAccountKey(cred Credential) error {
 	switch {
 	case !isServiceAccountEmail(cred.Email):

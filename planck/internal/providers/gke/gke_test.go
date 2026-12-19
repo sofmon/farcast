@@ -75,24 +75,30 @@ func (f *fakeClient) operationDone(_ context.Context, op string) (bool, error) {
 	return f.opStates[i].done, f.opStates[i].err
 }
 
+// newTestProvider is a provider over api for the project "proj", which a node
+// account must belong to (testNodeAccount is one of its accounts).
 func newTestProvider(api clusterAPI) *provider {
-	return &provider{api: api, defaultLocation: "us-central1", pollInterval: time.Millisecond}
+	return &provider{cfg: planck.Config{Project: "proj", Tokens: unusedTokens{}}, api: api,
+		defaultLocation: "us-central1", pollInterval: time.Millisecond}
 }
 
 func TestCreateClusterProvisionsAndWaits(t *testing.T) {
 	api := &fakeClient{states: []stateResult{
 		{exists: false}, // existence check → not found
 		{state: clusterState{RawStatus: "PROVISIONING"}, exists: true},
-		{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true}, exists: true},
+		{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true, NodeServiceAccount: testNodeAccount}, exists: true},
 	}}
 	p := newTestProvider(api)
 
-	c, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo"})
+	c, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
 	if err != nil {
 		t.Fatalf("CreateCluster: %v", err)
 	}
 	if api.created == nil {
 		t.Fatal("expected create() to be called")
+	}
+	if api.created.NodeServiceAccount != testNodeAccount {
+		t.Errorf("created cluster's node account = %q, want the one asked for (ADR 0024, D4)", api.created.NodeServiceAccount)
 	}
 	if !api.created.Autopilot {
 		t.Error("created cluster should have Autopilot enabled")
@@ -116,11 +122,11 @@ func TestCreateClusterProvisionsAndWaits(t *testing.T) {
 
 func TestCreateClusterIdempotent(t *testing.T) {
 	api := &fakeClient{states: []stateResult{
-		{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true}, exists: true},
+		{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true, NodeServiceAccount: testNodeAccount}, exists: true},
 	}}
 	p := newTestProvider(api)
 
-	if _, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo"}); err != nil {
+	if _, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount}); err != nil {
 		t.Fatalf("CreateCluster: %v", err)
 	}
 	if api.created != nil {
@@ -133,7 +139,8 @@ func TestCreateClusterIdempotent(t *testing.T) {
 // created, is Created; one already under the name, returned as found, is
 // not, so a caller never takes a cluster another machine made for a new one.
 func TestCreateClusterSaysWhetherItCreated(t *testing.T) {
-	running := stateResult{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true}, exists: true}
+	running := stateResult{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true,
+		NodeServiceAccount: testNodeAccount}, exists: true}
 	for _, row := range []struct {
 		name   string
 		states []stateResult
@@ -145,7 +152,7 @@ func TestCreateClusterSaysWhetherItCreated(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			api := &fakeClient{states: row.states}
-			c, err := newTestProvider(api).CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo"})
+			c, err := newTestProvider(api).CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
 			if err != nil {
 				t.Fatalf("CreateCluster: %v", err)
 			}
@@ -172,7 +179,7 @@ func TestCreateClusterContextCancelled(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: "demo"}); !errors.Is(err, context.Canceled) {
+	if _, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
@@ -194,7 +201,7 @@ func TestCreateClusterRefusesWorkloadLogs(t *testing.T) {
 	for name, states := range cases {
 		t.Run(name, func(t *testing.T) {
 			p := newTestProvider(&fakeClient{states: states})
-			c, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo"})
+			c, err := p.CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
 			if err == nil {
 				t.Fatalf("CreateCluster returned %v, want an error for a cluster exporting workload logs", c)
 			}
@@ -453,7 +460,8 @@ func TestNewRequiresProject(t *testing.T) {
 func TestLazyClientWiring(t *testing.T) {
 	orig := newClient
 	t.Cleanup(func() { newClient = orig })
-	up := stateResult{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true}, exists: true}
+	const account = "node-account@p.iam.gserviceaccount.com" // one of project "p"'s accounts
+	up := stateResult{state: clusterState{RawStatus: "RUNNING", Endpoint: "uid.us-central1.gke.goog", SystemLogsOnly: true, NodeServiceAccount: account}, exists: true}
 	fake := &fakeClient{states: []stateResult{up, up, up, up, {exists: false}}}
 	built := 0
 	newClient = func(planck.Config) (clusterAPI, error) {
@@ -469,7 +477,7 @@ func TestLazyClientWiring(t *testing.T) {
 	if err := p.Validate(ctx); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if _, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: "demo"}); err != nil {
+	if _, err := p.CreateCluster(ctx, planck.ClusterSpec{Name: "demo", NodeServiceAccount: account}); err != nil {
 		t.Fatalf("CreateCluster: %v", err)
 	}
 	if _, err := p.ClusterStatus(ctx, planck.ClusterRef{Name: "demo"}); err != nil {

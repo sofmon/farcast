@@ -477,7 +477,9 @@ func identityAlertsOf(doc worldDoc) []worldAlert {
 // critical, per role, the instance their subject and the role their id's
 // discriminator; unknown_provider, critical, only where the section read
 // one; none on a record whose identity is refused or that names another
-// instance; and no fallback_route (F9).
+// instance; and no fallback_route, since none of these records has a writer
+// on google_made_key that names the drawn writer account, which is where
+// world raises it since ADR 0024 M3b.14 (TestFallbackRouteAlert).
 func TestIdentityAlerts(t *testing.T) {
 	day := 24 * time.Hour
 	instance := alertSubject{Instance: true}

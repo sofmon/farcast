@@ -122,10 +122,10 @@ func TestReaderHelpersKnowTheCertificateRoute(t *testing.T) {
 				}
 			}
 
-			// No reader recorded: the enrolment records it, not reader init.
+			// No reader recorded: device add records it, not reader init.
 			m = *meta
 			m.Reader = nil
-			want := `instance "atlas"'s reader on the certificate route is not recorded on this machine; this machine's enrolment records it (from M3b.14); nothing was sent`
+			want := `instance "atlas"'s reader on the certificate route is not recorded on this machine; 'farcast device add atlas' records it, from M3b.16; nothing was sent`
 			for name, call := range map[string]func() error{
 				"readerSubject":   func() error { _, err := readerSubject(dir, &m); return err },
 				"grantableReader": func() error { _, err := grantableReader(dir, &m); return err },

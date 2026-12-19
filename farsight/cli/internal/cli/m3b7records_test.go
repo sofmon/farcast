@@ -53,25 +53,58 @@ func rolesOf(id *config.Identity) []string {
 	return out
 }
 
-// install names its routes in the record it saves before it provisions, and
-// every later save keeps them, a failed create's included: the writer is the
-// --credentials key, a Google-made one, and this machine has no reader yet.
-// Each record it leaves passes config's check of an identity, and holds the
-// routes alone: no number, pool, account, provider or anchor.
+// install names its routes and its drawn identity in the record its
+// hand-off saves before it provisions (ADR 0024 M3b.14, §3.6), and every
+// later save keeps them, a failed create's included. On the certificate
+// route both roles are on it, each with its provider and its anchor's
+// NotAfter, with the project's number, the pool, the three accounts and the
+// condition's title, EnrolledAt set, and the reader recorded under its
+// account's email and not yet granted (C11). On fallback 3 the writer is on
+// google_made_key and the reader on none (N14), with the number, the three
+// accounts and the title (H8's five), and no pool, provider, anchor,
+// EnrolledAt or reader. Each record passes config's check of an identity,
+// and every command reads it (recordNamed).
 func TestInstallNamesItsRoutes(t *testing.T) {
-	want := []string{"reader=none", "writer=google_made_key"}
-	check := func(t *testing.T, when string, meta *config.InstanceMetadata) {
+	check := func(t *testing.T, when string, route config.Route, e m3b14cEntry, meta *config.InstanceMetadata) {
 		t.Helper()
+		want := []string{"reader=certificate", "writer=certificate"}
+		if route == config.RouteGoogleMadeKey {
+			want = []string{"reader=none", "writer=google_made_key"}
+		}
 		if got := rolesOf(meta.Identity); !slices.Equal(got, want) {
 			t.Errorf("%s: the record names %v; want %v", when, got, want)
 		}
 		if _, err := config.CheckedIdentity(meta); err != nil {
 			t.Errorf("%s: config refuses the record's identity: %s", when, printable(err.Error()))
 		}
-		if id := meta.Identity; id != nil {
-			if id.ProjectNumber != "" || id.Pool != "" || id.ReaderAccount != "" || id.WriterAccount != "" || id.NodeAccount != "" ||
-				id.ConditionTitle != "" || len(id.Known) != 0 || !id.EnrolledAt.IsZero() {
-				t.Errorf("%s: the record's identity holds more than the routes", when)
+		id := meta.Identity
+		if id == nil {
+			return
+		}
+		if id.ProjectNumber != testProjectNumber || id.ReaderAccount != e.p.Draw.ReaderAccount || id.WriterAccount != e.p.Draw.WriterAccount ||
+			id.NodeAccount != e.p.Draw.NodeAccount || id.ConditionTitle != e.p.Draw.ConditionTitle || len(id.Known) != 0 {
+			t.Errorf("%s: the record's number, accounts or title are not the pending install's", when)
+		}
+		switch route {
+		case config.RouteCertificate:
+			if id.Pool != e.p.Draw.Pool || id.EnrolledAt.IsZero() {
+				t.Errorf("%s: the record's pool is not the drawn one, or it names no enrolment time", when)
+			}
+			for _, r := range id.Roles {
+				provider := e.p.Draw.ReaderProvider
+				if r.Role == config.RoleWriter {
+					provider = e.p.Draw.WriterProvider
+				}
+				if r.Provider != provider || r.AnchorNotAfter.IsZero() {
+					t.Errorf("%s: the %s role names another provider, or no anchor", when, r.Role)
+				}
+			}
+			if meta.Reader == nil || meta.Reader.Email != e.readerEmail || !meta.Reader.GrantedAt.IsZero() {
+				t.Errorf("%s: the reader is not recorded under its account's email, not granted", when)
+			}
+		default:
+			if id.Pool != "" || !id.EnrolledAt.IsZero() || meta.Reader != nil {
+				t.Errorf("%s: the fallback-3 record names a pool, an enrolment time or a reader", when)
 			}
 			for _, r := range id.Roles {
 				if r.Provider != "" || !r.AnchorNotAfter.IsZero() {
@@ -80,52 +113,62 @@ func TestInstallNamesItsRoutes(t *testing.T) {
 			}
 		}
 	}
-
-	t.Run("an install that provisions", func(t *testing.T) {
-		env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-		f := &verifyAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "prod"}
-		prov := registerProvider(t, f)
-		cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-		if err := cmd.Run(context.Background(), env, nil); err != nil {
-			t.Fatalf("Run: %s", printable(err.Error()))
-		}
-		if f.err != nil || f.atCreate == nil {
-			t.Fatalf("no record as the cluster was created: %s", printable(fmt.Sprint(f.err)))
-		}
-		check(t, "as the cluster was created", f.atCreate)
-		meta, err := dir.LoadInstanceMetadata("prod")
-		if err != nil {
-			stepFailed(t, "dir.LoadInstanceMetadata", err)
-		}
-		check(t, "once installed", meta)
-		// The record install leaves is one every command reads.
-		if err := recordNamed(meta, "prod"); err != nil {
-			t.Errorf("the installed record is refused (kind %s)", kindOf(classified(err)))
-		}
-	})
-
-	t.Run("a failed create", func(t *testing.T) {
-		f := &fakeProvider{createErr: errors.New("quota exceeded")}
-		prov := registerFake(t, f)
-		env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-		cmd := &installCommand{credentials: installKey(t), name: "boom", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-		if err := cmd.Run(context.Background(), env, nil); err == nil {
-			t.Fatal("a failed create succeeded")
-		}
-		meta, err := dir.LoadInstanceMetadata("boom")
-		if err != nil {
-			stepFailed(t, "dir.LoadInstanceMetadata", err)
-		}
-		if meta.Status != config.InstanceError {
-			t.Errorf("status %q; want error", meta.Status)
-		}
-		check(t, "after a failed create", meta)
-	})
+	for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
+		t.Run(string(route)+" an install that provisions", func(t *testing.T) {
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			f := &verifyAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "prod"}
+			prov := registerProvider(t, f)
+			e := pendingAtVerified(t, dir, "prod", prov, route, nil)
+			env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
+			cmd := &installCommand{name: "prod", coordinates: testProjectNumber, assumeYes: true}
+			if err := cmd.Run(context.Background(), env, nil); err != nil {
+				t.Fatalf("Run: %s", printable(err.Error()))
+			}
+			if f.err != nil || f.atCreate == nil {
+				t.Fatalf("no record as the cluster was created: %s", printable(fmt.Sprint(f.err)))
+			}
+			check(t, "as the cluster was created", route, e, f.atCreate)
+			meta, err := dir.LoadInstanceMetadata("prod")
+			if err != nil {
+				stepFailed(t, "dir.LoadInstanceMetadata", err)
+			}
+			check(t, "once installed", route, e, meta)
+			// The record install leaves is one every command reads.
+			if err := recordNamed(meta, "prod"); err != nil {
+				t.Errorf("the installed record is refused (kind %s)", kindOf(classified(err)))
+			}
+		})
+		t.Run(string(route)+" a failed create", func(t *testing.T) {
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			f := &fakeProvider{createErr: errors.New("quota exceeded")}
+			prov := registerFake(t, f)
+			e := pendingAtVerified(t, dir, "boom", prov, route, nil)
+			env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
+			cmd := &installCommand{name: "boom", coordinates: testProjectNumber, assumeYes: true}
+			if err := cmd.Run(context.Background(), env, nil); err == nil {
+				t.Fatal("a failed create succeeded")
+			}
+			meta, err := dir.LoadInstanceMetadata("boom")
+			if err != nil {
+				stepFailed(t, "dir.LoadInstanceMetadata", err)
+			}
+			if meta.Status != config.InstanceError {
+				t.Errorf("status %q; want error", meta.Status)
+			}
+			check(t, "after a failed create", route, e, meta)
+		})
+	}
 }
 
-// installedRoutes is the record install leaves for name in a Google-mode
-// project, with no reader: the writer on google_made_key, the reader on
-// none, and identity's other roles as given.
+// installedRoutes is a record of name in a Google-mode project with no
+// reader: the writer on google_made_key, the reader on none, and
+// identity's other roles as given, each the route alone. Since ADR 0024
+// M3b.14 install records fallback 3's drawn IDs and number with these
+// routes (TestInstallNamesItsRoutes), and config takes the routes alone
+// too (H8), so a fixture of the routes stands for a record whose IDs the
+// tests that use it do not read.
 func installedRoutes(t *testing.T, name string, r testRoutes) (config.Dir, *config.InstanceMetadata) {
 	t.Helper()
 	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
@@ -1323,7 +1366,7 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 	}
 	err := requireGrantedReader(dir, missing, "kernel deploy", consentConfirm)
 	want := `'farcast kernel deploy --confirm' reads the cluster as instance "missing"'s reader, whose state is key missing; ` +
-		`this machine holds no reader keys for it on the certificate route; they are made when this machine is enrolled, from M3b.14 and M3b.16, or run it with --yes`
+		`this machine holds no reader keys for it on the certificate route; 'farcast device add missing' makes them, from M3b.16, or run it with --yes`
 	if err == nil || err.Error() != want || kindOf(classified(err)) != kindCredentialMissing {
 		t.Errorf("a certificate-route reader with no keys:\n got %q\nwant %q", printable(fmt.Sprint(err)), want)
 	}
@@ -1357,12 +1400,12 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		{"run's gate, an identity directory this account cannot read", func() error {
 			return requireRunReader(dir, unreadable)
 		}, unreadableWords},
-		// No reader recorded, the store holding the reader: the
-		// enrolment records it; no keys are said to be missing.
+		// No reader recorded, the store holding the reader: device add
+		// records it; no keys are said to be missing.
 		{"no reader recorded, the store holding it", func() error {
 			return requireGrantedReader(dir, unrecorded, "kernel deploy", consentPlan)
 		}, `'farcast kernel deploy --plan' reads the cluster as instance "unrecorded"'s reader, whose state is key missing; ` +
-			`its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14, or run it with --yes`},
+			`its reader on the certificate route is not recorded on this machine; 'farcast device add unrecorded' records it, from M3b.16, or run it with --yes`},
 		// The writer on google_made_key: reader grant works, and so does
 		// a run with --yes, whose writer reads the cluster itself (ADR
 		// 0024 M3b.8); the reader's route is not none, so a terminal would
@@ -1539,7 +1582,7 @@ func TestThePlanGateKnowsTheCertificateRoute(t *testing.T) {
 		t.Errorf("the uploaded-key route's remedy: %q", got)
 	}
 	cert := &config.InstanceMetadata{Name: "atlas", Identity: &config.Identity{Roles: []config.DeviceRole{{Role: config.RoleReader, Route: config.RouteCertificate}}}}
-	if got := readerRemedy(readerKeyMissing, cert); got != "its reader on the certificate route is not recorded on this machine; this machine's enrolment records it, from M3b.14" {
+	if got := readerRemedy(readerKeyMissing, cert); got != "its reader on the certificate route is not recorded on this machine; 'farcast device add atlas' records it, from M3b.16" {
 		t.Errorf("the certificate route's remedy: %q", got)
 	}
 	if n := len(fake.Requests()); n != 0 {

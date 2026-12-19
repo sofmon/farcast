@@ -26,7 +26,10 @@
 // instance, asked for by release alone after every cloud delete, through the
 // same opener with its erase purpose (purposeErase): OpenForRemoval, which
 // checks only that the store's directory is a real one and opens no file,
-// then Erase.
+// then Erase. From M3b.14 install --abandon erases a pending install's keys
+// through OpenForRemovalIn, the same check made through a root on the
+// pending entry its caller opened, so the erase acts on the directory its
+// checks saw.
 //
 // Its custody checks read mode bits only. An access control list can let
 // another account read a 0600 key, and the package does not read ACLs: the

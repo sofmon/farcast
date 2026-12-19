@@ -175,6 +175,30 @@ const (
 	shapeProject = "6 to 30 of a-z, 0-9 and -, starting with a letter and not ending with -"
 )
 
+// CheckProjectID refuses id unless it is in Google's project-ID shape, the
+// shape CheckedIdentity and the pending store hold a project to: 6 to 30 of
+// a-z, 0-9 and -, a letter first and no - last. Its refusal names the shape
+// and never quotes the value, so a caller puts it after the flag or the field
+// it names ('farcast install --project', ADR 0024 M3b.14).
+func CheckProjectID(id string) error {
+	if !projectIDShape.MatchString(id) {
+		return fmt.Errorf("is not a Google Cloud project ID: %s", shapeProject)
+	}
+	return nil
+}
+
+// CheckProjectNumber refuses n unless it is a project's number, 1 to 20
+// decimal digits and nothing else, the shape CheckedIdentity and the pending
+// store hold a number to. Its refusal never quotes the value. install tells
+// the console route's bare number from a setup line by it (ADR 0024
+// M3b.14, H6).
+func CheckProjectNumber(n string) error {
+	if !projectNumberShape.MatchString(n) {
+		return errors.New("is not a project number: " + shapeNumber)
+	}
+	return nil
+}
+
 // identityRefused is ErrIdentityRecord, with what is wrong.
 func identityRefused(format string, a ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrIdentityRecord}, a...)...)
@@ -219,8 +243,13 @@ func checkShapes(refuse func(string, ...any) error, values []shaped) error {
 //     role's account, which its token impersonates; a writer needs the node
 //     account too, which it acts as when it creates the cluster (D4);
 //   - public_key (fallback 1) may name a provider, and no anchor;
-//   - uploaded_key, google_made_key and none name neither. The fallbacks
-//     carry only the route until M3b.14 tightens fallback 3.
+//   - uploaded_key, google_made_key and none name neither;
+//   - a writer on google_made_key (fallback 3) that names any of the three
+//     accounts or the condition's title names all of them and the project's
+//     number too (ADR 0024 M3b.14, H8): 'farcast install --google-made-key'
+//     records all five, and the route alone, or with the project's number
+//     alone, which a plan reads, is still a record's; one that names some
+//     of them is refused, naming the first it lacks.
 //
 // It refuses, too, a role named twice or that is neither reader nor writer,
 // a route farcast does not know, two roles naming one provider, two of the
@@ -330,6 +359,42 @@ func checkRoute(id *Identity, field string, r DeviceRole) error {
 	default:
 		if r.Provider != "" {
 			return identityRefused("%s names a provider, which the %s route has none of", field, r.Route)
+		}
+		if r.Route == RouteGoogleMadeKey && r.Role == RoleWriter {
+			return checkFallback3Writer(id)
+		}
+	}
+	return nil
+}
+
+// checkFallback3Writer is H8's all-or-nothing rule for a writer on
+// google_made_key (ADR 0024 M3b.14): the record names none of the IDs
+// install draws for it, the three accounts and the condition's title, or
+// all four and the project's number too. install writes all five; a record
+// that names some of the IDs was emptied by hand of the rest, and release
+// could not print the teardown of what it no longer names. The project's
+// number alone is no ID a teardown needs: a record of the route and the
+// number, which the fixtures of a plan's reads hold, is not refused. The
+// refusal names the first field it lacks, never a value.
+func checkFallback3Writer(id *Identity) error {
+	fields := []struct{ field, value string }{
+		{"identity.reader_account", id.ReaderAccount},
+		{"identity.writer_account", id.WriterAccount},
+		{"identity.node_account", id.NodeAccount},
+		{"identity.condition_title", id.ConditionTitle},
+		{"identity.project_number", id.ProjectNumber},
+	}
+	named := false
+	for _, f := range fields[:4] {
+		named = named || f.value != ""
+	}
+	if !named {
+		return nil
+	}
+	for _, f := range fields {
+		if f.value == "" {
+			return identityRefused("the writer's %s route names some of the three accounts and the condition's title, and needs %s too",
+				RouteGoogleMadeKey, f.field)
 		}
 	}
 	return nil

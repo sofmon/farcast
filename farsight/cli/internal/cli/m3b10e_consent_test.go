@@ -741,8 +741,9 @@ var installerKeyAllowed = []installerKeyRule{
 	{watchInstallerKey, "farsight/cli/internal/cli/identity.go:installerKeyCredential", ""},
 	{watchKeyRead, "farsight/cli/internal/config/instance.go:Dir.LoadInstanceCredentials", ""},
 	{watchKeyRead, "farsight/cli/internal/cli/identity.go:installerKeyCredential", ""},
-	{watchKeyWritten, "farsight/cli/internal/cli/install.go:installCommand.Run",
-		"until M3b.14, whose install takes the certificate route: it records the operator's --credentials key"},
+	// ADR 0024 M3b.14 (H2): fallback 3's Google-made key, staged in the
+	// pending entry, from which the hand-off moves it into the instance.
+	{watchKeyWritten, "farsight/cli/internal/cli/install.go:stageGoogleMadeKey", ""},
 	{watchKeyWritten, "farsight/cli/internal/rehearsal/layout.go:makeLayout", ""},
 	{watchCredentialsExist, "farsight/cli/internal/cli/identity.go:writerKeyHere", ""},
 	// ADR 0024 M3b.12: instances tells the roles this machine holds keys
@@ -957,8 +958,9 @@ func TestOnlyTheRoleSourcesReadTheInstallerKey(t *testing.T) {
 // and none of a doc comment, a string literal, or the declarations of each
 // name. A site of LoadReaderKey no rule allows is told in its own words. An
 // exception that expires is stale once its site is not seen, and one that
-// stays never is: with nothing seen, the one that expires (install's, until
-// M3b.14) is stale, and with every site seen none is.
+// stays never is: since ADR 0024 M3b.14, whose install's write of the key
+// stays (fallback 3's stage), none expires, so with nothing seen none is
+// stale, and with every site seen none is either.
 func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 	var expiring []string
 	every := map[[2]string]bool{}
@@ -972,8 +974,8 @@ func TestTheInstallerKeyScanSeesEveryForm(t *testing.T) {
 	for _, r := range staleInstallerKeyRules(map[[2]string]bool{}) {
 		stale = append(stale, r.watch+" in "+r.site)
 	}
-	if len(expiring) != 1 || !slices.Equal(stale, expiring) {
-		t.Errorf("with nothing seen the stale exceptions are %q; want the one that expires, %q", stale, expiring)
+	if len(expiring) != 0 || !slices.Equal(stale, expiring) {
+		t.Errorf("with nothing seen the stale exceptions are %q; want those that expire, %q, and none expires", stale, expiring)
 	}
 	if got := staleInstallerKeyRules(every); len(got) != 0 {
 		t.Errorf("with every site seen %d exceptions are stale; want none", len(got))
@@ -1284,11 +1286,12 @@ func TestM3b10eTexts(t *testing.T) {
 			"rm -r of prod:app/x/ could not list every object under it, so nothing was asked or deleted: the listing's failure"},
 		{"msgRmBucketWithoutR", fmt.Sprintf(msgRmBucketWithoutR, "prod:"),
 			"refusing to delete all of prod: without -r; nothing was read or deleted"},
-		{"msgCredentialsUnusable", fmt.Sprintf(msgCredentialsUnusable, "kube: the token source has no usable service account; nothing was sent"),
-			"--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-				"kube: the token source has no usable service account; nothing was sent; it must be a JSON key of a service account " +
-				"named <id>@<project>.iam.gserviceaccount.com, with its RSA private key, Google's token endpoint and Google's universe"},
+		{"msgGoogleMadeKeyUnusable", fmt.Sprintf(msgGoogleMadeKeyUnusable, "kube: the token source has no usable service account; nothing was sent"),
+			"--google-made-key does not hold a key the instance's writer could open, so nothing was sent: " +
+				"kube: the token source has no usable service account; nothing was sent; it must be a JSON key of the writer account " +
+				"the block's last steps name, with its RSA private key, Google's token endpoint and Google's universe"},
 		{"writerYesUsage", writerYesUsage, "the writer's consent: skip the question, as a script does"},
+		{"installYesUsage", installYesUsage, "the writer's consent: skip the cost question, as a script does; never taken with --google-made-key"},
 		{"storageReadUsage", storageReadUsage,
 			"It reads the bucket as the instance's reader, once 'farcast reader grant' has\n" +
 				"verified it and granted it the bucket: reader.key on the uploaded-key route,\n" +
@@ -1778,8 +1781,8 @@ func TestM3b10eEverySpellingIsOneBinding(t *testing.T) {
 	in := func() (Command, func() string) {
 		c := &installCommand{}
 		return c, func() string {
-			return fmt.Sprintf("yes %t name %q provider %q project %q region %q credentials %q cost-limit %v", c.assumeYes, c.name, c.provider,
-				c.project, c.region, c.credentials, c.costLimit)
+			return fmt.Sprintf("yes %t name %q provider %q project %q region %q setup-only %t coordinates %q abandon %t google-made-key %q cost-limit %v",
+				c.assumeYes, c.name, c.provider, c.project, c.region, c.setupOnly, c.coordinates, c.abandon, c.googleMadeKey, c.costLimit)
 		}
 	}
 	for _, row := range []spelled{
@@ -1795,7 +1798,7 @@ func TestM3b10eEverySpellingIsOneBinding(t *testing.T) {
 		{"toolchain", tc, "y", "yes", writerYesUsage, "yes"},
 		{"storage deploy", sd, "y", "yes",
 			"the writer's consent: skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded", "yes"},
-		{"install", in, "y", "yes", "skip the confirmation prompt", "yes"},
+		{"install", in, "y", "yes", installYesUsage, "yes"},
 	} {
 		for _, spelling := range []string{row.short, row.long} {
 			t.Run(row.name+"; "+spelling, func(t *testing.T) {

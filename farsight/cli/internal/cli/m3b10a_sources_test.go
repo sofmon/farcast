@@ -1723,17 +1723,21 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 			}
 		}},
 		{name: "a record naming no registry", notice: true, edit: func(_ *testing.T, m *config.InstanceMetadata) { m.Registry = nil }},
+		// The certificate route's records name the drawn node account, so
+		// the ensure's answer grants its pull to it (ADR 0024 M3b.14).
 		{name: "a reader on the certificate route", after: func(t *testing.T, r *storageRig) {
 			useCertificateSeams(t, kubetest.NewFederation(t))
 			m3b10cRecordEdit(t, r.dir, writeName, func(m *config.InstanceMetadata) {
 				setTestRoutes(t, r.dir, m, testRoutes{Reader: config.RouteCertificate, Granted: true})
 			})
+			grantsPullOf(t, r.fp, r.dir, writeName)
 		}},
 		{name: "a writer on the certificate route", after: func(t *testing.T, r *storageRig) {
 			useCertificateSeams(t, kubetest.NewFederation(t))
 			m3b10cRecordEdit(t, r.dir, writeName, func(m *config.InstanceMetadata) {
 				setTestRoutes(t, r.dir, m, testRoutes{Writer: config.RouteCertificate})
 			})
+			grantsPullOf(t, r.fp, r.dir, writeName)
 		}},
 	}
 	// The summary path (no reader route, install's record), in a terminal

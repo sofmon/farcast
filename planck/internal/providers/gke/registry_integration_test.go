@@ -17,13 +17,17 @@
 //	FARCAST_GKE_TEST_CREDENTIALS=/path/to/sa-key.json \
 //	FARCAST_GKE_TEST_LOCATION=us-central1 \
 //	FARCAST_GKE_TEST_REGISTRY=1 \
+//	FARCAST_GKE_TEST_NODE_SA=node-account@my-proj.iam.gserviceaccount.com \
 //	go test -tags integration -timeout 10m -run TestIntegrationRegistryLifecycle ./planck/internal/providers/gke/
 //
 // The service account needs roles/artifactregistry.admin (repository create,
-// delete and repository-level setIamPolicy) and the project-get permission that
-// roles/container.admin already carries. Storage for an empty repository is
-// free, but the lifecycle test is gated a second time anyway: it mutates IAM on
-// a real resource.
+// delete and repository-level setIamPolicy). The lifecycle names the node
+// account FARCAST_GKE_TEST_NODE_SA as the account the pull grant names (ADR
+// 0024, D4), which the project must already hold, and refuses to run without
+// one: an ensure that names none is refused, and no ensure looks the
+// project's number up. Storage for an empty repository is free, but the
+// lifecycle test is gated a second time anyway: it mutates IAM on a real
+// resource.
 package gke
 
 import (
@@ -92,6 +96,10 @@ func TestIntegrationRegistryLifecycle(t *testing.T) {
 	}
 	cfg := testConfig(t)
 	rp := registryProvider(t, cfg)
+	nodeAccount := os.Getenv("FARCAST_GKE_TEST_NODE_SA")
+	if nodeAccount == "" {
+		t.Fatal("set FARCAST_GKE_TEST_NODE_SA to the email of the node account the pull grant is to name (ADR 0024, D4)")
+	}
 
 	location := cfg.Location
 	if location == "" {
@@ -112,10 +120,11 @@ func TestIntegrationRegistryLifecycle(t *testing.T) {
 	defer cancel()
 
 	reg, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{
-		Name:     instance,
-		Location: location,
-		Cluster:  planck.ClusterRef{Name: repositoryName(instance), Location: location},
-		Labels:   map[string]string{"farcast-instance": instance},
+		Name:               instance,
+		Location:           location,
+		Cluster:            planck.ClusterRef{Name: repositoryName(instance), Location: location},
+		Labels:             map[string]string{"farcast-instance": instance},
+		NodeServiceAccount: nodeAccount,
 	})
 	if err != nil {
 		t.Fatalf("EnsureRegistry: %v", err)
@@ -127,13 +136,13 @@ func TestIntegrationRegistryLifecycle(t *testing.T) {
 	if reg.Prefix != wantPrefix {
 		t.Errorf("prefix = %q, want %q", reg.Prefix, wantPrefix)
 	}
-	if !strings.HasPrefix(reg.Puller, "serviceAccount:") || !strings.HasSuffix(reg.Puller, "-compute@developer.gserviceaccount.com") {
-		t.Errorf("puller = %q, want the node service account principal", reg.Puller)
+	if reg.Puller != "serviceAccount:"+nodeAccount {
+		t.Errorf("puller = %q, want the node account's principal", reg.Puller)
 	}
 
 	// A second ensure, as each consented deploying command repeats, must be a
 	// no-op, not an error.
-	again, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{Name: instance, Location: location})
+	again, err := rp.EnsureRegistry(ctx, planck.RegistrySpec{Name: instance, Location: location, NodeServiceAccount: nodeAccount})
 	if err != nil {
 		t.Fatalf("second EnsureRegistry (idempotence): %v", err)
 	}

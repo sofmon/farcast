@@ -128,16 +128,15 @@ func certificateVectors() []worldVector {
 			return in
 		}},
 		{"fallback_route", func(t *testing.T) worldInputs {
-			// The record 'install' writes: the writer on the Google-made key
-			// and no reader, so the cluster is not read and the identity
-			// section is skipped. No alert names the fallback route yet
-			// (F9: fallback_route is raised from M3b.14).
+			// The record 'install --google-made-key' writes (ADR 0024
+			// M3b.14, §3.6): the writer on the Google-made key and no
+			// reader, with the project's number, the three drawn accounts
+			// and the condition's title, so the cluster is not read and the
+			// identity section is skipped. Its writer raises fallback_route,
+			// a warning (H3, the operator's F9).
 			in := healthyInputs(t)
 			in.Meta.Reader = nil
-			in.Meta.Identity = &config.Identity{ProjectNumber: in.Meta.Identity.ProjectNumber, Roles: []config.DeviceRole{
-				{Role: config.RoleWriter, Route: config.RouteGoogleMadeKey},
-				{Role: config.RoleReader, Route: config.RouteNone},
-			}}
+			in.Meta.Identity = fallback3Identity(in.Meta.Identity.ProjectNumber)
 			p := &sectionProblem{Kind: kindCredentialMissing, Message: `instance "atlas" has no reader identity; run 'farcast reader init atlas'`}
 			in.Apps = appsInput{Problem: p, Meter: meterInput{Problem: p}}
 			in.Spend = spendInput{Problem: p}

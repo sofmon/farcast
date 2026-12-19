@@ -4,413 +4,396 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/planck"
 )
 
-// fakeProvider is a programmable planck.Provider — and planck.RegistryProvider
-// and planck.GrantReader — for exercising install/connect/release without a
-// cloud.
-type fakeProvider struct {
-	validateErr error
-	created     *planck.ClusterSpec
-	cluster     *planck.Cluster
-	createErr   error
-	status      planck.ClusterStatus
-	statusErr   error
-	deleteErr   error
-	deleteCalls int
+// install from the paste (ADR 0024 M3b.14, builder C): the shared fixtures
+// of install's tests, the tests kept from before M3b.14 moved onto a pending
+// install resumed with --coordinates --yes, and T-C12 to T-C16. Failures
+// name fields and counts, never a drawn ID, an email or the project's
+// number.
 
-	// Instance registry (ADR 0007).
-	ensured      []planck.RegistrySpec
-	registry     *planck.Registry // overrides the derived default
-	ensureErr    error
-	regDeleted   []planck.RegistryRef
-	regDeleteErr error
-	token        planck.RegistryToken
-	tokenErr     error
+// m3b14cProject is the project the install tests' pending installs are in.
+const m3b14cProject = "proj-test1"
 
-	// The grant reader (design §33, A33-12): the project number (0 is
-	// design §33's fixture), each principal's state by member (missing when
-	// absent), injectable errors, and every call in order: "ProjectNumber",
-	// or "RegistryGrant", whose arguments are in grantReads.
-	projectNumber    int64
-	projectNumberErr error
-	grantStates      map[string]planck.GrantState
-	registryGrantErr error
-	grantCalls       []string
-	grantReads       []grantRead
-
-	// The reader's access (ADR 0024 M3b.11, planck.RegistryReaderAccess),
-	// each call also in grantCalls ("GrantRegistryRole", "RegistryReadable"):
-	// every grant's arguments, an error refusing each grant, and
-	// RegistryReadable's answers, one a call in order, nil once they run
-	// out, with every ref it was asked for.
-	roleGrants   []roleGrant
-	roleGrantErr error
-	readable     []error
-	readableRefs []planck.RegistryRef
+// m3b14cEntry is a pending install a test made: the entry, and on the
+// certificate route the identities Enrol made, the reader's first; and the
+// emails of the three accounts it drew.
+type m3b14cEntry struct {
+	p                                   *config.Pending
+	ids                                 []devicekey.Identity
+	readerEmail, writerEmail, nodeEmail string
 }
 
-// roleGrant is one GrantRegistryRole call's arguments.
-type roleGrant struct {
-	Ref          planck.RegistryRef
-	Role, Member string
-}
-
-var _ planck.RegistryReaderAccess = (*fakeProvider)(nil)
-
-func (f *fakeProvider) GrantRegistryRole(_ context.Context, ref planck.RegistryRef, role, member string) (bool, error) {
-	f.grantCalls = append(f.grantCalls, "GrantRegistryRole")
-	f.roleGrants = append(f.roleGrants, roleGrant{Ref: ref, Role: role, Member: member})
-	if f.roleGrantErr != nil {
-		return false, f.roleGrantErr
+// m3b14cPending makes name's pending install in dir, for provider, on route
+// at state: its IDs drawn by drawInstall; its number testProjectNumber from
+// coordinates_received on. On the certificate route its keys are enrolled in
+// its pending store, and, with fed, fed is told what its setup's paste
+// would have made: each role's provider, holding the role's anchor, each
+// role bound to its own account, and the reader's pool viewer grant; at
+// verified both enrolment windows are closed. On fallback 3 at verified a
+// key of the drawn writer's (serviceAccountKeyJSON) is staged.
+func m3b14cPending(t *testing.T, dir config.Dir, name, provider string, route config.Route, state config.PendingState, fed *kubetest.Federation) m3b14cEntry {
+	t.Helper()
+	draw, err := drawInstall(rand.Reader, route)
+	if err != nil {
+		stepFailed(t, "drawInstall", err)
 	}
-	return true, nil
-}
-
-func (f *fakeProvider) RegistryReadable(_ context.Context, ref planck.RegistryRef) error {
-	f.grantCalls = append(f.grantCalls, "RegistryReadable")
-	f.readableRefs = append(f.readableRefs, ref)
-	if len(f.readable) == 0 {
-		return nil
+	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: provider, Project: m3b14cProject, Region: "us-central1",
+		CostLimit: config.CostLimit{Amount: 50, Currency: "USD", Period: "monthly"},
+		CreatedAt: time.Now().UTC().Truncate(time.Second), State: state, Draw: draw, Route: route}
+	if state == config.PendingCoordinatesReceived || state == config.PendingVerified {
+		p.ProjectNumber = testProjectNumber
 	}
-	err := f.readable[0]
-	f.readable = f.readable[1:]
-	return err
-}
-
-// grantRead is one RegistryGrant call's arguments.
-type grantRead struct {
-	Ref                  planck.RegistryRef
-	Role, Member, Shared string
-}
-
-var _ planck.GrantReader = (*fakeProvider)(nil)
-
-func (f *fakeProvider) ProjectNumber(context.Context) (int64, error) {
-	f.grantCalls = append(f.grantCalls, "ProjectNumber")
-	if f.projectNumberErr != nil {
-		return 0, f.projectNumberErr
+	if err := dir.CreatePending(name, p); err != nil {
+		stepFailed(t, "dir.CreatePending", err)
 	}
-	if f.projectNumber == 0 {
-		return 123456789012, nil
-	}
-	return f.projectNumber, nil
-}
-
-func (f *fakeProvider) RegistryGrant(_ context.Context, ref planck.RegistryRef, role, member, shared string) (planck.GrantState, planck.GrantState, error) {
-	f.grantCalls = append(f.grantCalls, "RegistryGrant")
-	f.grantReads = append(f.grantReads, grantRead{Ref: ref, Role: role, Member: member, Shared: shared})
-	if f.registryGrantErr != nil {
-		return "", "", f.registryGrantErr
-	}
-	state := func(m string) planck.GrantState {
-		if s, ok := f.grantStates[m]; ok {
-			return s
+	e := entryOf(t, p)
+	switch route {
+	case config.RouteCertificate:
+		idDir, err := dir.PendingIdentityDir(name)
+		if err != nil {
+			stepFailed(t, "dir.PendingIdentityDir", err)
 		}
-		return planck.GrantMissing
+		store, ids, err := devicekey.Enrol(rand.Reader, idDir, []devicekey.Role{devicekey.Reader, devicekey.Writer}, time.Now())
+		if err != nil {
+			stepFailed(t, "devicekey.Enrol", err)
+		}
+		e.ids = ids
+		if fed != nil {
+			m3b14cPaste(fed, e)
+		}
+		if state == config.PendingVerified {
+			for _, r := range []devicekey.Role{devicekey.Reader, devicekey.Writer} {
+				if err := store.EnrolmentVerified(r); err != nil {
+					stepFailed(t, "store.EnrolmentVerified", err)
+				}
+			}
+		}
+	case config.RouteGoogleMadeKey:
+		if state == config.PendingVerified {
+			if err := dir.SavePendingCredentials(name, &config.InstanceCredentials{Provider: provider,
+				ServiceAccountKey: string(serviceAccountKeyJSON(t, e.writerEmail))}); err != nil {
+				stepFailed(t, "dir.SavePendingCredentials", err)
+			}
+		}
 	}
-	return state(member), state(shared), nil
+	return e
 }
 
-func (*fakeProvider) Name() string                     { return "fake" }
-func (f *fakeProvider) Validate(context.Context) error { return f.validateErr }
-
-func (f *fakeProvider) DeleteCluster(context.Context, planck.ClusterRef) error {
-	f.deleteCalls++
-	return f.deleteErr
-}
-
-func (f *fakeProvider) CreateCluster(_ context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
-	f.created = &spec
-	if f.createErr != nil {
-		return nil, f.createErr
-	}
-	if f.cluster != nil {
-		return f.cluster, nil
-	}
-	// Mirrors the GKE adapter, which returns a cluster only once it has read
-	// it back as system-only logging (ADR 0019), and, having found none under
-	// the name, says it created it (ADR 0023 M2.7).
-	return &planck.Cluster{
-		Ref:            planck.ClusterRef{Name: spec.Name, Location: spec.Location},
-		Status:         planck.StatusRunning,
-		Endpoint:       "uid.us-central1.gke.goog",
-		SystemLogsOnly: true,
-		Created:        true,
-	}, nil
-}
-
-func (f *fakeProvider) ClusterStatus(context.Context, planck.ClusterRef) (planck.ClusterStatus, error) {
-	if f.statusErr != nil {
-		return planck.StatusUnknown, f.statusErr
-	}
-	if f.status == "" {
-		return planck.StatusRunning, nil
-	}
-	return f.status, nil
-}
-
-func (f *fakeProvider) EnsureRegistry(_ context.Context, spec planck.RegistrySpec) (*planck.Registry, error) {
-	f.ensured = append(f.ensured, spec)
-	if f.ensureErr != nil {
-		return nil, f.ensureErr
-	}
-	if f.registry != nil {
-		return f.registry, nil
-	}
-	return derivedRegistry(spec), nil
-}
-
-func (f *fakeProvider) DeleteRegistry(_ context.Context, ref planck.RegistryRef) error {
-	f.regDeleted = append(f.regDeleted, ref)
-	return f.regDeleteErr
-}
-
-func (f *fakeProvider) RegistryToken(context.Context) (planck.RegistryToken, error) {
-	if f.tokenErr != nil {
-		return planck.RegistryToken{}, f.tokenErr
-	}
-	if f.token.Username != "" {
-		return f.token, nil
-	}
-	return planck.RegistryToken{Username: "oauth2accesstoken", Password: "tok", Expiry: time.Unix(1, 0).UTC()}, nil
-}
-
-// derivedRegistry mirrors what the GKE adapter returns: the repository named
-// after the instance, in the instance's region, with a repo-scoped puller.
-func derivedRegistry(spec planck.RegistrySpec) *planck.Registry {
-	repo := "farcast-" + spec.Name
-	return &planck.Registry{
-		Ref:    planck.RegistryRef{Name: repo, Location: spec.Location},
-		Prefix: spec.Location + "-docker.pkg.dev/proj-1/" + repo,
-		Puller: "serviceAccount:1234-compute@developer.gserviceaccount.com",
-	}
-}
-
-// clusterOnlyProvider hides the registry capability: embedding the interface
-// promotes only planck.Provider's methods, so the RegistryProvider type
-// assertion fails — a cloud that can run a cluster but not host images.
-type clusterOnlyProvider struct{ planck.Provider }
-
-func registerFake(t *testing.T, f *fakeProvider) string {
+// entryOf is p as an m3b14cEntry with no identities: p and the emails of
+// the three accounts it drew.
+func entryOf(t *testing.T, p *config.Pending) m3b14cEntry {
 	t.Helper()
-	return registerProvider(t, f)
+	e := m3b14cEntry{p: p}
+	for _, a := range []struct {
+		id string
+		to *string
+	}{{p.Draw.ReaderAccount, &e.readerEmail}, {p.Draw.WriterAccount, &e.writerEmail}, {p.Draw.NodeAccount, &e.nodeEmail}} {
+		email, err := config.ServiceAccountEmail(a.id, p.Project)
+		if err != nil {
+			stepFailed(t, "config.ServiceAccountEmail", err)
+		}
+		*a.to = email
+	}
+	return e
 }
 
-// providerSeq keeps every provider registerProvider registers unique:
-// planck.Register panics on a name it already holds, and a test run again in
-// one process (-count) registers again.
-var providerSeq atomic.Int64
-
-func registerProvider(t *testing.T, p planck.Provider) string {
-	t.Helper()
-	name := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
-	planck.Register(name, func(planck.Config) (planck.Provider, error) { return p, nil })
-	return name
+// m3b14cPaste tells fed what a paste of e's setup makes: each role's
+// provider in e's pool, holding the role's anchor, each role bound to its
+// own account, and the reader's pool viewer grant.
+func m3b14cPaste(fed *kubetest.Federation, e m3b14cEntry) {
+	fed.AddProvider(testProjectNumber, e.p.Draw.Pool, e.p.Draw.ReaderProvider, e.ids[0].AnchorDER(), e.ids[0].ID().Hex())
+	fed.AddProvider(testProjectNumber, e.p.Draw.Pool, e.p.Draw.WriterProvider, e.ids[1].AnchorDER(), e.ids[1].ID().Hex())
+	fed.Bind(e.ids[0].ID().Hex(), e.readerEmail)
+	fed.Bind(e.ids[1].ID().Hex(), e.writerEmail)
+	fed.GrantPoolViewer(e.readerEmail)
 }
 
-func newInstallEnv(t *testing.T, mode output.Mode) (*Env, *bytes.Buffer, *bytes.Buffer, config.Dir) {
+// pendingAtVerified is name's pending install on route brought to verified
+// without gcloudtest (§5): m3b14cPending at verified.
+func pendingAtVerified(t *testing.T, dir config.Dir, name, provider string, route config.Route, fed *kubetest.Federation) m3b14cEntry {
 	t.Helper()
-	// A fresh subdir (not the 0755 temp dir itself) so Ensure creates it 0700.
-	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+	return m3b14cPending(t, dir, name, provider, route, config.PendingVerified, fed)
+}
+
+// m3b14cValues is every value of e no output but the setup may hold: the
+// drawn IDs, the three emails, the role IDs and the project's number.
+func m3b14cValues(e m3b14cEntry) []string {
+	out := []string{testProjectNumber, e.readerEmail, e.writerEmail, e.nodeEmail}
+	for _, v := range []string{e.p.Draw.Pool, e.p.Draw.ReaderProvider, e.p.Draw.WriterProvider, e.p.Draw.ReaderAccount,
+		e.p.Draw.WriterAccount, e.p.Draw.NodeAccount, e.p.Draw.ConditionTitle} {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	for _, id := range e.ids {
+		out = append(out, id.ID().Hex())
+	}
+	return out
+}
+
+// quotesNoneOf fails t, naming what and the count, when s holds any of
+// values; it never quotes one.
+func quotesNoneOf(t *testing.T, what, s string, values []string) {
+	t.Helper()
+	n := 0
+	for _, v := range values {
+		if v != "" && strings.Contains(s, v) {
+			n++
+		}
+	}
+	if n != 0 {
+		t.Errorf("%s holds %d of the values it must not name", what, n)
+	}
+}
+
+// installEnvAt is an environment of dir in mode, stdin in (empty when
+// nil), with its own stdout and stderr.
+func installEnvAt(dir config.Dir, mode output.Mode, in io.Reader) (*Env, *bytes.Buffer, *bytes.Buffer) {
+	if in == nil {
+		in = strings.NewReader("")
+	}
 	var out, errb bytes.Buffer
-	env := &Env{
-		Out: &out, Err: &errb, In: strings.NewReader(""),
+	return &Env{
+		Out: &out, Err: &errb, In: in,
 		Printer:   &output.Printer{Mode: mode, Out: &out, Err: &errb},
 		Config:    &config.Config{},
 		ConfigDir: dir,
-	}
-	return env, &out, &errb, dir
+	}, &out, &errb
 }
 
-// installKeyJSON is a service-account key file's JSON, made once per test
-// binary: a Google key's shape with an RSA key in PKCS#8 PEM, which is what
-// install now parses (as the instance's writer will) before anything else.
-var installKeyJSON = sync.OnceValues(func() ([]byte, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, err
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(map[string]string{
-		"type": "service_account", "client_email": "installer@proj-1.iam.gserviceaccount.com",
-		"private_key_id": "install-test", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-	})
-})
-
-// installKey is a --credentials file for a test install: a service-account
-// key, in a file of its own. The provider is a fake, so nothing reads it but
-// install.
-func installKey(t *testing.T) string {
+// countEnrols makes enrolDevice count its calls for the rest of the test,
+// making the keys as devicekey.Enrol does, and returns the count.
+func countEnrols(t *testing.T) func() int {
 	t.Helper()
-	b, err := installKeyJSON()
-	if err != nil {
-		t.Fatal(err)
+	var n atomic.Int64
+	prev := enrolDevice
+	enrolDevice = func(rnd io.Reader, dir string, roles []devicekey.Role, now time.Time) (*devicekey.Store, []devicekey.Identity, error) {
+		n.Add(1)
+		return prev(rnd, dir, roles, now)
 	}
-	path := filepath.Join(t.TempDir(), "key.json")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	t.Cleanup(func() { enrolDevice = prev })
+	return func() int { return int(n.Load()) }
 }
 
-func assertPerm(t *testing.T, path string, want os.FileMode) {
+// errSettleEnded is what endSettle's clock's sleep answers.
+var errSettleEnded = errors.New("test: the settle clock ended")
+
+// endSettle makes install's verification end at its first refusal for the
+// rest of the test: its clock's sleep fails at once.
+func endSettle(t *testing.T) {
 	t.Helper()
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat %s: %v", path, err)
+	prev := installSettleClock
+	installSettleClock = func() settleClock {
+		return settleClock{now: time.Now, sleep: func(context.Context, time.Duration) error { return errSettleEnded }}
 	}
-	if got := info.Mode().Perm(); got != want {
-		t.Errorf("%s perm = %#o, want %#o", path, got, want)
+	t.Cleanup(func() { installSettleClock = prev })
+}
+
+// releaseFIFO opens path for writing without blocking and closes it, so a
+// reader blocked on the FIFO there returns.
+func releaseFIFO(path string) {
+	if w, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+		_ = w.Close()
 	}
 }
 
+// certificateResume is a certificate-route install's pending entry of name
+// at verified in a fresh config directory, its paste told to a federation
+// fake the certificate route's seams exchange through, and fp registered as
+// its provider; the identity seam's log; and a run of 'install --name name
+// --coordinates <the number> --yes' in mode, edit applied to the command
+// first.
+type certificateResume struct {
+	dir   config.Dir
+	fed   *kubetest.Federation
+	log   *identityLog
+	e     m3b14cEntry
+	prov  string
+	out   *bytes.Buffer
+	errb  *bytes.Buffer
+	err   error
+	ranAt time.Time
+}
+
+func resumeAtVerified(t *testing.T, name string, fp planck.Provider, mode output.Mode, edit func(*installCommand)) certificateResume {
+	t.Helper()
+	r := certificateResume{dir: config.Dir(filepath.Join(t.TempDir(), "cfg")), fed: kubetest.NewFederation(t)}
+	r.log = useCertificateSeams(t, r.fed)
+	r.prov = registerProvider(t, fp)
+	r.e = pendingAtVerified(t, r.dir, name, r.prov, config.RouteCertificate, r.fed)
+	var env *Env
+	env, r.out, r.errb = installEnvAt(r.dir, mode, nil)
+	cmd := &installCommand{name: name, coordinates: testProjectNumber, assumeYes: true}
+	if edit != nil {
+		edit(cmd)
+	}
+	r.ranAt = time.Now().UTC().Truncate(time.Second)
+	r.err = cmd.Run(t.Context(), env, nil)
+	return r
+}
+
+// pendingGone fails t unless name has no pending entry in dir.
+func pendingGone(t *testing.T, dir config.Dir, name string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Join(dir.PendingDir(), name)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("pending/%s/ is still there, or could not be told (%t)", name, err != nil)
+	}
+}
+
+// TestInstallSuccess: a pending install at verified, resumed with
+// --coordinates and --yes, creates its cluster farcast-<name> and records
+// the instance running with its endpoint and cost limit; the instance's
+// directory is 0700 and its record 0600, its identity/ (moved from the
+// pending entry) 0700, and it holds no credentials.yaml and no
+// kubeconfig.yaml (ADR 0023 M2.7, A30-34); the pending entry is gone; and
+// the result names the cluster.
 func TestInstallSuccess(t *testing.T) {
 	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, out, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
+	r := resumeAtVerified(t, "prod", f, output.ModeHuman, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s", m3b9dSaid(r.err))
 	}
 	if f.created == nil || f.created.Name != "farcast-prod" {
 		t.Fatalf("create spec = %+v, want cluster farcast-prod", f.created)
 	}
-	meta, err := dir.LoadInstanceMetadata("prod")
+	meta, err := r.dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatalf("LoadInstanceMetadata: %v", err)
+		stepFailed(t, "LoadInstanceMetadata", err)
 	}
-	if meta.Status != config.InstanceRunning {
-		t.Errorf("status = %q, want running", meta.Status)
+	if meta.Status != config.InstanceRunning || meta.Cluster != "farcast-prod" || meta.Endpoint == "" || meta.CostLimit.Amount != 50 {
+		t.Errorf("the record: status %q, cluster %q, endpoint %t, cost limit %v; want running, farcast-prod, an endpoint, 50",
+			meta.Status, meta.Cluster, meta.Endpoint != "", meta.CostLimit.Amount)
 	}
-	if meta.Cluster != "farcast-prod" || meta.Endpoint == "" || meta.CostLimit.Amount != 50 {
-		t.Errorf("unexpected metadata: %+v", meta)
+	assertPerm(t, r.dir.InstancePath("prod"), 0o700)
+	assertPerm(t, filepath.Join(r.dir.InstancePath("prod"), "metadata.yaml"), 0o600)
+	assertPerm(t, filepath.Join(r.dir.InstancePath("prod"), "identity"), 0o700)
+	for _, absent := range []string{"credentials.yaml", "kubeconfig.yaml"} {
+		if _, err := os.Lstat(filepath.Join(r.dir.InstancePath("prod"), absent)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s after a certificate-route install: want it absent (%t)", absent, err != nil)
+		}
 	}
-	assertPerm(t, dir.InstancePath("prod"), 0o700)
-	for _, name := range []string{"metadata.yaml", "credentials.yaml"} {
-		assertPerm(t, filepath.Join(dir.InstancePath("prod"), name), 0o600)
-	}
-	// ADR 0023 M2.7 (A30-34): install writes no kubeconfig.yaml. Nothing reads
-	// one: every cluster call runs in-process.
-	if _, err := os.Lstat(filepath.Join(dir.InstancePath("prod"), "kubeconfig.yaml")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("kubeconfig.yaml after an install: %v; want it absent", err)
-	}
-	if !strings.Contains(out.String(), "farcast-prod") {
-		t.Errorf("result missing cluster name:\n%s", out.String())
+	pendingGone(t, r.dir, "prod")
+	if !strings.Contains(r.out.String(), "farcast-prod") {
+		t.Errorf("result missing cluster name:\n%s", printable(r.out.String()))
 	}
 }
 
+// TestInstallRequiresCostLimit: a fresh install with no cost limit and no
+// terminal is a usage error, and no key is made (R19). A resume, which
+// keeps its pending install's cost limit, refuses --cost-limit instead
+// (TestInstallFlagRules).
 func TestInstallRequiresCostLimit(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, _, _, _ := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "x", provider: prov, project: "p", costLimit: 0, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if _, ok := errors.AsType[*usageError](err); !ok {
-		t.Fatalf("err = %v, want usageError for missing cost limit", err)
-	}
-}
-
-func TestInstallRequiresName(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, _, _, _ := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), provider: prov, project: "p", costLimit: 10, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if _, ok := errors.AsType[*usageError](err); !ok {
-		t.Fatalf("err = %v, want usageError for missing name", err)
-	}
-}
-
-func TestInstallNonInteractiveRequiresYes(t *testing.T) {
+	made := countEnrols(t)
 	f := &fakeProvider{}
 	prov := registerFake(t, f)
 	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "x", provider: prov, project: "p", costLimit: 10, assumeYes: false}
+	cmd := &installCommand{setupOnly: true, name: "x", provider: prov, project: m3b14cProject, costLimit: 0}
 
 	err := cmd.Run(context.Background(), env, nil)
 	if _, ok := errors.AsType[*usageError](err); !ok {
-		t.Fatalf("err = %v, want usageError (needs --yes)", err)
+		t.Fatalf("err = %s, want usageError for missing cost limit", m3b9dSaid(err))
+	}
+	if made() != 0 {
+		t.Errorf("%d keys made for an install refused its cost limit", made())
+	}
+	if exists, _ := dir.PendingExists("x"); exists {
+		t.Error("a pending install was begun")
+	}
+}
+
+// TestInstallRequiresName: a resume with no --name and no terminal is a
+// usage error.
+func TestInstallRequiresName(t *testing.T) {
+	env, _, _, _ := newInstallEnv(t, output.ModeHuman)
+	cmd := &installCommand{coordinates: testProjectNumber, assumeYes: true}
+
+	err := cmd.Run(context.Background(), env, nil)
+	if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != "--name is required" {
+		t.Fatalf("err = %s, want usageError for missing name", m3b9dSaid(err))
+	}
+}
+
+// TestInstallNonInteractiveRequiresYes: a resume with neither a terminal
+// nor --yes is refused (R2) before anything beyond pending.yaml is read or
+// sent, before its verification: no exchange, no record, and the entry at
+// setup_shown as it was.
+func TestInstallNonInteractiveRequiresYes(t *testing.T) {
+	setInteractive(t, false)
+	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+	fed := kubetest.NewFederation(t)
+	useCertificateSeams(t, fed)
+	f := &fakeProvider{}
+	prov := registerProvider(t, f)
+	m3b14cPending(t, dir, "x", prov, config.RouteCertificate, config.PendingSetupShown, fed)
+	before := treeOf(t, dir.Path())
+	env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
+	err := (&installCommand{name: "x", coordinates: testProjectNumber}).Run(t.Context(), env, nil)
+	if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != msgProvisionNeedsYes {
+		t.Fatalf("err = %s, want usageError (needs --yes)", m3b9dSaid(err))
 	}
 	if exists, _ := dir.InstanceExists("x"); exists {
 		t.Error("no instance should be recorded when confirmation is refused")
 	}
+	if n := len(fed.Requests()); n != 0 || f.created != nil {
+		t.Errorf("%d federation requests and a create %t; want nothing sent", n, f.created != nil)
+	}
+	sameTree(t, "a resume refused its consent", before, treeOf(t, dir.Path()))
 }
 
+// TestInstallValidateFailureRecordsNothing: the reader's read of the
+// project's clusters (Validate) refused is msgReaderNotValidated, naming the
+// resume, before the cost question: no cluster, no record, and the entry
+// stays at verified.
 func TestInstallValidateFailureRecordsNothing(t *testing.T) {
 	f := &fakeProvider{validateErr: errors.New("bad creds")}
-	prov := registerFake(t, f)
-	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "x", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if err == nil || !strings.Contains(err.Error(), "validate credentials") {
-		t.Fatalf("err = %v, want validate failure", err)
+	r := resumeAtVerified(t, "x", f, output.ModeHuman, nil)
+	want := fmt.Errorf(msgReaderNotValidated, "x", errors.New("bad creds"), "x", "x").Error()
+	if r.err == nil || r.err.Error() != want {
+		t.Fatalf("err = %s, want %q", m3b9dSaid(r.err), want)
 	}
 	if f.created != nil {
 		t.Error("CreateCluster must not run when validation fails")
 	}
-	if exists, _ := dir.InstanceExists("x"); exists {
+	if exists, _ := r.dir.InstanceExists("x"); exists {
 		t.Error("no instance dir should be created when validation fails")
 	}
-}
-
-func TestInstallRefusesExistingInstance(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	if err := dir.CreateInstance("dup"); err != nil {
-		t.Fatal(err)
-	}
-	cmd := &installCommand{credentials: installKey(t), name: "dup", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("err = %v, want already-exists", err)
-	}
-	if f.created != nil {
-		t.Error("CreateCluster must not run for an existing instance")
+	if p, err := r.dir.LoadPending("x"); err != nil || p.State != config.PendingVerified {
+		t.Error("the pending install did not stay at verified")
 	}
 }
 
 func TestInstallCreateClusterFailureRecordsError(t *testing.T) {
 	f := &fakeProvider{createErr: errors.New("quota exceeded")}
-	prov := registerFake(t, f)
-	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "boom", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if err == nil || !strings.Contains(err.Error(), "release") {
-		t.Fatalf("err = %v, want provisioning failure with a release hint", err)
+	r := resumeAtVerified(t, "boom", f, output.ModeHuman, nil)
+	want := fmt.Errorf(msgProvisioningFailed, errors.New("quota exceeded"), "boom").Error()
+	if r.err == nil || r.err.Error() != want || !strings.Contains(r.err.Error(), "'farcast release boom'") {
+		t.Fatalf("err = %s, want provisioning failure with release's hint", m3b9dSaid(r.err))
 	}
 	// The failed create is recorded: the metadata exists and is marked error.
-	// That install saved it before the create is TestInstallRecordsBeforeItProvisions'.
-	meta, lerr := dir.LoadInstanceMetadata("boom")
+	// That install saved it before the create is TestInstallRecordsBeforeItCreates'.
+	meta, lerr := r.dir.LoadInstanceMetadata("boom")
 	if lerr != nil {
-		t.Fatalf("metadata should still exist after a failed create: %v", lerr)
+		t.Fatalf("metadata should still exist after a failed create: %s", m3b9dSaid(lerr))
 	}
 	if meta.Status != config.InstanceError {
 		t.Errorf("status = %q, want error", meta.Status)
@@ -424,87 +407,51 @@ func TestInstallCreateClusterFailureRecordsError(t *testing.T) {
 
 // verifyAtCreate is a fakeProvider that reads the instance's directory as it
 // stands when CreateCluster is called: what install saved before it asked
-// for a cluster.
+// for a cluster, and whether its keys, and its pending entry, were there.
 type verifyAtCreate struct {
 	*fakeProvider
-	dir      config.Dir
-	name     string
-	atCreate *config.InstanceMetadata
-	err      error
-	credErr  error
+	dir          config.Dir
+	name         string
+	atCreate     *config.InstanceMetadata
+	err          error
+	credErr      error
+	identityHere bool
+	pendingHere  bool
 }
 
 func (p *verifyAtCreate) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
 	p.atCreate, p.err = p.dir.LoadInstanceMetadata(p.name)
 	_, p.credErr = p.dir.LoadInstanceCredentials(p.name)
+	_, err := os.Lstat(filepath.Join(p.dir.InstancePath(p.name), "identity"))
+	p.identityHere = err == nil
+	_, err = os.Lstat(filepath.Join(p.dir.PendingDir(), p.name))
+	p.pendingHere = !errors.Is(err, fs.ErrNotExist)
 	return p.fakeProvider.CreateCluster(ctx, spec)
-}
-
-// TestInstallRecordsBeforeItProvisions: install saves the instance's record,
-// marked provisioning with its cost limit, and its credentials, before it
-// asks the provider for a cluster. So a cluster never exists un-recorded,
-// and an install stopped while it provisions leaves an instance release can
-// load (cost safety). The record's created_at is this install's, set once,
-// in UTC; every plan binds it as its target's, so a plan made before a
-// release does not confirm after a new install. Until ADR 0023 M2.9a,
-// TestInstallRecordsServerSideApply pinned both on its way.
-func TestInstallRecordsBeforeItProvisions(t *testing.T) {
-	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	f := &verifyAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "prod"}
-	prov := registerProvider(t, f)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-	before := time.Now().UTC().Truncate(time.Second)
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	after := time.Now().UTC()
-	if f.err != nil || f.atCreate == nil {
-		t.Fatalf("no record as the cluster was created: %v", f.err)
-	}
-	if f.credErr != nil {
-		t.Fatalf("no credentials as the cluster was created: %v", f.credErr)
-	}
-	if at := f.atCreate; at.Status != config.InstanceProvisioning || at.Cluster != "farcast-prod" || at.CostLimit.Amount != 50 {
-		t.Errorf("the record as the cluster was created: status %q, cluster %q, cost limit %v; want provisioning, farcast-prod, 50",
-			at.Status, at.Cluster, at.CostLimit.Amount)
-	}
-	meta, err := dir.LoadInstanceMetadata("prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, offset := meta.CreatedAt.Zone(); meta.CreatedAt.Before(before) || meta.CreatedAt.After(after) || offset != 0 {
-		t.Errorf("created_at = %v; want this install's time in UTC, between %v and %v", meta.CreatedAt, before, after)
-	}
-	if !f.atCreate.CreatedAt.Equal(meta.CreatedAt) {
-		t.Errorf("created_at moved from %v, as the cluster was created, to %v", f.atCreate.CreatedAt, meta.CreatedAt)
-	}
 }
 
 // TestInstallRecordsSystemOnlyLogging: the instance records, and the operator
 // is told, that applications' output stays on the cluster — on the
 // provider's word, and only then (ADR 0019).
 func TestInstallRecordsSystemOnlyLogging(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, out, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
+	r := resumeAtVerified(t, "prod", &fakeProvider{}, output.ModeHuman, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s", m3b9dSaid(r.err))
 	}
-	meta, err := dir.LoadInstanceMetadata("prod")
+	meta, err := r.dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatalf("LoadInstanceMetadata: %v", err)
+		stepFailed(t, "LoadInstanceMetadata", err)
 	}
 	if meta.CloudLogging != config.CloudLoggingSystem {
 		t.Errorf("cloud_logging = %q, want %q", meta.CloudLogging, config.CloudLoggingSystem)
 	}
-	if !strings.Contains(out.String(), "configured not to be sent to the provider's logging") {
-		t.Errorf("result does not say where application logs go:\n%s", out.String())
+	out := r.out.String()
+	if !strings.Contains(out, "configured not to be sent to the provider's logging") {
+		t.Errorf("result does not say where application logs go:\n%s", printable(out))
 	}
 	// The read-back is the provider's word about its configuration; the
 	// result names it so and must not present it as observed (review finding R-3).
-	if strings.Contains(out.String(), "kept on the cluster's nodes, not sent") || !strings.Contains(out.String(), "the provider's read-back; a walk on 2026-11-24 found it honoured") || strings.Contains(out.String(), "unwalked") {
-		t.Errorf("result presents the provider's read-back as observed:\n%s", out.String())
+	if strings.Contains(out, "kept on the cluster's nodes, not sent") || !strings.Contains(out, "the provider's read-back; a walk on 2026-11-24 found it honoured") || strings.Contains(out, "unwalked") {
+		t.Errorf("result presents the provider's read-back as observed:\n%s", printable(out))
 	}
 }
 
@@ -516,22 +463,20 @@ func TestInstallDoesNotClaimUnverifiedLogging(t *testing.T) {
 		Status:   planck.StatusRunning,
 		Endpoint: "uid.us-central1.gke.goog",
 	}}
-	prov := registerFake(t, f)
-	env, out, _, dir := newInstallEnv(t, output.ModeJSON)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
+	r := resumeAtVerified(t, "prod", f, output.ModeJSON, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s", m3b9dSaid(r.err))
 	}
-	meta, err := dir.LoadInstanceMetadata("prod")
+	meta, err := r.dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatalf("LoadInstanceMetadata: %v", err)
+		stepFailed(t, "LoadInstanceMetadata", err)
 	}
 	if meta.CloudLogging != "" {
 		t.Errorf("cloud_logging = %q for an unverified cluster, want empty", meta.CloudLogging)
 	}
 	var m map[string]any
-	if err := json.Unmarshal(out.Bytes(), &m); err != nil {
-		t.Fatalf("output is not JSON: %v\n%s", err, out.String())
+	if err := json.Unmarshal(r.out.Bytes(), &m); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
 	}
 	if m["cloud_logging"] != "unverified" {
 		t.Errorf("cloud_logging = %v, want unverified", m["cloud_logging"])
@@ -566,16 +511,13 @@ func TestInstallWarnsOnlyOfAnAdoptedCluster(t *testing.T) {
 					SystemLogsOnly: true,
 					Created:        created,
 				}}
-				prov := registerFake(t, f)
-				env, out, errb, dir := newInstallEnv(t, mode)
-				cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-				err := cmd.Run(context.Background(), env, nil)
-				if err != nil || exitCodeOf(err) != 0 {
-					t.Fatalf("Run = %v (exit %d); want success", err, exitCodeOf(err))
+				r := resumeAtVerified(t, "prod", f, mode, nil)
+				if r.err != nil || exitCodeOf(r.err) != 0 {
+					t.Fatalf("Run = %s (exit %d); want success", m3b9dSaid(r.err), exitCodeOf(r.err))
 				}
-				meta, lerr := dir.LoadInstanceMetadata("prod")
+				meta, lerr := r.dir.LoadInstanceMetadata("prod")
 				if lerr != nil {
-					t.Fatal(lerr)
+					stepFailed(t, "LoadInstanceMetadata", lerr)
 				}
 				if meta.Status != config.InstanceRunning {
 					t.Errorf("status = %q, want running", meta.Status)
@@ -584,73 +526,72 @@ func TestInstallWarnsOnlyOfAnAdoptedCluster(t *testing.T) {
 				if !created {
 					want = 1
 				}
-				if got := strings.Count(errb.String(), warning); got != want {
-					t.Errorf("stderr holds the adopted-cluster warning %d times; want %d:\n%s", got, want, errb.String())
+				if got := strings.Count(r.errb.String(), warning); got != want {
+					t.Errorf("stderr holds the adopted-cluster warning %d times; want %d:\n%s", got, want, printable(r.errb.String()))
 				}
-				if created && strings.Contains(errb.String(), "already existed") {
-					t.Errorf("install warned of an adopted cluster it created:\n%s", errb.String())
+				if strings.Contains(r.out.String(), "already existed") {
+					t.Errorf("the warning reached stdout:\n%s", printable(r.out.String()))
 				}
-				if strings.Contains(out.String(), "already existed") {
-					t.Errorf("the warning reached stdout:\n%s", out.String())
-				}
-				if strings.Contains(errb.String(), "migrate") {
-					t.Errorf("install's stderr names migrate, which ADR 0023 M2.9a removed:\n%s", errb.String())
+				if strings.Contains(r.errb.String(), "migrate") {
+					t.Errorf("install's stderr names migrate, which ADR 0023 M2.9a removed:\n%s", printable(r.errb.String()))
 				}
 			})
 		}
 	}
 }
 
+// TestInstallUnreachableRecordsStatus: a cluster the health check finds not
+// running is recorded unreachable, and the error names the instance's
+// directory relative to the config directory (C22), never an absolute path.
 func TestInstallUnreachableRecordsStatus(t *testing.T) {
 	f := &fakeProvider{status: planck.StatusError} // health check sees non-running
-	prov := registerFake(t, f)
-	env, _, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "sick", provider: prov, project: "p", costLimit: 10, assumeYes: true}
-
-	err := cmd.Run(context.Background(), env, nil)
-	if err == nil || !strings.Contains(err.Error(), "not reachable") {
-		t.Fatalf("err = %v, want unreachable error", err)
+	r := resumeAtVerified(t, "sick", f, output.ModeHuman, nil)
+	want := fmt.Sprintf(msgInstallUnreachable, "sick", "sick")
+	if r.err == nil || r.err.Error() != want || strings.Contains(r.err.Error(), r.dir.Path()) {
+		t.Fatalf("err = %s, want %q", m3b9dSaid(r.err), want)
 	}
-	meta, _ := dir.LoadInstanceMetadata("sick")
+	meta, _ := r.dir.LoadInstanceMetadata("sick")
 	if meta == nil || meta.Status != config.InstanceUnreachable {
 		t.Errorf("status = %v, want unreachable", meta)
 	}
 }
 
 func TestInstallRejectsBadName(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
 	env, _, _, _ := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "Bad_Name", provider: prov, project: "p", costLimit: 10, assumeYes: true}
+	cmd := &installCommand{name: "Bad_Name", coordinates: testProjectNumber, assumeYes: true}
 
 	err := cmd.Run(context.Background(), env, nil)
 	if _, ok := errors.AsType[*usageError](err); !ok {
-		t.Fatalf("err = %v, want usageError for a bad name", err)
+		t.Fatalf("err = %s, want usageError for a bad name", m3b9dSaid(err))
 	}
 }
 
+// TestInstallEnsuresTheInstanceRegistry: install ensures the instance's
+// registry once, through ensureRegistryAs (C14), named for the instance in
+// its region, with its cluster and labels and the instance's node account
+// (C15), and records the registry with that account as its puller.
 func TestInstallEnsuresTheInstanceRegistry(t *testing.T) {
 	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, out, _, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
+	r := resumeAtVerified(t, "prod", f, output.ModeHuman, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s", m3b9dSaid(r.err))
 	}
 	if len(f.ensured) != 1 {
 		t.Fatalf("EnsureRegistry called %d times, want 1", len(f.ensured))
 	}
 	spec := f.ensured[0]
 	if spec.Name != "prod" || spec.Location != "us-central1" || spec.Cluster.Name != "farcast-prod" {
-		t.Errorf("registry spec = %+v, want the instance name, region and cluster", spec)
+		t.Errorf("registry spec names %q in %q for %q, want the instance name, region and cluster", spec.Name, spec.Location, spec.Cluster.Name)
 	}
 	if spec.Labels["farcast-instance"] != "prod" {
 		t.Errorf("registry labels = %v, want the instance labels", spec.Labels)
 	}
-	meta, err := dir.LoadInstanceMetadata("prod")
+	if spec.NodeServiceAccount != r.e.nodeEmail {
+		t.Error("the ensure does not name the instance's node account")
+	}
+	meta, err := r.dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatal(err)
+		stepFailed(t, "LoadInstanceMetadata", err)
 	}
 	if meta.Registry == nil {
 		t.Fatal("the registry was not recorded in metadata")
@@ -658,29 +599,26 @@ func TestInstallEnsuresTheInstanceRegistry(t *testing.T) {
 	if meta.Registry.Prefix != "us-central1-docker.pkg.dev/proj-1/farcast-prod" ||
 		meta.Registry.Repository != "farcast-prod" ||
 		meta.Registry.Location != "us-central1" ||
-		meta.Registry.Puller == "" {
-		t.Errorf("recorded registry = %+v", meta.Registry)
+		meta.Registry.Puller != "serviceAccount:"+r.e.nodeEmail {
+		t.Error("the recorded registry is not the one ensured, its pull granted to the node account")
 	}
 	// Free, so it is stated plainly rather than gated.
-	if !strings.Contains(out.String(), "registry:") || !strings.Contains(out.String(), "farcast-prod") {
-		t.Errorf("result missing the registry line:\n%s", out.String())
+	if !strings.Contains(r.out.String(), "registry:") || !strings.Contains(r.out.String(), "farcast-prod") {
+		t.Errorf("result missing the registry line:\n%s", printable(r.out.String()))
 	}
 }
 
 func TestInstallRegistryFailureLeavesTheInstanceUsable(t *testing.T) {
 	f := &fakeProvider{ensureErr: errors.New("permission denied on artifactregistry.repositories.create")}
-	prov := registerFake(t, f)
-	env, _, errb, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", costLimit: 10, assumeYes: true}
-
 	// The cluster is already created and billable, so a registry failure must
 	// not abort the install.
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v, want the install to succeed without a registry", err)
+	r := resumeAtVerified(t, "prod", f, output.ModeHuman, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s, want the install to succeed without a registry", m3b9dSaid(r.err))
 	}
-	meta, err := dir.LoadInstanceMetadata("prod")
+	meta, err := r.dir.LoadInstanceMetadata("prod")
 	if err != nil {
-		t.Fatal(err)
+		stepFailed(t, "LoadInstanceMetadata", err)
 	}
 	if meta.Status != config.InstanceRunning {
 		t.Errorf("status = %q, want running", meta.Status)
@@ -688,282 +626,290 @@ func TestInstallRegistryFailureLeavesTheInstanceUsable(t *testing.T) {
 	if meta.Registry != nil {
 		t.Errorf("no registry should be recorded when the ensure failed: %+v", meta.Registry)
 	}
-	if !strings.Contains(errb.String(), "Warning") || !strings.Contains(errb.String(), "connect") {
-		t.Errorf("expected a warning naming the connect retry:\n%s", errb.String())
+	if !strings.Contains(r.errb.String(), "Warning") || !strings.Contains(r.errb.String(), "'farcast connect prod' will try again") {
+		t.Errorf("expected a warning naming the connect retry:\n%s", printable(r.errb.String()))
 	}
 }
 
 func TestInstallWithoutRegistryCapabilitySkipsSilently(t *testing.T) {
 	f := &fakeProvider{}
-	prov := registerProvider(t, clusterOnlyProvider{f})
-	env, out, errb, dir := newInstallEnv(t, output.ModeHuman)
-	cmd := &installCommand{credentials: installKey(t), name: "prod", provider: prov, project: "proj-1", costLimit: 10, assumeYes: true}
-
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
+	r := resumeAtVerified(t, "prod", clusterOnlyProvider{f}, output.ModeHuman, nil)
+	if r.err != nil {
+		t.Fatalf("Run: %s", m3b9dSaid(r.err))
 	}
 	if len(f.ensured) != 0 {
 		t.Error("a provider without the capability must not be asked for a registry")
 	}
-	if strings.Contains(errb.String(), "Warning") {
-		t.Errorf("an unsupported registry must be skipped in silence:\n%s", errb.String())
+	if strings.Contains(r.errb.String(), "Warning") {
+		t.Errorf("an unsupported registry must be skipped in silence:\n%s", printable(r.errb.String()))
 	}
-	if strings.Contains(out.String(), "registry:") {
-		t.Errorf("no registry line without a registry:\n%s", out.String())
+	if strings.Contains(r.out.String(), "registry:") {
+		t.Errorf("no registry line without a registry:\n%s", printable(r.out.String()))
 	}
-	meta, _ := dir.LoadInstanceMetadata("prod")
+	meta, _ := r.dir.LoadInstanceMetadata("prod")
 	if meta.Registry != nil {
 		t.Errorf("registry recorded for a provider that has none: %+v", meta.Registry)
 	}
 }
 
-func TestInstallJSONOutput(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	env, out, _, _ := newInstallEnv(t, output.ModeJSON)
-	cmd := &installCommand{credentials: installKey(t), name: "p", provider: prov, project: "proj", costLimit: 25, assumeYes: true}
-
-	if err := cmd.Run(context.Background(), env, nil); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(out.Bytes(), &m); err != nil {
-		t.Fatalf("output is not JSON: %v\n%s", err, out.String())
-	}
-	if m["cluster"] != "farcast-p" || m["status"] != "running" {
-		t.Errorf("unexpected JSON result: %v", m)
-	}
-	if m["cloud_logging"] != config.CloudLoggingSystem {
-		t.Errorf("cloud_logging = %v, want %q", m["cloud_logging"], config.CloudLoggingSystem)
-	}
+// installedJSON is install's JSON result.
+type installedJSON struct {
+	Name          string            `json:"name"`
+	Cluster       string            `json:"cluster"`
+	Status        string            `json:"status"`
+	CloudLogging  string            `json:"cloud_logging"`
+	IdentityRoute string            `json:"identity_route"`
+	Roles         map[string]string `json:"roles"`
+	ConfigPath    string            `json:"config_path"`
 }
 
-// ADR 0023 M2.5 (A20-1), mutation 71e: install refuses to provision without
-// a service-account key. From M2.5 every cluster-writing command reads the
-// cluster as the installer's stored key, so an instance installed with
-// Application Default Credentials could only ever be released; the two
-// refusals' texts are M2.7's (A30-25), which say those commands read and
-// write it so and name no other command. The flag
-// absent from a non-interactive run, a blank answer at the prompt, and a
-// --credentials file holding no key the writer could open (empty, /dev/null,
-// white space, or not a service-account key), are each a usage error naming
-// why, before the provider is opened or anything is recorded; and neither the
-// usage nor the prompt offers ADC any more.
-func TestInstallRefusesAMissingCredentials(t *testing.T) {
-	f := &fakeProvider{}
-	prov := registerFake(t, f)
-	for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
-		env, _, _, dir := newInstallEnv(t, mode)
-		cmd := &installCommand{name: "prod", provider: prov, project: "proj-1", costLimit: 50, assumeYes: true}
-		err := cmd.Run(context.Background(), env, nil)
-		if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != msgCredentialsRequired {
-			t.Errorf("mode %v, no --credentials: err = %v; want the usage error %q", mode, err, msgCredentialsRequired)
-		}
-		if exists, _ := dir.InstanceExists("prod"); exists || f.created != nil {
-			t.Errorf("mode %v: an install without a key recorded an instance or created a cluster", mode)
+// T-C14: the result of a resume. In JSON, on the certificate route and on
+// fallback 3, it names the writer's route (identity_route), each role's
+// (roles), and config_path, the instance's directory (C22), and no ID, email
+// or number; in human form it says the identity's routes and, on the
+// certificate route, that the reader is recorded and not granted, naming
+// reader grant after connect, and on fallback 3 that the downloaded key
+// file is to be deleted. The registry is ensured through ensureRegistryAs:
+// a record a release marked deleting on disk while the cluster was made
+// refuses the ensure, a warning, and nothing is recorded of a registry.
+func TestInstallResult(t *testing.T) {
+	for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
+		for _, mode := range []output.Mode{output.ModeJSON, output.ModeHuman} {
+			t.Run(fmt.Sprintf("%s %v", route, mode), func(t *testing.T) {
+				f := &fakeProvider{}
+				dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+				fed := kubetest.NewFederation(t)
+				useCertificateSeams(t, fed)
+				prov := registerProvider(t, f)
+				e := pendingAtVerified(t, dir, "atlas", prov, route, fed)
+				env, out, errb := installEnvAt(dir, mode, nil)
+				cmd := &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
+				if err := cmd.Run(t.Context(), env, nil); err != nil {
+					t.Fatalf("Run: %s", m3b9dSaid(err))
+				}
+				quotesNoneOf(t, "the result", out.String()+errb.String(), m3b14cValues(e))
+				wantReader := "certificate"
+				if route == config.RouteGoogleMadeKey {
+					wantReader = "none"
+				}
+				if mode == output.ModeJSON {
+					var got installedJSON
+					if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+						t.Fatalf("the result is not JSON: %v", err)
+					}
+					if got.IdentityRoute != string(route) || got.Roles["writer"] != string(route) || got.Roles["reader"] != wantReader || len(got.Roles) != 2 {
+						t.Errorf("identity_route %q and roles %v; want %s, and the writer on it and the reader on %s", got.IdentityRoute, got.Roles, route, wantReader)
+					}
+					if got.ConfigPath != dir.InstancePath("atlas") || got.Status != config.InstanceRunning {
+						t.Errorf("config_path is not the instance's directory, or the status %q is not running", got.Status)
+					}
+					return
+				}
+				h := out.String()
+				if !strings.Contains(h, fmt.Sprintf("  identity:    writer %s, reader %s\n", route, wantReader)) {
+					t.Errorf("the human result does not name the routes:\n%s", printable(h))
+				}
+				reader := strings.Contains(h, fmt.Sprintf(msgResultReader+"\n", "atlas", "atlas"))
+				keyFile := strings.Contains(h, msgResultKeyFile+"\n")
+				if reader != (route == config.RouteCertificate) || keyFile != (route == config.RouteGoogleMadeKey) {
+					t.Errorf("the reader's line %t and the key file's %t on the %s route", reader, keyFile, route)
+				}
+			})
 		}
 	}
-	if want := "--credentials is required: since ADR 0023 M2.7 the commands that write to an instance's cluster read and write it " +
-		"as the service account whose key --credentials names, never as Application Default Credentials"; msgCredentialsRequired != want {
-		t.Errorf("the refusal is %q; want %q", msgCredentialsRequired, want)
-	}
+	t.Run("a record at deleting refuses the ensure", func(t *testing.T) {
+		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+		fed := kubetest.NewFederation(t)
+		useCertificateSeams(t, fed)
+		mark := &markAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "atlas"}
+		prov := registerProvider(t, mark)
+		pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
+		env, _, errb := installEnvAt(dir, output.ModeJSON, nil)
+		cmd := &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
+		_ = cmd.Run(t.Context(), env, nil)
+		if len(mark.ensured) != 0 {
+			t.Errorf("the registry was ensured %d times on a record at deleting; want none", len(mark.ensured))
+		}
+		if !strings.Contains(errb.String(), "Warning: the instance's image registry could not be created: ") {
+			t.Errorf("no warning of the refused ensure:\n%s", printable(errb.String()))
+		}
+	})
+}
 
-	// Each layer refuses on its own: the inputs, with no prompt when nobody
-	// is there to answer, and the read of the key file.
-	var quiet bytes.Buffer
-	c := &installCommand{name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50}
-	if err := c.resolveInputs(false, newPrompter(strings.NewReader(""), &quiet)); err == nil || err.Error() != msgCredentialsRequired || quiet.Len() != 0 {
-		t.Errorf("non-interactive inputs with no --credentials: err = %v, prompted %q", err, quiet.String())
-	}
-	if key, err := readCredentials(""); key != nil || err == nil || err.Error() != msgCredentialsRequired {
-		t.Errorf("readCredentials(\"\") = %q, %v; want the refusal", key, err)
-	}
+// markAtCreate is a fakeProvider whose CreateCluster first marks the
+// instance's record on disk deleting, as a release would.
+type markAtCreate struct {
+	*fakeProvider
+	dir  config.Dir
+	name string
+}
 
-	// A --credentials that names a file holding no key the writer could open
-	// (S-F1): empty, /dev/null, only white space, or not a service-account
-	// key farcast uses. Planck read an empty key as Application Default
-	// Credentials before ADR 0024 M3b.4, and refuses one since; without this
-	// an install would record an instance every writing command refuses.
-	// Each is a usage error before the provider is opened, with nothing
-	// recorded and no cluster created, and none echoes the file; the last two
-	// name the key a --credentials file must hold (T-6, ADR 0024 M3b.10 fix
-	// round 1).
-	const credentialsShape = "; it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, " +
-		"with its RSA private key, Google's token endpoint and Google's universe"
-	dir := t.TempDir()
-	keyFile := func(name, body string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
+func (p *markAtCreate) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
+	if meta, err := p.dir.LoadInstanceMetadata(p.name); err == nil {
+		meta.Status = config.InstanceDeleting
+		_ = p.dir.SaveInstanceMetadata(p.name, meta)
 	}
-	for _, row := range []struct {
-		name, path, want string
-	}{
-		{"a zero-byte file", keyFile("empty.json", ""), msgCredentialsEmpty},
-		{"/dev/null", os.DevNull, msgCredentialsEmpty},
-		{"white space", keyFile("blank.json", "  \n\t\n"), msgCredentialsEmpty},
-		{"not a service-account key", keyFile("user.json", `{"type":"authorized_user","client_id":"c","refresh_token":"planted-refresh-token"}`),
-			"--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-				"the stored service-account key is not a service-account key farcast uses (type)" + credentialsShape},
-		{"no private key", keyFile("nokey.json", `{"type":"service_account","client_email":"installer@proj-1.iam.gserviceaccount.com"}`),
-			"--credentials does not hold a key the instance's writer could open, so nothing was created: " +
-				"the stored service-account key is not a service-account key farcast uses (private_key)" + credentialsShape},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	return p.fakeProvider.CreateCluster(ctx, spec)
+}
+
+// T-C12: every flag rule of §3.1's steps 0a to 0e, and the resume's and
+// fallback 3's, is a usage error, exit 2, in its words, with nothing drawn,
+// written or sent: a positional argument; the mode flags that do not go
+// together; --google-made-key under --yes, with --output json and with no
+// terminal; a run with no mode flag and no terminal (C2); the values a
+// pending install keeps, with --coordinates and --abandon (C5), and with a
+// re-show; an unknown provider and a project out of shape; and, on a
+// pending install, --google-made-key on the certificate route, a fallback-3
+// resume before verified without it, and one at verified with it. Through
+// the router, --credentials is an unknown flag.
+func TestInstallFlagRules(t *testing.T) {
+	type row struct {
+		name        string
+		cmd         installCommand
+		args        []string
+		mode        output.Mode
+		interactive bool
+		pending     config.Route // a pending install of x on this route, "" for none
+		state       config.PendingState
+		want        string
+	}
+	conflict := func(a, b string) string { return fmt.Sprintf(msgFlagsConflict, a, b) }
+	keeps := func(f, mode string) string { return fmt.Sprintf(msgResumeKeepsValues, f, mode) }
+	rows := []row{
+		{name: "a positional argument", cmd: installCommand{name: "x", coordinates: "1", assumeYes: true}, args: []string{"x"},
+			want: `install takes no positional arguments; got "x"`},
+		{name: "abandon and setup-only", cmd: installCommand{name: "x", abandon: true, setupOnly: true}, want: conflict("abandon", "setup-only")},
+		{name: "abandon and coordinates", cmd: installCommand{name: "x", abandon: true, coordinates: "1"}, want: conflict("coordinates", "abandon")},
+		{name: "abandon and google-made-key", cmd: installCommand{name: "x", abandon: true, googleMadeKey: "k"}, want: conflict("abandon", "google-made-key")},
+		{name: "coordinates and setup-only", cmd: installCommand{name: "x", coordinates: "1", setupOnly: true}, want: conflict("coordinates", "setup-only")},
+		{name: "an empty coordinates and setup-only", cmd: installCommand{name: "x", coordinatesGiven: true, setupOnly: true}, want: conflict("coordinates", "setup-only")},
+		{name: "setup-only and yes", cmd: installCommand{name: "x", setupOnly: true, assumeYes: true}, want: conflict("setup-only", "yes")},
+		{name: "setup-only and google-made-key", cmd: installCommand{name: "x", setupOnly: true, googleMadeKey: "k"}, interactive: true,
+			want: conflict("setup-only", "google-made-key")},
+		{name: "google-made-key under yes", cmd: installCommand{name: "x", googleMadeKey: "k", assumeYes: true}, interactive: true, want: msgGoogleMadeKeyNeverYes},
+		{name: "google-made-key in json", cmd: installCommand{name: "x", googleMadeKey: "k"}, mode: output.ModeJSON, want: msgGoogleMadeKeyNeedsTerminal},
+		{name: "google-made-key with no terminal", cmd: installCommand{name: "x", googleMadeKey: "k"}, want: msgGoogleMadeKeyNeedsTerminal},
+		{name: "no mode and no terminal", cmd: installCommand{name: "x", project: m3b14cProject, costLimit: 10}, want: msgInstallNeedsTerminal},
+		{name: "no mode in json", cmd: installCommand{name: "x", assumeYes: true}, mode: output.ModeJSON, want: msgInstallNeedsTerminal},
+		{name: "coordinates and project", cmd: installCommand{name: "x", coordinates: "1", project: m3b14cProject}, want: keeps("project", "coordinates")},
+		{name: "coordinates and region", cmd: installCommand{name: "x", coordinates: "1", region: "us-east1"}, want: keeps("region", "coordinates")},
+		{name: "coordinates and provider", cmd: installCommand{name: "x", coordinates: "1", provider: "gke"}, want: keeps("provider", "coordinates")},
+		{name: "coordinates and cost-limit", cmd: installCommand{name: "x", coordinates: "1", costLimit: 10}, want: keeps("cost-limit", "coordinates")},
+		{name: "abandon and cost-limit", cmd: installCommand{name: "x", abandon: true, assumeYes: true, costLimit: 10}, want: keeps("cost-limit", "abandon")},
+		{name: "a re-show and project", cmd: installCommand{name: "x", setupOnly: true, project: m3b14cProject},
+			pending: config.RouteCertificate, state: config.PendingSetupShown, want: keeps("project", "setup-only")},
+		{name: "an unknown provider", cmd: installCommand{name: "x", setupOnly: true, provider: "nowhere", project: m3b14cProject, costLimit: 10},
+			want: fmt.Sprintf(msgUnknownProvider, "nowhere")},
+		{name: "a project out of shape", cmd: installCommand{name: "x", setupOnly: true, project: "Proj_1", costLimit: 10},
+			want: "--project " + config.CheckProjectID("Proj_1").Error()},
+		{name: "google-made-key on the certificate route", cmd: installCommand{name: "x", coordinates: "1", googleMadeKey: "k"}, interactive: true,
+			pending: config.RouteCertificate, state: config.PendingSetupShown, want: fmt.Sprintf(msgGoogleMadeKeyWrongRoute, "x", "x")},
+		{name: "a fallback-3 resume without its key", cmd: installCommand{name: "x", coordinates: "1", assumeYes: true},
+			pending: config.RouteGoogleMadeKey, state: config.PendingSetupShown, want: fmt.Sprintf(msgGoogleMadeKeyFlagNeeded, "x")},
+		{name: "a fallback-3 resume at verified with a key", cmd: installCommand{name: "x", coordinates: testProjectNumber, googleMadeKey: "k"}, interactive: true,
+			pending: config.RouteGoogleMadeKey, state: config.PendingVerified, want: fmt.Sprintf(msgGoogleMadeKeyHeld, "x")},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			made := countEnrols(t)
+			setInteractive(t, r.interactive)
 			f := &fakeProvider{}
-			opened := 0
-			prov := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
-			planck.Register(prov, func(planck.Config) (planck.Provider, error) { opened++; return f, nil })
-			for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
-				env, out, errb, cfg := newInstallEnv(t, mode)
-				cmd := &installCommand{credentials: row.path, name: "prod", provider: prov, project: "proj-1", costLimit: 50, assumeYes: true}
-				err := cmd.Run(context.Background(), env, nil)
-				if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != row.want {
-					t.Errorf("mode %v: err = %v; want the usage error %q", mode, err, row.want)
-				}
-				if exists, _ := cfg.InstanceExists("prod"); exists || f.created != nil || opened != 0 {
-					t.Errorf("mode %v: recorded %v, created %+v, opened the provider %d times", mode, exists, f.created, opened)
-				}
-				if strings.Contains(out.String()+errb.String()+err.Error(), "planted-refresh-token") {
-					t.Errorf("mode %v: the refusal echoes the file", mode)
-				}
+			prov := registerFake(t, f)
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			if err := dir.Ensure(); err != nil {
+				stepFailed(t, "dir.Ensure", err)
 			}
-			if key, err := readCredentials(row.path); key != nil || err == nil || err.Error() != row.want {
-				t.Errorf("readCredentials(%s) = %q, %v; want %q", row.name, key, err, row.want)
+			if r.pending != "" {
+				m3b14cPending(t, dir, "x", prov, r.pending, r.state, nil)
 			}
+			before := treeOf(t, dir.Path())
+			env, out, errb := installEnvAt(dir, r.mode, nil)
+			cmd := r.cmd
+			if cmd.provider == "" && r.pending == "" && cmd.setupOnly {
+				cmd.provider = prov
+			}
+			err := cmd.Run(t.Context(), env, r.args)
+			if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != r.want || exitCodeOf(err) != 2 {
+				t.Errorf("%s (exit %d); want the usage error %q", m3b9dSaid(err), exitCodeOf(err), printable(r.want))
+			}
+			if out.Len() != 0 || made() != 0 || f.created != nil {
+				t.Errorf("printed %d bytes, made %d keys, created %t; want nothing", out.Len(), made(), f.created != nil)
+			}
+			if strings.Contains(errb.String(), "Paste") {
+				t.Errorf("asked for the line:\n%s", printable(errb.String()))
+			}
+			sameTree(t, "a refused install", before, treeOf(t, dir.Path()))
 		})
 	}
-	if want := "--credentials names an empty file: since ADR 0023 M2.7 the commands that write to an instance's cluster read and write it " +
-		"as the service account whose key --credentials names, never as Application Default Credentials"; msgCredentialsEmpty != want {
-		t.Errorf("the empty-file refusal is %q; want %q", msgCredentialsEmpty, want)
-	}
-
-	// At the prompt: a blank answer is refused, never read as ADC.
-	for _, answer := range []string{"\n", "   \n"} {
-		var errb bytes.Buffer
-		c := &installCommand{name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50}
-		err := c.resolveInputs(true, newPrompter(strings.NewReader(answer), &errb))
-		if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != msgCredentialsRequired {
-			t.Errorf("answer %q: err = %v; want the usage error %q", answer, err, msgCredentialsRequired)
+	t.Run("credentials is an unknown flag", func(t *testing.T) {
+		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+		_, errOut, code := farcastIn(t, dir, "install", "--name", "x", "--credentials", "key.json", "--yes")
+		if code != 2 || !strings.Contains(errOut, "flag provided but not defined: -credentials") {
+			t.Errorf("--credentials: exit %d, stderr %q; want the flag package's unknown flag, exit 2", code, printable(errOut))
 		}
-		if got := errb.String(); got != "Path to service-account key JSON: " {
-			t.Errorf("answer %q: the prompt was %q", answer, got)
-		}
-	}
-	// A path given at the prompt is taken.
-	c = &installCommand{name: "prod", provider: prov, project: "proj-1", region: "us-central1", costLimit: 50}
-	if err := c.resolveInputs(true, newPrompter(strings.NewReader("/keys/installer.json\n"), &bytes.Buffer{})); err != nil || c.credentials != "/keys/installer.json" {
-		t.Errorf("a path at the prompt: err = %v, credentials = %q", err, c.credentials)
-	}
+	})
+}
 
-	usage := (&installCommand{}).Usage()
-	if !strings.Contains(usage, "--credentials <path>   Path to a service-account key JSON (required)") || strings.Contains(usage, "ADC") {
-		t.Errorf("install's usage does not say --credentials is required, or still offers ADC:\n%s", usage)
+// The router smoke (§5.2): 'install --name x --abandon --yes' through the
+// router reaches runAbandon, which says there is no pending install, exit
+// 1, and nothing is made.
+func TestInstallAbandonThroughTheRouter(t *testing.T) {
+	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+	_, errOut, code := farcastIn(t, dir, "install", "--name", "x", "--abandon", "--yes")
+	if code != 1 || !strings.Contains(errOut, fmt.Sprintf(msgAbandonNoPending, "x")) {
+		t.Errorf("exit %d, stderr %q; want runAbandon's refusal of no pending install, exit 1", code, printable(errOut))
 	}
 }
 
-// Fix round 9, P4 (the dimension sweep): install's credentials step refuses
-// each key the instance's writer could never open under --region alone (no
-// --yes, no terminal) and under --yes alone (the default region), in human
-// output and under -o json, each run's Run called directly from an empty
-// working directory: a zero-byte file, /dev/null, white space, a file that
-// is no service-account key, one with no private key, one whose token
-// endpoint is not Google's, and a directory where the file should be, each
-// in its words, the first six a usage error, exit 2, the last the read's
-// error, exit 1; planck is never opened and nothing is recorded. At the
-// prompt under --yes, a blank answer is refused in msgCredentialsRequired's
-// words after the prompt; and the prompt is all that was said when its
-// answer is read.
-func TestInstallChecksItsCredentialsInEveryFlag(t *testing.T) {
-	const shape = "; it must be a JSON key of a service account named <id>@<project>.iam.gserviceaccount.com, " +
-		"with its RSA private key, Google's token endpoint and Google's universe"
-	const unusable = "--credentials does not hold a key the instance's writer could open, so nothing was created: "
-	write := func(t *testing.T, name, body string) string {
-		t.Helper()
-		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
-			t.Fatal("the key file could not be written")
-		}
-		return name
+// T-C16: a verification that fails, the writer's provider not added at
+// Google (its exchange refused) and the settle clock ending at once, is
+// msgNotVerified with its kind, kube's through the wrap, naming the resume;
+// nothing is created and the entry stays at coordinates_received. Once the
+// provider is added, the same resume finishes.
+func TestInstallVerificationFailureKeepsThePending(t *testing.T) {
+	endSettle(t)
+	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+	fed := kubetest.NewFederation(t)
+	useCertificateSeams(t, fed)
+	f := &fakeProvider{}
+	prov := registerProvider(t, f)
+	e := m3b14cPending(t, dir, "atlas", prov, config.RouteCertificate, config.PendingSetupShown, nil)
+	fed.AddProvider(testProjectNumber, e.p.Draw.Pool, e.p.Draw.ReaderProvider, e.ids[0].AnchorDER(), e.ids[0].ID().Hex())
+	fed.Bind(e.ids[0].ID().Hex(), e.readerEmail)
+	fed.Bind(e.ids[1].ID().Hex(), e.writerEmail)
+	fed.GrantPoolViewer(e.readerEmail)
+
+	env, _, errb := installEnvAt(dir, output.ModeHuman, nil)
+	cmd := &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
+	err := cmd.Run(t.Context(), env, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), `instance "atlas"'s setup did not verify: enrolment verification: the writer's exchange failed: `) ||
+		!strings.HasSuffix(err.Error(), "; nothing was created: correct the setup (paste the block again, or finish the console steps), then "+
+			fmt.Sprintf(installResumes, "atlas", "atlas")) {
+		t.Fatalf("err = %s; want msgNotVerified for the writer's exchange", m3b9dSaid(err))
 	}
-	for _, row := range []struct {
-		name string
-		path func(t *testing.T) string
-		want string
-		code int
-	}{
-		{"a zero-byte file", func(t *testing.T) string { return write(t, "empty.json", "") }, msgCredentialsEmpty, 2},
-		{"/dev/null", func(*testing.T) string { return os.DevNull }, msgCredentialsEmpty, 2},
-		{"white space", func(t *testing.T) string { return write(t, "blank.json", "  \n\t\n") }, msgCredentialsEmpty, 2},
-		{"not a service-account key", func(t *testing.T) string {
-			return write(t, "user.json", `{"type":"authorized_user","client_id":"c","refresh_token":"r"}`)
-		}, unusable + "the stored service-account key is not a service-account key farcast uses (type)" + shape, 2},
-		{"no private key", func(t *testing.T) string {
-			return write(t, "nokey.json", `{"type":"service_account","client_email":"installer@proj-1.iam.gserviceaccount.com"}`)
-		}, unusable + "the stored service-account key is not a service-account key farcast uses (private_key)" + shape, 2},
-		{"another token endpoint", func(t *testing.T) string {
-			return m3b10bInstallKey(t, func(k map[string]string) { k["token_uri"] = "https://oauth2.example.com/token" })
-		}, unusable + "kube: the token source has no usable token endpoint; nothing was sent" + shape, 2},
-		{"a directory", func(t *testing.T) string {
-			if err := os.Mkdir("keydir", 0o700); err != nil {
-				t.Fatal("the directory could not be made")
-			}
-			return "keydir"
-		}, "read credentials file: read keydir: is a directory", 1},
-	} {
-		for _, cell := range []string{"--region", "--yes"} {
-			for _, mode := range []output.Mode{output.ModeHuman, output.ModeJSON} {
-				t.Run(fmt.Sprintf("%s; %s; %v", row.name, cell, mode), func(t *testing.T) {
-					t.Chdir(t.TempDir())
-					f := &fakeProvider{}
-					prov, opened := countedProvider(t, f)
-					env, out, errb, dir := newInstallEnv(t, mode)
-					cmd := &installCommand{credentials: row.path(t), name: "prod", provider: prov, project: "proj-1", costLimit: 50}
-					if cell == "--region" {
-						cmd.region = "us-central1"
-					} else {
-						cmd.assumeYes = true
-					}
-					err := cmd.Run(t.Context(), env, nil)
-					if err == nil || err.Error() != row.want || exitCodeOf(err) != row.code {
-						t.Errorf("%s (exit %d); want %q (exit %d)", m3b9dSaid(err), exitCodeOf(err), printable(row.want), row.code)
-					}
-					if out.Len() != 0 || errb.Len() != 0 {
-						t.Errorf("printed %q and %q", printable(out.String()), printable(errb.String()))
-					}
-					if n := opened.Load(); n != 0 || f.created != nil {
-						t.Errorf("planck was opened %d times, a cluster created %t", n, f.created != nil)
-					}
-					if exists, _ := dir.InstanceExists("prod"); exists {
-						t.Error("an instance was recorded")
-					}
-				})
-			}
-		}
+	if !errors.Is(err, kube.ErrTokenRefused) || kindOf(classified(err)) == output.KindInternal {
+		t.Errorf("the refusal's kind is %s; want kube's through the wrap", kindOf(classified(err)))
 	}
-	t.Run("a blank answer at the prompt; --yes", func(t *testing.T) {
-		var errb bytes.Buffer
-		c := &installCommand{name: "prod", provider: "gke", project: "proj-1", region: "us-central1", costLimit: 50, assumeYes: true}
-		err := c.resolveInputs(true, newPrompter(strings.NewReader("\n"), &errb))
-		if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != msgCredentialsRequired {
-			t.Errorf("err = %s; want the usage error %q", m3b9dSaid(err), msgCredentialsRequired)
-		}
-		if got := errb.String(); got != "Path to service-account key JSON: " {
-			t.Errorf("the prompt was %q", got)
-		}
-	})
-	t.Run("the prompt before its answer is read", func(t *testing.T) {
-		var errb bytes.Buffer
-		answers := newM3b10cAnswers("\n")
-		said := ""
-		answers.at = func() { said = errb.String() }
-		c := &installCommand{name: "prod", provider: "gke", project: "proj-1", region: "us-central1", costLimit: 50}
-		if err := c.resolveInputs(true, newPrompter(answers, &errb)); err == nil || err.Error() != msgCredentialsRequired {
-			t.Errorf("err = %s; want %q", m3b9dSaid(err), msgCredentialsRequired)
-		}
-		if said != "Path to service-account key JSON: " {
-			t.Errorf("said %q at the read of the answer; want the prompt", said)
-		}
-	})
+	quotesNoneOf(t, "the refusal", err.Error()+errb.String(), m3b14cValues(e))
+	if f.created != nil {
+		t.Error("a cluster was created")
+	}
+	if exists, _ := dir.InstanceExists("atlas"); exists {
+		t.Error("an instance was recorded")
+	}
+	p, lerr := dir.LoadPending("atlas")
+	if lerr != nil || p.State != config.PendingCoordinatesReceived {
+		t.Fatal("the pending install is not at coordinates_received")
+	}
+
+	fed.AddProvider(testProjectNumber, e.p.Draw.Pool, e.p.Draw.WriterProvider, e.ids[1].AnchorDER(), e.ids[1].ID().Hex())
+	env, _, _ = installEnvAt(dir, output.ModeHuman, nil)
+	cmd = &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
+	if err := cmd.Run(t.Context(), env, nil); err != nil {
+		t.Fatalf("the resume once the provider is added: %s", m3b9dSaid(err))
+	}
+	if f.created == nil {
+		t.Error("no cluster once the resume finished")
+	}
+	pendingGone(t, dir, "atlas")
 }

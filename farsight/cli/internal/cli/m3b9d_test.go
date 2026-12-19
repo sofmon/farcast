@@ -1643,10 +1643,11 @@ const planckScanDir = "farsight/cli/"
 // decision 9 and departure 8). Each must still do so: an entry whose file
 // no longer does is stale, and the scan says so. release.go's went at
 // M3b.10, whose release opens planck through its provider seam with the
-// writer's token source.
-var planckOpenAllowed = map[string]string{
-	"farsight/cli/internal/cli/install.go": "until M3b.14, whose install takes the certificate route: it opens planck with the operator's --credentials key",
-}
+// writer's token source, and install.go's at M3b.14, whose install opens
+// planck with the reader's tokens before the cost question, and on fallback
+// 3 with the Google-made key's, and with the writer's after it. It is
+// empty: no shipped file hands planck a key.
+var planckOpenAllowed = map[string]string{}
 
 // configImportNames is the names file imports the package at importPath
 // under (its own name, the path's last element, when it is not renamed),
@@ -1833,12 +1834,11 @@ func planckScanFiles(root string) ([]string, error) {
 // name planck is imported as, to a planck.Config literal with Tokens: and
 // no Credentials:; a config it cannot see, a planck.Config literal with a
 // key anywhere, and a reference to planck.Open that is not a direct call
-// fail. One file is allowed, until its step (planckOpenAllowed): install.go
-// until M3b.14 (release.go's entry went at M3b.10, whose release opens
-// planck through its provider seam); it must still break the rule, so the
-// entry goes when its step lands. The scan must parse at least 100 files,
-// among them fatline.go's call, which keeps the rule: release calls its
-// opener, not planck.Open.
+// fail. No file is allowed any more (planckOpenAllowed): release.go's entry
+// went at M3b.10, whose release opens planck through its provider seam, and
+// install.go's at M3b.14, whose every planck.Open hands planck a token
+// source. The scan must parse at least 100 files, among them fatline.go's
+// call, which keeps the rule: release calls its opener, not planck.Open.
 func TestEveryPlanckOpenHandsATokenSource(t *testing.T) {
 	root := ambientScanRoot(t)
 	files, err := planckScanFiles(root)

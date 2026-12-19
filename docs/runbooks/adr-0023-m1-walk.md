@@ -13,7 +13,7 @@
 **W0–W7 are billable.** Expect about 2–3 hours of one Autopilot instance. The standing floor is about USD 0.106/hour ([phase-5-session-a.md](phase-5-session-a.md)), plus cents for the carrier's traffic, the registry and the bucket: under USD 1 in all. **Do not start W1 until the operator has approved this spend for this session.** Approval does not carry over from another walk. Present the cost, the duration and the teardown (W7), and wait for a yes.
 
 Throughout:
-- The operator's own gcloud configuration only, never a work one. `--credentials <service-account-key.json>` on every `farcast` command that takes it. No Application Default Credentials.
+- The operator's own gcloud configuration only, never a work one. `--credentials <service-account-key.json>` on every `farcast` command that takes it. No Application Default Credentials. *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: no `farcast` command takes `--credentials` now: `install`'s is refused by the flag parser, exit 2. A re-walk installs from the paste, with no service-account key on the machine.)*
 - Never paste raw output of a live command anywhere: not into the transcript, an issue or the repository, and no screenshots. Record only what each step says to record, with `$INSTANCE` and placeholders: never a project id, bucket name, address, account email, home-directory path or time of day.
 - Never print a token. Never run `gcloud auth print-access-token`, even with its output redirected: zsh's MULTIOS still sends it to the pipe.
 - `KUBECONFIG` is the instance's own kubeconfig in every shell that runs `kubectl` or `farcast`. The operator's default kubeconfig can hold other clusters.
@@ -126,7 +126,7 @@ farcast install --name "$INSTANCE" --cost-limit 100 --region us-central1 --crede
 ```
 *Expect* the install to finish as on the Phase 5 walk. Nothing here touches FarCast's own images.
 
-*(2026-11-14: without a terminal, as an agent runs it, the command as written stops twice: first at a prompt for the GCP project ID, then at install's own confirmation. Add `--project <the project id>`, taken from the FarCast gcloud configuration and not printed, and `--yes`, which answers only the spend the operator approved before W1.)*
+*(2026-11-14: without a terminal, as an agent runs it, the command as written stops twice: first at a prompt for the GCP project ID, then at install's own confirmation. Add `--project <the project id>`, taken from the FarCast gcloud configuration and not printed, and `--yes`, which answers only the spend the operator approved before W1.)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: the W1 command no longer runs as written: the flag parser refuses `--credentials`, exit 2, and with no terminal a fresh `install` runs only under `--setup-only`. A re-walk shows the setup with `--setup-only`, has a project Owner paste its block into Cloud Shell, and resumes with `--coordinates`, the line quoted, and `--yes`.)*
 
 ## W2. `farcast connect`
 

@@ -368,12 +368,16 @@ func (b *worldBuilder) raiseAlerts() {
 //     document's time), anchor_expired, critical, for an anchor that has
 //     ended, and anchor_expiring, a warning, for one within 45 days of its
 //     end, the role as the id's discriminator;
+//   - fallback_route, a warning, the writer its discriminator, for a record
+//     whose writer is on google_made_key and whose identity names the
+//     drawn writer account (ADR 0024 M3b.14, the operator's F9 and H3):
+//     only 'farcast install --google-made-key' writes one, a fallback chosen
+//     beside a certificate route FarCast did not see closed. A record that
+//     names the route alone (an M2-shape record, the rehearsal's) raises
+//     none;
 //   - unknown_provider, critical, when the identity section read the pool's
 //     providers and counted one this machine does not know: until 'device
 //     add', a single-device instance has none that is legitimate.
-//
-// No alert names a role on a fallback route: fallback_route is reserved,
-// raised from M3b.14 (the operator's F9).
 func (b *worldBuilder) identityAlerts() {
 	if recordNamed(b.meta, b.in.Name) != nil {
 		return
@@ -388,6 +392,10 @@ func (b *worldBuilder) identityAlerts() {
 			b.alert("anchor_expiring", severityWarning, instance, a.Role,
 				fmt.Sprintf("This machine's %s anchor ends in %s", a.Role, plural(a.Days, "day", "days")))
 		}
+	}
+	if routeOf(b.meta, config.RoleWriter) == config.RouteGoogleMadeKey && b.meta.Identity.WriterAccount != "" {
+		b.alert("fallback_route", severityWarning, instance, config.RoleWriter,
+			"This instance's writer is a key Google made, which does not expire until it is deleted")
 	}
 	if b.identityRead() && b.in.Identity.Unknown > 0 {
 		b.alert("unknown_provider", severityCritical, instance, "",

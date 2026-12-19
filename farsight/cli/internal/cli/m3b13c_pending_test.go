@@ -26,9 +26,9 @@ import (
 // router's words, and quotes nothing it holds. T9 (G4): a record whose
 // install's hand-off did not finish is refused before anything is opened,
 // read or sent; a device add's record, and any state that is not an
-// install's hand-off, is not. Every pending entry here is a fixture's: no
-// product code writes one before M3b.14. Failures name counts and fields,
-// never a planted value.
+// install's hand-off, is not. Every pending entry here is a fixture's,
+// written as M3b.13 wrote them, before M3b.14's install wrote any. Failures
+// name counts and fields, never a planted value.
 
 // m3b13cPlanted are a pending entry's values no output may name: its
 // project and two of its drawn IDs.
@@ -168,18 +168,19 @@ func m3b13cRefused(t *testing.T, mode output.Mode, stdout, stderr string, code i
 // pending entry of the name, a name 'farcast install' would refuse, or a
 // pending/ that is a symbolic link; and with one, the clause its kind gives
 // in the router's words, resume and abandon by the command that owns them,
-// "from M3b.14" or "from M3b.16": a pending install, a pending device add,
-// and, for an entry that cannot be read (a pending.yaml that does not
-// parse, or a FIFO, answered within 10 seconds), that 'farcast instances'
-// lists it. An instance directory with no record beside a pending install
-// is refused in the load's words with the clause, not_found; a record that
-// does not parse beside one gets no clause. Through the router, in human
-// and JSON output; the entry's planted project and drawn IDs, and the
-// configuration directory's path, appear nowhere, and nothing is changed.
+// install's as built and device add's "from M3b.16": a pending install, a
+// pending device add, and, for an entry that cannot be read (a pending.yaml
+// that does not parse, or a FIFO, answered within 10 seconds), that
+// 'farcast instances' lists it. An instance directory with no record beside
+// a pending install is refused in the load's words with the clause,
+// not_found; a record that does not parse beside one gets no clause.
+// Through the router, in human and JSON output; the entry's planted project
+// and drawn IDs, and the configuration directory's path, appear nowhere,
+// and nothing is changed.
 func TestReleaseNamesAPendingEntry(t *testing.T) {
 	install := func(name string) string {
 		return fmt.Sprintf("a pending install of it is on this machine: 'farcast install --name %s --coordinates <line>' resumes it "+
-			"and 'farcast install --name %s --abandon' removes it, from M3b.14", name, name)
+			"and 'farcast install --name %s --abandon' removes it", name, name)
 	}
 	deviceAdd := func(name string) string {
 		return fmt.Sprintf("a pending device add of it is on this machine: 'farcast device add %s' resumes it "+
@@ -335,9 +336,13 @@ func m3b13cKeysPending(t *testing.T, dir config.Dir) {
 func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
 	const handOffInstall = `instance "atlas"'s record has a pending install beside it, so its hand-off did not finish; release deleted nothing, ` +
 		`and cluster "farcast-atlas", if the install created it, was not deleted: 'farcast install --name atlas --coordinates <line>' resumes the install, ` +
-		`from M3b.14, and 'farcast release atlas' then releases it`
+		`and 'farcast release atlas' then releases it`
+	// T-D2 (ADR 0024 M3b.14): the unreadable entry's refusal names the
+	// resume that finishes a hand-off whose entry holds no pending.yaml.
 	const handOffUnreadable = `instance "atlas"'s record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off ` +
-		`did not finish; release deleted nothing, and cluster "farcast-atlas", if an install created it, was not deleted`
+		`did not finish; release deleted nothing, and cluster "farcast-atlas", if an install created it, was not deleted: ` +
+		`where the entry holds no pending.yaml, 'farcast install --name atlas --coordinates <line>' finishes the hand-off, ` +
+		`and 'farcast release atlas' then releases it`
 	const writerStat = `instance "atlas"'s writer on the certificate route was not opened at `
 	provisioning := func(r *m3b13bRig) {
 		r.edit(func(m *config.InstanceMetadata) { m.Status = config.InstanceProvisioning })

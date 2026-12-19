@@ -217,11 +217,12 @@ In a terminal it asks first, and opens the instance's writer only after the
 yes. --yes is refused. --plan prints the delete and reads nothing; --confirm
 <digest> does exactly that plan, asking nothing. The read and the delete run
 in-process as the instance's writer, on the route its record names: on
-fallback 3 the installer's key in credentials.yaml (the key 'farcast install
---credentials' stored); on the certificate route this machine's writer
-certificate, an mTLS exchange at Google's STS and then generateAccessToken
-as the writer's account. The writer opens only after consent, and opening
-it on the certificate route may renew its leaf on this machine.`)
+fallback 3 the installer's key in credentials.yaml (the Google-made key
+'farcast install --google-made-key' stored); on the certificate route this
+machine's writer certificate, an mTLS exchange at Google's STS and then
+generateAccessToken as the writer's account. The writer opens only after
+consent, and opening it on the certificate route may renew its leaf on this
+machine.`)
 	}
 	return strings.TrimSpace(`
 Usage: farcast git-credential set <instance> --name <secret> --username <user> --token-file <path|-> [--plan | --confirm <digest>]
@@ -260,11 +261,11 @@ git-credential), or none at all. The read and the apply are two calls: a
 Secret another writer puts there between them is written over. The apply is
 a forced server-side apply, in-process as the instance's writer, on the
 route its record names: on fallback 3 the installer's key in
-credentials.yaml (the key 'farcast install --credentials' stored); on the
-certificate route this machine's writer certificate, an mTLS exchange at
-Google's STS and then generateAccessToken as the writer's account. The
-writer opens only after consent, and opening it on the certificate route may
-renew its leaf on this machine.`)
+credentials.yaml (the Google-made key 'farcast install --google-made-key'
+stored); on the certificate route this machine's writer certificate, an mTLS
+exchange at Google's STS and then generateAccessToken as the writer's
+account. The writer opens only after consent, and opening it on the
+certificate route may renew its leaf on this machine.`)
 }
 
 func (c *gitCredentialCommand) SetFlags(fs *flag.FlagSet) {

@@ -103,6 +103,10 @@ func TestM3b9eAnEnsureAnsweringAnotherRegistryIsRefusedBeforeItIsRecorded(t *tes
 		t.Run("toolchain --yes, "+a.name, func(t *testing.T) {
 			dir, meta := m3b9cRecord(t, config.RouteGoogleMadeKey)
 			fp := &fakeProvider{registry: a.reg}
+			// The record names the drawn node account, and every answer
+			// grants its pull to it (ADR 0024 M3b.14), so what an answer
+			// that is refused gets wrong is its location, name or prefix.
+			answersPullFor(fp, meta)
 			m := &fakeMirror{}
 			open := func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 			env, _, _ := testEnvBoth(dir, output.ModeJSON)

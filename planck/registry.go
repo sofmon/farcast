@@ -71,9 +71,10 @@ type RegistrySpec struct {
 	Cluster  ClusterRef        // the cluster whose nodes must be able to pull
 	Labels   map[string]string // optional cloud resource labels
 	// NodeServiceAccount is the email of the account the cluster's nodes run
-	// as, as ClusterSpec names it. When given, the pull grant names it, and
-	// the provider looks up nothing to find the nodes' identity. Empty keeps
-	// the provider's default node identity (ClusterSpec.NodeServiceAccount).
+	// as, as ClusterSpec names it: the instance's dedicated node account,
+	// required. The pull grant names it, and the provider looks up nothing
+	// to find the nodes' identity. Empty is refused, before anything is
+	// sent (ClusterSpec.NodeServiceAccount).
 	NodeServiceAccount string
 }
 
@@ -132,10 +133,12 @@ type GrantReader interface {
 	// ProjectNumber is the number of the provider's project, which the
 	// principals of its workload identities are named by, read on each call
 	// and never recorded. Since ADR 0024 M3b.11 farcast's plans no longer
-	// call it, and nothing in farcast does: the plans name principals by the
-	// number the instance's record holds, which on the certificate route
-	// every exchange's audience embeds [inf]. EnsureRegistry's pull grant
-	// reads the number inside the adapter, not through this method.
+	// call it: the plans name principals by the number the instance's record
+	// holds, which on the certificate route every exchange's audience embeds
+	// [inf]. Since M3b.14 its one caller in farcast is install on fallback 3,
+	// which reads it once as the Google-made key's writer and holds the
+	// setup line's number to it before it records the number. EnsureRegistry
+	// does not read it: the pull grant names the node account's email.
 	ProjectNumber(ctx context.Context) (int64, error)
 
 	// RegistryGrant reads the IAM policy of the registry ref names, as

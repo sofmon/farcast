@@ -503,15 +503,16 @@ func TestM3b9cToolchainWritesAsTheWriterAfterConsent(t *testing.T) {
 }
 
 // On the certificate route toolchain runs as the federated writer after its
-// consent (ADR 0024 M3b.9; shown in tests only, since no certificate-route
-// instance exists until M3b.14's install): until the question is answered
-// nothing of the writer is opened and nothing is sent to the federation;
-// after a terminal's yes, or under --yes, its keys are opened once, with
-// that consent, its leaf exchanged once at the writer's audience, and the
-// writer's account impersonated once, for Artifact Registry's scope alone
-// (cloud-platform, N9); the registry is ensured once, and each push carries
-// a token that impersonation issued. The reader is never exchanged,
-// credentials.yaml never read and the installer's key never opened.
+// consent (ADR 0024 M3b.9; shown here on a fixture's record, as it was
+// before M3b.14's install wrote certificate-route records): until the
+// question is answered nothing of the writer is opened and nothing is sent
+// to the federation; after a terminal's yes, or under --yes, its keys are
+// opened once, with that consent, its leaf exchanged once at the writer's
+// audience, and the writer's account impersonated once, for Artifact
+// Registry's scope alone (cloud-platform, N9); the registry is ensured
+// once, and each push carries a token that impersonation issued. The reader
+// is never exchanged, credentials.yaml never read and the installer's key
+// never opened.
 func TestM3b9cToolchainOnTheCertificateRouteIsTheFederatedWriter(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -882,6 +883,7 @@ func TestM3b9cToolchainRefusesAMovedRegistryBeforeTheFirstPush(t *testing.T) {
 			dir, meta := m3b9cRecord(t, config.RouteGoogleMadeKey)
 			moved := &planck.Registry{Ref: planck.RegistryRef{Name: "farcast-atlas", Location: "us-central1"}, Prefix: "us-central1-docker.pkg.dev/proj-moved/farcast-atlas"}
 			fp := &fakeProvider{registry: moved}
+			answersPullFor(fp, meta) // the record's node account's, so what moved is the prefix alone (ADR 0024 M3b.14)
 			pk := newM3b9cPlanck(t, fp, false)
 			m := &m3b9cMirror{fakeMirror: &fakeMirror{}}
 			flags := slices.Clone(m3b9cImages)

@@ -147,9 +147,10 @@ connect stopped before its carrier was recorded asks whether to go on; the
 instance's writer opens only once the answer is yes. --yes is the writer's
 consent, given up front. The writer deploys FatLine as the route the
 instance's record names: on fallback 3 the installer's key in
-credentials.yaml (the key 'farcast install --credentials' stored); on the
-certificate route this machine's writer certificate, an mTLS exchange at
-Google's STS and then generateAccessToken as the writer's account. A first
+credentials.yaml (the Google-made key 'farcast install --google-made-key'
+stored); on the certificate route this machine's writer certificate, an mTLS
+exchange at Google's STS and then generateAccessToken as the writer's
+account. A first
 connect and a resume also call Google: their plan reads the registry the
 record names as the instance's reader, once 'farcast reader grant' has
 verified it and granted it the registry, and otherwise looks nothing up
@@ -999,14 +1000,35 @@ func (c *connectCommand) confirmCost(env *Env, name string, f plan.CostFact) (bo
 // registrySpec describes the registry Planck should ensure. The cluster is named
 // because the pull grant lands on that cluster's node identity, and the labels
 // match install's cluster labels so one instance reads as one recognisable set
-// of resources in the cloud console and in a bill.
+// of resources in the cloud console and in a bill. The node account the pull
+// grant names is the record's (nodeAccountEmail, ADR 0024 M3b.14), or none
+// where the record names none: the cli does not refuse that, planck does
+// (R15), so an ensure of such a record is refused before anything is sent.
+// Every record farcast writes since M3b.14 names one.
 func registrySpec(meta *config.InstanceMetadata) planck.RegistrySpec {
 	return planck.RegistrySpec{
-		Name:     meta.Name,
-		Location: meta.Region,
-		Cluster:  planck.ClusterRef{Name: meta.Cluster, Location: meta.Region},
-		Labels:   instanceLabels(meta.Name),
+		Name:               meta.Name,
+		Location:           meta.Region,
+		Cluster:            planck.ClusterRef{Name: meta.Cluster, Location: meta.Region},
+		Labels:             instanceLabels(meta.Name),
+		NodeServiceAccount: nodeAccountEmail(meta),
 	}
+}
+
+// nodeAccountEmail is the email of the instance's dedicated node account
+// (ADR 0024, D4), the account its record's identity names, in its project:
+// "" when the record names none, and when the account's ID or the project
+// is refused by config.ServiceAccountEmail, which config.CheckedIdentity
+// makes unreachable for a record that loads [inf].
+func nodeAccountEmail(meta *config.InstanceMetadata) string {
+	if meta.Identity == nil || meta.Identity.NodeAccount == "" {
+		return ""
+	}
+	email, err := config.ServiceAccountEmail(meta.Identity.NodeAccount, meta.Project)
+	if err != nil {
+		return ""
+	}
+	return email
 }
 
 // registryRefFor identifies the instance's registry for teardown. It prefers the

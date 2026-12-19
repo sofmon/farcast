@@ -20,13 +20,14 @@ import (
 //	  <name>/             0700  one pending install or device add
 //	    pending.yaml      0600  the Pending record
 //	    identity/         0700  the device's keys, made by devicekey
+//	    credentials.yaml  0600  fallback 3's Google-made key, from verified
 //
 // It sits beside instances/, never in it, so a pending entry is no instance:
 // ListInstances never lists one, and no command that takes an instance can
 // open one by its name. Its keys move into the instance only at the hand-off
 // (AdoptPending), after their enrolment is verified: AdoptPending refuses an
-// entry that holds keys, or whose record puts a role on the certificate
-// route, until its state is PendingVerified.
+// entry that holds keys or a Google-made key, or whose record puts a role on
+// the certificate route, until its state is PendingVerified.
 const (
 	pendingSubdir  = "pending"
 	pendingFile    = "pending.yaml"
@@ -49,6 +50,8 @@ type PendingState string
 const (
 	// PendingKeysMade: the IDs are drawn and recorded, and the keys made, or
 	// about to be: the record is written before devicekey makes the keys.
+	// Fallback 3 makes no device keys: its entry holds no identity/, and
+	// its writer's key is Google's, staged at PendingVerified.
 	PendingKeysMade PendingState = "keys_made"
 	// PendingSetupShown: the certificates, the setup block and the guide
 	// were shown.
@@ -85,7 +88,9 @@ type PendingDraw struct {
 
 // Pending is one pending install's or device add's record, pending.yaml.
 //
-// Nothing secret lives here. The keys are in identity/ beside it.
+// Nothing secret is in pending.yaml. The device's keys are in identity/
+// beside it, and fallback 3's Google-made key in credentials.yaml beside it,
+// from PendingVerified (SavePendingCredentials, ADR 0024 M3b.14).
 type Pending struct {
 	Kind      PendingKind  `yaml:"kind"`
 	Name      string       `yaml:"name"`
@@ -195,15 +200,25 @@ func (d Dir) checkDir(path string, private bool) (present bool, err error) {
 	if err != nil {
 		return false, d.relPath(err)
 	}
-	switch {
-	case fi.Mode()&fs.ModeSymlink != 0:
-		return false, fmt.Errorf("%s is a symbolic link: %w", d.rel(path), ErrUnsafePath)
-	case !fi.IsDir():
-		return false, fmt.Errorf("%s is not a directory: %w", d.rel(path), ErrUnsafePath)
-	case private && fi.Mode().Perm()&0o077 != 0:
-		return false, fmt.Errorf("%s is mode %04o, which other accounts on this machine can reach: %w", d.rel(path), fi.Mode().Perm(), ErrUnsafePath)
+	if err := d.dirRefused(path, fi, private); err != nil {
+		return false, err
 	}
 	return true, nil
+}
+
+// dirRefused is checkDir's refusal of fi, path's Lstat: ErrUnsafePath for a
+// symbolic link, anything but a directory, and, when private, a directory
+// whose mode lets another account in; nil otherwise.
+func (d Dir) dirRefused(path string, fi fs.FileInfo, private bool) error {
+	switch {
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symbolic link: %w", d.rel(path), ErrUnsafePath)
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a directory: %w", d.rel(path), ErrUnsafePath)
+	case private && fi.Mode().Perm()&0o077 != 0:
+		return fmt.Errorf("%s is mode %04o, which other accounts on this machine can reach: %w", d.rel(path), fi.Mode().Perm(), ErrUnsafePath)
+	}
+	return nil
 }
 
 // checkFile refuses with ErrUnsafePath anything at path but a regular file,
@@ -218,6 +233,12 @@ func (d Dir) checkFile(path string) error {
 	if err != nil {
 		return d.relPath(err)
 	}
+	return d.fileRefused(path, fi)
+}
+
+// fileRefused is checkFile's refusal of fi, path's Lstat: ErrUnsafePath for
+// anything but a regular file; nil otherwise.
+func (d Dir) fileRefused(path string, fi fs.FileInfo) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is a symbolic link or not a file of its own: %w", d.rel(path), ErrUnsafePath)
 	}
@@ -384,13 +405,30 @@ func (d Dir) SavePending(name string, p *Pending) error {
 // ErrNoPending: the entry is there. Two stops leave one: a CreatePending
 // that stopped between its mkdir and its write, with no record beside it,
 // which an abandon removes; and a RemovePending that stopped inside its
-// removal, which unlinks the entry's files before the entry, beside the
-// record of a hand-off whose keys have moved, which ResumeAdoption finishes.
-func (d Dir) LoadPending(name string) (*Pending, error) {
+// removal, which removes the entry's identity/, then its credentials.yaml,
+// then pending.yaml, then the entry, beside the record of a hand-off whose
+// keys have moved, which ResumeAdoption finishes. Since that order (ADR 0024
+// M3b.14), no stop leaves keys or a Google-made key beside no pending.yaml.
+func (d Dir) LoadPending(name string) (*Pending, error) { return d.loadPending(name, true) }
+
+// LoadPendingToRemove is LoadPending for an abandon (ADR 0024 M3b.14, H7):
+// it reads pending.yaml, which holds nothing secret, whatever the mode of
+// pending/ and pending/<name>/, as PendingOnly and RemovePending accept a
+// widened mode, so an abandon prints the exact teardown of an entry whose
+// directories other accounts can reach before it removes them. It refuses
+// all else LoadPending refuses: a symbolic link or anything but a real
+// directory in place of pending/ or pending/<name>/, anything but a regular
+// file in place of pending.yaml, and a record that is not one farcast
+// writes or names another instance.
+func (d Dir) LoadPendingToRemove(name string) (*Pending, error) { return d.loadPending(name, false) }
+
+// loadPending is LoadPending's body, pending/ and pending/<name>/ checked
+// private as given (checkDir).
+func (d Dir) loadPending(name string, private bool) (*Pending, error) {
 	if err := ValidateInstanceName(name); err != nil {
 		return nil, err
 	}
-	present, err := d.pendingPresent(name, true)
+	present, err := d.pendingPresent(name, private)
 	if err != nil {
 		return nil, err
 	}
@@ -488,13 +526,17 @@ func (d Dir) PendingOnly(name string) error {
 	return nil
 }
 
-// RemovePending removes name's pending entry: pending.yaml, and identity/
-// with whatever keys are still in it. It refuses a name 'farcast install'
-// would refuse before it builds a path, a name with no pending entry
-// (ErrNoPending), and a symbolic link or anything but a real directory in
-// place of pending/, pending/<name>/ or identity/, or anything but a file in
-// place of pending.yaml (ErrUnsafePath). A widened mode does not stop it:
-// that is when the keys are exposed, and removing them is the fix.
+// RemovePending removes name's pending entry: identity/ with whatever keys
+// are still in it, then credentials.yaml, fallback 3's staged key, then
+// pending.yaml, then the entry with anything else in it, in that order (ADR
+// 0024 M3b.14), so a stop anywhere never leaves keys or a key file beside no
+// pending.yaml: what is left is abandoned again, its teardown printed from
+// pending.yaml. It refuses a name 'farcast install' would refuse before it
+// builds a path, a name with no pending entry (ErrNoPending), and a symbolic
+// link or anything but a real directory in place of pending/,
+// pending/<name>/ or identity/, or anything but a file in place of
+// pending.yaml or credentials.yaml (ErrUnsafePath). A widened mode does not
+// stop it: that is when the keys are exposed, and removing them is the fix.
 //
 // When the name has no record, it first removes the instance directory an
 // AdoptPending that stopped after its first step left beside the entry
@@ -503,31 +545,385 @@ func (d Dir) PendingOnly(name string) error {
 // the entry, so a stop between the two leaves an entry that is abandoned
 // again. A record, and an instance directory holding anything else, it
 // leaves as they are: a recorded instance is release's.
+//
+// Every check and removal in the entry goes through handles on the real
+// directories (openPendingEntryRoots), never through pending/<name> by path
+// again: an abandon acts on a pending/ other accounts may write (H7), and a
+// symbolic link one of them puts at pending/<name> after the checks would
+// otherwise send the removals to wherever it points, another instance's
+// keys included. What is left in the entry is removed through the entry's
+// root, and the entry, then empty, through pending/'s, so a link put at
+// pending/<name> by then is only unlinked, and nothing outside the entry it
+// opened is touched.
+//
+// It removes whatever real directory is at pending/<name> when it opens it,
+// as the hand-off's callers, which checked a private entry, want; an
+// abandon, which holds the entry it checked, calls RemovePendingIn.
 func (d Dir) RemovePending(name string) error {
+	return d.removePending(name, nil)
+}
+
+// RemovePendingIn is RemovePending for an abandon (ADR 0024 M3b.14, fix
+// round 2) that holds held, its root on name's entry, opened at its checks
+// by OpenPendingEntryToRemove: it removes that entry and no other. On a
+// pending/ other accounts can write (H7), one of them can rename another
+// real directory, another pending entry included, to pending/<name> after
+// the abandon's checks, and RemovePending would take it. So once pending/
+// and the entry are opened as RemovePending opens them, the entry must be
+// held's directory (os.SameFile), or it is refused with ErrUnsafePath
+// before anything is checked or removed. The removals then go through the
+// entry's root, proven to be held's directory, in RemovePending's order,
+// and the entry, then empty, through pending/'s root, which can only unlink
+// a link or remove an empty directory: a directory with anything in it put
+// at pending/<name> by then is not emptied, and its removal's failure is
+// returned. pending/<name> gone is ErrNoPending, as RemovePending says it.
+// A nil held is refused, with nothing removed.
+func (d Dir) RemovePendingIn(name string, held *os.Root) error {
+	if held == nil {
+		return fmt.Errorf("remove instance %q's pending entry: no root on the entry was given", name)
+	}
+	return d.removePending(name, held)
+}
+
+// removePending is RemovePending, and with held set RemovePendingIn, whose
+// entry must be held's directory (heldEntry) before anything is checked or
+// removed.
+func (d Dir) removePending(name string, held *os.Root) error {
 	if err := ValidateInstanceName(name); err != nil {
 		return err
 	}
+	pending, entry, err := d.openPendingEntryRoots(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _, _ = entry.Close(), pending.Close() }()
+	base := d.pendingEntry(name)
+	if held != nil {
+		if err := d.heldEntry(base, held, entry); err != nil {
+			return err
+		}
+	}
+	for _, f := range []string{pendingFile, credentialsFile} {
+		if err := d.checkFileIn(entry, base, f); err != nil {
+			return err
+		}
+	}
+	if err := d.checkDirIn(entry, base, identitySubdir); err != nil {
+		return err
+	}
+	if err := d.removeUnrecorded(name); err != nil {
+		return err
+	}
+	for _, r := range []struct{ step, name string }{
+		{removeIdentity, identitySubdir},
+		{removeCredentials, credentialsFile},
+		{removeRecord, pendingFile},
+	} {
+		if err := stopRemovalAt(r.step); err != nil {
+			return err
+		}
+		if err := entry.RemoveAll(r.name); err != nil {
+			return fmt.Errorf("remove instance %q's pending entry: %w", name, d.inRoot(base, err))
+		}
+	}
+	if err := stopRemovalAt(removeEntry); err != nil {
+		return err
+	}
+	return d.removeEntry(name, pending, entry)
+}
+
+// heldEntry refuses entry, the root removePending opened on base, the
+// pending entry's path, unless it is held's directory (os.SameFile): the
+// entry the abandon checked, not another directory put at base after its
+// checks. The refusal is ErrUnsafePath, naming base relative to d.
+func (d Dir) heldEntry(base string, held, entry *os.Root) error {
+	want, err := held.Stat(".")
+	if err != nil {
+		return d.inRoot(base, err)
+	}
+	got, err := entry.Stat(".")
+	if err != nil {
+		return d.inRoot(base, err)
+	}
+	if !os.SameFile(want, got) {
+		return fmt.Errorf("%s is not the entry the abandon checked, as when another directory is put in its place: %w", d.rel(base), ErrUnsafePath)
+	}
+	return nil
+}
+
+// removeEntry is RemovePending's last removal: whatever is left in name's
+// entry, through entry, its root, and then the entry, now empty, through
+// pending, pending/'s root. pending/<name> gone by then is no error, as
+// os.RemoveAll found it; a symbolic link there is unlinked, never followed.
+func (d Dir) removeEntry(name string, pending, entry *os.Root) error {
+	base := d.pendingEntry(name)
+	left, err := rootNames(entry)
+	if err != nil {
+		return fmt.Errorf("remove instance %q's pending entry: %w", name, d.inRoot(base, err))
+	}
+	for _, n := range left {
+		if err := entry.RemoveAll(n); err != nil {
+			return fmt.Errorf("remove instance %q's pending entry: %w", name, d.inRoot(base, err))
+		}
+	}
+	if err := pending.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove instance %q's pending entry: %w", name, d.inRoot(d.PendingDir(), err))
+	}
+	return nil
+}
+
+// OpenPendingEntryToRemove opens name's pending entry, pending/<name>/, as a
+// root for an abandon's removals (ADR 0024 M3b.14, H7): RemovePending's
+// checks of pending/ and of the entry (openPendingEntryRoots), whatever
+// their mode, so a symbolic link or anything but a real directory in place
+// of either is refused (ErrUnsafePath), and a link or another directory
+// swapped in between a check and its open is refused too. What the abandon
+// erases through it is the directory its checks saw, whatever is put at
+// pending/<name> later, and RemovePendingIn, handed it, removes that
+// directory or nothing. It refuses a name 'farcast install' would refuse
+// before it builds a path, and a name with no entry (ErrNoPending). The
+// caller closes the root.
+func (d Dir) OpenPendingEntryToRemove(name string) (*os.Root, error) {
+	if err := ValidateInstanceName(name); err != nil {
+		return nil, err
+	}
+	pending, entry, err := d.openPendingEntryRoots(name)
+	if err != nil {
+		return nil, err
+	}
+	_ = pending.Close()
+	return entry, nil
+}
+
+// openPendingEntryRoots opens pending/ and pending/<name>/ as roots, each
+// checked as a removal checks it: a real directory whatever its mode, read
+// by Lstat (pending/'s by its path, the entry's through pending/'s root), so
+// a symbolic link in its place is refused, not followed; and the directory
+// the open gave (os.SameFile), so a link or another directory put in its
+// place between the Lstat and the open is refused too. pending/ or the entry
+// not there is ErrNoPending; anything refused is ErrUnsafePath. name is
+// validated by the caller, who closes both roots.
+func (d Dir) openPendingEntryRoots(name string) (pending, entry *os.Root, err error) {
+	pending, err = d.openRemovalRoot(nil, d.PendingDir(), name)
+	if err != nil {
+		return nil, nil, err
+	}
+	entry, err = d.openRemovalRoot(pending, d.pendingEntry(name), name)
+	if err != nil {
+		_ = pending.Close()
+		return nil, nil, err
+	}
+	return pending, entry, nil
+}
+
+// openRemovalRoot opens path, under d, as a root: by its path when parent is
+// nil, else by its last element in parent, a root on path's directory. It
+// Lstats path the same way, refuses what dirRefused refuses, with any mode,
+// and requires the opened root to be the directory the Lstat saw
+// (os.SameFile). path not there is name's ErrNoPending. Every error names
+// path relative to d.
+func (d Dir) openRemovalRoot(parent *os.Root, path, name string) (*os.Root, error) {
+	lstat, open := os.Lstat, os.OpenRoot
+	arg := path
+	if parent != nil {
+		lstat, open, arg = parent.Lstat, parent.OpenRoot, filepath.Base(path)
+	}
+	missing := func(err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return &noPending{name: name}
+		}
+		return d.inRoot(filepath.Dir(path), err)
+	}
+	fi, err := lstat(arg)
+	if err != nil {
+		return nil, missing(err)
+	}
+	if err := d.dirRefused(path, fi, false); err != nil {
+		return nil, err
+	}
+	if f := removalOpenFault.Load(); f != nil {
+		(*f)(path)
+	}
+	root, err := open(arg)
+	if err != nil {
+		return nil, missing(err)
+	}
+	opened, err := root.Stat(".")
+	switch {
+	case err != nil:
+		err = d.inRoot(path, err)
+	case !os.SameFile(fi, opened) || !opened.IsDir():
+		err = fmt.Errorf("%s is not the directory its check found, as when another is put in its place: %w", d.rel(path), ErrUnsafePath)
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// checkFileIn is checkFile for base/name, read through root, base's root.
+func (d Dir) checkFileIn(root *os.Root, base, name string) error {
+	fi, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return d.inRoot(base, err)
+	}
+	return d.fileRefused(filepath.Join(base, name), fi)
+}
+
+// checkDirIn is checkDir, with any mode, for base/name, read through root,
+// base's root: nothing there is no refusal.
+func (d Dir) checkDirIn(root *os.Root, base, name string) error {
+	fi, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return d.inRoot(base, err)
+	}
+	return d.dirRefused(filepath.Join(base, name), fi, false)
+}
+
+// inRoot is err, which an os.Root on base returned, with the relative name
+// its *fs.PathError carries made relative to d: base/name, as relPath names
+// a path the os package was given whole. A path already absolute, or any
+// other error, is relPath's.
+func (d Dir) inRoot(base string, err error) error {
+	if pe, ok := err.(*fs.PathError); ok && !filepath.IsAbs(pe.Path) {
+		return &fs.PathError{Op: pe.Op, Path: d.rel(filepath.Join(base, pe.Path)), Err: pe.Err}
+	}
+	return d.relPath(err)
+}
+
+// rootNames lists root's own entries.
+func rootNames(root *os.Root) ([]string, error) {
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Readdirnames(-1)
+}
+
+// RemovePending's removals, in their order, as removeFault names them.
+const (
+	removeIdentity    = "identity"
+	removeCredentials = "credentials"
+	removeRecord      = "pending.yaml"
+	removeEntry       = "entry"
+)
+
+// removeFault, when set, is asked before each of RemovePending's removals
+// whether to stop there, with the error it returns: the tests' crash windows
+// inside an abandon or the hand-off's last step, as adoptFault is the
+// hand-off's. Nil in product code.
+var removeFault atomic.Pointer[func(step string) error]
+
+// removalOpenFault, when set, is called with the directory's path between
+// openRemovalRoot's Lstat and its open: the tests' swap of pending/ or of an
+// entry between the check and the open it guards (os.SameFile). Nil in
+// product code.
+var removalOpenFault atomic.Pointer[func(path string)]
+
+// stopRemovalAt is removeFault's answer for step: nil in product code.
+func stopRemovalAt(step string) error {
+	if f := removeFault.Load(); f != nil {
+		return (*f)(step)
+	}
+	return nil
+}
+
+// PendingCredentialsExist reports whether name's pending entry holds
+// credentials.yaml, fallback 3's staged Google-made key (ADR 0024 M3b.14).
+// It stats the file by Lstat and never opens it, refusing anything there but
+// a regular file, and a symbolic link or anything but a real directory in
+// place of pending/ or pending/<name>/ (ErrUnsafePath), whatever their mode,
+// as an abandon asks it. No entry is false.
+func (d Dir) PendingCredentialsExist(name string) (bool, error) {
+	if err := ValidateInstanceName(name); err != nil {
+		return false, err
+	}
 	present, err := d.pendingPresent(name, false)
+	if err != nil || !present {
+		return false, err
+	}
+	return d.pendingKeyPresent(name)
+}
+
+// pendingKeyPresent reports whether name's entry, which is there, holds
+// credentials.yaml, refusing anything there but a regular file (checkFile).
+func (d Dir) pendingKeyPresent(name string) (bool, error) {
+	path := filepath.Join(d.pendingEntry(name), credentialsFile)
+	if err := d.checkFile(path); err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, d.relPath(err)
+	}
+	return true, nil
+}
+
+// SavePendingCredentials stages c, fallback 3's Google-made key, in name's
+// pending entry as credentials.yaml, whole or not at all (writeFileAtomic),
+// at 0600 (ADR 0024 M3b.14, H2): install writes it once the writer's reads
+// confirmed the line's number, and saves PendingVerified after it; the
+// hand-off moves it into the instance (AdoptPending) after the record and
+// before the entry goes, so the record holds the key before any cluster
+// call, and an abandon removes it before pending.yaml (RemovePending). It
+// marshals c and reads none of its fields. It refuses a name 'farcast
+// install' would refuse, no c, a name with no pending entry (ErrNoPending),
+// a symbolic link or anything but a private directory in place of pending/
+// or pending/<name>/, and anything but a file in place of credentials.yaml
+// (ErrUnsafePath). Every error names its path relative to the config
+// directory.
+func (d Dir) SavePendingCredentials(name string, c *InstanceCredentials) error {
+	if err := ValidateInstanceName(name); err != nil {
+		return err
+	}
+	if c == nil {
+		return fmt.Errorf("stage instance %q's Google-made key: no key to stage", name)
+	}
+	present, err := d.pendingPresent(name, true)
 	if err != nil {
 		return err
 	}
 	if !present {
 		return &noPending{name: name}
 	}
-	entry := d.pendingEntry(name)
-	if err := d.checkFile(filepath.Join(entry, pendingFile)); err != nil {
+	path := filepath.Join(d.pendingEntry(name), credentialsFile)
+	if err := d.checkFile(path); err != nil {
 		return err
 	}
-	if _, err := d.checkDir(filepath.Join(entry, identitySubdir), false); err != nil {
-		return err
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("encode instance %q's Google-made key", name)
 	}
-	if err := d.removeUnrecorded(name); err != nil {
-		return err
+	return d.writeFileAtomic(path, data)
+}
+
+// PendingIdentityDirToRemove is PendingIdentityDir for a removal, which
+// opens no key: an abandon's erase of a pending entry's device keys and its
+// read of their anchors (ADR 0024 M3b.14, H7), the twin of
+// InstanceIdentityDirToRemove. It refuses a name 'farcast install' would
+// refuse before it builds the path, and a symbolic link or a non-directory
+// in place of pending/, pending/<name>/ or identity/, where each is there
+// (ErrUnsafePath); a directory other accounts can reach it accepts, as
+// config's removals do, because a widened mode is when the keys are
+// exposed, and an abandon must not keep them on disk. It needs none of them
+// to be there.
+func (d Dir) PendingIdentityDirToRemove(name string) (string, error) {
+	if err := ValidateInstanceName(name); err != nil {
+		return "", err
 	}
-	if err := os.RemoveAll(entry); err != nil {
-		return fmt.Errorf("remove instance %q's pending entry: %w", name, d.relPath(err))
+	if err := d.checkTree(d.PendingDir(), name, identitySubdir, false); err != nil {
+		return "", err
 	}
-	return nil
+	return filepath.Join(d.pendingEntry(name), identitySubdir), nil
 }
 
 // recordTempPrefix begins the name writeFileAtomic gives metadata.yaml's
@@ -596,10 +992,11 @@ func (d Dir) removeUnrecorded(name string) error {
 
 // The hand-off's steps, as adoptFault names them.
 const (
-	adoptCreate   = "create"
-	adoptRecord   = "record"
-	adoptIdentity = "identity"
-	adoptRemove   = "remove"
+	adoptCreate      = "create"
+	adoptRecord      = "record"
+	adoptCredentials = "credentials"
+	adoptIdentity    = "identity"
+	adoptRemove      = "remove"
 )
 
 // adoptFault, when set, is asked before each of the hand-off's steps whether
@@ -626,7 +1023,10 @@ var ErrAdoptionMismatch = errors.New("the instance record is not the hand-off of
 //  1. CreateInstance;
 //  2. SaveInstanceMetadata, of meta, which holds the Identity and the status
 //     the entry's kind gives it (below);
-//  3. the rename of pending/<name>/identity to instances/<name>/identity;
+//  3. the rename of pending/<name>/credentials.yaml, fallback 3's staged
+//     Google-made key, to instances/<name>/credentials.yaml, where the entry
+//     holds one (ADR 0024 M3b.14, H2), then the rename of
+//     pending/<name>/identity to instances/<name>/identity;
 //  4. RemovePending.
 //
 // So the record names the keys before they move, and the keys are in the
@@ -648,13 +1048,19 @@ var ErrAdoptionMismatch = errors.New("the instance record is not the hand-off of
 // another instance, a status other than the entry's kind's, or an Identity
 // CheckedIdentity refuses; a meta that is not this entry's hand-off
 // (ErrAdoptionMismatch); a certificate-route role when the entry holds no
-// identity/, as the record would name keys that are not there; an entry not
-// at PendingVerified while it holds an identity/ or the record puts a role
-// on the certificate route (ErrPendingUnverified), as the keys would move
-// with their enrolment windows open; an instance directory that holds
-// anything else, or a record; an identity/ already in the instance; and a
-// symbolic link, or anything but a private directory, in place of the
-// directories it moves keys between (ErrUnsafePath).
+// identity/, as the record would name keys that are not there; a writer on
+// google_made_key when the entry holds no credentials.yaml, and a
+// credentials.yaml when the record's writer is on any other route (ADR 0024
+// M3b.14), as the record would name a key that is not there, or the key
+// would move into a record that does not use it; an entry not at
+// PendingVerified while it holds an identity/ or a credentials.yaml, or the
+// record puts a role on the certificate route (ErrPendingUnverified), as the
+// keys would move with their enrolment windows open, or before the writer's
+// reads confirmed the line's number; an instance directory that holds
+// anything else, or a record; an identity/ or a credentials.yaml already in
+// the instance; and a symbolic link, or anything but a private directory, in
+// place of the directories it moves keys between, or anything but a file in
+// place of credentials.yaml (ErrUnsafePath).
 func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 	if err := ValidateInstanceName(name); err != nil {
 		return err
@@ -697,8 +1103,18 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 			}
 		}
 	}
-	if err := requireVerified(p, id, srcPresent); err != nil {
+	keyPresent, err := d.pendingKeyPresent(name)
+	if err != nil {
 		return err
+	}
+	if err := requireVerified(p, id, srcPresent || keyPresent); err != nil {
+		return err
+	}
+	switch writer, _ := id.RouteOf(RoleWriter); {
+	case writer == RouteGoogleMadeKey && !keyPresent:
+		return fmt.Errorf("adopt instance %q's pending entry: its writer is on %s, and the entry holds no %s", name, RouteGoogleMadeKey, credentialsFile)
+	case writer != RouteGoogleMadeKey && keyPresent:
+		return fmt.Errorf("adopt instance %q's pending entry: it holds a %s, and its writer is not on %s", name, credentialsFile, RouteGoogleMadeKey)
 	}
 	instPresent, err := d.checkDir(d.instanceDir(name), true)
 	if err != nil {
@@ -733,6 +1149,11 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 	if err := d.SaveInstanceMetadata(name, meta); err != nil {
 		return err
 	}
+	if keyPresent {
+		if err := d.moveCredentials(name); err != nil {
+			return err
+		}
+	}
 	if srcPresent {
 		if err := d.moveIdentity(name, src, dst); err != nil {
 			return err
@@ -746,22 +1167,26 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 
 // ResumeAdoption finishes a hand-off AdoptPending began and did not finish:
 // when name has both a pending entry and an instance record, it moves the
-// entry's identity/ into the instance, unless it is there already, and then
-// removes the entry. Each of its steps can stop and be run again.
+// entry's credentials.yaml, fallback 3's staged key (ADR 0024 M3b.14), and
+// then its identity/ into the instance, each unless it is there already,
+// and then removes the entry. Each of its steps can stop and be run again.
 //
 // It refuses: a name 'farcast install' would refuse; a name with no pending
 // entry (ErrNoPending), or one LoadPending refuses; a name with no record,
 // marked ErrNoInstanceRecord, whose hand-off stopped before its record and
 // is finished by AdoptPending again; a record whose Identity
 // CheckedIdentity refuses, or that is not this entry's hand-off
-// (ErrAdoptionMismatch); an entry AdoptPending would refuse as not verified
+// (ErrAdoptionMismatch); a credentials.yaml in the entry while the record's
+// writer is not on google_made_key; a credentials.yaml in both the entry
+// and the instance; an entry AdoptPending would refuse as not verified
 // (ErrPendingUnverified); an identity/ in both the entry and the instance,
 // where neither is moved over the other; and a symbolic link, or anything
-// but a private directory, in place of either (ErrUnsafePath).
+// but a private directory, in place of either, or anything but a file in
+// place of either credentials.yaml (ErrUnsafePath).
 //
-// An identity/ in neither is no refusal: the entry's route kept no keys in
-// one (fallback 3), or something outside farcast removed them, which the
-// record's first use reports.
+// An identity/ or a credentials.yaml in neither is no refusal: the entry's
+// route kept no keys in one, or something outside farcast removed them,
+// which the record's first use reports.
 //
 // An entry whose pending.yaml is gone beside a record is the hand-off's
 // step 4 stopped inside RemovePending, which unlinks the entry's files
@@ -800,8 +1225,32 @@ func (d Dir) ResumeAdoption(name string) error {
 	if err != nil {
 		return err
 	}
-	if err := requireVerified(p, id, srcPresent); err != nil {
+	keyPresent, err := d.pendingKeyPresent(name)
+	if err != nil {
 		return err
+	}
+	if keyPresent {
+		if writer, _ := id.RouteOf(RoleWriter); writer != RouteGoogleMadeKey {
+			return fmt.Errorf("resume instance %q's hand-off: its pending entry holds a %s, and its record's writer is not on %s", name, credentialsFile, RouteGoogleMadeKey)
+		}
+		instKey := filepath.Join(d.instanceDir(name), credentialsFile)
+		if err := d.checkFile(instKey); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(instKey); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return d.relPath(err)
+			}
+			return fmt.Errorf("resume instance %q's hand-off: both its pending entry and the instance hold a %s, and neither is moved over the other", name, credentialsFile)
+		}
+	}
+	if err := requireVerified(p, id, srcPresent || keyPresent); err != nil {
+		return err
+	}
+	if keyPresent {
+		if err := d.moveCredentials(name); err != nil {
+			return err
+		}
 	}
 	if srcPresent {
 		if err := d.moveIdentity(name, src, dst); err != nil {
@@ -816,12 +1265,14 @@ func (d Dir) ResumeAdoption(name string) error {
 
 // finishRemoval is ResumeAdoption for name's entry whose pending.yaml is
 // gone (loadErr, LoadPending's fs.ErrNotExist). Beside a record that
-// CheckedIdentity passes and that names this instance, with no identity/ in
-// the entry, it is the hand-off's step 4 stopped inside RemovePending, after
-// the keys moved, and it removes the entry, as step 4 would have: the entry
-// holds nothing step 4 does not remove. With no record it is a
-// CreatePending that stopped before its write, which is abandoned, not
-// handed off; and keys in an entry with no pending record are left to the
+// CheckedIdentity passes and that names this instance, with no identity/
+// and no credentials.yaml in the entry, it is the hand-off's step 4 stopped
+// inside RemovePending, after the keys moved and pending.yaml was removed
+// (RemovePending removes identity/ and credentials.yaml before pending.yaml),
+// and it removes the entry, as step 4 would have: the entry holds nothing
+// step 4 does not remove. With no record it is a CreatePending that stopped
+// before its write, which is abandoned, not handed off; and keys or a
+// Google-made key in an entry with no pending record are left to the
 // operator. Each is refused with nothing changed.
 func (d Dir) finishRemoval(name string, loadErr error) error {
 	meta, err := d.LoadInstanceMetadata(name)
@@ -847,6 +1298,13 @@ func (d Dir) finishRemoval(name string, loadErr error) error {
 		}
 		return fmt.Errorf("resume instance %q's hand-off: %w; the entry still holds an identity/ with no pending record beside it, and nothing is moved or removed", name, loadErr)
 	}
+	key := filepath.Join(d.pendingEntry(name), credentialsFile)
+	if _, err := os.Lstat(key); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return d.relPath(err)
+		}
+		return fmt.Errorf("resume instance %q's hand-off: %w; the entry still holds a %s with no pending record beside it, and nothing is moved or removed", name, loadErr, credentialsFile)
+	}
 	if err := stopAt(adoptRemove); err != nil {
 		return err
 	}
@@ -854,11 +1312,12 @@ func (d Dir) finishRemoval(name string, loadErr error) error {
 }
 
 // requireVerified refuses, as ErrPendingUnverified, a hand-off of p before
-// its state is PendingVerified, when the entry holds an identity/ (keys) or
-// the record puts any role on the certificate route. config cannot see
+// its state is PendingVerified, when the entry holds keys, an identity/ or a
+// credentials.yaml (fallback 3's Google-made key, staged once the writer's
+// reads confirmed the line's number, and saved at PendingVerified after it),
+// or the record puts any role on the certificate route. config cannot see
 // devicekey's enrolling markers (PendingVerified says why the state is
-// enough). A hand-off with no keys and no certificate-route role, fallback
-// 3's, is left to its caller's own check (the M3b plan's M3b.14).
+// enough). keys is whether the entry holds either.
 func requireVerified(p *Pending, id *Identity, keys bool) error {
 	if p.State == PendingVerified {
 		return nil
@@ -886,6 +1345,29 @@ func (d Dir) adoptionPaths(name string) (src, dst string, err error) {
 		return "", "", err
 	}
 	return src, dst, nil
+}
+
+// moveCredentials is the first half of the hand-off's step 3 (ADR 0024
+// M3b.14): it renames name's pending credentials.yaml, fallback 3's staged
+// Google-made key, to instances/<name>/credentials.yaml, refusing a
+// destination that is there, whatever it is, as moveIdentity does: a key
+// there is not the hand-off's to replace.
+func (d Dir) moveCredentials(name string) error {
+	src := filepath.Join(d.pendingEntry(name), credentialsFile)
+	dst := filepath.Join(d.instanceDir(name), credentialsFile)
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return d.relPath(err)
+		}
+		return fmt.Errorf("adopt instance %q's pending entry: %s is there already, and the entry's %s is not moved over it", name, d.rel(dst), credentialsFile)
+	}
+	if err := stopAt(adoptCredentials); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return fmt.Errorf("adopt instance %q's pending entry: move its %s: %w", name, credentialsFile, d.relPath(err))
+	}
+	return nil
 }
 
 // moveIdentity is the hand-off's step 3: it renames src to dst, refusing a
