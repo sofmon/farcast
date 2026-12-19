@@ -30,8 +30,27 @@ struct FarCastHoverTests {
         Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
     }
 
+    /// The sheet as the layer draws it at `camera`: hung from its button
+    /// and at its depth, by the model's shift (`WorldModel.farcastShift`).
     static func layout(_ model: WorldModel, _ sheet: FarCastSheet, _ camera: Camera) -> FarCastSheetLayer.Layout {
-        FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+        FarCastSheetLayer.layout(
+            sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil, shift: model.farcastShift(at: camera)
+        )
+    }
+
+    /// `camera` zoomed by `factor` about `point` as a pinch there zooms it
+    /// (`WorldModel.magnifyChanged`): over the drawn sheet, the sheet's own
+    /// point under it stays there.
+    static func pinched(_ model: WorldModel, _ camera: Camera, by factor: CGFloat, at point: CGPoint) throws -> Camera {
+        try RenderHarness.put(model, at: camera.center, scale: camera.scale)
+        let at = model.camera
+        try #require(
+            abs(at.scale - camera.scale) < 1e-9 && hypot(at.center.x - camera.center.x, at.center.y - camera.center.y) < 1e-6,
+            "the camera is put at \(at), not \(camera)"
+        )
+        model.magnifyChanged(factor, at: point)
+        model.magnifyEnded()
+        return model.camera
     }
 
     static func hovered(_ point: CGPoint?, _ layout: FarCastSheetLayer.Layout, drawn: Set<SystemRole> = all) -> SystemRole? {
@@ -98,7 +117,9 @@ struct FarCastHoverTests {
                 let sheet = try #require(model.farcastSheet)
                 let header = try HitTestTests.header(model, instance, size: size)
                 try #require(header.chip != nil, "\(at): no chip")
-                let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: header)
+                let layout = FarCastSheetLayer.layout(
+                    sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: header, shift: model.farcastShift(at: camera)
+                )
                 #expect(layout.levels.values.allSatisfy { $0 == .marker }, "\(at)")
                 let strays = try Self.strays(layout)
                 #expect(strays.isEmpty, "\(at): \(strays.count) points, \(strays.prefix(4))")
@@ -130,6 +151,27 @@ struct FarCastHoverTests {
                 #expect(Self.hovered(corner, layout) == nil, "\(at): its corner")
             }
         }
+    }
+
+    @Test("a pointer is over the card drawn under it, hung from its button and at its depth, not the one whose world rect is there: TechnoCore's card framed on a Mac, the sheet drawn tens of points up")
+    func followsTheDrawing() throws {
+        let (model, sheet) = try Self.model()
+        model.show(.card(try #require(model.farcastCards[.kernel]?.appID)))
+        let camera = model.camera
+        let shift = try #require(model.farcastShift(at: camera))
+        try #require(shift.offset.dy < -40, "\(shift.offset)")
+        let layout = Self.layout(model, sheet, camera)
+        let kernel = try #require(layout.cards[.kernel]), storage = try #require(layout.cards[.storage])
+        let world = camera.screen(try #require(sheet.cards[.kernel]), in: Self.viewport)
+        #expect(NameKnockoutTests.same(kernel, world.offsetBy(dx: shift.offset.dx, dy: shift.offset.dy)), "\(kernel), \(world)")
+        // Inside the drawn card, above its world rect: over it.
+        let top = CGPoint(x: kernel.midX, y: kernel.minY + 10)
+        #expect(!world.contains(top) && Self.hovered(top, layout) == .kernel, "\(top)")
+        // Inside its world rect, on DataSphere's card as drawn: over
+        // DataSphere.
+        let below = CGPoint(x: storage.midX, y: storage.minY + 4)
+        try #require(world.contains(below) && !kernel.contains(below), "\(below): \(world), \(kernel)")
+        #expect(Self.hovered(below, layout) == .storage)
     }
 
     @Test("bare ground, the title row, off the sheet and no pointer are over no card")
@@ -191,7 +233,7 @@ struct FarCastHoverTests {
         #expect(Self.hovered(middle, glances) == .storage)
     }
 
-    @Test("a still pointer read again after a zoom or a pan: a zoom at it turns its marker into a glance and keeps it; one at the ground between two markers keeps it between them; a zoom about the middle takes the card off it; a pan brings the next card under it, and one sideways the ground beside it")
+    @Test("a still pointer read again after a zoom or a pan: a pinch at it turns its marker into a glance and keeps it, as the sheet is drawn at the new scale; one at the ground between two markers keeps it between them; one about the middle takes the card off it; a pan brings the next card under it, and one sideways the ground beside it")
     func stillPointer() throws {
         let (model, sheet) = try Self.model()
         let viewport = Self.viewport
@@ -201,11 +243,12 @@ struct FarCastHoverTests {
         let kernel = try #require(markers.cards[.kernel]), storage = try #require(markers.cards[.storage])
         #expect(markers.levels[.kernel] == .marker)
 
-        // A pinch or a wheel's zoom at the pointer, twice in: the marker
-        // grows round it into a glance.
+        // A pinch at the pointer, twice in: the marker grows round it into
+        // a glance, the sheet's point under it kept there as the sheet is
+        // drawn at the new scale (`WorldModel.farcastSheetPoint`).
         let point = CGPoint(x: kernel.midX, y: kernel.maxY - 2)
         #expect(Self.hovered(point, markers) == .kernel)
-        let inAtPoint = Self.layout(model, sheet, before.zoomed(by: 2, keeping: point, in: viewport))
+        let inAtPoint = Self.layout(model, sheet, try Self.pinched(model, before, by: 2, at: point))
         #expect(inAtPoint.levels[.kernel] == .glance)
         #expect(Self.hovered(point, inAtPoint) == .kernel)
 
@@ -215,21 +258,21 @@ struct FarCastHoverTests {
         let gap = CGPoint(x: kernel.midX, y: kernel.maxY + 2)
         #expect(gap.y < storage.minY && markers.ground.contains(gap))
         #expect(Self.hovered(gap, markers) == nil)
-        let zoomed = Self.layout(model, sheet, before.zoomed(by: 2, keeping: gap, in: viewport))
+        let zoomed = Self.layout(model, sheet, try Self.pinched(model, before, by: 2, at: gap))
         let glance = try #require(zoomed.cards[.kernel]), next = try #require(zoomed.cards[.storage])
         #expect(zoomed.levels[.kernel] == .glance)
         #expect(gap.y > glance.maxY + 3 && gap.y < next.minY && zoomed.ground.contains(gap))
         #expect(Self.hovered(gap, zoomed) == nil)
 
-        // A zoom about the middle of the screen, as a key's, three times
-        // out from the glances: the card shrinks toward the middle, and the
-        // point is off the sheet.
+        // A pinch about the middle of the screen three times out from the
+        // glances, to the camera's floor: the card shrinks toward the
+        // middle, and the point is off the sheet.
         let glances = Self.layout(model, sheet, Self.camera(sheet, scale: 0.15))
         let corner = try #require(glances.cards[.kernel])
         let near = CGPoint(x: corner.minX + 20, y: corner.minY + 30)
         #expect(Self.hovered(near, glances) == .kernel)
         let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
-        let out = Self.layout(model, sheet, Self.camera(sheet, scale: 0.15).zoomed(by: 1.0 / 3, keeping: middle, in: viewport))
+        let out = Self.layout(model, sheet, try Self.pinched(model, Self.camera(sheet, scale: 0.15), by: 1.0 / 3, at: middle))
         #expect(out.levels[.kernel] == .marker)
         #expect(!out.ground.contains(near))
         #expect(Self.hovered(near, out) == nil)

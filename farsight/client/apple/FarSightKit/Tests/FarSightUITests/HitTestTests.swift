@@ -89,7 +89,8 @@ struct HitTestTests {
             #expect(stays, "\(window): opening the menu moved the camera")
             let sheet = try #require(model.farcastSheet)
             let layout = FarCastSheetLayer.layout(
-                sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size)
+                sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size),
+                shift: model.farcastShift(at: camera)
             )
             let tree = Tree(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
             let unmoved = model.camera == camera
@@ -205,7 +206,9 @@ struct HitTestTests {
             // where a row lies over one of the sheet's cards, so does a
             // point of it over the card's middle.
             let sheet = model.farcastSheet.map {
-                FarCastSheetLayer.layout($0, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: nil)
+                FarCastSheetLayer.layout(
+                    $0, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: nil, shift: model.farcastShift(at: camera)
+                )
             }
             let panels = model.appOrder.compactMap { app in model.geometry.apps[app.id].map { camera.screen($0, in: size) } }
             var overCards = 0, overPanels = 0
@@ -257,7 +260,8 @@ struct HitTestTests {
             model.show(.card(try #require(model.farcastCards[.kernel]?.appID)))
             let sheet = try #require(model.farcastSheet)
             let layout = FarCastSheetLayer.layout(
-                sheet, camera: model.camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size)
+                sheet, camera: model.camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size),
+                shift: model.farcastShift(at: model.camera)
             )
             let tree = Tree(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
             // Framed at one to one, the cards on screen: TechnoCore's and

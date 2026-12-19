@@ -1420,15 +1420,16 @@ struct FarCastMenuTests {
             model.frameCard(.kernel)
             #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "atlas", target: .kernel, viaAlert: false))
             #expect(model.flight != nil)
-            let card = try #require(model.frame(of: .card("atlas/farcast-system/technocore")))
-            let drawn = model.camera.screen(card, in: screen)
+            // As it is drawn: hung from its button, at its depth.
+            let drawn = try FarCastDepthTests.drawnCard(model, .kernel, at: model.camera)
             #expect(drawn.width >= model.fullPanelWidth, "\(screen)")
             #expect(model.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "\(screen): \(drawn)")
             #expect(abs(model.camera.scale - scale) < 0.001, "\(screen): \(model.camera.scale)")
         }
         // A page 2040 points tall, far taller than any card's, makes a
         // card 2152 units tall: whole, it would be 299 points wide, a
-        // glance, so its head, 12 points under the free area's top.
+        // glance, so its head, under its header row, whose top is 12 points
+        // under the free area's top (`HUDClearanceTests`).
         var long = Self.heights
         long["atlas/farcast-system/technocore"] = 2040
         let model = try Self.model(Self.phone, compact: true, heights: long)
@@ -1438,11 +1439,12 @@ struct FarCastMenuTests {
         #expect(card.height == 2152)
         let whole = Camera.fitting(card, in: Self.phone, insets: WorldModel.compactInsets, margin: 12, maxScale: 1)
         #expect(card.width * whole.scale < model.fullPanelWidth && abs(card.width * whole.scale - 298.7) < 0.1)
-        let drawn = model.camera.screen(card, in: Self.phone)
+        let drawn = try FarCastDepthTests.drawnCard(model, .kernel, at: model.camera)
         let free = model.bounds.free
         #expect(drawn.width >= model.fullPanelWidth)
+        let row = try #require(model.farcastHeaderRow(at: model.camera))
         #expect(abs(model.camera.scale - 0.315) < 0.001)
-        #expect(abs(drawn.minY - (free.minY + 12)) < 1e-6)
+        #expect(abs(row.lowerBound - (free.minY + 12)) < 1e-6 && drawn.minY > row.upperBound)
         #expect(abs(drawn.midX - free.midX) < 1e-6)
         #expect(drawn.maxY > free.maxY)
     }
@@ -1723,11 +1725,12 @@ struct FarCastMenuTests {
             #expect(model.farcastSurface?.instance == "borealis")
             #expect(abs(model.camera.scale - model.fullPanelWidth / Metrics.panel.width) < 1e-12, "\(screen)")
             let sheet = try #require(model.farcastSheet)
-            let header = try #require(model.geometry.territories["borealis"]).header
-            let row = CGRect(x: sheet.frame.minX, y: header.minY, width: sheet.frame.width, height: header.height)
+            // The header row and the sheet hung under it, as drawn
+            // (`FarCastDepthTests` holds them centred).
+            let (row, drawn) = try FarCastDepthTests.drawnSheet(model, at: model.camera)
             let free = model.bounds.free
-            #expect(free.contains(model.camera.screen(row, in: screen)), "\(screen)")
-            #expect(free.contains(model.camera.screen(sheet.frame, in: screen)), "\(screen)")
+            #expect(free.contains(row), "\(screen)")
+            #expect(free.contains(drawn), "\(screen)")
             // Each card is drawn full there.
             for card in sheet.cards.values {
                 #expect(PanelLevel(width: model.camera.screen(card, in: screen).width, fullWidth: model.fullPanelWidth) == .full, "\(screen)")
@@ -1744,8 +1747,11 @@ struct FarCastMenuTests {
         let header = try #require(mac.geometry.territories["borealis"]).header
         let both = frame.union(CGRect(x: frame.minX, y: header.minY, width: frame.width, height: header.height))
         #expect(both.height * mac.fullPanelWidth / Metrics.panel.width > mac.bounds.free.height - 24)
-        #expect(mac.camera == mac.reach.clamped(CameraBounds.fitting(both, in: small, insets: WorldModel.regularInsets)))
-        #expect(mac.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(mac.camera.screen(both, in: small)))
+        // At the scale that fits the header band and the sheet, with what is
+        // drawn, the header row and the sheet hung under it, in view.
+        #expect(mac.camera.scale == CameraBounds.fitting(both, in: small, insets: WorldModel.regularInsets).scale)
+        let (row, drawn) = try FarCastDepthTests.drawnSheet(mac, at: mac.camera)
+        #expect(mac.bounds.free.insetBy(dx: -0.5, dy: -0.5).contains(row.union(drawn)))
     }
 
     @Test("⌘K opens the palette over the open sheet: presenting it keeps the sheet; Esc closes the palette first, then the sheet")

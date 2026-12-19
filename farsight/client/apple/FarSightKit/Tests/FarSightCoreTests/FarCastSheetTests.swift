@@ -127,48 +127,6 @@ struct FarCastSheetTests {
         }
     }
 
-    @Test("the tail: 14 points at most, none under 1.5 or with the button folded, its base 10 to 20, off the corners, leaning at most 10, never over the chip")
-    func tail() throws {
-        let sheet = CGRect(x: 100, y: 200, width: 600, height: 500)
-        func capsule(gap: CGFloat, trailing: CGFloat = 620) -> CGRect {
-            CGRect(x: trailing - 120, y: sheet.minY - gap - 30, width: 120, height: 30)
-        }
-        // 14 at most, and the gap less 0.5 below that.
-        let tall = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 40), chip: nil, anchorWidth: 40))
-        #expect(tall.apex == CGPoint(x: 600, y: 186) && tall.baseY == 200)
-        #expect(abs(tall.base.lowerBound - 591.6) < 1e-9 && abs(tall.base.upperBound - 608.4) < 1e-9)
-        let short = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 10), chip: nil, anchorWidth: 40))
-        #expect(short.apex.y == 190.5)
-        // None under 1.5.
-        #expect(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 1.9), chip: nil, anchorWidth: 40) == nil)
-        #expect(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 2), chip: nil, anchorWidth: 40)?.apex.y == 198.5)
-        // None when the button is folded or publishes no frame.
-        #expect(Sheet.tail(sheet: sheet, radius: 10, capsule: nil, chip: nil, anchorWidth: 40) == nil)
-        // The base, between 10 and 20.
-        for gap in stride(from: CGFloat(2), through: 40, by: 0.5) {
-            let tail = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: gap), chip: nil, anchorWidth: 40))
-            let width = tail.base.upperBound - tail.base.lowerBound
-            #expect(width >= 10 - 1e-9 && width <= 20 + 1e-9, "\(gap)")
-            #expect(sheet.minY - tail.apex.y <= 14, "\(gap)")
-        }
-        // Past the sheet's corner, the base keeps off it and the apex leans
-        // toward the button by at most 10.
-        let past = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 40, trailing: 900), chip: nil, anchorWidth: 40))
-        #expect(past.base.upperBound <= sheet.maxX - 10)
-        #expect(abs(past.apex.x - (past.base.lowerBound + past.base.upperBound) / 2 - 10) < 1e-9)
-        #expect(past.apex.x == 690)
-        // Too narrow for a base off both corners.
-        #expect(Sheet.tail(sheet: CGRect(x: 0, y: 200, width: 30, height: 100), radius: 10, capsule: capsule(gap: 40), chip: nil, anchorWidth: 40) == nil)
-        // A chip it would rise over holds it to the gap under the chip less 1.
-        let chip = CGRect(x: 560, y: 170, width: 100, height: 25)
-        let under = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 40), chip: chip, anchorWidth: 40))
-        #expect(under.apex.y == 196)
-        #expect(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 40), chip: chip.offsetBy(dx: 0, dy: 4), anchorWidth: 40) == nil)
-        // A chip off to the side does not.
-        let aside = try #require(Sheet.tail(sheet: sheet, radius: 10, capsule: capsule(gap: 40), chip: chip.offsetBy(dx: -300, dy: 0), anchorWidth: 40))
-        #expect(aside.apex.y == 186)
-    }
-
     @Test("the drawn top holds 2 points under its own chip or button wherever either overlaps the sheet's width, and is the sheet's own otherwise")
     func drawnTop() {
         let sheet = CGRect(x: 100, y: 300, width: 600, height: 500)

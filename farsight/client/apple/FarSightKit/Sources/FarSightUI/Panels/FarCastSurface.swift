@@ -619,6 +619,15 @@ extension Palette {
 /// name, panel and card on the map, its own instance's and any other's,
 /// and under the HUD. It marks no name: nothing is drawn over it.
 ///
+/// It is a layer over the map, and drawn as one: hung from its button,
+/// down and across, and moved at its depth (`WorldModel.farcastShift`,
+/// `FarCastSheet.shift`).
+/// Everything it places, its ground and tail, its title row and band, its
+/// cards and the markers' names, is moved from where the map puts it by
+/// the one shift the model's cameras and zooms land on, and its tail
+/// reaches its button's foot. So a tap, a hover and a card's accessibility
+/// element are where the card is drawn. Nothing else on the map moves.
+///
 /// Bottom first: a focused panel's shadow round it; its ground, with the
 /// tail toward its button in the same path, the HUD's glass tinted lightly
 /// (`hudGlass`), so the map is seen to go on under it, blurred, and an
@@ -682,6 +691,9 @@ struct FarCastSheetLayer: View {
     let viewport: CGSize
     /// Each instance's header row as the map draws it (`rows`).
     let headers: [String: HeaderRow]
+    /// Whether Reduce Motion is on: the sheet then comes and goes at once,
+    /// with no fade. Whether it moves at its depth is the model's
+    /// (`WorldModel.reduceMotion`), which its cameras read too.
     let reduceMotion: Bool
     @Environment(\.palette) private var palette
     /// The card VoiceOver's focus is on, of those on the sheet.
@@ -720,16 +732,22 @@ struct FarCastSheetLayer: View {
         return rows
     }
 
-    /// The sheet as it is drawn, on screen.
+    /// The sheet as it is drawn, on screen: where the map puts it, moved by
+    /// its shift, hung from its button and at its depth
+    /// (`WorldModel.farcastShift`).
     struct Layout: Equatable {
-        /// The ground: the sheet's frame, its top kept 2 points under its
-        /// own header's chip and button (`FarCastSheet.drawnTop`).
+        /// The ground: the sheet's frame, moved by its shift, its top kept 2
+        /// points under its own header's chip and button
+        /// (`FarCastSheet.drawnTop`).
         let ground: CGRect
-        /// The ground's corner radius, a group frame's.
+        /// The ground's corner radius (`groundRadius`).
         let radius: CGFloat
+        /// The tail up to its button's foot (`FarCastSheet.tail`).
         let tail: FarCastSheet.Tail?
-        /// Each card where its world rect is, on screen: a zoom keeps what
-        /// is under the pointer there.
+        /// Each card as it is drawn: its world rect on screen, moved by the
+        /// sheet's shift. Its tap, its hover and its accessibility element
+        /// are there, and a zoom keeps the sheet's own point under the
+        /// pointer there (`WorldModel.farcastSheetPoint`).
         let cards: [SystemRole: CGRect]
         let levels: [SystemRole: PanelLevel]
         /// A glance's and a full card's corner radius, an app panel's.
@@ -750,19 +768,33 @@ struct FarCastSheetLayer: View {
         let titleBandFoot: CGFloat
     }
 
-    static func layout(_ sheet: FarCastSheet, camera: Camera, viewport: CGSize, fullWidth: CGFloat, header: HeaderRow?) -> Layout {
+    /// The sheet as it is drawn at `camera` in `viewport`: each of its
+    /// rects where the map puts it, moved by `shift`, the one shift the
+    /// model's cameras and zooms land on (`WorldModel.farcastShift`), so
+    /// its ground, its title row and band and its cards, and so the
+    /// markers' names on them, move together; nil `shift`, where the map
+    /// puts it. Its tail reaches the button in `header` from the moved
+    /// ground: hung across, the ground's right edge stands under the
+    /// button's trailing end, so the tail leans only by what keeps its base
+    /// off the ground's rounded corner (`groundRadius`), and as far as the
+    /// shift's depth takes the sheet either way of there.
+    static func layout(
+        _ sheet: FarCastSheet, camera: Camera, viewport: CGSize, fullWidth: CGFloat, header: HeaderRow?, shift: FarCastSheet.Shift?
+    ) -> Layout {
         let scale = camera.scale
-        let frame = camera.screen(sheet.frame, in: viewport)
-        let cards = sheet.cards.mapValues { camera.screen($0, in: viewport) }
+        let offset = shift?.offset ?? .zero
+        let drawn = { (rect: CGRect) in camera.screen(rect, in: viewport).offsetBy(dx: offset.dx, dy: offset.dy) }
+        let frame = drawn(sheet.frame)
+        let cards = sheet.cards.mapValues(drawn)
         let levels = cards.mapValues { PanelLevel(width: $0.width, fullWidth: fullWidth) }
         let top = FarCastSheet.drawnTop(sheet: frame, ownHeader: [header?.chip, header?.button].compactMap { $0 })
         let ground = CGRect(x: frame.minX, y: top, width: frame.width, height: max(frame.maxY - top, 1))
-        let radius = max(3, 44 * scale)
+        let radius = Self.groundRadius(scale: scale)
         let tail = FarCastSheet.tail(
             sheet: ground, radius: radius, capsule: header?.button, chip: header?.chip, anchorWidth: header?.anchorWidth ?? 0
         )
         let size = min(max(54 * scale, 11), 22)
-        let band = camera.screen(sheet.titleBand, in: viewport)
+        let band = drawn(sheet.titleBand)
         // Every card is at the same level: they are as wide.
         let markers = levels.values.contains(.marker)
         let height = markers ? max(band.maxY - ground.minY, 0) : max(band.maxY - ground.minY, size + 10)
@@ -771,6 +803,15 @@ struct FarCastSheetLayer: View {
             ground: ground, radius: radius, tail: tail, cards: cards, levels: levels, cardRadius: cardRadius(scale: scale),
             title: title, titleWords: !markers, titleSize: size, titlePadding: min(max(60 * scale, 6), 24), titleBandFoot: band.maxY
         )
+    }
+
+    /// The ground's corner radius at `scale`, in points: a group frame's 44
+    /// units, at least 3 points, and no more than its 44 points at one to
+    /// one, so closer in the tail's base, which keeps the radius and 10 off
+    /// the corner (`FarCastSheet.tail`), still stands within about 10 of
+    /// the button's least form, and the tail rises nearly upright.
+    static func groundRadius(scale: CGFloat) -> CGFloat {
+        min(max(3, 44 * scale), 44)
     }
 
     /// A card's corner radius at `scale`, an app panel's
@@ -1054,13 +1095,22 @@ struct FarCastSheetLayer: View {
         .onChange(of: model.panPointer) { _, location in
             if let location, pointer != nil { pointer = location }
         }
+        // The model reads the header rows too: a zoom over the tail keeps
+        // the sheet's own point under the pointer, as over its ground
+        // (`WorldModel.farcastSheetPoint`).
+        .onChange(of: headers, initial: true) { _, rows in
+            model.headerRows = rows
+        }
     }
 
     /// The open sheet, as it is drawn, where its ground meets the screen
     /// grown by 60 points; nil where it does not.
     private func shown() -> (sheet: FarCastSheet, surface: WorldModel.FarCastOpen, layout: Layout)? {
         guard let sheet = model.farcastSheet, let surface = model.farcastSurface, surface.instance == sheet.instance else { return nil }
-        let layout = Self.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: headers[sheet.instance])
+        let layout = Self.layout(
+            sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: headers[sheet.instance],
+            shift: model.farcastShift(at: camera)
+        )
         guard layout.ground.intersects(Self.screen(viewport)) else { return nil }
         return (sheet, surface, layout)
     }

@@ -261,12 +261,13 @@ struct RenderHarness {
             .background(Palette.standard.ground)
     }
 
-    /// `model`'s open sheet drawn alone at `scale`, centred, with 40 points
-    /// round it: its cards at the level that scale gives them.
+    /// `model`'s open sheet drawn alone at `scale`, centred as it is drawn,
+    /// hung from its button, not moving at its depth, with 40 points round
+    /// it: its cards at the level that scale gives them.
     static func sheet(_ model: WorldModel, scale: CGFloat) throws -> some View {
         let frame = try #require(model.farcastSheet).frame
         let size = CGSize(width: (frame.width * scale + 80).rounded(.up), height: (frame.height * scale + 80).rounded(.up))
-        let camera = Camera(center: CGPoint(x: frame.midX, y: frame.midY), scale: scale)
+        let camera = try FarCastDepthTests.still(model, on: CGPoint(x: frame.midX, y: frame.midY), scale: scale)
         return FarCastSheetLayer(model: model, camera: camera, viewport: size, headers: [:], reduceMotion: true)
             .frame(width: size.width, height: size.height)
             .background(Palette.standard.territorySurface)

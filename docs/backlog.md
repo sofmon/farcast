@@ -390,3 +390,55 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** `titleBarDrawn` cannot tell the name's and the state's layout priority apart: with the fixture's widest card SwiftUI already cuts the longer pill first, so a mutant that swaps them passes.
 - **Why it waited.** A missing test for behaviour that is already right.
 - **Fix.** A row at 280 points with a short pill and a long state word, asserting the name and the state whole while the role, then the pill, yield.
+
+## From FarCast's menu at its depth (2026-12-18)
+
+### B69. Whether an app under the sheet is live is read from the sheet's world frame
+- **What.** `WorldModel.liveApps` leaves out an app wholly under the open sheet's world frame. The sheet is drawn hung from its button, down and across, and at its depth: up to 48 points, the hang (about 100 up at one to one on a Mac) and the hang across (160 × scale − 40 points right, closer than a quarter scale: 120 at one to one, 280 at the closest zoom) from that frame, so an app the drawn sheet no longer covers can be left out, and one it now covers counted.
+- **Why it waited.** No web tile runs yet: the live budget decides nothing that is drawn.
+- **Fix.** Before tiles run, read the cover on screen from the drawn ground at the camera (`WorldModel.farcastGround`), or leave out only what the world frame shrunk by the reach and the hang, both ways, still covers.
+
+### B70. The sheet's camera chooses its scale from the world's rects
+- **What.** `sheetView` fits the header band and the sheet's world frame, then centres the header row and the sheet as drawn. Hung, they are shorter than that by twice the hang and 8 points (the band above the button's top, and the hang), so where the sheet does not fit at the scale its cards turn full, as in the smallest Mac window, it zooms out a little more than it needs. The hang across moves the sheet but not its width, so it changes nothing here.
+- **Why it waited.** Cosmetic: what is drawn is centred in the free area, but where the header row's rule lowers it to keep the row clear of the top HUD, its foot then running as far down as it must (`FarCastDepthTests`, `HUDClearanceTests`).
+- **Fix.** Choose the scale from the drawn extent, the button's top to the hung sheet's foot, solving for the scale since the hang changes with it, and hold the result inside the free area at the same tolerance.
+
+### B71. The sheet's layer takes a viewport of its own, its shift the model's
+- **What.** `FarCastSheetLayer` places the sheet in the viewport it is given, by the shift the model works out in its own viewport (`WorldModel.farcastShift`). In the app both are the map's size; a layer drawn in another viewport, as tests that draw the sheet alone do, gets a depth worked out for the wrong one.
+- **Why it waited.** No drawing in the app mixes them; those tests turn the depth off and centre the hung sheet (`FarCastDepthTests.still`).
+- **Fix.** Take the viewport from the model in the layer, or give `farcastShift` the viewport, and drop the tests' workaround.
+
+### B72. No test taps the drawn sheet on iOS
+- **What.** A click on a glance drawn past its world rect frames it, and an accessibility hit test finds the card drawn under the point, on the Mac in a test host (`FarCastDepthTests`). An iOS test run has no window scene to send a tap to. (Markers neither hang nor move at their depth, so a marker is tapped where its world rect is on every platform.)
+- **Why it waited.** A missing test for behaviour the layout gives every platform: the cards' views are placed at their drawn rects.
+- **Fix.** In the hand check on the iPhone simulator, tap a glance and a full card's link with the menu panned to one side, and record it in the client README.
+
+### B73. The instance the camera is over reads the sheet's world frame
+- **What.** `WorldModel.noteCurrentInstance` counts the camera as over the open sheet where its centre is in the sheet's world frame. Zoomed in the sheet is drawn hung, up to the hang and its depth above that frame, so in the strip between the drawn foot and the world foot the camera counts as over the sheet's instance (F, the HUD's instance button and the app strip act on it) though the map there may be the next instance's. Closer than a quarter scale it is also drawn right of that frame by the hang across, up to 160 × scale − 40 points (120 at one to one), and its depth: where it hangs over the next instance, a camera under the drawn sheet's right side, past the world frame, counts as over the next instance.
+- **Why it waited.** Only where a sheet hangs over another instance, which the fixture does not have; like B69, a world-rect read that predates the step.
+- **Fix.** Decide it from the drawn sheet at the camera: the world frame moved by `farcastShift(at: camera)`'s offset, across and down, in world units, or `farcastGround`'s path at the free area's centre.
+
+### B74. No test zooms over the sheet to the zoom-out limit
+- **What.** A pinch, a wheel's zoom or a zoom step over the drawn sheet (`WorldModel.zoomed(_:by:keeping:sheet:)`) clamps the scale to the zoom-out limit before it keeps the sheet's point under the pointer. No test reaches the limit there: a mutant without the clamp passes, though it leaves the point about 106 points off the pointer (the review's probe).
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** In `FarCastDepthTests.zoomAboutTheSheet`, pinch and wheel out past the limit over the drawn sheet, away from the free area's centre; expect the camera at `reach.minScale` and the sheet's point within 0.5 of the pointer.
+
+### B75. A card's camera fits it in a free area whose top lies above the HUD's foot
+- **What.** The free area starts 84 points down on the Mac (`WorldModel.regularInsets`) and 64 on the iPhone (`compactInsets`), but the top HUD's foot (`WorldModel.topHUDFoot`) lies lower. On the Mac, in a test window like the app's, the alerts' row ends 111 points down and the illustrative label 133; the Connected view's Refresh ends about 138. On the iPhone 17 Pro, upright, the HUD stands below the Dynamic Island's 62-point safe area, and its alerts' row ends about 171 points down (the hand check's screenshot, and its simulator offscreen with that safe area, `HUDClearanceTests`). A card's camera fits a whole card, or its head 12 points under the free area's top, in that free area. So where the header row's rule keeps the card's camera (its row far above the screen, or a screen too short to lower or raise it), the card's top can stand behind the alerts' row. A review's probe found DataSphere's card's top 96 points down in a 1440 × 600 Mac window, against the alerts' foot of 111, so up to 15 points of its 32-point title bar behind the pills, and about 100 down in the smallest window, against 110.5. An app's, a group's and the world's cameras fit in the same free area. The sheet's camera does not leave its own header row there: since 2026-12-19 it lowers the row 12 points below the HUD's foot, wherever the sheet's foot then runs.
+- **Why it waited.** It is what the approved rule says for a card: where the card and its row do not fit together, frame the card as before. The insets predate the step.
+- **Fix.** Take the free area's top from the safe area and the HUD's foot (`WorldModel.topHUDFoot`), not a constant, so every camera, a card's whole and head fits among them, fits below the HUD on every platform.
+
+### B76. In the smallest Mac window a sliver of TechnoCore's header row shows at the top
+- **What.** In the smallest Mac window (667 × 460), the HUD laid out, TechnoCore's framed card keeps a camera that leaves the foot of its instance's header row, 4 to 10 points of it, at the window's top edge, in the hidden title bar's strip. Step 1 of the header row's rule (`WorldModel.clearOfTheHUD`) counts a row as clear only when it is wholly off the top, and raising it those few points would put the card's top 6 to 10 points above the HUD's foot and 12. A review's probe found the row at −32 to 10 points down (atlas) and −37.6 to 4.4 (borealis). `FarCastDepthTests.framedCards` checks that window with no HUD laid out, where the same card is raised off the top.
+- **Why it waited.** Cosmetic, and what the approved rule says.
+- **Fix.** In step 1, count a row whose foot shows by less than a few points as off the top, or allow a raise that moves the card's top by no more than the row's visible sliver; add the smallest window with the HUD laid out to `HUDClearanceTests`.
+
+### B77. No test shows the illustrative label leaves taps and drags to the map
+- **What.** The illustrative label takes no pointer (`IllustrativeLabel`, `allowsHitTesting(false)`), so taps and drags over it are the map's. `HUDClearanceTests.illustrativeLabel` checks only that a scroll over it reaches the map, which goes through the model's region check and not through hit testing, and no click or hit test draws the screen with the label. A review's mutant without `allowsHitTesting(false)` passed every test.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** On the Mac, in a test host of `WorldScreen(model:library:marked: true)`, click and drag at the label's centre and expect the map to take them (a pan moves the camera), and an accessibility hit test there not to find the label.
+
+### B78. The FarCast button stops short of World and Jump that stand far above it
+- **What.** The header row stops 8 points short of a HUD piece on the right whose height overlaps the row (`TerritoryLabel.visible`), and the row it checks is the header band's whole height, not the button's. Closer in the band is hundreds of points tall, so World and Jump hold the button back even where they stand far above it. Framing TechnoCore's card at 1440 × 900 puts the button at 145 to 187 points down, World and Jump at 48 to 72, and the button still stops at 1261.5, so the sheet's right edge, hung across to the band's end, stands 78.5 points past the button's trailing end. On the iPhone 17 Pro, zoomed in, the button stops in mid-screen under the HUD's buttons. The tail still meets the button's foot in both, as `FarCastDepthTests.heldAtTheHUD` checks. Unchanged since 639292d; the header row's rule brings the row onto the screen where it shows.
+- **Why it waited.** Cosmetic, and older than the change that shows it.
+- **Fix.** Check the HUD pieces against the button's own height in the row (the row's rule centres it: `FarCastSheet.Shift.buttonFoot` and `FarCastButton.height`), not the band's, and add a case with World and Jump above the button to `HUDClearanceTests`.

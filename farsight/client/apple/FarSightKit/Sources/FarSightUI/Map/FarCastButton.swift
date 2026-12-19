@@ -1,5 +1,10 @@
 import SwiftUI
 import FarSightCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// An instance's FarCast button (the spec's §3), at the right end of its
 /// header row, beside the instance's chip: FarCast's four components as
@@ -137,6 +142,23 @@ struct FarCastButton: View {
     /// What VoiceOver gives as the button's value.
     nonisolated static func spokenValue(isOpen: Bool) -> String {
         isOpen ? "open" : "closed"
+    }
+
+    /// The capsule's height at the chip's type size `size`, in points, as
+    /// it is drawn (`capsule`): its tallest line, the bold system font's at
+    /// `size`, and 0.16 × `size` of padding above and below. The line is
+    /// measured as the platform lays a line out in that font, which is the
+    /// height a SwiftUI `Text` takes, rounded as the platform rounds it; the
+    /// font's ascender, descender and leading alone fall short of it by up
+    /// to 1.4 points on the Mac. The open sheet hangs from its foot
+    /// (`FarCastSheet.buttonFoot`).
+    nonisolated static func height(size: CGFloat) -> CGFloat {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: size, weight: .bold)
+        #else
+        let font = UIFont.systemFont(ofSize: size, weight: .bold)
+        #endif
+        return (" " as NSString).size(withAttributes: [.font: font]).height + 0.32 * size
     }
 
     var body: some View {

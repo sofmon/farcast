@@ -150,9 +150,11 @@ struct FarCastCardTests {
         let card = try #require(sheet.cards[.storage])
         for scale: CGFloat in [0.3, 0.6] {
             let viewport = CGSize(width: (card.width * scale + 40).rounded(.up), height: (card.height * scale + 40).rounded(.up))
-            let camera = Camera(center: CGPoint(x: card.midX, y: card.midY), scale: scale)
-            let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+            // The card in the middle, as the sheet is drawn, hung.
+            let camera = try FarCastDepthTests.still(model, on: CGPoint(x: card.midX, y: card.midY), scale: scale)
+            let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
             let rect = try #require(layout.cards[.storage])
+            try #require(NameKnockoutTests.same(rect, CGRect(x: 20, y: 20, width: card.width * scale, height: card.height * scale)), "\(rect)")
             try #require(layout.levels[.storage] == .full, "at \(scale)")
             let drawn = try WallpaperTests.render(
                 ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
@@ -393,8 +395,8 @@ struct FarCastCardTests {
         // A glance 123 points wide, too short for a line under its name.
         let scale: CGFloat = 0.11
         let viewport = CGSize(width: (sheet.frame.width * scale + 40).rounded(.up), height: (sheet.frame.height * scale + 40).rounded(.up))
-        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
-        let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+        let camera = try FarCastDepthTests.still(model, on: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
+        let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
         let rect = try #require(layout.cards[.boundary])
         let text = FarCastSheetLayer.glanceText(card, size: rect.size)
         try #require(layout.levels[.boundary] == .glance && text.lines.isEmpty && text.state == "stopped", "\(rect): \(text)")
@@ -642,8 +644,8 @@ struct FarCastCardTests {
         )
         let chip = try #require(published.frames.first { $0.instance == "atlas" && $0.part == .chip })
         let button = try #require(published.frames.first { $0.instance == "atlas" && $0.part == .button })
-        let layout = FarCastSheetLayer.layout(
-            sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth,
+        let layout = try FarCastDepthTests.layout(
+            model, at: camera, viewport: viewport,
             header: FarCastSheetLayer.HeaderRow(chip: chip.rect, button: button.rect, anchorWidth: button.anchorWidth)
         )
         let tail = try #require(layout.tail)
@@ -754,8 +756,8 @@ struct FarCastCardTests {
             let sheet = try #require(model.farcastSheet)
             for scale: CGFloat in [0.1, 0.15, 0.3] {
                 let viewport = CGSize(width: (sheet.frame.width * scale + 40).rounded(.up), height: (sheet.frame.height * scale + 40).rounded(.up))
-                let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
-                let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+                let camera = try FarCastDepthTests.still(model, on: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
+                let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
                 func drawn(over color: Color) throws -> NameKnockoutTests.Drawn {
                     try WallpaperTests.render(
                         ZStack { color; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
@@ -846,8 +848,11 @@ struct FarCastCardTests {
         var namedAt: [CGFloat: Int] = [:]
         for scale: CGFloat in [0.03, 0.056] {
             let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
-            let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+            let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
             #expect(layout.levels.count == 4 && layout.levels.values.allSatisfy { $0 == .marker }, "at \(scale)")
+            // Far out the sheet neither hangs nor moves at its depth: it is
+            // drawn where the map puts it.
+            #expect(model.farcastShift(at: camera)?.offset == .zero, "at \(scale)")
             let frame = camera.screen(sheet.frame, in: viewport)
             #expect(NameKnockoutTests.same(layout.ground, frame), "at \(scale): \(layout.ground)")
             for role in FarCastSheet.order {
@@ -901,12 +906,14 @@ struct FarCastCardTests {
         #expect(namedAt[0.03] == 1 && namedAt[0.056] == 4, "\(namedAt)")
         // At 0.03 TechnoCore's name is wider than the sheet: it is cut.
         #expect(FarCastSheetLayer.textWidth("TechnoCore", size: 10) > FarCastSheet.markerNameWidth(cardWidth: 1120 * 0.03, scale: 0.03))
-        // Glances have no names on them, and the ground is the sheet's.
+        // Glances have no names on them, and the ground is the sheet's, as
+        // drawn: moved by its shift.
         let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.15)
-        let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+        let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
+        let offset = try #require(model.farcastShift(at: camera)).offset
         #expect(layout.levels.values.allSatisfy { $0 == .glance })
         #expect(layout.cards.values.allSatisfy { !FarCastSheetLayer.named($0, level: .glance) })
-        #expect(NameKnockoutTests.same(layout.ground, camera.screen(sheet.frame, in: viewport)), "\(layout.ground)")
+        #expect(NameKnockoutTests.same(layout.ground, camera.screen(sheet.frame, in: viewport).offsetBy(dx: offset.dx, dy: offset.dy)), "\(layout.ground)")
     }
 
     @Test("a marker is filled in its state's colour and carries an alert on its border")
@@ -918,7 +925,7 @@ struct FarCastCardTests {
         // At 0.1, a marker as wide as a marker is drawn, so its inside
         // shows on each side of its name, which lies on it.
         let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.1)
-        let layout = FarCastSheetLayer.layout(sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil)
+        let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
         let marker = try #require(layout.cards[.storage])
         let name = FarCastSheetLayer.textWidth("DataSphere", size: 10, weight: .medium)
         #expect(layout.levels[.storage] == .marker && FarCastSheetLayer.named(marker, level: .marker) && marker.width - name > 40, "\(marker), \(name)")
@@ -1051,7 +1058,10 @@ struct FarCastCardTests {
         // Four buttons, in the cards' order, each labelled for its level.
         let camera = model.camera
         let sheetValue = try #require(model.farcastSheet)
-        let layout = FarCastSheetLayer.layout(sheetValue, camera: camera, viewport: FarCastMenuTests.mac, fullWidth: model.fullPanelWidth, header: nil)
+        let layout = FarCastSheetLayer.layout(
+            sheetValue, camera: camera, viewport: FarCastMenuTests.mac, fullWidth: model.fullPanelWidth, header: nil,
+            shift: model.farcastShift(at: camera)
+        )
         let cards = children(container)
         try #require(cards.count == 4, "\(cards.map(label))")
         for (element, role) in zip(cards, FarCastSheet.order) {

@@ -94,13 +94,50 @@ public final class WorldModel {
     /// The open sheet's reference heights, by app id: measured once while
     /// it is open, and again for each new world.
     @ObservationIgnored private var cardHeights: [String: CGFloat] = [:]
+    /// Whether Reduce Motion is on: the open FarCast sheet then hangs from
+    /// its button but does not move at its depth (`farcastShift`), as the
+    /// wallpaper does not move. The map's viewport sets it from the
+    /// setting it is given (`WorldViewport`), so the cameras that frame a
+    /// card or the sheet and the sheet as drawn agree. Off until then.
+    var reduceMotion = false
+    /// Each instance's header row as the open sheet's layer last drew it
+    /// (`FarCastSheetLayer.rows`), in the viewport's points: where the open
+    /// sheet's tail reaches its button, for what a zoom keeps under the
+    /// pointer (`farcastSheetPoint`). Not observed: nothing redraws when
+    /// it changes.
+    @ObservationIgnored var headerRows: [String: FarCastSheetLayer.HeaderRow] = [:]
 
     /// Where the HUD's pieces are, in global coordinates, so a scroll over one
-    /// is left to it. Not observed: nothing redraws when they move, but the
+    /// is left to it (but `scrollThroughRegions`), and a camera that lands an
+    /// instance's header row in view keeps it under the top ones
+    /// (`topHUDFoot`). Not observed: nothing redraws when they move, but the
     /// header row (`headerRowHUD`).
     @ObservationIgnored var hudRegions: [String: CGRect] = [:] {
         didSet { noteHeaderRowHUD() }
     }
+    /// The views that report each `hudRegions` name (`HUDRegion`), by the
+    /// token each holds, with the frame each last reported.
+    @ObservationIgnored private var regionReports: [String: [UUID: CGRect]] = [:]
+
+    /// Records that the view holding `token` reports `frame` under `name`
+    /// in `hudRegions`, or, with nil, that it has gone. Several views
+    /// report under one name, one at a time, and one that comes can report,
+    /// even the very frame, before the one it replaces goes: on a resize
+    /// across the alerts' switch from titles to icons, the titles' row
+    /// reports the icons' frame, then the icons' row does, then the titles'
+    /// row goes. So a view that goes clears the name only where no other
+    /// view still reports under it, and otherwise leaves it that one's
+    /// frame.
+    func report(_ name: String, token: UUID, frame: CGRect?) {
+        regionReports[name, default: [:]][token] = frame
+        if let frame {
+            hudRegions[name] = frame
+        } else {
+            hudRegions[name] = regionReports[name]?.values.first
+            if regionReports[name]?.isEmpty == true { regionReports[name] = nil }
+        }
+    }
+
     /// Where the map's viewport is, in global coordinates.
     @ObservationIgnored var viewportFrame: CGRect = .zero {
         didSet { noteHeaderRowHUD() }
@@ -123,6 +160,31 @@ public final class WorldModel {
         if regions != headerRowHUD { headerRowHUD = regions }
     }
 
+    /// The `hudRegions` names of the HUD's pieces along the top of the
+    /// screen: the instances, the alerts, World and Jump, Refresh, a listing
+    /// problem, and the illustrative label.
+    static let topRegions = ["instances", "alerts", "top buttons", "refresh", "listing problem", "illustrative"]
+
+    /// The `hudRegions` names of the HUD's pieces a scroll over is still the
+    /// map's: the illustrative label, which takes no pointer
+    /// (`IllustrativeLabel`).
+    static let scrollThroughRegions: Set<String> = ["illustrative"]
+
+    /// The top HUD's foot, in the viewport's points: the lowest foot of its
+    /// pieces along the top (`topRegions`), and never above the free area's
+    /// top. The free area's top is not the HUD's foot: on the Mac and the
+    /// iPhone the alerts' row, and on the Mac the illustrative label, stand
+    /// below it. With no piece recorded, as where no HUD is laid out, the
+    /// free area's top.
+    var topHUDFoot: CGFloat {
+        Self.topRegions.compactMap { hudRegions[$0] }
+            .reduce(bounds.free.minY) { foot, region in max(foot, region.maxY - viewportFrame.minY) }
+    }
+
+    /// How far under the top HUD's foot a camera that lands an instance's
+    /// header row in view puts the row's top, in points (`clearOfTheHUD`).
+    static let hudClearance: CGFloat = 12
+
     /// Where this world's source keeps its arrangement: one store per
     /// source, so a live instance named like a fixture instance never
     /// inherits the fixture's places.
@@ -134,7 +196,10 @@ public final class WorldModel {
     @ObservationIgnored private var cameraEpoch = 0
     /// A pan's starting camera and the drag's translation when it started.
     @ObservationIgnored private var panAnchor: (camera: Camera, base: CGSize, epoch: Int)?
-    @ObservationIgnored private var zoomAnchor: (camera: Camera, point: CGPoint, epoch: Int)?
+    /// A pinch's starting camera, where it is (in the viewport's points),
+    /// and, where it began over FarCast's drawn sheet, the sheet's own point
+    /// there (`farcastSheetPoint`), which it keeps under the fingers.
+    @ObservationIgnored private var zoomAnchor: (camera: Camera, point: CGPoint, sheet: CGPoint?, epoch: Int)?
     /// A pan that a pinch or a flight cut into: until it ends, its events wait
     /// for the flight to land, then re-anchor where the camera is, without a
     /// jump.
@@ -442,8 +507,9 @@ public final class WorldModel {
 
     /// The camera that shows `target`: an app as large as the screen
     /// allows, up to its own size; a FarCast card (`cardView`) and an open
-    /// sheet (`sheetView`) by their own rules; anything else the way the
-    /// whole world is shown (`CameraBounds.fitting`). On any screen with
+    /// sheet (`sheetView`) by their own rules, which keep the sheet's
+    /// header row clear of the top HUD; anything else the way the whole
+    /// world is shown (`CameraBounds.fitting`). On any screen with
     /// room for the fit's margin each but a card and a sheet is inside
     /// `bounds`: what it shows lies inside the world, drawn at least as
     /// large as the whole world is. A card and a sheet are inside `reach`.
@@ -467,19 +533,30 @@ public final class WorldModel {
     /// up to its own size, centred across it, its top 12 points under the
     /// free area's top; the rest lies below, for the operator to pan down
     /// to. Where even that is narrower than `fullPanelWidth`, the card
-    /// stays a glance, as a focused app does.
+    /// stays a glance, as a focused app does. The card is put there as it
+    /// is drawn, hung and at its depth (`farcastShift`), not where the map
+    /// puts its world rect (`landing`). Then its instance's header row is
+    /// kept clear of the top HUD (`clearOfTheHUD`): lowered under it where
+    /// the whole card still ends 12 points above the free area's foot, or
+    /// for a head, always, since the head's top still shows under the row;
+    /// else raised off the screen's top, where the card's top stays under
+    /// the HUD; else as it is.
     private func cardView(_ card: CGRect) -> Camera {
         let whole = Camera.fitting(card, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
-        if card.width * whole.scale >= fullPanelWidth { return whole }
         let free = bounds.free
+        if card.width * whole.scale >= fullPanelWidth {
+            let landed = landing(whole, sheetPoint: CGPoint(x: card.midX, y: card.midY))
+            return clearOfTheHUD(landed, target: card) { $0.maxY <= free.maxY - 12 }
+        }
         let scale = Camera(center: .zero, scale: min(1, (free.width - 24) / max(card.width, 1))).scale
-        return Camera(
+        let head = Camera(
             center: CGPoint(
                 x: card.midX - (free.midX - viewport.width / 2) / scale,
                 y: card.minY - (free.minY + 12 - viewport.height / 2) / scale
             ),
             scale: scale
         )
+        return clearOfTheHUD(landing(head, sheetPoint: CGPoint(x: card.midX, y: card.minY)), target: card) { _ in true }
     }
 
     /// An open sheet's camera, from its title row (the spec's §14.7): the
@@ -488,7 +565,18 @@ public final class WorldModel {
     /// less 12 points a side; otherwise fitted as a group is. The sheet's
     /// own 60-unit sides are not held to the 12 points: they may run into
     /// them, as on an iPhone 393 points wide, and past them by at most 5 a
-    /// side.
+    /// side. The scale is chosen by the world's rects, the header band and
+    /// the sheet; what is centred is what is drawn: the header row, from
+    /// its button's top, and the sheet under it, hung and at its depth
+    /// (`farcastShift`), from the sheet's drawn sides across. Then the
+    /// header row is kept clear of the top HUD (`clearOfTheHUD`): where it
+    /// stands behind the HUD, the camera is lowered so the row's top is 12
+    /// points under the HUD's foot, at the same scale and centred across as
+    /// before, however far down the sheet's foot then runs, past the free
+    /// area's foot or behind the HUD's pieces at the screen's foot, for the
+    /// operator to pan to: the row holds the button the sheet hangs from,
+    /// so it is not left behind the HUD. Every lowered camera is taken, so
+    /// the sheet's camera is never raised.
     private func sheetView(_ sheet: CGRect, instance: String) -> Camera? {
         guard let header = geometry.territories[instance]?.header else { return nil }
         let rect = sheet.union(CGRect(x: sheet.minX, y: header.minY, width: sheet.width, height: header.height))
@@ -498,16 +586,186 @@ public final class WorldModel {
         var full = fullPanelWidth / Metrics.panel.width
         if Metrics.panel.width * full < fullPanelWidth { full = full.nextUp }
         let cards = rect.width - 2 * Metrics.groupInset.side
-        guard cards * full <= free.width - 24, rect.height * full <= free.height - 24 else {
-            return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
+        let fitted = if cards * full <= free.width - 24, rect.height * full <= free.height - 24 {
+            Camera(
+                center: CGPoint(
+                    x: rect.midX - (free.midX - viewport.width / 2) / full,
+                    y: rect.midY - (free.midY - viewport.height / 2) / full
+                ),
+                scale: full
+            )
+        } else {
+            CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
         }
-        return Camera(
-            center: CGPoint(
-                x: rect.midX - (free.midX - viewport.width / 2) / full,
-                y: rect.midY - (free.midY - viewport.height / 2) / full
-            ),
-            scale: full
+        let goal = fitted.screen(CGPoint(x: rect.midX, y: rect.midY), in: viewport)
+        let centred = settled(fitted, at: goal) { camera in
+            guard let row = self.farcastHeaderRow(at: camera), let drawn = self.drawn(sheetRect: sheet, at: camera) else { return nil }
+            return CGPoint(x: drawn.midX, y: (row.lowerBound + drawn.maxY) / 2)
+        }
+        return clearOfTheHUD(centred, target: sheet) { _ in true }
+    }
+
+    /// The open sheet's instance's header row as drawn at `camera`, top to
+    /// foot, in the viewport's points: its FarCast button's, which the
+    /// row's rule centres in it (`FarCastSheet.Shift.buttonFoot`), as tall
+    /// as its font and padding say (`FarCastButton.height`). The chip is
+    /// drawn from the same font and padding, no taller
+    /// (`FarCastDepthTests`), and centred in the row too, so folded or not
+    /// the row stands there.
+    /// Nil with no sheet open.
+    func farcastHeaderRow(at camera: Camera) -> ClosedRange<CGFloat>? {
+        guard let shift = farcastShift(at: camera) else { return nil }
+        let height = FarCastButton.height(size: TerritoryLabel.size(at: camera.scale))
+        return (shift.buttonFoot - height)...shift.buttonFoot
+    }
+
+    /// Where `rect`, a world rect of the open sheet, is drawn at `camera`,
+    /// with the sheet's shift (`farcastShift`), in the viewport's points.
+    /// Nil with no sheet open.
+    func drawn(sheetRect rect: CGRect, at camera: Camera) -> CGRect? {
+        guard let shift = farcastShift(at: camera) else { return nil }
+        return camera.screen(rect, in: viewport).offsetBy(dx: shift.offset.dx, dy: shift.offset.dy)
+    }
+
+    /// `camera`, which lands `target`, a world rect of the open sheet, as it
+    /// is drawn, so that its instance's header row as drawn
+    /// (`farcastHeaderRow`) keeps clear of the top HUD, `H` its foot
+    /// (`topHUDFoot`):
+    /// 1. with the row's top at or under H + 12 (`hudClearance`), or its
+    ///    foot at or above the viewport's top, wholly off it, the camera as
+    ///    it is;
+    /// 2. else lowered, panned down at its scale so the row's top lands on
+    ///    H + 12, where what it frames still `fits`, `target` as drawn
+    ///    there;
+    /// 3. else raised, panned up so the row's foot lands on the viewport's
+    ///    top, where `target`'s drawn top stays at or under H + 12;
+    /// 4. else the camera as it is.
+    /// The row is on the map, from the header band on screen, so it moves
+    /// with a pan point for point, and each pan puts it exactly there; the
+    /// sheet moves at its depth, so `target` is drawn again at each. A pan
+    /// down or up moves neither the hang across nor the depth across, so
+    /// the target stays where it was across, and the scale is kept.
+    private func clearOfTheHUD(_ camera: Camera, target: CGRect, fits: (CGRect) -> Bool) -> Camera {
+        guard let row = farcastHeaderRow(at: camera) else { return camera }
+        let clear = topHUDFoot + Self.hudClearance
+        if row.lowerBound >= clear || row.upperBound <= 0 { return camera }
+        let lowered = camera.panned(by: CGSize(width: 0, height: clear - row.lowerBound))
+        if let drawn = drawn(sheetRect: target, at: lowered), fits(drawn) { return lowered }
+        let raised = camera.panned(by: CGSize(width: 0, height: -row.upperBound))
+        if let drawn = drawn(sheetRect: target, at: raised), drawn.minY >= clear { return raised }
+        return camera
+    }
+
+    // MARK: - FarCast's sheet as drawn
+
+    /// How the open FarCast sheet is drawn at `camera`, against where the
+    /// map puts it: hung from its button, down and across, then moved at
+    /// its depth (`FarCastSheet.shift`), from its instance's header band on
+    /// screen, as the map puts it and never cut to what is in view, the
+    /// header row's type size and its button's height there, the free
+    /// area, the width its cards turn full at, and `reduceMotion`. The
+    /// sheet's layer draws it so, and the cameras that frame a card or the
+    /// sheet, and a zoom over it, land on it so. Nil with no sheet open or
+    /// no viewport.
+    func farcastShift(at camera: Camera) -> FarCastSheet.Shift? {
+        guard let sheet = farcastSheet, let band = geometry.territories[sheet.instance]?.header,
+              viewport.width > 0, viewport.height > 0 else { return nil }
+        let size = TerritoryLabel.size(at: camera.scale)
+        return FarCastSheet.shift(
+            sheet: camera.screen(sheet.frame, in: viewport), band: camera.screen(band, in: viewport), scale: camera.scale,
+            typeSize: size, buttonHeight: FarCastButton.height(size: size), fullWidth: fullPanelWidth, free: bounds.free,
+            reduceMotion: reduceMotion
         )
+    }
+
+    /// The open sheet's ground and tail as drawn at `camera`, in the
+    /// viewport's points, as one path (`FarCastSheetLayer.ground`), laid
+    /// out as the sheet's layer lays it out (`FarCastSheetLayer.layout`):
+    /// its frame moved by `shift`, its top 2 points under its own chip and
+    /// button wherever they overlap it (`FarCastSheet.drawnTop`), and its
+    /// tail up to its button (`FarCastSheet.tail`), from the header row the
+    /// sheet's layer last drew (`headerRows`); with none, no tail. Nil with
+    /// no sheet open.
+    func farcastGround(at camera: Camera, shift: FarCastSheet.Shift) -> Path? {
+        guard let sheet = farcastSheet else { return nil }
+        let layout = FarCastSheetLayer.layout(
+            sheet, camera: camera, viewport: viewport, fullWidth: fullPanelWidth, header: headerRows[sheet.instance], shift: shift
+        )
+        return FarCastSheetLayer.ground(layout.ground, radius: layout.radius, tail: layout.tail)
+    }
+
+    /// Where `point`, in the viewport's points, is over the open sheet as
+    /// drawn at `camera`, its ground or its tail (`farcastGround`): the
+    /// sheet's own point there, the world point that, drawn with the
+    /// sheet's shift, lies under it. Nil off the drawn sheet, and with no
+    /// sheet open.
+    func farcastSheetPoint(under point: CGPoint, at camera: Camera) -> CGPoint? {
+        guard let shift = farcastShift(at: camera), let ground = farcastGround(at: camera, shift: shift),
+              ground.contains(point) else { return nil }
+        return camera.world(CGPoint(x: point.x - shift.offset.dx, y: point.y - shift.offset.dy), in: viewport)
+    }
+
+    /// Where `point`, a world point of the open sheet, is drawn at
+    /// `camera`, with the sheet's shift (`farcastShift`), in the viewport's
+    /// points. Nil with no sheet open.
+    func drawn(sheetPoint point: CGPoint, at camera: Camera) -> CGPoint? {
+        guard let shift = farcastShift(at: camera) else { return nil }
+        let drawn = camera.screen(point, in: viewport)
+        return CGPoint(x: drawn.x + shift.offset.dx, y: drawn.y + shift.offset.dy)
+    }
+
+    /// `camera` moved, at its scale, so that `point`, a world point of the
+    /// open sheet, is drawn, with the sheet's shift, where `camera` puts it
+    /// on the map.
+    private func landing(_ camera: Camera, sheetPoint point: CGPoint) -> Camera {
+        settled(camera, at: camera.screen(point, in: viewport)) { self.drawn(sheetPoint: point, at: $0) }
+    }
+
+    /// `camera` panned, at its scale, so that `drawn`, a point of the open
+    /// sheet as it is drawn at a camera, lands on `goal`, in the viewport's
+    /// points. Across, it moves with the camera's pan across alone, and
+    /// down with its pan down alone: each way piecewise linear and rising,
+    /// at least as fast as the map (`LayerDepth`), the hang a constant at
+    /// one scale. So a few Newton steps settle it, each from how far one
+    /// point of pan moves it. Where `drawn` is nil, the camera as it is.
+    private func settled(_ camera: Camera, at goal: CGPoint, drawn: (Camera) -> CGPoint?) -> Camera {
+        var camera = camera
+        for _ in 0..<12 {
+            guard let at = drawn(camera), at.x.isFinite, at.y.isFinite else { break }
+            let error = CGSize(width: at.x - goal.x, height: at.y - goal.y)
+            guard abs(error.width) > 1e-7 || abs(error.height) > 1e-7 else { break }
+            guard let across = drawn(camera.panned(by: CGSize(width: 1, height: 0))),
+                  let down = drawn(camera.panned(by: CGSize(width: 0, height: 1))) else { break }
+            let rate = CGSize(width: across.x - at.x, height: down.y - at.y)
+            camera = camera.panned(by: CGSize(
+                width: -error.width / (rate.width.isFinite ? max(rate.width, 1) : 1),
+                height: -error.height / (rate.height.isFinite ? max(rate.height, 1) : 1)
+            ))
+        }
+        return camera
+    }
+
+    /// `camera` zoomed by `factor` about `anchor`, in the viewport's points,
+    /// as `reach.zoomed` does it, but where `sheet`, a world point of the
+    /// open sheet, was drawn under `anchor` (`farcastSheetPoint`): that
+    /// point of the sheet is kept under it as the sheet is drawn at the new
+    /// scale, hung and at its depth, then the camera brought inside
+    /// `reach`.
+    private func zoomed(_ camera: Camera, by factor: CGFloat, keeping anchor: CGPoint, sheet: CGPoint?) -> Camera {
+        let reach = reach
+        guard let sheet else { return reach.zoomed(camera, by: factor, keeping: anchor) }
+        // The scale as `CameraBounds.zoomed` takes it: within the camera's
+        // scales, and no farther out than the zoom-out limit.
+        let scale = max(Camera(center: .zero, scale: camera.scale * factor).scale, reach.minScale)
+        guard scale != camera.scale else { return reach.clamped(camera) }
+        let pinned = Camera(
+            center: CGPoint(
+                x: sheet.x - (anchor.x - viewport.width / 2) / scale,
+                y: sheet.y - (anchor.y - viewport.height / 2) / scale
+            ),
+            scale: scale
+        )
+        return reach.clamped(settled(pinned, at: anchor) { self.drawn(sheetPoint: sheet, at: $0) })
     }
 
     /// Flies the camera to `target`. A flight to a place by name, an app,
@@ -612,6 +870,10 @@ public final class WorldModel {
         panInterrupted = false
     }
 
+    /// A pinch about `point`, in the viewport's points: the world point
+    /// under it stays there; where the pinch began over FarCast's drawn
+    /// sheet, the sheet's own point there does instead
+    /// (`farcastSheetPoint`), as the sheet is drawn at each scale.
     func magnifyChanged(_ magnification: CGFloat, at point: CGPoint) {
         guard !pinchInterrupted else { return }
         // Something else moved the camera mid-pinch; that move stands, and
@@ -627,10 +889,10 @@ public final class WorldModel {
             panAnchor = nil
             // A pinch is not a drag: a move it caught goes back where it was.
             cancelMove()
-            zoomAnchor = (camera, point, cameraEpoch)
+            zoomAnchor = (camera, point, farcastSheetPoint(under: point, at: camera), cameraEpoch)
         }
         if let anchor = zoomAnchor {
-            place(reach.zoomed(anchor.camera, by: magnification, keeping: anchor.point))
+            place(zoomed(anchor.camera, by: magnification, keeping: anchor.point, sheet: anchor.sheet))
             zoomAnchor?.epoch = cameraEpoch
         }
     }
@@ -641,26 +903,33 @@ public final class WorldModel {
         pinchInterrupted = false
     }
 
-    /// A trackpad scroll pans; a mouse wheel, or a scroll with ⌘ held, zooms.
-    /// Returns whether the map took it: a scroll over the HUD is the HUD's.
+    /// A trackpad scroll pans; a mouse wheel, or a scroll with ⌘ held, zooms
+    /// about `point`, keeping what is under it there: over FarCast's drawn
+    /// sheet, the sheet's own point (`farcastSheetPoint`), elsewhere the
+    /// map's. Returns whether the map took it: a scroll over the HUD is the
+    /// HUD's, but over a piece that takes no pointer, the illustrative label
+    /// (`scrollThroughRegions`), which is the map's.
     /// The coasting tail of a fling (`momentum`) never stops a flight; only a
     /// scroll the fingers are making does.
     func scrolled(by delta: CGSize, at point: CGPoint, precise: Bool, zoom: Bool, momentum: Bool = false) -> Bool {
         let global = CGPoint(x: viewportFrame.minX + point.x, y: viewportFrame.minY + point.y)
-        if hudRegions.values.contains(where: { $0.contains(global) }) { return false }
+        if hudRegions.contains(where: { !Self.scrollThroughRegions.contains($0.key) && $0.value.contains(global) }) { return false }
         if momentum, flight != nil { return true }
         land()
         if zoom || !precise {
-            place(reach.zoomed(camera, by: pow(precise ? 1.006 : 1.1, delta.height), keeping: point))
+            let factor = pow(precise ? 1.006 : 1.1, delta.height)
+            place(zoomed(camera, by: factor, keeping: point, sheet: farcastSheetPoint(under: point, at: camera)))
         } else {
             place(camera.panned(by: delta))
         }
         return true
     }
 
-    /// One step in or out, animated, about `point`.
+    /// One step in or out, animated, about `point`, keeping what is under
+    /// it there as a scroll's zoom does.
     func zoomStep(_ factor: CGFloat, at point: CGPoint) {
-        fly(to: reach.zoomed(camera(at: Date()), by: factor, keeping: point), style: .glide)
+        let now = camera(at: Date())
+        fly(to: zoomed(now, by: factor, keeping: point, sheet: farcastSheetPoint(under: point, at: now)), style: .glide)
     }
 
     /// Centres the camera on a world point: what the minimap does.

@@ -11,9 +11,15 @@ import FarSightCore
 /// limits, and none under Reduce Motion (`WallpaperParallax`). A change of
 /// wallpaper crossfades the image and the palette together, or swaps both at
 /// once under Reduce Motion.
+///
+/// Asked to (`marked`), it says over the map that nothing on it was read
+/// from an instance (`IllustrativeLabel`): on macOS the illustrative world
+/// shares the app with the Connected view.
 public struct WorldScreen: View {
     @State private var model: WorldModel
     private let library: WallpaperLibrary
+    /// Whether it says that nothing on the map was read from an instance.
+    private let marked: Bool
     /// This window, for the library's count of what each window needs.
     @State private var window = UUID()
     @State private var viewport = CGSize.zero
@@ -24,18 +30,19 @@ public struct WorldScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
-    public init(model: WorldModel) {
-        self.init(model: model, library: .shared)
+    public init(model: WorldModel, marked: Bool = false) {
+        self.init(model: model, library: .shared, marked: marked)
     }
 
     /// With a library of its own, as the tests draw it.
-    init(model: WorldModel, library: WallpaperLibrary) {
+    init(model: WorldModel, library: WallpaperLibrary, marked: Bool = false) {
         _model = State(initialValue: model)
         self.library = library
+        self.marked = marked
     }
 
-    public init(world: World, store: ArrangementStore? = nil) {
-        self.init(model: WorldModel(world: world, store: store))
+    public init(world: World, store: ArrangementStore? = nil, marked: Bool = false) {
+        self.init(model: WorldModel(world: world, store: store), marked: marked)
     }
 
     /// The smallest a Mac window drawing the map may be: with the HUD's
@@ -70,6 +77,13 @@ public struct WorldScreen: View {
                 // (`HitTestTests`).
                 .accessibilityHidden(model.isPalettePresented)
             HUD(model: model)
+        }
+        // Over the HUD and the palette's ground, and read while the palette
+        // is up, as what a window draws over the map is.
+        .overlay(alignment: .topLeading) {
+            if marked {
+                IllustrativeLabel(model: model)
+            }
         }
         .task { library.start() }
         .onChange(of: displayScale) { need() }
@@ -199,15 +213,21 @@ struct MoveHandle: ViewModifier {
 }
 
 /// Reports where a piece of the HUD is, so the map leaves scrolls over it
-/// alone.
+/// alone, and a camera keeps the header row below the top ones
+/// (`WorldModel.topHUDFoot`). Several views report under one name, one at a
+/// time (the alerts as titles, as icons, or in the top bar), so each
+/// reports with a token of its own (`WorldModel.report`), and one going
+/// never clears the frame of the one that came.
 struct HUDRegion: ViewModifier {
     let model: WorldModel
     let name: String
+    /// This view's token, which its reports carry.
+    @State private var token = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.hudRegions[name] = $0 }
-            .onDisappear { model.hudRegions[name] = nil }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.report(name, token: token, frame: $0) }
+            .onDisappear { model.report(name, token: token, frame: nil) }
     }
 }
 

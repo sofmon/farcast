@@ -64,8 +64,9 @@ struct FarCastApp: App {
 }
 
 /// The illustrative fixture's world, kept under the fixture's own
-/// arrangement key, apart from any live instance's. When `marked`, it says
-/// so over the map: on macOS it shares the app with the Connected view.
+/// arrangement key, apart from any live instance's. When `marked`, the map
+/// says so (`WorldScreen`'s `marked`): on macOS it shares the app with the
+/// Connected view.
 private struct FixtureRoot: View {
     var marked = false
     @State private var loaded = Result { try Fixtures.world() }
@@ -73,12 +74,7 @@ private struct FixtureRoot: View {
     var body: some View {
         switch loaded {
         case .success(let world):
-            WorldScreen(world: world, store: ArrangementStore())
-                .overlay(alignment: .topLeading) {
-                    if marked {
-                        IllustrativeLabel()
-                    }
-                }
+            WorldScreen(world: world, store: ArrangementStore(), marked: marked)
         case .failure(let error):
             ContentUnavailableView(
                 "The world could not be drawn",
@@ -86,23 +82,5 @@ private struct FixtureRoot: View {
                 description: Text(String(describing: error))
             )
         }
-    }
-}
-
-/// Says that nothing on this map was read from an instance.
-private struct IllustrativeLabel: View {
-    var body: some View {
-        Label("Illustrative — nothing here is read from an instance", systemImage: "paintpalette")
-            .font(.callout.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            #if os(visionOS)
-            .glassBackgroundEffect(in: Capsule())
-            #else
-            .glassEffect(.regular, in: Capsule())
-            #endif
-            .padding(.top, 70)
-            .padding(.leading, 16)
-            .allowsHitTesting(false)
     }
 }

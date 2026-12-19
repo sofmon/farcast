@@ -448,7 +448,10 @@ struct TerritoryLabel: View {
 
     var body: some View {
         let size = Self.size(at: scale)
-        let inset = min(max(160 * scale, 10), 40)
+        // The open sheet hangs across from the same inset
+        // (`FarCastSheet.across`), so its right edge stands under the
+        // button's trailing end.
+        let inset = FarCastSheet.rowInset(scale: scale)
         let height = max(rect.height, size + 12)
         let band = Self.band(rect.insetBy(dx: inset, dy: 0), within: visible)
         let variants = Self.variants(instance, showsReadState: showsReadState)

@@ -10,9 +10,11 @@ struct WorldViewport: View {
     /// crossfades, and the one shown. Empty until the first is ready, and the
     /// palette's ground shows.
     let wallpapers: [PreparedWallpaper]
-    /// Whether Reduce Motion is on, which keeps the wallpaper still.
-    /// WorldScreen passes the setting it reads; off unless given, as the
-    /// setting is until the operator turns it on.
+    /// Whether Reduce Motion is on, which keeps the wallpaper still, and
+    /// FarCast's open sheet from moving at its depth: the model is told
+    /// (`WorldModel.reduceMotion`), so its cameras land on the sheet as it
+    /// is drawn. WorldScreen passes the setting it reads; off unless given,
+    /// as the setting is until the operator turns it on.
     var reduceMotion = false
 
     var body: some View {
@@ -30,6 +32,9 @@ struct WorldViewport: View {
             .onChange(of: proxy.size) { _, size in model.viewportChanged(to: size) }
         }
         .coordinateSpace(.named(MapSpace.name))
+        .onChange(of: reduceMotion, initial: true) { _, on in
+            if model.reduceMotion != on { model.reduceMotion = on }
+        }
         .modifier(CameraGestures(model: model))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.viewportFrame = $0 }
         #if os(macOS)
