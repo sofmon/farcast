@@ -143,8 +143,8 @@ public struct CameraBounds: Sendable, Equatable {
     }
 
     /// How close the camera is zoomed, from 0 at `minScale` to 1 at
-    /// `Camera.scales.upperBound`, even in the logarithm of scale. With no
-    /// world, 0.
+    /// `Camera.scales.upperBound`, one to one, where an active app fills the
+    /// viewport, even in the logarithm of scale. With no world, 0.
     public func depth(for camera: Camera) -> CGFloat {
         guard isBounding, minScale < Camera.scales.upperBound else { return 0 }
         let depth = log(camera.scale / minScale) / log(Camera.scales.upperBound / minScale)

@@ -20,15 +20,19 @@ struct ArrivalTests {
     /// The tunnel's width, and a lifted tunnel's.
     static let widths: [CGFloat] = [2.6, 2.6 * 1.4]
 
-    @Test("an arrival's end: its base clears the band by 2 points with a whole head from about 0.12; its tip never reaches the first group; where there is no room the head shrinks, never under 4 points")
-    func arrivalEnds() {
-        let inset = Metrics.territoryInset.side
-        #expect(inset == 160)
+    @Test("an arrival's end: its base clears the band by 2 points with a whole head from about 0.13; its tip never reaches the first group; where there is no room the head shrinks, never under 4 points")
+    func arrivalEnds() throws {
+        // The wall's side inset, where the applications start, and how far
+        // past the wall a route puts a line's tip, both in world units, as
+        // the model lays the map out; and the map's unit, which sizes the
+        // band.
+        let metrics = try WorldModel.fixtureMetrics()
+        let inset = metrics.territoryInset.side, arrival = metrics.gateArrival, unit = metrics.unit
         for width in Self.widths {
             let whole = ConnectionLayer.headLength(width: width)
             for scale in [0.03, 0.05, 0.0818, 0.1, 0.122, 0.149, 0.286, 0.4, 1] as [CGFloat] {
-                let bandIn = TerritoryLayer.bandWidth(at: scale) / 2
-                let end = ConnectionLayer.arrivalEnd(scale: scale, lineWidth: width, want: 120 * scale, inset: inset)
+                let bandIn = TerritoryLayer.bandWidth(at: scale, unit: unit) / 2
+                let end = ConnectionLayer.arrivalEnd(scale: scale, unit: unit, lineWidth: width, want: arrival * scale, inset: inset)
                 let content = inset * scale
                 let at = "width \(width) at \(scale): past \(end.past), head \(end.head), band \(bandIn)"
                 #expect(end.head >= 4 && end.head <= whole, "\(at)")
@@ -43,26 +47,41 @@ struct ArrivalTests {
                     #expect(end.head == whole && end.past - end.head >= bandIn + 2 - 1e-9, "\(at): whole, its base clear of the band")
                 }
             }
-            // At 0.05 the content starts 8 points past the wall: the tip
-            // stands 1.5 points past the band, 3 short of the content, and
-            // the head, 4 points long, has its base inside the band.
-            let far = ConnectionLayer.arrivalEnd(scale: 0.05, lineWidth: width, want: 6, inset: inset)
-            #expect(far.past == 5 && far.head == 4, "width \(width) at 0.05: \(far)")
-            // At 0.03 the band, 7 points wide, nearly fills the inset, 4.8
-            // points: the tip stands 1.5 points past the band, 0.2 past the
-            // content's edge.
-            let farther = ConnectionLayer.arrivalEnd(scale: 0.03, lineWidth: width, want: 3.6, inset: inset)
-            #expect(farther.past == 5 && farther.head == 4 && abs(farther.past - 160 * 0.03 - 0.2) < 1e-9, "width \(width) at 0.03: \(farther)")
+            // At 0.05 the content starts inset × 0.05 points past the wall
+            // (7.4 with a 148-unit inset): the tip stands 1.5 points past the
+            // band, short of the content, and the head, 4 points long, has
+            // its base inside the band.
+            let far = ConnectionLayer.arrivalEnd(scale: 0.05, unit: unit, lineWidth: width, want: arrival * 0.05, inset: inset)
+            let farBand = TerritoryLayer.bandWidth(at: 0.05, unit: unit) / 2
+            #expect(far.past == farBand + 1.5 && far.past < inset * 0.05 && far.head == 4, "width \(width) at 0.05: \(far)")
+            // At 0.03 the band, 7 points wide, nearly fills the inset,
+            // inset × 0.03 points (4.44): the tip stands 1.5 points past the
+            // band, a fraction of a point past the content's edge (0.56).
+            let farther = ConnectionLayer.arrivalEnd(scale: 0.03, unit: unit, lineWidth: width, want: arrival * 0.03, inset: inset)
+            let fartherBand = TerritoryLayer.bandWidth(at: 0.03, unit: unit) / 2
+            #expect(
+                farther.past == fartherBand + 1.5 && farther.head == 4 && farther.past > inset * 0.03 && farther.past - inset * 0.03 < 1,
+                "width \(width) at 0.03: \(farther)"
+            )
         }
-        // At 0.122 the tunnel's head is whole, its base 2 points clear of
-        // the band; a lifted tunnel's is not yet.
-        let plain = ConnectionLayer.arrivalEnd(scale: 0.122, lineWidth: 2.6, want: 120 * 0.122, inset: inset)
-        #expect(plain.head == ConnectionLayer.headLength(width: 2.6) && abs(plain.past - plain.head - 3.5 - 2) < 1e-9, "\(plain)")
-        let lifted = ConnectionLayer.arrivalEnd(scale: 0.122, lineWidth: 2.6 * 1.4, want: 120 * 0.122, inset: inset)
+        // The tunnel's head is whole, its base 2 points clear of the band,
+        // from where the tip may stand that far, 4 points short of the
+        // content: inset × scale - 4 = 3.5 + 9.9 + 2, the band's least half
+        // width and the head's length (6 + 1.5 × 2.6), so from 19.4 / inset,
+        // 0.131 with a 148-unit inset; a lifted tunnel's, 11.46 long, not
+        // yet.
+        let least = (TerritoryLayer.bandWidth(at: 0, unit: unit) / 2 + ConnectionLayer.headLength(width: 2.6) + 2 + 4) / inset
+        #expect(abs(least - 19.4 / inset) < 1e-9 && abs(least - 0.131) < 0.001)
+        #expect(TerritoryLayer.bandWidth(at: least, unit: unit) == TerritoryLayer.bandWidth(at: 0, unit: unit))
+        let plain = ConnectionLayer.arrivalEnd(scale: least, unit: unit, lineWidth: 2.6, want: arrival * least, inset: inset)
+        let plainBand = TerritoryLayer.bandWidth(at: least, unit: unit) / 2
+        #expect(plain.head == ConnectionLayer.headLength(width: 2.6) && abs(plain.past - plain.head - plainBand - 2) < 1e-9, "\(plain)")
+        let lifted = ConnectionLayer.arrivalEnd(scale: least, unit: unit, lineWidth: 2.6 * 1.4, want: arrival * least, inset: inset)
         #expect(lifted.head < ConnectionLayer.headLength(width: 2.6 * 1.4), "\(lifted)")
-        // Close in, the route's own tip, 120 units past the wall, stands.
-        let near = ConnectionLayer.arrivalEnd(scale: 1, lineWidth: 2.6, want: 120, inset: inset)
-        #expect(near.past == 120 && near.head == ConnectionLayer.headLength(width: 2.6))
+        // Close in, the route's own tip, the gate's arrival past the wall,
+        // stands.
+        let near = ConnectionLayer.arrivalEnd(scale: 1, unit: unit, lineWidth: 2.6, want: arrival, inset: inset)
+        #expect(near.past == arrival && near.head == ConnectionLayer.headLength(width: 2.6))
     }
 
     /// The fixture's world, laid out as the app lays it out on a Mac
@@ -97,7 +116,10 @@ struct ArrivalTests {
                     guard let route = model.routes[connection.id], let plan = model.geometry.plans[connection.id] else { continue }
                     let width = EdgeStyle(connection, palette: .standard).width
                     let territory = try #require(model.index.instanceID(of: connection).flatMap { model.geometry.territories[$0] })
-                    let drawn = ConnectionLayer.drawn(route, plan: plan, territory: territory, width: width, camera: camera, viewport: Self.viewport)
+                    let drawn = ConnectionLayer.drawn(
+                        route, plan: plan, territory: territory, width: width, camera: camera, viewport: Self.viewport,
+                        inset: model.metrics.territoryInset.side, unit: model.metrics.unit
+                    )
                     let mapped = route.segments.map { s in [s.start, s.control1, s.control2, s.end].map { camera.screen($0, in: Self.viewport) } }
                     let end = try #require(drawn.end)
                     let at = "\(connection.id) at \(scale)"
@@ -114,7 +136,10 @@ struct ArrivalTests {
                     #expect(["e10", "e11", "b4", "b5"].contains(connection.id), "\(at)")
                     let wall = camera.screen(CGPoint(x: territory.inGate.x, y: 0), in: Self.viewport).x
                     let crossing = camera.screen(plan.crossing, in: Self.viewport)
-                    let expected = ConnectionLayer.arrivalEnd(scale: scale, lineWidth: width, want: 120 * scale, inset: 160)
+                    let expected = ConnectionLayer.arrivalEnd(
+                        scale: scale, unit: model.metrics.unit, lineWidth: width, want: model.metrics.gateArrival * scale,
+                        inset: model.metrics.territoryInset.side
+                    )
                     let last = try #require(drawn.pieces.last)
                     let tip = CGPoint(x: wall + expected.past, y: crossing.y)
                     #expect(abs(last[0].x - crossing.x) < 1e-9 && abs(last[0].y - crossing.y) < 1e-9, "\(at): from the crossing")
@@ -258,7 +283,7 @@ struct ArrivalTests {
             NameKnockoutTests.drawn(model, c, try #require(model.routes[c.id]), width: EdgeStyle(c, palette: .standard).width, camera: camera, viewport: viewport).pieces
         }
         let others = model.world.connections.filter { $0.id != "e11" && model.routes[$0.id] != nil && model.filter.shows($0, focus: nil) }
-        let right = ConnectionLayer.labelLimit(wall: plan.crossing.x, camera: camera, viewport: viewport)
+        let right = ConnectionLayer.labelLimit(wall: plan.crossing.x, camera: camera, viewport: viewport, unit: model.metrics.unit)
         let rule = ConnectionLayer.deviceLabelBox(
             size: size,
             origin: ConnectionLayer.labelRect(single, size: size, camera: camera, viewport: viewport).origin,
@@ -276,7 +301,7 @@ struct ArrivalTests {
         case let box? where abs(box.maxY - (card.minY - 4)) < 1e-9: .overItsCard
         default: .onItsLine
         }
-        let band = TerritoryLayer.band(try #require(model.geometry.territories["atlas"]).inGate, camera: camera, viewport: viewport)
+        let band = TerritoryLayer.band(try #require(model.geometry.territories["atlas"]).inGate, camera: camera, viewport: viewport, unit: model.metrics.unit)
         return (found, rule, spot, right, band)
     }
 

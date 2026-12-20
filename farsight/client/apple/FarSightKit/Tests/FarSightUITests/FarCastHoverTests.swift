@@ -34,7 +34,8 @@ struct FarCastHoverTests {
     /// and at its depth, by the model's shift (`WorldModel.farcastShift`).
     static func layout(_ model: WorldModel, _ sheet: FarCastSheet, _ camera: Camera) -> FarCastSheetLayer.Layout {
         FarCastSheetLayer.layout(
-            sheet, camera: camera, viewport: viewport, fullWidth: model.fullPanelWidth, header: nil, shift: model.farcastShift(at: camera)
+            sheet, camera: camera, viewport: viewport, screenWidth: viewport.width, metrics: model.metrics, header: nil, shift: model.farcastShift(at: camera),
+            sides: model.cardSides
         )
     }
 
@@ -77,9 +78,12 @@ struct FarCastHoverTests {
     @Test("at marker level every point of a marker is over its own card, its name on it included: the title row is the title band alone and lies over no marker, and between two markers is bare ground; from a marker too narrow for a name to the most a marker is drawn at")
     func markerNames() throws {
         let (model, sheet) = try Self.model()
-        // 0.025 draws no name, a marker 28 points wide; 0.041 is an
-        // iPhone's whole world, 0.0616 a 1440 × 900 Mac's floor.
-        for scale: CGFloat in [0.025, 0.03, 0.041, 0.05, 0.0616, 0.1] {
+        // Markers 28 points wide, which draw no name, 33.6, 45.9, 56, 69 and
+        // 112, nearly as wide as a marker is drawn on this 1440-wide screen
+        // (under its glance width, 115.2): the cards, the window's width, at
+        // those widths over 1440.
+        for width: CGFloat in [28, 33.6, 45.9, 56, 69, 112] {
+            let scale = width / sheet.cardWidth
             let layout = Self.layout(model, sheet, Self.camera(sheet, scale: scale))
             #expect(layout.levels.values.allSatisfy { $0 == .marker }, "at \(scale)")
             let kernel = try #require(layout.cards[.kernel])
@@ -98,8 +102,10 @@ struct FarCastHoverTests {
                 #expect(named == (marker.width >= 30 && marker.height >= FarCastSheetLayer.markerNameHeight), "\(role) at \(scale)")
             }
         }
-        // Nearer, the names are drawn on every marker.
-        let near = Self.layout(model, sheet, Self.camera(sheet, scale: 0.05))
+        // Nearer, at the most a marker is drawn at, the names are drawn on
+        // every marker: Shrike's, atlas's shortest card, 169 units, is 169 ×
+        // 112 / 1440 = 13.1 points tall there.
+        let near = Self.layout(model, sheet, Self.camera(sheet, scale: 112 / sheet.cardWidth))
         #expect(FarCastSheet.order.allSatisfy { role in near.cards[role].map { FarCastSheetLayer.named($0, level: .marker) } == true })
         #expect((8...12).contains(FarCastSheetLayer.markerNameHeight), "\(FarCastSheetLayer.markerNameHeight)")
     }
@@ -113,12 +119,17 @@ struct FarCastHoverTests {
                 let camera = model.camera
                 model.toggleFarCast(instance)
                 let at = "\(instance) in \(size) at \(camera.scale)"
-                #expect(model.camera == camera, "\(at): opening the menu moved the camera")
+                // Opening flies to the sheet's view; the whole world is
+                // shown again for what follows.
+                #expect(model.flight?.path.to == model.view(of: .farcast(instance)), "\(at): opening the menu flies elsewhere")
+                model.show(.world)
+                #expect(model.camera == camera, "\(at): the whole world is not where it was")
                 let sheet = try #require(model.farcastSheet)
                 let header = try HitTestTests.header(model, instance, size: size)
                 try #require(header.chip != nil, "\(at): no chip")
                 let layout = FarCastSheetLayer.layout(
-                    sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: header, shift: model.farcastShift(at: camera)
+                    sheet, camera: camera, viewport: size, screenWidth: size.width, metrics: model.metrics, header: header, shift: model.farcastShift(at: camera),
+                    sides: model.cardSides
                 )
                 #expect(layout.levels.values.allSatisfy { $0 == .marker }, "\(at)")
                 let strays = try Self.strays(layout)
@@ -136,7 +147,8 @@ struct FarCastHoverTests {
     @Test("a pointer on a glance or a full card is over it, inside its rounded corners")
     func glancesAndFullCards() throws {
         let (model, sheet) = try Self.model()
-        for (scale, level) in [(CGFloat(0.15), PanelLevel.glance), (0.3, .full)] {
+        // A glance at 0.15, full from 0.4 (`PanelLevel.card`).
+        for (scale, level) in [(CGFloat(0.15), PanelLevel.glance), (0.4, .full)] {
             let layout = Self.layout(model, sheet, Self.camera(sheet, scale: scale))
             #expect(layout.levels.values.allSatisfy { $0 == level }, "at \(scale)")
             for role in FarCastSheet.order {
@@ -197,20 +209,20 @@ struct FarCastHoverTests {
             }
             #expect(Self.hovered(nil, layout) == nil, "\(at)")
         }
-        // At marker level the title row is the title band alone, and ends
-        // where TechnoCore's marker starts.
-        let far = Self.layout(model, sheet, Self.camera(sheet, scale: 0.05))
-        let kernel = try #require(far.cards[.kernel])
-        #expect(!far.titleWords && abs(far.title.maxY - kernel.minY) < 1e-9, "\(far.title), \(kernel)")
-        #expect(Self.hovered(CGPoint(x: kernel.midX, y: kernel.minY - 0.5), far) == nil)
-        #expect(Self.hovered(CGPoint(x: kernel.midX, y: kernel.minY + 0.5), far) == .kernel)
-        // At glance level, its words' height, it lies over TechnoCore's
-        // top padding: a pointer there is over no card.
-        let near = Self.layout(model, sheet, Self.camera(sheet, scale: 0.12))
-        let glance = try #require(near.cards[.kernel])
-        #expect(near.titleWords && near.levels[.kernel] == .glance && near.title.maxY > glance.minY + 1, "\(near.title), \(glance)")
-        #expect(Self.hovered(CGPoint(x: glance.midX, y: near.title.maxY - 0.5), near) == nil)
-        #expect(Self.hovered(CGPoint(x: glance.midX, y: near.title.maxY + 0.5), near) == .kernel)
+        // At every level the title row is the title band alone, and ends
+        // where TechnoCore's card starts: a pointer just above is over no
+        // card, one just under over TechnoCore. At marker and glance level
+        // the band is too short for its words, under 14 points; drawn at
+        // least that tall, at 0.4, they are drawn.
+        for (scale, level, words) in [(CGFloat(0.05), PanelLevel.marker, false), (0.12, .glance, false), (0.4, .full, true)] {
+            let layout = Self.layout(model, sheet, Self.camera(sheet, scale: scale))
+            let kernel = try #require(layout.cards[.kernel])
+            let at = "at \(scale)"
+            #expect(layout.levels[.kernel] == level && layout.titleWords == words, "\(at)")
+            #expect(abs(layout.title.maxY - kernel.minY) < 1e-9 && abs(layout.title.height - FarCastSheet.titleBand * scale) < 1e-9, "\(at): \(layout.title), \(kernel)")
+            #expect(Self.hovered(CGPoint(x: kernel.midX, y: kernel.minY - 0.5), layout) == nil, "\(at)")
+            #expect(Self.hovered(CGPoint(x: kernel.midX, y: kernel.minY + 0.5), layout) == .kernel, "\(at)")
+        }
     }
 
     @Test("a card that is not drawn is over nothing, and leaves the cards beside it as they are")
@@ -237,8 +249,10 @@ struct FarCastHoverTests {
     func stillPointer() throws {
         let (model, sheet) = try Self.model()
         let viewport = Self.viewport
-        // At 0.1 a marker is as tall as markers are drawn.
-        let before = Self.camera(sheet, scale: 0.1)
+        // A marker 112 points wide, nearly as wide as markers are drawn on
+        // this 1440-wide screen, and so as tall: the cards, the window's
+        // width, at 112 / 1440.
+        let before = Self.camera(sheet, scale: 112 / sheet.cardWidth)
         let markers = Self.layout(model, sheet, before)
         let kernel = try #require(markers.cards[.kernel]), storage = try #require(markers.cards[.storage])
         #expect(markers.levels[.kernel] == .marker)
@@ -252,16 +266,18 @@ struct FarCastHoverTests {
         #expect(inAtPoint.levels[.kernel] == .glance)
         #expect(Self.hovered(point, inAtPoint) == .kernel)
 
-        // On the ground 2 points under the marker, between the cards: no
-        // card. The same zoom at it takes the cards past marker level, and
-        // the point is on the ground still, 4 points under the glance.
-        let gap = CGPoint(x: kernel.midX, y: kernel.maxY + 2)
-        #expect(gap.y < storage.minY && markers.ground.contains(gap))
+        // On the ground in the middle of the 1.6 points between the marker
+        // and the next, 20 units at 112 / 1440: no card. The same zoom at it
+        // takes the cards past marker level, and the point is on the ground
+        // still, in the middle of the 3.1 points between the glances, as the
+        // sheet's point under it is kept within half a point.
+        let gap = CGPoint(x: kernel.midX, y: (kernel.maxY + storage.minY) / 2)
+        #expect(gap.y > kernel.maxY + 0.5 && gap.y < storage.minY - 0.5 && markers.ground.contains(gap))
         #expect(Self.hovered(gap, markers) == nil)
         let zoomed = Self.layout(model, sheet, try Self.pinched(model, before, by: 2, at: gap))
         let glance = try #require(zoomed.cards[.kernel]), next = try #require(zoomed.cards[.storage])
         #expect(zoomed.levels[.kernel] == .glance)
-        #expect(gap.y > glance.maxY + 3 && gap.y < next.minY && zoomed.ground.contains(gap))
+        #expect(gap.y > glance.maxY + 1 && gap.y < next.minY - 1 && zoomed.ground.contains(gap), "\(gap), \(glance), \(next)")
         #expect(Self.hovered(gap, zoomed) == nil)
 
         // A pinch about the middle of the screen three times out from the

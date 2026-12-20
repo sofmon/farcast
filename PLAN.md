@@ -481,7 +481,7 @@ Server-side component inside the instance. The operator's dashboard is native in
 ### 7.3 FarSight client — the app world map
 The core UX.
 
-- The map: every app a panel in its place, namespaces as movable groups labelled with their repositories, instances as walled territories, connections drawn and graded by evidence; a camera that flies rather than switches, a minimap, an app strip and a jump palette. A tile can detach into its own window where the platform has several (ADR 0021 decision 2, amended)
+- The map: every app a panel in its place, namespaces as movable groups labelled with their repositories, instances as walled territories, connections drawn and graded by evidence; a camera that flies rather than switches, a minimap, an app strip where there is room for it and a jump palette. A tile can detach into its own window where the platform has several (ADR 0021 decision 2, amended)
 - Each tile renders an application's web interface and reaches only its own application, through FatLine (the tile-ingress ADR)
 - Tab management
 - No "all traffic proxied through FatLine" claim for a platform until its packet-capture gate passes

@@ -6,8 +6,10 @@ public struct Camera: Sendable, Equatable {
     public var center: CGPoint
     public private(set) var scale: CGFloat
 
-    /// From the whole of a large world down to a panel shown at twice its size.
-    public static let scales: ClosedRange<CGFloat> = 0.012...2
+    /// From the whole of a large world down to one to one, where an app's
+    /// panel, as large as the viewport, fills it. Nothing is drawn larger
+    /// than one to one.
+    public static let scales: ClosedRange<CGFloat> = 0.012...1
 
     public init(center: CGPoint, scale: CGFloat) {
         self.center = center

@@ -19,8 +19,9 @@ import AppKit
 /// whose frame holds the point, not the one drawn on top
 /// (`readingOrderDecides`). An open sheet is listed right after its
 /// instance's label, before the HUD and the rest of the map
-/// (`FarCastSheetLayer`), so it wins a hit test at every point it shares
-/// with anything listed after it. Over the panels and the names under it
+/// (`FarCastSheetLayer`), so it wins a hit test at every point of its
+/// ground, its element's frame, not its tail's, that it shares with
+/// anything listed after it. Over the panels and the names under it
 /// that is right (`sheet`); under the HUD it is not (`hudOverTheSheet`, a
 /// known issue). The palette is modal for accessibility: while it is up
 /// the map and the rest of the HUD are hidden from it (`palette`).
@@ -46,6 +47,26 @@ struct HitTestTests {
         case atlasSheet
         /// The map alone, at the whole world.
         case map
+    }
+
+    /// The windows `hudOverTheSheet` frames TechnoCore's card in.
+    nonisolated enum Framed: CaseIterable, Sendable {
+        /// The Mac's standard window, 1440 × 900: the sheet lies inside it.
+        case standard
+        /// The size the map's metrics are built for, 1120 × 740: the
+        /// sheet, 40 points wider than its cards, spans the window.
+        case reference
+        /// The smallest Mac window, which the sheet spans too.
+        case smallest
+    }
+
+    /// The size of a `Framed` window.
+    static func size(_ framed: Framed) -> CGSize {
+        switch framed {
+        case .standard: FarCastMenuTests.mac
+        case .reference: MapMetrics.reference.panel
+        case .smallest: WorldScreen.minimumWindow
+        }
     }
 
     @Test(
@@ -85,12 +106,17 @@ struct HitTestTests {
             model.show(.world)
             let camera = model.camera
             model.toggleFarCast("atlas")
+            // Opening flies to the sheet's view; the whole world is shown
+            // again for what follows.
+            let flies = model.flight?.path.to == model.view(of: .farcast("atlas"))
+            #expect(flies, "\(window): opening the menu flies elsewhere")
+            model.show(.world)
             let stays = model.camera == camera && model.flight == nil
-            #expect(stays, "\(window): opening the menu moved the camera")
+            #expect(stays, "\(window): the whole world is not where it was")
             let sheet = try #require(model.farcastSheet)
             let layout = FarCastSheetLayer.layout(
-                sheet, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size),
-                shift: model.farcastShift(at: camera)
+                sheet, camera: camera, viewport: size, screenWidth: size.width, metrics: model.metrics, header: try Self.header(model, "atlas", size: size),
+                shift: model.farcastShift(at: camera), sides: model.cardSides
             )
             let tree = Tree(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
             let unmoved = model.camera == camera
@@ -115,18 +141,26 @@ struct HitTestTests {
                 let found = tree.hit(p), isCard = found === cards[role]
                 #expect(isCard, "\(at): \(role)'s middle \(p), over \(under(p)), finds \(Tree.describe(found))")
             }
-            // DataSphere's card lies over forge, and Shrike's over worker:
-            // where they meet, below the title row, the card.
-            for (role, app) in [(SystemRole.storage, "atlas/dev/forge"), (.monitor, "atlas/shop/worker")] {
+            // Where a card lies over a panel, below the title row, by more
+            // than 4 points each way, the card. atlas's sheet, from the
+            // content's top, holds TechnoCore's card from 44 to 259 units and
+            // DataSphere's from 279 to 542, and a panel of its first row
+            // stands from 0.14u, 126 in the standard window and 64.4 in the
+            // smallest, to 1026 and 524.4: both lie over one.
+            var over = 0
+            for role in FarCastSheet.order {
                 let card = try #require(layout.cards[role])
-                let panel = try #require(model.geometry.apps[app].map { camera.screen($0, in: size) })
-                let left = max(card.minX, panel.minX), right = min(card.maxX, panel.maxX)
-                let top = max(card.minY, panel.minY, layout.title.maxY), bottom = min(card.maxY, panel.maxY)
-                try #require(right - left > 4 && bottom - top > 4, "\(at): \(role)'s card at \(card), below the title row, does not lie over \(app) at \(panel)")
-                let p = CGPoint(x: (left + right) / 2, y: (top + bottom) / 2)
-                let found = tree.hit(p), isCard = found === cards[role]
-                #expect(isCard, "\(at): \(role)'s card over \(app) at \(p) finds \(Tree.describe(found))")
+                for (app, panel) in panels {
+                    let left = max(card.minX, panel.minX), right = min(card.maxX, panel.maxX)
+                    let top = max(card.minY, panel.minY, layout.title.maxY), bottom = min(card.maxY, panel.maxY)
+                    guard right - left > 4, bottom - top > 4 else { continue }
+                    over += 1
+                    let p = CGPoint(x: (left + right) / 2, y: (top + bottom) / 2)
+                    let found = tree.hit(p), isCard = found === cards[role]
+                    #expect(isCard, "\(at): \(role)'s card over \(app) at \(p) finds \(Tree.describe(found))")
+                }
             }
+            #expect(over >= 2, "\(at): the cards lie over \(over) panels")
 
             // Everywhere on the ground, on a grid of 30 points across its
             // longer side, 2 points in from its edge and 1.5 points clear
@@ -177,7 +211,10 @@ struct HitTestTests {
         #if os(macOS)
         try Self.asAssistiveClient {
             let size = FarCastMenuTests.mac
-            let model = try FarCastMenuTests.model(size)
+            // Over the sheet, atlas's pages 1000 points tall, so its cards
+            // stand under the palette's rows: at the fixture's, under the
+            // sheet's 44-unit title band, one row's middle lies over a card.
+            let model = try FarCastMenuTests.model(size, heights: beneath == .atlasSheet ? FarCastMenuTests.tall : FarCastMenuTests.heights)
             model.show(.world)
             if beneath == .atlasSheet { model.toggleFarCast("atlas") }
             let camera = model.camera
@@ -186,19 +223,27 @@ struct HitTestTests {
             let unmoved = model.camera == camera
             #expect(unmoved, "\(beneath): the window moved the camera")
 
-            // The palette's elements: its search symbol, its field and a row
+            // The palette's elements: its search symbol, its field, a row
             // for each result, which the button says as its title and its
-            // detail. Nothing else is read.
-            let said = model.search("").map { "\($0.title), \($0.detail)" }
+            // detail, and the head of each section, text that is no button.
+            // Nothing else is read.
+            let results = model.search("")
+            let said = results.map { "\($0.title), \($0.detail)" }
             let elements = tree.elements
             let rows = said.compactMap { words in elements.first { Tree.label($0) == words } }
             let everyRow = rows.count == said.count && !said.isEmpty
             #expect(everyRow, "\(beneath): found \(rows.map { Tree.label($0) }) of \(said)")
+            var sections: [String] = []
+            for result in results where !result.section.isEmpty && sections.last != result.section { sections.append(result.section) }
+            let heads = sections.compactMap { head in elements.first { Tree.label($0) == head } }
+            let everyHead = heads.count == sections.count && sections.count >= 2
+            #expect(everyHead, "\(beneath): found heads \(heads.map { Tree.label($0) }) of \(sections)")
+            #expect(heads.allSatisfy { Tree.role($0) != NSAccessibility.Role.button.rawValue }, "\(beneath): \(heads.map { Tree.describe($0) })")
             let field = elements.filter { Tree.role($0) == NSAccessibility.Role.textField.rawValue }
             let symbol = elements.filter { Tree.role($0) == NSAccessibility.Role.image.rawValue && Tree.label($0) == "Search" }
             let one = field.count == 1 && symbol.count == 1
             #expect(one, "\(beneath): \(field.count) fields, \(symbol.count) search symbols")
-            let palette = rows + field + symbol
+            let palette = rows + heads + field + symbol
             let others = elements.filter { element in !palette.contains { $0 === element } }.map { Tree.describe($0) }
             #expect(others.isEmpty, "\(beneath): \(others.count) more elements are read: \(others.prefix(8))")
 
@@ -207,7 +252,8 @@ struct HitTestTests {
             // point of it over the card's middle.
             let sheet = model.farcastSheet.map {
                 FarCastSheetLayer.layout(
-                    $0, camera: camera, viewport: size, fullWidth: model.fullPanelWidth, header: nil, shift: model.farcastShift(at: camera)
+                    $0, camera: camera, viewport: size, screenWidth: size.width, metrics: model.metrics, header: nil, shift: model.farcastShift(at: camera),
+                    sides: model.cardSides
                 )
             }
             let panels = model.appOrder.compactMap { app in model.geometry.apps[app.id].map { camera.screen($0, in: size) } }
@@ -247,33 +293,75 @@ struct HitTestTests {
     }
 
     @Test(
-        "known issue, on the Mac: where the HUD lies over atlas's open sheet, framed on TechnoCore's card, a hit test on the minimap finds the sheet, which is read before it; on the World button and Jump to…, above the sheet, they are found",
-        .enabled(if: LegendFilterTests.onTheMac, "NSHostingView's accessibility tree; an iOS test run has no window scene")
+        "known issues, on the Mac: with atlas's open sheet framed on TechnoCore's card, its header row lowered below the top HUD's foot, a hit test on each alert of the alerts' row, on the World button and on Jump to… finds it, above the sheet's ground; on the minimap, over the ground, it finds the sheet, which is read before it; with DataSphere's card framed, TechnoCore's card lies under the alerts' row, and a hit test on each alert finds the sheet too; in a window the sheet lies inside and in two it spans",
+        .enabled(if: LegendFilterTests.onTheMac, "NSHostingView's accessibility tree; an iOS test run has no window scene"),
+        arguments: Framed.allCases
     )
-    func hudOverTheSheet() throws {
+    func hudOverTheSheet(framed: Framed) throws {
         #if os(macOS)
         try Self.asAssistiveClient {
-            let size = FarCastMenuTests.mac
+            let size = Self.size(framed)
             let model = try FarCastMenuTests.model(size)
             model.toggleFarCast("atlas")
             model.frameCard(.kernel)
             model.show(.card(try #require(model.farcastCards[.kernel]?.appID)))
+            let camera = model.camera
             let sheet = try #require(model.farcastSheet)
             let layout = FarCastSheetLayer.layout(
-                sheet, camera: model.camera, viewport: size, fullWidth: model.fullPanelWidth, header: try Self.header(model, "atlas", size: size),
-                shift: model.farcastShift(at: model.camera)
+                sheet, camera: camera, viewport: size, screenWidth: size.width, metrics: model.metrics, header: try Self.header(model, "atlas", size: size),
+                shift: model.farcastShift(at: camera), sides: model.cardSides
             )
             let tree = Tree(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
-            // Framed at one to one, the cards on screen: TechnoCore's and
-            // DataSphere's.
+            let unmoved = model.camera == camera
+            #expect(unmoved, "\(framed): the window moved the camera")
+            // Framed at one to one where none of the HUD was recorded, so
+            // under the free area's top, 84: placed 8 under it, TechnoCore's
+            // card would have its header row's foot on screen behind the
+            // HUD, so the camera is lowered until the row's top is 12 under
+            // it, 96. The row, about 42 tall, its 8-point hang, the title
+            // band's 44 and the sheet's depth put TechnoCore's card, 215
+            // units, from about 205; DataSphere's 20 under it, 263 tall, to
+            // about 705; FatLine's, 196, from about 725; Shrike's, 169, from
+            // about 940. The sheet draws its cards inside the screen grown
+            // by 60: all four in 900 + 60, the first three in 740 + 60 and
+            // the first two in 460 + 60.
+            let row = try #require(model.farcastHeaderRow(at: camera))
+            #expect(abs(row.lowerBound - 96) <= 0.5, "\(framed): the row \(row)")
             let drawn = FarCastSheet.order.filter { layout.cards[$0]?.intersects(FarCastSheetLayer.screen(size)) == true }
-            #expect(drawn == [.kernel, .storage], "\(drawn)")
-            let (container, cards) = try Self.sheetElements(tree, model, "atlas", drawn: drawn)
-            let ground = FarCastSheetLayer.ground(layout.ground, radius: layout.radius, tail: nil)
-            let elements = tree.elements
-            let hud = try ["World", "Jump to…", "Minimap"].map { name in
-                try #require(elements.first { Tree.label($0) == name }, "no element is labelled '\(name)'")
+            let expected: [SystemRole] = switch framed {
+            case .standard: FarCastSheet.order
+            case .reference: [.kernel, .storage, .boundary]
+            case .smallest: [.kernel, .storage]
             }
+            #expect(drawn == expected, "\(framed): \(drawn)")
+            let (container, cards) = try Self.sheetElements(tree, model, "atlas", drawn: drawn)
+            let elements = tree.elements
+            let find = { (name: String) throws -> AnyObject in
+                try #require(elements.first { Tree.label($0) == name }, "\(framed): no element is labelled '\(name)'")
+            }
+            // The alerts' row, an element an alert, each labelled with its
+            // title, in the world's order; then World, Jump to… and the
+            // minimap.
+            let titles = model.world.alerts.map { Display.message($0.title) }
+            try #require(!titles.isEmpty)
+            let alerts = try titles.map(find)
+            let hud = try alerts + ["World", "Jump to…", "Minimap"].map(find)
+            // Each element's point: in the middle across, 3 points above its
+            // foot.
+            let point = { (element: AnyObject) -> CGPoint in
+                let at = tree.viewport(Tree.frame(element))
+                return CGPoint(x: at.midX, y: at.maxY - 3)
+            }
+
+            // The sheet's element's frame is its ground's, to the window's
+            // pixels, never its tail's, which rises from the ground's top to
+            // its button.
+            let tail = try #require(layout.tail, "\(framed): the sheet has no tail")
+            let frame = tree.viewport(Tree.frame(container)), ground = layout.ground
+            let groundFrame = abs(frame.minX - ground.minX) <= 1 && abs(frame.minY - ground.minY) <= 1
+                && abs(frame.maxX - ground.maxX) <= 1 && abs(frame.maxY - ground.maxY) <= 1
+            #expect(groundFrame, "\(framed): the sheet's element's frame \(frame), its ground \(ground), its tail's apex \(tail.apex)")
+
             // The issue is pinned as it stands, not recorded with
             // withKnownIssue: ./check.sh counts each run's tests from its
             // "Test run with N tests" line, and a run's "with N known issues"
@@ -281,28 +369,58 @@ struct HitTestTests {
             // from the iOS simulator's. A change that makes the HUD found
             // where it lies over the sheet fails this test, which is then
             // turned round to expect the HUD.
+            let drawnGround = FarCastSheetLayer.ground(ground, radius: layout.radius, tail: nil)
             var over: [String] = []
             for element in hud {
-                // In the middle across, 3 points above its foot. Where that
-                // is drawn over the sheet's ground, today the sheet, or a
-                // card of it, is found there, not the HUD's element; off the
-                // sheet, the element.
-                let frame = tree.viewport(Tree.frame(element))
-                let p = CGPoint(x: frame.midX, y: frame.maxY - 3)
+                // Where its point is drawn over the sheet's ground, today the
+                // sheet, or a card of it, is found there, not the HUD's
+                // element; off the ground, the element.
+                let p = point(element)
                 let found = tree.hit(p)
-                if ground.contains(p) {
+                if drawnGround.contains(p) {
                     over.append(Tree.label(element))
                     let isSheet = found === container || cards.values.contains { $0 === found }
-                    #expect(isSheet, "\(Tree.label(element)) at \(p) finds \(Tree.describe(found)), not the sheet: has the known issue gone?")
+                    #expect(isSheet, "\(framed): \(Tree.label(element)) at \(p) finds \(Tree.describe(found)), not the sheet: has the known issue gone?")
                 } else {
                     let isElement = found === element
-                    #expect(isElement, "\(Tree.label(element)) at \(p), off the sheet, finds \(Tree.describe(found))")
+                    #expect(isElement, "\(framed): \(Tree.label(element)) at \(p), off the sheet's ground, finds \(Tree.describe(found))")
                 }
             }
-            // Framed at one to one, the sheet's title band starts below the
-            // top bar: the minimap lies over the sheet, the World button and
-            // Jump to… above it.
-            #expect(over == ["Minimap"], "\(over) lie over the sheet's ground \(layout.ground)")
+            // The alerts' row, World and Jump to… stand above the header
+            // row, lowered to 96, and so above the ground under it. The
+            // sheet, 40 points wider than its card, which is the window's
+            // width, spans the 1120-point and 667-point windows; in the
+            // 1440-point window it stands from 140 to 1300, so it holds the
+            // minimap's point, 1299 across (the minimap 250 wide, 16 in from
+            // the right), and ends left of Jump to…. The minimap lies over
+            // the sheet in all three.
+            #expect(alerts.allSatisfy { point($0).y < row.lowerBound }, "\(framed): \(alerts.map(point)), the row from \(row.lowerBound)")
+            #expect(over == ["Minimap"], "\(framed): \(over) lie over the sheet's ground \(ground)")
+
+            // A later card framed: DataSphere's, its top 8 points under the
+            // foot, 92, with TechnoCore's card above it, under the alerts'
+            // row. Each alert there lies over the sheet's ground and finds
+            // the sheet: pinned as it stands, as above.
+            model.show(.card(try #require(model.farcastCards[.storage]?.appID)))
+            tree.host.settle()
+            let later = model.camera
+            let laterLayout = FarCastSheetLayer.layout(
+                sheet, camera: later, viewport: size, screenWidth: size.width, metrics: model.metrics, header: try Self.header(model, "atlas", size: size),
+                shift: model.farcastShift(at: later), sides: model.cardSides
+            )
+            let storage = try #require(laterLayout.cards[.storage])
+            #expect(abs(storage.minY - 92) <= 0.5, "\(framed): DataSphere's card \(storage)")
+            let (laterContainer, laterCards) = try Self.sheetElements(
+                tree, model, "atlas", drawn: FarCastSheet.order.filter { laterLayout.cards[$0]?.intersects(FarCastSheetLayer.screen(size)) == true }
+            )
+            let laterGround = FarCastSheetLayer.ground(laterLayout.ground, radius: laterLayout.radius, tail: nil)
+            for alert in try titles.map(find) {
+                let p = point(alert)
+                try #require(laterGround.contains(p), "\(framed): \(Tree.label(alert)) at \(p) is off the sheet's ground \(laterLayout.ground)")
+                let found = tree.hit(p)
+                let isSheet = found === laterContainer || laterCards.values.contains { $0 === found }
+                #expect(isSheet, "\(framed): \(Tree.label(alert)) at \(p) finds \(Tree.describe(found)), not the sheet: has the known issue gone?")
+            }
         }
         #endif
     }

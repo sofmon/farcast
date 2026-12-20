@@ -1439,7 +1439,10 @@ struct NameKnockoutTests {
 
     @Test("the map's over tier cuts its lines where it is told to, its stale and refused ones included, draws an end it would cut where its line comes out from under the cut, and never cuts its labels")
     func overTierCuts() throws {
-        let viewport = CGSize(width: 1100, height: 760)
+        // 700 high: the world, its panels the window's size, framed at
+        // 0.096, below 0.095 times the map's unit, 700 / 740 (the lines draw
+        // their labels above 0.1 times it, `ConnectionLayer`).
+        let viewport = CGSize(width: 1100, height: 700)
         // wiki's line refused too: forge's, the fixture's one refused line,
         // runs 220 units from forge to its wall, too short at this scale to
         // come out from under its cross's knockout.
@@ -1451,12 +1454,12 @@ struct NameKnockoutTests {
         let over = model.world.connections.filter { $0.crossesWall && model.filter.shows($0, focus: nil) }
         let room = CGRect(origin: .zero, size: viewport).insetBy(dx: 20, dy: 20)
 
-        // At the opening camera, below a scale of 0.1, the lines draw
-        // without labels, so all the over tier draws is lines: a knockout at
-        // the middle of every line, and around every refused line's cross
-        // and one arrowhead.
+        // At the opening camera, below 0.1 times the map's unit, the lines
+        // draw without labels, so all the over tier draws is lines: a
+        // knockout at the middle of every line, and around every refused
+        // line's cross and one arrowhead.
         let far = model.camera
-        #expect(far.scale < 0.095, "scale \(far.scale)")
+        #expect(far.scale * model.metrics.unit < 0.095, "scale \(far.scale)")
         var knockouts: [CGRect] = []
         var stale = 0, crosses = 0, arrows = 0
         for connection in over {
@@ -1579,9 +1582,9 @@ struct NameKnockoutTests {
         model.filter = .boundary
         let camera = model.camera
         // The app's opening camera on the iPad, where the labels are drawn
-        // and lines run under some of them: a label on its own line stands
-        // over it.
-        #expect(camera.scale > 0.1)
+        // (above 0.1 times the map's unit, 1032 / 740) and lines run under
+        // some of them: a label on its own line stands over it.
+        #expect(ConnectionLayer.drawsLabels(at: camera.scale, unit: model.metrics.unit), "\(camera.scale)")
         let layer = { (knockouts: [CGRect]) in
             ConnectionLayer(model: model, camera: camera, viewport: viewport, tier: .over, knockouts: knockouts)
         }
@@ -1622,24 +1625,42 @@ struct NameKnockoutTests {
     // MARK: - Collected
 
     enum Level: String, CaseIterable {
-        /// The whole world on the iPad, pinched out from the opening camera,
-        /// where the apps are glances, to `markersScale`: every app a marker
-        /// with its name under it.
+        /// The whole world on the iPad, pinched out from the opening camera
+        /// to `markersScale`: every app a marker with its name inside it.
+        /// No group of the fixture has a row under another, so the first
+        /// thing under each marker is its group's frame border, and no
+        /// name is drawn under a marker (`MarkerNamePlace`).
         case markers
-        /// One instance framed: every app a glance, its name on a band.
+        /// One instance framed, then pinched out to `glancesScale`: every
+        /// app a glance, its name on a band.
         case glances
-        /// One group framed: its apps full panels, each name on its title
-        /// bar.
+        /// One instance framed: every app a still frame, its name on a tag.
+        case frames
+        /// atlas's home and the two cells under it, centred between them
+        /// at the scale apps turn full at (`MapLevels.full`): their apps
+        /// full panels, each name on its title bar.
         case panels
     }
 
     /// The iPad the map was checked on, in points.
     static let iPad = CGSize(width: 1032, height: 1376)
 
-    /// The scale the iPad's whole world is pinched out to for markers: the
-    /// apps turn markers below 120 / 1120, and the lines that cross names
-    /// there are the same from 0.087 to that.
-    static let markersScale: CGFloat = 0.095
+    /// The scale the iPad's whole world is pinched out to for markers. On
+    /// the iPad, its panels the screen's size, 1032 × 1376, an app is a
+    /// glance from 90 / 1032 = 0.0872, where it is drawn 90 points wide
+    /// (`MapLevels.glanceWidth`; it is drawn 84 points tall,
+    /// `MapLevels.glanceLeastHeight`, from 0.061), up to a still frame's
+    /// 0.15, so a marker below 0.0872; a marker's name may be under it from
+    /// 16 / 268.3 = 0.0596, where the gap between cells, 0.26 of 1032 units,
+    /// is drawn 16 points, where the room under it holds it
+    /// (`MarkerNamePlace`). 0.075 is inside both, and inside the camera's
+    /// zoom-out limit there, 0.0552.
+    static let markersScale: CGFloat = 0.075
+
+    /// The scale the iPad's atlas is pinched out to for glances: between
+    /// 0.0872, where an app is drawn a glance's least width, and 0.15,
+    /// where it turns a still frame (see `markersScale`).
+    static let glancesScale: CGFloat = 0.13
 
     /// The iPad's opening camera pinched about the screen's middle to
     /// `scale`.
@@ -1693,8 +1714,33 @@ struct NameKnockoutTests {
         #expect(model.tunnelled == ["atlas"])
         switch level {
         case .markers: Self.pinchToMarkers(model)
-        case .glances: model.show(.instance("atlas"))
-        case .panels: model.show(.group("atlas/home"))
+        case .glances:
+            model.show(.instance("atlas"))
+            model.magnifyChanged(Self.glancesScale / model.camera.scale, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+            model.magnifyEnded()
+            try #require(abs(model.camera.scale - Self.glancesScale) < 1e-9, "at \(model.camera.scale)")
+        case .frames:
+            // atlas's view on the iPad lies between a still frame's scale
+            // and a full panel's.
+            model.show(.instance("atlas"))
+            try #require(model.camera.scale >= MapLevels.still && model.camera.scale < MapLevels.full, "at \(model.camera.scale)")
+        case .panels:
+            // home's view on the iPad is drawn short of full: the group is
+            // centred across at the scale its apps turn full, where it is
+            // still wholly on screen, and down on the street between atlas's
+            // rows, so web and api, shop's first two apps, under it, are
+            // too. A panel is the screen's size, so at 0.4 home alone leaves
+            // its two title bars and its header the only names wholly on
+            // screen; home, the 0.06u between it and shop and shop are 3226
+            // units tall, 1290 points, inside the iPad's 1376.
+            let home = try #require(model.geometry.groups["atlas/home"]).frame
+            let shop = try #require(model.geometry.groups["atlas/shop"]).frame
+            try RenderHarness.put(model, at: CGPoint(x: home.midX, y: (home.maxY + shop.minY) / 2), scale: MapLevels.full)
+            let screen = CGRect(origin: .zero, size: viewport)
+            try #require(screen.contains(model.camera.screen(home, in: viewport)))
+            for app in ["atlas/shop/web", "atlas/shop/api"] {
+                try #require(screen.contains(model.camera.screen(try #require(model.geometry.apps[app]), in: viewport)), "\(app)")
+            }
         }
         let camera = model.camera
         let screen = CGRect(origin: .zero, size: viewport)
@@ -1712,21 +1758,39 @@ struct NameKnockoutTests {
 
         var expected: [Name] = []
         var levels: Set<String> = []
-        let full = model.fullPanelWidth
         for app in model.appOrder {
             guard let world = model.geometry.apps[app.id] else { continue }
             let rect = camera.screen(world, in: viewport)
             let required = screen.contains(rect)
-            if rect.width < min(120, full * 0.5) {
+            switch AppLevel(scale: camera.scale, drawn: rect.size, screenWidth: viewport.width) {
+            case .marker:
                 if required { levels.insert("marker") }
-                // A marker this small has no name.
-                guard rect.width >= 30 else { continue }
-                // Centred under the marker, its foot 14 points below the
-                // marker's.
-                expected.append(Name(what: "\(app.id)'s marker name", required: required) { k in
-                    abs(k.midX - rect.midX) < 0.5 && abs(k.maxY - (rect.maxY + 14)) < 0.5 && (8...16).contains(k.height) && k.width > 8
-                })
-            } else if rect.width < full {
+                // What stands under the marker first: no group of the
+                // fixture has a row under another, no panel of its group
+                // stands under it, so its group's frame border does, 0.06 of
+                // 1032 units under its foot, drawn 4.6 points at 0.075.
+                let group = try #require(model.index.groupOfApp[app.id].flatMap { model.geometry.groups[$0] }).frame
+                #expect(!model.geometry.apps.values.contains { $0 != world && group.contains($0) && $0.minY >= world.maxY }, "\(app.id)")
+                let below = (group.maxY - world.maxY) * camera.scale
+                switch MarkerNamePlace(cellGap: model.metrics.cellGap * camera.scale, marker: rect.size, below: below) {
+                case .under:
+                    // Centred under the marker, its foot 14 points below
+                    // the marker's.
+                    expected.append(Name(what: "\(app.id)'s marker name", required: required) { k in
+                        abs(k.midX - rect.midX) < 0.5 && abs(k.maxY - (rect.maxY + 14)) < 0.5 && (8...16).contains(k.height) && k.width > 8
+                    })
+                case .inside:
+                    // Centred on the marker, no wider than it less 2 points
+                    // a side.
+                    expected.append(Name(what: "\(app.id)'s marker name", required: required) { k in
+                        abs(k.midX - rect.midX) < 0.5 && abs(k.midY - rect.midY) < 0.5 && (8...16).contains(k.height)
+                            && k.width > 8 && k.width <= rect.width - 4 + 0.5
+                    })
+                case .none:
+                    // A marker this small has no name.
+                    continue
+                }
+            case .glance:
                 if required { levels.insert("glance") }
                 // The dot and the name, from the band's leading edge,
                 // centred down it: not the band, which in this world is
@@ -1736,7 +1800,16 @@ struct NameKnockoutTests {
                     abs(k.minX - band.minX) < 0.5 && abs(k.midY - band.midY) < 0.5
                         && (13...20).contains(k.height) && k.width > 20 && k.width < band.width - 1
                 })
-            } else {
+            case .still:
+                if required { levels.insert("still") }
+                // The name tag: a chip 20 points tall, 6 points in from the
+                // frame's top left, no wider than the frame less 6 points a
+                // side.
+                expected.append(Name(what: "\(app.id)'s name tag", required: required) { k in
+                    abs(k.minX - (rect.minX + 6)) < 0.5 && abs(k.minY - (rect.minY + 6)) < 0.5 && abs(k.height - 20) < 0.5
+                        && k.width > 20 && k.width <= rect.width - 12 + 0.5
+                })
+            case .full:
                 if required { levels.insert("full") }
                 let bar = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: AppPanel.titleBarHeight)
                 expected.append(Name(what: "\(app.id)'s title bar", required: required) { Self.same($0, bar) })
@@ -1745,23 +1818,28 @@ struct NameKnockoutTests {
         for group in model.groupOrder {
             guard let frame = model.geometry.groups[group.id] else { continue }
             let header = camera.screen(frame.header, in: viewport)
-            let size = min(max(54 * camera.scale, 11), 22)
-            let height = min(max(header.height, size + 10), camera.screen(frame.frame, in: viewport).height)
-            let inset = min(max(60 * camera.scale, 6), 24)
+            // Drawn only where the band and the group are drawn large
+            // enough (`GroupHeader.shown`).
+            guard GroupHeader.shown(band: header.height, frameWidth: camera.screen(frame.frame, in: viewport).width) else { continue }
+            let unit = model.metrics.unit
+            let size = min(max(54 * unit * camera.scale, 11), 22)
+            let inset = min(max(60 * unit * camera.scale, 6), 24)
             // What is written on the band, from its leading inset, centred
-            // across it: not the band, which in this world is always wider.
+            // across it and down it: not the band, which in this world is
+            // always wider.
             expected.append(Name(what: "\(group.id)'s header", required: screen.contains(header)) { k in
-                abs(k.minX - (header.minX + inset)) < 0.5 && abs(k.midY - (header.minY + height / 2)) < 0.5
-                    && k.height >= size && k.height <= height && k.width > size && k.width < header.width - 2 * inset - 1
+                abs(k.minX - (header.minX + inset)) < 0.5 && abs(k.midY - header.midY) < 0.5
+                    && k.height >= size && k.height <= max(header.height, size + 10) && k.width > size && k.width < header.width - 2 * inset - 1
             })
         }
         let visible = CGRect(x: 8, y: 0, width: viewport.width - 16, height: viewport.height)
         for instance in model.world.instances {
             guard let territory = model.geometry.territories[instance.id] else { continue }
             let rect = camera.screen(territory.header, in: viewport)
-            let size = TerritoryLabel.size(at: camera.scale)
+            let size = TerritoryLabel.size(at: camera.scale, unit: model.metrics.unit)
             let height = max(rect.height, size + 12)
-            let band = TerritoryLabel.band(rect.insetBy(dx: min(max(160 * camera.scale, 10), 40), dy: 0), within: visible)
+            let inset = FarCastSheet.rowInset(scale: camera.scale, side: model.metrics.territoryInset.side)
+            let band = TerritoryLabel.band(rect.insetBy(dx: inset, dy: 0), within: visible)
             // The chip, at its band's leading edge, centred down it: not the
             // band, which in this world is always wider and taller.
             expected.append(Name(what: "\(instance.id)'s label", required: screen.contains(rect)) { k in
@@ -1793,10 +1871,13 @@ struct NameKnockoutTests {
             expected.append(Name(what: chip.what, required: screen.contains(chip.rect), yields: true) { Self.sameChip($0, chip.rect) })
         }
 
+        // Every app's panel is the same size, so every one wholly on screen
+        // is at the same level.
         switch level {
         case .markers: #expect(levels == ["marker"])
-        case .glances: #expect(levels.contains("glance"))
-        case .panels: #expect(levels.contains("full"))
+        case .glances: #expect(levels == ["glance"])
+        case .frames: #expect(levels == ["still"])
+        case .panels: #expect(levels == ["full"])
         }
         let required = expected.filter(\.required)
         if level == .markers {
@@ -1848,30 +1929,47 @@ struct NameKnockoutTests {
         let unlike = try Self.chipText(whole, model: model, camera: camera, viewport: viewport)
         #expect(unlike.isEmpty, "chips that do not say their text: \(unlike)")
 
-        // Lines do cross names at the markers camera, so the frames were
-        // given to the lines that cross them, in the lines' own
-        // coordinates. The lines that cross a wall keep off the panels and,
-        // as drawn at the atlas view's scale, off the groups' names
-        // (`LinePlanner`).
-        let crossing = model.world.connections.filter { connection in
-            guard connection.crossesWall, let route = model.routes[connection.id] else { return false }
+        // Lines cross a gate's label at the markers' and the glances'
+        // cameras, so the frames were given to the lines that cross them, in
+        // the lines' own coordinates. The lines that cross a wall keep off
+        // the panels and, as drawn at the atlas view's scale, off the
+        // groups' names (`LinePlanner`); a marker's name lies inside it.
+        func crosses(_ connection: Connection, _ frames: [CGRect]) -> Bool {
+            guard let route = model.routes[connection.id] else { return false }
             return route.segments.contains { segment in
                 stride(from: 0.0, through: 1.0, by: 0.005).contains { t in
                     let p = camera.screen(segment.point(at: t), in: viewport)
-                    return seen.names.contains { $0.insetBy(dx: 1, dy: 1).contains(p) }
+                    return frames.contains { $0.insetBy(dx: 1, dy: 1).contains(p) }
                 }
             }
         }
+        let crossing = model.world.connections.filter { $0.crossesWall && crosses($0, seen.names) }
         switch level {
-        case .markers: #expect(crossing.count >= 2, "lines crossing a name: \(crossing.map(\.id))")
-        // With atlas framed, the tunnel to borealis, climbing from This Mac,
-        // passes beside borealis's IN gate's label, which says only "IN"
-        // here, the tunnel being stale, and under no name; with a group's
-        // panels drawn whole, no line crosses a name, nor a gate's label,
-        // drawn far smaller than the gap above its band's highest line.
-        // Here the frames are checked by where they are, and what is drawn
-        // inside them, against the map with no line shown.
-        case .glances, .panels: #expect(crossing.isEmpty, "lines crossing a name: \(crossing.map(\.id))")
+        // With the whole world pinched out to markers, every name of an app
+        // lies inside its marker and the lines that cross a wall run beside
+        // the markers, in the gaps and the streets: the tunnel to borealis,
+        // climbing from This Mac, runs through borealis's IN gate's label,
+        // which says only "IN" here, the tunnel being stale, and a line's
+        // end yields to; it passes under no other name, and no other line
+        // crosses one.
+        case .markers:
+            #expect(crossing.map(\.id) == ["b4"], "lines crossing a name: \(crossing.map(\.id))")
+            #expect(!crossing.contains { crosses($0, seen.frames.hard) }, "lines crossing a name that does not yield: \(crossing.map(\.id))")
+        // With atlas pinched out to a glance's scale, the tunnel to
+        // borealis, curving down from This Mac, passes left of and under
+        // borealis's IN gate's label, which says only "IN" here, and enters
+        // the wall below it: the label, a fixed size on screen, takes less
+        // of the world there than at the markers' scale. No line crosses a
+        // name.
+        case .glances:
+            #expect(crossing.isEmpty, "lines crossing a name: \(crossing.map(\.id))")
+        // With atlas framed, the same tunnel passes beside that label, and
+        // under no name; with a group's panels drawn full, no line crosses
+        // a name, nor a gate's label, drawn far smaller than the gap above
+        // its band's highest line. Here the frames are checked by where
+        // they are, and what is drawn inside them, against the map with no
+        // line shown.
+        case .frames, .panels: #expect(crossing.isEmpty, "lines crossing a name: \(crossing.map(\.id))")
         }
         var lines = 0
         for y in 0..<drawn.height where y % 4 == 0 {
@@ -1885,28 +1983,53 @@ struct NameKnockoutTests {
     @Test("the lines under the panels are not cut: they show under the names they cross")
     func underTierWhole() throws {
         let viewport = Self.iPad
-        let model = WorldModel(world: try Fixtures.world())
+        // At the markers camera a name lies under a marker only where the
+        // room under it holds it, and no line runs level there
+        // (`MarkerNamePlace`); in the fixture no group has a row under
+        // another, and no line passes under a name of an app. So a copy of
+        // the world lays out two groups down a column, home with notes over
+        // an empty cell over photos, and lab with renderer under wiki, where
+        // notes's and wiki's names are under their markers, and gives each
+        // lower app a line up to the upper one, which rises into its name.
+        var world = try Fixtures.world()
+        world.connections.append(Connection(id: "z1", from: .app("atlas/home/photos"), to: .app("atlas/home/notes"), kind: .appToApp, evidence: .observed, label: ""))
+        world.connections.append(Connection(id: "z2", from: .app("borealis/lab/renderer"), to: .app("borealis/lab/wiki"), kind: .appToApp, evidence: .observed, label: ""))
+        let suite = "farsight.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ArrangementStore(defaults: defaults)
+        var arrangement = Arrangement.standard(for: world)
+        arrangement.groupOrigins["atlas/home"] = Arrangement.Cell(col: 0, row: 0)
+        arrangement.appOffsets["atlas/home/notes"] = Arrangement.Cell(col: 0, row: 0)
+        arrangement.appOffsets["atlas/home/photos"] = Arrangement.Cell(col: 0, row: 2)
+        arrangement.groupOrigins["atlas/dev"] = Arrangement.Cell(col: 1, row: 0)
+        arrangement.groupOrigins["atlas/shop"] = Arrangement.Cell(col: 0, row: 3)
+        arrangement.appOffsets["borealis/lab/renderer"] = Arrangement.Cell(col: 0, row: 1)
+        store.save(arrangement)
+        let model = WorldModel(world: world, store: store)
+        try #require(model.arrangement == arrangement, "the layout is refused")
         model.layoutChanged(compact: false)
         model.viewportChanged(to: viewport)
-        // At the markers camera, where lines pass under the markers' names.
         Self.pinchToMarkers(model)
-        // Focused, an app on the map none of whose lines crosses a wall
-        // lifts none of those shown: every one dims and sinks under the
-        // panels, with no label, and the over tier draws nothing.
-        let quiet = try #require(model.appOrder.first { app in
-            model.geometry.apps[app.id] != nil
-                && !model.world.connections.contains { $0.crossesWall && ($0.from.appID == app.id || $0.to.appID == app.id) }
-        })
-        model.focus = quiet.id
+        // Focused, an app none of whose lines is shown lifts none of those
+        // shown, the lines inside the walls: every one dims and stays under
+        // the panels, with no label, and the over tier draws nothing.
+        model.focus = "atlas/dev/forge"
+        #expect(!model.world.connections.contains { !$0.crossesWall && model.routes[$0.id] != nil && ($0.from.appID == "atlas/dev/forge" || $0.to.appID == "atlas/dev/forge") })
         let camera = model.camera
         let seen = Seen()
-        model.filter = .boundary
+        model.filter = .inside
         let drawn = try WallpaperTests.render(
             WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) },
             size: viewport
         )
         model.filter = .off
         let bare = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []), size: viewport)
+        // notes's and wiki's names are under their markers.
+        for id in ["atlas/home/notes", "borealis/lab/wiki"] {
+            let marker = camera.screen(try #require(model.geometry.apps[id]), in: viewport)
+            #expect(seen.frames.hard.contains { abs($0.midX - marker.midX) < 0.5 && abs($0.maxY - (marker.maxY + 14)) < 0.5 }, "\(id)")
+        }
 
         // Every name over the under tier that a line passes through, and in
         // how many of them it shows between the letters. Not the gates'
@@ -1916,7 +2039,7 @@ struct NameKnockoutTests {
         var shown = 0
         for name in seen.frames.hard {
             let through = model.world.connections.filter { connection in
-                guard connection.crossesWall, let route = model.routes[connection.id] else { return false }
+                guard !connection.crossesWall, let route = model.routes[connection.id] else { return false }
                 return route.segments.contains { segment in
                     stride(from: 0.0, through: 1.0, by: 0.005).contains { t in
                         name.insetBy(dx: 1, dy: 1).contains(camera.screen(segment.point(at: t), in: viewport))
@@ -1940,46 +2063,92 @@ struct NameKnockoutTests {
     @Test("on the map, a lifted line that rises into a marker's name ends with its head whole just below the name, pointing up, in its colour inside its casing, and nothing of it is drawn in the name")
     func endBelowAMarkersName() throws {
         // No line in the fixture does this at the iPad's cameras
-        // (`endsOnTheMap`). A copy of the world gives api a line up to
-        // photos, which stands directly above it, so that with api focused,
-        // pinched out to 0.076, the line rises into photos's name at the
-        // marker's bottom centre. Its head comes out from under the name
-        // from about 0.073 to 0.079: farther out its line is too short
-        // behind it, and closer in shop's name, drawn at its fixed size,
-        // lies across it. The lines' labels are blank: drawn over
-        // everything, one would lie over the head.
+        // (`endsOnTheMap`): no group of the fixture has a row under another,
+        // so the first thing under each marker is its group's frame border
+        // and its name is never drawn under it (`MarkerNamePlace`). A copy
+        // of the world gives photos a line up to notes, and home is laid out
+        // down one column, notes, an empty cell and photos, with dev beside
+        // notes and shop under home, so notes stands two rows directly above
+        // photos inside its own group: the cell under notes is its group's
+        // and empty, so nothing stands under notes for more than a cell, and
+        // a line that rises into a marker runs no level stretch under it
+        // (`MarkerNamePlace.Room`), so its name is under it. With photos focused and the map pinched out so
+        // notes is a marker with its name under it, the line rises into
+        // notes's name at the marker's bottom centre. On the iPad, its panels
+        // the screen's size, 1032 × 1376, that is from 16 / 268.3 = 0.0596,
+        // where the gap between cells is drawn 16 points, to 90 / 1032 =
+        // 0.0872, where notes is drawn 90 points wide and turns a glance by
+        // both its sides (`AppLevel`: it is drawn 84 points tall from
+        // 0.061). Up the empty row its line is long
+        // enough behind its head. The line ends at the marker's foot, a
+        // twentieth of a point inside it, and the name's padded frame starts
+        // there where the name is 12 points tall, as on the iPhone
+        // simulator: whether the tip lies inside it turns on how the name's
+        // frame falls on the screen's points, so the scale is the nearest to
+        // the middle of that range, a thousandth at a time, where it does.
+        // The lines' labels are blank: drawn over everything, one would lie
+        // over the head.
         var world = try Fixtures.world()
         for i in world.connections.indices { world.connections[i].label = "" }
         let without = world
         world.connections.append(Connection(
-            id: "z1", from: .app("atlas/shop/api"), to: .app("atlas/home/photos"),
+            id: "z1", from: .app("atlas/home/photos"), to: .app("atlas/home/notes"),
             kind: .appToApp, evidence: .observed, label: ""
         ))
-        let make = { (world: World) in
-            let model = WorldModel(world: world)
+        let suite = "farsight.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ArrangementStore(defaults: defaults)
+        var arrangement = Arrangement.standard(for: world)
+        arrangement.groupOrigins["atlas/home"] = Arrangement.Cell(col: 0, row: 0)
+        arrangement.appOffsets["atlas/home/notes"] = Arrangement.Cell(col: 0, row: 0)
+        arrangement.appOffsets["atlas/home/photos"] = Arrangement.Cell(col: 0, row: 2)
+        arrangement.groupOrigins["atlas/dev"] = Arrangement.Cell(col: 1, row: 0)
+        arrangement.groupOrigins["atlas/shop"] = Arrangement.Cell(col: 0, row: 3)
+        store.save(arrangement)
+        let make = { (world: World, scale: CGFloat) in
+            let model = WorldModel(world: world, store: store)
             model.layoutChanged(compact: false)
             model.viewportChanged(to: Self.iPad)
-            Self.pinchToMarkers(model, scale: 0.076)
-            model.focus = "atlas/shop/api"
+            Self.pinchToMarkers(model, scale: scale)
+            model.focus = "atlas/home/photos"
             return model
         }
-        let model = make(world), plain = make(without)
+        try #require(make(world, Self.markersScale).arrangement == arrangement, "the layout is refused")
+        // notes's marker, and its name, centred under it, its foot 14
+        // points below the marker's; and the line's tip inside the name.
+        var candidate: (scale: CGFloat, model: WorldModel, seen: Seen, drawn: Drawn, line: RouteLine, marker: CGRect, name: CGRect)?
+        let metrics = make(world, Self.markersScale).metrics
+        let nameUnder = 16 / metrics.cellGap
+        let glance = max(MapLevels.glanceWidth(screenWidth: Self.iPad.width) / metrics.panel.width, MapLevels.glanceLeastHeight / metrics.panel.height)
+        let middle = ((nameUnder + glance) / 2 * 1000).rounded() / 1000
+        search: for k in 0...20 {
+            for scale in Set([middle + CGFloat(k) / 1000, middle - CGFloat(k) / 1000]).sorted() where scale > nameUnder && scale < glance {
+                let model = make(world, scale)
+                guard let notes = model.geometry.apps["atlas/home/notes"] else { continue }
+                let marker = model.camera.screen(notes, in: Self.iPad)
+                let seen = Seen()
+                let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: Self.iPad)
+                guard let line = Self.routeLines(model, camera: model.camera, viewport: Self.iPad).first(where: { $0.id == "z1" }),
+                      let name = seen.frames.hard.first(where: { abs($0.midX - marker.midX) < 0.5 && abs($0.maxY - (marker.maxY + 14)) < 0.5 }),
+                      name.insetBy(dx: -Self.padding, dy: -Self.padding).contains(line.tip) else { continue }
+                candidate = (scale, model, seen, drawn, line, marker, name)
+                break search
+            }
+        }
+        let (scale, model, seen, drawn, line, marker, name) = try #require(candidate, "no scale from \(nameUnder) to \(glance) where the line's tip lies in notes's name")
+        let plain = make(without, scale)
         let camera = model.camera
-        #expect(plain.camera == camera)
-        // photos is a marker here.
-        let photos = try #require(model.geometry.apps["atlas/home/photos"])
-        #expect(camera.screen(photos, in: Self.iPad).width < min(120, model.fullPanelWidth * 0.5))
-        let seen = Seen()
-        let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: Self.iPad)
+        #expect(abs(camera.scale - scale) < 1e-9 && plain.camera == camera)
+        // notes is a marker here, its name under it by the rule.
+        let notes = try #require(model.geometry.apps["atlas/home/notes"])
+        let notesMarker = camera.screen(notes, in: Self.iPad)
+        #expect(AppLevel(scale: camera.scale, drawn: notesMarker.size, screenWidth: Self.iPad.width) == .marker)
+        let room = try #require(model.nameRooms["atlas/home/notes"])
+        #expect(MarkerNamePlace(cellGap: model.metrics.cellGap * camera.scale, marker: notesMarker.size, below: room.drawn(at: camera.scale)) == .under)
         // The same map without the line.
         let bare = try WallpaperTests.render(WorldViewport(model: plain, wallpapers: []), size: Self.iPad)
-
         let over = Self.routeLines(model, camera: camera, viewport: Self.iPad)
-        let line = try #require(over.first { $0.id == "z1" })
-        // photos's marker, and its name, centred under it, its foot 14
-        // points below the marker's.
-        let marker = camera.screen(photos, in: Self.iPad)
-        let name = try #require(seen.frames.hard.first { abs($0.midX - marker.midX) < 0.5 && abs($0.maxY - (marker.maxY + 14)) < 0.5 })
         let padded = name.insetBy(dx: -Self.padding, dy: -Self.padding)
         #expect(padded.contains(line.tip) && abs(line.tip.x - marker.midX) < 0.5, "the line's tip \(line.tip), the name \(name)")
 
@@ -2005,7 +2174,7 @@ struct NameKnockoutTests {
         let nearby = Self.near(others, end.tip)
         let found = try Self.endDrawn(end, width: line.width, colour: try Self.paint(line.style.color), path: Self.sampled(expected.path), on: drawn) { Self.covers(nearby, labels: gates, $0) }
         #expect(found.own > 20 && found.ring > 20, "\(found.own) and \(found.ring) pixels of the head checked")
-        #expect(found.off.isEmpty, "the head below photos's name: \(found.off)")
+        #expect(found.off.isEmpty, "the head below notes's name: \(found.off)")
         // As the test draws the line, cut at that place, by `drawCased` over
         // the map without it: around the head, its casing and the cap of its
         // line's casing, where no other line of either map lies, the same to
@@ -2029,20 +2198,21 @@ struct NameKnockoutTests {
         for y in ys {
             for x in xs where Self.differs(drawn.pixels.rgb(x, y), bare.pixels.rgb(x, y)) { differ += 1 }
         }
-        #expect(xs.count * ys.count > 1000 && differ == 0, "the line is drawn inside photos's name at \(differ) of \(xs.count * ys.count) pixels")
+        #expect(xs.count * ys.count > 1000 && differ == 0, "the line is drawn inside notes's name at \(differ) of \(xs.count * ys.count) pixels")
     }
 
     /// The cameras the map is checked at, each with what becomes of the ends
     /// there in the fixture, its lines' labels blank. Every one is a camera
     /// the app itself reaches on its screen: the opening camera, a target
     /// shown, or a pinch about the middle of the screen, which the camera's
-    /// bounds hold no further out than half the world's fit (`CameraBounds`):
-    /// on the iPad 0.0624, on the iPhone upright 0.0205, in a Mac window of
-    /// 1440 by 900 0.0616, and in the smallest Mac window 0.0153.
+    /// bounds hold no further out than half the world's fit (`CameraBounds`),
+    /// the world laid out at the screen's size: on the iPad 0.0552, on the
+    /// iPhone upright 0.0476, in a Mac window of 1440 by 900 0.0567, and in
+    /// the smallest Mac window 0.0276.
     enum Scene: String, CaseIterable, CustomTestStringConvertible {
         case padOpening, padGlanceAtlas, padGlanceBorealis, padPanelsHome, padPanelsLab, padPhotosFocused
         case phoneOpening, phoneSmall, phoneRendererFocusedSmall
-        case macApiFocusedSmall, windowSmallest, windowSmall
+        case macApiFocusedSmall, windowSmall
 
         var testDescription: String { rawValue }
 
@@ -2052,7 +2222,7 @@ struct NameKnockoutTests {
             switch self {
             case .phoneOpening, .phoneSmall, .phoneRendererFocusedSmall: CGSize(width: 393, height: 852)
             case .macApiFocusedSmall: CGSize(width: 1440, height: 900)
-            case .windowSmallest, .windowSmall: WorldScreen.minimumWindow
+            case .windowSmall: WorldScreen.minimumWindow
             default: NameKnockoutTests.iPad
             }
         }
@@ -2070,19 +2240,24 @@ struct NameKnockoutTests {
             }
         }
         /// The scale the opening camera is pinched to, about the middle of
-        /// the screen: on the iPhone, below its opening's; on the Mac, near
-        /// its smallest; in the smallest Mac window, its smallest, and near
-        /// it. Each lies a percent or more inside a range of scales (the
-        /// smallest window's smallest at its foot) where every end on screen
-        /// is placed as at the scale itself, so no scene turns on how a
-        /// name's frame falls on the screen's pixels.
+        /// the screen: on the iPhone, below its opening's (0.0953), where it
+        /// stood at the reference size, 1.41 and 1.38 times the smallest;
+        /// on the Mac, between its smallest (0.0567) and its opening's
+        /// (0.113); in the smallest Mac window, 0.033, 1.19 times its
+        /// smallest, between 0.0315 and 0.034, where photos's line to maps
+        /// alone is crowded (`crowded`). Each lies a percent or more
+        /// inside a range of scales where every end on screen is placed as
+        /// at the scale itself, so no scene turns on how a name's frame
+        /// falls on the screen's pixels. The smallest window pinched out as
+        /// far as the camera goes is not a scene: there a line's end can lie
+        /// in the margin round a name by how the name's text is laid out,
+        /// which differs between platforms.
         var scale: CGFloat? {
             switch self {
-            case .phoneSmall: 0.03
-            case .phoneRendererFocusedSmall: 0.0293
-            case .macApiFocusedSmall: 0.0625
-            case .windowSmallest: 0.015336134453781512
-            case .windowSmall: 0.017
+            case .phoneSmall: 0.068
+            case .phoneRendererFocusedSmall: 0.066
+            case .macApiFocusedSmall: 0.07
+            case .windowSmall: 0.033
             default: nil
             }
         }
@@ -2102,54 +2277,29 @@ struct NameKnockoutTests {
         /// 45 degrees. A moved end is checked on the map with a line of the
         /// test's own (`endBelowAMarkersName`).
         var moved: [String] { [] }
-        /// The ends drawn at their tips, cut by the names, and why. The
-        /// tunnels' and the keepers' lines run level in through their IN
-        /// gates and end past the wall, in the side inset, where the map
+        /// The ends drawn at their tips, cut by the names, and why: none.
+        /// The tunnels' and the keepers' lines run level in through their
+        /// IN gates and end past the wall, in the side inset, where the map
         /// puts their tips on screen (`ConnectionLayer.arrivalEnd`): short
         /// of every group, and at least 1.5 points past the band. Down to
         /// the iPhone's and the Mac's pinched scenes their heads are drawn
-        /// as with no name at all. In the smallest Mac window, pinched out
-        /// as far as it goes or in to 0.017, the inset is under 3 points
-        /// wide: each head, 4 points long, its tip 1.5 points past the band,
-        /// grazes its instance's first group's name, home's or lab's, drawn
-        /// at its fixed size a few points inside the wall. dev stands at
-        /// atlas's top right, so its name, drawn at its fixed size, reaches
-        /// toward the OUT wall where atlas's egress lines cross it. Pinched
-        /// to 0.03 on the iPhone, forge's refused cross, at its wall,
-        /// grazes dev's name and forge's. In the smallest Mac window the
-        /// world is 110 to 125 points wide, and every end at atlas's OUT
-        /// wall and hosts lies a few points from dev's name: forge's two
-        /// lines are too short to come out from under it; notes's,
-        /// photos's and api's run through the margin round it, or their
-        /// heads graze it; and as far out as the camera goes photos's line
-        /// to cdn runs under it again before it clears it.
-        var atTip: [String: Why] {
-            switch self {
-            case .phoneSmall: ["e5": .grazes]
-            case .windowSmallest:
-                [
-                    "e1": .margin, "e2": .margin, "e3": .farSide, "e4": .short, "e5": .short, "e8": .grazes,
-                    "e10": .grazes, "e11": .grazes, "b4": .grazes, "b5": .grazes,
-                ]
-            case .windowSmall:
-                [
-                    "e1": .grazes, "e2": .margin, "e3": .margin, "e4": .short, "e5": .short,
-                    "e10": .grazes, "e11": .grazes, "b4": .grazes, "b5": .grazes,
-                ]
-            default: [:]
-            }
-        }
-        /// The ends, kept or at their tips, whose pixels the names, other
-        /// lines and their ends all but cover: in the smallest Mac window
-        /// pinched out as far as it goes, atlas's hosts stand a few points
-        /// apart, 5 points from the wall, and notes's, photos's two and
-        /// forge's heads lie among the other heads, forge's refused cross
-        /// and dev's name; pinched in to 0.017, notes's, photos's to maps
-        /// and forge's to git.
+        /// as with no name at all. Pinched to 0.068 on the iPhone and to
+        /// 0.033 in the smallest Mac window, the only names on the map are
+        /// the instances' labels and the gates': a group's header band,
+        /// 0.14 of the screen's shorter side, is drawn 3.7 and 2.1 points
+        /// tall, under the 9 a group's name needs (`GroupHeader.shown`),
+        /// and a marker, 26.7 × 57.9 and 22.0 × 15.2 points, with the gap
+        /// between cells drawn 6.9 and 3.9 points, carries no name
+        /// (`MarkerNamePlace`). So no end at atlas's OUT wall, its hosts or
+        /// the IN gates meets one.
+        var atTip: [String: Why] { [:] }
+        /// The ends, kept or at their tips, whose pixels other lines and
+        /// their ends all but cover: in the smallest Mac window, pinched in
+        /// to 0.033, where atlas's hosts stand a few points apart, 5 points
+        /// from the wall, photos's to maps.
         var crowded: Set<String> {
             switch self {
-            case .windowSmallest: ["e1", "e2", "e3", "e4"]
-            case .windowSmall: ["e1", "e2", "e4"]
+            case .windowSmall: ["e2"]
             default: []
             }
         }
@@ -2160,23 +2310,23 @@ struct NameKnockoutTests {
         /// lines into the instance end 120 units inside its wall, beside
         /// its first group: with home's panels or lab's, the instance's two
         /// lines in are on screen; with photos focused, none is, and that
-        /// scene checks only that. With atlas framed, its two lines in,
-        /// forge's refused cross and, below atlas, borealis's two lines in
-        /// and renderer's line at assets are; with borealis framed, its two
-        /// lines in. With renderer focused on the iPhone, only its own line
+        /// scene checks only that. With atlas framed, its two lines in and
+        /// forge's refused cross are: borealis stands an instance gap, the
+        /// screen's shorter side, 1032 units, below atlas, off the screen at
+        /// atlas's view; with borealis framed, its two lines in. With renderer focused on the iPhone, only its own line
         /// is in the over tier. A title bar met from above is checked with a
         /// line of the test's own (`endsUnderNames`).
         var ends: Int {
             switch self {
             case .padOpening, .phoneOpening: 12
-            case .padGlanceAtlas: 6
+            case .padGlanceAtlas: 3
             case .padGlanceBorealis: 2
             case .padPanelsHome, .padPanelsLab: 2
             case .padPhotosFocused: 0
             case .phoneSmall: 12
             case .phoneRendererFocusedSmall: 1
             case .macApiFocusedSmall: 3
-            case .windowSmallest, .windowSmall: 12
+            case .windowSmall: 12
             }
         }
     }
@@ -2204,6 +2354,7 @@ struct NameKnockoutTests {
         let camera = model.camera
         #expect(plain.camera == camera)
         if let scale = scene.scale { #expect(abs(camera.scale - scale) < 1e-9, "scale \(camera.scale)") }
+        #expect(model.flight == nil)
         let seen = Seen()
         let drawn = try WallpaperTests.render(WorldViewport(model: model, wallpapers: []).overMapNames { seen.record($0) }, size: viewport)
         // The over tier given no name but the gates' labels, with the gates'
@@ -2442,11 +2593,13 @@ struct NameKnockoutTests {
         let instance = try #require(world.instances.first { $0.id == "borealis" })
         let glance = SystemGlance(instanceID: "borealis", world: world, index: WorldIndex(world))
         let scale: CGFloat = 0.2
-        let rect = CGRect(x: 20, y: 20, width: 2000 * scale, height: 260 * scale)
-        let label = TerritoryLabel(instance: instance, rect: rect, scale: scale, glance: glance) {}
+        // A header band the wall's top inset tall, as drawn at the scale.
+        let metrics = try WorldModel.fixtureMetrics()
+        let rect = CGRect(x: 20, y: 20, width: 2000 * scale, height: metrics.territoryInset.top * scale)
+        let label = TerritoryLabel(instance: instance, rect: rect, scale: scale, metrics: metrics, glance: glance) {}
         let size = CGSize(width: rect.maxX + 20, height: rect.maxY + 20)
         // A line across the row's middle, through the chip and the button.
-        let row = TerritoryLabel.row(rect, scale: scale)
+        let row = TerritoryLabel.row(rect, scale: scale, unit: metrics.unit)
         let y = (row.lowerBound + row.upperBound) / 2
         let style = EdgeStyle(Connection(id: "o", from: .app("a"), to: .host("h"), kind: .egress, evidence: .observed, label: ""), palette: palette)
         var path = Path()
@@ -2500,15 +2653,15 @@ struct NameKnockoutTests {
     func gateLabelsYield() throws {
         let palette = Palette.standard
         // The widest band, 14 points.
-        let scale: CGFloat = 0.45
-        #expect(TerritoryLayer.bandWidth(at: scale) == 14)
+        let scale: CGFloat = 0.45, unit = try WorldModel.fixtureMetrics().unit
+        #expect(TerritoryLayer.bandWidth(at: scale, unit: unit) == 14)
         let gates = [
             TerritoryLayer.Gate(point: CGPoint(x: 260, y: 70), label: "IN · your tunnel to FatLine", before: true),
             TerritoryLayer.Gate(point: CGPoint(x: 260, y: 150), label: "IN", before: true),
             TerritoryLayer.Gate(point: CGPoint(x: 20, y: 230), label: "OUT · FatLine egress", before: false),
         ]
         let size = CGSize(width: 300, height: 260)
-        let chips = try gates.map { try Self.gateChip($0.label, at: $0.point, before: $0.before, scale: scale) }
+        let chips = try gates.map { try Self.gateChip($0.label, at: $0.point, before: $0.before, scale: scale, unit: unit) }
 
         // How far each label reaches past its wall: the IN gate's before it,
         // the OUT gate's after it. The tunnel's IN label is the widest.
@@ -2534,7 +2687,7 @@ struct NameKnockoutTests {
         func drawing(_ lines: [ConnectionLayer.Line], names: Bool) -> some View {
             ZStack(alignment: .topLeading) {
                 ForEach(gates.indices, id: \.self) { i in
-                    GateLabel(gate: gates[i], point: gates[i].point, scale: scale)
+                    GateLabel(gate: gates[i], point: gates[i].point, scale: scale, unit: unit)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -2596,7 +2749,7 @@ struct NameKnockoutTests {
         for (viewport, compact) in [(CGSize(width: 393, height: 852), true), (Self.iPad, false)] {
             let opening = try Self.opening(viewport, compact: compact)
             let camera = opening.model.camera
-            #expect(camera.scale > TerritoryLayer.gateLabelScale, "scale \(camera.scale)")
+            #expect(camera.scale * opening.model.metrics.unit > TerritoryLayer.gateLabelScale, "scale \(camera.scale)")
             let labels = opening.seen.frames.yielding.map { $0.insetBy(dx: -Self.padding, dy: -Self.padding) }
             #expect(labels.count == 4, "\(labels.count) gates' labels")
             let lines = Self.overLines(opening.model, camera: camera, viewport: viewport)
@@ -2622,14 +2775,21 @@ struct NameKnockoutTests {
         }
     }
 
-    @Test("the gates' labels are drawn, and are names, only where the map is drawn larger than a scale of 0.025")
+    @Test("the gates' labels are drawn, and are names, only where the map is drawn larger than a scale of 0.025 divided by the map's unit")
     func gateLabelsThreshold() throws {
-        let threshold = TerritoryLayer.gateLabelScale
-        #expect(threshold == 0.025)
-        // The smallest Mac window: on the iPad the camera zooms out no
-        // further than half the world's fit, 0.053, so the map is drawn at
-        // 0.025 only on a smaller screen.
+        #expect(TerritoryLayer.gateLabelScale == 0.025)
+        // The smallest Mac window: on the iPad, 1032 × 1376, the camera
+        // zooms out no further than half the world's fit, 0.0552, 0.077
+        // times the map's unit there (1032 / 740), so the map is drawn at
+        // 0.025 / unit only on a smaller screen.
         let viewport = WorldScreen.minimumWindow
+        // The camera's scale the labels turn at: the gate-label scale is
+        // in the map's units (`MapMetrics.unit`), as a model laid out in
+        // this window has them.
+        let probe = WorldModel(world: try Fixtures.world())
+        probe.layoutChanged(compact: false)
+        probe.viewportChanged(to: viewport)
+        let threshold = TerritoryLayer.gateLabelScale / probe.metrics.unit
         for (wanted, shown) in [(threshold * 1.04, true), (threshold, false), (threshold * 0.96, false)] {
             let model = WorldModel(world: try Fixtures.world())
             model.layoutChanged(compact: false)
@@ -2678,20 +2838,20 @@ struct NameKnockoutTests {
         }
     }
 
-    @Test("a gate's label that reaches onto the screen from a wall beyond either edge is drawn, and is a name, beside the narrowest band and the widest", arguments: [false, true], [0.178, 0.45])
-    func gateLabelsReachPastTheirWall(_ before: Bool, _ zoom: Double) throws {
-        // The camera's pan limit keeps some of the world in view: on the
-        // iPad it stops atlas's wall short of the screen's edge until the map
-        // is drawn larger than about 0.24 for the IN gate and 0.35 for the
-        // OUT gate, past the scales that draw the narrowest band, up to
-        // 7/36. The narrower the screen, the further the wall goes: on a
-        // screen 320 points wide, as an iPad's narrowest split is, 568 or
-        // 1376 tall alike, it goes far enough from about 0.11 for the IN
-        // gate and 0.175 for the OUT gate, so both do at 0.178. There the
-        // band is held at its narrowest, 7 points, where the scale alone
-        // would make it 6.4: a lower floor would show. The widest band is
-        // on the iPad.
-        let narrow = zoom < 0.3
+    @Test("a gate's label that reaches onto the screen from a wall beyond either edge is drawn, and is a name, beside the narrowest band and the widest", arguments: [false, true], [true, false])
+    func gateLabelsReachPastTheirWall(_ before: Bool, _ narrow: Bool) throws {
+        // The camera's pan limit keeps some of the world in view, by a share
+        // of the screen past the world's bounds, whose hosts and devices are
+        // sized by the screen too: so the wall goes past the screen's edge
+        // only where the map is drawn large enough. On a screen 320 points
+        // wide, as an iPad's narrowest split is, its panels 320 × 568, it
+        // goes far enough from about 0.35 for the IN gate and 0.41 for the
+        // OUT gate, so both do at 0.42. There the band is held at its
+        // narrowest, 7 points, where the scale alone would make it 36 ×
+        // 320 / 740 × 0.42 = 6.5 (`TerritoryLayer.bandWidth`): a lower floor
+        // would show. The widest band is on the iPad, at 0.45, 22.6 points
+        // by the scale alone, held to 14.
+        let zoom: CGFloat = narrow ? 0.42 : 0.45
         let viewport = narrow ? CGSize(width: 320, height: 568) : Self.iPad
         let model = WorldModel(world: try Fixtures.world())
         model.layoutChanged(compact: narrow)
@@ -2701,8 +2861,8 @@ struct NameKnockoutTests {
         model.magnifyChanged(zoom / model.camera.scale, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
         model.magnifyEnded()
         #expect(abs(model.camera.scale - zoom) < 1e-9, "scale \(model.camera.scale), not \(zoom)")
-        let band = min(max(36 * model.camera.scale, 7), 14)
-        #expect(band == (narrow ? 7 : 14), "band \(band) at \(model.camera.scale)")
+        let band = TerritoryLayer.bandWidth(at: model.camera.scale, unit: model.metrics.unit)
+        #expect(band == (narrow ? 7 : 14) && (36 * model.metrics.unit * zoom < 7) == narrow, "band \(band) at \(model.camera.scale)")
         let atlas = try #require(model.geometry.territories["atlas"])
         let what = "atlas's \(before ? "IN" : "OUT") gate label"
         // How far the label reaches past atlas's wall: the IN gate's before
@@ -2751,7 +2911,7 @@ struct NameKnockoutTests {
             model.viewportChanged(to: Self.iPad)
             if framed { model.show(.instance("atlas")) }
             let camera = model.camera
-            #expect(camera.scale > 0.1, "labels are drawn at \(camera.scale)")
+            #expect(ConnectionLayer.drawsLabels(at: camera.scale, unit: model.metrics.unit), "labels are drawn at \(camera.scale)")
             // The keeper's route puts its label at the middle of its climb
             // outside atlas's wall: ubuntu-vm stands level with its one
             // line, which runs straight in. The map then places it by the
@@ -2762,12 +2922,13 @@ struct NameKnockoutTests {
                 #expect(route.labelPlacement == .centered && route.labelPoint == route.segments[0].point(at: 0.5), "e11's label at \(route.labelPoint)")
                 #expect(route.labelPoint.x < atlas.frame.minX && route.segments[0].start.y == route.segments[0].end.y)
                 // At the opening camera it stands under ubuntu-vm's card.
-                // With atlas framed, atlas's wall stands 60 points from the
-                // screen's left edge, too near it for the label to end 8
-                // points before the band and start no more than 20 points
-                // past the edge: it is not drawn.
+                // With atlas framed, atlas's wall stands `wall` points from
+                // the screen's left edge (60 here), too near it for the
+                // label to end 8 points before the band and start no more
+                // than 20 points past the edge: it is not drawn.
+                let wall = camera.screen(atlas.frame, in: Self.iPad).minX
                 let label = try ArrivalTests.keeperLabel(camera: camera, viewport: Self.iPad)
-                #expect(label.spot == (framed ? .none : .underItsCard), "e11's label: \(String(describing: label.rule))")
+                #expect(label.spot == (framed ? .none : .underItsCard), "e11's label, atlas's wall \(wall) in: \(String(describing: label.rule))")
                 if let rule = label.rule {
                     #expect(ArrivalTests.drawnAt(label.found, rule), "e11's label is drawn at \(label.found), the rule puts it at \(rule)")
                 } else {
@@ -2791,8 +2952,9 @@ struct NameKnockoutTests {
     @Test("a gate's label lies over the ground: on a chip, clear of walls and cards, the chip over the wallpaper; and in the fixture no host's or device's card meets a gate's label")
     func gateLabelsOverTheGround() throws {
         // The iPad's narrowest split, 320 by 568: at its opening camera, the
-        // map drawn at 0.0309, a little over the scale the gates' labels are
-        // drawn above. A gate's label stands above its band's top end, the
+        // map drawn at 0.088, 0.038 times the map's unit (320 / 740), over
+        // the 0.025 the gates' labels are drawn above, and under 1.6 times
+        // it. A gate's label stands above its band's top end, the
         // lines into an instance cross from a device's height below it, and
         // the hosts and devices stand level with their lines, so in the
         // fixture no card meets a label at a camera the app reaches where
@@ -2805,7 +2967,7 @@ struct NameKnockoutTests {
         model.viewportChanged(to: split)
         model.filter = .off
         let camera = model.camera
-        #expect(camera.scale > TerritoryLayer.gateLabelScale && camera.scale < 0.032, "scale \(camera.scale)")
+        #expect(camera.scale * model.metrics.unit > TerritoryLayer.gateLabelScale && camera.scale * model.metrics.unit < 1.6 * TerritoryLayer.gateLabelScale, "scale \(camera.scale)")
         let chips = try Self.gateChips(model, camera: camera, viewport: split).filter { $0.rect.intersects(screen) }
         #expect(chips.count == 4)
         let cards = (Array(model.geometry.hosts.values) + Array(model.geometry.devices.values)).map { camera.screen($0, in: split) }
@@ -2896,9 +3058,12 @@ struct NameKnockoutTests {
     }
 
     /// Whether two pixels differ by more than drawing the same thing twice
-    /// may: a level in 255 now and then, in one channel.
+    /// may: a level in 255 now and then, in one channel. More than 3 levels,
+    /// counted in levels: the channels are levels over 255, and their
+    /// difference, taken in fractions, may land a hair either side of 3 /
+    /// 255 where it is exactly 3 levels.
     static func differs(_ a: (Double, Double, Double), _ b: (Double, Double, Double)) -> Bool {
-        max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) > 3.0 / 255
+        (max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) * 255).rounded() > 3
     }
 
     static func same(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -2974,9 +3139,9 @@ struct NameKnockoutTests {
     /// from the world, the camera and the text's own size, never from the
     /// map's drawing: each gate's band's top end, its text and its side are
     /// `TerritoryLayer.gates`', so the label measured is the one the map
-    /// says. A gate's band is `min(max(36 × scale, 7), 14)` wide, and its
-    /// round top is centred on the band's top end, half that width above
-    /// it. The IN gate's label ends, and the OUT gate's starts, the band's
+    /// says. A gate's band is `min(max(36 × unit × scale, 7), 14)` wide,
+    /// and its round top is centred on the band's top end, half that width
+    /// above it. The IN gate's label ends, and the OUT gate's starts, the band's
     /// width and 6 points more from its wall, and the text's middle is 8
     /// points above the band's round top. Its chip is 7 points wider than
     /// the text on each side, and 3 points taller above and below.
@@ -2988,7 +3153,9 @@ struct NameKnockoutTests {
                 chips.append(Chip(
                     what: "\(instance.id)'s \(gate.before ? "IN" : "OUT") gate label",
                     text: gate.label,
-                    rect: try Self.gateChip(gate.label, at: camera.screen(gate.point, in: viewport), before: gate.before, scale: camera.scale)
+                    rect: try Self.gateChip(
+                        gate.label, at: camera.screen(gate.point, in: viewport), before: gate.before, scale: camera.scale, unit: model.metrics.unit
+                    )
                 ))
             }
         }
@@ -2996,9 +3163,10 @@ struct NameKnockoutTests {
     }
 
     /// The chip of a gate's label that says `text`, `point` its band's top
-    /// end on screen, as `gateChips` works it out.
-    static func gateChip(_ text: String, at point: CGPoint, before: Bool, scale: CGFloat) throws -> CGRect {
-        let width = min(max(36 * scale, 7), 14)
+    /// end on screen, as `gateChips` works it out, `unit` the map's unit
+    /// (`MapMetrics.unit`).
+    static func gateChip(_ text: String, at point: CGPoint, before: Bool, scale: CGFloat, unit: CGFloat) throws -> CGRect {
+        let width = min(max(36 * unit * scale, 7), 14)
         let size = try Self.textSize(text)
         let chip = CGSize(width: size.width + 14, height: size.height + 6)
         let at = CGPoint(x: before ? point.x - (width + 6) : point.x + (width + 6), y: point.y - width / 2 - 8)
@@ -3241,7 +3409,9 @@ struct NameKnockoutTests {
             territory: model.index.instanceID(of: connection).flatMap { model.geometry.territories[$0] },
             width: width,
             camera: camera,
-            viewport: viewport
+            viewport: viewport,
+            inset: model.metrics.territoryInset.side,
+            unit: model.metrics.unit
         )
     }
 

@@ -151,10 +151,14 @@ struct HeaderLadderTests {
 
     @Test("the fold stands only where the least chip, the gap and the least button do not fit", arguments: scales)
     func fold(_ scale: CGFloat) throws {
-        let size = TerritoryLabel.size(at: scale)
+        let metrics = try WorldModel.fixtureMetrics()
+        let size = TerritoryLabel.size(at: scale, unit: metrics.unit)
         let gap = max(8, 0.6 * size)
         for (instance, glance, live) in try Self.instances() {
-            let label = TerritoryLabel(instance: instance, rect: CGRect(x: 20, y: 20, width: 2000, height: 50), scale: scale, showsReadState: live, glance: glance) {}
+            let label = TerritoryLabel(
+                instance: instance, rect: CGRect(x: 20, y: 20, width: 2000, height: 50), scale: scale, metrics: metrics, showsReadState: live,
+                glance: glance
+            ) {}
             let variants = TerritoryLabel.variants(instance, showsReadState: live)
             let last = try #require(variants.last)
             // The cut chip at its least, as the mockup has it: its name cut
@@ -166,7 +170,7 @@ struct HeaderLadderTests {
                 var cut = named
                 cut.id = String(Display.name(named.id).prefix(1)) + "…"
                 func chip(_ one: Instance) throws -> CGFloat {
-                    let drawn = TerritoryLabel(instance: one, rect: label.rect, scale: scale, showsReadState: live, glance: glance) {}
+                    let drawn = TerritoryLabel(instance: one, rect: label.rect, scale: scale, metrics: metrics, showsReadState: live, glance: glance) {}
                     return try Self.size(drawn.chip(size: size, last)).width
                 }
                 return min(try chip(named), try chip(cut))
@@ -200,10 +204,12 @@ struct HeaderLadderTests {
             }
             // On the map: a band a point over the threshold draws a button;
             // a point under, the fold, which publishes no button's frame.
-            let inset = min(max(160 * scale, 10), 40)
+            let inset = FarCastSheet.rowInset(scale: scale, side: metrics.territoryInset.side)
             for (extra, button) in [(1.0, true), (-1.0, false)] as [(CGFloat, Bool)] {
                 let rect = CGRect(x: 20, y: 20, width: threshold + extra + 2 * inset, height: 50)
-                let drawn = try Self.published(TerritoryLabel(instance: instance, rect: rect, scale: scale, showsReadState: live, glance: glance) {})
+                let drawn = try Self.published(
+                    TerritoryLabel(instance: instance, rect: rect, scale: scale, metrics: metrics, showsReadState: live, glance: glance) {}
+                )
                 #expect(drawn.frames.contains { $0.part == .button } == button, "\(instance.id) at \(size), \(extra)")
                 #expect(drawn.frames.contains { $0.part == .chip && $0.instance == instance.id })
             }
@@ -212,7 +218,7 @@ struct HeaderLadderTests {
 
     @Test("the button's forms narrow from B1 to B4, and B4 is as wide as its parts", arguments: scales)
     func forms(_ scale: CGFloat) throws {
-        let size = TerritoryLabel.size(at: scale)
+        let size = TerritoryLabel.size(at: scale, unit: try WorldModel.fixtureMetrics().unit)
         let world = try Fixtures.world()
         // borealis says "storage sealed", and DataSphere's dot is the badge.
         let borealis = Self.glance(world, "borealis")
@@ -291,7 +297,8 @@ struct HeaderLadderTests {
 
     @Test("the button's dots are in TechnoCore, DataSphere, FatLine, Shrike order, and the badge is the worst component's; its capsule is the chip's height", arguments: scales)
     func parts(_ scale: CGFloat) throws {
-        let size = TerritoryLabel.size(at: scale)
+        let metrics = try WorldModel.fixtureMetrics()
+        let size = TerritoryLabel.size(at: scale, unit: metrics.unit)
         let world = try Fixtures.world()
         let borealis = Self.glance(world, "borealis")
         let said = borealis.say(chipSays: [])
@@ -320,7 +327,9 @@ struct HeaderLadderTests {
 
         // The capsule is the chip's height, to the half point.
         let instance = try #require(world.instances.first { $0.id == "borealis" })
-        let label = TerritoryLabel(instance: instance, rect: CGRect(x: 0, y: 0, width: 2000, height: 50), scale: scale, glance: borealis) {}
+        let label = TerritoryLabel(
+            instance: instance, rect: CGRect(x: 0, y: 0, width: 2000, height: 50), scale: scale, metrics: metrics, glance: borealis
+        ) {}
         let chip = try Self.size(label.chip(size: size, try #require(TerritoryLabel.variants(instance, showsReadState: false).first))).height
         for form in [FarCastButton.Form.b1, .b2, .b3, .b4] {
             let button = try Self.size(Self.button(borealis, form, size: size)).height
@@ -386,15 +395,19 @@ struct HeaderLadderTests {
         let glance = try #require(model.glances["atlas"])
         let instance = world.instances[0]
         let scale: CGFloat = 0.2
+        // A band the room's width and the wall's top inset's height, as
+        // drawn at the scale.
+        let room = try #require(model.geometry.rooms["atlas"])
         let label = TerritoryLabel(
-            instance: instance, rect: CGRect(x: 20, y: 20, width: 1240 * scale, height: 260 * scale), scale: scale,
-            showsReadState: true, glance: glance
+            instance: instance, rect: CGRect(x: 20, y: 20, width: room.width * scale, height: model.metrics.territoryInset.top * scale),
+            scale: scale, metrics: model.metrics, showsReadState: true, glance: glance
         ) {}
         let drawn = try Self.published(label)
         #expect(drawn.frames.contains { $0.instance == "atlas" && $0.part == .chip })
         let button = try #require(drawn.frames.first { $0.instance == "atlas" && $0.part == .button })
-        #expect(button.rect.width > 0 && button.anchorWidth == FarCastButton.leastWidth(size: TerritoryLabel.size(at: scale), badge: false))
-        let marks = FarCastButton.parts(glance: glance, said: glance.say(chipSays: []), form: .b4, size: TerritoryLabel.size(at: scale))
+        let size = TerritoryLabel.size(at: scale, unit: model.metrics.unit)
+        #expect(button.rect.width > 0 && button.anchorWidth == FarCastButton.leastWidth(size: size, badge: false))
+        let marks = FarCastButton.parts(glance: glance, said: glance.say(chipSays: []), form: .b4, size: size)
         #expect(marks.map(\.kind) == [.dot, .dot, .dot, .dot])
         #expect(marks.allSatisfy { $0.shape == .dashed && $0.tone == .secondary && !$0.ringed })
         #expect(glance.say(chipSays: []).phrase == nil)

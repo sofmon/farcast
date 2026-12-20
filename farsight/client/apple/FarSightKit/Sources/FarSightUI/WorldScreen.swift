@@ -45,10 +45,14 @@ public struct WorldScreen: View {
         self.init(model: WorldModel(world: world, store: store), marked: marked)
     }
 
-    /// The smallest a Mac window drawing the map may be: with the HUD's
-    /// regular insets, a focused app is still drawn whole there, at least
-    /// `WorldModel.leastFullPanelWidth` wide, and a framed FarCast card
-    /// turns full.
+    /// The smallest a Mac window drawing the map may be. It was chosen when
+    /// every app's panel was 1120 × 740 points, so that a focused app was
+    /// still drawn whole with the HUD's regular insets. Now each app's panel
+    /// is the window's size and an active app fills the window at one to
+    /// one, under the HUD, which in this window leaves only about a quarter
+    /// of its height clear between its pieces along the top and those at
+    /// the foot; what the least size should be now is open for the operator
+    /// (docs/backlog.md).
     public static let minimumWindow = CGSize(width: 667, height: 460)
 
     /// How a change of wallpaper is drawn: 1.2 seconds, eased in and out.
@@ -78,6 +82,10 @@ public struct WorldScreen: View {
                 .accessibilityHidden(model.isPalettePresented)
             HUD(model: model)
         }
+        // The device's safe area, which this stack, unlike the map, does
+        // not ignore: the pages' insets take their sides from it
+        // (`WorldModel.pageInsets`).
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { model.safeArea = $0 }
         // Over the HUD and the palette's ground, and read while the palette
         // is up, as what a window draws over the map is.
         .overlay(alignment: .topLeading) {
@@ -215,18 +223,20 @@ struct MoveHandle: ViewModifier {
 /// Reports where a piece of the HUD is, so the map leaves scrolls over it
 /// alone, and a camera keeps the header row below the top ones
 /// (`WorldModel.topHUDFoot`). Several views report under one name, one at a
-/// time (the alerts as titles, as icons, or in the top bar), so each
-/// reports with a token of its own (`WorldModel.report`), and one going
-/// never clears the frame of the one that came.
+/// time (the alerts as titles, as icons, or as a pill), so each reports
+/// with a token of its own (`WorldModel.report`), and one going never
+/// clears the frame of the one that came. The alerts' views also say the
+/// layout they are drawn in, `layout`.
 struct HUDRegion: ViewModifier {
     let model: WorldModel
     let name: String
+    var layout: HUDLayout?
     /// This view's token, which its reports carry.
     @State private var token = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.report(name, token: token, frame: $0) }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.report(name, token: token, frame: $0, layout: layout) }
             .onDisappear { model.report(name, token: token, frame: nil) }
     }
 }
@@ -236,7 +246,7 @@ extension View {
         modifier(MoveHandle(model: model, item: item))
     }
 
-    func hudRegion(_ model: WorldModel, _ name: String) -> some View {
-        modifier(HUDRegion(model: model, name: name))
+    func hudRegion(_ model: WorldModel, _ name: String, layout: HUDLayout? = nil) -> some View {
+        modifier(HUDRegion(model: model, name: name, layout: layout))
     }
 }

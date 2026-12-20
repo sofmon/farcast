@@ -1,5 +1,10 @@
 import SwiftUI
 import FarSightCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// The connections, drawn twice: once under the panels, for lines that stay
 /// inside an instance, and once over them, for lines that cross a wall and
@@ -72,7 +77,35 @@ struct ConnectionLayer: View {
     @Environment(\.palette) private var palette
 
     /// How much wider than its line a casing is, across both sides.
-    static let casingWidth: CGFloat = 3
+    nonisolated static let casingWidth: CGFloat = 3
+
+    /// The scale, times the map's unit, at and below which the lines'
+    /// labels are not drawn (`drawsLabels`).
+    static let labelLeastScale: CGFloat = 0.1
+
+    /// Whether the lines' labels are drawn at `scale` on a map whose unit
+    /// is `unit`: only above `labelLeastScale` times the unit. Farther out
+    /// their chips, a fixed size on screen, would crowd each other at the
+    /// hosts.
+    static func drawsLabels(at scale: CGFloat, unit: CGFloat) -> Bool {
+        scale * unit > labelLeastScale
+    }
+
+    /// A line's label's chip size, measured without drawing it: its text
+    /// at 11 points, medium, rounded up to whole points, and 6 points
+    /// across and 3 down on each side, as the map measures it where it
+    /// draws it (`labelChip`), give or take a point.
+    static func chipSize(_ label: String) -> CGSize {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let line = font.ascender - font.descender + font.leading
+        #else
+        let font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        let line = font.lineHeight
+        #endif
+        let size = (label as NSString).size(withAttributes: [.font: font])
+        return CGSize(width: size.width.rounded(.up) + 12, height: max(size.height, line).rounded(.up) + 6)
+    }
 
     /// How far around a name's frame no line is drawn.
     static let knockoutPadding: CGFloat = 2
@@ -115,7 +148,7 @@ struct ConnectionLayer: View {
                 let plan = geometry.plans[connection.id]
                 let drawn = Self.drawn(
                     route, plan: plan, territory: index.instanceID(of: connection).flatMap { geometry.territories[$0] },
-                    width: width, camera: camera, viewport: viewport
+                    width: width, camera: camera, viewport: viewport, inset: geometry.metrics.territoryInset.side, unit: geometry.metrics.unit
                 )
                 if tier == .over { drawnLines.append((connection.id, drawn.pieces)) }
 
@@ -130,9 +163,9 @@ struct ConnectionLayer: View {
                         opacity: (emphasis == .dimmed ? 0.16 : 1) * (connection.isStale ? 0.45 : 1)
                     ))
                 }
-                // Labels are fixed-size chips; below this scale they would
-                // crowd each other at the hosts, so the lines speak alone.
-                if tier == .over, emphasis != .dimmed, camera.scale > 0.1 {
+                // Labels are fixed-size chips; farther out they would crowd
+                // each other at the hosts, so the lines speak alone.
+                if tier == .over, emphasis != .dimmed, Self.drawsLabels(at: camera.scale, unit: geometry.metrics.unit) {
                     if case .device = connection.from, let plan, !plan.isEgress {
                         deviceLabels.append((route, connection, style, drawn.pieces))
                     } else {
@@ -153,37 +186,28 @@ struct ConnectionLayer: View {
                 }
             }
 
-            // Stacks are counted from the labels actually drawn — a dimmed
-            // or filtered line leaves its stack. A stack may take only its
-            // host's own rows; one that would not fit says how many lines
-            // there are.
-            let room = (Metrics.host.height + Metrics.hostGap) * camera.scale
-            var stacks: [String: [Int]] = [:]
-            for (i, label) in labels.enumerated() {
-                stacks["\(label.0.labelPoint.x),\(label.0.labelPoint.y)", default: []].append(i)
+            // Where each label goes, and what it says (`placeLabels`). A
+            // stack may take only its host's own rows.
+            let room = (geometry.metrics.host.height + geometry.metrics.hostGap) * camera.scale
+            var sizes: [String: CGSize] = [:]
+            let measure = { (text: String) -> CGSize in
+                if let size = sizes[text] { return size }
+                let size = Self.labelChip(text, context, color: palette.text, stale: false)?.size ?? .zero
+                sizes[text] = size
+                return size
             }
+            let placements = Self.placeLabels(
+                labels.map { (route: $0.0, id: $0.1.id, text: Display.name($0.1.label)) },
+                size: measure, names: knockouts, room: room, camera: camera, viewport: viewport
+            )
             // Every label drawn, in drawing order.
             var placed: [CGRect] = []
-            for members in stacks.values {
-                let ordered = members.sorted { labels[$0].1.id < labels[$1].1.id }
-                if ordered.count > 1, CGFloat(ordered.count) * 23 > room {
-                    var single = labels[ordered[0]].0
-                    single.labelStack = (0, 1)
-                    if let chip = Self.labelChip("\(ordered.count) lines", context, color: palette.secondaryText, stale: false) {
-                        let rect = Self.labelRect(single, size: chip.size, camera: camera, viewport: viewport)
-                        Self.drawChip(chip.text, in: rect, context, color: palette.secondaryText, chip: palette.chip)
-                        placed.append(rect)
-                    }
-                    continue
-                }
-                for (position, i) in ordered.enumerated() {
-                    var (route, connection, style) = labels[i]
-                    route.labelStack = (position, ordered.count)
-                    guard let chip = Self.labelChip(Display.name(connection.label), context, color: style.color, stale: connection.isStale) else { continue }
-                    let rect = Self.labelRect(route, size: chip.size, camera: camera, viewport: viewport)
-                    Self.drawChip(chip.text, in: rect, context, color: style.color, chip: palette.chip)
-                    placed.append(rect)
-                }
+            for placement in placements {
+                let (_, connection, style) = labels[placement.index]
+                let color = placement.lines > 1 ? palette.secondaryText : style.color
+                guard let chip = Self.labelChip(placement.text, context, color: color, stale: placement.lines == 1 && connection.isStale) else { continue }
+                Self.drawChip(chip.text, in: placement.rect, context, color: color, chip: palette.chip)
+                placed.append(placement.rect)
             }
 
             // Then the labels of the lines from a device that end at their
@@ -202,7 +226,7 @@ struct ConnectionLayer: View {
                 let box = Self.deviceLabelBox(
                     size: chip.size,
                     origin: Self.labelRect(single, size: chip.size, camera: camera, viewport: viewport).origin,
-                    right: Self.labelLimit(wall: plan.crossing.x, camera: camera, viewport: viewport),
+                    right: Self.labelLimit(wall: plan.crossing.x, camera: camera, viewport: viewport, unit: geometry.metrics.unit),
                     ownLine: Self.sampled(pieces, within: near),
                     device: device,
                     cards: cards,
@@ -292,7 +316,7 @@ struct ConnectionLayer: View {
             let width = style.width * (emphasis == .lifted ? 1.4 : 1)
             let drawn = Self.drawn(
                 route, plan: geometry.plans[connection.id], territory: index.instanceID(of: connection).flatMap { geometry.territories[$0] },
-                width: width, camera: camera, viewport: viewport
+                width: width, camera: camera, viewport: viewport, inset: geometry.metrics.territoryInset.side, unit: geometry.metrics.unit
             )
             guard let tip = drawn.end?.tip, screen.contains(tip) else { return nil }
             return Arrival(
@@ -316,18 +340,23 @@ struct ConnectionLayer: View {
 
     /// Where a line into an instance ends on screen, in points past its
     /// wall's line, and how long its arrowhead is there, at `scale`, for a
-    /// line `lineWidth` wide: `want` is where its route puts its tip, and
+    /// line `lineWidth` wide: `want` is where its route puts its tip,
     /// `inset` the wall's side inset in world units, where the
-    /// applications start. The head's base clears the band by 2 points, the
-    /// tip moved on if it must be; but the tip stays 4 points short of the
-    /// applications, and never nearer the wall than the band's inner edge
-    /// and 1.5 points. Where both cannot hold, the head shrinks, to 4 points
-    /// at least, and its base enters the band. So below a scale of about
-    /// 0.12 the head does not clear the band whole, and below about 0.031,
-    /// where the band nearly fills the inset, the tip stands a fraction of
-    /// a point past the applications' edge.
-    nonisolated static func arrivalEnd(scale: CGFloat, lineWidth: CGFloat, want: CGFloat, inset: CGFloat) -> (past: CGFloat, head: CGFloat) {
-        let bandIn = TerritoryLayer.bandWidth(at: scale) / 2, head = headLength(width: lineWidth)
+    /// applications start, and `unit` the map's unit, which sizes the band
+    /// (`TerritoryLayer.bandWidth`). The head's base clears the band by 2
+    /// points, the tip moved on if it must be; but the tip stays 4 points
+    /// short of the applications, and never nearer the wall than the band's
+    /// inner edge and 1.5 points. Where both cannot hold, the head shrinks,
+    /// to 4 points at least, and its base enters the band. So with the side
+    /// inset 0.2 of the map's shorter side, 148 units, and the band at its
+    /// 7-point floor, below a scale of about 0.13 / `unit` the head of a
+    /// 2.5-point line does not clear the band whole, and below about
+    /// 0.034 / `unit`, where the band nearly fills the inset, the tip stands
+    /// a fraction of a point past the applications' edge.
+    nonisolated static func arrivalEnd(
+        scale: CGFloat, unit: CGFloat, lineWidth: CGFloat, want: CGFloat, inset: CGFloat
+    ) -> (past: CGFloat, head: CGFloat) {
+        let bandIn = TerritoryLayer.bandWidth(at: scale, unit: unit) / 2, head = headLength(width: lineWidth)
         let cap = max(inset * scale - 4, bandIn + 1.5)
         let past = min(max(want, bandIn + head + 2), cap)
         return (past, max(4, min(head, past - bandIn - 1)))
@@ -340,14 +369,18 @@ struct ConnectionLayer: View {
     /// puts it: its last piece runs straight and level from the crossing to
     /// there, and its end carries the head's length. Every other route is
     /// drawn as its segments are. Where a line's end is placed on screen is
-    /// decided here and only here.
+    /// decided here and only here. `inset` is the wall's side inset in world
+    /// units and `unit` the map's unit (`MapMetrics`), as `arrivalEnd`
+    /// takes them.
     static func drawn(
         _ route: Route,
         plan: WorldGeometry.LinePlan?,
         territory: WorldGeometry.Territory?,
         width: CGFloat,
         camera: Camera,
-        viewport: CGSize
+        viewport: CGSize,
+        inset: CGFloat,
+        unit: CGFloat
     ) -> (pieces: [[CGPoint]], end: LineEnd?) {
         var pieces = route.segments.map { s in
             [s.start, s.control1, s.control2, s.end].map { camera.screen($0, in: viewport) }
@@ -357,7 +390,7 @@ struct ConnectionLayer: View {
            last.start == plan.crossing, abs(last.end.y - last.start.y) < 1e-6 {
             let start = lastPiece[0]
             let wall = camera.screen(CGPoint(x: territory.inGate.x, y: 0), in: viewport).x
-            let end = arrivalEnd(scale: camera.scale, lineWidth: width, want: lastPiece[3].x - wall, inset: Metrics.territoryInset.side)
+            let end = arrivalEnd(scale: camera.scale, unit: unit, lineWidth: width, want: lastPiece[3].x - wall, inset: inset)
             let tip = CGPoint(x: wall + end.past, y: start.y)
             let third = CGPoint(x: start.x + (tip.x - start.x) / 3, y: start.y)
             let twoThirds = CGPoint(x: start.x + (tip.x - start.x) * 2 / 3, y: start.y)
@@ -407,9 +440,9 @@ struct ConnectionLayer: View {
     /// How far right a device's line's label may reach, on screen, for a
     /// line into the instance whose wall is at `wall`: 8 points short of its
     /// band's outer edge, so neither the band nor the line's end there is
-    /// ever under it.
-    static func labelLimit(wall: CGFloat, camera: Camera, viewport: CGSize) -> CGFloat {
-        camera.screen(CGPoint(x: wall, y: 0), in: viewport).x - TerritoryLayer.bandWidth(at: camera.scale) / 2 - 8
+    /// ever under it. `unit` is the map's unit (`TerritoryLayer.bandWidth`).
+    static func labelLimit(wall: CGFloat, camera: Camera, viewport: CGSize, unit: CGFloat) -> CGFloat {
+        camera.screen(CGPoint(x: wall, y: 0), in: viewport).x - TerritoryLayer.bandWidth(at: camera.scale, unit: unit) / 2 - 8
     }
 
     /// Where the label of a line from a device that ends at its IN gate, an
@@ -1149,10 +1182,137 @@ struct ConnectionLayer: View {
         return (text, CGSize(width: size.width + 12, height: size.height + 6))
     }
 
+    /// A line's label as the map places it (`placeLabels`): which of the
+    /// labels given, what it says, where its chip is drawn, on screen, and
+    /// how many lines it stands for: one, or a stack's, where its chip says
+    /// how many there are.
+    nonisolated struct PlacedLabel: Equatable {
+        let index: Int
+        let text: String
+        let rect: CGRect
+        var lines = 1
+    }
+
+    /// Where the labels of the lines given, `labels`, are drawn, and what
+    /// each says, in the order they are drawn, each chip `size` of its text:
+    /// - first those that start beside a host, in the order of their points:
+    ///   labels sharing a point stack, by their lines' ids, lifted and
+    ///   lowered about it (`labelRect`); a stack taller than its host's
+    ///   rows, `room`, is one chip at its point saying how many lines there
+    ///   are;
+    /// - then those centred on their lines, the labels of lines inside a
+    ///   wall, which overlap no label drawn before them, no other of them
+    ///   and no name, `names` (a group's header, an application's name):
+    ///   where their chips would overlap one another, they stack as labels
+    ///   sharing a point do, each on its own line, top to bottom in their
+    ///   points' order; one that still overlaps a label or a name says only
+    ///   its first part, before " · ", and one that overlaps even so is not
+    ///   drawn.
+    /// The order never depends on a dictionary's.
+    nonisolated static func placeLabels(
+        _ labels: [(route: Route, id: String, text: String)],
+        size: (String) -> CGSize,
+        names: [CGRect],
+        room: CGFloat,
+        camera: Camera,
+        viewport: CGSize
+    ) -> [PlacedLabel] {
+        let key = { (i: Int) in labels[i].route.labelPoint }
+        let byPoint = { (a: Int, b: Int) -> Bool in
+            let p = key(a), q = key(b)
+            if p.y != q.y { return p.y < q.y }
+            if p.x != q.x { return p.x < q.x }
+            return labels[a].id < labels[b].id
+        }
+        var placements: [PlacedLabel] = []
+        var placed: [CGRect] = []
+
+        // Beside the hosts: each point's stack, in the points' order. A
+        // label with no words keeps its place in its stack and draws no
+        // chip.
+        let leading = labels.indices.filter { labels[$0].route.labelPlacement == .leading }.sorted(by: byPoint)
+        var stack: [Int] = []
+        func flush() {
+            defer { stack.removeAll() }
+            guard let first = stack.first else { return }
+            if stack.count > 1, CGFloat(stack.count) * 23 > room {
+                var single = labels[first].route
+                single.labelStack = (0, 1)
+                let text = "\(stack.count) lines"
+                let rect = labelRect(single, size: size(text), camera: camera, viewport: viewport)
+                placements.append(PlacedLabel(index: first, text: text, rect: rect, lines: stack.count))
+                placed.append(rect)
+                return
+            }
+            for (position, i) in stack.enumerated() where !labels[i].text.isEmpty {
+                var route = labels[i].route
+                route.labelStack = (position, stack.count)
+                let rect = labelRect(route, size: size(labels[i].text), camera: camera, viewport: viewport)
+                placements.append(PlacedLabel(index: i, text: labels[i].text, rect: rect))
+                placed.append(rect)
+            }
+        }
+        for i in leading {
+            if let last = stack.last, key(last) != key(i) { flush() }
+            stack.append(i)
+        }
+        flush()
+
+        // On their lines: those whose chips overlap, at their own places,
+        // form one stack.
+        let onLines = labels.indices.filter { labels[$0].route.labelPlacement == .centered }.sorted(by: byPoint)
+        let centred = onLines.filter { !labels[$0].text.isEmpty }
+        var own: [Int: CGRect] = [:]
+        var ownStack: [Int: (index: Int, count: Int)] = [:]
+        for i in centred {
+            var route = labels[i].route
+            let sharing = onLines.filter { key($0) == key(i) }
+            route.labelStack = (sharing.firstIndex(of: i) ?? 0, sharing.count)
+            ownStack[i] = route.labelStack
+            own[i] = labelRect(route, size: size(labels[i].text), camera: camera, viewport: viewport)
+        }
+        var stacks: [[Int]] = []
+        var stackOf: [Int: Int] = [:]
+        for i in centred {
+            let touching = Set(centred.compactMap { j -> Int? in
+                guard j != i, let s = stackOf[j], let a = own[i], let b = own[j], a.intersects(b) else { return nil }
+                return s
+            }).sorted()
+            if let into = touching.first {
+                for other in touching.dropFirst().reversed() {
+                    stacks[into] += stacks[other]
+                    stacks[other] = []
+                }
+                stacks[into].append(i)
+                for j in stacks[into] { stackOf[j] = into }
+            } else {
+                stackOf[i] = stacks.count
+                stacks.append([i])
+            }
+        }
+        for members in stacks where !members.isEmpty {
+            let ordered = members.sorted(by: byPoint)
+            for (position, i) in ordered.enumerated() {
+                var route = labels[i].route
+                route.labelStack = ordered.count == 1 ? ownStack[i] ?? (0, 1) : (position, ordered.count)
+                let full = labels[i].text
+                let short = full.components(separatedBy: " · ").first ?? full
+                for text in short == full ? [full] : [full, short] {
+                    let rect = labelRect(route, size: size(text), camera: camera, viewport: viewport)
+                    if placed.contains(where: { $0.intersects(rect) }) || names.contains(where: { $0.intersects(rect) }) { continue }
+                    placements.append(PlacedLabel(index: i, text: text, rect: rect))
+                    placed.append(rect)
+                    break
+                }
+            }
+        }
+        return placements
+    }
+
     /// Where a label whose chip is `size` stands for `route`, on screen:
     /// starting at its label point, or centred on it, lifted or lowered
     /// among the labels that share the point.
-    static func labelRect(_ route: Route, size: CGSize, camera: Camera, viewport: CGSize) -> CGRect {
+    nonisolated static func labelRect(_ route: Route, size: CGSize, camera: Camera, viewport: CGSize) -> CGRect {
         let point = camera.screen(route.labelPoint, in: viewport)
         let origin = switch route.labelPlacement {
         case .leading: CGPoint(x: point.x, y: point.y - size.height / 2)
@@ -1175,11 +1335,12 @@ struct ConnectionLayer: View {
 
 /// The frames of the map's names, which the over tier's lines pass under: an
 /// app's name at every level of its panel (the marker's name, the glance's
-/// name band, the full panel's title bar), a group's header, an instance's
-/// label and a gate's label. Each name publishes its bounds (`mapName()`,
-/// or for a gate's label `mapNameYieldingToLineEnds()`), and the map
-/// resolves them where it draws the over tier (`overMapNames(_:)`). A name
-/// that is not drawn publishes nothing.
+/// name band, the still frame's name tag, the full panel's title bar), a
+/// group's header, an instance's label and a gate's label. Each name
+/// publishes its bounds (`mapName()`, or for a gate's label
+/// `mapNameYieldingToLineEnds()`), and the map resolves them where it draws
+/// the over tier (`overMapNames(_:)`). A name that is not drawn publishes
+/// nothing.
 ///
 /// A gate's label yields to a line's end: it lies under the hosts' and the
 /// devices' cards outside the wall, where lines end, so a line's arrowhead

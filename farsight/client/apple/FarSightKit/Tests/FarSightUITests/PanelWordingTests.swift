@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 @testable import FarSightUI
 import FarSightCore
+import FarSightFixtures
 
 /// What FarCast's own cards and an instance's chip say after a read that
 /// failed in part, as the Phase 7 rehearsal found them wanting (F1–F5, F8):
@@ -314,8 +315,10 @@ struct PanelWordingTests {
         let model = model(world)
         let instance = model.world.instances[0]
         let scale = try #require(model.fitted(.group("rehearsal/web"))).scale
-        let label = TerritoryLabel(instance: instance, rect: CGRect(x: 0, y: 0, width: 620, height: 56), scale: scale, showsReadState: true) {}
-        let size = TerritoryLabel.size(at: scale)
+        let label = TerritoryLabel(
+            instance: instance, rect: CGRect(x: 0, y: 0, width: 620, height: 56), scale: scale, metrics: model.metrics, showsReadState: true
+        ) {}
+        let size = TerritoryLabel.size(at: scale, unit: model.metrics.unit)
         // The chip at its largest.
         #expect(size == 28)
         func width(_ variant: TerritoryLabel.Variant, proposed: CGFloat? = nil) throws -> CGFloat {
@@ -380,20 +383,88 @@ struct PanelWordingTests {
 
     // MARK: - F2: the figures whole
 
-    @Test("no screen draws a panel or a card full narrower than the least width, and a Mac window no smaller than its minimum draws a focused app whole")
+    @Test("a Mac window no smaller than its minimum draws a focused app full, and a framed card full, at one to one, as does a window smaller than any phone")
     func leastWholeWidth() {
         let world = read()
         // A Mac window at its minimum, with the HUD's regular insets: a
-        // focused app is drawn wider than the least, so whole.
+        // focused app is drawn at one to one, past the scale an app turns
+        // full at (`MapLevels.full`), though its panel, 1120 × 740 at the
+        // map's sizes here, is larger than this window, which shows a part
+        // of it. An app's level goes by the scale, so its page is drawn at
+        // the same size at each level on every screen; no least width
+        // applies to it.
         let mac = WorldModel(world: world, store: nil)
         mac.viewportChanged(to: WorldScreen.minimumWindow)
-        #expect(mac.focusedPanelWidth * 0.95 >= WorldModel.leastFullPanelWidth)
-        #expect(mac.fullPanelWidth <= mac.focusedPanelWidth)
-        // A window smaller than any phone: never whole below the least.
+        if let app = mac.geometry.apps.keys.min() {
+            mac.focus(on: app)
+            let drawn = mac.camera.screen(mac.geometry.apps[app] ?? .zero, in: WorldScreen.minimumWindow)
+            let level = AppLevel(scale: mac.camera.scale, drawn: drawn.size, screenWidth: WorldScreen.minimumWindow.width)
+            #expect(mac.camera.scale == 1 && level == .full, "\(app): \(drawn)")
+        } else {
+            Issue.record("the world has no app on the map")
+        }
+        // A card framed is drawn at one to one, past the scale a card
+        // turns full at, as an app's panel does (`PanelLevel.card`): its
+        // page laid out at its width and drawn whole, so no least width
+        // applies to it either, there or in a window smaller than any
+        // phone.
         let tiny = WorldModel(world: world, store: nil)
         tiny.layoutChanged(compact: true)
         tiny.viewportChanged(to: CGSize(width: 320, height: 300))
-        #expect(tiny.fullPanelWidth == WorldModel.leastFullPanelWidth)
+        for (model, screen) in [(mac, WorldScreen.minimumWindow), (tiny, CGSize(width: 320, height: 300))] {
+            guard let instance = model.world.instances.first?.id else {
+                Issue.record("the world has no instance")
+                continue
+            }
+            model.toggleFarCast(instance)
+            model.frameCard(.kernel)
+            if let card = model.farcastSheet?.cards[.kernel] {
+                let drawn = model.camera.screen(card, in: screen)
+                let level = PanelLevel.card(scale: model.camera.scale, drawnWidth: drawn.width, screenWidth: screen.width)
+                #expect(model.camera.scale == 1 && level == .full, "\(screen): \(model.camera.scale), \(level)")
+            } else {
+                Issue.record("\(screen): no TechnoCore card")
+            }
+        }
+    }
+
+    @Test(
+        "on the Mac, an app's still frame is read as its full panel is: one button element with the same label, whose default action focuses the app",
+        .enabled(if: LegendFilterTests.onTheMac, "NSHostingView's accessibility tree; an iOS test run has no window scene")
+    )
+    func stillFrameSpoken() throws {
+        #if os(macOS)
+        try HitTestTests.asAssistiveClient {
+            // In a 1440 × 900 window, with 1120 × 740 panels: full at 0.4, a
+            // still frame at 0.2 (`AppLevel`).
+            let size = CGSize(width: 1440, height: 900)
+            let model = WorldModel(world: try Fixtures.world(), store: nil)
+            model.viewportChanged(to: size)
+            let id = "atlas/home/photos"
+            let photos = try #require(model.geometry.apps[id])
+            var said: [AppLevel: String] = [:]
+            for (scale, level) in [(MapLevels.full, AppLevel.full), (0.2, .still)] as [(CGFloat, AppLevel)] {
+                try RenderHarness.put(model, at: CGPoint(x: photos.midX, y: photos.midY), scale: scale)
+                let drawn = model.camera.screen(photos, in: size)
+                try #require(AppLevel(scale: model.camera.scale, drawn: drawn.size, screenWidth: size.width) == level, "at \(scale)")
+                model.focus = nil
+                let tree = HitTestTests.Tree(WorldViewport(model: model, wallpapers: []), size: size)
+                let found = tree.elements.filter { HitTestTests.Tree.label($0).hasPrefix("photos, home") }
+                try #require(found.count == 1, "\(level): \(found.map(HitTestTests.Tree.label))")
+                #expect(HitTestTests.Tree.role(found[0]) == NSAccessibility.Role.button.rawValue, "\(level)")
+                #expect(HitTestTests.Tree.children(found[0]).isEmpty, "\(level): one element")
+                said[level] = HitTestTests.Tree.label(found[0])
+                // Its default action focuses the app, as a tap does.
+                #expect((found[0] as AnyObject).accessibilityPerformPress?() == true, "\(level)")
+                #expect(model.focus == id, "\(level)")
+                tree.host.window.orderOut(nil)
+                // The focus flies to the app; the next level starts from
+                // the world, the flight ended.
+                model.show(.world)
+            }
+            #expect(said[.still] != nil && said[.still] == said[.full], "\(said)")
+        }
+        #endif
     }
 
     @Test("VoiceOver hears every figure and every word of a FarCast card")

@@ -460,17 +460,34 @@ struct FarCastSummaryTests {
 
 }
 
-/// When a panel, or a FarCast card, is a marker, a glance or full.
+/// When a FarCast card is a marker, a glance or full.
 @Suite("A panel's level")
 struct PanelLevelTests {
-    @Test("the level changes at min(120, fullWidth / 2) and at fullWidth", arguments: [280, 300, 320, 200] as [CGFloat])
-    func levels(fullWidth: CGFloat) {
-        let first = min(120, fullWidth / 2)
-        #expect(PanelLevel(width: first - 0.01, fullWidth: fullWidth) == .marker)
-        #expect(PanelLevel(width: first, fullWidth: fullWidth) == .glance)
-        #expect(PanelLevel(width: fullWidth - 0.01, fullWidth: fullWidth) == .glance)
-        #expect(PanelLevel(width: fullWidth, fullWidth: fullWidth) == .full)
-        #expect(PanelLevel(width: 0, fullWidth: fullWidth) == .marker)
-        #expect(PanelLevel(width: 2000, fullWidth: fullWidth) == .full)
+    @Test("a card's level changes at an app's glance width on its screen, max(90, 0.08 × the screen's width), and at the scale an app turns full at, 0.4, whatever its width", arguments: [402, 1120, 1440, 2560, 200] as [CGFloat])
+    func levels(screenWidth: CGFloat) {
+        let glance = max(90, 0.08 * screenWidth)
+        #expect(MapLevels.glanceWidth(screenWidth: screenWidth) == glance)
+        // Short of full, by the drawn width alone.
+        for scale in [CGFloat(0.01), 0.2, 0.3999] {
+            #expect(PanelLevel.card(scale: scale, drawnWidth: glance.nextDown, screenWidth: screenWidth) == .marker, "\(scale)")
+            #expect(PanelLevel.card(scale: scale, drawnWidth: glance, screenWidth: screenWidth) == .glance, "\(scale)")
+            #expect(PanelLevel.card(scale: scale, drawnWidth: 2000, screenWidth: screenWidth) == .glance, "\(scale)")
+            #expect(PanelLevel.card(scale: scale, drawnWidth: 0, screenWidth: screenWidth) == .marker, "\(scale)")
+        }
+        // From 0.4, full, however narrow it is drawn.
+        for width in [CGFloat(0), glance.nextDown, 2000] {
+            #expect(PanelLevel.card(scale: 0.4, drawnWidth: width, screenWidth: screenWidth) == .full, "\(width)")
+            #expect(PanelLevel.card(scale: 1, drawnWidth: width, screenWidth: screenWidth) == .full, "\(width)")
+        }
+    }
+
+    @Test("a card as wide as its screen: on an upright phone 402 wide, full at 0.4, a glance at 0.3 (120.6 points, past 90), a marker at 0.2 (80.4); in a window 1440 wide, a glance at 0.39 (561.6 points, past 115.2), a marker at 0.07 (100.8, under 115.2)")
+    func cardsByScale() {
+        let phone: CGFloat = 402, window: CGFloat = 1440
+        #expect(PanelLevel.card(scale: 0.4, drawnWidth: phone * 0.4, screenWidth: phone) == .full)
+        #expect(PanelLevel.card(scale: 0.3, drawnWidth: phone * 0.3, screenWidth: phone) == .glance)
+        #expect(PanelLevel.card(scale: 0.2, drawnWidth: phone * 0.2, screenWidth: phone) == .marker)
+        #expect(PanelLevel.card(scale: 0.39, drawnWidth: window * 0.39, screenWidth: window) == .glance)
+        #expect(PanelLevel.card(scale: 0.07, drawnWidth: window * 0.07, screenWidth: window) == .marker)
     }
 }

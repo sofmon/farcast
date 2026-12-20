@@ -1,5 +1,10 @@
 import CoreGraphics
 import CoreImage
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import SwiftUI
 import Testing
@@ -303,6 +308,8 @@ struct WallpaperTests {
         for closest in [false, true] {
             for side: CGFloat in [-1, 1] {
                 model.show(.world)
+                // As close as the camera goes, one to one, where an active
+                // app covers the wallpaper; or as far out.
                 model.magnifyChanged(closest ? 100 : 0.01, at: CGPoint(x: 720, y: 450))
                 model.magnifyEnded()
                 model.look(at: CGPoint(x: world.midX + side * 1e7, y: world.midY), animated: false)
@@ -380,9 +387,11 @@ struct WallpaperTests {
         let fill = WallpaperLayers.fill(wallpaper.image, in: viewport)
         // One wall over the top of the screen; open ground below it.
         let wall = CGRect(x: -100, y: -100, width: viewport.width + 200, height: 500)
+        let unit = try WorldModel.fixtureMetrics().unit
         for (parallax, depth, reduceMotion) in [(CGVector(dx: 1, dy: 0.5), CGFloat(1), false), (CGVector(dx: -1, dy: -1), 0.4, false), (CGVector(dx: 1, dy: -1), 1, true)] {
             let layers = WallpaperLayers(
-                wallpapers: [wallpaper], viewport: viewport, walls: [wall], scale: 0.1, parallax: parallax, depth: depth, reduceMotion: reduceMotion
+                wallpapers: [wallpaper], viewport: viewport, walls: [wall], scale: 0.1, unit: unit, parallax: parallax, depth: depth,
+                reduceMotion: reduceMotion
             )
             let drawn = try Self.render(layers, size: viewport)
             let rect = WallpaperParallax.rect(fill: fill, viewport: viewport, parallax: parallax, depth: depth, reduceMotion: reduceMotion)
@@ -401,6 +410,48 @@ struct WallpaperTests {
     }
 
     // MARK: - The casing, as drawn
+
+    /// `content` drawn over white at twice its size, as Display P3 pixels,
+    /// by Core Graphics (`ImageRenderer.render(rasterizationScale:renderer:)`)
+    /// rather than by the renderer `render` draws with. The latter keeps
+    /// what it has drawn from one image to the next in the process, and the
+    /// first time it draws a shape its smoothed edge can come out a level
+    /// off in a channel from every later time: two drawings that should be
+    /// the same pixel for pixel then are or are not, by whether another
+    /// suite drew the same shape first. Drawn this way they are the same
+    /// whatever was drawn before.
+    static func renderByCoreGraphics(_ content: some View, size: CGSize) throws -> (pixels: Pixels, width: Int, height: Int) {
+        let renderer = ImageRenderer(content: content.frame(width: size.width, height: size.height).background(Color.white))
+        renderer.proposedSize = ProposedViewSize(size)
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let extent = CGRect(x: 0, y: 0, width: (size.width * 2).rounded(.up), height: (size.height * 2).rounded(.up))
+        let converter = CIContext(options: [.useSoftwareRenderer: true])
+        #if os(macOS)
+        // A white bitmap in the format `Pixels` reads, drawn into at twice
+        // the size; its context runs up from the foot, as the renderer's
+        // drawing expects.
+        let white = try #require(converter.createCGImage(CIImage(color: .white).cropped(to: extent), from: extent, format: .RGBA8, colorSpace: space))
+        let bitmap = NSBitmapImageRep(cgImage: white)
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.scaleBy(x: 2, y: 2)
+        renderer.render { _, draw in draw(context) }
+        let image = try #require(bitmap.cgImage)
+        #else
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.preferredRange = .standard
+        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { canvas in
+            // UIKit's context runs down from the top: turned to run up from
+            // the foot, as the renderer's drawing expects.
+            canvas.cgContext.translateBy(x: 0, y: size.height)
+            canvas.cgContext.scaleBy(x: 1, y: -1)
+            renderer.render { _, draw in draw(canvas.cgContext) }
+        }
+        let raw = try #require(drawn.cgImage)
+        let image = try #require(converter.createCGImage(CIImage(cgImage: raw), from: extent, format: .RGBA8, colorSpace: space))
+        #endif
+        return (try #require(Pixels(image)), image.width, image.height)
+    }
 
     /// `content` drawn over white at twice its size, as Display P3 pixels.
     static func render(_ content: some View, size: CGSize) throws -> (pixels: Pixels, width: Int, height: Int) {
@@ -508,19 +559,26 @@ struct WallpaperTests {
     @Test("a gate's band lies over the lines that cross its wall, its outline unbroken where they cross, and under their ends")
     func bandsOverLines() throws {
         var world = try Fixtures.world()
-        // One line refused at each wall, its cross on the band.
-        for id in ["e1", "e10"] {
+        // A line refused at an OUT wall and one at an IN wall, each cross
+        // on its band: wiki's, alone in borealis's strip, and This Mac's
+        // tunnel into atlas. (notes's crosses atlas's OUT wall in the bundle
+        // between atlas's rows, a point from its neighbours at this scale.)
+        for id in ["b1", "e10"] {
             let i = try #require(world.connections.firstIndex { $0.id == id })
             world.connections[i].evidence = .denied
         }
         // The whole world on a screen small enough that the lines' labels,
-        // drawn over everything, are not drawn.
-        let viewport = CGSize(width: 800, height: 1200)
+        // drawn over everything, are not drawn: at or below 0.1 times the
+        // map's unit (`ConnectionLayer`). On 700 × 1100, its panels the
+        // window's size, the unit 700 / 740, the world is framed at 0.103,
+        // 0.0975 times the unit; the lines stand apart there as on the
+        // reference size's 800 × 1200 at 0.1.
+        let viewport = CGSize(width: 700, height: 1100)
         let model = WorldModel(world: world)
         model.layoutChanged(compact: false)
         model.viewportChanged(to: viewport)
         let camera = model.camera
-        try #require(camera.scale <= 0.1, "scale \(camera.scale)")
+        try #require(camera.scale * model.metrics.unit <= 0.1, "scale \(camera.scale)")
         let drawn = try Self.render(WorldViewport(model: model, wallpapers: []), size: viewport)
         let palette = Palette.standard
         let colour = { (c: Color) in try Self.render(Rectangle().fill(c), size: CGSize(width: 4, height: 4)).pixels.rgb(4, 4) }
@@ -543,16 +601,18 @@ struct WallpaperTests {
                 territory: model.index.instanceID(of: connection).flatMap { model.geometry.territories[$0] },
                 width: EdgeStyle(connection, palette: Palette.standard).width,
                 camera: camera,
-                viewport: viewport
+                viewport: viewport,
+                inset: model.metrics.territoryInset.side,
+                unit: model.metrics.unit
             ).end?.tip
         }
 
-        var crossings = 0, ends = 0
+        var checked: Set<String> = [], ends = 0
         for connection in world.connections {
             guard let plan = model.geometry.plans[connection.id], let id = model.index.instanceID(of: connection),
                   let territory = model.geometry.territories[id] else { continue }
             let gate = plan.isEgress ? territory.outGate : territory.inGate
-            let band = TerritoryLayer.band(gate, camera: camera, viewport: viewport)
+            let band = TerritoryLayer.band(gate, camera: camera, viewport: viewport, unit: model.metrics.unit)
             let p = camera.screen(plan.crossing, in: viewport)
             guard band.insetBy(dx: -4, dy: -4).intersects(CGRect(origin: .zero, size: viewport)) else { continue }
             if connection.evidence == .denied {
@@ -579,9 +639,61 @@ struct WallpaperTests {
                     #expect(near(outline(x, p.y + dy), observed), "\(connection.id): the band's outline at \(x), \(p.y + dy) is \(outline(x, p.y + dy))")
                 }
             }
-            crossings += 1
+            checked.insert(connection.id)
         }
-        #expect(crossings >= 6 && ends >= 3, "\(crossings) crossings and \(ends) crosses checked")
+        // Every line that crosses a wall: the three refused ones by their
+        // crosses, wiki's, This Mac's tunnel and forge's to the tracker,
+        // and the rest by the outline, but notes's, photos's two and api's,
+        // which cross atlas's OUT wall as one bundle between its rows, a
+        // point apart at this scale.
+        let crossing = Set(world.connections.filter { model.geometry.plans[$0.id] != nil }.map(\.id))
+        let refused = Set(world.connections.filter { $0.evidence == .denied && model.geometry.plans[$0.id] != nil }.map(\.id))
+        #expect(refused == ["b1", "e10", "e5"] && ends == 3, "\(ends) crosses checked")
+        #expect(checked == crossing.subtracting(refused).subtracting(["e1", "e2", "e3", "e8"]), "\(checked.sorted()) checked")
+    }
+
+    @Test("the walls and the groups' frames are drawn the same from two equal geometries whose dictionaries keep the groups in other orders, at scales where two rows' frames come within a stroke of each other")
+    func framesInOneOrder() throws {
+        let world = try Fixtures.world()
+        let index = WorldIndex(world)
+        let arrangement = Arrangement.standard(for: world)
+        func built() -> WorldGeometry {
+            WorldGeometry(world: world, index: index, arrangement: arrangement, metrics: .reference)
+        }
+        // Whether shop's frame, which stands 0.06u under home's, comes before
+        // home's in a geometry's dictionary of frames.
+        func shopFirst(_ geometry: WorldGeometry) -> Bool {
+            let keys = Array(geometry.groups.keys)
+            return (keys.firstIndex(of: "atlas/shop") ?? 0) < (keys.firstIndex(of: "atlas/home") ?? 0)
+        }
+        // A dictionary's order is seeded by its storage, so of a few equal
+        // geometries, all kept alive, some keep the frames in the other
+        // order; with SWIFT_DETERMINISTIC_HASHING set none does, and this
+        // checks only that the drawings agree.
+        let one = built()
+        var kept = [one]
+        while kept.count < 200, shopFirst(kept[kept.count - 1]) == shopFirst(one) { kept.append(built()) }
+        let other = kept[kept.count - 1]
+        #expect(other.groups == one.groups && other.territories == one.territories)
+        if ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == nil {
+            #expect(shopFirst(other) != shopFirst(one), "none of \(kept.count) geometries kept the frames in the other order")
+        }
+        // At the reference size the frames of home and shop stand 44.4 units
+        // apart: 0.78 points at 0.0175 and 1.33 at 0.03, under the 1.5 points
+        // of their two strokes' outer halves together.
+        let viewport = CGSize(width: 667, height: 460)
+        for scale in [CGFloat(0.0175), 0.025, 0.03] {
+            let camera = Camera(center: CGPoint(x: one.bounds.midX, y: one.bounds.midY), scale: scale)
+            let first = try Self.render(TerritoryLayer(geometry: one, index: index, camera: camera, viewport: viewport), size: viewport)
+            let second = try Self.render(TerritoryLayer(geometry: other, index: index, camera: camera, viewport: viewport), size: viewport)
+            var differing = 0
+            for y in 0..<first.height {
+                for x in 0..<first.width where NameKnockoutTests.differs(first.pixels.rgb(x, y), second.pixels.rgb(x, y)) {
+                    differing += 1
+                }
+            }
+            #expect(differing == 0, "\(differing) pixels differ at \(scale)")
+        }
     }
 
     @Test("a palette interpolates through its numbers, and lands on the next one")

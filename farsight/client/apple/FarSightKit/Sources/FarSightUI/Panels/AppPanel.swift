@@ -1,25 +1,177 @@
 import SwiftUI
 import FarSightCore
 
-/// How much a panel shows, by how wide it is drawn on screen: a marker
-/// under `min(120, fullWidth / 2)` points, a glance under `fullWidth`, and
-/// the full panel from there. An application's panel and a FarCast card
-/// change level at the same widths.
+/// How much a FarCast card shows, by the camera's scale and the width it is
+/// drawn at (`MapLevels`), as an application's panel does (`AppLevel`): the
+/// full card from `MapLevels.full`, the scale an app's panel turns full at;
+/// a glance where it is drawn at least an app's glance width on a screen
+/// `screenWidth` points wide (`MapLevels.glanceWidth`); a marker below. A
+/// card has no still frame: it is drawn by the client, not a page. Its
+/// height is its content's, so its width alone counts.
 nonisolated enum PanelLevel: Equatable {
     case marker
     case glance
     case full
 
-    init(width: CGFloat, fullWidth: CGFloat) {
-        self = width < min(120, fullWidth * 0.5) ? .marker : width < fullWidth ? .glance : .full
+    static func card(scale: CGFloat, drawnWidth: CGFloat, screenWidth: CGFloat) -> PanelLevel {
+        if scale >= MapLevels.full - 1e-9 { return .full }
+        return drawnWidth >= MapLevels.glanceWidth(screenWidth: screenWidth) ? .glance : .marker
     }
 }
 
-/// One application's place on the map. How much it shows depends on how
-/// large it is drawn (`PanelLevel`): far away, a marker; nearer, a glance —
-/// name, status, cost; close, the app itself, live or showing its last
-/// frame. It draws applications only: FarCast's own components have no
-/// panel, and each instance's FarCast button says them.
+/// How much an application's panel shows, by the camera's scale and the
+/// size it is drawn at (`MapLevels`): the full panel from `MapLevels.full`;
+/// a still frame of its page from `MapLevels.still`, where it is drawn at
+/// least `MapLevels.stillLeastWidth` wide; a glance where it is drawn wide
+/// and tall enough for its name, state and cost, on a screen
+/// `screenWidth` points wide (`MapLevels.glanceWidth`); a marker below.
+/// Both sides count, so a short panel never shows a glance whose lines are
+/// cut.
+nonisolated enum AppLevel: Equatable {
+    case marker
+    case glance
+    case still
+    case full
+
+    init(scale: CGFloat, drawn: CGSize, screenWidth: CGFloat) {
+        if scale >= MapLevels.full - 1e-9 {
+            self = .full
+        } else if scale >= MapLevels.still - 1e-9, drawn.width >= MapLevels.stillLeastWidth {
+            self = .still
+        } else if drawn.width >= MapLevels.glanceWidth(screenWidth: screenWidth), drawn.height >= MapLevels.glanceLeastHeight {
+            self = .glance
+        } else {
+            self = .marker
+        }
+    }
+}
+
+/// Where a marker's name is drawn: under the marker while the gap drawn
+/// between two cells (`MapMetrics.cellGap` at the scale) is at least 16
+/// points, so it does not reach the next row, and the room drawn under the
+/// marker's foot, `below`, holds it clear of whatever stands there (`Room`);
+/// else inside the marker where the marker is at least 34 × 20 points; else
+/// nowhere. The name under a marker runs to 14 points below its foot, and
+/// no line is drawn within 2 points of a name, so it needs 16.
+nonisolated enum MarkerNamePlace: Equatable {
+    case under
+    case inside
+    case none
+
+    /// How far below a marker's foot its name reaches, with the margin no
+    /// line is drawn in round a name, in points.
+    static let underReach: CGFloat = 16
+
+    /// How far a line drawn over the panels reaches either side of where it
+    /// runs, its casing included, in points: half of the widest line, a
+    /// lifted one, and its casing.
+    static let lineReach: CGFloat = (2 * 1.4 + ConnectionLayer.casingWidth) / 2
+
+    init(cellGap: CGFloat, marker: CGSize, below: CGFloat = .infinity) {
+        if cellGap >= Self.underReach, below >= Self.underReach {
+            self = .under
+        } else if marker.width >= 34, marker.height >= 20 {
+            self = .inside
+        } else {
+            self = .none
+        }
+    }
+
+    /// What stands under an app's panel, across its width, in world units
+    /// from its foot: the nearest frame border, panel, header or card, and
+    /// the nearest line running level there, each within `Room.reach` of
+    /// it.
+    struct Room: Equatable {
+        /// The nearest border of a group's frame or a wall (a header band
+        /// starts at its frame's border), another panel, a host's or a
+        /// device's card.
+        var frames: CGFloat
+        /// The nearest line where it runs level, as the lines bundled in a
+        /// street do. A line that rises into the marker or leaves it passes
+        /// under its name, as lines pass under every name
+        /// (`ConnectionLayer`), and does not count.
+        var lines: CGFloat
+
+        /// How far under the panel's foot the room is looked for, as a
+        /// share of the map's shorter side: a name never needs more.
+        static let reach: CGFloat = 0.5
+
+        /// The room drawn at `scale`, in points: to the nearest thing, a
+        /// line's by its nearer edge (`lineReach`).
+        func drawn(at scale: CGFloat) -> CGFloat {
+            min(frames * scale, lines * scale - MarkerNamePlace.lineReach)
+        }
+    }
+
+    /// The room under each app's panel (`Room`), by app id, on the map laid
+    /// out as `geometry` and `routes` say. Worked out on every new layout,
+    /// a new viewport's included, so the lines' points are sorted down the
+    /// map once and each panel looks only at those within `Room.reach`
+    /// under its foot: a point farther down leaves the room at the reach.
+    static func rooms(geometry: WorldGeometry, routes: [String: Route]) -> [String: Room] {
+        let reach = Room.reach * geometry.metrics.u
+        // What can stand under a panel: every group's frame, every wall,
+        // every panel, host and device, by its rect; and every line, by
+        // points along it.
+        let frames = geometry.groups.values.map(\.frame) + geometry.territories.values.map(\.frame)
+        let cards = Array(geometry.apps.values) + Array(geometry.hosts.values) + Array(geometry.devices.values)
+        let points = levelPoints(routes).sorted { $0.y < $1.y }
+        var rooms: [String: Room] = [:]
+        for (id, panel) in geometry.apps {
+            let foot = panel.maxY
+            let across = { (lo: CGFloat, hi: CGFloat) in hi > panel.minX && lo < panel.maxX }
+            var room = Room(frames: reach, lines: reach)
+            for frame in frames where across(frame.minX, frame.maxX) {
+                for edge in [frame.minY, frame.maxY] where edge >= foot {
+                    room.frames = min(room.frames, edge - foot)
+                }
+            }
+            for card in cards where card != panel && card.minY >= foot && across(card.minX, card.maxX) {
+                room.frames = min(room.frames, card.minY - foot)
+            }
+            // The first point at the foot or under it, then each down to
+            // the reach.
+            var low = 0, high = points.count
+            while low < high {
+                let mid = (low + high) / 2
+                if points[mid].y < foot - 1e-9 { low = mid + 1 } else { high = mid }
+            }
+            for point in points[low...] {
+                guard point.y - foot < reach else { break }
+                if point.x >= panel.minX, point.x <= panel.maxX {
+                    room.lines = min(room.lines, max(point.y - foot, 0))
+                }
+            }
+            rooms[id] = room
+        }
+        return rooms
+    }
+
+    /// Every line's level stretches, by the middles of its short steps,
+    /// 24 a segment, that run more across than down.
+    static func levelPoints(_ routes: [String: Route]) -> [CGPoint] {
+        routes.values.flatMap { route in
+            route.segments.flatMap { segment in
+                (0..<24).compactMap { k -> CGPoint? in
+                    let p = segment.point(at: CGFloat(k) / 24), q = segment.point(at: CGFloat(k + 1) / 24)
+                    guard abs(q.y - p.y) < abs(q.x - p.x) else { return nil }
+                    return CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2)
+                }
+            }
+        }
+    }
+}
+
+/// One application's place on the map. How much it shows depends on the
+/// camera's scale and how large it is drawn (`AppLevel`): far away, a
+/// marker; nearer, a glance — name, status, cost — or a still frame of its
+/// page with a name tag; close, the app itself, live or showing its last
+/// frame, its title bar over its page. It draws applications only:
+/// FarCast's own components have no panel, and each instance's FarCast
+/// button says them.
+///
+/// Its page is laid out at the panel's size, told the page insets, and
+/// only ever scaled (`pageLayout`).
 struct AppPanel: View {
     let app: Application
     let group: AppGroup
@@ -33,15 +185,32 @@ struct AppPanel: View {
     /// unless it is focused.
     var isOutlined = false
     let alert: WorldAlert?
-    /// Narrower than this on screen, the panel shows a glance, not its app.
-    let fullWidth: CGFloat
+    /// How much it shows, from the scale, the drawn size and the screen's
+    /// width (`AppLevel`).
+    let level: AppLevel
+    /// The panel's size in layout points, the map's (`MapMetrics.panel`).
+    let panel: CGSize
+    /// What its page is told the HUD covers (`WorldModel.pageInsets`).
+    let pageInsets: EdgeInsets
+    /// Whether it is the active app (`WorldModel.activeApp(at:)`): at one to
+    /// one, filling the viewport, it is drawn with no corners, border or
+    /// title bar.
+    var isActive = false
     let model: WorldModel
     @Environment(\.palette) private var palette
 
     static let titleBarHeight: CGFloat = 32
 
-    private var level: PanelLevel {
-        PanelLevel(width: rect.width, fullWidth: fullWidth)
+    /// The size an app's page is laid out at and the insets it is told: the
+    /// panel's size, `panel`, and `insets`, the page insets, whatever the
+    /// level, the rect it is drawn in, the scale, or whether the title bar
+    /// is drawn, which lies over the page and takes no part in its layout.
+    /// So a zoom only ever scales a page, and only a new panel size or new
+    /// insets lay it out again. A glance and a marker draw no page.
+    static func pageLayout(
+        level: AppLevel, drawn: CGRect, scale: CGFloat, panel: CGSize, insets: EdgeInsets, isActive: Bool
+    ) -> (size: CGSize, insets: EdgeInsets) {
+        (panel, insets)
     }
 
     var body: some View {
@@ -49,6 +218,7 @@ struct AppPanel: View {
             switch level {
             case .marker: marker
             case .glance: glance
+            case .still: still
             case .full: full
             }
         }
@@ -70,7 +240,7 @@ struct AppPanel: View {
                     .strokeBorder(borderColor, style: StrokeStyle(lineWidth: isFocused || isOutlined || alert != nil ? 2 : 0.5, dash: dash))
             )
             .overlay(alignment: .bottom) {
-                if rect.width >= 30 {
+                if markerName == .under {
                     Text(Display.name(app.name))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(palette.text)
@@ -80,8 +250,23 @@ struct AppPanel: View {
                         .offset(y: 14)
                 }
             }
+            .overlay {
+                if markerName == .inside {
+                    Text(Display.name(app.name))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .mapName()
+                        .frame(maxWidth: max(rect.width - 4, 1))
+                }
+            }
             .contentShape(Rectangle())
-            .onTapGesture { model.focus(on: app.id) }
+            .onTapGesture { model.tapApp(app.id) }
+    }
+
+    private var markerName: MarkerNamePlace {
+        MarkerNamePlace(cellGap: model.metrics.cellGap * scale, marker: rect.size, below: model.nameRooms[app.id]?.drawn(at: scale) ?? .infinity)
     }
 
     private var glance: some View {
@@ -120,18 +305,81 @@ struct AppPanel: View {
         .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)))
         .opacity(app.state.isDormant ? 0.75 : 1)
         .contentShape(shape)
-        .onTapGesture { model.focus(on: app.id) }
+        .onTapGesture { model.tapApp(app.id) }
     }
 
+    /// The page, laid out at the panel's size and scaled to the rect, with
+    /// the title bar over its top edge, 32 points tall on screen at every
+    /// zoom; the active app's page alone, its corners square and with no
+    /// border.
     private var full: some View {
-        VStack(spacing: 0) {
-            titleBar
+        ZStack(alignment: .top) {
             surface
+            if !isActive { titleBar }
         }
-        .background(palette.panel)
+        .frame(width: rect.width, height: rect.height)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)))
+        .overlay {
+            if !isActive { shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)) }
+        }
+        // One shadow, the panel's own, cast outside it: not one under each
+        // of its pieces, which would lay the title bar's over the page.
+        .compositingGroup()
         .shadow(color: .black.opacity(isFocused ? 0.5 : 0.3), radius: isFocused ? 24 : 10, y: 6)
+    }
+
+    /// The page drawn whole, laid out and scaled as a full panel's is
+    /// (`pageLayout`), as its last frame is drawn: never live, so
+    /// desaturated. A name tag stands at its top left in place of the title
+    /// bar, and is the handle that moves the app, as a glance's name band
+    /// is. The page takes no input: a tap anywhere on the panel activates
+    /// the app (`WorldModel.tapApp`), and the rest of it pans the map like
+    /// empty space does.
+    private var still: some View {
+        ZStack {
+            page
+                .saturation(app.isIllustrative ? 1 : 0.3)
+            switch app.state {
+            case .stopped, .notDeployed:
+                // The stopped veil's mark alone: its words would be drawn
+                // too small to read.
+                palette.ground.opacity(0.55)
+                Image(systemName: app.state == .stopped ? "pause.circle" : "circle.dashed")
+                    .font(.system(size: min(max(30 * model.metrics.unit * scale, 12), 20), weight: .semibold))
+                    .foregroundStyle(palette.text)
+            case .running, .starting, .unknown:
+                EmptyView()
+            }
+        }
+        .frame(width: rect.width, height: rect.height)
+        .clipShape(shape)
+        .overlay(alignment: .topLeading) { nameTag }
+        .overlay(shape.strokeBorder(borderColor, style: StrokeStyle(lineWidth: borderWidth, dash: dash)))
+        .contentShape(shape)
+        .onTapGesture { model.tapApp(app.id) }
+    }
+
+    /// A still frame's name tag: the app's state dot and name, 11 points,
+    /// on a chip 20 points tall, 6 points in from the frame's top left, and
+    /// no wider than the frame less 6 points a side.
+    private var nameTag: some View {
+        HStack(spacing: 5) {
+            Circle().fill(stateColor).frame(width: 7, height: 7)
+            Text(Display.name(app.name))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(palette.panelBar.opacity(0.86), in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.panelStroke.opacity(0.6), lineWidth: 1))
+        .mapName()
+        .contentShape(Capsule())
+        .moveHandle(model, .app(app.id))
+        .frame(maxWidth: max(rect.width - 12, 1), alignment: .leading)
+        .padding(6)
     }
 
     // MARK: - Full panel parts
@@ -146,7 +394,7 @@ struct AppPanel: View {
         .mapName()
         .contentShape(Rectangle())
         .moveHandle(model, .app(app.id))
-        .onTapGesture { model.focus(on: app.id) }
+        .onTapGesture { model.tapApp(app.id) }
     }
 
     /// The app's state, when it is anything but running; otherwise what the
@@ -169,47 +417,69 @@ struct AppPanel: View {
         }
     }
 
+    /// The page sketch, laid out as `pageLayout` says and drawn at the
+    /// camera's scale in the panel's rect.
+    private var page: some View {
+        let layout = Self.pageLayout(level: level, drawn: rect, scale: scale, panel: panel, insets: pageInsets, isActive: isActive)
+        return PageSketch(
+            plan: PageSketch.plan(seed: app.id, size: layout.size, insets: layout.insets),
+            illustrative: app.isIllustrative,
+            scale: scale
+        )
+    }
+
+    /// The full panel's page, under its title bar: a stopped or not
+    /// deployed app's veiled, its state centred in the page's content, and
+    /// the placeholder's caption at the content's foot, so neither lies
+    /// under the HUD's bands.
     private var surface: some View {
-        let size = CGSize(width: rect.width, height: max(rect.height - Self.titleBarHeight, 0))
+        let layout = Self.pageLayout(level: level, drawn: rect, scale: scale, panel: panel, insets: pageInsets, isActive: isActive)
+        let laid = PageSketch.content(size: layout.size, insets: layout.insets)
+        let content = CGRect(x: laid.minX * scale, y: laid.minY * scale, width: max(laid.width * scale, 1), height: max(laid.height * scale, 1))
         return ZStack {
-            PageSketch(seed: app.id, illustrative: app.isIllustrative)
+            page
             switch app.state {
             case .stopped, .notDeployed:
                 palette.ground.opacity(0.55)
                 Label(statusLine, systemImage: app.state == .stopped ? "pause.circle" : "circle.dashed")
-                    .font(.system(size: min(max(30 * scale, 12), 20), weight: .semibold))
+                    .font(.system(size: min(max(30 * model.metrics.unit * scale, 12), 20), weight: .semibold))
                     .foregroundStyle(palette.text)
+                    .frame(width: content.width, height: content.height)
+                    .position(x: content.midX, y: content.midY)
             case .running, .starting, .unknown:
                 EmptyView()
             }
-        }
-        .frame(width: size.width, height: size.height)
-        .saturation(isLive || app.isIllustrative ? 1 : 0.3)
-        .overlay(alignment: .bottomLeading) {
-            if size.height > 120 {
+            if content.height > 120 {
                 Text(app.isIllustrative
                     ? "illustrative · not a deployment, and it has no UI"
                     : "placeholder · \(Display.name(app.name))'s own web UI is drawn here once tiles exist")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.tertiaryText)
                     .padding(8)
+                    .frame(width: content.width, height: content.height, alignment: .bottomLeading)
+                    .position(x: content.midX, y: content.midY)
             }
         }
+        .frame(width: rect.width, height: rect.height)
+        .saturation(isLive || app.isIllustrative ? 1 : 0.3)
         .clipped()
         .contentShape(Rectangle())
-        .onTapGesture { model.focus(on: app.id) }
+        .onTapGesture { model.tapApp(app.id) }
     }
 
     // MARK: - Appearance
 
+    /// The panel's shape: square for the active app, which fills the
+    /// viewport.
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Self.cornerRadius(scale: scale), style: .continuous)
+        RoundedRectangle(cornerRadius: isActive ? 0 : Self.cornerRadius(scale: scale, unit: model.metrics.unit), style: .continuous)
     }
 
-    /// A glance's and a full panel's corner radius at `scale`: 40 world
-    /// units, between 4 and 18 points. A FarCast card's is the same.
-    static func cornerRadius(scale: CGFloat) -> CGFloat {
-        min(max(40 * scale, 4), 18)
+    /// A glance's and a full panel's corner radius at `scale`: 40 units
+    /// (`MapMetrics.unit`), between 4 and 18 points. A FarCast card's is
+    /// the same.
+    static func cornerRadius(scale: CGFloat, unit: CGFloat) -> CGFloat {
+        min(max(40 * unit * scale, 4), 18)
     }
 
     private var stateColor: Color {
@@ -274,14 +544,20 @@ struct AppPanel: View {
 }
 
 /// A full panel's title bar, an app's or a FarCast card's, 32 points tall
-/// at every zoom on the panel bar: its dot, its name, what it belongs to
-/// (an app's namespace, a card's role), then `trailing` at its end. Where
-/// it is short of room, what it belongs to is cut first, then what of
-/// `trailing` has no higher layout priority than 0; its name last.
+/// on the panel bar: its dot, its name, what it belongs to (an app's
+/// namespace, a card's role), then `trailing` at its end, `leadingPadding`
+/// and `trailingPadding` points in from its ends (12 each unless given: a
+/// card spans the screen, so its bar keeps clear of the side safe areas).
+/// An app's bar is 32 points on screen at every zoom; a card's is part of
+/// the card and scales with it. Where it is short of room, what it belongs
+/// to is cut first, then what of `trailing` has no higher layout priority
+/// than 0; its name last.
 struct PanelTitleBar<Trailing: View>: View {
     let dot: Color
     let name: String
     let detail: String
+    var leadingPadding: CGFloat = 12
+    var trailingPadding: CGFloat = 12
     @ViewBuilder let trailing: Trailing
     @Environment(\.palette) private var palette
 
@@ -301,7 +577,8 @@ struct PanelTitleBar<Trailing: View>: View {
             trailing
         }
         .lineLimit(1)
-        .padding(.horizontal, 12)
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
         .frame(height: AppPanel.titleBarHeight)
         .background(palette.panelBar)
     }

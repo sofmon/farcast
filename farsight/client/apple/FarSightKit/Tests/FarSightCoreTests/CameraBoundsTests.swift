@@ -14,7 +14,7 @@ struct CameraBoundsTests {
 
     init() throws {
         let world = try Fixtures.world()
-        geometry = WorldGeometry(world: world, index: WorldIndex(world), arrangement: .standard(for: world))
+        geometry = WorldGeometry(world: world, index: WorldIndex(world), arrangement: .standard(for: world), metrics: .reference)
     }
 
     static let regular = ViewportInsets(top: 84, leading: 24, bottom: 150, trailing: 24)
@@ -44,7 +44,9 @@ struct CameraBoundsTests {
         ]
     }
 
-    static let scales: [CGFloat] = [Camera.scales.lowerBound, 0.02, 0.05, 0.1, 0.3, 0.6, 1, Camera.scales.upperBound]
+    /// From the farthest scale to the closest, one to one, which is the
+    /// camera's upper bound.
+    static let scales: [CGFloat] = [Camera.scales.lowerBound, 0.02, 0.05, 0.1, 0.3, 0.6, Camera.scales.upperBound]
 
     /// Centres across and far beyond `world` on every side.
     static func centres(around world: CGRect) -> [CGPoint] {
@@ -198,14 +200,16 @@ struct CameraBoundsTests {
 
     @Test("with a FarCast sheet over an instance, the sheet and every card are framed inside the reach on every screen with room for them, and borealis's Shrike card lies outside the world's bounds")
     func sheetFittedInReach() throws {
-        // The cards' page heights of `FarCastSheetTests`.
+        // The cards' heights of `FarCastSheetTests`, borealis's 200 units
+        // taller each, as longer pages make them, so its sheet hangs past
+        // its wall's foot with Shrike's card wholly past it.
         let heights: [String: [SystemRole: CGFloat]] = [
             "atlas": FarCastSheetTests.atlas,
-            "borealis": FarCastSheetTests.borealis,
+            "borealis": FarCastSheetTests.borealis.mapValues { $0 + 200 },
         ]
         for (instance, reference) in heights.sorted(by: { $0.key < $1.key }) {
             let territory = try #require(geometry.territories[instance]?.frame)
-            let sheet = FarCastSheet(instance: instance, territory: territory, referenceHeights: reference)
+            let sheet = FarCastSheet(instance: instance, territory: territory, cardWidth: geometry.metrics.panel.width, heights: reference, metrics: geometry.metrics)
             let reach = geometry.bounds.union(sheet.frame)
             var targets: [(String, CGRect, isCard: Bool)] = [("\(instance)'s sheet", sheet.frame, false)]
             targets += FarCastSheet.order.compactMap { role in sheet.cards[role].map { ("\(instance)'s \(role) card", $0, true) } }
@@ -226,7 +230,12 @@ struct CameraBoundsTests {
             if instance == "borealis" {
                 let shrike = try #require(sheet.cards[.monitor])
                 #expect(shrike.minY > geometry.bounds.maxY)
-                #expect(sheet.frame.maxY - territory.maxY == 548)
+                // The sheet stands a wall's top inset below the wall's top, so
+                // it hangs that and its height, less the wall's height, below
+                // the wall's foot: 251.6 + (44 + 1748 + 3 × 20 + 20) − 1287.6
+                // = 836 at the reference size.
+                let hang = geometry.metrics.territoryInset.top + sheet.frame.height - territory.height
+                #expect(abs(sheet.frame.maxY - territory.maxY - hang) < 1e-9 && hang > 0)
             }
         }
     }

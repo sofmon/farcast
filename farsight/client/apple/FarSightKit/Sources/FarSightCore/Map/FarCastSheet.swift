@@ -1,24 +1,31 @@
 import CoreGraphics
 
 /// The sheet FarCast's button lays over its instance (the spec's §14.2): the
-/// four components as cards, in world units, from the instance's territory
-/// and the cards' reference heights alone. It takes no camera, and nothing
-/// on the map knows it exists: `WorldGeometry`, `Arrangement` and the routes
-/// are the same with it open or closed.
+/// four components as cards, in world units, from the instance's territory,
+/// the cards' width and their measured heights alone. It takes no camera,
+/// and nothing on the map knows it exists: `WorldGeometry`, `Arrangement`
+/// and the routes are the same with it open or closed.
 ///
-/// A card is an app panel: as wide as every app's (`Metrics.panel`), with
-/// an app's 32-point title bar, and under it the card's page, laid out once
-/// `pageWidth` points wide and drawn at the panel's own scale, as a web page
-/// is: at one to one where the camera's scale is 1, so one layout point is
-/// one world unit.
+/// A card is an app panel as wide as the screen, `cardWidth` (the map's
+/// panel width), and exactly as tall as its content laid out at that width:
+/// an app's 32-point title bar over its page, drawn whole at the camera's
+/// scale, as a web page is: at one to one where the camera's scale is 1, so
+/// one layout point is one world unit. Its height is only its content's,
+/// never the screen's.
 ///
 /// The cards stand in one column, TechnoCore, DataSphere, FatLine, then
-/// Shrike, top to bottom, `cardGap` apart: the 60 units the sheet leaves
-/// under its last card. The sheet is the cards with a group's insets round
-/// them: 60 a side, its title band's 140 on top and 60 under the last card,
-/// so 1240 wide. Its right edge is the content's, `territoryInset.side`
-/// inside the wall, and its top is the header row's foot. It goes down, and
-/// may hang past the instance's foot over whatever lies below.
+/// Shrike, top to bottom, `cardGap` apart. The sheet is the cards with its
+/// own chrome round them, sized in points at one to one, which follows none
+/// of the map's spacing: `inset` a side, its title band's `titleBand` on top
+/// and `bottom` under the last card, so a card's width and 40 wide. Its
+/// right edge is the content's, the wall's side inset inside the wall, and
+/// its top is the header row's foot, the wall's top inset under the wall's
+/// top. Where the instance's content is narrower than a card and its two
+/// insets, as one cell of content is on a screen whose shorter side is
+/// under 333 points, the ground beside the cards narrows to what the
+/// content leaves (`side`), so the sheet never reaches into the wall's side
+/// insets, where the gates' lines end. It goes down, and may hang past the
+/// instance's foot over whatever lies below.
 ///
 /// It also carries the drawing's pure rules, in screen points: the glance's
 /// two lines (§14.3), the tail up to the button and the drawn top (§14.5),
@@ -28,65 +35,72 @@ import CoreGraphics
 public struct FarCastSheet: Sendable, Equatable {
     /// TechnoCore, DataSphere, FatLine, then Shrike, top to bottom.
     public static let order = SystemGlance.order
-    /// The width a card's page is laid out at, in layout points: an app
-    /// panel's, 1120, so the page is drawn at one to one at camera scale 1.
-    public static let pageWidth = Metrics.panel.width
-    /// The title bar's height on a card, in world units: an app's 32-point
-    /// title bar where a panel turns full at its widest, 320 points (where
-    /// the camera's scale is 320 / 1120, `WorldModel.fullPanelWidth`). The
-    /// bar is drawn 32 points tall at every zoom, so where the card is drawn
-    /// wider it takes fewer units and the page more room. Where a panel
-    /// turns full at 280 points, a phone on its side, the bar takes 128
-    /// units at that scale, 16 more than this, which the page's bottom
-    /// padding (20 points) takes; no line of the page is cut.
-    public static let titleBar: CGFloat = 112
-    /// Between two cards, in world units: the sheet's bottom inset, the
-    /// space under its last card.
-    public static let cardGap = Metrics.groupInset.bottom
+    /// A card's title bar, in world units: an app's, 32 points tall at one
+    /// to one (`AppPanel.titleBarHeight`). It is part of the card, so it
+    /// scales with it. A card with no measured height is its bar alone.
+    public static let cardTitleBar: CGFloat = 32
+    /// Between two cards, in world units.
+    public static let cardGap: CGFloat = 20
+    /// The sheet's ground beside its cards, a side, in world units, where
+    /// the instance's content leaves room for it (`side`).
+    public static let inset: CGFloat = 20
+    /// The sheet's top band, where its title row is, in world units.
+    public static let titleBand: CGFloat = 44
+    /// The sheet's ground under its last card, in world units.
+    public static let bottom: CGFloat = 20
 
     public let instance: String
     /// In world units.
     public let frame: CGRect
-    /// The sheet's top `Metrics.groupInset.top`, where its title row is.
+    /// The sheet's top `FarCastSheet.titleBand` units, where its title row
+    /// is.
     public let titleBand: CGRect
-    /// Each card's rect, in world units: a panel wide, `titleBar` plus its
-    /// page tall (`cardHeight`).
+    /// Each card's rect, in world units: `cardWidth` wide and exactly its
+    /// measured height tall.
     public let cards: [SystemRole: CGRect]
+    /// The cards' width, in world units: the map's panel width when the
+    /// sheet was laid out.
+    public let cardWidth: CGFloat
+    /// The sheet's ground beside its cards, a side, in world units:
+    /// `inset`, or less where the instance's content, its wall's width less
+    /// the wall's side insets, is narrower than a card and two insets;
+    /// then half of what the content leaves beside a card, and never less
+    /// than 0.
+    public let side: CGFloat
 
-    /// A card's height in world units from its reference height: the
-    /// title bar's 112, then the page's height rounded up to
-    /// `Metrics.snap`.
-    ///
-    /// A reference height is the card's page alone, title bar not
-    /// included: its ideal height in layout points, laid out `pageWidth`
-    /// (1120) points wide at one to one, which is its height in world
-    /// units. The UI measures it once per card while the sheet is open.
-    public static func cardHeight(reference points: CGFloat) -> CGFloat {
-        titleBar + (points / Metrics.snap).rounded(.up) * Metrics.snap
-    }
-
-    /// `territory` is the instance's wall's frame. `referenceHeights` are
-    /// the cards' pages' heights (`cardHeight`). A height missing from them,
-    /// or one that is not a finite positive number, counts as 0, so that
-    /// card is its title bar alone.
-    public init(instance: String, territory: CGRect, referenceHeights: [SystemRole: CGFloat]) {
-        let inset = Metrics.groupInset
-        let width = Metrics.panel.width + 2 * inset.side
-        let minX = territory.maxX - Metrics.territoryInset.side - width
-        let minY = territory.minY + Metrics.territoryInset.top
+    /// `territory` is the instance's wall's frame, laid out with `metrics`,
+    /// whose wall insets place the sheet. Each card is `cardWidth` wide,
+    /// the map's panel width, and as tall as its height in `heights`: its
+    /// whole content's, title bar and page, measured at that width. A
+    /// height missing from them, or one that is not a finite positive
+    /// number, counts as `cardTitleBar`, so that card is its title bar
+    /// alone.
+    public init(instance: String, territory: CGRect, cardWidth: CGFloat, heights: [SystemRole: CGFloat], metrics: MapMetrics) {
+        let cardWidth = cardWidth.isFinite ? max(cardWidth, 0) : 0
+        let content = territory.width - 2 * metrics.territoryInset.side
+        // What the content leaves beside a card, a side; within a billionth
+        // of a unit of the inset it is the inset, so a wall's place does not
+        // narrow the ground by its last bits.
+        let room = (content - cardWidth) / 2
+        let side = !room.isFinite || room >= Self.inset - 1e-9 ? Self.inset : max(room, 0)
+        let width = cardWidth + 2 * side
+        let minX = territory.maxX - metrics.territoryInset.side - width
+        let minY = territory.minY + metrics.territoryInset.top
         var cards: [SystemRole: CGRect] = [:]
-        var y = minY + inset.top
+        var y = minY + Self.titleBand
         for (index, role) in Self.order.enumerated() {
             if index > 0 { y += Self.cardGap }
-            let points = referenceHeights[role] ?? 0
-            let height = Self.cardHeight(reference: points.isFinite ? max(points, 0) : 0)
-            cards[role] = CGRect(x: minX + inset.side, y: y, width: Metrics.panel.width, height: height)
+            let measured = heights[role] ?? 0
+            let height = measured.isFinite && measured > 0 ? measured : Self.cardTitleBar
+            cards[role] = CGRect(x: minX + side, y: y, width: cardWidth, height: height)
             y += height
         }
         self.instance = instance
         self.cards = cards
-        frame = CGRect(x: minX, y: minY, width: width, height: y + inset.bottom - minY)
-        titleBand = CGRect(x: minX, y: minY, width: width, height: inset.top)
+        self.cardWidth = cardWidth
+        self.side = side
+        frame = CGRect(x: minX, y: minY, width: width, height: y + Self.bottom - minY)
+        titleBand = CGRect(x: minX, y: minY, width: width, height: Self.titleBand)
     }
 
     /// The card at `point`, in world units; nil between cards and off the
@@ -222,7 +236,8 @@ public struct FarCastSheet: Sendable, Equatable {
     /// Where the sheet's drawn top stands, in screen points: 2 under each of
     /// its own header's frames (the chip, the button) whose x-range overlaps
     /// the sheet's, and the sheet's own top otherwise. Far out the header
-    /// outgrows its 260-unit row; the sheet's world frame does not move.
+    /// outgrows its row, the wall's top inset; the sheet's world frame does
+    /// not move.
     public static func drawnTop(sheet: CGRect, ownHeader frames: [CGRect]) -> CGFloat {
         frames.reduce(sheet.minY) { top, frame in
             frame.minX < sheet.maxX && frame.maxX > sheet.minX ? max(top, frame.maxY + 2) : top
@@ -239,9 +254,6 @@ public struct FarCastSheet: Sendable, Equatable {
     /// The least the sheet's top keeps under its button's foot as it moves
     /// at its depth, in points.
     public static let buttonClearance: CGFloat = 2
-    /// Narrower than this on screen a card is a marker (`PanelLevel`), and
-    /// the sheet does not move at its depth.
-    public static let depthStart: CGFloat = 120
 
     /// Where an instance's FarCast button's foot is drawn, from the header
     /// row's rule alone, not from the button's own frame, so the button
@@ -268,42 +280,53 @@ public struct FarCastSheet: Sendable, Equatable {
     }
 
     /// How far in from its header band's sides an instance's header row
-    /// stands at `scale`, in points: the territory's side inset on screen,
-    /// 160 units, so the chip starts and the button ends on the content's
-    /// edges, the sheet's right edge among them, but never more than 40
-    /// points or less than 10. The row (`TerritoryLabel`) and the sheet's
-    /// hang across (`across`) read it, so they agree.
-    public static func rowInset(scale: CGFloat) -> CGFloat {
-        min(max(Metrics.territoryInset.side * scale, 10), 40)
+    /// stands at `scale`, in points: the territory's side inset, `side`
+    /// world units (`MapMetrics.territoryInset`), on screen, so the chip
+    /// starts and the button ends on the content's edges, the sheet's right
+    /// edge among them, but never more than 40 points or less than 10. The
+    /// row (`TerritoryLabel`) and the sheet's hang across (`across`) read
+    /// it, so they agree.
+    public static func rowInset(scale: CGFloat, side: CGFloat) -> CGFloat {
+        min(max(side * scale, 10), 40)
     }
 
     /// How far right the sheet is drawn from where the map puts it so it
     /// hangs from its button across too: so its right edge stands under the
     /// button's trailing end, where the header row ends, `rowInset` in from
     /// `band`'s right end, wherever that is right of the sheet's right
-    /// edge; never left. The sheet's right edge stands 160 units in from
-    /// the wall and the row's end at most 40 points, so closer than a
-    /// quarter scale the sheet moves right by 160 × scale − 40 points, 120
-    /// at one to one; from a sixteenth to a quarter they line up, and
-    /// farther out the row ends less than 10 points left of the sheet's
-    /// right edge, and the sheet stays. `band` is the instance's header band
-    /// on screen, as the map puts it, not cut to what is in view: from the
-    /// scale and the band alone, never the button's drawn frame, so a pan
-    /// that holds the button at the screen's or the HUD's edge, or folds it
-    /// into its chip, never moves the sheet.
-    public static func across(sheet: CGRect, band: CGRect, scale: CGFloat) -> CGFloat {
-        let across = band.maxX - rowInset(scale: scale) - sheet.maxX
+    /// edge; never left. The sheet's right edge stands the wall's side
+    /// inset, `side` world units, in from the wall and the row's end at
+    /// most 40 points, so where side × scale passes 40 the sheet moves right
+    /// by side × scale − 40 points (the side inset is 0.2 of the map's
+    /// shorter side: in a 1440 × 900 window 180 units, so closer than 0.22,
+    /// and 140 at one to one); where side × scale is from 10
+    /// to 40 they line up, and farther out the row ends less than 10 points
+    /// left of the sheet's right edge, and the sheet stays. `band` is the
+    /// instance's header band on screen, as the map puts it, not cut to
+    /// what is in view: from the scale and the band alone, never the
+    /// button's drawn frame, so a pan that holds the button at the screen's
+    /// or the HUD's edge, or folds it into its chip, never moves the sheet.
+    public static func across(sheet: CGRect, band: CGRect, scale: CGFloat, side: CGFloat) -> CGFloat {
+        let across = band.maxX - rowInset(scale: scale, side: side) - sheet.maxX
         return across.isFinite ? max(0, across) : 0
     }
 
-    /// How much of `depthReach` the sheet moves by, from its cards' width on
-    /// screen: none while they are markers (under `depthStart`), all of it
-    /// once they are full (`fullWidth`, a phone's 280 points included), and
-    /// in proportion through the glance's range between, so far out the
-    /// sheet stays put and it never jumps where its cards change level.
-    public static func depthRamp(cardWidth: CGFloat, fullWidth: CGFloat) -> CGFloat {
-        let ramp = (cardWidth - depthStart) / (fullWidth - depthStart)
-        guard ramp.isFinite, fullWidth > depthStart else { return cardWidth >= fullWidth ? 1 : 0 }
+    /// How much of `depthReach` the sheet moves by at `scale`, for cards
+    /// `cardWidth` world units wide, the screen's width: none while they are
+    /// markers, up to the scale they turn glances at, an app's glance width
+    /// on that screen over their width (`MapLevels.glanceWidth`); all of it
+    /// from the scale they turn full at (`MapLevels.full`); and in
+    /// proportion between, so far out the sheet stays put and it never
+    /// jumps where its cards change level. Where the glance's scale is not
+    /// under the full one, as on a screen under 225 points wide, none under
+    /// `MapLevels.full` and all of it from there. Full, as a card's level
+    /// counts it, within a billionth of the scale (`PanelLevel.card`), so a
+    /// camera a last bit short of it moves the sheet its whole reach too.
+    public static func depthRamp(scale: CGFloat, cardWidth: CGFloat) -> CGFloat {
+        if scale >= MapLevels.full - 1e-9 { return 1 }
+        let start = MapLevels.glanceWidth(screenWidth: cardWidth) / cardWidth
+        let ramp = (scale - start) / (MapLevels.full - start)
+        guard ramp.isFinite, MapLevels.full > start else { return scale >= MapLevels.full ? 1 : 0 }
         return min(max(ramp, 0), 1)
     }
 
@@ -345,21 +368,23 @@ public struct FarCastSheet: Sendable, Equatable {
     /// instead, in screen points: hung from its button, down (`hang`) and
     /// across (`across`), then moved at its depth (`LayerDepth`) from there
     /// in `free`, the part of the viewport the HUD leaves free. The depth's
-    /// reach is `depthReach` times the ramp from its cards' width at
-    /// `scale` (`depthRamp`), across both ways and down; up, the hung sheet
-    /// keeps `buttonClearance` under its button's foot. Under Reduce Motion
-    /// it hangs, and does not move at its depth. `band` is its instance's
-    /// header band on screen, uncut, `typeSize` the header row's type size
-    /// and `buttonHeight` its button's height there.
+    /// reach is `depthReach` times the ramp at `scale` (`depthRamp`), across
+    /// both ways and down; up, the hung sheet keeps `buttonClearance` under
+    /// its button's foot. Under Reduce Motion it hangs, and does not move at
+    /// its depth. `band` is its instance's header band on screen, uncut,
+    /// `typeSize` the header row's type size and `buttonHeight` its button's
+    /// height there, `cardWidth` its cards' width in world units, the
+    /// screen's, and `sideInset` the wall's side inset in world units
+    /// (`rowInset`).
     public static func shift(
         sheet: CGRect, band: CGRect, scale: CGFloat, typeSize: CGFloat, buttonHeight: CGFloat,
-        fullWidth: CGFloat, free: CGRect, reduceMotion: Bool
+        cardWidth: CGFloat, sideInset: CGFloat, free: CGRect, reduceMotion: Bool
     ) -> Shift {
         let foot = buttonFoot(band: band, typeSize: typeSize, buttonHeight: buttonHeight)
         let hang = hang(sheetTop: sheet.minY, buttonFoot: foot)
-        let across = across(sheet: sheet, band: band, scale: scale)
+        let across = across(sheet: sheet, band: band, scale: scale, side: sideInset)
         let hung = sheet.offsetBy(dx: across, dy: hang)
-        let ramped = depthReach * depthRamp(cardWidth: Metrics.panel.width * scale, fullWidth: fullWidth)
+        let ramped = depthReach * depthRamp(scale: scale, cardWidth: cardWidth)
         let reach = reduceMotion || !ramped.isFinite ? 0 : ramped
         let rest = hung.minY - foot
         let up = rest.isFinite ? min(reach, max(rest - buttonClearance, 0)) : 0
@@ -372,10 +397,12 @@ public struct FarCastSheet: Sendable, Equatable {
     // MARK: Markers
 
     /// The most a marker's name may take, in points, for a card `cardWidth`
-    /// points wide at `scale`: the sheet's width there, the card's and its
-    /// 60-unit side insets, less 6, so a name centred on its marker stays
-    /// on the sheet's ground. In one column no name stands beside another.
-    public static func markerNameWidth(cardWidth: CGFloat, scale: CGFloat) -> CGFloat {
-        cardWidth + 2 * Metrics.groupInset.side * scale - 6
+    /// points wide at `scale`: the sheet's width there, the card's and the
+    /// ground beside it, `side` world units a side (the sheet's own `side`,
+    /// `inset` where the content leaves room), less 6, so a name centred on
+    /// its marker stays on the sheet's ground. In one column no name stands
+    /// beside another.
+    public static func markerNameWidth(cardWidth: CGFloat, scale: CGFloat, side: CGFloat = inset) -> CGFloat {
+        cardWidth + 2 * side * scale - 6
     }
 }

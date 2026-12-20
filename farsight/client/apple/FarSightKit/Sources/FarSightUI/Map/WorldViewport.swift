@@ -94,6 +94,8 @@ private struct MapContent: View {
         let live = model.liveApps(at: camera)
         // Read once here, not by each panel.
         let outlined = model.liftedApps
+        let active = model.activeApp(at: camera)
+        let pageInsets = model.pageInsets
 
         let walls = geometry.territories.values.map { camera.screen($0.frame, in: viewport) }
 
@@ -107,13 +109,14 @@ private struct MapContent: View {
                     viewport: viewport,
                     walls: walls,
                     scale: camera.scale,
+                    unit: model.metrics.unit,
                     parallax: motion.parallax,
                     depth: motion.depth,
                     reduceMotion: reduceMotion
                 )
             }
 
-            Ground(camera: camera, viewport: viewport, walls: walls)
+            Ground(camera: camera, viewport: viewport, walls: walls, unit: model.metrics.unit)
                 .onTapGesture(count: 2) { point in model.zoomStep(2, at: point) }
                 .onTapGesture { model.tapGround() }
 
@@ -132,6 +135,9 @@ private struct MapContent: View {
             OutsideLayer(model: model, camera: camera, viewport: viewport)
                 .allowsHitTesting(false)
 
+            // Wherever its band meets the screen, a group's header is its
+            // move handle and its element for VoiceOver; its name is drawn
+            // only where the band holds it (`GroupHeader.shown`).
             ForEach(model.groupOrder) { group in
                 if let frame = geometry.groups[group.id] {
                     let rect = camera.screen(frame.header, in: viewport)
@@ -155,7 +161,10 @@ private struct MapContent: View {
                             isLive: live.contains(app.id),
                             isOutlined: outlined.contains(app.id),
                             alert: model.alert(for: app.id),
-                            fullWidth: model.fullPanelWidth,
+                            level: AppLevel(scale: camera.scale, drawn: rect.size, screenWidth: viewport.width),
+                            panel: model.metrics.panel,
+                            pageInsets: pageInsets,
+                            isActive: active == app.id,
                             model: model
                         )
                     }
@@ -185,9 +194,12 @@ private struct MapContent: View {
                             instance: instance,
                             rect: rect,
                             scale: camera.scale,
+                            metrics: model.metrics,
                             alert: model.alertByInstance[instance.id],
                             showsReadState: model.world.source == .live,
-                            visible: TerritoryLabel.visible(viewport: viewport, hud: hud, row: TerritoryLabel.row(rect, scale: camera.scale)),
+                            visible: TerritoryLabel.visible(
+                                viewport: viewport, hud: hud, row: TerritoryLabel.row(rect, scale: camera.scale, unit: model.metrics.unit)
+                            ),
                             glance: model.glances[instance.id],
                             isOpen: openSheet == instance.id
                         ) {
@@ -196,6 +208,8 @@ private struct MapContent: View {
                             model.toggleFarCast(instance.id)
                         } openCard: { role in
                             model.openFarCast(instance.id, at: role, viaAlert: false)
+                        } tap: {
+                            model.tapFarCastButton(instance.id)
                         }
                     }
                 }
@@ -241,6 +255,10 @@ private struct Ground: View {
     let viewport: CGSize
     /// The instances' walls, in viewport points.
     let walls: [CGRect]
+    /// The map's unit (`MapMetrics.unit`): the dots stand 200 units apart,
+    /// or a power of five times that where they would stand closer than 24
+    /// points on screen.
+    let unit: CGFloat
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -249,9 +267,9 @@ private struct Ground: View {
             // Everything outside every wall, overlapping walls included: the
             // same nonzero inside that the frosted form is cut to, inverted.
             var inside = Path()
-            for wall in walls { inside.addPath(TerritoryLayer.wall(wall, at: camera.scale)) }
+            for wall in walls { inside.addPath(TerritoryLayer.wall(wall, at: camera.scale, unit: unit)) }
             context.clip(to: inside, options: .inverse)
-            var spacing: CGFloat = 200
+            var spacing: CGFloat = 200 * unit
             while spacing * camera.scale < 24 { spacing *= 5 }
             let visible = camera.visibleWorld(in: viewport)
             var dots = Path()

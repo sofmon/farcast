@@ -44,35 +44,35 @@ struct SnapshotTests {
     }
 
     /// The operator's dragged atlas, read from their screenshot: each
-    /// application's top-left corner in world units, atlas's wall's top-left
-    /// at (0, 0). The same places as `Layouts.operatorPlaces` in the Core
-    /// tests, which this target cannot import; FarCast's four have no place.
-    static let operatorPlaces: [String: CGPoint] = [
-        "atlas/shop/web": CGPoint(x: 1820, y: 400),
-        "atlas/shop/api": CGPoint(x: 3660, y: 400),
-        "atlas/shop/worker": CGPoint(x: 2200, y: 1300),
-        "atlas/home/notes": CGPoint(x: 1820, y: 2380),
-        "atlas/home/photos": CGPoint(x: 3480, y: 2820),
-        "atlas/dev/forge": CGPoint(x: 2680, y: 3940),
+    /// application's cell in atlas's grid. The same cells as
+    /// `Layouts.operatorCells` in the Core tests, which this target cannot
+    /// import; FarCast's four have no place.
+    static let operatorCells: [String: Arrangement.Cell] = [
+        "atlas/shop/web": Arrangement.Cell(col: 1, row: 0),
+        "atlas/shop/api": Arrangement.Cell(col: 3, row: 0),
+        "atlas/shop/worker": Arrangement.Cell(col: 2, row: 1),
+        "atlas/home/notes": Arrangement.Cell(col: 1, row: 2),
+        "atlas/home/photos": Arrangement.Cell(col: 3, row: 3),
+        "atlas/dev/forge": Arrangement.Cell(col: 2, row: 4),
     ]
 
     /// The standard arrangement with atlas as the operator dragged it, as
     /// `Layouts.operatorAtlas` builds it.
     static func operatorAtlas(_ world: World) -> Arrangement {
         var arrangement = Arrangement.standard(for: world)
-        var byGroup: [String: [(app: String, place: CGPoint)]] = [:]
-        for (app, place) in operatorPlaces {
+        var byGroup: [String: [(app: String, cell: Arrangement.Cell)]] = [:]
+        for (app, cell) in operatorCells {
             guard let slash = app.lastIndex(of: "/") else { continue }
-            byGroup[String(app[..<slash]), default: []].append((app, place))
+            byGroup[String(app[..<slash]), default: []].append((app, cell))
         }
         for (group, apps) in byGroup {
-            let origin = CGPoint(x: apps.map(\.place.x).min() ?? 0, y: apps.map(\.place.y).min() ?? 0)
+            let origin = Arrangement.Cell(col: apps.map(\.cell.col).min() ?? 0, row: apps.map(\.cell.row).min() ?? 0)
             arrangement.groupOrigins[group] = origin
-            for (app, place) in apps {
-                arrangement.appOffsets[app] = CGPoint(x: place.x - origin.x, y: place.y - origin.y)
+            for (app, cell) in apps {
+                arrangement.appOffsets[app] = cell - origin
             }
         }
-        return arrangement.separated(for: world)
+        return arrangement
     }
 
     @Test("the screen draws", arguments: Shot.allCases)
@@ -107,32 +107,45 @@ struct SnapshotTests {
             model.show(.card("borealis/farcast-system/datasphere"))
             #expect(model.farcastSurface == WorldModel.FarCastOpen(instance: "borealis", target: .storage, viaAlert: true))
         case .operatorCamera:
-            #expect(model.geometry.apps["atlas/home/notes"]?.origin == Self.operatorPlaces["atlas/home/notes"])
+            let grid = try #require(model.geometry.grids["atlas"])
+            let notes = try #require(Self.operatorCells["atlas/home/notes"])
+            #expect(model.geometry.apps["atlas/home/notes"] == grid.rect(notes))
             model.toggleFarCast("atlas")
+            // Opening flies to the sheet; the whole world, where the first
+            // framing put the camera, is shown again first.
+            model.show(.world)
             // A wheel's zoom about the middle, to the operator's scale, then
-            // the minimap's look at where they were.
+            // the minimap's look at where they were: on their screenshot,
+            // (2500, 2450), 0.607 of notes's width in from its left and
+            // 0.095 of its height down from its top, notes then 1120 × 740
+            // at (1820, 2380).
             let steps = log(0.149 / model.camera.scale) / log(1.1)
             #expect(model.scrolled(by: CGSize(width: 0, height: steps), at: CGPoint(x: viewport.width / 2, y: viewport.height / 2), precise: false, zoom: true))
-            model.look(at: CGPoint(x: 2500, y: 2450), animated: false)
+            let rect = grid.rect(notes)
+            model.look(at: CGPoint(x: rect.minX + (2500 - 1820) / 1120 * rect.width, y: rect.minY + (2450 - 2380) / 740 * rect.height), animated: false)
             #expect(abs(model.camera.scale - 0.149) < 1e-6, "at \(model.camera.scale)")
         case .menuFull:
             model.toggleFarCast("atlas")
-            // On this window the sheet framed from its title row is drawn
-            // in glances: full, it is taller than the screen. A wheel's zoom
-            // about the sheet's top, a hair past the scale its cards turn
-            // full, reads them full.
+            // The sheet framed from its title row, fitted no farther out
+            // than its cards turn full; then a wheel's zoom about the
+            // sheet's top to a hair past that scale, the farthest out its
+            // cards are full, reads them full there.
             model.show(.farcast("atlas"))
             let sheet = try #require(model.farcastSheet).frame
-            let full = model.fullPanelWidth / Metrics.panel.width * 1.001
+            let cardWidth = try #require(model.farcastSheet).cardWidth
+            let full = MapLevels.full * 1.001
             let top = model.camera.screen(CGPoint(x: sheet.midX, y: sheet.minY), in: viewport)
             #expect(model.scrolled(by: CGSize(width: 0, height: log(full / model.camera.scale) / log(1.1)), at: top, precise: false, zoom: true))
-            #expect(Metrics.panel.width * model.camera.scale >= model.fullPanelWidth, "at \(model.camera.scale)")
+            #expect(PanelLevel.card(scale: model.camera.scale, drawnWidth: cardWidth * model.camera.scale, screenWidth: viewport.width) == .full, "at \(model.camera.scale)")
         case .menuWorld:
             model.toggleFarCast("atlas")
             model.show(.world)
         case .phoneMarkers:
             model.show(.instance("atlas"))
             model.toggleFarCast("atlas")
+            // Opening flies to the sheet; back at the instance, the menu
+            // open, its cards are markers.
+            model.show(.instance("atlas"))
         case .phoneCard:
             model.show(.instance("atlas"))
             model.toggleFarCast("atlas")

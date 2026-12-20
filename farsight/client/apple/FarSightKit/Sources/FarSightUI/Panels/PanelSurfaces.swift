@@ -2,75 +2,194 @@ import SwiftUI
 import FarSightCore
 
 /// Stands in for an app's own web UI until tiles exist (ADR 0021 decision 5):
-/// the outline of a page, different per app but the same every launch.
+/// the outline of a page, different per app but the same every launch. Like
+/// a responsive web page it is laid out at the size it is given, in layout
+/// points, inside the insets it is told (`plan(seed:size:insets:)`), so a
+/// new size reflows it; it is drawn scaled from that plan, so a zoom only
+/// scales it.
 struct PageSketch: View {
-    let seed: String
+    /// The page as laid out, in layout points.
+    let plan: Plan
     let illustrative: Bool
+    /// How large the page is drawn: a layout point is this many points.
+    let scale: CGFloat
     @Environment(\.palette) private var palette
 
+    /// A filled block of the page's content, its rect in layout points;
+    /// `strong` is drawn in the darker ink.
+    struct Block: Equatable {
+        var rect: CGRect
+        var strong: Bool
+    }
+
+    /// Everything the sketch draws, in layout points: its header band, its
+    /// title pill, its content's blocks, and a chart's line, empty where it
+    /// has none.
+    struct Plan: Equatable {
+        var header: CGRect
+        var title: CGRect
+        var blocks: [Block]
+        var chart: [CGPoint]
+    }
+
+    /// The three kinds of page, one per app by its id
+    /// (`kind(seed:)`).
+    enum Kind: Equatable, CaseIterable {
+        /// A grid of tiles, as many across as are at least 150 wide, up
+        /// to six.
+        case tiles
+        /// A list, with a sidebar where the content is at least 600 wide.
+        case list
+        /// Cards across, three, two or one by the width, and a chart under
+        /// them where at least 80 is left.
+        case dashboard
+    }
+
+    /// Which kind of page `seed` gets: the same on every launch.
+    static func kind(seed: String) -> Kind {
+        switch stableHash(seed) % 3 {
+        case 0: .tiles
+        case 1: .list
+        default: .dashboard
+        }
+    }
+
+    /// Where a page `size` points large, told `insets`, lays out its
+    /// content: 20 points inside the insets at the sides, 72 under the top
+    /// inset and 20 over the bottom one. Where the insets leave less than
+    /// that, it has no width or no height.
+    static func content(size: CGSize, insets: EdgeInsets) -> CGRect {
+        CGRect(
+            x: insets.leading + 20,
+            y: insets.top + 72,
+            width: max(size.width - insets.leading - insets.trailing - 40, 0),
+            height: max(size.height - insets.top - insets.bottom - 92, 0)
+        )
+    }
+
+    /// The page `seed` lays out at `size`, told `insets`, in layout points.
+    /// It fills `size`. Its header band runs from the page's top edge, under
+    /// the top inset, so its ground reaches the panel's edge, to 52 points
+    /// under the top inset; its title pill, 160 × 22, stands 20 points in
+    /// from the leading inset and 15 under the top one. Its content lies in
+    /// `content(size:insets:)`, 16 points between blocks, every block inside
+    /// it whatever its height, as a short window leaves it:
+    /// - tiles: as many columns as are at least 150 wide, one to six, each
+    ///   tile three quarters as tall as wide but no taller than the content,
+    ///   and as many rows of them as fit;
+    /// - a list: rows 52 tall, or the content's height where it is less,
+    ///   and 14 apart, as far down as fit, beside a sidebar 220 wide where
+    ///   the content is at least 600 wide;
+    /// - a dashboard: cards 120 tall, or the content's height where it is
+    ///   less, across, three where the content is at least 700 wide, two
+    ///   where it is at least 420, else one; under them a chart filling the
+    ///   rest, where that is at least 80 tall.
+    /// Where the content has no width or no height, nothing is in it.
+    static func plan(seed: String, size: CGSize, insets: EdgeInsets) -> Plan {
+        let header = CGRect(x: 0, y: 0, width: size.width, height: insets.top + 52)
+        let title = CGRect(x: insets.leading + 20, y: insets.top + 15, width: 160, height: 22)
+        let content = Self.content(size: size, insets: insets)
+        var plan = Plan(header: header, title: title, blocks: [], chart: [])
+        guard content.width > 0, content.height > 0 else { return plan }
+        let gap: CGFloat = 16
+        switch Self.kind(seed: seed) {
+        case .tiles:
+            let columns = min(max(Int(((content.width + gap) / (150 + gap)).rounded(.down)), 1), 6)
+            let width = (content.width - CGFloat(columns - 1) * gap) / CGFloat(columns)
+            let height = min(width * 0.75, content.height)
+            let rows = Int(((content.height + gap) / (height + gap)).rounded(.down))
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let rect = CGRect(
+                        x: content.minX + CGFloat(column) * (width + gap), y: content.minY + CGFloat(row) * (height + gap),
+                        width: width, height: height
+                    )
+                    plan.blocks.append(Block(rect: rect, strong: !(row + column).isMultiple(of: 2)))
+                }
+            }
+        case .list:
+            var left = content.minX
+            if content.width >= 600 {
+                plan.blocks.append(Block(rect: CGRect(x: content.minX, y: content.minY, width: 220, height: content.height), strong: false))
+                left += 220 + gap
+            }
+            let width = content.maxX - left
+            let height = min(52, content.height)
+            var y = content.minY
+            var i = 0
+            while y + height <= content.maxY {
+                let rect = CGRect(x: left, y: y, width: width * (i.isMultiple(of: 3) ? 0.8 : 1), height: height)
+                plan.blocks.append(Block(rect: rect, strong: !i.isMultiple(of: 2)))
+                y += height + 14
+                i += 1
+            }
+        case .dashboard:
+            let across = content.width >= 700 ? 3 : content.width >= 420 ? 2 : 1
+            let width = (content.width - CGFloat(across - 1) * gap) / CGFloat(across)
+            let height = min(120, content.height)
+            for column in 0..<across {
+                let rect = CGRect(x: content.minX + CGFloat(column) * (width + gap), y: content.minY, width: width, height: height)
+                plan.blocks.append(Block(rect: rect, strong: false))
+            }
+            // What is left under the cards, never a rect of negative height,
+            // which a rect would turn the other way up.
+            let left = content.height - 120 - gap
+            let chart = CGRect(x: content.minX, y: content.minY + 120 + gap, width: content.width, height: max(left, 0))
+            if left >= 80 {
+                plan.blocks.append(Block(rect: chart, strong: false))
+                let phase = Double(stableHash(seed) % 7)
+                plan.chart = (0...12).map { i in
+                    CGPoint(
+                        x: chart.minX + chart.width * CGFloat(i) / 12,
+                        y: chart.midY - chart.height * 0.3 * CGFloat(sin(Double(i) * 0.9 + phase))
+                    )
+                }
+            }
+        }
+        return plan
+    }
+
     var body: some View {
-        let layout = Self.stableHash(seed) % 3
         let palette = self.palette
+        let plan = self.plan
+        let scale = self.scale
         Canvas { context, size in
-            let unit = size.width / Metrics.panel.width
+            func drawn(_ rect: CGRect) -> CGRect {
+                CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+            }
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.page))
             let ink = GraphicsContext.Shading.color(illustrative ? palette.illustrative.opacity(0.25) : palette.pageInk)
             let strong = GraphicsContext.Shading.color(illustrative ? palette.illustrative.opacity(0.4) : palette.pageInkStrong)
-            let pad = 40 * unit
-            context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 64 * unit)), with: ink)
-            context.fill(
-                Path(roundedRect: CGRect(x: pad, y: 20 * unit, width: 180 * unit, height: 24 * unit), cornerRadius: 6 * unit),
-                with: strong
-            )
-            let top = 64 * unit + pad
-            let height = size.height - top - pad
-
-            switch layout {
-            case 0:  // a grid of tiles
-                let columns = 4, rows = 3, gap = 24 * unit
-                let w = (size.width - 2 * pad - CGFloat(columns - 1) * gap) / CGFloat(columns)
-                let h = (height - CGFloat(rows - 1) * gap) / CGFloat(rows)
-                for r in 0..<rows {
-                    for c in 0..<columns {
-                        let rect = CGRect(x: pad + CGFloat(c) * (w + gap), y: top + CGFloat(r) * (h + gap), width: w, height: h)
-                        context.fill(Path(roundedRect: rect, cornerRadius: 10 * unit), with: (r + c).isMultiple(of: 2) ? ink : strong)
-                    }
-                }
-            case 1:  // a sidebar and a list
-                let side = 260 * unit
-                context.fill(Path(roundedRect: CGRect(x: pad, y: top, width: side, height: height), cornerRadius: 10 * unit), with: ink)
-                let rowHeight = 64 * unit, gap = 18 * unit
-                var y = top
-                var i = 0
-                while y + rowHeight <= top + height {
-                    let width = (size.width - side - 3 * pad) * (i.isMultiple(of: 3) ? 0.8 : 1)
-                    context.fill(
-                        Path(roundedRect: CGRect(x: side + 2 * pad, y: y, width: width, height: rowHeight), cornerRadius: 8 * unit),
-                        with: i.isMultiple(of: 2) ? ink : strong
-                    )
-                    y += rowHeight + gap
-                    i += 1
-                }
-            default:  // a dashboard
-                let gap = 24 * unit
-                let cardWidth = (size.width - 2 * pad - 2 * gap) / 3
-                let cardHeight = height * 0.32
-                for c in 0..<3 {
-                    let rect = CGRect(x: pad + CGFloat(c) * (cardWidth + gap), y: top, width: cardWidth, height: cardHeight)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 12 * unit), with: ink)
-                }
-                let chart = CGRect(x: pad, y: top + cardHeight + gap, width: size.width - 2 * pad, height: height - cardHeight - gap)
-                context.fill(Path(roundedRect: chart, cornerRadius: 12 * unit), with: ink)
+            context.fill(Path(drawn(plan.header)), with: ink)
+            context.fill(Path(roundedRect: drawn(plan.title), cornerRadius: 6 * scale), with: strong)
+            for block in plan.blocks {
+                context.fill(Path(roundedRect: drawn(block.rect), cornerRadius: 10 * scale), with: block.strong ? strong : ink)
+            }
+            let chart = Self.chartLine(plan.chart, scale: scale)
+            if let first = chart.points.first {
                 var line = Path()
-                for i in 0...12 {
-                    let x = chart.minX + chart.width * CGFloat(i) / 12
-                    let wave = sin(Double(i) * 0.9 + Double(Self.stableHash(seed) % 7))
-                    let y = chart.midY - chart.height * 0.3 * CGFloat(wave)
-                    if i == 0 { line.move(to: CGPoint(x: x, y: y)) } else { line.addLine(to: CGPoint(x: x, y: y)) }
-                }
-                context.stroke(line, with: strong, lineWidth: max(2, 6 * unit))
+                line.move(to: first)
+                for point in chart.points.dropFirst() { line.addLine(to: point) }
+                context.stroke(line, with: strong, lineWidth: chart.width)
             }
         }
+    }
+
+    /// The chart's line as it is drawn at `scale`, in drawn points, and how
+    /// wide it is stroked: 6 points at one to one, never under 2. Its
+    /// points (`Plan.chart`) run from the chart's block's left side to its
+    /// right; drawn, the first and the last are moved in by half the line's
+    /// width, and those between in proportion, so no part of the stroke
+    /// reaches past the block's sides: its ends are cut square, so a steep
+    /// end reaches a side and a flatter one stops short of it, by up to
+    /// half the width.
+    static func chartLine(_ chart: [CGPoint], scale: CGFloat) -> (points: [CGPoint], width: CGFloat) {
+        let width = max(2, 6 * scale)
+        let drawn = chart.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+        guard let first = drawn.first, let last = drawn.last, last.x > first.x else { return (drawn, width) }
+        let inset = min(width / 2, (last.x - first.x) / 2)
+        let share = (last.x - first.x - 2 * inset) / (last.x - first.x)
+        return (drawn.map { CGPoint(x: first.x + inset + ($0.x - first.x) * share, y: $0.y) }, width)
     }
 
     /// FNV-1a: the same layout for the same app on every launch, which

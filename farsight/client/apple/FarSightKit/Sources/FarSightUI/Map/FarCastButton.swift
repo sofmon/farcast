@@ -23,13 +23,18 @@ struct FarCastButton: View {
     /// What it says beside the chip's chosen form (`SystemGlance.say`).
     let said: SystemGlance.Said
     let form: Form
-    /// The instance chip's type size (`TerritoryLabel.size(at:)`).
+    /// The instance chip's type size (`TerritoryLabel.size(at:unit:)`).
     let size: CGFloat
     let isOpen: Bool
-    /// Opens or closes the instance's menu.
+    /// Opens or closes the instance's menu: VoiceOver's default action and
+    /// the context menu's first item, and a tap where `tap` is nil.
     let toggle: () -> Void
     /// Opens the instance's menu at a component's card.
     let open: (SystemRole) -> Void
+    /// A tap or click on it, where it differs from `toggle`: the map's goes
+    /// through the taps' guard (`WorldModel.tapFarCastButton`), which holds
+    /// neither VoiceOver's action nor the context menu's.
+    var tap: (() -> Void)? = nil
     @State private var hovered = false
     @Environment(\.palette) private var palette
 
@@ -167,7 +172,7 @@ struct FarCastButton: View {
         let least = Self.leastWidth(size: size, badge: glance.badge != nil, ringed: ringed)
         let items = Self.menuItems(glance: glance)
         let actions = Self.actionNames()
-        Button(action: toggle) {
+        Button(action: tap ?? toggle) {
             capsule(parts, ringed: ringed)
                 .mapName()
                 .anchorPreference(key: HeaderFrames.self, value: .bounds) {
@@ -189,6 +194,8 @@ struct FarCastButton: View {
         .accessibilityLabel(glance.spoken)
         .accessibilityHint(Self.hint)
         .accessibilityValue(Self.spokenValue(isOpen: isOpen))
+        // VoiceOver's default action is `toggle`, never the tap's guard.
+        .accessibilityAction { toggle() }
         .accessibilityActions {
             ForEach(SystemGlance.order.indices, id: \.self) { i in
                 Button(actions[i]) { open(SystemGlance.order[i]) }

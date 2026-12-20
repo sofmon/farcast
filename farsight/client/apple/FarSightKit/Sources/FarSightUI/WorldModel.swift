@@ -15,6 +15,13 @@ public final class WorldModel {
     public private(set) var arrangement: Arrangement
     public private(set) var geometry: WorldGeometry
     public private(set) var routes: [String: Route]
+    /// The map's sizes: the arrangement is completed, the geometry laid out
+    /// and the views draw with them.
+    public private(set) var metrics: MapMetrics
+    /// What stands under each app's panel, for its marker's name
+    /// (`MarkerNamePlace.Room`), worked out with the geometry and the
+    /// routes.
+    private(set) var nameRooms: [String: MarkerNamePlace.Room] = [:]
 
     // Derived once per snapshot, so no frame recomputes them.
     private(set) var hostTones: [String: HostTone] = [:]
@@ -55,7 +62,15 @@ public final class WorldModel {
     /// `focus(on:)` never focuses one of FarCast's components.
     public var focus: String?
     public var filter: ConnectionFilter = .all
-    var isPalettePresented = false
+    /// Whether ⌘K's palette is up. Closing it, however it closes, clears
+    /// `paletteShowsAlerts`.
+    var isPalettePresented = false {
+        didSet { if !isPalettePresented, paletteShowsAlerts { paletteShowsAlerts = false } }
+    }
+    /// Whether the palette up was opened from the alerts' pill
+    /// (`openJump(alerts:)`): its list with nothing typed starts with the
+    /// alerts.
+    private(set) var paletteShowsAlerts = false
 
     /// FarCast's menu on the map (the spec's §14.7): whose sheet of cards
     /// is open, at which card, and whether an alert targeted it. One is
@@ -85,15 +100,33 @@ public final class WorldModel {
     /// instance's sheet, or the same card again. Opening the sheet by its
     /// button targets nothing, and leaves it as it is.
     private(set) var farcastFocusRequests = 0
-    /// Measures a card's reference height: its page's, title bar not
-    /// included, in layout points at one to one in the page's 1120-point
-    /// width (`FarCastSheet.cardHeight`). Nil measures it as the card is
-    /// drawn (`FarCastCard.referenceHeight`); tests set it, so their
-    /// numbers are the spec's.
-    @ObservationIgnored var measureCard: ((Application) -> CGFloat)?
-    /// The open sheet's reference heights, by app id: measured once while
-    /// it is open, and again for each new world.
-    @ObservationIgnored private var cardHeights: [String: CGFloat] = [:]
+    /// What a FarCast card's height is measured at: its width, the map's
+    /// panel width, and the device's side safe areas, which pad its title
+    /// bar and page (`FarCastCardPage.padding(sides:)`).
+    struct CardMeasure: Hashable {
+        var width: CGFloat
+        var leading: CGFloat
+        var trailing: CGFloat
+    }
+    /// Measures a card's height at a measure: its whole content's, title bar
+    /// and page, in layout points at one to one (`FarCastCard.height`), which
+    /// is its height in world units. Nil measures it as the card is drawn;
+    /// tests set it, so their numbers are their own.
+    @ObservationIgnored var measureCard: ((Application, CardMeasure) -> CGFloat)?
+    /// The open sheet's cards' heights, by app id, then by measure: each
+    /// measured once at a measure while the sheet is open, and again for
+    /// each new world.
+    @ObservationIgnored private var cardHeights: [String: [CardMeasure: CGFloat]] = [:]
+    /// The measure of the height each card last had on the sheet, measured
+    /// then or before, by app id: where a card has no height at the current
+    /// measure, the sheet takes its height there (`placeSheet`), so during a
+    /// live resize the cards keep the heights they were last drawn with.
+    @ObservationIgnored private var lastCardMeasure: [String: CardMeasure] = [:]
+    /// The device's side safe areas, its leading and trailing alone, that a
+    /// FarCast card's title bar and page are padded by (`safeArea`), so on a
+    /// phone on its side no text lies under the Dynamic Island. Changed only
+    /// where a side changes.
+    private(set) var cardSides = EdgeInsets()
     /// Whether Reduce Motion is on: the open FarCast sheet then hangs from
     /// its button but does not move at its depth (`farcastShift`), as the
     /// wallpaper does not move. The map's viewport sets it from the
@@ -113,34 +146,97 @@ public final class WorldModel {
     /// (`topHUDFoot`). Not observed: nothing redraws when they move, but the
     /// header row (`headerRowHUD`).
     @ObservationIgnored var hudRegions: [String: CGRect] = [:] {
-        didSet { noteHeaderRowHUD() }
+        didSet {
+            // An alerts' frame set here and not reported (`report`), as
+            // tests set one, is the current layout's.
+            if !reporting, hudRegions["alerts"] != oldValue["alerts"] {
+                alertsLayout = hudRegions["alerts"] == nil ? nil : hudLayout
+            }
+            noteHeaderRowHUD()
+            notePageInsets()
+            noteStrip()
+        }
     }
     /// The views that report each `hudRegions` name (`HUDRegion`), by the
-    /// token each holds, with the frame each last reported.
-    @ObservationIgnored private var regionReports: [String: [UUID: CGRect]] = [:]
+    /// token each holds, with the frame each last reported, in the order of
+    /// their last reports: the last reported most recently.
+    @ObservationIgnored private var regionReports: [String: [(token: UUID, frame: CGRect)]] = [:]
+    /// The layout each view reporting the alerts laid them out in, by its
+    /// token.
+    @ObservationIgnored private var alertsReports: [UUID: HUDLayout] = [:]
+    /// The layout the alerts' frame in `hudRegions` was laid out in; nil
+    /// where none is recorded. A layout change leaves the last layout's
+    /// frame recorded until the new layout's HUD reports its own, so the
+    /// page insets take the alerts' row only from the layout it was laid
+    /// out in (`notePageInsets`).
+    @ObservationIgnored private var alertsLayout: HUDLayout?
+    /// Whether `report` is setting `hudRegions`.
+    @ObservationIgnored private var reporting = false
 
     /// Records that the view holding `token` reports `frame` under `name`
-    /// in `hudRegions`, or, with nil, that it has gone. Several views
-    /// report under one name, one at a time, and one that comes can report,
-    /// even the very frame, before the one it replaces goes: on a resize
-    /// across the alerts' switch from titles to icons, the titles' row
-    /// reports the icons' frame, then the icons' row does, then the titles'
-    /// row goes. So a view that goes clears the name only where no other
-    /// view still reports under it, and otherwise leaves it that one's
-    /// frame.
-    func report(_ name: String, token: UUID, frame: CGRect?) {
-        regionReports[name, default: [:]][token] = frame
-        if let frame {
-            hudRegions[name] = frame
-        } else {
-            hudRegions[name] = regionReports[name]?.values.first
-            if regionReports[name]?.isEmpty == true { regionReports[name] = nil }
+    /// in `hudRegions`, or, with nil, that it has gone; the alerts' views
+    /// say the layout they are laid out in, `layout` (the current one where
+    /// nil). Several views report under one name, one at a time, and one
+    /// that comes can report, even the very frame, before the one it
+    /// replaces goes: on a resize across the alerts' switch from titles to
+    /// icons, the titles' row reports the icons' frame, then the icons' row
+    /// does, then the titles' row goes. So a view that goes clears the name
+    /// only where no other view still reports under it, and otherwise
+    /// leaves it the frame reported most recently of those that remain.
+    /// While the settle window is open (`settling`), a report of a piece
+    /// along the top or the foot frames a resting level again
+    /// (`reframeResting`), a flight sent on to it.
+    func report(_ name: String, token: UUID, frame: CGRect?, layout: HUDLayout? = nil) {
+        var reports = regionReports[name] ?? []
+        reports.removeAll { $0.token == token }
+        if let frame { reports.append((token, frame)) }
+        regionReports[name] = reports.isEmpty ? nil : reports
+        let shown = reports.last
+        if name == "alerts" {
+            alertsReports[token] = frame == nil ? nil : layout ?? hudLayout
+            alertsLayout = shown.flatMap { alertsReports[$0.token] }
         }
+        reporting = true
+        hudRegions[name] = shown?.frame
+        reporting = false
+        // Inside the settle window a piece along the top or the foot frames
+        // a resting level again: a card's and the sheet's cameras keep clear
+        // of them (`cardView`, `sheetView`). Outside it nothing moves, so an
+        // alert coming or going never moves a framed card.
+        if Self.topRegions.contains(name) || Self.bottomRegions.contains(name), settling {
+            reframeResting(endingFlight: false)
+        }
+    }
+
+    /// How long the settle window stays open (`report`): after a new
+    /// viewport, HUD layout or safe area, the HUD's pieces report where they
+    /// now are a layout pass or more later, and in any order.
+    static let settleWindow: Duration = .milliseconds(500)
+
+    /// When the settle window last opened, by `now`; nil once a pan, a
+    /// pinch, a drag or a flight by name (`fly(to:)`, `show(_:)`) closed it.
+    @ObservationIgnored private var settleStart: ContinuousClock.Instant?
+
+    /// Opens the settle window from now.
+    private func openSettleWindow() {
+        settleStart = now()
+    }
+
+    /// Whether the settle window is open: opened less than `settleWindow`
+    /// ago and not closed since. A time read before it opened holds it
+    /// shut, so no clock can keep it open.
+    private var settling: Bool {
+        guard let start = settleStart else { return false }
+        let since = start.duration(to: now())
+        return since >= .zero && since < Self.settleWindow
     }
 
     /// Where the map's viewport is, in global coordinates.
     @ObservationIgnored var viewportFrame: CGRect = .zero {
-        didSet { noteHeaderRowHUD() }
+        didSet {
+            noteHeaderRowHUD()
+            notePageInsets()
+        }
     }
 
     /// The HUD's pieces an instance's header row stops short of
@@ -185,6 +281,181 @@ public final class WorldModel {
     /// header row in view puts the row's top, in points (`clearOfTheHUD`).
     static let hudClearance: CGFloat = 12
 
+    /// How far under the top HUD's foot a framed card's top is drawn, in
+    /// points (`cardView`).
+    static let cardClearance: CGFloat = 8
+
+    /// How far the measured free area (`hudFree`) keeps from the HUD's
+    /// pieces and the safe area's sides, in points.
+    static let hudFreeMargin: CGFloat = 8
+
+    /// The part of the viewport the HUD leaves free, as measured from its
+    /// pieces: from `hudFreeMargin` under the top HUD's foot (`topHUDFoot`)
+    /// to as far over the bottom HUD's top (`bottomHUDTop`); across, as far
+    /// in from the safe area's sides, and never past the free area the HUD's
+    /// insets leave (`CameraBounds.free`). At least a point each way. The
+    /// sheet's camera fits and centres in it (`sheetView`).
+    var hudFree: CGRect {
+        let free = bounds.free
+        let left = max(free.minX, safeArea.leading + Self.hudFreeMargin)
+        let right = max(viewport.width - free.maxX, safeArea.trailing + Self.hudFreeMargin)
+        let top = topHUDFoot + Self.hudFreeMargin
+        let bottom = bottomHUDTop - Self.hudFreeMargin
+        return CGRect(x: left, y: top, width: max(viewport.width - left - right, 1), height: max(bottom - top, 1))
+    }
+
+    /// The `hudRegions` names of the HUD's pieces along the foot of the
+    /// screen: the Connections legend, the minimap and the app strip.
+    static let bottomRegions = ["legend", "minimap", "app strip"]
+
+    /// The bottom HUD's top, in the viewport's points: the highest top of
+    /// its pieces along the foot of the screen (`bottomRegions`), and never
+    /// below the free area's foot. With no piece recorded, as in a layout
+    /// with nothing at the foot, the viewport's foot less the safe area's
+    /// bottom.
+    var bottomHUDTop: CGFloat {
+        let tops = Self.bottomRegions.compactMap { hudRegions[$0] }.map { $0.minY - viewportFrame.minY }
+        guard let highest = tops.min() else { return viewport.height - safeArea.bottom }
+        return min(highest, bounds.free.maxY)
+    }
+
+    /// The `hudRegions` names of the HUD's top bar: the instances, and
+    /// World and Jump. The alerts' row stands under it (`HUD`), and in the
+    /// short layout the alerts are in it.
+    static let topBarRegions = ["instances", "top buttons"]
+
+    /// The HUD's spacing between its top bar and the alerts' row, in points
+    /// (`HUD`'s stack).
+    static let alertsSpacing: CGFloat = 10
+
+    /// How tall the alerts are laid out in `layout`, in points, as
+    /// measured: their pill, on an iPhone 17 Pro upright 33⅓ (138⅓ to
+    /// 171⅔ points; its count's line is a third of a point taller than the
+    /// icons' row it replaced) and on its side 33, its icons alone in the
+    /// top bar (10⅔ to 43⅔), which the Mac's tests of those layouts take
+    /// too; in the regular layout their row, 29 on the Mac (82 to 111
+    /// points) and 33⅓ on an iPad (84⅓ to 117⅔ on an 11-inch one, upright
+    /// or on its side; its row of icons, on an iPad mini, is 33).
+    static func alertsRowHeight(_ layout: HUDLayout) -> CGFloat {
+        switch layout {
+        case .compact: 33 + 1.0 / 3
+        case .short: 33
+        case .regular:
+            #if os(macOS)
+            29
+            #else
+            33 + 1.0 / 3
+            #endif
+        }
+    }
+
+    /// How the HUD is laid out (`layoutChanged`): regular on an iPad and
+    /// the Mac, which keeps it; compact on a phone upright and in a narrow
+    /// split; short on a phone on its side.
+    private(set) var hudLayout: HUDLayout = .regular
+
+    /// What each app's page is told the HUD covers, in layout points, which
+    /// are points at one to one: its top and bottom from the HUD's bands,
+    /// its sides the device's safe area (`notePageInsets`). The same for
+    /// every app, and held steady in a layout: an alert coming or going lays
+    /// no page out again. Changed only where a side moves by more than half
+    /// a point.
+    private(set) var pageInsets = EdgeInsets()
+
+    /// The device's safe area around the HUD, as the screen reports it
+    /// (`WorldScreen`): the page insets' sides, and where no piece of the
+    /// HUD is recorded, their top and bottom. A change notes the page
+    /// insets, measures the open sheet's cards again at new sides, frames
+    /// a resting level again, since the sheet's camera keeps clear of the
+    /// safe area (`hudFree`), and opens the settle window (`report`).
+    @ObservationIgnored var safeArea = EdgeInsets() {
+        didSet {
+            guard safeArea != oldValue else { return }
+            notePageInsets()
+            let sides = EdgeInsets(top: 0, leading: safeArea.leading, bottom: 0, trailing: safeArea.trailing)
+            if sides != cardSides {
+                cardSides = sides
+                // The open sheet's cards, padded by the new sides, measured
+                // again where they were not at these sides before.
+                if farcastSurface != nil {
+                    measureCards()
+                    placeSheet()
+                }
+            }
+            reframeResting(endingFlight: false)
+            openSettleWindow()
+        }
+    }
+
+    /// The tallest alerts recorded in each layout, from frames laid out in
+    /// that layout (`notePageInsets`).
+    @ObservationIgnored private var tallestAlerts: [HUDLayout: CGFloat] = [:]
+
+    /// Stores `pageInsets` from where the HUD's pieces are, in the
+    /// viewport's points, where a side moved by more than half a point:
+    /// - the top: the alerts are reserved, as the larger of their measured
+    ///   height in this layout (`alertsRowHeight`) and the tallest alerts
+    ///   recorded in it, from frames laid out in it alone (a layout change
+    ///   leaves the last layout's frame recorded for a moment); in the
+    ///   compact and regular layouts under the top bar's foot
+    ///   (`topBarRegions`; the safe area's top where neither is recorded),
+    ///   with the HUD's spacing; in the short layout, whose alerts are in
+    ///   the top bar, from the bar's top, the highest top of the instances
+    ///   and World and Jump, never of the alerts, so alerts taller than
+    ///   those do not move it. Never above the foot of the top
+    ///   bar, of the alerts themselves where laid out in this layout, or of
+    ///   another piece along the top (Refresh, a listing problem, the
+    ///   illustrative label), which stand where they stand whatever the
+    ///   alerts. So larger text raises the reserve once, and in no layout
+    ///   does an alert coming or going move it. Then 8 points more, rounded
+    ///   up to a whole point;
+    /// - the bottom: from the bottom HUD's top (`bottomHUDTop`) to the
+    ///   viewport's foot, 8 points more, rounded up;
+    /// - the sides: the safe area's.
+    /// Nothing is stored before the viewport has a size.
+    private func notePageInsets() {
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        let feet = { (names: [String]) in
+            names.compactMap { self.hudRegions[$0] }.map { $0.maxY - self.viewportFrame.minY }
+        }
+        // The alerts, where laid out in this layout.
+        let alerts = alertsLayout == hudLayout ? hudRegions["alerts"] : nil
+        if let alerts {
+            tallestAlerts[hudLayout] = max(tallestAlerts[hudLayout] ?? 0, alerts.height)
+        }
+        let reserve = max(Self.alertsRowHeight(hudLayout), tallestAlerts[hudLayout] ?? 0)
+        let bar = feet(Self.topBarRegions).max() ?? safeArea.top
+        let others = feet(Self.topRegions.filter { $0 != "alerts" && !Self.topBarRegions.contains($0) })
+            + [alerts.map { $0.maxY - viewportFrame.minY }].compactMap { $0 }
+        let reserved: CGFloat
+        switch hudLayout {
+        case .short:
+            // The top bar's top: the highest top of the instances and World
+            // and Jump, never the alerts', which stand centred in the bar
+            // and, where taller than its other pieces, start above them. So
+            // the bar's top is the same whether the alerts are in it or not.
+            let tops = Self.topBarRegions.compactMap { hudRegions[$0] }.map { $0.minY - viewportFrame.minY }
+            reserved = (tops.min() ?? safeArea.top) + reserve
+        case .compact, .regular:
+            reserved = bar + reserve + Self.alertsSpacing
+        }
+        let top = max(reserved, bar, others.max() ?? 0)
+        // A millionth over a whole point, left by converting the regions,
+        // rounds down to it.
+        let whole = { (value: CGFloat) in (value - 1e-6).rounded(.up) }
+        let insets = EdgeInsets(
+            top: whole(top + 8),
+            leading: safeArea.leading,
+            bottom: whole(viewport.height - bottomHUDTop + 8),
+            trailing: safeArea.trailing
+        )
+        let old = pageInsets
+        if abs(insets.top - old.top) > 0.5 || abs(insets.leading - old.leading) > 0.5
+            || abs(insets.bottom - old.bottom) > 0.5 || abs(insets.trailing - old.trailing) > 0.5 {
+            pageInsets = insets
+        }
+    }
+
     /// Where this world's source keeps its arrangement: one store per
     /// source, so a live instance named like a fixture instance never
     /// inherits the fixture's places.
@@ -206,10 +477,12 @@ public final class WorldModel {
     @ObservationIgnored private var panInterrupted = false
     /// A pinch that a flight cut into: its events are ignored until it ends.
     @ObservationIgnored private var pinchInterrupted = false
-    /// The drag that is moving a group or an app: what, from where, where on
-    /// it the pointer took hold (in world units), and whether the world had a
-    /// conflict before it began, so a drop is refused only for one it causes.
-    @ObservationIgnored private var activeMove: (item: Movable, start: CGPoint, grab: CGSize, hadConflicts: Bool)?
+    /// The drag that is moving a group or an app: what, from which cell (a
+    /// group's origin, an app's offset), where on it the pointer took hold
+    /// (in world units, from the top-left of its cell's panel), and whether
+    /// the world had a conflict before it began, so a drop is refused only
+    /// for one it causes.
+    @ObservationIgnored private var activeMove: (item: Movable, start: Arrangement.Cell, grab: CGSize, hadConflicts: Bool)?
     @ObservationIgnored private var flights = 0
     /// The level the camera was last sent to by name (`fly(to:)`, `show(_:)`)
     /// and where that left it. While the camera is still there, Esc counts
@@ -221,12 +494,18 @@ public final class WorldModel {
     @ObservationIgnored private var alertCursor: String?
 
     static let regularInsets = ViewportInsets(top: 84, leading: 24, bottom: 150, trailing: 24)
-    static let compactInsets = ViewportInsets(top: 64, leading: 8, bottom: 190, trailing: 8)
+    /// The compact HUD's insets: at the foot, the legend and the minimap,
+    /// with no app strip; 144 is the minimap's top on an iPhone 17 Pro
+    /// upright, 730, from its foot, 874.
+    static let compactInsets = ViewportInsets(top: 64, leading: 8, bottom: 144, trailing: 8)
 
     struct Flight: Equatable {
         let id: Int
         let path: CameraFlight
+        /// When it began, on the wall clock, which the map's timeline draws
+        /// it by (`camera(at:)`), and by `now` (`drawnCamera()`).
         let start: Date
+        let begun: ContinuousClock.Instant
     }
 
     public enum Target: Hashable, Sendable {
@@ -263,15 +542,18 @@ public final class WorldModel {
     public init(world: World, store: ArrangementStore? = nil) {
         let store = store?.for(world.source)
         let index = WorldIndex(world)
+        let metrics = MapMetrics.reference
         let standard = Arrangement.standard(for: world)
         let arrangement = store?.load()?.completed(for: world, from: standard) ?? standard
-        let geometry = WorldGeometry(world: world, index: index, arrangement: arrangement)
+        let geometry = WorldGeometry(world: world, index: index, arrangement: arrangement, metrics: metrics)
+        self.metrics = metrics
         self.world = world
         self.index = index
         self.arrangement = arrangement
         self.geometry = geometry
         self.routes = Router.routes(world: world, index: index, geometry: geometry)
         self.store = store
+        nameRooms = MarkerNamePlace.rooms(geometry: geometry, routes: routes)
         derive()
     }
 
@@ -301,6 +583,7 @@ public final class WorldModel {
             // start belongs to the other source's layout.
             if gone || sourceChanged {
                 activeMove = nil
+                settleOwesTheCamera = false
                 if !sourceChanged { set(active.item, active.start) }
             }
         }
@@ -313,6 +596,7 @@ public final class WorldModel {
         }
         world = new
         index = newIndex
+        chipSizes = [:]
         if let focus, index.apps[focus] == nil || index.apps[focus]?.system != nil { self.focus = nil }
         rebuild()
         derive()
@@ -320,7 +604,7 @@ public final class WorldModel {
             if index.instances[surface.instance] == nil {
                 closeFarCast()
             } else {
-                cardHeights = [:]
+                forgetCardHeights()
                 writeCards()
                 if let hovered = hoveredCard, farcastCards[hovered] == nil { hoveredCard = nil }
             }
@@ -417,9 +701,9 @@ public final class WorldModel {
     }
 
     /// Brings the camera back inside `reach` after it changed under it: a
-    /// new viewport, a new HUD, a new world or arrangement, FarCast's menu
-    /// closing. A camera already inside is left alone, so nothing moves and
-    /// no gesture is cut into. A flight under way is sent on, in its own
+    /// new HUD where no level rests, a new world or arrangement, FarCast's
+    /// menu closing. A camera already inside is left alone, so nothing moves
+    /// and no gesture is cut into. A flight under way is sent on, in its own
     /// style, from where it has got to, to its goal brought inside, so it
     /// still lands where the camera rests. Otherwise the camera is put
     /// there at once, or, when `gliding`, glides there.
@@ -442,48 +726,252 @@ public final class WorldModel {
         return flight.path.camera(at: date.timeIntervalSince(flight.start) / flight.path.duration)
     }
 
-    /// The viewport's size, whenever it changes. The first time, the camera
-    /// frames the whole world; after that, it is kept inside the bounds the
-    /// new size gives.
+    /// The camera as it is drawn now, by `now`: during a flight, wherever
+    /// the flight has got to since it began; otherwise where it rests.
+    func drawnCamera() -> Camera {
+        guard let flight else { return camera }
+        guard flight.path.duration > 0 else { return flight.path.to }
+        let elapsed = flight.begun.duration(to: now()).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        return flight.path.camera(at: seconds / flight.path.duration)
+    }
+
+    /// The viewport's size, whenever it changes. A drag under way is put
+    /// back where it started, unsaved, since its grab was taken at the old
+    /// size. The map is laid out for the new size at once
+    /// (`MapMetrics(viewport:)`, `layOut(for:)`), so every app's panel is
+    /// the viewport's size and nothing is drawn from the old sizes. Laying
+    /// it out leaves the camera where it is, not kept inside the new limits
+    /// as other changes keep it (`keepInBounds`): a camera resting at a
+    /// level is judged against where it was sent, which a limit would move
+    /// it from, and an anchored camera is brought inside below. The open
+    /// sheet's cards are drawn at the new width with the heights they last
+    /// had, and measured at the end of this main-actor turn where the size
+    /// had been quiet for `cardSettleDelay`, otherwise, during a live
+    /// resize, once the size has been quiet that long (`settleCards`).
+    /// Then the camera: the first time, it frames the whole world and rests
+    /// there, as if sent to it; after that, a camera resting at a level
+    /// (`restingLevel()`) frames that level again at the new size, and any
+    /// other keeps the world point under the viewport's centre, as the
+    /// camera is drawn (`drawnCamera()`), where it lies in what it lay in
+    /// (`mapAnchor(at:)`), at the scale it is drawn at, brought inside
+    /// `reach`: a glide's or a zoom step's goal is not on screen yet.
+    /// Either way a flight under way ends, the camera is put there at once,
+    /// and a pan or a pinch under way takes hold again where it is. Then
+    /// the settle window opens (`report`).
     public func viewportChanged(to size: CGSize) {
         guard size.width > 0, size.height > 0, size != viewport else { return }
+        // First, so an anchor on the dragged item is taken where it started.
+        cancelMove()
+        // Before the size changes: the sheet is drawn by it, and the map by
+        // the old sizes; and the camera as it is drawn, mid-flight included.
+        let drawn = drawnCamera()
+        let anchor = mapAnchor(at: drawn.center, seenFrom: drawn)
         viewport = size
+        flight = nil
+        // The camera stays where it is until it is framed or anchored
+        // below: where it rests is judged against where it was sent.
+        layOut(for: MapMetrics(viewport: size))
+        noteViewportCards()
         if !hasFramed, let whole = fitted(.world) {
             hasFramed = true
             place(whole)
-        } else {
-            keepInBounds()
+            sent = (.world, camera)
+        } else if !reframeResting(endingFlight: true) {
+            place(camera(anchoredAt: anchor, scale: drawn.scale))
+        }
+        notePageInsets()
+        openSettleWindow()
+    }
+
+    /// How long the viewport's size must have been quiet for a change of
+    /// it to measure the open sheet's cards at once (`viewportChanged`),
+    /// and how long after the last of a run of quicker changes they are
+    /// measured (`settleCards`). Measuring a card lays it out in a hosting
+    /// controller, a few milliseconds a card, too slow for every frame of a
+    /// live resize; a rotation, a split view's change and a resize's first
+    /// frame come after a quiet size.
+    static let cardSettleDelay: Duration = .milliseconds(300)
+
+    /// Waits `duration` before the open sheet's cards are measured after a
+    /// live resize (`settleCards`); throws where the wait is cancelled.
+    /// Tests set it, so they drive the wait.
+    @ObservationIgnored var sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
+    /// When the viewport's size last changed, by `now`; nil before any
+    /// change.
+    @ObservationIgnored private var lastViewportChange: ContinuousClock.Instant?
+
+    /// The wait after a viewport change at whose end the open sheet's
+    /// cards are measured (`settleCards`): to the end of the main-actor
+    /// turn where the size had been quiet, else `cardSettleDelay`;
+    /// cancelled by the next change. Nil where none waits.
+    @ObservationIgnored private(set) var cardSettle: Task<Void, Never>?
+
+    /// Whether the open sheet's cards were measured again under a drag
+    /// (`settleCards`), which left the camera to the drop (`endMove`).
+    @ObservationIgnored private var settleOwesTheCamera = false
+
+    /// The open sheet's cards on a new viewport, the sheet laid out already
+    /// with the heights they last had: where the size had been quiet for
+    /// `cardSettleDelay` before this change, or the time read is before the
+    /// last change's, which holds nothing, measured at the new measure at
+    /// the end of this main-actor turn, so a phone's rotation, whose new
+    /// safe area arrives in the same turn as its viewport (`safeArea`),
+    /// measures each card once, at its new sides; otherwise once
+    /// `cardSettleDelay` has passed with no other change. Either way
+    /// `settleCards` measures them. Every change is timed, the sheet open
+    /// or not, and cancels the wait before it.
+    private func noteViewportCards() {
+        let time = now()
+        let quiet = lastViewportChange.map { last in
+            let since = last.duration(to: time)
+            return since < .zero || since >= Self.cardSettleDelay
+        } ?? true
+        lastViewportChange = time
+        cardSettle?.cancel()
+        cardSettle = nil
+        guard farcastSurface != nil else { return }
+        let delay: Duration? = quiet ? nil : Self.cardSettleDelay
+        let sleep = self.sleep
+        cardSettle = Task { [weak self] in
+            if let delay {
+                do { try await sleep(delay) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            self?.settleCards()
         }
     }
 
-    /// The HUD takes more of a narrow screen, and less of a short one. The
-    /// camera is kept inside the bounds the new HUD gives.
+    /// At the end of the wait after a viewport change (`noteViewportCards`):
+    /// the open sheet's cards measured at the current measure where they
+    /// were not, the sheet laid out with them, and a resting level framed
+    /// again (`reframeResting`), a flight sent on to it; with none resting,
+    /// the camera kept inside `reach`. Under a drag the camera stays where
+    /// it is, since the next pointer event reads the pointer through it, and
+    /// the drop takes this step instead (`endMove`).
+    private func settleCards() {
+        cardSettle = nil
+        guard farcastSurface != nil else { return }
+        measureCards()
+        placeSheet()
+        guard activeMove == nil else {
+            settleOwesTheCamera = true
+            return
+        }
+        if !reframeResting(endingFlight: false) { keepInBounds() }
+    }
+
+    /// The HUD takes more of a narrow screen, and less of a short one. A
+    /// camera resting at a level frames it again under the new HUD
+    /// (`reframeResting`); any other is kept inside the bounds the new HUD
+    /// gives. The pages are told the new HUD's bands (`pageInsets`), the
+    /// app strip is decided again (`stripShown`), and the settle window
+    /// opens (`report`).
     func layoutChanged(compact: Bool, short: Bool = false) {
+        let layout: HUDLayout = short ? .short : compact ? .compact : .regular
+        if layout != hudLayout { hudLayout = layout }
         hudInsets = short ? Self.shortInsets : compact ? Self.compactInsets : Self.regularInsets
-        keepInBounds()
+        if !reframeResting(endingFlight: false) { keepInBounds() }
+        notePageInsets()
+        noteStrip()
+        openSettleWindow()
     }
 
-    static let shortInsets = ViewportInsets(top: 52, leading: 16, bottom: 104, trailing: 16)
+    /// Whether the HUD draws the app strip: only in the regular layout,
+    /// where the room between the Connections legend and the minimap holds
+    /// it (`HUD.stripShown`), measured from their regions, which never
+    /// depend on the strip. Observed, and changed only when the decision
+    /// changes (`noteStrip`).
+    private(set) var stripShown = false
 
-    /// How wide a focused app is drawn on this screen.
-    var focusedPanelWidth: CGFloat {
-        guard viewport.width > 0, viewport.height > 0 else { return 0 }
-        let panel = CGRect(origin: .zero, size: Metrics.panel)
-        return Camera.fitting(panel, in: viewport, insets: hudInsets, margin: 12, maxScale: 1).scale * Metrics.panel.width
+    /// Stores `stripShown` from the layout and the regions of the legend
+    /// and the minimap, when it changes. Where either region is not
+    /// recorded, the decision stands.
+    private func noteStrip() {
+        var shown = stripShown
+        if hudLayout != .regular {
+            shown = false
+        } else if let legend = hudRegions["legend"], let minimap = hudRegions["minimap"] {
+            shown = HUD.stripShown(room: minimap.minX - legend.maxX - 2 * HUD.rowSpacing, wasShown: stripShown)
+        }
+        if shown != stripShown { stripShown = shown }
     }
 
-    /// Narrower than this on screen, a panel shows a glance, not its app. A
-    /// focused app is drawn at least this wide on any screen that has room
-    /// for `leastFullPanelWidth` — every phone, and a Mac window no smaller
-    /// than `WorldScreen.minimumWindow`. On a smaller one, a focused app is a
-    /// glance: a panel is never drawn whole where its figures would be cut.
-    var fullPanelWidth: CGFloat { max(min(320, focusedPanelWidth * 0.95), Self.leastFullPanelWidth) }
+    /// Opens ⌘K's palette: from the alerts' pill, `alerts`, its list with
+    /// nothing typed starts with the alerts; from the search button, ⌘K or
+    /// the palette's key, with the instance in view (`search`).
+    func openJump(alerts: Bool) {
+        if paletteShowsAlerts != alerts { paletteShowsAlerts = alerts }
+        isPalettePresented = true
+    }
 
-    /// The narrowest a panel or a FarCast card is drawn full, anywhere: a
-    /// phone on its side. A card's 32-point title bar takes 128 world units
-    /// there, 16 more than the 112 the card leaves it
-    /// (`FarCastSheet.titleBar`), which the bottom of its page gives up.
-    static let leastFullPanelWidth: CGFloat = 280
+    /// The level the camera rests at: the one it was last sent to by name
+    /// (`fly(to:)`, `show(_:)`), while it rests where that left it, mid-flight
+    /// included, since a flight's goal is where the camera rests. Nil where
+    /// it has been moved since, or was never sent.
+    func restingLevel() -> Target? {
+        guard let sent, rests(at: sent.camera) else { return nil }
+        return sent.level
+    }
+
+    /// Frames the level the camera rests at (`restingLevel()`) again, where
+    /// its view, brought inside `reach`, has moved by more than `rests(at:)`
+    /// allows: the view depends on the viewport and the HUD. When
+    /// `endingFlight`, a flight under way ends and the camera is put there
+    /// at once, put again where its view has not moved; otherwise it is put
+    /// there, or, during a flight, the flight is sent on to it in its own
+    /// style, as `keepInBounds` sends one on. The level then rests at the
+    /// new camera. Returns whether a level rests and has a view: false, and
+    /// nothing done, where none does.
+    @discardableResult
+    private func reframeResting(endingFlight: Bool) -> Bool {
+        guard let level = restingLevel(), let view = fitted(level) else { return false }
+        let goal = reach.clamped(view)
+        let moves = !rests(at: goal)
+        if endingFlight {
+            flight = nil
+            place(moves ? goal : camera)
+        } else if moves {
+            if let flight { fly(to: goal, style: flight.path.style) } else { place(goal) }
+        } else {
+            keepInBounds()
+        }
+        sent = (level, camera)
+        return true
+    }
+
+    /// What the world point `point` lies in (`WorldGeometry.anchor`): the
+    /// open sheet as it is drawn at the camera, where `point` is drawn on
+    /// it, by the sheet's own point there (`farcastSheetPoint`); else what
+    /// the map has there.
+    func mapAnchor(at point: CGPoint) -> MapAnchor {
+        mapAnchor(at: point, seenFrom: camera)
+    }
+
+    /// `mapAnchor(at:)`, the sheet as it is drawn at `camera`.
+    private func mapAnchor(at point: CGPoint, seenFrom camera: Camera) -> MapAnchor {
+        let sheet = farcastSheet.flatMap { sheet in
+            farcastSheetPoint(under: camera.screen(point, in: viewport), at: camera).map { (frame: sheet.frame, point: $0) }
+        }
+        return geometry.anchor(at: point, sheet: sheet)
+    }
+
+    /// The camera at `scale` that puts `anchor`, where it lies on the map
+    /// now, at the viewport's centre: a point of the open sheet as the sheet
+    /// is drawn there, hung and at its depth (`landing`); any other as the
+    /// map puts it. With nothing on the map, the camera's centre stays.
+    private func camera(anchoredAt anchor: MapAnchor, scale: CGFloat) -> Camera {
+        guard !geometry.bounds.isNull else { return Camera(center: camera.center, scale: scale) }
+        let point = geometry.point(for: anchor, sheet: farcastSheet?.frame)
+        let centred = Camera(center: point, scale: scale)
+        if case .sheet = anchor, farcastSheet != nil { return landing(centred, sheetPoint: point) }
+        return centred
+    }
+
+    /// The short HUD's insets: nothing at the foot, so 24 covers the home
+    /// indicator's 21 points on an iPhone on its side, and 3 to spare.
+    static let shortInsets = ViewportInsets(top: 52, leading: 16, bottom: 24, trailing: 16)
 
     func frame(of target: Target) -> CGRect? {
         switch target {
@@ -505,104 +993,263 @@ public final class WorldModel {
         return sheet.cards[role]
     }
 
-    /// The camera that shows `target`: an app as large as the screen
-    /// allows, up to its own size; a FarCast card (`cardView`) and an open
-    /// sheet (`sheetView`) by their own rules, which keep the sheet's
-    /// header row clear of the top HUD; anything else the way the whole
-    /// world is shown (`CameraBounds.fitting`). On any screen with
-    /// room for the fit's margin each but a card and a sheet is inside
-    /// `bounds`: what it shows lies inside the world, drawn at least as
-    /// large as the whole world is. A card and a sheet are inside `reach`.
+    /// The camera that shows `target`: an app at one to one, centred on the
+    /// viewport, so its panel, as large as the viewport, fills it, and the
+    /// HUD floats over it; a FarCast card at one to one under the top HUD
+    /// (`cardView`) and an open sheet (`sheetView`), each with its
+    /// instance's header row kept clear of the top HUD; the whole world
+    /// with room for the lines' labels
+    /// beside it (`worldView`); anything else the way the whole world is
+    /// shown (`CameraBounds.fitting`). On any screen with room for the fit's
+    /// margin each but a card and a sheet is inside `bounds`: what it shows
+    /// lies inside the world, drawn at least as large as the whole world is
+    /// at its zoom-out limit. A card and a sheet are inside `reach`.
     func fitted(_ target: Target) -> Camera? {
         guard let rect = frame(of: target), viewport.width > 0, viewport.height > 0 else { return nil }
         switch target {
         case .app:
-            return Camera.fitting(rect, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
+            return Camera(center: CGPoint(x: rect.midX, y: rect.midY), scale: 1)
         case .card:
             return cardView(rect)
         case .farcast(let id):
             return sheetView(rect, instance: id)
-        case .world, .instance, .group, .device:
+        case .world:
+            return worldView(rect)
+        case .instance, .group, .device:
             return CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
         }
     }
 
-    /// A card's camera (the spec's §14.7): the whole card, fitted as an app
-    /// is, where that draws it at least `fullPanelWidth` wide. Otherwise
-    /// its head: the card as wide as the free area less 12 points a side,
-    /// up to its own size, centred across it, its top 12 points under the
-    /// free area's top; the rest lies below, for the operator to pan down
-    /// to. Where even that is narrower than `fullPanelWidth`, the card
-    /// stays a glance, as a focused app does. The card is put there as it
-    /// is drawn, hung and at its depth (`farcastShift`), not where the map
-    /// puts its world rect (`landing`). Then its instance's header row is
-    /// kept clear of the top HUD (`clearOfTheHUD`): lowered under it where
-    /// the whole card still ends 12 points above the free area's foot, or
-    /// for a head, always, since the head's top still shows under the row;
-    /// else raised off the screen's top, where the card's top stays under
-    /// the HUD; else as it is.
-    private func cardView(_ card: CGRect) -> Camera {
-        let whole = Camera.fitting(card, in: viewport, insets: hudInsets, margin: 12, maxScale: 1)
-        let free = bounds.free
-        if card.width * whole.scale >= fullPanelWidth {
-            let landed = landing(whole, sheetPoint: CGPoint(x: card.midX, y: card.midY))
-            return clearOfTheHUD(landed, target: card) { $0.maxY <= free.maxY - 12 }
-        }
-        let scale = Camera(center: .zero, scale: min(1, (free.width - 24) / max(card.width, 1))).scale
-        let head = Camera(
-            center: CGPoint(
-                x: card.midX - (free.midX - viewport.width / 2) / scale,
-                y: card.minY - (free.minY + 12 - viewport.height / 2) / scale
-            ),
-            scale: scale
-        )
-        return clearOfTheHUD(landing(head, sheetPoint: CGPoint(x: card.midX, y: card.minY)), target: card) { _ in true }
+    /// The whole world's camera: its bounds, `world`, fitted as every
+    /// level is (`CameraBounds.fitting`), with room for the lines' labels
+    /// the map draws at that scale (`labelReach`). Their chips are a fixed
+    /// size on screen, so they take more of the world the farther out it is
+    /// drawn, and a host's stack of them turns into one shorter chip where
+    /// its host's rows leave it no room: so the labels' reach at the scale
+    /// fitted is joined, `labelRoom` points wider each way, to what was
+    /// fitted, and that is fitted again, until the labels drawn at the
+    /// scale reached lie inside what was fitted, so no chip beside a host
+    /// or a device runs past the screen's edge. What is fitted only grows,
+    /// so the scale only falls, and each round the chips grow by less,
+    /// until they grow by less than that room. Where the labels would have
+    /// the world drawn at a scale the map draws none at
+    /// (`ConnectionLayer.drawsLabels`), the world is fitted alone, no
+    /// closer than the closest such scale, and no label is drawn. Never
+    /// farther out than the camera goes (`bounds`): where the labels would
+    /// have the world drawn smaller than its zoom-out limit, as one long
+    /// label can in a large window, where the world fitted alone is drawn
+    /// at more than twice the scale the labels need, each refit is drawn
+    /// at that limit, as a flight to it would land, and that label does
+    /// not fit. Worked out once for a viewport and the HUD's insets, and
+    /// again only once the map is laid out again (`rebuild`), since a live
+    /// resize asks for it at each of the HUD's reports.
+    private func worldView(_ world: CGRect) -> Camera {
+        if let memo = worldViewMemo, memo.viewport == viewport, memo.insets == hudInsets { return memo.camera }
+        let view = labelledWorldView(world)
+        worldViewMemo = (viewport, hudInsets, view)
+        return view
     }
 
+    /// `worldView`, worked out.
+    private func labelledWorldView(_ world: CGRect) -> Camera {
+        let unit = metrics.unit
+        let bounds = self.bounds
+        var fitted = world
+        var view = CameraBounds.fitting(fitted, in: viewport, insets: hudInsets)
+        for _ in 0..<32 {
+            guard ConnectionLayer.drawsLabels(at: view.scale, unit: unit) else {
+                var labelless = ConnectionLayer.labelLeastScale / unit
+                if ConnectionLayer.drawsLabels(at: labelless, unit: unit) { labelless = labelless.nextDown }
+                return Camera.fitting(
+                    world, in: viewport, insets: hudInsets, margin: CameraBounds.fitMargin, maxScale: min(CameraBounds.fitMaxScale, labelless)
+                )
+            }
+            let reach = labelReach(at: view)
+            if reach.isNull || fitted.contains(reach) { return view }
+            let room = Self.labelRoom / view.scale
+            fitted = fitted.union(reach.insetBy(dx: -room, dy: -room))
+            view = bounds.clamped(CameraBounds.fitting(fitted, in: viewport, insets: hudInsets))
+        }
+        return view
+    }
+
+    /// How much wider each way than the lines' labels, in points at the
+    /// scale they are worked out at, the world's view makes room for them
+    /// at each round (`worldView`).
+    static let labelRoom: CGFloat = 1
+
+    /// The world's view worked out last (`worldView`), with the viewport
+    /// and the HUD's insets it was worked out for; nil once the map is laid
+    /// out again (`rebuild`).
+    @ObservationIgnored private var worldViewMemo: (viewport: CGSize, insets: ViewportInsets, camera: Camera)?
+
+    /// The lines' labels' chip sizes the world's view has measured
+    /// (`chipSize`), by their text; emptied by each new world.
+    @ObservationIgnored private var chipSizes: [String: CGSize] = [:]
+
+    /// How many times the lines' labels' reach has been worked out
+    /// (`labelReach`), for the tests that hold the world's view's cost down.
+    @ObservationIgnored private(set) var labelReaches = 0
+
+    /// A line's label's chip size (`ConnectionLayer.chipSize`), measured
+    /// once for each text the world's view meets.
+    private func chipSize(_ text: String) -> CGSize {
+        if let size = chipSizes[text] { return size }
+        let size = ConnectionLayer.chipSize(text)
+        chipSizes[text] = size
+        return size
+    }
+
+    /// Where the lines' labels the map may draw at `view` may lie, in world
+    /// units (`ConnectionLayer`): every line's, whatever the legend's filter
+    /// and the focus let the map draw, so the whole world's view does not
+    /// move when either changes; each beside a host or on a line inside a
+    /// wall where the map places it before any name pushes it aside or
+    /// shortens it (`placeLabels`); and each of a line from a device into
+    /// an instance at every place its rule may put it (`deviceLabelBox`):
+    /// on its line, slid left of its gate's band, and under and over its
+    /// device's card. Null where no label is drawn at `view`'s scale.
+    func labelReach(at view: Camera) -> CGRect {
+        labelReaches += 1
+        let scale = view.scale
+        guard ConnectionLayer.drawsLabels(at: scale, unit: metrics.unit) else { return .null }
+        let inWorld = { (rect: CGRect) in
+            CGRect(origin: view.world(rect.origin, in: self.viewport), size: CGSize(width: rect.width / scale, height: rect.height / scale))
+        }
+        var labels: [(route: Route, id: String, text: String)] = []
+        var reach = CGRect.null
+        for connection in world.connections {
+            guard let route = routes[connection.id] else { continue }
+            let text = Display.name(connection.label)
+            if case .device(let id) = connection.from, let plan = geometry.plans[connection.id], !plan.isEgress {
+                guard !text.isEmpty else { continue }
+                let chip = chipSize(text)
+                let size = CGSize(width: chip.width / scale, height: chip.height / scale)
+                let band = TerritoryLayer.bandWidth(at: scale, unit: metrics.unit)
+                let right = plan.crossing.x - (band / 2 + 8) / scale
+                let point = route.labelPoint
+                reach = reach.union(CGRect(x: min(point.x - size.width / 2, right - size.width), y: point.y - size.height / 2, width: size.width, height: size.height))
+                if let card = geometry.devices[id] {
+                    let left = min(card.minX, right - size.width)
+                    reach = reach.union(CGRect(x: left, y: card.maxY + 4 / scale, width: size.width, height: size.height))
+                    reach = reach.union(CGRect(x: left, y: card.minY - (4 + chip.height) / scale, width: size.width, height: size.height))
+                }
+            } else {
+                labels.append((route, connection.id, text))
+            }
+        }
+        let room = (metrics.host.height + metrics.hostGap) * scale
+        let size = { (text: String) in self.chipSize(text) }
+        for placed in ConnectionLayer.placeLabels(labels, size: size, names: [], room: room, camera: view, viewport: viewport) {
+            reach = reach.union(inWorld(placed.rect))
+        }
+        return reach
+    }
+
+    /// A card's camera (the spec's §14.7): at one to one, where the card,
+    /// as wide as the screen, fills its width, centred across, its top
+    /// `cardClearance` points under the top HUD's foot (`topHUDFoot`); the
+    /// rest lies below, for the operator to pan down to. The card is put
+    /// there as it is drawn, hung and at its depth (`farcastShift`), not
+    /// where the map puts its world rect (`settled`). Then its instance's
+    /// header row is kept clear of the top HUD (`clearOfTheHUD`), as the
+    /// sheet's is, decided on the sheet's layout with its depth left out:
+    /// where the row, standing where it would over the card placed so with
+    /// the sheet not moved at its depth, would be partly on screen less
+    /// than `hudClearance` points under the HUD's foot, under the HUD or,
+    /// on the Mac, in the title bar's strip, as it is over the sheet's
+    /// first card at every size, the camera is lowered at one to one until
+    /// the row's top as drawn stands that far under the foot, and the card
+    /// lands at least as much lower: a few points more where the sheet
+    /// moves at its depth, which moves it a little faster than the map and
+    /// never against it (`LayerDepth`). Where the row would lie wholly
+    /// above the screen, the camera is the one placed: so it is over a
+    /// later card wherever the cards above it hold the row off the screen,
+    /// which they do over every later card at the heights the cards are
+    /// drawn at; a short card above can leave the row on screen, and then
+    /// a later card's camera is lowered too. With the depth left out of the
+    /// decision, neither the depth nor Reduce Motion, which turns it off,
+    /// changes which cards' cameras are lowered: over the first card on a
+    /// phone on its side the depth alone would lift the row off the
+    /// screen's top and leave the sheet's title band under the HUD. Every
+    /// lowered camera is taken, so `clearOfTheHUD` never raises a card's
+    /// camera; a raised one could not keep the card's top 12 points under
+    /// the HUD's foot in any case, since the card was placed with its top 8
+    /// under it. Only the cameras that frame a card keep the row clear:
+    /// once the operator pans or zooms, nothing does.
+    private func cardView(_ card: CGRect) -> Camera {
+        let goal = CGPoint(x: viewport.width / 2, y: topHUDFoot + Self.cardClearance)
+        let start = Camera(center: CGPoint(x: card.midX, y: card.minY + viewport.height / 2 - goal.y), scale: 1)
+        let placed = settled(start, at: goal) { self.drawn(sheetPoint: CGPoint(x: card.midX, y: card.minY), at: $0) }
+        // The card is placed as drawn, at its depth, and the row is on the
+        // map: with the sheet not moved at its depth, the card placed so
+        // would put the row the depth's way down lower.
+        let depth = farcastShift(at: placed)?.depth.dy ?? 0
+        return clearOfTheHUD(placed, target: card, decidedLower: depth) { _ in true }
+    }
+
+    /// How far the sheet's camera keeps the sheet in from the measured free
+    /// area's sides (`hudFree`), each way, in points (`sheetView`).
+    static let sheetMargin: CGFloat = 24
+
     /// An open sheet's camera, from its title row (the spec's §14.7): the
-    /// sheet with its instance's header row over it, centred in the free
-    /// area at the scale its cards turn full, where that fits the free area
-    /// less 12 points a side; otherwise fitted as a group is. The sheet's
-    /// own 60-unit sides are not held to the 12 points: they may run into
-    /// them, as on an iPhone 393 points wide, and past them by at most 5 a
-    /// side. The scale is chosen by the world's rects, the header band and
-    /// the sheet; what is centred is what is drawn: the header row, from
-    /// its button's top, and the sheet under it, hung and at its depth
+    /// sheet with its instance's header row over it, its world rect the
+    /// sheet joined with the header band across the sheet's width, fitted
+    /// into the measured free area (`hudFree`) less `sheetMargin` each
+    /// way, no closer than `CameraBounds.fitMaxScale`; but never farther out
+    /// than its cards turn full at (`MapLevels.full`) or than the camera
+    /// goes (`reach`), and never closer than one to one. Where it fits the
+    /// free area's height at that scale, it is centred in the free area;
+    /// otherwise centred across, its header row's top `sheetMargin` under
+    /// the free area's top, the rest below for the operator to pan down
+    /// to. What is placed is what is drawn: the header row, from its
+    /// button's top, and the sheet under it, hung and at its depth
     /// (`farcastShift`), from the sheet's drawn sides across. Then the
     /// header row is kept clear of the top HUD (`clearOfTheHUD`): where it
     /// stands behind the HUD, the camera is lowered so the row's top is 12
     /// points under the HUD's foot, at the same scale and centred across as
-    /// before, however far down the sheet's foot then runs, past the free
-    /// area's foot or behind the HUD's pieces at the screen's foot, for the
-    /// operator to pan to: the row holds the button the sheet hangs from,
-    /// so it is not left behind the HUD. Every lowered camera is taken, so
-    /// the sheet's camera is never raised.
+    /// before, however far down the sheet's foot then runs: the row holds
+    /// the button the sheet hangs from, so it is not left behind the HUD.
+    /// Every lowered camera is taken, so the sheet's camera is never
+    /// raised.
     private func sheetView(_ sheet: CGRect, instance: String) -> Camera? {
         guard let header = geometry.territories[instance]?.header else { return nil }
         let rect = sheet.union(CGRect(x: sheet.minX, y: header.minY, width: sheet.width, height: header.height))
-        let free = bounds.free
-        // A hair over, where the division rounds down, so no card is drawn
-        // a glance at the scale that turns it full.
-        var full = fullPanelWidth / Metrics.panel.width
-        if Metrics.panel.width * full < fullPanelWidth { full = full.nextUp }
-        let cards = rect.width - 2 * Metrics.groupInset.side
-        let fitted = if cards * full <= free.width - 24, rect.height * full <= free.height - 24 {
-            Camera(
-                center: CGPoint(
-                    x: rect.midX - (free.midX - viewport.width / 2) / full,
-                    y: rect.midY - (free.midY - viewport.height / 2) / full
-                ),
-                scale: full
-            )
-        } else {
-            CameraBounds.fitting(rect, in: viewport, insets: hudInsets)
-        }
-        let goal = fitted.screen(CGPoint(x: rect.midX, y: rect.midY), in: viewport)
-        let centred = settled(fitted, at: goal) { camera in
+        let free = hudFree
+        let margin = Self.sheetMargin
+        let fit = min((free.width - 2 * margin) / rect.width, (free.height - 2 * margin) / rect.height, CameraBounds.fitMaxScale)
+        let scale = min(max(fit, MapLevels.full, reach.minScale), 1)
+        // The header row's top and the sheet's foot as drawn, and the
+        // sheet's drawn middle across.
+        let ends = { (camera: Camera) -> (row: CGFloat, foot: CGFloat, midX: CGFloat)? in
             guard let row = self.farcastHeaderRow(at: camera), let drawn = self.drawn(sheetRect: sheet, at: camera) else { return nil }
-            return CGPoint(x: drawn.midX, y: (row.lowerBound + drawn.maxY) / 2)
+            return (row.lowerBound, drawn.maxY, drawn.midX)
         }
-        return clearOfTheHUD(centred, target: sheet) { _ in true }
+        let placed: Camera
+        if rect.height * scale <= free.height - 2 * margin {
+            let start = Camera(
+                center: CGPoint(
+                    x: rect.midX - (free.midX - viewport.width / 2) / scale,
+                    y: rect.midY - (free.midY - viewport.height / 2) / scale
+                ),
+                scale: scale
+            )
+            placed = settled(start, at: CGPoint(x: free.midX, y: free.midY)) { camera in
+                ends(camera).map { CGPoint(x: $0.midX, y: ($0.row + $0.foot) / 2) }
+            }
+        } else {
+            let start = Camera(
+                center: CGPoint(
+                    x: rect.midX - (free.midX - viewport.width / 2) / scale,
+                    y: rect.minY - (free.minY + margin - viewport.height / 2) / scale
+                ),
+                scale: scale
+            )
+            placed = settled(start, at: CGPoint(x: free.midX, y: free.minY + margin)) { camera in
+                ends(camera).map { CGPoint(x: $0.midX, y: $0.row) }
+            }
+        }
+        return clearOfTheHUD(placed, target: sheet) { _ in true }
     }
 
     /// The open sheet's instance's header row as drawn at `camera`, top to
@@ -615,7 +1262,7 @@ public final class WorldModel {
     /// Nil with no sheet open.
     func farcastHeaderRow(at camera: Camera) -> ClosedRange<CGFloat>? {
         guard let shift = farcastShift(at: camera) else { return nil }
-        let height = FarCastButton.height(size: TerritoryLabel.size(at: camera.scale))
+        let height = FarCastButton.height(size: TerritoryLabel.size(at: camera.scale, unit: metrics.unit))
         return (shift.buttonFoot - height)...shift.buttonFoot
     }
 
@@ -630,11 +1277,15 @@ public final class WorldModel {
     /// `camera`, which lands `target`, a world rect of the open sheet, as it
     /// is drawn, so that its instance's header row as drawn
     /// (`farcastHeaderRow`) keeps clear of the top HUD, `H` its foot
-    /// (`topHUDFoot`):
-    /// 1. with the row's top at or under H + 12 (`hudClearance`), or its
+    /// (`topHUDFoot`). The cameras that frame a card (`cardView`) and the
+    /// sheet (`sheetView`) end in it, each taking every lowered camera.
+    /// Step 1 is decided on the row `decidedLower` points lower than it is
+    /// drawn at `camera` (a card's camera leaves the sheet's depth out so),
+    /// and every pan puts the row as drawn where it says:
+    /// 1. with that row's top at or under H + 12 (`hudClearance`), or its
     ///    foot at or above the viewport's top, wholly off it, the camera as
     ///    it is;
-    /// 2. else lowered, panned down at its scale so the row's top lands on
+    /// 2. else lowered, panned at its scale so the row's top lands on
     ///    H + 12, where what it frames still `fits`, `target` as drawn
     ///    there;
     /// 3. else raised, panned up so the row's foot lands on the viewport's
@@ -645,10 +1296,10 @@ public final class WorldModel {
     /// sheet moves at its depth, so `target` is drawn again at each. A pan
     /// down or up moves neither the hang across nor the depth across, so
     /// the target stays where it was across, and the scale is kept.
-    private func clearOfTheHUD(_ camera: Camera, target: CGRect, fits: (CGRect) -> Bool) -> Camera {
+    private func clearOfTheHUD(_ camera: Camera, target: CGRect, decidedLower: CGFloat = 0, fits: (CGRect) -> Bool) -> Camera {
         guard let row = farcastHeaderRow(at: camera) else { return camera }
         let clear = topHUDFoot + Self.hudClearance
-        if row.lowerBound >= clear || row.upperBound <= 0 { return camera }
+        if row.lowerBound + decidedLower >= clear || row.upperBound + decidedLower <= 0 { return camera }
         let lowered = camera.panned(by: CGSize(width: 0, height: clear - row.lowerBound))
         if let drawn = drawn(sheetRect: target, at: lowered), fits(drawn) { return lowered }
         let raised = camera.panned(by: CGSize(width: 0, height: -row.upperBound))
@@ -663,18 +1314,18 @@ public final class WorldModel {
     /// its depth (`FarCastSheet.shift`), from its instance's header band on
     /// screen, as the map puts it and never cut to what is in view, the
     /// header row's type size and its button's height there, the free
-    /// area, the width its cards turn full at, and `reduceMotion`. The
+    /// area, its cards' width, and `reduceMotion`. The
     /// sheet's layer draws it so, and the cameras that frame a card or the
     /// sheet, and a zoom over it, land on it so. Nil with no sheet open or
     /// no viewport.
     func farcastShift(at camera: Camera) -> FarCastSheet.Shift? {
         guard let sheet = farcastSheet, let band = geometry.territories[sheet.instance]?.header,
               viewport.width > 0, viewport.height > 0 else { return nil }
-        let size = TerritoryLabel.size(at: camera.scale)
+        let size = TerritoryLabel.size(at: camera.scale, unit: metrics.unit)
         return FarCastSheet.shift(
             sheet: camera.screen(sheet.frame, in: viewport), band: camera.screen(band, in: viewport), scale: camera.scale,
-            typeSize: size, buttonHeight: FarCastButton.height(size: size), fullWidth: fullPanelWidth, free: bounds.free,
-            reduceMotion: reduceMotion
+            typeSize: size, buttonHeight: FarCastButton.height(size: size), cardWidth: sheet.cardWidth,
+            sideInset: metrics.territoryInset.side, free: bounds.free, reduceMotion: reduceMotion
         )
     }
 
@@ -689,7 +1340,8 @@ public final class WorldModel {
     func farcastGround(at camera: Camera, shift: FarCastSheet.Shift) -> Path? {
         guard let sheet = farcastSheet else { return nil }
         let layout = FarCastSheetLayer.layout(
-            sheet, camera: camera, viewport: viewport, fullWidth: fullPanelWidth, header: headerRows[sheet.instance], shift: shift
+            sheet, camera: camera, viewport: viewport, screenWidth: viewport.width, metrics: metrics, header: headerRows[sheet.instance],
+            shift: shift, sides: cardSides
         )
         return FarCastSheetLayer.ground(layout.ground, radius: layout.radius, tail: layout.tail)
     }
@@ -771,8 +1423,9 @@ public final class WorldModel {
     /// Flies the camera to `target`. A flight to a place by name, an app,
     /// a repo, an instance, a device or the whole world, closes FarCast's
     /// menu first, so what the camera flies to is never under it; one to a
-    /// card or a sheet keeps it.
+    /// card or a sheet keeps it. It closes the settle window (`report`).
     public func fly(to target: Target) {
+        settleStart = nil
         switch target {
         case .card, .farcast: break
         case .world, .instance, .group, .app, .device: closeFarCast()
@@ -783,8 +1436,9 @@ public final class WorldModel {
     }
 
     /// Puts the camera on `target` at once, without flying. It never closes
-    /// FarCast's menu.
+    /// FarCast's menu. It closes the settle window (`report`).
     public func show(_ target: Target) {
+        settleStart = nil
         guard let goal = fitted(target) else { return }
         flight = nil
         place(goal)
@@ -808,7 +1462,7 @@ public final class WorldModel {
         }
         flights += 1
         let id = flights
-        flight = Flight(id: id, path: path, start: now)
+        flight = Flight(id: id, path: path, start: now, begun: self.now())
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(path.duration))
             if self?.flight?.id == id { self?.flight = nil }
@@ -823,6 +1477,8 @@ public final class WorldModel {
     }
 
     func panChanged(_ translation: CGSize) {
+        // A gesture closes the settle window.
+        settleStart = nil
         // A pinch owns the camera while it lasts.
         guard zoomAnchor == nil, !pinchInterrupted else {
             panInterrupted = true
@@ -875,6 +1531,8 @@ public final class WorldModel {
     /// sheet, the sheet's own point there does instead
     /// (`farcastSheetPoint`), as the sheet is drawn at each scale.
     func magnifyChanged(_ magnification: CGFloat, at point: CGPoint) {
+        // A gesture closes the settle window.
+        settleStart = nil
         guard !pinchInterrupted else { return }
         // Something else moved the camera mid-pinch; that move stands, and
         // the rest of this pinch is ignored.
@@ -943,8 +1601,9 @@ public final class WorldModel {
         }
     }
 
-    /// The running apps that would show live at `camera`. Only web tiles
-    /// are budgeted: FarCast's components have no panel, and an
+    /// The running apps that would show live at `camera`: none farther out
+    /// than `MapLevels.live`, where a page would be too small to use. Only
+    /// web tiles are budgeted: FarCast's components have no panel, and an
     /// illustrative app has no UI to run. An app wholly under the open
     /// FarCast sheet is not live: nothing of it shows.
     func liveApps(at camera: Camera) -> Set<String> {
@@ -954,13 +1613,7 @@ public final class WorldModel {
                   sheet?.contains(rect) != true else { return false }
             return true
         }
-        return LiveBudget.live(
-            running,
-            camera: camera,
-            viewport: viewport,
-            focus: focus,
-            minimumWidth: min(LiveBudget.minimumWidth, focusedPanelWidth * 0.95)
-        )
+        return LiveBudget.live(running, camera: camera, viewport: viewport, focus: focus, minimumScale: MapLevels.live)
     }
 
     // MARK: - Focus and alerts
@@ -972,6 +1625,69 @@ public final class WorldModel {
         if openCard(appID, viaAlert: false) { return }
         focus = appID
         fly(to: .app(appID))
+    }
+
+    /// How long after a tap on the map that acted another is ignored: a
+    /// double click starts a flight to one to one, and its second click
+    /// would land on whatever is drawn under the pointer mid-flight,
+    /// usually the next row's app.
+    static let doubleTapGuard: TimeInterval = 0.45
+
+    /// When a tap on the map last acted (`mapTapActs`), by `now`; nil
+    /// before any.
+    @ObservationIgnored private var lastMapTap: ContinuousClock.Instant?
+
+    /// The time, read for the taps' guard (`mapTapActs`) and the settle
+    /// window (`settling`): a clock that never goes back, so setting the
+    /// wall clock back, or a time sync stepping it back, cannot make a tap
+    /// look recent. Tests set it, so they can drive the time.
+    @ObservationIgnored var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
+
+    /// The taps' guard: whether a tap on the map, on an app, a FarCast card
+    /// or a FarCast button, may act now, which it then records. Not where a
+    /// tap on the map acted less than `doubleTapGuard` before. A time read
+    /// before the last acting tap's holds nothing, so the guard can never
+    /// hold every later tap.
+    private func mapTapActs() -> Bool {
+        let time = now()
+        if let last = lastMapTap {
+            let since = last.duration(to: time)
+            if since >= .zero, since < .seconds(Self.doubleTapGuard) { return false }
+        }
+        lastMapTap = time
+        return true
+    }
+
+    /// A tap on an app's panel, still frame, glance or marker: it focuses
+    /// the app (`focus(on:)`), unless the taps' guard holds it
+    /// (`mapTapActs`), when it does nothing. Jump, alerts and keys call
+    /// `focus(on:)` and are not held.
+    func tapApp(_ appID: String) {
+        guard mapTapActs() else { return }
+        focus(on: appID)
+    }
+
+    /// A tap on a card on the open sheet, at any level: on the card the
+    /// camera rests framed at, nothing, so a link in its notes is followed
+    /// and nothing else moves; else it frames the card (`frameCard`), unless
+    /// the taps' guard holds it (`mapTapActs`). A tap that does nothing is
+    /// not recorded as acting.
+    func tapCard(_ role: SystemRole) {
+        guard let id = farcastCards[role]?.appID else { return }
+        if let sent, sent.level == .card(id), rests(at: sent.camera) { return }
+        guard mapTapActs() else { return }
+        frameCard(role)
+    }
+
+    /// A tap or click on an instance's FarCast button in its header row: it
+    /// opens or closes the instance's menu (`toggleFarCast`), unless the
+    /// taps' guard holds it (`mapTapActs`), so the second tap of a double
+    /// tap does not close the menu the first opened. The button's VoiceOver
+    /// default action and its context menu's first item call
+    /// `toggleFarCast` and are not held.
+    func tapFarCastButton(_ instance: String) {
+        guard mapTapActs() else { return }
+        toggleFarCast(instance)
     }
 
     func clearFocus() {
@@ -1067,8 +1783,24 @@ public final class WorldModel {
     /// Whether the camera rests at `view`: the same scale, to a part in a
     /// billion, and the same centre, to a hundredth of a point on screen.
     func rests(at view: Camera) -> Bool {
-        abs(view.scale - camera.scale) <= camera.scale * Self.sameScale
+        Self.camera(camera, restsAt: view)
+    }
+
+    /// Whether `camera` rests at `view`, by `rests(at:)`'s tolerances.
+    static func camera(_ camera: Camera, restsAt view: Camera) -> Bool {
+        abs(view.scale - camera.scale) <= camera.scale * sameScale
             && hypot(view.center.x - camera.center.x, view.center.y - camera.center.y) * camera.scale <= 0.01
+    }
+
+    /// The app that is active at `camera`, a camera the map is drawn at:
+    /// the focused app, where `camera` is its view (`view(of:)`), by
+    /// `rests(at:)`'s tolerances, so at one to one, where its panel fills the
+    /// viewport and the HUD floats over its page. It is drawn with no
+    /// corners, border or title bar. Nil where there is none, mid-flight to
+    /// it included.
+    func activeApp(at camera: Camera) -> String? {
+        guard let focus, let view = view(of: .app(focus)), Self.camera(camera, restsAt: view) else { return nil }
+        return focus
     }
 
     /// How far apart two scales may be, as a share of the camera's, and
@@ -1134,7 +1866,9 @@ public final class WorldModel {
 
     // MARK: - Arranging
 
-    func position(of item: Movable) -> CGPoint {
+    /// Where `item` is arranged: a group's origin cell, an app's offset from
+    /// its group's.
+    func position(of item: Movable) -> Arrangement.Cell {
         switch item {
         case .group(let id): arrangement.groupOrigins[id] ?? .zero
         case .app(let id): arrangement.appOffsets[id] ?? .zero
@@ -1145,32 +1879,38 @@ public final class WorldModel {
     /// Returns whether the move starts: not during a pinch.
     @discardableResult
     func beginMove(_ item: Movable, at point: CGPoint) -> Bool {
+        // A gesture closes the settle window.
+        settleStart = nil
         if let active = activeMove, active.item != item { endMove(active.item) }
         guard zoomAnchor == nil, !pinchInterrupted else { return false }
         // Taking hold of something stops the map, as grabbing the map does.
         land()
         let start = position(of: item)
         let held = camera(at: Date()).world(point, in: viewport)
-        let origin = worldOrigin(of: item, at: start)
-        activeMove = (item, start, CGSize(width: held.x - origin.x, height: held.y - origin.y), arrangement.hasConflicts(for: world))
+        let corner = grid(of: item).map { $0.rect(cell(of: item, at: start)).origin } ?? held
+        activeMove = (item, start, CGSize(width: held.x - corner.x, height: held.y - corner.y), arrangement.hasConflicts(for: world))
         return true
     }
 
-    /// The pointer moved to `point`: the item follows it, keeping the place
-    /// it was taken by under the pointer — as the camera is drawn, mid-flight
-    /// included — whatever the camera does meanwhile.
+    /// The pointer moved to `point`: the item follows it by whole cells, the
+    /// cell its panel's top-left corner is nearest, keeping the place it was
+    /// taken by under the pointer — as the camera is drawn, mid-flight
+    /// included — whatever the camera does meanwhile. A drag never moves its
+    /// own instance's grid, so where the pointer is never feeds back.
     func move(_ item: Movable, to point: CGPoint) {
-        guard let active = activeMove, active.item == item else { return }
+        guard let active = activeMove, active.item == item, let grid = grid(of: item) else { return }
         let held = camera(at: Date()).world(point, in: viewport)
-        let origin = CGPoint(x: held.x - active.grab.width, y: held.y - active.grab.height)
-        set(item, position(for: item, worldOrigin: origin).snapped)
+        let cell = grid.cell(nearest: CGPoint(x: held.x - active.grab.width, y: held.y - active.grab.height))
+        let position = position(for: item, cell: cell)
+        guard position != self.position(of: item) else { return }
+        set(item, position)
         rebuild()
     }
 
     /// The drag ended, was cancelled, or lost its handle. A drop that would
-    /// put two panels, two groups or two instances' rows on top of each other
-    /// is refused: the item goes back where it was. A conflict that was there
-    /// before the drag does not refuse it.
+    /// put two apps on one cell, make two groups' cells overlap, or put an
+    /// instance's rows in the one above is refused: the item goes back where
+    /// it was. A conflict that was there before the drag does not refuse it.
     ///
     /// The camera is held to the world's bounds only once the drag ends: the
     /// world grows and shrinks under a drag, and a camera that followed it
@@ -1208,30 +1948,51 @@ public final class WorldModel {
             }
             store.save(saved.hasConflicts(for: world) ? arrangement : saved)
         }
-        keepInBounds(gliding: true)
+        // The cards measured again under the drag left the camera to the
+        // drop: a resting level is framed again with them.
+        if settleOwesTheCamera {
+            settleOwesTheCamera = false
+            if !reframeResting(endingFlight: false) { keepInBounds(gliding: true) }
+        } else {
+            keepInBounds(gliding: true)
+        }
     }
 
-    /// Puts a move back where it started, without saving.
-    private func cancelMove() {
+    /// Puts a move back where it started, without saving. Whoever cancels
+    /// it moves the camera: a new viewport frames or anchors it, a pinch
+    /// takes hold of it.
+    func cancelMove() {
         guard let active = activeMove else { return }
         activeMove = nil
+        settleOwesTheCamera = false
         set(active.item, active.start)
         rebuild()
         keepInBounds()
     }
 
-    /// Where `item`'s arranged position puts it in the world: a group's origin
-    /// is already a world point, an app's offset is relative to its group.
-    private func worldOrigin(of item: Movable, at position: CGPoint) -> CGPoint {
-        guard case .app(let id) = item, let group = index.groupOfApp[id],
-              let origin = arrangement.groupOrigins[group] else { return position }
-        return CGPoint(x: origin.x + position.x, y: origin.y + position.y)
+    /// The grid `item`'s cells are counted in: its instance's.
+    private func grid(of item: Movable) -> WorldGeometry.Grid? {
+        let group: String? = switch item {
+        case .group(let id): id
+        case .app(let id): index.groupOfApp[id]
+        }
+        return group.flatMap { index.instanceOfGroup[$0] }.flatMap { geometry.grids[$0] }
     }
 
-    private func position(for item: Movable, worldOrigin: CGPoint) -> CGPoint {
+    /// The cell `item` stands on with its arranged position at `position`:
+    /// a group's origin is already a cell of its grid, an app's offset is
+    /// counted from its group's origin.
+    private func cell(of item: Movable, at position: Arrangement.Cell) -> Arrangement.Cell {
         guard case .app(let id) = item, let group = index.groupOfApp[id],
-              let origin = arrangement.groupOrigins[group] else { return worldOrigin }
-        return CGPoint(x: worldOrigin.x - origin.x, y: worldOrigin.y - origin.y)
+              let origin = arrangement.groupOrigins[group] else { return position }
+        return origin + position
+    }
+
+    /// The arranged position that puts `item` on `cell`.
+    private func position(for item: Movable, cell: Arrangement.Cell) -> Arrangement.Cell {
+        guard case .app(let id) = item, let group = index.groupOfApp[id],
+              let origin = arrangement.groupOrigins[group] else { return cell }
+        return cell - origin
     }
 
     public func resetArrangement() {
@@ -1241,10 +2002,10 @@ public final class WorldModel {
         store?.clear()
     }
 
-    private func set(_ item: Movable, _ point: CGPoint) {
+    private func set(_ item: Movable, _ position: Arrangement.Cell) {
         switch item {
-        case .group(let id): arrangement.groupOrigins[id] = point
-        case .app(let id): arrangement.appOffsets[id] = point
+        case .group(let id): arrangement.groupOrigins[id] = position
+        case .app(let id): arrangement.appOffsets[id] = position
         }
     }
 
@@ -1253,21 +2014,42 @@ public final class WorldModel {
     /// caller keeps the camera inside the new bounds, except a drag's
     /// moves, which leave that to the drop (`endMove`).
     private func rebuild() {
-        geometry = WorldGeometry(world: world, index: index, arrangement: arrangement)
+        geometry = WorldGeometry(world: world, index: index, arrangement: arrangement, metrics: metrics)
         routes = Router.routes(world: world, index: index, geometry: geometry)
+        worldViewMemo = nil
+        nameRooms = MarkerNamePlace.rooms(geometry: geometry, routes: routes)
         placeSheet()
         noteCurrentInstance()
+    }
+
+    /// The map laid out for `metrics`: everything drawn again at those
+    /// sizes, the arrangement's cells unchanged, the open sheet laid out at
+    /// the new width with the heights its cards have, each at the new
+    /// measure where it was measured there, else at the last measure it was
+    /// measured at (`placeSheet`). It measures no card and leaves the camera
+    /// where it is: a new viewport frames or anchors it itself, by where it
+    /// rested before, and decides when cards are measured
+    /// (`viewportChanged`). Nothing is laid out again for the sizes it
+    /// already has.
+    private func layOut(for metrics: MapMetrics) {
+        guard metrics != self.metrics else { return }
+        self.metrics = metrics
+        rebuild()
     }
 
     // MARK: - FarCast's menu on the map
 
     /// The button, F and the strip's chip: opens `instance`'s menu, closing
-    /// any other, or closes it. The camera stays.
+    /// any other, and flies to it (`sheetView`), as Jump's FarCast row
+    /// does; or closes it, which leaves the camera where it is, but for
+    /// gliding a camera on the part of the sheet past the world back inside
+    /// (`closeFarCast`).
     public func toggleFarCast(_ instance: String) {
         if farcastSurface?.instance == instance {
             closeFarCast()
         } else {
             openSheet(FarCastOpen(instance: instance, target: nil, viaAlert: false))
+            if farcastSurface?.instance == instance { fly(to: .farcast(instance)) }
         }
     }
 
@@ -1318,8 +2100,9 @@ public final class WorldModel {
         if hoveredCard != role { hoveredCard = role }
     }
 
-    /// A tap on a card at marker or glance level: targets it, not by an
-    /// alert, and flies to it.
+    /// Frames a card on the open sheet: targets it, not by an alert, and
+    /// flies to it (`cardView`). A tap on a card (`tapCard`) and VoiceOver's
+    /// default action on it.
     func frameCard(_ role: SystemRole) {
         guard var surface = farcastSurface, let id = farcastCards[role]?.appID else { return }
         surface.target = role
@@ -1358,7 +2141,7 @@ public final class WorldModel {
         farcastSheet = nil
         farcastCards = [:]
         hoveredCard = nil
-        cardHeights = [:]
+        forgetCardHeights()
         noteCurrentInstance()
         if activeMove == nil { keepInBounds(gliding: true) }
     }
@@ -1370,7 +2153,7 @@ public final class WorldModel {
         guard index.instances[surface.instance] != nil else { return }
         let switching = farcastSurface.map { $0.instance != surface.instance } ?? false
         if switching {
-            cardHeights = [:]
+            forgetCardHeights()
             hoveredCard = nil
         }
         farcastSurface = surface
@@ -1379,8 +2162,9 @@ public final class WorldModel {
         if switching, activeMove == nil { keepInBounds(gliding: true) }
     }
 
-    /// The open sheet's cards: what each says, and its reference height,
-    /// measured once while the sheet is open; then the sheet laid out.
+    /// The open sheet's cards: what each says, and its height at the
+    /// current measure, measured once while the sheet is open; then the
+    /// sheet laid out.
     private func writeCards() {
         guard let surface = farcastSurface, let glance = glances[surface.instance] else { return }
         var cards: [SystemRole: FarCastCardText] = [:]
@@ -1388,15 +2172,41 @@ public final class WorldModel {
             guard let id = component.appID, let app = index.apps[id],
                   let text = FarCastCardText(app: app, model: self, glance: glance) else { continue }
             cards[component.role] = text
-            if cardHeights[id] == nil {
-                cardHeights[id] = measureCard?(app) ?? FarCastCard.referenceHeight(app: app, model: self, palette: .standard)
-            }
         }
         farcastCards = cards
+        measureCards()
         placeSheet()
     }
 
-    /// Lays the open sheet out over its instance's wall as it stands now.
+    /// What a card's height is measured at now (`CardMeasure`): the map's
+    /// panel width, and the side safe areas (`cardSides`).
+    var currentCardMeasure: CardMeasure {
+        CardMeasure(width: metrics.panel.width, leading: cardSides.leading, trailing: cardSides.trailing)
+    }
+
+    /// Measures each card on the open sheet, in the sheet's order, that has
+    /// no height at the current measure, once (`measureCard`, or as it is
+    /// drawn, `FarCastCard.height`).
+    private func measureCards() {
+        let measure = currentCardMeasure
+        let sides = EdgeInsets(top: 0, leading: measure.leading, bottom: 0, trailing: measure.trailing)
+        for role in FarCastSheet.order {
+            guard let id = farcastCards[role]?.appID, cardHeights[id]?[measure] == nil, let app = index.apps[id] else { continue }
+            cardHeights[id, default: [:]][measure] = measureCard?(app, measure)
+                ?? FarCastCard.height(app: app, model: self, palette: .standard, width: measure.width, sides: sides)
+            lastCardMeasure[id] = measure
+        }
+    }
+
+    /// Forgets every card's height: on a close, on switching instance and
+    /// for a new world.
+    private func forgetCardHeights() {
+        cardHeights = [:]
+        lastCardMeasure = [:]
+    }
+
+    /// Lays the open sheet out over its instance's wall as it stands now,
+    /// its cards the map's panel width wide.
     private func placeSheet() {
         guard let surface = farcastSurface, let territory = geometry.territories[surface.instance] else {
             if farcastSheet != nil {
@@ -1405,11 +2215,23 @@ public final class WorldModel {
             }
             return
         }
+        // Each card's height at the current measure, which it then last
+        // had, else at the measure it last had a height at: during a live
+        // resize, the heights it was last drawn with.
+        let measure = currentCardMeasure
         var heights: [SystemRole: CGFloat] = [:]
         for (role, card) in farcastCards {
-            heights[role] = cardHeights[card.appID]
+            let measured = cardHeights[card.appID]
+            if let height = measured?[measure] {
+                heights[role] = height
+                lastCardMeasure[card.appID] = measure
+            } else {
+                heights[role] = lastCardMeasure[card.appID].flatMap { measured?[$0] }
+            }
         }
-        let sheet = FarCastSheet(instance: surface.instance, territory: territory.frame, referenceHeights: heights)
+        let sheet = FarCastSheet(
+            instance: surface.instance, territory: territory.frame, cardWidth: metrics.panel.width, heights: heights, metrics: geometry.metrics
+        )
         guard sheet != farcastSheet else { return }
         farcastSheet = sheet
         // A sheet that grew over the camera's centre, or shrank off it,
@@ -1425,20 +2247,39 @@ public final class WorldModel {
         let detail: String
         let symbol: String
         let target: Target
+        /// The alert the row opens (`go(to:)`), where it is an alert's.
+        var alertID: String? = nil
+        /// The head of the section the row is in, which the palette draws
+        /// over the section's first row and nothing selects; empty for
+        /// rows found by a query, which have no sections.
+        var section: String = ""
     }
 
-    /// How many rows ⌘K's palette draws. It does not scroll.
+    /// How many rows of applications and FarCast menus ⌘K's palette lists
+    /// with nothing typed, the sections' heads not counted, and how many
+    /// rows a query finds.
     static let paletteRows = 8
 
     /// ⌘K's rows for `query`, every word of which a row's title or detail
     /// must hold: each instance; its repos and applications; its FarCast
     /// menu, said by its most urgent signal, else how many components run;
     /// and each of FarCast's components, by its name, its role's words and
-    /// its own word ("storage sealed", "running"). With no query, the
-    /// applications, then each instance's FarCast menu. No more than the
-    /// palette draws (`paletteRows`): with no query, the applications are
-    /// cut first, so every FarCast row is drawn.
+    /// its own word ("storage sealed", "running"). No more than
+    /// `paletteRows`.
+    ///
+    /// With no query, in sections (`SearchResult.section`): first, where
+    /// the palette was opened from the alerts' pill, "Alerts", each alert,
+    /// most urgent first; then, while FarCast's menu is open, "Cards in
+    /// FarCast, <instance>", its sheet's cards in their order. Both lie
+    /// outside the `paletteRows`. Then the instance in view, "In view:
+    /// <instance>", with its FarCast menu and its applications, then each
+    /// other instance in the world's order, under its name, the same way:
+    /// these cut to `paletteRows` rows. So where the app strip is not
+    /// drawn, the palette starts where the strip did: the instance in view,
+    /// its FarCast menu first.
     func search(_ query: String) -> [SearchResult] {
+        let words = query.lowercased().split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return sections() }
         var results: [SearchResult] = []
         for instance in world.instances {
             let name = Display.name(instance.id)
@@ -1478,23 +2319,80 @@ public final class WorldModel {
                 ))
             }
         }
-        let words = query.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else {
-            let apps = results.filter { if case .app = $0.target { true } else { false } }
-            let menus = results.filter { if case .farcast = $0.target { true } else { false } }
-            return Array((apps.prefix(max(0, Self.paletteRows - menus.count)) + menus).prefix(Self.paletteRows))
-        }
         return Array(results.filter { result in
             let text = "\(result.title) \(result.detail)".lowercased()
             return words.allSatisfy(text.contains)
         }.prefix(Self.paletteRows))
     }
 
-    /// Goes where a ⌘K row says. A component's row opens its card on its
-    /// instance's sheet; a FarCast row opens that sheet, if it is closed,
-    /// and frames it; any other closes FarCast's menu as it flies.
+    /// ⌘K's rows with nothing typed, in sections (`search`).
+    private func sections() -> [SearchResult] {
+        var extra: [SearchResult] = []
+        if paletteShowsAlerts {
+            for alert in alerts {
+                extra.append(SearchResult(
+                    id: "alert:\(alert.id)", title: Display.message(alert.title), detail: alert.severity.rawValue,
+                    symbol: AlertBar.symbol(alert.kind), target: Self.target(of: alert.subject), alertID: alert.id, section: "Alerts"
+                ))
+            }
+        }
+        if let open = farcastSurface?.instance, let glance = glances[open] {
+            let name = Display.name(open)
+            for role in FarCastSheet.order {
+                guard let component = glance.components.first(where: { $0.role == role }), let appID = component.appID else { continue }
+                extra.append(SearchResult(
+                    id: "card:\(appID)", title: SystemGlance.name(role),
+                    detail: "\(name) · FarCast · \(SystemGlance.roleLine(role)) · \(component.word)",
+                    symbol: SystemGlance.symbol(role), target: .card(appID), section: "Cards in FarCast, \(name)"
+                ))
+            }
+        }
+        let inView = currentInstanceID
+        let instances = world.instances.filter { $0.id == inView } + world.instances.filter { $0.id != inView }
+        var rows: [SearchResult] = []
+        for instance in instances {
+            let name = Display.name(instance.id)
+            let section = instance.id == inView ? "In view: \(name)" : name
+            if let glance = glances[instance.id] {
+                let says = glance.top?.phrase ?? (glance.wasRead ? glance.summary : "not read yet")
+                rows.append(SearchResult(
+                    id: "farcast:\(instance.id)", title: "FarCast",
+                    detail: "\(name) · \(says)", symbol: "gearshape.2.fill", target: .farcast(instance.id), section: section
+                ))
+            }
+            for group in instance.groups where !group.isSystem {
+                let groupName = Display.name(group.namespace)
+                for app in group.apps {
+                    rows.append(SearchResult(
+                        id: "app:\(app.id)", title: Display.name(app.name),
+                        detail: "\(name) · \(groupName) · \(Display.name(app.role))",
+                        symbol: "app", target: .app(app.id), section: section
+                    ))
+                }
+            }
+        }
+        return extra + rows.prefix(Self.paletteRows)
+    }
+
+    /// Where an alert about `subject` points the camera.
+    private static func target(of subject: AlertSubject) -> Target {
+        switch subject {
+        case .app(let id): .app(id)
+        case .instance(let id): .instance(id)
+        case .device(let id): .device(id)
+        }
+    }
+
+    /// Goes where a ⌘K row says. An alert's row opens its alert
+    /// (`open(_:)`). A component's row opens its card on its instance's
+    /// sheet; a FarCast row opens that sheet, if it is closed, and frames
+    /// it; any other closes FarCast's menu as it flies.
     func go(to result: SearchResult) {
         isPalettePresented = false
+        if let id = result.alertID {
+            if let alert = alerts.first(where: { $0.id == id }) { open(alert) }
+            return
+        }
         switch result.target {
         case .app(let id):
             focus(on: id)
@@ -1532,15 +2430,25 @@ private extension CGSize {
     }
 }
 
+/// How the HUD is laid out: regular on an iPad and the Mac; compact on a
+/// phone upright and in a narrow split, the HUD taking more of the screen;
+/// short on a phone on its side, its alerts in the top bar.
+nonisolated enum HUDLayout: Hashable, Sendable {
+    case regular
+    case compact
+    case short
+}
+
 /// Keeps the operator's arrangement on this device. ADR 0021 gives layout
 /// state to the FarSight server; this is the stand-in until that server
 /// exists. One arrangement for every instance of a source: it keeps the
 /// places of groups the world no longer shows, so an instance that comes
 /// back finds its layout.
 ///
-/// Each source has its own key, and the fixture keeps the key it always
-/// had, so a real instance named like a fixture instance never inherits the
-/// fixture's places.
+/// Each source has its own key, so a real instance named like a fixture
+/// instance never inherits the fixture's places. The keys are those of the
+/// arrangement in cells: a layout kept in world units, under the keys
+/// before them, is not read again.
 public struct ArrangementStore {
     private let defaults: UserDefaults
     public let source: World.Source
@@ -1553,8 +2461,8 @@ public struct ArrangementStore {
     /// The key each source's arrangement is kept under.
     public static func key(for source: World.Source) -> String {
         switch source {
-        case .fixture: "farsight.arrangement.v2"
-        case .live: "farsight.arrangement.live.v1"
+        case .fixture: "farsight.arrangement.v3"
+        case .live: "farsight.arrangement.live.v2"
         }
     }
 

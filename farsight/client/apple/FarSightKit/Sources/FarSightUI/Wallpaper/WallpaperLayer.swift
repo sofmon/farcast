@@ -24,6 +24,9 @@ struct WallpaperLayers: View {
     /// The instances' walls, in viewport points.
     let walls: [CGRect]
     let scale: CGFloat
+    /// The map's unit (`MapMetrics.unit`), which the walls' corners are
+    /// drawn with (`TerritoryLayer.wall`).
+    let unit: CGFloat
     /// Where the camera is across its pan range, each axis in [-1, 1]
     /// (`CameraBounds.parallax`).
     let parallax: CGVector
@@ -45,7 +48,7 @@ struct WallpaperLayers: View {
                         .transition(OpacityTransition())
                 }
             }
-            .clipShape(WallsShape(walls: walls, scale: scale))
+            .clipShape(WallsShape(walls: walls, scale: scale, unit: unit))
         }
         .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         .allowsHitTesting(false)
@@ -109,11 +112,12 @@ private struct WallpaperPicture: View {
 nonisolated struct WallsShape: Shape {
     let walls: [CGRect]
     let scale: CGFloat
+    let unit: CGFloat
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
         for wall in walls {
-            path.addPath(TerritoryLayer.wall(wall, at: scale))
+            path.addPath(TerritoryLayer.wall(wall, at: scale, unit: unit))
         }
         return path
     }

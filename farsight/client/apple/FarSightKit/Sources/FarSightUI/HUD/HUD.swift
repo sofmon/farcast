@@ -3,7 +3,8 @@ import FarSightCore
 
 /// Everything that floats over the map, all of it Liquid Glass: instances and
 /// jump along the top, alerts under them, the connection legend bottom left,
-/// the app strip bottom centre, the minimap bottom right.
+/// the minimap bottom right, and between them, where the regular layout
+/// leaves room, the app strip (`WorldModel.stripShown`).
 struct HUD: View {
     let model: WorldModel
 
@@ -11,44 +12,74 @@ struct HUD: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var compact: Bool { sizeClass == .compact }
-    /// A phone on its side: the HUD keeps only the top bar and the app
-    /// strip, and the map gets the rest (WorldModel.shortInsets).
+    /// A phone on its side: the HUD keeps only the top bar, and the map
+    /// gets the rest (WorldModel.shortInsets).
     private var short: Bool { verticalSizeClass == .compact }
     #else
     private let compact = false
     private let short = false
     #endif
 
+    /// The spacing between the pieces along the regular layout's foot.
+    nonisolated static let rowSpacing: CGFloat = 16
+
+    /// The least room the app strip is drawn in, between the Connections
+    /// legend and the minimap, less the row's spacing either side: about
+    /// its FarCast chip, which it scrolls past to the rest.
+    nonisolated static let stripLeastRoom: CGFloat = 120
+
+    /// How much less room a strip already drawn keeps, so a resize about
+    /// the least room does not draw it and take it away by turns.
+    nonisolated static let stripHysteresis: CGFloat = 8
+
+    /// Whether the regular layout draws the app strip in `room` points:
+    /// from `stripLeastRoom`, or, where it is drawn already, `wasShown`,
+    /// from `stripHysteresis` less.
+    nonisolated static func stripShown(room: CGFloat, wasShown: Bool) -> Bool {
+        wasShown ? room >= stripLeastRoom - stripHysteresis : room >= stripLeastRoom
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 10) {
                 TopBar(model: model, compact: compact, alertsInline: short)
-                if !short {
-                    // On a phone on its side the alerts move into the top
-                    // bar as icons, so they cover nothing the camera frames.
-                    AlertBar(model: model, compact: compact)
+                if compact, !short {
+                    // On a phone upright the alerts fold into one pill
+                    // under the top bar, as tall as their row was.
+                    AlertsPill(model: model, showsCount: true, layout: .compact)
+                } else if !short {
+                    AlertBar(model: model)
                 }
                 Spacer(minLength: 0)
                 if short {
-                    AppStrip(model: model)
-                        .hudRegion(model, "app strip")
+                    // A phone on its side keeps nothing at the foot: the
+                    // app strip would cover a fifth of its height, and Jump
+                    // lists the instance in view first.
                 } else if compact {
+                    // No app strip: it would push the legend and the
+                    // minimap up over the app in view.
                     HStack(alignment: .bottom, spacing: 8) {
                         ConnectionLegend(model: model, startsExpanded: false, compact: true)
                             .hudRegion(model, "legend")
                             .layoutPriority(-1)
                         Minimap(model: model, size: CGSize(width: 110, height: 80))
                     }
-                    AppStrip(model: model)
-                        .hudRegion(model, "app strip")
                 } else {
-                    HStack(alignment: .bottom, spacing: 16) {
+                    HStack(alignment: .bottom, spacing: Self.rowSpacing) {
                         ConnectionLegend(model: model, startsExpanded: true)
                             .hudRegion(model, "legend")
-                        Spacer(minLength: 0)
-                        AppStrip(model: model)
-                            .hudRegion(model, "app strip")
-                        Spacer(minLength: 0)
+                        // The strip's slot yields, so the legend and the
+                        // minimap take their own widths first and the room
+                        // between them, from which the model decides the
+                        // strip, never depends on the strip.
+                        ZStack {
+                            if model.stripShown {
+                                AppStrip(model: model)
+                                    .hudRegion(model, "app strip")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .layoutPriority(-1)
                         Minimap(model: model, size: CGSize(width: 230, height: 160))
                     }
                 }
@@ -78,9 +109,9 @@ struct HUD: View {
 private struct TopBar: View {
     let model: WorldModel
     let compact: Bool
-    /// The alerts, as icons in the bar, when there is no room for their row.
+    /// The alerts, as their pill's icons in the bar, when there is no room
+    /// for them under it.
     let alertsInline: Bool
-    @Environment(\.palette) private var palette
 
     var body: some View {
         HUDGlassGroup(spacing: 8) {
@@ -98,22 +129,11 @@ private struct TopBar: View {
                     }
                 }
                 .hudRegion(model, "instances")
-                if alertsInline, !model.alerts.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(model.alerts) { alert in
-                            Button {
-                                model.open(alert)
-                            } label: {
-                                Image(systemName: AlertBar.symbol(alert.kind))
-                                    .padding(8)
-                                    .hudGlassTarget()
-                            }
-                            .buttonStyle(.plain)
-                            .hudGlass(tint: palette.severity(alert.severity).opacity(0.4), interactive: true)
-                            .accessibilityLabel(Display.message(alert.title))
-                        }
-                    }
-                    .hudRegion(model, "alerts")
+                if alertsInline {
+                    // On a phone on its side the alerts' pill is in the
+                    // bar, its icons alone, so it covers nothing the camera
+                    // frames.
+                    AlertsPill(model: model, showsCount: false, layout: .short)
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
@@ -127,7 +147,7 @@ private struct TopBar: View {
                 .hudButton()
                 .help("Show the whole world (0)")
                 Button {
-                    model.isPalettePresented = true
+                    model.openJump(alerts: false)
                 } label: {
                     if compact {
                         Label("Jump", systemImage: "magnifyingglass").labelStyle(.iconOnly)
@@ -234,11 +254,12 @@ struct SpendingBar: View {
     }
 }
 
-/// What needs looking at, most urgent first. Each opens what it is about: an
-/// app is focused, an instance or a device framed.
+/// What needs looking at, most urgent first, in the regular layout; the
+/// compact and short ones fold the alerts into a pill (`AlertsPill`). Each
+/// opens what it is about: an app is focused, an instance or a device
+/// framed.
 struct AlertBar: View {
     let model: WorldModel
-    let compact: Bool
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -275,7 +296,7 @@ struct AlertBar: View {
                 }
             }
             .fixedSize()
-            .hudRegion(model, "alerts")
+            .hudRegion(model, "alerts", layout: .regular)
         }
     }
 
@@ -303,6 +324,69 @@ struct AlertBar: View {
     }
 }
 
+/// The alerts folded into one glass button, in the compact layout under
+/// the top bar and in the short one in it: up to three alerts' icons, most
+/// urgent first, each in its severity's colour, and, where `showsCount`,
+/// how many there are. As tall as the alerts' row it replaces, so the top
+/// HUD's foot and the pages' insets do not move. It opens Jump with the
+/// alerts first (`WorldModel.openJump(alerts:)`), each one tap from there.
+/// VoiceOver reads it as one element, "3 alerts", with an action for each
+/// alert that opens it, so every alert is still one step away. Nothing is
+/// drawn where there is no alert.
+struct AlertsPill: View {
+    let model: WorldModel
+    let showsCount: Bool
+    /// The layout it is drawn in, which its region says.
+    let layout: HUDLayout
+    @Environment(\.palette) private var palette
+
+    /// How many alerts there are, in words: "1 alert", "3 alerts".
+    nonisolated static func spoken(_ count: Int) -> String {
+        count == 1 ? "1 alert" : "\(count) alerts"
+    }
+
+    /// How many alerts' icons the pill draws: the most urgent, at most
+    /// three.
+    nonisolated static let shownIcons = 3
+
+    var body: some View {
+        let alerts = model.alerts
+        if let worst = alerts.first {
+            Button {
+                model.openJump(alerts: true)
+            } label: {
+                HStack(spacing: 6) {
+                    ForEach(alerts.prefix(Self.shownIcons)) { alert in
+                        Image(systemName: AlertBar.symbol(alert.kind))
+                            .foregroundStyle(palette.severity(alert.severity))
+                    }
+                    if showsCount {
+                        Text(Self.spoken(alerts.count))
+                    }
+                }
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .hudGlassTarget()
+            }
+            .buttonStyle(.plain)
+            .hudGlass(tint: palette.severity(worst.severity).opacity(0.25), interactive: true)
+            .fixedSize()
+            .help(alerts.map { Display.message($0.title) }.joined(separator: "\n"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.spoken(alerts.count))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.openJump(alerts: true) }
+            .accessibilityActions {
+                ForEach(alerts) { alert in
+                    Button(Display.message(alert.title)) { model.open(alert) }
+                }
+            }
+            .hudRegion(model, "alerts", layout: layout)
+        }
+    }
+}
+
 private struct AlertLabelStyle: LabelStyle {
     let showsTitle: Bool
 
@@ -323,7 +407,7 @@ private struct KeyboardShortcuts: View {
 
     var body: some View {
         ZStack {
-            Button("Jump to…") { model.isPalettePresented = true }
+            Button("Jump to…") { model.openJump(alerts: false) }
                 .keyboardShortcut("k", modifiers: .command)
             Button("Back out") { model.escape() }
                 .keyboardShortcut(.escape, modifiers: [])

@@ -55,17 +55,19 @@ public struct Route: Sendable, Equatable {
 /// (`between`).
 public enum Router {
     public static func routes(world: World, index: WorldIndex, geometry: WorldGeometry) -> [String: Route] {
+        let metrics = geometry.metrics
+        let runSwitch = metrics.runSwitch, reach = metrics.runReach
         var routes: [String: Route] = [:]
         var deviceLines: [(id: String, label: String, climb: Route.Segment)] = []
         for connection in world.connections.stablySorted(by: { LinePlanner.compare($0.id, $1.id) < 0 }) {
             if let plan = geometry.plans[connection.id] {
                 let refused = connection.evidence == .denied
-                let toWall = path(plan)
+                let toWall = path(plan, metrics: metrics)
                 if plan.isEgress {
                     guard case .host(let hostID) = connection.to, let host = geometry.hosts[hostID] else { continue }
-                    let label = CGPoint(x: host.origin.x + host.size.width + 40, y: host.origin.y + host.size.height / 2)
+                    let label = CGPoint(x: host.origin.x + host.size.width + metrics.hostLabelGap, y: host.origin.y + host.size.height / 2)
                     routes[connection.id] = Route(
-                        segments: refused ? toWall : toWall + [run(plan.crossing, plan.outside)],
+                        segments: refused ? toWall : toWall + [run(plan.crossing, plan.outside, switch: runSwitch, reach: reach)],
                         end: refused ? .wall : .arrow,
                         labelPoint: label,
                         labelPlacement: .leading
@@ -76,7 +78,7 @@ public enum Router {
                     // at, runs level in through its gate and, unless it was
                     // refused there, ends just past it.
                     let climbed = CGPoint(x: geometry.corridorX, y: plan.crossing.y)
-                    let climb = run(plan.outside, climbed)
+                    let climb = run(plan.outside, climbed, switch: runSwitch, reach: reach)
                     let inside = refused ? [] : toWall.reversed().map(backward)
                     routes[connection.id] = Route(
                         segments: [climb, straight(climbed, plan.crossing)] + inside,
@@ -89,7 +91,7 @@ public enum Router {
             } else if !connection.crossesWall {
                 guard let from = connection.from.appID.flatMap({ geometry.apps[$0] }),
                       let to = connection.to.appID.flatMap({ geometry.apps[$0] }) else { continue }
-                let segment = between(from, to)
+                let segment = between(from, to, reach: reach)
                 routes[connection.id] = Route(
                     segments: [segment],
                     end: .arrow,
@@ -98,7 +100,7 @@ public enum Router {
                 )
             }
         }
-        placeDeviceLabels(deviceLines, &routes)
+        placeDeviceLabels(deviceLines, &routes, metrics: metrics)
 
         // Labels that would stand on one point, as those of lines to one
         // host do, are stacked, in a stable order.
@@ -116,10 +118,10 @@ public enum Router {
 
     /// A planned line from its start to its wall: level runs and bends, the
     /// last reaching the height it crosses at, and level for at least
-    /// `Metrics.levelRun` before the wall. For egress the start is its app;
+    /// `MapMetrics.levelRun` before the wall. For egress the start is its app;
     /// for a device's line, which has no bends, it is the line's end past
     /// the wall, and this is its way in, backwards.
-    private static func path(_ plan: WorldGeometry.LinePlan) -> [Route.Segment] {
+    private static func path(_ plan: WorldGeometry.LinePlan, metrics: MapMetrics) -> [Route.Segment] {
         var path: [Route.Segment] = []
         var p = plan.start
         for bend in plan.bends {
@@ -142,8 +144,8 @@ public enum Router {
             path.append(straight(p, wall))
         } else {
             let direction: CGFloat = plan.isEgress ? 1 : -1
-            let level = CGPoint(x: wall.x - direction * min(Metrics.levelRun, abs(wall.x - p.x) / 4), y: wall.y)
-            path.append(run(p, level))
+            let level = CGPoint(x: wall.x - direction * min(metrics.levelRun, abs(wall.x - p.x) / 4), y: wall.y)
+            path.append(run(p, level, switch: metrics.runSwitch, reach: metrics.runReach))
             path.append(straight(level, wall))
         }
         return path
@@ -151,11 +153,12 @@ public enum Router {
 
     /// A device's line's label stands at the middle of its climb across the
     /// corridor. Where another line passes under it there, judged at
-    /// `Metrics.labelScale`, it slides along its climb to the nearest place
+    /// `MapMetrics.labelScale`, it slides along its climb to the nearest place
     /// none does, or else where fewest do.
     private static func placeDeviceLabels(
         _ lines: [(id: String, label: String, climb: Route.Segment)],
-        _ routes: inout [String: Route]
+        _ routes: inout [String: Route],
+        metrics: MapMetrics
     ) {
         guard !lines.isEmpty else { return }
         let ids = routes.keys.sorted()
@@ -176,8 +179,8 @@ public enum Router {
         for line in lines {
             // The label's half width and half height in world units: an
             // estimate of its text at 11.5 points, with its chip's room.
-            let w = (CGFloat(line.label.utf16.count) * 11.5 * 0.56 + 10) / Metrics.labelScale / 2 + 20
-            let h = (11.5 + 7) / Metrics.labelScale / 2
+            let w = (CGFloat(line.label.utf16.count) * 11.5 * 0.56 + 10) / metrics.labelScale / 2 + metrics.labelPad
+            let h = (11.5 + 7) / metrics.labelScale / 2
             let spots = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].map { line.climb.point(at: $0) }
             func hidden(_ p: CGPoint) -> Int {
                 var count = 0
@@ -233,11 +236,11 @@ public enum Router {
     }
 
     /// From a to b: straight when level; otherwise a horizontal S, or a bend
-    /// where they are under 240 apart across, so close that the S's reach of
-    /// at least 120 a side would overshoot.
-    static func run(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
+    /// where they are under `runSwitch` apart across, so close that the S's
+    /// reach of at least `reach` a side would overshoot.
+    static func run(_ a: CGPoint, _ b: CGPoint, switch runSwitch: CGFloat, reach: CGFloat) -> Route.Segment {
         if abs(a.y - b.y) < 1e-6 { return straight(a, b) }
-        return abs(b.x - a.x) >= 240 ? horizontal(a, b) : bend(a, b)
+        return abs(b.x - a.x) >= runSwitch ? horizontal(a, b, reach: reach) : bend(a, b)
     }
 
     /// A straight segment.
@@ -250,9 +253,10 @@ public enum Router {
         )
     }
 
-    /// A segment that leaves and arrives horizontally.
-    static func horizontal(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
-        let reach = max(abs(b.x - a.x) * 0.5, 120)
+    /// A segment that leaves and arrives horizontally, its control points
+    /// half the way across from its ends, and at least `reach`.
+    static func horizontal(_ a: CGPoint, _ b: CGPoint, reach least: CGFloat) -> Route.Segment {
+        let reach = max(abs(b.x - a.x) * 0.5, least)
         let direction: CGFloat = b.x >= a.x ? 1 : -1
         return Route.Segment(
             start: a,
@@ -262,9 +266,10 @@ public enum Router {
         )
     }
 
-    /// A segment that leaves and arrives vertically.
-    static func vertical(_ a: CGPoint, _ b: CGPoint) -> Route.Segment {
-        let reach = max(abs(b.y - a.y) * 0.5, 120)
+    /// A segment that leaves and arrives vertically, its control points
+    /// half the way down from its ends, and at least `reach`.
+    static func vertical(_ a: CGPoint, _ b: CGPoint, reach least: CGFloat) -> Route.Segment {
+        let reach = max(abs(b.y - a.y) * 0.5, least)
         let direction: CGFloat = b.y >= a.y ? 1 : -1
         return Route.Segment(
             start: a,
@@ -274,18 +279,21 @@ public enum Router {
         )
     }
 
-    /// Between two panels, from the facing edges.
-    static func between(_ a: CGRect, _ b: CGRect) -> Route.Segment {
+    /// Between two panels, from the facing edges, with control points at
+    /// least `reach` from them.
+    static func between(_ a: CGRect, _ b: CGRect, reach: CGFloat) -> Route.Segment {
         let dx = b.midX - a.midX, dy = b.midY - a.midY
         if abs(dx) >= abs(dy) {
             return horizontal(
                 CGPoint(x: dx >= 0 ? a.maxX : a.minX, y: a.midY),
-                CGPoint(x: dx >= 0 ? b.minX : b.maxX, y: b.midY)
+                CGPoint(x: dx >= 0 ? b.minX : b.maxX, y: b.midY),
+                reach: reach
             )
         }
         return vertical(
             CGPoint(x: a.midX, y: dy >= 0 ? a.maxY : a.minY),
-            CGPoint(x: b.midX, y: dy >= 0 ? b.minY : b.maxY)
+            CGPoint(x: b.midX, y: dy >= 0 ? b.minY : b.maxY),
+            reach: reach
         )
     }
 }

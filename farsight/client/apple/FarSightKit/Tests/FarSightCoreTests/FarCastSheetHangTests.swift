@@ -14,6 +14,13 @@ struct FarCastSheetHangTests {
     /// A Mac's free area, 1440 × 900 less the HUD.
     static let free = CGRect(x: 24, y: 84, width: 1392, height: 666)
 
+    /// The wall's side inset, in world units, that the row's inset and the
+    /// hang across are worked out from: 160, the inset the band and sheet
+    /// below are drawn with (`drawn`), the map's first sizes. These tests
+    /// take the band, the sheet and the inset as given, so they keep that
+    /// number.
+    static let side: CGFloat = 160
+
     /// The header row's type size at `scale`, as the row draws it.
     static func typeSize(_ scale: CGFloat) -> CGFloat {
         min(max(96 * scale, 13), 28)
@@ -25,13 +32,19 @@ struct FarCastSheetHangTests {
         1.51 * size
     }
 
-    /// borealis's header band and its sheet, 1240 × 1588 units, on screen at
-    /// `scale`, the band's top at `top`, the sheet's left edge at `left`: the
-    /// band 2840 units wide, its right end the wall's, 160 units right of
-    /// the sheet's, as the fixture has them.
+    /// The cards' width, in world units: the reference size's panel width.
+    static let cardWidth: CGFloat = 1120
+
+    /// A header band and its sheet on screen at `scale`, the band's top at
+    /// `top`, the sheet's left edge at `left`, given by hand at the map's
+    /// first sizes, not taken from the fixture's map: the sheet 1160 × 1072
+    /// units, its cards 1120 wide and 20 a side, and 44 + 948 + 3 × 20 + 20
+    /// tall (`FarCastSheetTests.borealis`); the band 2840 × 260 units, its
+    /// right end the wall's, `side`, 160 units, right of the sheet's.
     static func drawn(_ scale: CGFloat, left: CGFloat = 100, top: CGFloat = 100) -> (band: CGRect, sheet: CGRect) {
-        let band = CGRect(x: left - 1440 * scale, y: top, width: 2840 * scale, height: 260 * scale)
-        return (band, CGRect(x: left, y: band.maxY, width: 1240 * scale, height: 1588 * scale))
+        let width = cardWidth + 2 * Sheet.inset
+        let band = CGRect(x: left - (2840 - 160 - width) * scale, y: top, width: 2840 * scale, height: 260 * scale)
+        return (band, CGRect(x: left, y: band.maxY, width: width * scale, height: 1072 * scale))
     }
 
     static func shift(_ scale: CGFloat, left: CGFloat = 100, top: CGFloat = 100, reduceMotion: Bool = false) -> Sheet.Shift {
@@ -39,19 +52,18 @@ struct FarCastSheetHangTests {
         let size = typeSize(scale)
         return Sheet.shift(
             sheet: sheet, band: band, scale: scale, typeSize: size, buttonHeight: buttonHeight(size),
-            fullWidth: 320, free: free, reduceMotion: reduceMotion
+            cardWidth: cardWidth, sideInset: side, free: free, reduceMotion: reduceMotion
         )
     }
 
     /// The scales from far out to closer than one to one.
     static let scales: [CGFloat] = (0...60).map { 0.02 * pow(100, CGFloat($0) / 60) }
 
-    @Test("it hangs 8 points under its button's foot, moves 48 points at its depth, never rises within 2 of the button, and moves from the cards' 120 points")
+    @Test("it hangs 8 points under its button's foot, moves 48 points at its depth, and never rises within 2 of the button")
     func constants() {
         #expect(Sheet.hangGap == 8)
         #expect(Sheet.depthReach == 48)
         #expect(Sheet.buttonClearance == 2)
-        #expect(Sheet.depthStart == 120)
     }
 
     @Test("the button's foot, from the header row's rule: the row the band's height or the type size and 12, ending on the band's foot, the button centred in it")
@@ -97,11 +109,11 @@ struct FarCastSheetHangTests {
     func across() {
         var lined = 0, moved = 0, far = 0
         for scale in Self.scales + [0.0625, 0.25] {
-            #expect(abs(Sheet.rowInset(scale: scale) - min(max(160 * scale, 10), 40)) < 1e-12, "\(scale)")
+            #expect(abs(Sheet.rowInset(scale: scale, side: Self.side) - min(max(160 * scale, 10), 40)) < 1e-12, "\(scale)")
             let (band, sheet) = Self.drawn(scale)
-            let across = Sheet.across(sheet: sheet, band: band, scale: scale)
+            let across = Sheet.across(sheet: sheet, band: band, scale: scale, side: Self.side)
             // Where the row ends against the sheet's right edge.
-            let end = band.maxX - Sheet.rowInset(scale: scale) - sheet.maxX
+            let end = band.maxX - Sheet.rowInset(scale: scale, side: Self.side) - sheet.maxX
             if scale <= 0.25 + 1e-12 {
                 #expect(abs(across) < 1e-9, "\(scale): \(across)")
                 if scale >= 0.0625 - 1e-12 {
@@ -115,19 +127,21 @@ struct FarCastSheetHangTests {
                 }
             } else {
                 #expect(abs(across - (160 * scale - 40)) < 1e-9, "\(scale): \(across)")
-                #expect(abs(sheet.maxX + across - (band.maxX - Sheet.rowInset(scale: scale))) < 1e-9, "\(scale)")
+                #expect(abs(sheet.maxX + across - (band.maxX - Sheet.rowInset(scale: scale, side: Self.side))) < 1e-9, "\(scale)")
                 moved += 1
             }
             // Panned anywhere, the same.
             for (left, top) in [(CGFloat(-3000), CGFloat(-800)), (2000, 4000)] {
                 let (b, s) = Self.drawn(scale, left: left, top: top)
-                #expect(abs(Sheet.across(sheet: s, band: b, scale: scale) - across) < 1e-9, "\(scale)")
+                #expect(abs(Sheet.across(sheet: s, band: b, scale: scale, side: Self.side) - across) < 1e-9, "\(scale)")
             }
             #expect(Self.shift(scale).across == across, "\(scale)")
         }
         #expect(lined > 10 && moved > 10 && far > 10, "\(lined), \(moved), \(far)")
+        // 160 × 1 − 40 at one to one; and, for the formula alone, at 2, a
+        // scale past the camera's closest.
         #expect(abs(Self.shift(1).across - 120) < 1e-9 && abs(Self.shift(2).across - 280) < 1e-9)
-        #expect(Sheet.across(sheet: CGRect(x: 0, y: 0, width: 10, height: 10), band: CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10), scale: 1) == 0)
+        #expect(Sheet.across(sheet: CGRect(x: 0, y: 0, width: 10, height: 10), band: CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10), scale: 1, side: Self.side) == 0)
     }
 
     @Test("the depth is worked out from the sheet hung both ways, across and down, and the sheet is moved by the hang and the depth")
@@ -164,24 +178,52 @@ struct FarCastSheetHangTests {
         #expect(unhung.dx < -2, "\(unhung)")
     }
 
-    @Test("the depth's ramp: none while the cards are markers, all of it once they are full, a phone's 280 points included, in proportion between")
+    @Test("the depth's ramp, by scale: none at and below the scale the cards turn glances at, an app's glance width over their width, 90 / 402 on an upright phone and 115.2 / 1440 = 0.08 in a 1440-wide window; all of it at and above the scale they turn full at, 0.4; in proportion between")
     func ramp() {
-        #expect(Sheet.depthRamp(cardWidth: 56, fullWidth: 320) == 0)
-        #expect(Sheet.depthRamp(cardWidth: 120, fullWidth: 320) == 0)
-        #expect(abs(Sheet.depthRamp(cardWidth: 220, fullWidth: 320) - 0.5) < 1e-12)
-        #expect(Sheet.depthRamp(cardWidth: 320, fullWidth: 320) == 1)
-        #expect(Sheet.depthRamp(cardWidth: 1120, fullWidth: 320) == 1)
-        #expect(Sheet.depthRamp(cardWidth: 280, fullWidth: 280) == 1)
-        #expect(abs(Sheet.depthRamp(cardWidth: 200, fullWidth: 280) - 0.5) < 1e-12)
-        #expect(Sheet.depthRamp(cardWidth: .nan, fullWidth: 320) == 0)
-        // Rising with the zoom: from scale 0.107 to 0.286 on a Mac.
+        #expect(MapLevels.full == 0.4)
+        // The cards are the screen's width, so a card's drawn width at a
+        // scale is that times the screen's width, and it turns a glance at
+        // the app's glance width (`MapLevels.glanceWidth`): max(90, 0.08 ×
+        // width) points.
+        let screens: [(width: CGFloat, start: CGFloat)] = [(402, 90.0 / 402), (1440, 0.08), (Self.cardWidth, 90 / Self.cardWidth)]
+        for (width, expected) in screens {
+            let start = MapLevels.glanceWidth(screenWidth: width) / width
+            #expect(abs(start - expected) < 1e-12, "\(width): \(start)")
+            for scale in [0, start / 2, start] {
+                #expect(Sheet.depthRamp(scale: scale, cardWidth: width) == 0, "\(width) at \(scale)")
+            }
+            for scale in [CGFloat(0.4), 0.6, 1] {
+                #expect(Sheet.depthRamp(scale: scale, cardWidth: width) == 1, "\(width) at \(scale)")
+            }
+            // Linear between: a tenth of the way more at each tenth.
+            for i in 0...10 {
+                let scale = start + (0.4 - start) * CGFloat(i) / 10
+                #expect(abs(Sheet.depthRamp(scale: scale, cardWidth: width) - CGFloat(i) / 10) < 1e-12, "\(width) at \(scale)")
+            }
+        }
+        // Under 225 points wide a card turns a glance only past 0.4, 90 /
+        // width: none under 0.4 and all of it from there.
+        #expect(Sheet.depthRamp(scale: 0.399, cardWidth: 200) == 0 && Sheet.depthRamp(scale: 0.4, cardWidth: 200) == 1)
+        // Full as a card's level counts it, within a billionth of 0.4
+        // (`PanelLevel.card`): a camera a last bit short of it gets all of
+        // it; 1e-6 short, not.
+        for width in [CGFloat(402), 1120, 1440, 200] {
+            #expect(Sheet.depthRamp(scale: CGFloat(0.4).nextDown, cardWidth: width) == 1, "\(width)")
+            #expect(Sheet.depthRamp(scale: 0.4 - 1e-6, cardWidth: width) < 1, "\(width)")
+        }
+        #expect(Sheet.depthRamp(scale: .nan, cardWidth: Self.cardWidth) == 0)
+        // Rising with the zoom.
         var last: CGFloat = -1
         for scale in Self.scales {
-            let ramp = Sheet.depthRamp(cardWidth: 1120 * scale, fullWidth: 320)
+            let ramp = Sheet.depthRamp(scale: scale, cardWidth: Self.cardWidth)
             #expect(ramp >= last, "\(scale)")
             last = ramp
         }
-        #expect(Self.shift(0.1).reach == 0 && Self.shift(0.2).reach > 0 && Self.shift(0.2).reach < 48 && Self.shift(0.3).reach == 48)
+        // The shift's reach is the ramp's share of 48: none at the glance's
+        // scale, 90 / 1120 for these cards, all of it at 0.4.
+        let start = 90 / Self.cardWidth
+        #expect(Self.shift(start).reach == 0 && Self.shift(0.4).reach == 48)
+        #expect(abs(Self.shift(0.2).reach - 48 * (0.2 - start) / (0.4 - start)) < 1e-9, "\(Self.shift(0.2).reach)")
     }
 
     @Test("at its depth: none with the hung sheet centred in the free area, within 48 across and down, up only to 2 under its button, held once out of view")
@@ -196,7 +238,7 @@ struct FarCastSheetHangTests {
             let top = 100 + (Self.free.midY - (sheet.midY + base.hang) )
             let centred = Self.shift(scale, left: left, top: top)
             #expect(abs(centred.depth.dx) < 1e-9 && abs(centred.depth.dy) < 1e-9, "\(scale): \(centred.depth)")
-            #expect(centred.offset.dy == centred.hang)
+            #expect(abs(centred.offset.dy - centred.hang) < 1e-9, "\(scale): \(centred.offset)")
             // Every pan across and down, past the travel each way.
             let travel = CGSize(width: Self.free.width / 2 + sheet.width / 2, height: Self.free.height / 2 + sheet.height / 2)
             for i in -12...12 {
@@ -219,11 +261,13 @@ struct FarCastSheetHangTests {
         }
         #expect(failures.isEmpty, "\(failures.count): \(failures.prefix(4))")
         // Where it does not hang, up is the natural gap less 2: a row 40
-        // tall, its button 30, 5 above the sheet.
+        // tall, its button 30, 5 above the sheet. At 0.4, where the cards
+        // are full, so the reach is all 48 points (`ramp`).
         let band = CGRect(x: 0, y: 100, width: 600, height: 40)
         let sheet = CGRect(x: 2000, y: 140, width: 372, height: 476)
         let shift = Sheet.shift(
-            sheet: sheet, band: band, scale: 0.3, typeSize: 20, buttonHeight: 30, fullWidth: 320, free: Self.free, reduceMotion: false
+            sheet: sheet, band: band, scale: 0.4, typeSize: 20, buttonHeight: 30, cardWidth: Self.cardWidth, sideInset: Self.side, free: Self.free,
+            reduceMotion: false
         )
         #expect(shift.hang == 0 && shift.reach == 48 && abs(shift.up - 3) < 1e-12)
         #expect(abs(shift.buttonFoot - 135) < 1e-12)

@@ -133,7 +133,7 @@ The only Phase 7 line that names AllThing is 7.3's *"AllThing chat as a built-in
 - **Connections are drawn and graded by evidence:** counted by FatLine, declared only, refused at the wall, or decided but not built. Lines that cross a wall pass through its gate, so no line suggests a path FatLine does not see.
 - **A few panels are live.** Only panels drawn large enough to use are live, a handful at a time; the rest show a last frame, marked as such.
 - **FarCast's own components are panels like any app.** Their surfaces are decision 6's native operator surfaces, not web tiles. *(Amended 2026-12-10, below.)*
-- **The HUD is Liquid Glass, the map is not.** Instances, alerts, the connection legend, the minimap, the app strip and the jump palette float over the map in glass; the map is content. visionOS has no `glassEffect`, so the HUD falls back to `glassBackgroundEffect` there.
+- **The HUD is Liquid Glass, the map is not.** Instances, alerts, the connection legend, the minimap, the app strip where there is room for it and the jump palette float over the map in glass; the map is content. visionOS has no `glassEffect`, so the HUD falls back to `glassBackgroundEffect` there.
 - **App-to-app traffic goes through FatLine** (operator decision, 2026-11-11, to be recorded in its own ADR). Until it is built, the map draws such lines only on an illustrative group, labelled "decided, not built". *(2026-11-24: recorded in [ADR 0022](0022-app-to-app-through-fatline.md), proposed 2026-11-11; nothing of it is built.)*
 
 *Amended 2026-11-12: a group is a namespace, labelled with its repository.* "One Git repository is one namespace and one group" is not what `run` does.

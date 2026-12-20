@@ -151,6 +151,42 @@ struct HUDTargetTests {
         }
         #endif
     }
+
+    @Test(
+        "on the Mac, a drag of a still frame's name tag by one pitch at 0.2 moves its app one cell, as a drag of a glance's name band does at 0.13",
+        .enabled(if: LegendFilterTests.onTheMac, "a window ordered in takes the clicks; an iOS test run has no window scene")
+    )
+    func moveHandles() throws {
+        #if os(macOS)
+        // In a 1440 × 900 window, with 1120 × 740 panels: at 0.2 an app is
+        // a still frame, drawn 224 × 148; at 0.13 a glance, drawn 145.6 ×
+        // 96.2, from 84 / 740 = 0.1135 to 0.15 (`AppLevel`). borealis's
+        // renderer has an empty cell on its right.
+        let size = FarCastMenuTests.mac
+        let id = "borealis/lab/renderer"
+        for (scale, level) in [(0.2, AppLevel.still), (0.13, .glance)] as [(CGFloat, AppLevel)] {
+            let model = try FarCastMenuTests.model(size)
+            let clicks = Clicks(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: size)
+            defer { clicks.close() }
+            let before = try #require(model.geometry.apps[id])
+            try RenderHarness.put(model, at: CGPoint(x: before.midX, y: before.midY), scale: scale)
+            clicks.settle()
+            let drawn = model.camera.screen(before, in: size)
+            try #require(AppLevel(scale: model.camera.scale, drawn: drawn.size, screenWidth: size.width) == level, "at \(scale)")
+            // The tag stands 6 points in from the frame's top left, 20 tall;
+            // the glance's band 10 points in, 20 tall: each taken on its
+            // name's dot.
+            let grab = level == .still ? CGPoint(x: drawn.minX + 17, y: drawn.minY + 16) : CGPoint(x: drawn.minX + 14, y: drawn.minY + 20)
+            let start = model.position(of: .app(id))
+            let pitch = model.metrics.pitch.width * model.camera.scale
+            try clicks.drag(from: grab, to: CGPoint(x: grab.x + pitch, y: grab.y))
+            clicks.wait { model.position(of: .app(id)) != start }
+            #expect(model.position(of: .app(id)) == start + Arrangement.Cell(col: 1, row: 0), "\(level) at \(scale)")
+            let after = try #require(model.geometry.apps[id])
+            #expect(abs(after.minX - (before.minX + model.metrics.pitch.width)) < 1e-6 && abs(after.minY - before.minY) < 1e-6, "\(level) at \(scale): \(after)")
+        }
+        #endif
+    }
 }
 
 #if os(macOS)
@@ -284,6 +320,26 @@ extension HUDTargetTests {
                 window.sendEvent(event)
                 settle(0.02)
             }
+        }
+
+        /// A left mouse down at `start`, `steps` drags along the straight
+        /// line to `end`, and a left mouse up there, in the view's points.
+        func drag(from start: CGPoint, to end: CGPoint, steps: Int = 12) throws {
+            func send(_ type: NSEvent.EventType, at point: CGPoint) throws {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: root.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: type == .leftMouseUp ? 0 : 1
+                ))
+                window.sendEvent(event)
+                settle(0.02)
+            }
+            try send(.leftMouseDown, at: start)
+            for i in 1...max(steps, 1) {
+                let t = CGFloat(i) / CGFloat(max(steps, 1))
+                try send(.leftMouseDragged, at: CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+            }
+            try send(.leftMouseUp, at: end)
         }
 
         /// The middle, in the view's points, of the one element whose label

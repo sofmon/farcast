@@ -21,11 +21,13 @@ struct CameraTests {
 
     @Test("zooming keeps the point under the pointer where it is")
     func zoomAnchor() {
+        // From 0.5 to 0.9: a zoom that stays short of one to one, the
+        // closest the camera goes, so the scale is the factor's.
         let camera = Camera(center: CGPoint(x: 500, y: 500), scale: 0.5)
         let anchor = CGPoint(x: 200, y: 700)
         let pinned = camera.world(anchor, in: viewport)
-        let zoomed = camera.zoomed(by: 2.5, keeping: anchor, in: viewport)
-        #expect(abs(zoomed.scale - 1.25) < 1e-9)
+        let zoomed = camera.zoomed(by: 1.8, keeping: anchor, in: viewport)
+        #expect(abs(zoomed.scale - 0.9) < 1e-9)
         #expect(close(zoomed.screen(pinned, in: viewport), anchor))
     }
 
@@ -35,6 +37,19 @@ struct CameraTests {
         #expect(Camera(center: .zero, scale: 0).scale == Camera.scales.lowerBound)
         #expect(Camera(center: .zero, scale: .nan).scale == Camera.scales.lowerBound)
         #expect(Camera(center: .zero, scale: 1).zoomed(by: 1000, keeping: .zero, in: viewport).scale == Camera.scales.upperBound)
+    }
+
+    @Test("nothing is drawn larger than one to one: the closest scale is 1, and a zoom past it stops there, the point under the pointer kept")
+    func oneToOne() {
+        #expect(Camera.scales.upperBound == 1)
+        #expect(Camera(center: .zero, scale: 3).scale == 1)
+        #expect(Camera(center: .zero, scale: 1).scale == 1)
+        let camera = Camera(center: CGPoint(x: 500, y: 500), scale: 0.8)
+        let anchor = CGPoint(x: 200, y: 700)
+        let pinned = camera.world(anchor, in: viewport)
+        let zoomed = camera.zoomed(by: 2, keeping: anchor, in: viewport)
+        #expect(zoomed.scale == 1)
+        #expect(close(zoomed.screen(pinned, in: viewport), anchor))
     }
 
     @Test("panning moves the world with the finger")
@@ -124,9 +139,12 @@ struct LiveBudgetTests {
         #expect(LiveBudget.live(panels(8), camera: camera, viewport: viewport).isEmpty)
     }
 
+    // Close up is from the scale a full app may be live at
+    // (`MapLevels.live`, 0.6); at 0.5, farther out, none is.
+
     @Test("close up, at most the budget, nearest the middle first")
     func closeUp() {
-        let camera = Camera(center: CGPoint(x: 1840, y: 820), scale: 0.5)
+        let camera = Camera(center: CGPoint(x: 1840, y: 820), scale: MapLevels.live)
         let live = LiveBudget.live(panels(16), camera: camera, viewport: viewport, budget: 2)
         #expect(live.count == 2)
         #expect(live.contains("app1") || live.contains("app5"))
@@ -134,9 +152,28 @@ struct LiveBudgetTests {
 
     @Test("the focused app is live before any other")
     func focusFirst() {
-        let camera = Camera(center: CGPoint(x: 1840, y: 820), scale: 0.5)
+        let camera = Camera(center: CGPoint(x: 1840, y: 820), scale: MapLevels.live)
         let live = LiveBudget.live(panels(16), camera: camera, viewport: viewport, focus: "app0", budget: 1)
         #expect(live == ["app0"])
+    }
+
+    @Test("live from scale 0.6: there the four nearest the middle, the focused one first, are live; at 0.5999 none is")
+    func fromScale() {
+        // Five 100-unit panels in a row, their middles 200 units apart from
+        // the camera's centre on: at 0.6 drawn 120 points apart, every one
+        // wholly on screen.
+        let row = Dictionary(uniqueKeysWithValues: ["a", "b", "c", "d", "e"].enumerated().map { i, id in
+            (id, CGRect(x: CGFloat(i) * 200 - 50, y: -50, width: 100, height: 100))
+        })
+        #expect(LiveBudget.standardBudget == 4 && MapLevels.liveBudget == 4 && MapLevels.live == 0.6)
+        let near = Camera(center: .zero, scale: 0.6)
+        for (id, rect) in row { #expect(CGRect(origin: .zero, size: viewport).contains(near.screen(rect, in: viewport)), "\(id)") }
+        #expect(LiveBudget.live(row, camera: near, viewport: viewport) == ["a", "b", "c", "d"])
+        // The farthest, focused, comes first; the nearest three after it.
+        #expect(LiveBudget.live(row, camera: near, viewport: viewport, focus: "e") == ["e", "a", "b", "c"])
+        let far = Camera(center: .zero, scale: 0.5999)
+        #expect(LiveBudget.live(row, camera: far, viewport: viewport).isEmpty)
+        #expect(LiveBudget.live(row, camera: far, viewport: viewport, focus: "e").isEmpty)
     }
 
     @Test("off screen is never live")

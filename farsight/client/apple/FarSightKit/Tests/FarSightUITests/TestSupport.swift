@@ -5,6 +5,14 @@ import Testing
 import FarSightCore
 import FarSightFixtures
 
+extension WorldModel {
+    /// The map's sizes a model of the fixture draws with: for a view a test
+    /// draws alone, with no model of its own.
+    static func fixtureMetrics() throws -> MapMetrics {
+        WorldModel(world: try Fixtures.world()).metrics
+    }
+}
+
 /// What a FarCast component's card says, by label.
 enum PanelFacts {
     static func of(_ model: WorldModel, _ appID: String) throws -> [String: String] {

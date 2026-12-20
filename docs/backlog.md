@@ -351,20 +351,10 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 
 ## From FarSight's cards as app panels (build and review, 2026-12-18)
 
-### B63. A card framed at one to one shows empty page under its foot
-- **What.** A card is 112 units of title bar, the 32 points a bar takes where a panel turns full, over its page's height rounded up to 20. The bar is 32 points at every zoom, so at scale 1 it takes 32 of its 112 units, and a card framed at one to one shows about 80 to 100 points of empty page under its state line (seen in a 1440 × 900 Mac window).
-- **Why it waited.** Cosmetic: it follows the approved geometry, and nothing is cut.
-- **Fix.** Decide with the operator. One way: end the page at its last note and draw the state line (B65) at the card's foot, so the space reads as a short page's margin; another: reserve less for the bar and let the page's bottom padding take the overrun where a card turns full, checking that no line is cut at 280 and 320 points.
-
-### B64. At glance level the title row's own ground covers TechnoCore's top edge
-- **What.** From about 0.107 to 0.15 the sheet's title row is taller than its 140-unit band, and below the band it draws on its own panel ground, over the top padding of TechnoCore's glance: a dark strip across the card's top edge (seen in a 1440 × 900 Mac window at the whole world).
-- **Why it waited.** Cosmetic: the card's name and lines stay whole.
-- **Fix.** At glance level, size the title row's words to the band, as marker level already keeps the row to the band; drop its own ground, and check the title row's contrast on the glass (B67).
-
 ### B65. A card's page repeats its title bar's state
 - **What.** The page ends in a state and version line, so a running card says "running" in its title bar and again at its foot.
 - **Why it waited.** Wording.
-- **Fix.** Keep the version alone at the foot, or drop the line where the title bar shows the state whole; decide with B63.
+- **Fix.** Keep the version alone at the foot, or drop the line where the title bar shows the state whole.
 
 ### B66. The menu's camera tests use the mockup's page heights
 - **What.** `FarCastMenuTests` gives borealis the mockup's page heights (220/260/180/160) and atlas made-up ones. The drawn pages measure about 14 points taller (borealis 232/274/194/176), partly because the state line is on the page, so the sheet and card cameras are tested on heights the app never draws.
@@ -379,18 +369,18 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 ### B68. No test tells the title bar's name and state priorities apart
 - **What.** `titleBarDrawn` cannot tell the name's and the state's layout priority apart: with the fixture's widest card SwiftUI already cuts the longer pill first, so a mutant that swaps them passes.
 - **Why it waited.** A missing test for behaviour that is already right.
-- **Fix.** A row at 280 points with a short pill and a long state word, asserting the name and the state whole while the role, then the pill, yield.
+- **Fix.** A row at 320 points, the narrowest a card spans (a narrow iPad split's), with a short pill and a long state word, asserting the name and the state whole while the role, then the pill, yield.
 
 ## From FarCast's menu at its depth (2026-12-18)
 
 ### B69. Whether an app under the sheet is live is read from the sheet's world frame
-- **What.** `WorldModel.liveApps` leaves out an app wholly under the open sheet's world frame. The sheet is drawn hung from its button, down and across, and at its depth: up to 48 points, the hang (about 100 up at one to one on a Mac) and the hang across (160 × scale − 40 points right, closer than a quarter scale: 120 at one to one, 280 at the closest zoom) from that frame, so an app the drawn sheet no longer covers can be left out, and one it now covers counted.
+- **What.** `WorldModel.liveApps` leaves out an app wholly under the open sheet's world frame. The sheet is drawn hung from its button, down and across, and at its depth: up to 48 points, the hang (about 124 up at one to one in a 1440 × 900 Mac window) and the hang across (the wall's side inset, 0.2u, × scale − 40 points right: 140 at one to one, the closest zoom, in that window) from that frame, so an app the drawn sheet no longer covers can be left out, and one it now covers counted.
 - **Why it waited.** No web tile runs yet: the live budget decides nothing that is drawn.
 - **Fix.** Before tiles run, read the cover on screen from the drawn ground at the camera (`WorldModel.farcastGround`), or leave out only what the world frame shrunk by the reach and the hang, both ways, still covers.
 
 ### B70. The sheet's camera chooses its scale from the world's rects
-- **What.** `sheetView` fits the header band and the sheet's world frame, then centres the header row and the sheet as drawn. Hung, they are shorter than that by twice the hang and 8 points (the band above the button's top, and the hang), so where the sheet does not fit at the scale its cards turn full, as in the smallest Mac window, it zooms out a little more than it needs. The hang across moves the sheet but not its width, so it changes nothing here.
-- **Why it waited.** Cosmetic: what is drawn is centred in the free area, but where the header row's rule lowers it to keep the row clear of the top HUD, its foot then running as far down as it must (`FarCastDepthTests`, `HUDClearanceTests`).
+- **What.** `sheetView` fits the header band and the sheet's world frame in the free area the HUD's measured pieces leave (`hudFree`), at least at 0.4, the scale the cards turn full, and at most 0.6, then centres the header row and the sheet as drawn. Hung, they are shorter than that by twice the hang and 8 points (the band above the button's top, and the hang), so where the fit falls between 0.4 and 0.6, it zooms out a little more than it needs. With the cards as drawn and the HUD laid out, of the six sizes the card cameras' tests use that is an 11-inch iPad upright alone: a fit of about 0.49 to 0.51 with the HUD laid out offscreen as an iPad lays it out, on the iOS simulator, and of 0.55 to 0.58 in a Mac window that size, 834 × 1210 (probes of 2026-12-20). An upright iPhone's fit is about 0.3, so its camera is at 0.4. The hang across moves the sheet but not its width, so it changes nothing here.
+- **Why it waited.** Cosmetic: what is drawn is centred in the free area, but where the header row's rule lowers it to keep the row clear of the top HUD, its foot then running as far down as it must (`FarCastDepthTests`, `HUDClearanceTests`, `ViewportTests`).
 - **Fix.** Choose the scale from the drawn extent, the button's top to the hung sheet's foot, solving for the scale since the hang changes with it, and hold the result inside the free area at the same tolerance.
 
 ### B71. The sheet's layer takes a viewport of its own, its shift the model's
@@ -404,7 +394,7 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Fix.** In the hand check on the iPhone simulator, tap a glance and a full card's link with the menu panned to one side, and record it in the client README.
 
 ### B73. The instance the camera is over reads the sheet's world frame
-- **What.** `WorldModel.noteCurrentInstance` counts the camera as over the open sheet where its centre is in the sheet's world frame. Zoomed in the sheet is drawn hung, up to the hang and its depth above that frame, so in the strip between the drawn foot and the world foot the camera counts as over the sheet's instance (F, the HUD's instance button and the app strip act on it) though the map there may be the next instance's. Closer than a quarter scale it is also drawn right of that frame by the hang across, up to 160 × scale − 40 points (120 at one to one), and its depth: where it hangs over the next instance, a camera under the drawn sheet's right side, past the world frame, counts as over the next instance.
+- **What.** `WorldModel.noteCurrentInstance` counts the camera as over the open sheet where its centre is in the sheet's world frame. Zoomed in the sheet is drawn hung, up to the hang and its depth above that frame, so in the strip between the drawn foot and the world foot the camera counts as over the sheet's instance (F, the HUD's instance button and the app strip act on it) though the map there may be the next instance's. Zoomed in it is also drawn right of that frame by the hang across, up to the wall's side inset, 0.2u, × scale − 40 points (140 at one to one in a 1440 × 900 window), and its depth: where it hangs over the next instance, a camera under the drawn sheet's right side, past the world frame, counts as over the next instance.
 - **Why it waited.** Only where a sheet hangs over another instance, which the fixture does not have; like B69, a world-rect read that predates the step.
 - **Fix.** Decide it from the drawn sheet at the camera: the world frame moved by `farcastShift(at: camera)`'s offset, across and down, in world units, or `farcastGround`'s path at the free area's centre.
 
@@ -413,23 +403,13 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** A missing test for behaviour that is already right.
 - **Fix.** In `FarCastDepthTests.zoomAboutTheSheet`, pinch and wheel out past the limit over the drawn sheet, away from the free area's centre; expect the camera at `reach.minScale` and the sheet's point within 0.5 of the pointer.
 
-### B75. A card's camera fits it in a free area whose top lies above the HUD's foot
-- **What.** The free area starts 84 points down on the Mac (`WorldModel.regularInsets`) and 64 on the iPhone (`compactInsets`), but the top HUD's foot (`WorldModel.topHUDFoot`) lies lower. On the Mac, in a test window like the app's, the alerts' row ends 111 points down and the illustrative label 133; the Connected view's Refresh ends about 138. On the iPhone 17 Pro, upright, the HUD stands below the Dynamic Island's 62-point safe area, and its alerts' row ends about 171 points down (the hand check's screenshot, and its simulator offscreen with that safe area, `HUDClearanceTests`). A card's camera fits a whole card, or its head 12 points under the free area's top, in that free area. So where the header row's rule keeps the card's camera (its row far above the screen, or a screen too short to lower or raise it), the card's top can stand behind the alerts' row. A review's probe found DataSphere's card's top 96 points down in a 1440 × 600 Mac window, against the alerts' foot of 111, so up to 15 points of its 32-point title bar behind the pills, and about 100 down in the smallest window, against 110.5. An app's, a group's and the world's cameras fit in the same free area. The sheet's camera does not leave its own header row there: since 2026-12-19 it lowers the row 12 points below the HUD's foot, wherever the sheet's foot then runs.
-- **Why it waited.** It is what the approved rule says for a card: where the card and its row do not fit together, frame the card as before. The insets predate the step.
-- **Fix.** Take the free area's top from the safe area and the HUD's foot (`WorldModel.topHUDFoot`), not a constant, so every camera, a card's whole and head fits among them, fits below the HUD on every platform.
-
-### B76. In the smallest Mac window a sliver of TechnoCore's header row shows at the top
-- **What.** In the smallest Mac window (667 × 460), the HUD laid out, TechnoCore's framed card keeps a camera that leaves the foot of its instance's header row, 4 to 10 points of it, at the window's top edge, in the hidden title bar's strip. Step 1 of the header row's rule (`WorldModel.clearOfTheHUD`) counts a row as clear only when it is wholly off the top, and raising it those few points would put the card's top 6 to 10 points above the HUD's foot and 12. A review's probe found the row at −32 to 10 points down (atlas) and −37.6 to 4.4 (borealis). `FarCastDepthTests.framedCards` checks that window with no HUD laid out, where the same card is raised off the top.
-- **Why it waited.** Cosmetic, and what the approved rule says.
-- **Fix.** In step 1, count a row whose foot shows by less than a few points as off the top, or allow a raise that moves the card's top by no more than the row's visible sliver; add the smallest window with the HUD laid out to `HUDClearanceTests`.
-
 ### B77. No test shows the illustrative label leaves taps and drags to the map
 - **What.** The illustrative label takes no pointer (`IllustrativeLabel`, `allowsHitTesting(false)`), so taps and drags over it are the map's. `HUDClearanceTests.illustrativeLabel` checks only that a scroll over it reaches the map, which goes through the model's region check and not through hit testing, and no click or hit test draws the screen with the label. A review's mutant without `allowsHitTesting(false)` passed every test.
 - **Why it waited.** A missing test for behaviour that is already right.
 - **Fix.** On the Mac, in a test host of `WorldScreen(model:library:marked: true)`, click and drag at the label's centre and expect the map to take them (a pan moves the camera), and an accessibility hit test there not to find the label.
 
 ### B78. The FarCast button stops short of World and Jump that stand far above it
-- **What.** The header row stops 8 points short of a HUD piece on the right whose height overlaps the row (`TerritoryLabel.visible`), and the row it checks is the header band's whole height, not the button's. Closer in the band is hundreds of points tall, so World and Jump hold the button back even where they stand far above it. Framing TechnoCore's card at 1440 × 900 puts the button at 145 to 187 points down, World and Jump at 48 to 72, and the button still stops at 1261.5, so the sheet's right edge, hung across to the band's end, stands 78.5 points past the button's trailing end. On the iPhone 17 Pro, zoomed in, the button stops in mid-screen under the HUD's buttons. The tail still meets the button's foot in both, as `FarCastDepthTests.heldAtTheHUD` checks. Unchanged since 639292d; the header row's rule brings the row onto the screen where it shows.
+- **What.** The header row stops 8 points short of a HUD piece on the right whose height overlaps the row (`TerritoryLabel.visible`), and the row it checks is the header band's whole height, not the button's. Closer in the band is hundreds of points tall, so World and Jump hold the button back even where they stand far above it. Framing TechnoCore's card in a 1440 × 900 Mac window, the HUD laid out, lowers its header row to 123 to 165 points down, 12 under the HUD's foot (the card's camera since 2026-12-20), World and Jump standing at 48 to 72, and the button still stops about 8 points short of World and Jump's left edge, at about 1260 (the build's render `card-camera-1440x900-technocore.png`, kept outside the repository), though the row it stands in is wholly below them. On the iPhone 17 Pro, zoomed in, the button stops in mid-screen under the HUD's buttons. The tail still meets the button's foot in both, as `FarCastDepthTests.heldAtTheHUD` checks. Unchanged since 639292d; the card's camera brings the row onto the screen, where it shows.
 - **Why it waited.** Cosmetic, and older than the change that shows it.
 - **Fix.** Check the HUD pieces against the button's own height in the row (the row's rule centres it: `FarCastSheet.Shift.buttonFoot` and `FarCastButton.height`), not the band's, and add a case with World and Jump above the button to `HUDClearanceTests`.
 
@@ -601,3 +581,188 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** Nothing checks that a pending entry, or the `pending.yaml` in it, belongs to the operator's account. The abandon's checks (`PendingOnly`, `OpenPendingEntryToRemove`, `LoadPendingToRemove`) refuse a symbolic link and anything but a directory or a regular file, whatever the mode (H7), and `heldEntry` and `heldEntryHere` compare with the root step 1 opened. On H7's widened `pending/`, another account can, before an abandon starts and with no timing, rename the operator's entry aside and rename in a directory of its own whose `pending.yaml` names the instance with IDs of its choosing. The abandon accepts it, prints that block, removes the planted directory and reports the install abandoned. The operator's entry stays whole at the moved path, where no farcast command acts on it until it is renamed back, and its setup stays in Google. A widened entry the operator owns whose `pending.yaml` another account replaced is the same gap: the replacement's block is printed and the entry is removed. Review round 3's probes ran both. The destructive case, a block that deletes a live instance's accounts, needs that instance's random drawn IDs, which farcast's files do not expose under this precondition: `instances/` is private and checked, and a pending entry is readable to another account only if the operator widened it by hand [inf]. Fix round 2's residual R3 lies beside it: the abandon still reads `pending.yaml`, and looks for `credentials.yaml`, by path (`LoadPendingToRemove`, `PendingCredentialsExist`). So with four exactly timed renames, another directory swapped in and back around step 2's read and again around step 5's, the printed block can come from another entry's `pending.yaml` while the held entry's keys are erased and it is removed.
 - **Why it waited.** It follows from H7's accepted default, read whatever the mode, and closing it amends H7, which is the operator's decision. The precondition is the operator's own widening of the configuration directory's chain and of `pending/`, which every other command refuses. In the planted case farcast erases and removes nothing of the operator's entry; R3 needs four renames timed to the abandon's reads.
 - **Fix.** If the operator agrees, an owner check: on unix, the file's `Stat_t` uid equal to `os.Getuid`, behind a seam for tests, with a stub elsewhere; no new import (config already imports `syscall` for its keyring lock), no cgo and no `unsafe`. It applies to the held entry's root, to the identity store opened through it, and to `pending.yaml` and `credentials.yaml`, read through the held root as they are not today; reading them through the held root also closes R3. Its refusal is `msgAbandonUnsafe` in fixed words, with nothing removed. Rows through the seam for an entry, a `pending.yaml` and an `identity/` another account owns, and a control row the operator owns.
+
+## From apps the size of the screen (2026-12-19)
+
+The build that made every app's panel the size of the screen, and FarCast's cards its width (`farsight/client/apple/README.md`, *On the map*), its reviews and the spec's items left out of it. Paths are under `farsight/client/apple/FarSightKit` unless named otherwise. The renders named were drawn outside the repository.
+
+### B109. The line planner still fails a few random drags
+- **What.** Over 2000 random drags (1020 kept drops) at five window sizes, the planner fails 5 arrangements, in three kinds: a line that could keep clear of a border only by crossing to its far side, where three lines share a street that a frame's border crosses (a band's boxes are one interval each, with no "either side of this border"); an outer box cut short by a repo's header beside the bend's start, so forge's two lines and api's share 63 units across shop's foot and the middle one runs on it, at 1440 × 900; and two lines of one app that climb to one height and share an intermediate run, which the planner never spaces, so they merge and split and count as a crossing, at 834 × 1210 only. The suite's 600 tries find none of them.
+- **Why it waited.** No local rule fixes them, and the standard arrangement and every layout the reviews named route cleanly at every size.
+- **Fix.** A per-line side choice when spacing a band, outer boxes that ignore obstacles the bend crosses anyway, and spacing of intermediate runs; then 2000 tries in the suite.
+
+### B110. Lines in a gap bundle read as on a frame border
+- **What.** Lines spaced at least `gapClearance` (0.01u) off a frame's border are drawn less than 2 points from it at instance views, and their casings cover the dashed border: the street bundle under photos reads as running on shop's top border at every size; at 874 × 402 and 667 × 460 four lines lie in about 4 points, the solid lines hidden under the dotted and dashed; and on an upright iPhone notes's line is knocked out for about 15 points where it bends into the street under shop's "illustrative" header chip, which overflows its band (the renders of 2026-12-20, `size-*-atlas.png`, `size-*-street.png`).
+- **Why it waited.** The look, for the operator: no line crosses a panel, and each line is still told apart at closer scales.
+- **Fix.** A spacing floor in points for a gap's bundle, or thinner strokes inside a gap; and keep the header chip inside its band where it is drawn under 11 points.
+
+### B111. Host names are cut mid-glyph at the world's view
+- **What.** A host's card draws its name at a 9-point floor, clipped to the card's shape, with no ellipsis, so at the world's view in a 1120 × 740 window and on an 11-inch iPad upright (834 × 1210) it reads "tracker.example.", "maps.example.te", "wiki-sync.examp". On an upright iPhone, on a phone on its side (874 × 402) and in the Mac's smallest window (667 × 460), host and device cards draw no text at all at the world's view, and no line's label is drawn there either (the renders of 2026-12-20, `size-402x874-world.png`, `size-874x402-world.png` and `size-667x460-world.png`); on the upright iPhone the IN and OUT gate labels are also cut at the screen's edges. Older than the build. Holding the gates' labels whole by fitting the world's view out for them was built on 2026-12-20 and reverted the same day: on an upright iPhone 17 Pro it halved the first view, from 0.096 to 0.048, the zoom-out limit, so app names vanished, borealis's chip read "b" and the hosts and devices still drew no text; the iPhone 393 × 852 went from 0.0953 to 0.0476, the smallest Mac window from 0.0553 to 0.0497, and an iPad's narrowest split from 0.088 to 0.0578, where no gate's label is drawn at all (the build's renders `size-402x874-world.png` before and after, kept outside the repository).
+- **Why it waited.** Cosmetic; the world's fit keeps the lines' label chips beside the hosts on screen (`ViewportTests.worldViewHoldsItsLabels`), and fitting it out for the gates' labels too costs the phone's whole first view.
+- **Fix.** A tail ellipsis, or the host's name shortened, where the card is narrower than its text; on phones, a host's or device's name drawn where its card is too small for it, or none. For the gates' labels, one of: the labels clamped on screen as host chips are, or "IN" and "OUT" alone where the whole label does not fit. Either is a visual change, so a mockup goes to the operator first.
+
+### B112. Line labels lie over pages and glances
+- **What.** The "via FatLine · decided, not built" chips of shop's app-to-app lines stand on their lines, over web's, api's and worker's pages and glance lines, at the world's and instances' views on every size (the renders of 2026-12-20). They no longer overlap each other.
+- **Why it waited.** Cosmetic: the chips stay whole and readable, and say what the line is.
+- **Fix.** Slide a line's chip along its line into the cell gap where one is in reach, or hide app-to-app labels below a scale where they would cover a page.
+
+### B113. Some test scenes were chosen by sweeping the output
+- **What.** `NameKnockoutTests.endBelowAMarkersName` searches a thousandth at a time for the first scale where the line's tip lies in photos's name, then asserts it; `endsOnTheMap`'s `windowSmall` scale, 0.033, was swept until the test's crowded set held, which it does only from 0.0315 to 0.034; and `gateLabelsOverTheGround`'s premise was widened from 1.28 to 1.6 times the gate labels' threshold, the camera now at 1.52 times, where fixed-size labels cover less world than just over it. `WallpaperTests`' gate band screen, 700 × 1100, was also chosen by sweeping. The rules asserted are unchanged.
+- **Why it waited.** A test gap: each scene still checks its rule, but a change in text layout on one platform could move a swept edge.
+- **Fix.** Report each chosen scale and require it a stated margin inside its band; in `gateLabelsOverTheGround`, also pinch to 1.05 times the threshold and run the same checks there.
+
+### B114. A stored arrangement with a huge cell traps at launch
+- **What.** `ArrangementStore.load` decodes cells with no range check, and `Arrangement.Cell`'s `+` traps on overflow, so a stored origin near `Int.max` traps in `completed(for:from:)` on every launch, which Reset cannot reach.
+- **Why it waited.** Only a hand-edited or corrupt defaults entry reaches it; no FarCast instance persists until FarSight is finished.
+- **Fix.** Fall back to the standard arrangement for any column or row beyond ±1,000,000 on load, as drags are bounded.
+
+### B115. The slot tests run at the reference size only
+- **What.** `SlotTests`' fixture, three-instance and short-band cases run only at `.reference`; on 874 × 402 the IN band is about 530 units, where another branch of `slots(_:top:foot:metrics:)` may run.
+- **Why it waited.** A missing test for behaviour the renders show right at every size.
+- **Fix.** Run the slot assertions, derived from the metrics, for each of `Layout.viewports`, or add a slot rule over `Layout.all`.
+
+### B116. Routes can differ between a phone's orientations
+- **What.** `MapMetrics.labelScale` depends on the panel's shape (0.198 upright on an iPhone 17 Pro, 0.230 on its side), and the planner's name estimate divides by it, so turning the phone can move a line, api's from the strip under shop to the street between the rows, with the cells unchanged.
+- **Why it waited.** Both orientations route cleanly; it is a difference, not a defect.
+- **Fix.** Decide whether routes should be the same in both orientations; if so, take the estimate from a shape-free scale.
+
+### B117. Two planner steps have no test that fails without them
+- **What.** Reverting the wide column (the `column` filter to `$0.maxX > o.x`) and removing the snap of a level line's exit to its crossing each leave every planner test passing.
+- **Why it waited.** Missing tests; whether the wide column is still needed is open.
+- **Fix.** Find layouts that fail without each (a larger sample, or a rect layout) and add them as fault scenarios, or remove the step.
+
+### B118. No test drags an app whose repo does not start at cell (0, 0)
+- **What.** The app drags tested are photos and wiki, whose offsets equal their cells; a `beginMove` that took the grab corner from the app's offset instead of its cell passes every drag test.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** Drag api or worker in shop (origin (0, 1)) one pitch right and expect the next cell.
+
+### B119. A tap on bare ground or a repo's header is not held by the tap guard
+- **What.** The 450-ms guard holds taps on apps, cards and FarCast buttons; a double click's second tap on bare ground clears the focus mid-flight, so the app lands at one to one not active, with its title bar, and one on the next row's header sends the camera to that repo.
+- **Why it waited.** The prototype guards every map hit; this is a second tap's edge case.
+- **Fix.** Route the ground's and the header's taps through `mapTapActs()`, as `tapApp` does.
+
+### B120. The generated-world Esc test skips repos a new HUD re-framed
+- **What.** `escapingClimbsAfterTheLevelMoved` asserts the camera rests at the repo's new view after a HUD change, then skips the climb, so an Esc fault after a re-frame in a generated world goes unseen.
+- **Why it waited.** A test gap; the fixed 4K cases cover Esc after a HUD change.
+- **Fix.** Start the climb from the re-framed view and run it.
+
+### B121. The page insets are tested only with equal sides
+- **What.** Every page-insets test uses equal side insets (0/0 or 62/62), so swapping leading and trailing in `notePageInsets` passes.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** Unequal sides, 10 and 12, in `pageInsetsRules`.
+
+### B122. A page's caption overlaps its blocks; a line's cap shows on the active page
+- **What.** The placeholder caption, at the content box's bottom-leading corner, overlaps list rows and a sidebar on some pages; and a line's starting cap shows at the screen's right edge over the active app's page at one to one (the renders of 2026-12-20, `size-*-active.png`).
+- **Why it waited.** Cosmetic, and the page is a placeholder until tiles exist.
+- **Fix.** Put the caption under the last block or drop it at the active level; clip line starts under the active app's panel.
+
+### B124. The minimap's walls and dots are drawn in order by code no test covers
+- **What.** `Minimap.marks` returns the apps', hosts' and devices' marks in the world's order and is tested; the canvas's walls and FarCast dots loop over `world.instances` in the view, untested.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** Fold the walls and dots into `marks` and assert their order in `minimapMarks`.
+
+### B125. `tooShort`'s premise holds on the Mac alone
+- **What.** `HUDClearanceTests.tooShort` asserts that the screen is too short for the card and its header row only on the Mac; on iOS the offscreen HUD's foot is 93, the premise fails, and the iOS run tests an ordinary framing.
+- **Why it waited.** A premise gated by platform, not a loosened rule.
+- **Fix.** Choose the height per platform from the measured foot so the premise holds, and assert it on both runs.
+
+### B126. A name never goes under a marker in a one-row repo
+- **What.** A marker's own repo's frame border, 0.06u under its foot, blocks its name from going under it, so in every repo of one row, all of the fixture's, names go inside; on an upright phone between 0.1531 and 0.1592 names go inside where the approved prototype put them under. The room is measured across the panel's width only, though a name under may be wider than its marker.
+- **Why it waited.** A stricter reading of the prototype's rule, for the operator to confirm.
+- **Fix.** Decide with the operator; measure the room across the name's own width.
+
+### B127. No test re-frames a card the camera has left
+- **What.** A tap on the card the camera rests framed at does nothing; on a card framed before and then panned off it frames it again. Deleting the "rests" half of `tapCard`'s rule passes every test.
+- **Why it waited.** A missing test for behaviour that is already right.
+- **Fix.** In `tappingCards`, frame TechnoCore, pan off without a named flight, wait past the guard and tap it: framed again.
+
+### B128. No test sends the cards' and the context menu's taps through the views
+- **What.** The marker's and glance's taps on the sheet go through `tapCard` and its guard, and the FarCast button's context menu "Open" calls the unguarded toggle; rewiring the card taps to `frameCard`, or the menu item, passes every test (the button's own click and VoiceOver press are tested, `buttonGuardIsThePointers`).
+- **Why it waited.** Missing tests for behaviour that is already right.
+- **Fix.** Mac click tests that double-click a glance and a marker on the open sheet, and choose the context menu's "Open".
+
+### B129. A large world's rebuild is slow in a debug build
+- **What.** A viewport change rebuilds the geometry, routes and rooms at once: about 2 ms a change on the fixture in a debug build and 0.2 in release, but with atlas copied ten times (11 instances, 147 lines) about 29 ms in debug (geometry 9, routes 14, rooms 6) and 2 in release.
+- **Why it waited.** Release builds stay inside a frame, and no instance has that many lines yet.
+- **Fix.** During a live resize, draw the last plan mapped onto the new geometry and plan again after 300 ms of quiet, as the cards' heights wait; skip the climb pass's second trace for instances with fewer than two egress lines.
+
+### B130. A live read does not frame a resting app again
+- **What.** `update(world:)` keeps the camera where it is, but for bringing it inside the bounds, so where a read moves an active app, it no longer fills the screen.
+- **Why it waited.** Esc's tests rely on a still camera after a view moves, and no live read moves an app in place yet.
+- **Fix.** Frame a resting level again after a read, as a resize does, and check Esc's tests against it.
+
+### B131. The instance's header chip's type is not held to its band
+- **What.** The approved prototype holds the instance chip's type to its band's height; the build keeps the chip's own type ladder.
+- **Why it waited.** Not built: the chip fits its band by saying less (`TerritoryLabel.variants`).
+- **Fix.** Decide with the operator; if wanted, clamp the chip's type to a share of the band.
+
+### B132. The Mac's minimum window and the HUD's layout by points
+- **What.** `WorldScreen.minimumWindow`, 667 × 460, was chosen for 1120 × 740 panels; with an active app filling the window, the HUD leaves about 122 of its 460 points clear. macOS has no size classes: the HUD's layout there is regular at every size.
+- **Why it waited.** Open for the operator, as the spec says.
+- **Fix.** Decide the least window, and whether a narrow or short Mac window takes the compact or short layout by points.
+
+### B133. The minimap's box does not take the screen's aspect
+- **What.** The minimap is a fixed box, 230 × 160 (110 × 80 in the compact layout), each padded 10 points, whatever the screen's aspect.
+- **Why it waited.** Out of the build's scope.
+- **Fix.** Size the box to the world's aspect within its region.
+
+### B134. What waits for a web view
+- **What.** Left out until tiles run a web view (ADR 0021's probes first):
+  - `WKWebView.obscuredContentInsets`, for which the page insets stand in;
+  - who owns a gesture over a full-screen web page, and a back control there;
+  - the probe of a web view drawn scaled below one to one;
+  - one live web view per app across windows;
+  - a page layout ceiling of about 1600 points, with `pageZoom` above it;
+  - VoiceOver for live tiles.
+- **Why it waited.** No web view exists in FarSightKit.
+- **Fix.** Each with the tile-ingress ADR and the web view's probes.
+
+### B135. A tile would learn the window's size
+- **What.** Once tiles run, an app's page is laid out at the window's size, so each application learns the operator's screen or window size and every resize and rotation: a behavioural signal leaving the client for the instance.
+- **Why it waited.** No tile runs yet.
+- **Fix.** Name it where FarCast says what a tile can see, as AGENTS.md's privacy principle asks of anything that gives a party visibility into the operator's behaviour, or round the size a tile is told.
+
+### B136. Dynamic Type in FarCast's cards
+- **What.** A card's text has fixed sizes; it does not follow Dynamic Type.
+- **Why it waited.** Out of the build's scope; a card's height is measured from its laid-out content, so larger text would only make it taller.
+- **Fix.** Scale the card's type with the content size category, and re-measure on a change of it.
+
+### B137. The HUD loses VoiceOver's hit test where the sheet lies under it
+- **What.** SwiftUI answers an accessibility hit test with the first element in reading order whose frame holds the point, and FarCast's open sheet is read before the HUD, so wherever the sheet's ground lies under a piece of the HUD, a hit test there finds the sheet or one of its cards: on the Mac the minimap with TechnoCore's card framed; the alerts, World and Jump once the operator pans the sheet under them; and, with a later card framed, the alerts over the card above it. `HitTestTests.hudOverTheSheet` pins two of these as they stand, on the Mac: the minimap with TechnoCore's card framed, and the alerts with DataSphere's card framed; no test pins the alerts, World and Jump once the operator pans the sheet under them. With TechnoCore framed, the card's camera lowers the header row below the HUD's foot, so the alerts lie above the sheet and are found. On an iPhone, with a later card framed, the card above lies under the alerts' pill and the instance chips, and no iOS test run can host the tree, so it is untested there.
+- **Why it waited.** The drawing is right; the reading order decides.
+- **Fix.** Read the HUD before the map in the accessibility order, or cut the sheet's accessibility shape by the HUD's regions; check with VoiceOver on the Mac and the iPhone.
+
+### B138. A quiet size change can draw one frame with the cards' old heights
+- **What.** A quiet size change measures the open sheet's cards at the end of its main-actor turn, in a task (`WorldModel.noteViewportCards`). `viewportChanged` and the safe area's setter are called from SwiftUI's `onChange` and `onGeometryChange` actions, inside the view update, so the task can run after a frame is committed. Where the safe area does not change and so does not measure (an iPad turned, a split view's change, a Mac resize after a quiet size), one frame can draw the cards at the new width with their old heights, a framed card or the sheet framed for them, before the measure frames it again. And one measure a card per rotation holds only where the viewport's `onChange` comes before the safe area's `onGeometryChange` (`WorldScreen.swift` against `Map/WorldViewport.swift`); the other way round each card is measured twice, with the same end.
+- **Why it waited.** Reasoned from the scheduling, not seen on a device; the state that settles is right.
+- **Fix.** A hand check on the iPad simulator, turning it with a card framed and watching for a one-frame jump; have the safe area's setter schedule the same end-of-turn measure as a quiet size change instead of measuring at once.
+
+### B139. One flight is read by two clocks
+- **What.** `WorldModel.drawnCamera()` reads a flight's progress from `now` and the flight's `begun`, while `fly(to:)`'s starting camera, `land()`, `beginMove`, `move` and `zoomStep` read `camera(at: Date())` from the flight's `start`. In the app the two agree to within a frame; in a test that drives `now`, a resize mid-flight anchors at the driven progress while a drag or a landing stops the same flight at its wall-clock progress.
+- **Why it waited.** Only tests that drive the clock see the difference.
+- **Fix.** Route the `camera(at: Date())` callers through `drawnCamera()` and drop `Flight.start`.
+
+### B140. The hung sheet cuts a repo's header on a phone on its side
+- **What.** At the sheet's view on an iPhone 17 Pro on its side, the hung sheet's top edge crosses dev's header band and cuts "dev  github.com/example/forge" through the middle of its letters, just above "FarCast in atlas" (the render of 2026-12-20, `size-874x402-sheet.png`); at the other sizes the name stands whole above the sheet or wholly under it.
+- **Why it waited.** Cosmetic: the sheet is drawn over the map, as designed.
+- **Fix.** Knock out or fade a repo's header that falls under the sheet's frame and a few points round it, as names knock out lines, or let the title row's ground cover the whole header band it overlaps.
+
+### B141. Jump's field autocorrects on iOS
+- **What.** Typing "DataSphere" into Jump's field and pressing Return turned it into "The" on the iPhone 17 Pro simulator (hand check, 2026-12-20), so Return found nothing. HEAD's field does the same; this build did not cause it. The field (`Sources/FarSightUI/HUD/JumpPalette.swift`) leaves autocorrection and autocapitalisation as the system sets them.
+- **Why it waited.** Found by the hand check after the build; older than it.
+- **Fix.** Turn autocorrection and autocapitalisation off on the field.
+
+### B142. Jump's rows get a sliver of room on a phone on its side with the keyboard up
+- **What.** On an iPhone on its side, with the keyboard up, Jump's rows get only a sliver of room between the field and the keyboard, about 12 points (hand check, 2026-12-20). The rows' scrolling, added in this build so that none is cut on a phone on its side (`JumpPalette`, whole where they fit, else scrolled), holds only with the keyboard down.
+- **Why it waited.** A layout change on a short screen, which needs the operator's eye.
+- **Fix.** On a short screen, give the rows the room above the keyboard (the field higher, or the rows above it); this needs a mockup for the operator first.
+
+### B143. Two lines from one app can share a long level run at rare sizes
+- **What.** The line planner spaces a band's lines a line spread apart only in their last street and at the app's exits (`Sources/FarSightCore/Map/LinePlanner.swift`). A height a line levels out at on its way to the wall is not spaced, so two lines from one panel can climb to the same height and share a long level run, drawn as one line: B109's third kind, which the build's last review, of 2026-12-20, found at sizes the suite does not use. In the arrangement "random 354" (dev one cell right; atlas/dev/forge −3, 2; borealis/lab/wiki −3, 1; atlas/dev/forge −3, −1; atlas/shop/web −2, 0), on an iPad Pro 13-inch upright, a map of 1032 × 1376, forge's lines to git ("7 ok") and to tracker ("2 denied") run within a point of each other for about 2120 points, two screen widths, before they part at the wall, and `Rules.crossingPairs` counts them as crossing. The review's sweep of 120 sizes and 365 arrangements found two such layouts in 43,800, both at 320 × 1440: "random 354", the same two lines, and "random 508", photos's lines to maps and cdn. The tests' five sizes show none. This build reproduced the three layouts named, not the sweep.
+- **Why it waited.** Rare, and no line crosses a panel; the standard arrangement and every layout the reviews named route cleanly at the tests' sizes.
+- **Fix.** Space a level run on the way as a band's last street is spaced: the lines of one app or one band that level out at one height on their way to the wall get heights a line spread apart, in the order they leave the app. Then add 1032 × 1376 to `Layout.viewports`, or this arrangement at that size to `Layout.faultScenarios`; fix B144 first, since a new size can trip it.
+
+### B144. A border test compares two frames' feet exactly
+- **What.** `WallLineTests.borders` (`Tests/FarSightCoreTests/MapTests.swift`) expects home's and dev's frames' feet in the standard arrangement to be equal, with `==`. home's frame holds two panels and dev's one, and their feet can differ in the last bits: with 1133 × 744, an iPad mini on its side, home's foot is 2.3e-13 points above dev's, so the expectation would fail there with nothing wrong on the map (the build's last review, of 2026-12-20; reproduced by the build). None of the tests' five sizes trips it, but adding sizes for B143 can.
+- **Why it waited.** A test's fault, not the map's, and no size in the suite shows it.
+- **Fix.** Compare within a tolerance, for example `abs(home.maxY - dev.maxY) < 1e-9`, before adding sizes for B143.

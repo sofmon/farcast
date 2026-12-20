@@ -77,7 +77,8 @@ struct RenderHarness {
         }
 
         // Each card at marker, glance and full: the open sheet drawn alone
-        // at 0.05, 0.15 and 0.3; and each world's header row and what its
+        // at 0.05, 0.15 and 0.4, the scale cards turn full at
+        // (`MapLevels.full`); and each world's header row and what its
         // disclosure opens.
         let cards: [(String, World)] = [
             ("healthy", healthy), ("reader-missing", readerMissing), ("floor", floor), ("sealed-replica", sealed), ("tunnel-down", tunnelDown),
@@ -85,7 +86,7 @@ struct RenderHarness {
         for (name, world) in cards {
             let model = Self.model(world)
             model.toggleFarCast(try #require(world.instances.first).id)
-            for (level, scale) in [("marker", 0.05), ("glance", 0.15), ("full", 0.3)] as [(String, CGFloat)] {
+            for (level, scale) in [("marker", 0.05), ("glance", 0.15), ("full", MapLevels.full)] as [(String, CGFloat)] {
                 try Self.write(try Self.sheet(model, scale: scale), to: out, "\(name)-cards-\(level).png")
             }
         }
@@ -98,19 +99,21 @@ struct RenderHarness {
             }
         }
 
-        // The least a card is drawn full anywhere: a phone on its side.
+        // The farthest out a card is drawn full, on a phone on its side: the
+        // scale cards turn full at (`MapLevels.full`).
         for (name, world) in [("reader-missing", readerMissing), ("floor", floor)] {
             let phone = WorldModel(world: world, store: nil)
             phone.layoutChanged(compact: true, short: true)
             phone.viewportChanged(to: CGSize(width: 667, height: 375))
             phone.toggleFarCast(try #require(world.instances.first).id)
-            try Self.write(try Self.sheet(phone, scale: phone.fullPanelWidth / Metrics.panel.width), to: out, "\(name)-cards-phone.png")
+            try Self.write(try Self.sheet(phone, scale: MapLevels.full), to: out, "\(name)-cards-phone.png")
         }
 
-        // A full card as a Mac framing it draws it, at a scale of 1, its
-        // page at one to one; and where a card turns full at its narrowest,
-        // a phone on its side: at the floor, TechnoCore, the tallest page,
-        // and the fixture's borealis DataSphere, sealed, with its banner.
+        // A full card at a scale of 1, its content at one to one, at each
+        // width a card spans here: an upright iPhone 17 Pro's, the same
+        // phone on its side within its island's 62 points a side, and a Mac
+        // window's; at the floor, TechnoCore, the tallest page, and the
+        // fixture's borealis DataSphere, sealed, with its banner.
         let fixtureModel = Self.model(fixture)
         let floorModel = Self.model(floor)
         let pages: [(String, WorldModel, String, SystemRole)] = [
@@ -121,21 +124,22 @@ struct RenderHarness {
             let id = try #require(component.appID)
             let app = try #require(model.index.apps[id])
             let summary = SystemSummary(app: app, model: model)
-            let height = FarCastSheet.cardHeight(reference: FarCastCard.referenceHeight(app: app, model: model, palette: .standard))
-            for scale in [1, WorldModel.leastFullPanelWidth / Metrics.panel.width] as [CGFloat] {
-                let size = CGSize(width: Metrics.panel.width * scale, height: height * scale)
+            for (width, sides) in FarCastCardTests.widths {
+                let height = FarCastCard.height(app: app, model: model, palette: .standard, width: width, sides: sides)
+                let size = CGSize(width: width, height: height)
                 try Self.write(
-                    FarCastCardFull(summary: summary, component: component, size: size, scale: scale)
+                    FarCastCardFull(summary: summary, component: component, size: size, scale: 1, width: width, sides: sides)
                         .background(Palette.standard.panelBar).padding(12).background(Palette.standard.ground),
-                    to: out, "\(name)-card-\(scale == 1 ? "1" : "least").png"
+                    to: out, "\(name)-card-\(Int(width)).png"
                 )
             }
         }
 
         // The sheet on the map: the fixture, atlas's menu open. At 0.05 in
         // the smallest Mac window, where the camera reaches it; at 0.149,
-        // the operator's scale, and 0.3, full, in the standard window.
-        for (scale, window) in [(0.05, WorldScreen.minimumWindow), (0.149, Self.viewport), (0.3, Self.viewport)] as [(CGFloat, CGSize)] {
+        // the operator's scale, and 0.4, full (`MapLevels.full`), in the
+        // standard window.
+        for (scale, window) in [(0.05, WorldScreen.minimumWindow), (0.149, Self.viewport), (MapLevels.full, Self.viewport)] as [(CGFloat, CGSize)] {
             let model = Self.model(fixture)
             model.viewportChanged(to: window)
             model.toggleFarCast("atlas")
@@ -204,6 +208,171 @@ struct RenderHarness {
         )
     }
 
+    /// The viewports the world in cells is drawn for, each in a window its
+    /// own size, with the HUD layout it would have: an upright iPhone, one
+    /// on its side, a Mac window, and the reference size.
+    static let cellWindows: [(size: CGSize, compact: Bool, short: Bool)] = [
+        (CGSize(width: 402, height: 874), true, false), (CGSize(width: 874, height: 402), false, true),
+        (CGSize(width: 1440, height: 900), false, false), (CGSize(width: 1120, height: 740), false, false),
+    ]
+
+    @Test("the world in cells, laid out for an upright and a turned iPhone, a Mac window and the reference size, each in a window its size: the world, atlas, borealis, the street under photos closer, and dev a cell right, drawn to PNGs", .enabled(if: RenderHarness.directory != nil))
+    func cells() async throws {
+        let out = URL(fileURLWithPath: try #require(Self.directory))
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let library = WallpaperLibrary(seed: 1, allowsFolders: false, hold: .zero)
+        library.start()
+        await library.settled()
+        defer { library.stop() }
+        let world = try Fixtures.world()
+        var devRight = Arrangement.standard(for: world)
+        devRight.groupOrigins["atlas/dev"] = Arrangement.Cell(col: 3, row: 0)
+        for window in Self.cellWindows {
+            let name = "\(Int(window.size.width))x\(Int(window.size.height))"
+            for (layout, arrangement) in [("standard", Arrangement.standard(for: world)), ("dev-right", devRight)] {
+                let suite = "farsight.tests.\(UUID().uuidString)"
+                let defaults = try #require(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                let store = ArrangementStore(defaults: defaults)
+                store.save(arrangement)
+                let model = WorldModel(world: world, store: store)
+                try #require(model.arrangement == arrangement, "\(layout)")
+                model.layoutChanged(compact: window.compact, short: window.short)
+                model.viewportChanged(to: window.size)
+                if layout == "standard" {
+                    model.show(.world)
+                    try Self.write(Self.map(model, library), to: out, "cells-\(name)-world.png")
+                    model.show(.instance("atlas"))
+                    try Self.write(Self.map(model, library), to: out, "cells-\(name)-atlas.png")
+                    model.show(.instance("borealis"))
+                    try Self.write(Self.map(model, library), to: out, "cells-\(name)-borealis.png")
+                    // The street between atlas's rows, under photos, where
+                    // the lines from home and api run.
+                    let photos = try #require(model.geometry.apps["atlas/home/photos"])
+                    let shop = try #require(model.geometry.groups["atlas/shop"]).frame
+                    try Self.put(model, at: CGPoint(x: photos.maxX, y: (photos.maxY + shop.minY) / 2), scale: 0.35)
+                    try Self.write(Self.map(model, library), to: out, "cells-\(name)-street.png")
+                } else {
+                    model.show(.instance("atlas"))
+                    try Self.write(Self.map(model, library), to: out, "cells-\(name)-dev-right.png")
+                }
+            }
+        }
+    }
+
+    /// The windows the world at each size is drawn for, with the HUD layout
+    /// and the safe area each has: an upright iPhone 17 Pro, the same on its
+    /// side, an iPad upright and a Mac window.
+    static let sizeWindows: [(size: CGSize, compact: Bool, short: Bool, safeArea: EdgeInsets)] = [
+        (CGSize(width: 402, height: 874), true, false, HUDClearanceTests.iPhone17ProSafeArea),
+        (CGSize(width: 874, height: 402), true, true, HUDClearanceTests.iPhone17ProSideSafeArea),
+        (CGSize(width: 834, height: 1210), false, false, EdgeInsets()),
+        (CGSize(width: 1440, height: 900), false, false, EdgeInsets()),
+        (WorldScreen.minimumWindow, false, false, EdgeInsets()),
+        (MapMetrics.reference.panel, false, false, EdgeInsets()),
+    ]
+
+    @Test("the world at each size, the map laid out at the window's size: the world, atlas, borealis and dev framed, the street under photos closer, an app active, a card framed and the sheet open, on an upright and a turned iPhone, an iPad, a Mac window, the Mac's smallest window and one of the reference size, drawn to PNGs", .enabled(if: RenderHarness.directory != nil))
+    func sizes() async throws {
+        let out = URL(fileURLWithPath: try #require(Self.directory))
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let library = WallpaperLibrary(seed: 1, allowsFolders: false, hold: .zero)
+        library.start()
+        await library.settled()
+        defer { library.stop() }
+        let world = try Fixtures.world()
+        for window in Self.sizeWindows {
+            let name = "size-\(Int(window.size.width))x\(Int(window.size.height))"
+            let model = WorldModel(world: world, store: nil)
+            model.layoutChanged(compact: window.compact, short: window.short)
+            model.safeArea = window.safeArea
+            model.viewportChanged(to: window.size)
+            try #require(model.metrics == MapMetrics(viewport: window.size))
+            model.show(.world)
+            try Self.write(Self.map(model, library), to: out, "\(name)-world.png")
+            for (target, view) in [(WorldModel.Target.instance("atlas"), "atlas"), (.instance("borealis"), "borealis"), (.group("atlas/dev"), "dev")] {
+                model.show(target)
+                try Self.write(Self.map(model, library), to: out, "\(name)-\(view).png")
+            }
+            // The street between atlas's rows, under photos.
+            let photos = try #require(model.geometry.apps["atlas/home/photos"])
+            let shop = try #require(model.geometry.groups["atlas/shop"]).frame
+            try Self.put(model, at: CGPoint(x: photos.maxX, y: (photos.maxY + shop.minY) / 2), scale: 0.35)
+            try Self.write(Self.map(model, library), to: out, "\(name)-street.png")
+            // notes active, at one to one.
+            model.focus = "atlas/home/notes"
+            model.show(.app("atlas/home/notes"))
+            try Self.write(Self.map(model, library), to: out, "\(name)-active.png")
+            model.focus = nil
+            // atlas's sheet, its cards measured as they are drawn:
+            // TechnoCore's card framed, then the sheet's own view.
+            model.show(.instance("atlas"))
+            model.toggleFarCast("atlas")
+            model.show(.card("atlas/farcast-system/technocore"))
+            try Self.write(Self.map(model, library), to: out, "\(name)-card.png")
+            model.show(.farcast("atlas"))
+            try Self.write(Self.map(model, library), to: out, "\(name)-sheet.png")
+        }
+    }
+
+    @Test("TechnoCore's and DataSphere's cards framed at the card cameras' six sizes, the HUD laid out as each device lays it out, its pieces outlined over the map, with the top HUD's foot and 12 points under it marked and the safe area's top and sides shaded, drawn to PNGs", .enabled(if: RenderHarness.directory != nil))
+    func cardCameras() async throws {
+        let out = URL(fileURLWithPath: try #require(Self.directory))
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let library = WallpaperLibrary(seed: 1, allowsFolders: false, hold: .zero)
+        library.start()
+        await library.settled()
+        defer { library.stop() }
+        let world = try Fixtures.world()
+        for size in CardCameraTests.sizes {
+            let name = "card-camera-\(Int(size.width))x\(Int(size.height))"
+            // The cards measured as they are drawn.
+            let model = WorldModel(world: world, store: nil)
+            let (compact, short) = CardCameraTests.layout(size)
+            model.layoutChanged(compact: compact, short: short)
+            model.viewportChanged(to: size)
+            model.viewportFrame = CGRect(origin: .zero, size: size)
+            let hud = try CardCameraTests.laid(model)
+            model.toggleFarCast("atlas")
+            for role in [SystemRole.kernel, .storage] {
+                model.frameCard(role)
+                model.show(.card(try #require(model.farcastCards[role]?.appID)))
+                // Taken before the map is drawn, which tells the model a
+                // viewport frame of its own: the regions in the viewport's
+                // points as the HUD laid out reported them.
+                let foot = model.topHUDFoot, safe = model.safeArea
+                let regions = model.hudRegions.sorted { $0.key < $1.key }.map {
+                    $0.value.offsetBy(dx: -model.viewportFrame.minX, dy: -model.viewportFrame.minY)
+                }
+                let marks = Canvas { context, _ in
+                    let width = size.width
+                    let shade = GraphicsContext.Shading.color(.gray.opacity(0.35))
+                    context.fill(Path(CGRect(x: 0, y: 0, width: width, height: safe.top)), with: shade)
+                    context.fill(Path(CGRect(x: 0, y: safe.top, width: safe.leading, height: size.height - safe.top)), with: shade)
+                    context.fill(
+                        Path(CGRect(x: width - safe.trailing, y: safe.top, width: safe.trailing, height: size.height - safe.top)), with: shade
+                    )
+                    for region in regions {
+                        context.stroke(Path(region), with: .color(.red), lineWidth: 1.5)
+                    }
+                    var line = Path()
+                    line.move(to: CGPoint(x: 0, y: foot))
+                    line.addLine(to: CGPoint(x: width, y: foot))
+                    context.stroke(line, with: .color(.red), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+                    var clear = Path()
+                    clear.move(to: CGPoint(x: 0, y: foot + WorldModel.hudClearance))
+                    clear.addLine(to: CGPoint(x: width, y: foot + WorldModel.hudClearance))
+                    context.stroke(clear, with: .color(.green), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                }
+                try Self.write(
+                    ZStack(alignment: .topLeading) { Self.map(model, library); marks.frame(width: size.width, height: size.height) },
+                    to: out, "\(name)-\(role == .kernel ? "technocore" : "datasphere").png"
+                )
+            }
+            _ = hud
+        }
+    }
+
     // MARK: - Worlds
 
     static func vectorURL(_ name: String) -> URL {
@@ -243,8 +412,12 @@ struct RenderHarness {
     }
 
     /// Puts `model`'s camera at `scale`, as a pinch about the screen's
-    /// middle does, then centres it on `center`, as the minimap does.
+    /// middle does, then centres it on `center`, as the minimap does. A
+    /// flight under way, as opening FarCast's menu starts, is stopped where
+    /// it has got to first, as the minimap stops one, so the pinch starts
+    /// from the camera it is measured from.
     static func put(_ model: WorldModel, at center: CGPoint, scale: CGFloat) throws {
+        if model.flight != nil { model.look(at: model.camera(at: Date()).center, animated: false) }
         model.magnifyChanged(scale / model.camera.scale, at: CGPoint(x: model.viewport.width / 2, y: model.viewport.height / 2))
         model.magnifyEnded()
         model.look(at: center, animated: false)
@@ -305,13 +478,14 @@ struct RenderHarness {
         let live = world.source == .live
         let glance = SystemGlance(instanceID: instance.id, world: world, index: WorldIndex(world))
         let scale: CGFloat = 0.2
-        let size = TerritoryLabel.size(at: scale)
+        let metrics = WorldModel(world: world).metrics
+        let size = TerritoryLabel.size(at: scale, unit: metrics.unit)
         let info = live && (!instance.problems.isEmpty || !instance.caveats.isEmpty)
         let least = TerritoryLabel.leastChip(name: Display.name(instance.id), size: size, info: info) + max(8, 0.6 * size)
             + FarCastButton.leastWidth(size: size, badge: glance.badge != nil, ringed: glance.dots.contains(where: \.ownSectionNotRead))
-        let inset = min(max(160 * scale, 10), 40)
+        let inset = FarCastSheet.rowInset(scale: scale, side: metrics.territoryInset.side)
         let rect = CGRect(x: 20, y: 20, width: least - 1 + 2 * inset, height: 50)
-        return TerritoryLabel(instance: instance, rect: rect, scale: scale, showsReadState: live, glance: glance) {}
+        return TerritoryLabel(instance: instance, rect: rect, scale: scale, metrics: metrics, showsReadState: live, glance: glance) {}
             .frame(width: rect.maxX + 20, height: rect.maxY + 20, alignment: .topLeading)
             .background(Palette.standard.territorySurface)
             .background(Palette.standard.ground)
@@ -324,7 +498,7 @@ struct RenderHarness {
         let scale = model.fitted(.instance(instance.id))?.scale ?? 0.3
         let band = CGRect(x: 0, y: 0, width: width, height: 56)
         return TerritoryLabel(
-            instance: instance, rect: band, scale: scale, alert: model.alertByInstance[instance.id],
+            instance: instance, rect: band, scale: scale, metrics: model.metrics, alert: model.alertByInstance[instance.id],
             showsReadState: true, visible: band.insetBy(dx: 8, dy: 0), glance: model.glances[instance.id]
         ) {}
             .frame(width: width, height: band.height)

@@ -3,8 +3,12 @@ import FarSightCore
 
 /// The instance in view in one row: first a chip for its FarCast menu, then
 /// every app, by repo. A position-free way to any app: tap one and the
-/// camera flies there. The FarCast chip opens and closes the menu where the
-/// camera is; on a phone it is the dependable way in.
+/// camera flies there. The FarCast chip opens and closes the menu of the
+/// instance in view, opening it flying to the sheet's view. Drawn only where the regular layout leaves room for it between
+/// the Connections legend and the minimap (`WorldModel.stripShown`), and
+/// scrolled sideways where its chips do not fit; elsewhere Jump, which lists
+/// the instance in view first, and the FarCast button on the instance's
+/// header reach the same places.
 struct AppStrip: View {
     let model: WorldModel
     @Namespace private var glass
@@ -26,7 +30,9 @@ struct AppStrip: View {
     }
 
     /// The FarCast chip's tap: opens or closes the menu of the instance in
-    /// view. The camera stays.
+    /// view, as its FarCast button does (`WorldModel.toggleFarCast`):
+    /// opening flies to the sheet's view; closing leaves the camera where
+    /// it is, but for gliding it back inside the world.
     static func toggleFarCast(_ model: WorldModel) {
         if let instanceID = model.currentInstanceID { model.toggleFarCast(instanceID) }
     }

@@ -15,14 +15,19 @@ struct TerritoryLayer: View {
         let palette = self.palette
         Canvas { context, size in
             let screen = CGRect(origin: .zero, size: size)
-            let scale = camera.scale
+            let scale = camera.scale, unit = geometry.metrics.unit
 
-            for territory in geometry.territories.values {
+            // Walls and frames are drawn in their ids' order, never a
+            // dictionary's, which differs between two equal geometries: the
+            // frames of two groups on neighbouring rows come within a stroke
+            // of each other at small scales, where their fills and strokes
+            // overlap, so the order they are drawn in shows.
+            for (_, territory) in geometry.territories.sorted(by: { $0.key < $1.key }) {
                 let rect = camera.screen(territory.frame, in: viewport)
                 guard rect.intersects(screen) else { continue }
-                let wall = Self.wall(rect, at: scale)
+                let wall = Self.wall(rect, at: scale, unit: unit)
                 context.fill(wall, with: .color(palette.territorySurface))
-                context.stroke(wall, with: .color(palette.wall), lineWidth: min(max(10 * scale, 1.5), 4))
+                context.stroke(wall, with: .color(palette.wall), lineWidth: min(max(10 * unit * scale, 1.5), 4))
 
                 // Each gate's band, see-through, so the wall and the
                 // wallpaper show in it. The lines that cross the wall are
@@ -30,17 +35,17 @@ struct TerritoryLayer: View {
                 // where they are (`ConnectionLayer.drawBands`): so the band
                 // lies over the lines, and they show through it.
                 for gate in [territory.inGate, territory.outGate] {
-                    let band = Capsule().path(in: Self.band(gate, camera: camera, viewport: viewport))
+                    let band = Capsule().path(in: Self.band(gate, camera: camera, viewport: viewport, unit: unit))
                     context.fill(band, with: .color(palette.observed.opacity(Self.bandOpacity)))
                     context.stroke(band, with: .color(palette.observed), lineWidth: Self.bandStroke)
                 }
             }
 
-            for (id, group) in geometry.groups {
+            for (id, group) in geometry.groups.sorted(by: { $0.key < $1.key }) {
                 let rect = camera.screen(group.frame, in: viewport)
                 guard rect.intersects(screen) else { continue }
                 let info = index.groups[id]
-                let frame = RoundedRectangle(cornerRadius: max(3, 44 * scale), style: .continuous).path(in: rect)
+                let frame = RoundedRectangle(cornerRadius: max(3, 44 * unit * scale), style: .continuous).path(in: rect)
                 context.fill(frame, with: .color(palette.groupSurface))
                 let illustrative = info?.isIllustrative ?? false
                 let unread = info?.appsProblem != nil
@@ -53,7 +58,7 @@ struct TerritoryLayer: View {
                 // that holds some says it on its header (GroupHeader).
                 if let info, info.apps.isEmpty, let said = GroupHeader.notRead(info) {
                     let top = camera.screen(group.header, in: viewport).maxY
-                    let size = min(max(54 * scale, 11), 22) * 0.8
+                    let size = min(max(54 * unit * scale, 11), 22) * 0.8
                     let text = context.resolve(
                         Text(verbatim: said)
                             .font(.system(size: size, weight: .semibold))
@@ -87,9 +92,10 @@ struct TerritoryLayer: View {
         ]
     }
 
-    /// How wide a gate's band is drawn at a scale, in points.
-    nonisolated static func bandWidth(at scale: CGFloat) -> CGFloat {
-        min(max(36 * scale, 7), 14)
+    /// How wide a gate's band is drawn at a scale, in points: 36 units
+    /// (`MapMetrics.unit`), between 7 and 14 points.
+    nonisolated static func bandWidth(at scale: CGFloat, unit: CGFloat) -> CGFloat {
+        min(max(36 * unit * scale, 7), 14)
     }
 
     /// How opaque a band's fill is: the wall, the wallpaper and the lines
@@ -103,35 +109,37 @@ struct TerritoryLayer: View {
     /// world's order (`band`): what the over tier draws again over its lines.
     nonisolated static func bands(_ geometry: WorldGeometry, world: World, camera: Camera, viewport: CGSize) -> [CGRect] {
         world.instances.compactMap { geometry.territories[$0.id] }.flatMap { territory in
-            [territory.inGate, territory.outGate].map { band($0, camera: camera, viewport: viewport) }
+            [territory.inGate, territory.outGate].map { band($0, camera: camera, viewport: viewport, unit: geometry.metrics.unit) }
         }
     }
 
     /// Where a gate's band is drawn, on screen: along its wall from the
     /// band's top end to its bottom end, as wide as `bandWidth`, its round
     /// ends centred on those ends.
-    nonisolated static func band(_ gate: WorldGeometry.Gate, camera: Camera, viewport: CGSize) -> CGRect {
+    nonisolated static func band(_ gate: WorldGeometry.Gate, camera: Camera, viewport: CGSize, unit: CGFloat) -> CGRect {
         let top = camera.screen(gate.top, in: viewport)
         let bottom = camera.screen(CGPoint(x: gate.x, y: gate.y1), in: viewport)
-        let width = bandWidth(at: camera.scale)
+        let width = bandWidth(at: camera.scale, unit: unit)
         return CGRect(x: top.x - width / 2, y: top.y - width / 2, width: width, height: bottom.y - top.y + width)
     }
 
-    /// At this scale and below, the gates' labels are not drawn.
+    /// At this scale and below, times the map's unit (`MapMetrics.unit`),
+    /// the gates' labels are not drawn.
     static let gateLabelScale: CGFloat = 0.025
 
     /// Where a gate's label is written, `gate` the band's top end on screen:
     /// the end of its text before the gate, or its start after it, level
     /// with the text's middle, 8 points above the band's round top.
-    nonisolated static func gateLabelPoint(_ gate: CGPoint, before: Bool, at scale: CGFloat) -> CGPoint {
-        let width = bandWidth(at: scale)
+    nonisolated static func gateLabelPoint(_ gate: CGPoint, before: Bool, at scale: CGFloat, unit: CGFloat) -> CGPoint {
+        let width = bandWidth(at: scale, unit: unit)
         return CGPoint(x: gate.x + (before ? -(width + 6) : width + 6), y: gate.y - width / 2 - 8)
     }
 
-    /// An instance's wall drawn at `rect`. The wallpaper's frosted form is
-    /// cut to the same shape, and the ground's dots kept out of it.
-    nonisolated static func wall(_ rect: CGRect, at scale: CGFloat) -> Path {
-        RoundedRectangle(cornerRadius: max(4, 90 * scale), style: .continuous).path(in: rect)
+    /// An instance's wall drawn at `rect`, its corners 90 units round
+    /// (`MapMetrics.unit`), at least 4 points. The wallpaper's frosted form
+    /// is cut to the same shape, and the ground's dots kept out of it.
+    nonisolated static func wall(_ rect: CGRect, at scale: CGFloat, unit: CGFloat) -> Path {
+        RoundedRectangle(cornerRadius: max(4, 90 * unit * scale), style: .continuous).path(in: rect)
     }
 }
 
@@ -153,18 +161,19 @@ struct GateLabels: View {
     static let reach: CGFloat = 190
 
     /// How far above its wall's top a gate's label may rise, and more: it
-    /// stands above its band's top end, `Metrics.territoryInset.top` below
+    /// stands above its band's top end, `MapMetrics.territoryInset.top` below
     /// the wall's top, and at the smallest scale the labels are drawn at,
     /// its chip rises about 15 points above the wall.
     static let rise: CGFloat = 24
 
     var body: some View {
-        if camera.scale > TerritoryLayer.gateLabelScale {
+        let unit = model.metrics.unit
+        if camera.scale * unit > TerritoryLayer.gateLabelScale {
             ForEach(model.world.instances) { instance in
                 if let territory = model.geometry.territories[instance.id],
                    Self.reachable(camera.screen(territory.frame, in: viewport)).intersects(screen) {
                     ForEach(TerritoryLayer.gates(territory, tunnelled: model.tunnelled.contains(instance.id)), id: \.before) { gate in
-                        GateLabel(gate: gate, point: camera.screen(gate.point, in: viewport), scale: camera.scale)
+                        GateLabel(gate: gate, point: camera.screen(gate.point, in: viewport), scale: camera.scale, unit: unit)
                     }
                 }
             }
@@ -191,13 +200,15 @@ struct GateLabel: View {
     /// The band's top end on screen.
     let point: CGPoint
     let scale: CGFloat
+    /// The map's unit (`MapMetrics.unit`).
+    let unit: CGFloat
     @Environment(\.palette) private var palette
 
     /// The chip's room around its text, across and down.
     static let padding = CGSize(width: 7, height: 3)
 
     var body: some View {
-        let at = TerritoryLayer.gateLabelPoint(point, before: gate.before, at: scale)
+        let at = TerritoryLayer.gateLabelPoint(point, before: gate.before, at: scale, unit: unit)
         Text(gate.label)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(palette.observed)
@@ -222,6 +233,7 @@ struct OutsideLayer: View {
 
     var body: some View {
         let palette = self.palette
+        let unit = model.metrics.unit
         Canvas { context, size in
             let screen = CGRect(origin: .zero, size: size)
             for host in model.world.hosts {
@@ -236,7 +248,10 @@ struct OutsideLayer: View {
                 case .declared: (palette.declared, [2, 4])
                 case .unconnected: (palette.tertiaryText, [1, 5])
                 }
-                Self.card(context, rect, title: Display.name(host.name), note: Display.name(host.note), color: color, dash: dash, scale: camera.scale, palette: palette)
+                Self.card(
+                    context, rect, title: Display.name(host.name), note: Display.name(host.note), color: color, dash: dash,
+                    scale: camera.scale, unit: unit, palette: palette
+                )
             }
             for device in model.world.devices {
                 guard let world = model.geometry.devices[device.id] else { continue }
@@ -249,7 +264,10 @@ struct OutsideLayer: View {
                 let color = alert.map { palette.severity($0.severity) } ?? palette.device(device)
                 let note = device.health == .unknown && device.role == .keeper
                     ? "\(Display.name(device.note)) · not read" : Display.name(device.note)
-                Self.card(context, rect, title: Display.name(device.name), note: note, color: color, dash: [], scale: camera.scale, palette: palette)
+                Self.card(
+                    context, rect, title: Display.name(device.name), note: note, color: color, dash: [], scale: camera.scale, unit: unit,
+                    palette: palette
+                )
             }
         }
     }
@@ -262,16 +280,17 @@ struct OutsideLayer: View {
         color: Color,
         dash: [CGFloat],
         scale: CGFloat,
+        unit: CGFloat,
         palette: Palette
     ) {
-        let shape = RoundedRectangle(cornerRadius: max(3, 30 * scale), style: .continuous).path(in: rect)
+        let shape = RoundedRectangle(cornerRadius: max(3, 30 * unit * scale), style: .continuous).path(in: rect)
         context.fill(shape, with: .color(palette.panel))
         context.stroke(shape, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: dash))
         guard rect.width > 70 else { return }
         var context = context
         context.clip(to: shape)
-        let size = min(max(44 * scale, 9), 16)
-        let inset = min(max(30 * scale, 6), 16)
+        let size = min(max(44 * unit * scale, 9), 16)
+        let inset = min(max(30 * unit * scale, 6), 16)
         context.draw(
             Text(title).font(.system(size: size, weight: .semibold)).foregroundStyle(palette.text),
             at: CGPoint(x: rect.minX + inset, y: rect.minY + rect.height * 0.36),
@@ -310,6 +329,10 @@ struct TerritoryLabel: View {
     let instance: Instance
     let rect: CGRect
     let scale: CGFloat
+    /// The map's sizes: its unit sizes the chip's type
+    /// (`MapMetrics.unit`), and the wall's side inset the row's
+    /// (`FarCastSheet.rowInset`).
+    let metrics: MapMetrics
     /// The instance's most urgent alert: the chip takes its colour.
     var alert: WorldAlert? = nil
     /// Whether to say when the instance was read: only a live world is read.
@@ -321,11 +344,16 @@ struct TerritoryLabel: View {
     /// Whether the instance's FarCast menu is open.
     var isOpen = false
     let action: () -> Void
-    /// The button's tap: opens or closes the instance's FarCast menu.
+    /// Opens or closes the instance's FarCast menu: the button's VoiceOver
+    /// default action and its context menu's first item, and its tap where
+    /// `tap` is nil.
     var toggle: () -> Void = {}
     /// Opens the instance's FarCast menu at a component's card: the
     /// button's context menu and VoiceOver's actions.
     var openCard: (SystemRole) -> Void = { _ in }
+    /// The button's tap or click, where it differs from `toggle`: the
+    /// map's goes through the taps' guard (`WorldModel.tapFarCastButton`).
+    var tap: (() -> Void)? = nil
     @Environment(\.palette) private var palette
 
     /// One way of saying the chip: its spending and read state, either nil
@@ -434,24 +462,25 @@ struct TerritoryLabel: View {
         return variants
     }
 
-    /// The chip's type size at a scale.
-    static func size(at scale: CGFloat) -> CGFloat {
-        min(max(96 * scale, 13), 28)
+    /// The chip's type size at a scale: 96 units (`MapMetrics.unit`),
+    /// between 13 and 28 points.
+    static func size(at scale: CGFloat, unit: CGFloat) -> CGFloat {
+        min(max(96 * unit * scale, 13), 28)
     }
 
     /// Where the row stands on screen, top to foot, `rect` its header band:
     /// on the band's foot, at least the chip's type size and 12 points
     /// tall, so far out it rises above the wall.
-    static func row(_ rect: CGRect, scale: CGFloat) -> ClosedRange<CGFloat> {
-        (rect.maxY - max(rect.height, size(at: scale) + 12))...rect.maxY
+    static func row(_ rect: CGRect, scale: CGFloat, unit: CGFloat) -> ClosedRange<CGFloat> {
+        (rect.maxY - max(rect.height, size(at: scale, unit: unit) + 12))...rect.maxY
     }
 
     var body: some View {
-        let size = Self.size(at: scale)
+        let size = Self.size(at: scale, unit: metrics.unit)
         // The open sheet hangs across from the same inset
         // (`FarCastSheet.across`), so its right edge stands under the
         // button's trailing end.
-        let inset = FarCastSheet.rowInset(scale: scale)
+        let inset = FarCastSheet.rowInset(scale: scale, side: metrics.territoryInset.side)
         let height = max(rect.height, size + 12)
         let band = Self.band(rect.insetBy(dx: inset, dy: 0), within: visible)
         let variants = Self.variants(instance, showsReadState: showsReadState)
@@ -514,7 +543,7 @@ struct TerritoryLabel: View {
                 chip(size: size, variant)
                     .layoutPriority(1)
                 Spacer(minLength: gap)
-                FarCastButton(glance: glance, said: said, form: form, size: size, isOpen: isOpen, toggle: toggle, open: openCard)
+                FarCastButton(glance: glance, said: said, form: form, size: size, isOpen: isOpen, toggle: toggle, open: openCard, tap: tap)
             }
             if pair.cut {
                 let least = FarCastButton.leastWidth(
@@ -697,21 +726,71 @@ struct ReadDetailsContent: View {
 }
 
 /// A group's name on its top band. Drag it to move the whole group; tap it to
-/// frame the group.
+/// frame the group. The name is drawn only where the band and the group are
+/// drawn large enough to hold it (`shown`); where they are not, the header
+/// draws nothing and is still the group's move handle, its tap and its
+/// element for VoiceOver, which says what the name would.
 struct GroupHeader: View {
     let group: AppGroup
     /// The header band, on screen.
     let rect: CGRect
-    /// The whole group, on screen: the header never reaches outside it.
+    /// The whole group, on screen.
     let frame: CGRect
     let scale: CGFloat
     let model: WorldModel
     @Environment(\.palette) private var palette
 
+    /// Whether a group's name is drawn: where its header band is drawn at
+    /// least 9 points tall, `band`, and the group at least 60 points wide,
+    /// `frameWidth`. Its type is never under 11 points, so on a smaller
+    /// band it would lie over the group's panels and the row above.
+    nonisolated static func shown(band: CGFloat, frameWidth: CGFloat) -> Bool {
+        band >= 9 && frameWidth >= 60
+    }
+
+    /// What VoiceOver says of a header drawn `width` points wide: what its
+    /// name says, the words a drawn name shows at that width, each after a
+    /// comma: the group's name, that its applications were not read, its
+    /// source from 300 points wide, and that it is illustrative from 200.
+    nonisolated static func spoken(_ group: AppGroup, width: CGFloat) -> String {
+        var words = [Display.name(group.namespace)]
+        if let said = notRead(group) { words.append(said) }
+        if width > 300 { words.append(Display.name(group.source)) }
+        if group.isIllustrative, width > 200 { words.append("illustrative") }
+        return words.joined(separator: ", ")
+    }
+
     var body: some View {
-        let size = min(max(54 * scale, 11), 22)
-        let height = min(max(rect.height, size + 10), frame.height)
-        HStack(spacing: size * 0.6) {
+        if Self.shown(band: rect.height, frameWidth: frame.width) {
+            named
+        } else {
+            unnamed
+        }
+    }
+
+    /// A header too small for its name: nothing drawn, and no name for a
+    /// line to pass under, over the band, grown down to 21 points within
+    /// the group, over its own panels, which lie above it and keep their
+    /// taps, so it can be taken hold of.
+    private var unnamed: some View {
+        let height = min(max(rect.height, 21), max(frame.height, 1))
+        return Color.clear
+            .frame(width: max(rect.width, 1), height: height)
+            .contentShape(Rectangle())
+            .moveHandle(model, .group(group.id))
+            .onTapGesture { model.fly(to: .group(group.id)) }
+            .position(x: rect.midX, y: rect.minY + height / 2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.spoken(group, width: rect.width))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Drag to move the group")
+    }
+
+    private var named: some View {
+        let unit = model.metrics.unit
+        let size = min(max(54 * unit * scale, 11), 22)
+        let height = max(rect.height, 1)
+        return HStack(spacing: size * 0.6) {
             Image(systemName: "shippingbox")
                 .font(.system(size: size * 0.8))
                 .foregroundStyle(palette.secondaryText)
@@ -742,14 +821,13 @@ struct GroupHeader: View {
         // band's leading edge: a line passes under the name, and across the
         // rest of the band.
         .mapName()
-        .padding(.horizontal, min(max(60 * scale, 6), 24))
+        .padding(.horizontal, min(max(60 * unit * scale, 6), 24))
+        // Centred down the band, which it may overflow a little at its
+        // smallest, and no taller: it never grows over its own panels.
         .frame(width: max(rect.width, 1), height: height, alignment: .leading)
         .contentShape(Rectangle())
         .moveHandle(model, .group(group.id))
         .onTapGesture { model.fly(to: .group(group.id)) }
-        // Grown to stay legible when small, it grows down over its own
-        // panels (which sit above it and keep their taps), never up over the
-        // instance's label.
         .position(x: rect.midX, y: rect.minY + height / 2)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

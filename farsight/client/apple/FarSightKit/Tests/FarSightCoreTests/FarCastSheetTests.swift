@@ -11,100 +11,147 @@ import FarSightFixtures
 struct FarCastSheetTests {
     typealias Sheet = FarCastSheet
 
-    /// A territory whose content, inside the 160-unit side insets, is
-    /// `content` wide.
-    static func territory(content: CGFloat, x: CGFloat = 1000, y: CGFloat = 2000, height: CGFloat = 2500) -> CGRect {
-        CGRect(x: x, y: y, width: content + 2 * Metrics.territoryInset.side, height: height)
+    /// The map's sizes the sheets here are laid out with, but where a test
+    /// names others.
+    static let metrics = MapMetrics.reference
+
+    /// A territory whose content, inside the wall's side insets of
+    /// `metrics`, is `content` wide.
+    static func territory(
+        content: CGFloat, metrics: MapMetrics = metrics, x: CGFloat = 1000, y: CGFloat = 2000, height: CGFloat = 2500
+    ) -> CGRect {
+        CGRect(x: x, y: y, width: content + 2 * metrics.territoryInset.side, height: height)
     }
 
-    /// The cards' reference heights, their pages' in layout points:
-    /// borealis's as the approved mockup measured them (rounded there to
-    /// 20), atlas's illustrative and unrounded, so the rounding shows.
-    static let atlas: [SystemRole: CGFloat] = [.kernel: 183, .storage: 231, .boundary: 164, .monitor: 137]
-    static let borealis: [SystemRole: CGFloat] = [.kernel: 220, .storage: 260, .boundary: 180, .monitor: 160]
+    /// The cards' pages' heights, in layout points, title bar not included:
+    /// borealis's as the approved mockup measured them, atlas's
+    /// illustrative.
+    static let atlasPages: [SystemRole: CGFloat] = [.kernel: 183, .storage: 231, .boundary: 164, .monitor: 137]
+    static let borealisPages: [SystemRole: CGFloat] = [.kernel: 220, .storage: 260, .boundary: 180, .monitor: 160]
+
+    /// The cards' heights, as the UI measures them: each page under its
+    /// 32-point title bar. atlas's are 215, 263, 196 and 169; borealis's
+    /// 252, 292, 212 and 192.
+    static let atlas = atlasPages.mapValues { Sheet.cardTitleBar + $0 }
+    static let borealis = borealisPages.mapValues { Sheet.cardTitleBar + $0 }
+
+    /// The sheet's height for cards `heights` tall: its 44-unit title band,
+    /// the cards, 20 between each two of the four, and 20 under the last.
+    static func height(_ heights: [SystemRole: CGFloat]) -> CGFloat {
+        44 + Sheet.order.reduce(0) { $0 + (heights[$1] ?? 0) } + 3 * 20 + 20
+    }
 
     /// Six points a character, as a test's ruler.
     static func measure(_ text: String) -> CGFloat {
         CGFloat(text.count) * 6
     }
 
-    @Test("a card is an app's title bar, 112 units, then its page rounded up to 20; the page is laid out 1120 wide")
-    func cardHeight() {
-        #expect(Sheet.pageWidth == Metrics.panel.width && Sheet.pageWidth == 1120)
-        // 32 points of title bar where a panel turns full at 320 points.
-        #expect(Sheet.titleBar == 112 && Sheet.titleBar == 32 * Metrics.panel.width / 320)
-        #expect(Sheet.cardHeight(reference: 220) == 332)
-        #expect(Sheet.cardHeight(reference: 221) == 352)
-        #expect(Sheet.cardHeight(reference: 183) == 312)
-        #expect(Sheet.cardHeight(reference: 0.5) == 132)
-        #expect(Sheet.cardHeight(reference: 0) == 112)
+    /// An upright iPhone's map, a Mac window's and the reference size's.
+    static let screens = [
+        MapMetrics(viewport: CGSize(width: 402, height: 874)), MapMetrics.reference, MapMetrics(viewport: CGSize(width: 1440, height: 900)),
+    ]
+
+    @Test("a card is exactly its measured height, its 32-point title bar and its page laid out at its width, with no reserve and no rounding, and the cards' width wide, at every screen's width")
+    func cardHeight() throws {
+        #expect(Sheet.cardTitleBar == 32)
+        #expect(Sheet.inset == 20 && Sheet.titleBand == 44 && Sheet.cardGap == 20 && Sheet.bottom == 20)
+        // Fractions and a card shorter than its bar are taken as they are.
+        let heights: [SystemRole: CGFloat] = [.kernel: 215, .storage: 263.5, .boundary: 32.25, .monitor: 0.5]
+        for metrics in Self.screens {
+            let width = metrics.panel.width
+            let sheet = Sheet(
+                instance: "a", territory: Self.territory(content: 4 * width, metrics: metrics), cardWidth: width, heights: heights, metrics: metrics
+            )
+            #expect(sheet.cardWidth == width, "\(width)")
+            for role in Sheet.order {
+                let card = try #require(sheet.cards[role])
+                #expect(card.height == heights[role] && card.width == width, "\(width) \(role): \(card)")
+            }
+        }
     }
 
-    @Test("one column at every width: TechnoCore, DataSphere, FatLine, Shrike top to bottom, each a panel wide at the sheet's left edge + 60, 60 apart")
+    @Test("one column at every width: TechnoCore, DataSphere, FatLine, Shrike top to bottom, each the cards' width wide at the sheet's left edge + 20, 20 apart, the first under the 44-unit title band, 20 over the sheet's foot")
     func oneColumn() throws {
         #expect(Sheet.order == [.kernel, .storage, .boundary, .monitor])
         #expect(Sheet.order != SystemRole.allCases)
-        #expect(Sheet.cardGap == 60 && Sheet.cardGap == Metrics.groupInset.bottom)
-        // An instance with no applications has a one-panel group's room;
-        // 2400 was where two columns began.
-        for content in [CGFloat(1240), 2380, 2400, 4040, 8000] {
-            let sheet = Sheet(instance: "a", territory: Self.territory(content: content), referenceHeights: Self.atlas)
+        let width = Self.metrics.panel.width
+        // From a content just wide enough for a card and its two insets to
+        // where two columns would once have begun, and on.
+        for content in [width + 40, 2380, 2400, 4040, 8000] {
+            let sheet = Sheet(instance: "a", territory: Self.territory(content: content), cardWidth: width, heights: Self.atlas, metrics: Self.metrics)
             let rects = try Sheet.order.map { try #require(sheet.cards[$0]) }
-            #expect(sheet.cards.count == 4)
-            #expect(rects.allSatisfy { $0.minX == sheet.frame.minX + 60 && $0.width == 1120 }, "\(content)")
-            #expect(rects.map(\.height) == [312, 352, 292, 252], "\(content)")
-            #expect(rects.first?.minY == sheet.frame.minY + 140, "\(content)")
-            #expect(zip(rects, rects.dropFirst()).allSatisfy { $1.minY == $0.maxY + 60 }, "\(content)")
-            #expect(rects.last.map { sheet.frame.maxY - $0.maxY } == 60, "\(content)")
+            #expect(sheet.cards.count == 4 && sheet.side == 20)
+            #expect(rects.allSatisfy { $0.minX == sheet.frame.minX + 20 && $0.width == width }, "\(content)")
+            #expect(rects.map(\.height) == [215, 263, 196, 169], "\(content)")
+            #expect(rects.first?.minY == sheet.frame.minY + 44, "\(content)")
+            #expect(zip(rects, rects.dropFirst()).allSatisfy { $1.minY == $0.maxY + 20 }, "\(content)")
+            #expect(rects.last.map { sheet.frame.maxY - $0.maxY } == 20, "\(content)")
         }
     }
 
     @Test("a missing height, or one that is not a finite positive number, makes a card its title bar alone")
     func badHeights() {
         let heights: [SystemRole: CGFloat] = [.storage: .nan, .boundary: -40, .monitor: .infinity]
-        let sheet = Sheet(instance: "a", territory: Self.territory(content: 1240), referenceHeights: heights)
-        #expect(Sheet.order.map { sheet.cards[$0]?.height } == [112, 112, 112, 112])
-        let cards: CGFloat = 4 * 112
-        #expect(sheet.frame.height == 140 + cards + 3 * 60 + 60)
+        let width = Self.metrics.panel.width
+        let sheet = Sheet(instance: "a", territory: Self.territory(content: width + 40), cardWidth: width, heights: heights, metrics: Self.metrics)
+        #expect(Sheet.order.map { sheet.cards[$0]?.height } == [32, 32, 32, 32])
+        // To the last bits of numbers the wall's place leaves.
+        #expect(abs(sheet.frame.height - (44 + 4 * 32 + 3 * 20 + 20)) < 1e-9)
     }
 
     @Test("a point finds the card it is on, and nothing between cards, in the title band or in the side insets")
     func roleAt() throws {
-        let sheet = Sheet(instance: "a", territory: Self.territory(content: 4040), referenceHeights: Self.borealis)
+        let width = Self.metrics.panel.width
+        let sheet = Sheet(instance: "a", territory: Self.territory(content: 4040), cardWidth: width, heights: Self.borealis, metrics: Self.metrics)
         for role in Sheet.order {
             let rect = try #require(sheet.cards[role])
             #expect(sheet.role(at: CGPoint(x: rect.midX, y: rect.midY)) == role)
-            #expect(sheet.role(at: CGPoint(x: rect.minX - 30, y: rect.midY)) == nil)
-            #expect(sheet.role(at: CGPoint(x: rect.maxX + 30, y: rect.midY)) == nil)
+            // In the 20-unit side insets, on the sheet.
+            for x in [rect.minX - 10, rect.maxX + 10] {
+                #expect(sheet.frame.contains(CGPoint(x: x, y: rect.midY)) && sheet.role(at: CGPoint(x: x, y: rect.midY)) == nil, "\(role) at \(x)")
+            }
         }
         let kernel = try #require(sheet.cards[.kernel]), storage = try #require(sheet.cards[.storage])
         #expect(sheet.role(at: CGPoint(x: kernel.midX, y: (kernel.maxY + storage.minY) / 2)) == nil)
-        #expect(sheet.role(at: CGPoint(x: sheet.frame.midX, y: sheet.frame.minY + 70)) == nil)
+        #expect(sheet.role(at: CGPoint(x: sheet.frame.midX, y: sheet.frame.minY + 22)) == nil)
     }
 
-    @Test("the frame: 1240 wide at every width, its right edge 160 inside the wall, its top the header row's foot, its title band the top 140, 60 under the last card")
+    @Test("the frame: the cards' width and 40 wide at every wall width, its right edge a wall's side inset inside the wall, its top the header band's foot, its title band the top 44, 20 under the last card, on an upright iPhone's map, a Mac window's and the reference size's")
     func frame() {
-        for content in [CGFloat(1240), 4040] {
-            let territory = Self.territory(content: content)
-            let sheet = Sheet(instance: "a", territory: territory, referenceHeights: Self.atlas)
-            #expect(sheet.instance == "a")
-            #expect(sheet.frame.width == 1240)
-            #expect(sheet.frame.maxX == territory.maxX - 160)
-            #expect(sheet.frame.minY == territory.minY + 260)
-            let cards: CGFloat = 312 + 352 + 292 + 252
-            #expect(sheet.frame.height == 140 + cards + 3 * 60 + 60)
-            #expect(sheet.titleBand == CGRect(x: sheet.frame.minX, y: sheet.frame.minY, width: 1240, height: 140))
+        for metrics in Self.screens {
+            let width = metrics.panel.width
+            for content in [width + 40, width + 41, 2 * width + metrics.cellGap + 0.12 * metrics.u, 4040] {
+                let territory = Self.territory(content: content, metrics: metrics)
+                let sheet = Sheet(instance: "a", territory: territory, cardWidth: width, heights: Self.atlas, metrics: metrics)
+                let at = "\(width) wide, content \(content)"
+                #expect(sheet.instance == "a")
+                #expect(sheet.frame.width == width + 40, "\(at)")
+                #expect(sheet.frame.maxX == territory.maxX - metrics.territoryInset.side, "\(at)")
+                #expect(sheet.frame.minY == territory.minY + metrics.territoryInset.top, "\(at)")
+                #expect(abs(sheet.frame.height - Self.height(Self.atlas)) < 1e-9, "\(at)")
+                #expect(sheet.titleBand == CGRect(x: sheet.frame.minX, y: sheet.frame.minY, width: width + 40, height: 44), "\(at)")
+            }
         }
     }
 
-    @Test("the fixture's sheets: atlas 1240 × 1588, borealis 1240 × 1648")
-    func fixtureSheets() {
-        let territory = Self.territory(content: 4040)
-        let atlas = Sheet(instance: "atlas", territory: territory, referenceHeights: Self.atlas)
-        #expect(atlas.frame.size == CGSize(width: 1240, height: 1588))
-        let borealis = Sheet(instance: "borealis", territory: territory, referenceHeights: Self.borealis)
-        #expect(borealis.frame.size == CGSize(width: 1240, height: 1648))
-        #expect(Sheet.order.map { borealis.cards[$0]?.height } == [332, 372, 292, 272])
+    @Test("the fixture's sheets, at its cards' heights: the cards' width and 40 wide, by 44, the cards, 3 × 20 and 20 tall, atlas 967 and borealis 1072, on the fixture's walls laid out for an upright iPhone's map, the reference size's and a Mac window's")
+    func fixtureSheets() throws {
+        let world = try Fixtures.world()
+        let index = WorldIndex(world)
+        // 44 + (215 + 263 + 196 + 169) + 60 + 20, and 44 + (252 + 292 +
+        // 212 + 192) + 60 + 20.
+        #expect(Self.height(Self.atlas) == 967 && Self.height(Self.borealis) == 1072)
+        for metrics in Self.screens {
+            let width = metrics.panel.width
+            let geometry = WorldGeometry(world: world, index: index, arrangement: .standard(for: world), metrics: metrics)
+            for (instance, heights) in [("atlas", Self.atlas), ("borealis", Self.borealis)] {
+                let territory = try #require(geometry.territories[instance]).frame
+                let sheet = Sheet(instance: instance, territory: territory, cardWidth: width, heights: heights, metrics: metrics)
+                // To the last bits of numbers the wall's place leaves.
+                #expect(sheet.frame.width == width + 40 && abs(sheet.frame.height - Self.height(heights)) < 1e-9, "\(instance) at \(width)")
+                #expect(Sheet.order.map { sheet.cards[$0]?.height } == Sheet.order.map { heights[$0] }, "\(instance) at \(width)")
+            }
+        }
     }
 
     @Test("the glance's two lines break between parts, never after a separator, and end in an ellipsis when parts are left")
@@ -143,19 +190,29 @@ struct FarCastSheetTests {
         #expect(Sheet.drawnTop(sheet: sheet, ownHeader: []) == 300)
     }
 
-    @Test("a marker's name may take the sheet's width less 6")
+    @Test("a marker's name may take the sheet's width less 6, its ground a side as the sheet has it")
     func markers() {
-        #expect(abs(Sheet.markerNameWidth(cardWidth: 56, scale: 0.05) - 56) < 1e-9)
-        #expect(abs(Sheet.markerNameWidth(cardWidth: 1120 * 0.03, scale: 0.03) - (33.6 + 3.6 - 6)) < 1e-9)
-        let territory = Self.territory(content: 4040)
-        let sheet = Sheet(instance: "a", territory: territory, referenceHeights: Self.atlas)
-        for scale in [CGFloat(0.02), 0.05, 0.1] {
-            let card = (sheet.cards[.kernel]?.width ?? 0) * scale
-            #expect(abs(Sheet.markerNameWidth(cardWidth: card, scale: scale) + 6 - sheet.frame.width * scale) < 1e-9, "\(scale)")
+        // The card's width and 20 units a side, at the scale, less 6.
+        #expect(abs(Sheet.markerNameWidth(cardWidth: 56, scale: 0.05) - (56 + 2 - 6)) < 1e-9)
+        #expect(abs(Sheet.markerNameWidth(cardWidth: 1120 * 0.03, scale: 0.03) - (33.6 + 1.2 - 6)) < 1e-9)
+        #expect(abs(Sheet.markerNameWidth(cardWidth: 320 * 0.03, scale: 0.03, side: 19.2) - (9.6 + 1.152 - 6)) < 1e-9)
+        let width = Self.metrics.panel.width
+        let sheet = Sheet(instance: "a", territory: Self.territory(content: 4040), cardWidth: width, heights: Self.atlas, metrics: Self.metrics)
+        // A sheet whose ground beside its cards is narrowed by its content
+        // (`clearOfTheGates`).
+        let split = MapMetrics(viewport: CGSize(width: 320, height: 834))
+        let narrow = Sheet(
+            instance: "a", territory: Self.territory(content: 320 + 0.12 * 320, metrics: split), cardWidth: 320, heights: Self.atlas, metrics: split
+        )
+        for (sheet, at) in [(sheet, "wide"), (narrow, "narrowed")] {
+            for scale in [CGFloat(0.02), 0.05, 0.1] {
+                let card = (sheet.cards[.kernel]?.width ?? 0) * scale
+                #expect(abs(Sheet.markerNameWidth(cardWidth: card, scale: scale, side: sheet.side) + 6 - sheet.frame.width * scale) < 1e-9, "\(at) \(scale)")
+            }
         }
     }
 
-    @Test("the sheet stays clear of the gates, over the content: its left edge 160 or more inside the IN wall and its right edge 160 inside the OUT wall, in the standard world, the operator's dragged atlas and an empty room")
+    @Test("the sheet stays clear of the gates, over the content: its left edge a wall's side inset or more inside the IN wall and its right edge a side inset inside the OUT wall, in the standard world, the operator's dragged atlas, an instance listed but not read, in its room, and an instance whose only group holds one app, at the reference size and in a 320-wide split, where one cell of content is narrower than a card and its two insets")
     func clearOfTheGates() throws {
         let world = try Fixtures.world()
         let index = WorldIndex(world)
@@ -164,17 +221,51 @@ struct FarCastSheetTests {
             ("the operator's dragged atlas", Layouts.operatorAtlas(world)),
         ]
         for (name, arrangement) in arrangements {
-            let geometry = WorldGeometry(world: world, index: index, arrangement: arrangement)
+            let geometry = WorldGeometry(world: world, index: index, arrangement: arrangement, metrics: Self.metrics)
+            let side = geometry.metrics.territoryInset.side
             for (instance, heights) in [("atlas", Self.atlas), ("borealis", Self.borealis)] {
                 let territory = try #require(geometry.territories[instance]?.frame)
-                let sheet = Sheet(instance: instance, territory: territory, referenceHeights: heights)
-                #expect(sheet.frame.minX >= territory.minX + 160, "\(name), \(instance)")
-                #expect(sheet.frame.maxX == territory.maxX - 160, "\(name), \(instance)")
+                let sheet = Sheet(instance: instance, territory: territory, cardWidth: Self.metrics.panel.width, heights: heights, metrics: Self.metrics)
+                #expect(sheet.frame.minX >= territory.minX + side, "\(name), \(instance)")
+                #expect(sheet.frame.maxX == territory.maxX - side, "\(name), \(instance)")
             }
         }
-        // In an empty room, a one-panel group's, the sheet is the content.
-        let territory = Self.territory(content: 1240)
-        let sheet = Sheet(instance: "a", territory: territory, referenceHeights: Self.atlas)
-        #expect(sheet.frame.minX == territory.minX + 160)
+        // One cell of content: a room, and a group of one app, each W +
+        // 0.12u wide: 1208.8 at the reference size, so a card and its two
+        // 20-unit insets, 1160, fit; 358.4 in a 320-wide split, under the
+        // 360 a card and its insets take (W + 40 passes W + 0.12u wherever
+        // u is under 333), so the ground beside the cards narrows to what
+        // the content leaves, 19.2 a side, and the cards stay 320 wide.
+        let listed = Instance.notYetRead(InstanceListing(name: "vega", status: .running, cloudLogging: .unverified, recordedLimitCents: 5000))
+        let solo = Instance(id: "solo", spending: Spending(), groups: [AppGroup(
+            id: "solo/web", namespace: "web", source: "github.com/example/web",
+            apps: [Application(id: "solo/web/site", name: "site", role: "the site", state: .running)]
+        )])
+        let split = MapMetrics(viewport: CGSize(width: 320, height: 834))
+        var narrowed = 0
+        for metrics in [Self.metrics, split] {
+            for (name, instance) in [("listed, not read", listed), ("one app", solo)] {
+                let at = "\(name), \(metrics.panel.width) wide"
+                let one = World(instances: [instance])
+                let geometry = WorldGeometry(world: one, index: WorldIndex(one), arrangement: .standard(for: one), metrics: metrics)
+                let side = geometry.metrics.territoryInset.side
+                let territory = try #require(geometry.territories[instance.id]?.frame)
+                let content = territory.width - 2 * side
+                #expect(abs(content - (metrics.panel.width + 0.12 * metrics.u)) < 1e-9, "\(at)")
+                #expect(name != "listed, not read" || geometry.rooms[instance.id] != nil, "\(at)")
+                let sheet = Sheet(instance: instance.id, territory: territory, cardWidth: metrics.panel.width, heights: Self.atlas, metrics: metrics)
+                #expect(sheet.frame.maxX == territory.maxX - side, "\(at)")
+                #expect(sheet.frame.minX >= territory.minX + side, "\(at): \(sheet.frame.minX - territory.minX) in from the IN wall")
+                #expect(Sheet.order.allSatisfy { sheet.cards[$0]?.width == metrics.panel.width }, "\(at)")
+                if content < metrics.panel.width + 2 * Sheet.inset {
+                    narrowed += 1
+                    #expect(abs(sheet.side - 0.06 * metrics.u) < 1e-9 && abs(sheet.frame.width - content) < 1e-9, "\(at): \(sheet.side)")
+                } else {
+                    #expect(sheet.side == Sheet.inset && sheet.frame.width == metrics.panel.width + 40, "\(at)")
+                }
+            }
+        }
+        // Both one-cell cases in the split are the narrowed ones.
+        #expect(narrowed == 2)
     }
 }

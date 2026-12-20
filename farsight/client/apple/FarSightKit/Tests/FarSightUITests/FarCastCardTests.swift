@@ -9,17 +9,17 @@ import AppKit
 #endif
 
 /// FarCast's cards as the sheet draws them (the spec's §14.3 and §14.4):
-/// the full card an app panel, its title bar and its page laid out once at
-/// 1120 points and drawn at the panel's scale, never cut; what VoiceOver
-/// and Copy say of it, its glance, its level and its border.
+/// the full card an app panel the screen's width, its title bar and its page
+/// laid out at that width with the side safe areas beside it and drawn whole
+/// at the camera's scale, never cut; what VoiceOver and Copy say of it, its
+/// glance, its level and its border.
 @Suite("FarCast's cards")
 struct FarCastCardTests {
-    /// The scales a card is drawn full at: where it turns full at its
-    /// narrowest, a phone on its side (280 points), then 300 and 320 points
-    /// wide, and on to the camera's closest.
-    static let fullScales: [CGFloat] = [
-        WorldModel.leastFullPanelWidth / Metrics.panel.width, 300 / Metrics.panel.width, 320 / Metrics.panel.width, 0.5, 1,
-        Camera.scales.upperBound,
+    /// The widths a card is laid out at here, with the side safe areas
+    /// beside it: an upright iPhone 17 Pro's, the same phone on its side,
+    /// its Dynamic Island's 62 points a side, and a Mac window's.
+    static let widths: [(width: CGFloat, sides: EdgeInsets)] = [
+        (402, EdgeInsets()), (874, EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 62)), (1440, EdgeInsets()),
     ]
 
     /// The fixture's two instances, then every preset.
@@ -56,34 +56,169 @@ struct FarCastCardTests {
         return world
     }
 
-    @Test("a card's page is measured once, 1120 points wide, to a page's size, for every component of the fixture and every preset; at every scale a card is drawn full at, its 32-point title bar takes no more of the card than the page's bottom padding gives up")
+    @Test("a card's height is its content's: its 32-point title bar over its page laid out at its width with its sides, to a card's size, the same twice, and never shorter where the card is narrower; for every component of the fixture and every preset, at 402, at 874 with the island's 62 a side, and at 1440")
     func pageFits() throws {
-        var measured: [String] = []
+        var measured = 0
         for (name, model, instances) in try Self.worlds() {
             for instance in instances {
                 let preset = name == "fixture" ? "fixture \(instance)" : name
                 for (app, component) in try Self.components(model, instance) {
                     let card = "\(preset)/\(SystemGlance.name(component.role))"
-                    let reference = FarCastCard.referenceHeight(app: app, model: model, palette: .standard)
-                    // Finite and of a page's size: a spacer that took the
-                    // unbounded height it was offered would show here.
-                    #expect(reference.isFinite && reference > 60 && reference < 1000, "\(card): \(reference)")
-                    let height = FarCastSheet.cardHeight(reference: reference)
-                    measured.append("\(card) \(reference) → \(height)")
-                    for scale in Self.fullScales {
-                        // On screen: the bar's 32 points at every scale,
-                        // then the page at the scale, its last line ending
-                        // its bottom padding above the page's foot.
-                        let used = AppPanel.titleBarHeight + (reference - FarCastCardPage.padding.bottom) * scale
-                        #expect(used <= height * scale + 1e-9, "\(card) at \(scale): \(used) of \(height * scale)")
+                    let summary = SystemSummary(app: app, model: model, palette: .standard)
+                    var heights: [CGFloat] = []
+                    for (width, sides) in Self.widths {
+                        let height = FarCastCard.height(app: app, model: model, palette: .standard, width: width, sides: sides)
+                        // The page alone, measured apart, under the bar.
+                        let page = FarCastCard.idealHeight(
+                            FarCastCardPage(summary: summary, component: component, width: width, sides: sides).environment(\.palette, .standard), width: width
+                        )
+                        // Finite and of a card's size: a spacer that took the
+                        // unbounded height it was offered would show here.
+                        #expect(height.isFinite && height > AppPanel.titleBarHeight + 60 && height < 2000, "\(card) at \(width): \(height)")
+                        #expect(abs(height - (AppPanel.titleBarHeight + page)) <= 0.5, "\(card) at \(width): \(height), its page \(page)")
+                        #expect(FarCastCard.height(app: app, model: model, palette: .standard, width: width, sides: sides) == height, "\(card) at \(width)")
+                        heights.append(height)
+                        measured += 1
                     }
+                    // Narrower, its figures and notes stand in fewer columns.
+                    #expect(zip(heights, heights.dropFirst()).allSatisfy { $0 >= $1 - 0.5 }, "\(card): \(heights)")
                 }
             }
         }
-        #expect(measured.count == 8 + 4 * (try Presets.all()).count, "\(measured.joined(separator: "\n"))")
+        #expect(measured == 3 * (8 + 4 * (try Presets.all()).count))
     }
 
-    @Test("a full card draws its title bar 32 points tall at every scale and its page at the panel's scale, from its top left under the bar, its last line inside the card")
+    @Test("a card's figures stand in balanced rows of columns at least 150 points wide, from one to six, so no row holds fewer than the others but by one; its notes in columns at least 300 points wide, from one to three; the content width is the card's less its padding")
+    func responsiveColumns() {
+        typealias Page = FarCastCardPage
+        // The content widths: 402 − 2 × 24, 874 − 2 × 78 (the island's 62 a
+        // side and 16), 874 − 2 × 24, and 1440 − 2 × 24.
+        let content = { (width: CGFloat, sides: EdgeInsets) in width - Page.padding(sides: sides).leading - Page.padding(sides: sides).trailing }
+        let island = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 62)
+        #expect(content(402, EdgeInsets()) == 354 && content(874, island) == 718 && content(874, EdgeInsets()) == 826 && content(1440, EdgeInsets()) == 1392)
+        // Six figures: three rows of two on an upright phone, two rows of
+        // three on its side, one row of six in a Mac window.
+        #expect(Page.figureColumns(width: 354, count: 6) == 2)
+        #expect(Page.figureColumns(width: 1392, count: 6) == 6)
+        #expect(Page.figureColumns(width: 718, count: 6) == 3)
+        // Five fit in 826, so six take two rows, balanced at three.
+        #expect(Page.figureColumns(width: 826, count: 6) == 3)
+        #expect(Page.figureColumns(width: 354, count: 4) == 2)
+        #expect(Page.figureColumns(width: 1392, count: 4) == 4)
+        #expect(Page.noteColumns(width: 354) == 1)
+        #expect(Page.noteColumns(width: 718) == 2)
+        #expect(Page.noteColumns(width: 1392) == 3)
+        // Every width and count: as few rows as columns that fit allow, the
+        // figures spread so the rows differ by at most one, and every
+        // column at least 150 wide where there is more than one.
+        for width in stride(from: CGFloat(100), through: 2000, by: 7) {
+            let fit = min(max(Int(((width + 14) / 164).rounded(.down)), 1), 6)
+            for count in 1...12 {
+                let columns = Page.figureColumns(width: width, count: count)
+                let rows = (count + columns - 1) / columns
+                #expect(columns >= 1 && columns <= fit, "\(width), \(count): \(columns)")
+                #expect(rows == (count + fit - 1) / fit, "\(width), \(count): \(rows) rows")
+                #expect(columns == 1 || (count + columns - 2) / (columns - 1) > rows, "\(width), \(count): \(columns) is not the fewest for \(rows) rows")
+                #expect(columns == 1 || EqualColumns.columnWidth(width, count: columns, spacing: 14) >= 150, "\(width), \(count)")
+            }
+            let notes = Page.noteColumns(width: width)
+            #expect(notes >= 1 && notes <= 3 && (notes == 1 || EqualColumns.columnWidth(width, count: notes, spacing: 28) >= 300), "\(width): \(notes)")
+            #expect(notes == 3 || EqualColumns.columnWidth(width, count: notes + 1, spacing: 28) < 300, "\(width): \(notes)")
+        }
+    }
+
+    @Test("a card spans the screen, so its page and its title bar are padded by the side safe areas: at 874 with the island's 62 a side the page's padding is 78 and the bar's 74; at 402 with none, 24 and 12")
+    func sidePadding() {
+        let island = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 62)
+        let page = FarCastCardPage.padding(sides: island), bar = FarCastCardContent.barPadding(sides: island)
+        #expect(page.leading == 78 && page.trailing == 78 && page.top == 16 && page.bottom == 20)
+        #expect(bar.leading == 74 && bar.trailing == 74)
+        let plain = FarCastCardPage.padding(sides: EdgeInsets()), none = FarCastCardContent.barPadding(sides: EdgeInsets())
+        #expect(plain.leading == 24 && plain.trailing == 24 && none.leading == 12 && none.trailing == 12)
+        // Each side its own: the island on the leading side alone, and a
+        // small inset under the least padding.
+        let one = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 4)
+        #expect(FarCastCardPage.padding(sides: one).leading == 78 && FarCastCardPage.padding(sides: one).trailing == 24)
+        #expect(FarCastCardContent.barPadding(sides: one) == (74, 16))
+        // A card's title bar is an app's.
+        #expect(FarCastSheet.cardTitleBar == AppPanel.titleBarHeight)
+    }
+
+    @Test("the sheet's title row is its 44-unit title band: at scale 0.4 17.6 points tall, its words drawn, its type 11 points (half the band, at least 11), its padding 8 (20 units, at least 6), its foot on TechnoCore's drawn top; at 0.3 13.2 points, under 14, its words not drawn; at 1 44 points, its type 22 and its padding 20; and padded at each end by the device's safe area there at the camera's scale, as a card is in its own points")
+    func titleRow() throws {
+        // With no safe area, the sheet's inset on screen at each end; with
+        // the island's 62 at the leading end and 4 at the trailing one,
+        // those at the scale on top: at 0.4, 8 + 62 × 0.4 = 32.8 and
+        // 8 + 4 × 0.4 = 9.6; at 1, 20 + 62 = 82 and 20 + 4 = 24. So at 1,
+        // where a card spans the screen and the sheet's edges stand 20
+        // past the screen's, its words start 62 in, at the safe area's edge.
+        let one = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 4)
+        let bare = FarCastSheetLayer.titlePadding(scale: 0.4, sides: EdgeInsets())
+        let near = FarCastSheetLayer.titlePadding(scale: 0.4, sides: one), whole = FarCastSheetLayer.titlePadding(scale: 1, sides: one)
+        #expect(abs(bare.leading - 8) < 1e-9 && abs(bare.trailing - 8) < 1e-9, "\(bare)")
+        #expect(abs(near.leading - 32.8) < 1e-9 && abs(near.trailing - 9.6) < 1e-9, "\(near)")
+        #expect(whole == (82, 24), "\(whole)")
+        let model = try FarCastMenuTests.model()
+        model.toggleFarCast("atlas")
+        let sheet = try #require(model.farcastSheet)
+        let ink = try NameKnockoutTests.paint(Palette.standard.text)
+        let cases: [(scale: CGFloat, height: CGFloat, words: Bool, size: CGFloat, padding: CGFloat)] = [
+            (0.4, 17.6, true, 11, 8), (0.3, 13.2, false, 11, 6), (1, 44, true, 22, 20),
+        ]
+        for (scale, height, words, size, padding) in cases {
+            let at = "at \(scale)"
+            // The sheet's top 20 points under the viewport's, its top band
+            // and TechnoCore's card's head in view.
+            let viewport = CGSize(width: (sheet.frame.width * scale + 40).rounded(.up), height: 200)
+            let camera = try FarCastDepthTests.still(model, on: CGPoint(x: sheet.frame.midX, y: sheet.frame.minY + 80 / scale), scale: scale)
+            let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
+            let kernel = try #require(layout.cards[.kernel])
+            #expect(abs(layout.title.height - height) < 1e-9 && layout.titleWords == words, "\(at): \(layout.title)")
+            #expect(
+                layout.titleSize == size && abs(layout.titleLeading - padding) < 1e-9 && abs(layout.titleTrailing - padding) < 1e-9,
+                "\(at): \(layout.titleSize), \(layout.titleLeading), \(layout.titleTrailing)"
+            )
+            // TechnoCore's card full from 0.4, the scale an app turns full
+            // at; at 0.3 a glance, 1120 × 0.3 = 336 points wide, past the
+            // glance's 90 on this narrow viewport.
+            let level: PanelLevel = scale >= MapLevels.full ? .full : .glance
+            #expect(abs(layout.title.maxY - kernel.minY) < 1e-9 && layout.levels[.kernel] == level, "\(at): \(layout.title), \(kernel)")
+            // Drawn over black: the words' colour in the title row only
+            // where it draws its words.
+            let drawn = try WallpaperTests.render(
+                ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+                size: viewport
+            )
+            let (xs, ys) = NameKnockoutTests.pixels(inside: layout.title, drawn)
+            var count = 0
+            for y in ys {
+                for x in xs where !NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ink) {
+                    count += 1
+                }
+            }
+            #expect(!xs.isEmpty && !ys.isEmpty && (words ? count > 10 : count == 0), "\(at): \(count) pixels of the words' colour")
+        }
+    }
+
+    @Test("the sheet's ground's corner radius is 0.06 of the map's u on screen, from 3 to 30 points: 24.1 on an upright iPhone's map at one to one, 30 where u is 900, 3 far out; the layer lays the sheet out with it")
+    func groundRadius() throws {
+        #expect(abs(FarCastSheetLayer.groundRadius(scale: 1, u: 402) - 24.12) < 1e-9)
+        #expect(FarCastSheetLayer.groundRadius(scale: 1, u: 900) == 30)
+        #expect(FarCastSheetLayer.groundRadius(scale: 0.01, u: 402) == 3)
+        // The reference size's u, 740: 44.4 at one to one, held to 30; 22.2
+        // at a half.
+        #expect(FarCastSheetLayer.groundRadius(scale: 1, u: 740) == 30)
+        #expect(abs(FarCastSheetLayer.groundRadius(scale: 0.5, u: 740) - 22.2) < 1e-9)
+        let model = try FarCastMenuTests.model()
+        model.toggleFarCast("atlas")
+        let sheet = try #require(model.farcastSheet)
+        for scale: CGFloat in [0.05, 0.5, 1] {
+            let layout = try FarCastDepthTests.layout(model, at: Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale), viewport: FarCastMenuTests.mac)
+            #expect(layout.radius == FarCastSheetLayer.groundRadius(scale: scale, u: model.metrics.u), "\(scale)")
+        }
+    }
+
+    @Test("a full card draws its content whole at the camera's scale, its title bar included: its name in the bar's middle and the hairline at its foot, scaled; its page's ink inside the padded content box from the bar's foot; its last line inside the card; at 402, at 874 with the island's 62 a side, and at 1440, at scales 0.4 and 1")
     func pageDrawn() throws {
         let palette = Palette.standard
         let ground = try NameKnockoutTests.paint(palette.panelBar)
@@ -97,58 +232,76 @@ struct FarCastCardTests {
         for (name, model, instance, role) in cards {
             let (app, component) = try Self.card(model, instance, role)
             let summary = SystemSummary(app: app, model: model, palette: palette)
-            let reference = FarCastCard.referenceHeight(app: app, model: model, palette: palette)
-            let height = FarCastSheet.cardHeight(reference: reference)
             let nameWidth = FarCastSheetLayer.textWidth(SystemGlance.name(role), size: 13, weight: .semibold)
-            for scale in [WorldModel.leastFullPanelWidth / Metrics.panel.width, 0.5, 1] as [CGFloat] {
-                let size = CGSize(width: Metrics.panel.width * scale, height: height * scale)
-                let drawn = try WallpaperTests.render(
-                    FarCastCardFull(summary: summary, component: component, size: size, scale: scale).background(palette.panelBar),
-                    size: size
-                )
-                let at = "\(name) at \(scale)"
-                /// The ink in `rect`: the bounds of the pixels that are not
-                /// the panel bar, in points.
-                func ink(_ rect: CGRect) -> CGRect {
-                    let (xs, ys) = NameKnockoutTests.pixels(inside: rect, drawn)
-                    var box = CGRect.null
-                    for y in ys {
-                        for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) {
-                            box = box.union(CGRect(x: CGFloat(x) / 2, y: CGFloat(y) / 2, width: 0.5, height: 0.5))
+            for (width, sides) in Self.widths {
+                let height = FarCastCard.height(app: app, model: model, palette: palette, width: width, sides: sides)
+                let padding = FarCastCardPage.padding(sides: sides), bar = FarCastCardContent.barPadding(sides: sides)
+                for scale in [0.4, 1] as [CGFloat] {
+                    let size = CGSize(width: width * scale, height: height * scale)
+                    let drawn = try WallpaperTests.render(
+                        FarCastCardFull(summary: summary, component: component, size: size, scale: scale, width: width, sides: sides)
+                            .background(palette.panelBar),
+                        size: size
+                    )
+                    let at = "\(name) \(width) wide at \(scale)"
+                    /// The ink in `rect`: the bounds of the pixels that are
+                    /// not the panel bar, in points.
+                    func ink(_ rect: CGRect) -> CGRect {
+                        let (xs, ys) = NameKnockoutTests.pixels(inside: rect, drawn)
+                        var box = CGRect.null
+                        for y in ys {
+                            for x in xs where NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) {
+                                box = box.union(CGRect(x: CGFloat(x) / 2, y: CGFloat(y) / 2, width: 0.5, height: 0.5))
+                            }
                         }
+                        return box
                     }
-                    return box
+                    // The title bar, scaled with the card: the name at 13
+                    // points, after the bar's padding, the dot and its gap,
+                    // in the bar's middle; the hairline at its foot.
+                    let bar32 = AppPanel.titleBarHeight * scale
+                    let nameRect = CGRect(x: (bar.leading + 16) * scale - 2, y: 0, width: nameWidth * scale + 4, height: bar32 - scale)
+                    let barInk = ink(nameRect)
+                    #expect(
+                        !barInk.isNull && barInk.height >= 8 * scale - 1 && barInk.height <= 13 * scale + 1 && abs(barInk.midY - 16 * scale) <= 3 * scale + 1,
+                        "\(at): the name's ink \(barInk)"
+                    )
+                    // From a point over the bar's foot to half a point
+                    // under it, in the page's top padding.
+                    let hairline = ink(CGRect(x: 0, y: bar32 - 1, width: size.width, height: 1.5))
+                    #expect(!hairline.isNull && hairline.width >= size.width - 1, "\(at): the hairline \(hairline)")
+                    // Nothing of the bar left of its padding: on a phone on
+                    // its side, nothing under the island.
+                    let left = ink(CGRect(x: 0, y: 0, width: max(bar.leading * scale - 1, 0.5), height: bar32 - scale))
+                    #expect(left.isNull, "\(at): ink in the bar's padding at \(left)")
+                    // The page: its ink starts at its padding, scaled, from
+                    // the bar's foot, stays inside the padded content box,
+                    // and its last line, the state line, ends its bottom
+                    // padding above the card's foot, inside the card.
+                    let page = ink(CGRect(x: 0, y: bar32 + 1, width: size.width, height: size.height - bar32 - 1))
+                    let top = (AppPanel.titleBarHeight + padding.top) * scale
+                    let foot = (height - padding.bottom) * scale
+                    try #require(!page.isNull, "\(at): no page is drawn")
+                    #expect(page.minY >= top - 1 && page.minY <= top + 14 * scale + 1, "\(at): the page's ink starts at \(page.minY), its first line at \(top)")
+                    #expect(abs(page.minX - padding.leading * scale) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
+                    #expect(page.maxX <= (width - padding.trailing) * scale + 1, "\(at): the page's ink ends at x \(page.maxX)")
+                    #expect(page.maxY <= foot + 1 && page.maxY >= foot - 16 * scale - 1, "\(at): the page's ink ends at \(page.maxY), its last line at \(foot)")
+                    #expect(page.maxY <= size.height - 0.5, "\(at): the page's ink reaches the card's foot, \(size.height)")
                 }
-                // The title bar: the name at 13 points, as tall at every
-                // scale, in the bar's middle; the hairline at its foot.
-                let bar = ink(CGRect(x: 20, y: 0, width: nameWidth + 8, height: AppPanel.titleBarHeight - 1))
-                #expect(!bar.isNull && bar.height >= 8 && bar.height <= 13 && abs(bar.midY - 16) <= 3, "\(at): the name's ink \(bar)")
-                let hairline = ink(CGRect(x: 0, y: AppPanel.titleBarHeight - 1, width: size.width, height: 1))
-                #expect(!hairline.isNull && hairline.width >= size.width - 1, "\(at): the hairline \(hairline)")
-                // The page: its ink starts at its padding, scaled, from the
-                // bar's foot, and its last line, the state line, ends its
-                // bottom padding above the page's foot, inside the card.
-                let page = ink(CGRect(x: 0, y: AppPanel.titleBarHeight, width: size.width, height: size.height - AppPanel.titleBarHeight))
-                let top = AppPanel.titleBarHeight + FarCastCardPage.padding.top * scale
-                let foot = AppPanel.titleBarHeight + (reference - FarCastCardPage.padding.bottom) * scale
-                try #require(!page.isNull, "\(at): no page is drawn")
-                #expect(page.minY >= top - 1 && page.minY <= top + 14 * scale + 1, "\(at): the page's ink starts at \(page.minY), its first line at \(top)")
-                #expect(abs(page.minX - FarCastCardPage.padding.leading * scale) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
-                #expect(page.maxX <= (Metrics.panel.width - FarCastCardPage.padding.trailing) * scale + 1, "\(at): the page's ink ends at x \(page.maxX)")
-                #expect(page.maxY <= foot + 1 && page.maxY >= foot - 16 * scale - 1, "\(at): the page's ink ends at \(page.maxY), its last line at \(foot)")
-                #expect(page.maxY <= size.height - 0.5, "\(at): the page's ink reaches the card's foot, \(size.height)")
             }
         }
     }
 
-    @Test("on the sheet a full card draws its page at the camera's scale: its ink starts at the page's padding, scaled, under the 32-point title bar, and ends inside its scaled width")
+    @Test("on the sheet a full card draws its content at the camera's scale: its page's ink starts at the page's padding, scaled, under the title bar, scaled too, and ends inside the padded content box, scaled")
     func pageOnTheSheet() throws {
         let model = try FarCastMenuTests.model()
         model.toggleFarCast("borealis")
         let sheet = try #require(model.farcastSheet)
         let ground = try NameKnockoutTests.paint(Palette.standard.panelBar)
         let card = try #require(sheet.cards[.storage])
-        for scale: CGFloat in [0.3, 0.6] {
+        let padding = FarCastCardPage.padding(sides: model.cardSides)
+        // Full from 0.4 (`PanelLevel.card`).
+        for scale: CGFloat in [0.4, 0.6] {
             let viewport = CGSize(width: (card.width * scale + 40).rounded(.up), height: (card.height * scale + 40).rounded(.up))
             // The card in the middle, as the sheet is drawn, hung.
             let camera = try FarCastDepthTests.still(model, on: CGPoint(x: card.midX, y: card.midY), scale: scale)
@@ -162,9 +315,10 @@ struct FarCastCardTests {
             )
             // The page's ink, clear of the card's ring, the bar's hairline
             // and the card's rounded foot.
+            let bar = AppPanel.titleBarHeight * scale
             let area = CGRect(
-                x: rect.minX + 4, y: rect.minY + AppPanel.titleBarHeight + 1,
-                width: rect.width - 8, height: rect.height - AppPanel.titleBarHeight - 5 - layout.cardRadius
+                x: rect.minX + 4, y: rect.minY + bar + 1,
+                width: rect.width - 8, height: rect.height - bar - 5 - layout.cardRadius
             )
             let (xs, ys) = NameKnockoutTests.pixels(inside: area, drawn)
             var page = CGRect.null
@@ -175,43 +329,192 @@ struct FarCastCardTests {
             }
             let at = "at \(scale)"
             try #require(!page.isNull, "\(at): no page is drawn")
-            let top = rect.minY + AppPanel.titleBarHeight + FarCastCardPage.padding.top * scale
+            let top = rect.minY + (AppPanel.titleBarHeight + padding.top) * scale
             #expect(page.minY >= top - 1 && page.minY <= top + 14 * scale + 1, "\(at): the page's ink starts at \(page.minY), its first line at \(top)")
-            #expect(abs(page.minX - (rect.minX + FarCastCardPage.padding.leading * scale)) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
-            #expect(page.maxX <= rect.minX + (Metrics.panel.width - FarCastCardPage.padding.trailing) * scale + 1, "\(at): the page's ink ends at x \(page.maxX)")
+            #expect(abs(page.minX - (rect.minX + padding.leading * scale)) <= 2 * scale + 1, "\(at): the page's ink starts at x \(page.minX)")
+            #expect(
+                page.maxX <= rect.minX + (sheet.cardWidth - padding.trailing) * scale + 1,
+                "\(at): the page's ink ends at x \(page.maxX)"
+            )
         }
     }
 
-    @Test("a full card's title bar holds its dot, its name, its pill and its state whole where it turns full on a Mac or a phone upright, 320 points, its role cut to an ellipsis at least; where it turns full at its narrowest, 280, its pill is cut too, never its name or its state; for every component of the fixture and every preset")
+    @Test("on the sheet at its view, 0.4, a ringed card's title bar is drawn whole inside its ring and its rounded corner: TechnoCore's, targeted, in its 3-point focus ring, and borealis's DataSphere's, in its alert's 2.5-point ring; every pixel of ink of the bar drawn alone at that scale lies inside the ring's inner edge and is drawn the same on the sheet, its dot and its state word with it; the bar's padding there is more than 12 points")
+    func ringedBarsWhole() throws {
+        let palette = Palette.standard
+        let ground = try NameKnockoutTests.paint(palette.panelBar)
+        for (instance, role, targeted) in [("atlas", SystemRole.kernel, true), ("borealis", .storage, false)] {
+            let at = "\(instance) \(role)"
+            // In a Mac window 1440 × 900 the cards are 1440 wide, drawn 576
+            // at 0.4, their corners 18 points round (40 × 1440 / 740 × 0.4,
+            // held to 18) and their bars 12.8 tall.
+            let model = try FarCastMenuTests.model()
+            if targeted { model.openFarCast(instance, at: role, viaAlert: false) } else { model.toggleFarCast(instance) }
+            let sheet = try #require(model.farcastSheet)
+            let card = try #require(sheet.cards[role])
+            let scale = MapLevels.full
+            let viewport = CGSize(width: (card.width * scale + 40).rounded(.up), height: (card.height * scale + 40).rounded(.up))
+            let camera = try FarCastDepthTests.still(model, on: CGPoint(x: card.midX, y: card.midY), scale: scale)
+            let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
+            let rect = try #require(layout.cards[role])
+            try #require(NameKnockoutTests.same(rect, CGRect(x: 20, y: 20, width: card.width * scale, height: card.height * scale)), "\(at): \(rect)")
+            try #require(layout.levels[role] == .full, "\(at)")
+            let text = try #require(model.farcastCards[role])
+            let surface = try #require(model.farcastSurface)
+            let border = FarCastCard.border(level: .full, alert: text.alert, targeted: surface.target == role, viaAlert: surface.viaAlert, state: text.state)
+            try #require(border.width == (targeted ? 3 : 2.5), "\(at): \(border)")
+            let radius = layout.cardRadius
+            let padding = FarCastCardContent.barPadding(sides: model.cardSides, scale: scale, ring: border.width, radius: radius)
+            #expect(padding.leading > 12 && padding.trailing > 12, "\(at): \(padding)")
+            let drawn = try WallpaperTests.render(
+                ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
+                size: viewport
+            )
+            let (app, component) = try Self.card(model, instance, role)
+            let summary = SystemSummary(app: app, model: model, palette: palette)
+            let alone = try WallpaperTests.render(
+                FarCastCardFull(summary: summary, component: component, size: rect.size, scale: scale, width: sheet.cardWidth, sides: model.cardSides, ring: border.width, radius: radius)
+                    .background(palette.panelBar),
+                size: rect.size
+            )
+            // The ring is stroked inside the card's edge: its inner edge is
+            // the card's shape inset by its width.
+            let inner = RoundedRectangle(cornerRadius: max(radius - border.width, 0), style: .continuous)
+                .path(in: CGRect(origin: .zero, size: rect.size).insetBy(dx: border.width, dy: border.width))
+            // The bar's rows, short of its hairline, a point above its foot.
+            let bar = AppPanel.titleBarHeight * scale
+            var ink = 0, leftmost = CGFloat.infinity, rightmost = -CGFloat.infinity
+            var cut: [CGPoint] = [], unlike: [CGPoint] = []
+            for y in 0..<Int((bar - 1) * 2) {
+                for x in 0..<Int(rect.width * 2) {
+                    let a = alone.pixels.rgb(x, y)
+                    guard NameKnockoutTests.differs(a, ground) else { continue }
+                    let p = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
+                    ink += 1
+                    leftmost = min(leftmost, p.x)
+                    rightmost = max(rightmost, p.x)
+                    if !inner.contains(p) { cut.append(p) }
+                    if NameKnockoutTests.differs(a, drawn.pixels.rgb(x + 40, y + 40)) { unlike.append(p) }
+                }
+            }
+            // Ink from the dot, at the padding, to the state word, ending at
+            // the padding before the card's end.
+            #expect(ink > 200 && abs(leftmost - padding.leading * scale) < 1.5 && abs(rightmost - (rect.width - padding.trailing * scale)) < 1.5, "\(at): \(ink) pixels from \(leftmost) to \(rightmost)")
+            #expect(cut.isEmpty, "\(at): \(cut.count) pixels of the bar under the ring or the corner, from \(cut.prefix(4))")
+            #expect(unlike.isEmpty, "\(at): \(unlike.count) pixels of the bar drawn otherwise on the sheet, from \(unlike.prefix(4))")
+        }
+
+        // Whatever the bar ends in, at the sheet's view in a Mac window,
+        // 0.4, and at the closest a phone's sheet is framed at, 0.6, in
+        // each ring: a state word that starts, and ends, with an accented
+        // capital, whose accent stands highest; a pill, whose top is the
+        // line's, last; and a block as tall as the line, its ink at the
+        // line's top at the trailing end, where the corner cuts deepest.
+        // Clipped by the card's corner, every pixel of their ink lies inside
+        // the ring's inner edge, the last of it at the padding; and the
+        // padding, on screen, is at least a point past the ring's inner
+        // edge, found on the ring's own path, at the line's top and foot.
+        for (scale, width) in [(MapLevels.full, CGFloat(1440)), (CameraBounds.fitMaxScale, 402)] {
+            let unit = MapMetrics(viewport: CGSize(width: width, height: width == 1440 ? 900 : 874)).unit
+            let radius = FarCastSheetLayer.cardRadius(scale: scale, unit: unit)
+            // The bar on a card 40 points taller than it, as a card's page
+            // runs on under its bar: the card's lower corners lie far below.
+            let size = CGSize(width: width * scale, height: (AppPanel.titleBarHeight * scale).rounded(.up) + 40)
+            let corner = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            for ring: CGFloat in [3, 2.5] {
+                let padding = FarCastCardContent.barPadding(sides: EdgeInsets(), scale: scale, ring: ring, radius: radius).trailing
+                let inner = RoundedRectangle(cornerRadius: max(radius - ring, 0), style: .continuous)
+                    .path(in: CGRect(origin: .zero, size: size).insetBy(dx: ring, dy: ring))
+                // The inner edge's least x at the line's top and its foot, to
+                // a thousandth of a point, on the path: the corners are
+                // alike, so the leading one's is the trailing one's.
+                for y in [(AppPanel.titleBarHeight - FarCastCardContent.barLine) / 2 * scale, (AppPanel.titleBarHeight + FarCastCardContent.barLine) / 2 * scale] {
+                    var outside: CGFloat = 0, inside = size.width / 2
+                    while inside - outside > 0.001 {
+                        let mid = (inside + outside) / 2
+                        if inner.contains(CGPoint(x: mid, y: y)) { inside = mid } else { outside = mid }
+                    }
+                    #expect(padding * scale - inside >= 1 - 0.002, "at \(scale), \(width) wide, in a \(ring)-point ring, corners \(radius) round: the padding \(padding * scale) on screen, the inner edge at \(inside) at \(y)")
+                }
+                for ends in ["ÉTÉ", "pill", "block"] {
+                    let at = "\(ends) at \(scale), \(width) wide, in a \(ring)-point ring, corners \(radius) round"
+                    let bar = PanelTitleBar(
+                        dot: palette.state(.running), name: "TechnoCore", detail: "the kernel",
+                        leadingPadding: padding, trailingPadding: padding
+                    ) {
+                        if ends == "pill" {
+                            Text(verbatim: "running").font(.system(size: 11)).foregroundStyle(palette.secondaryText)
+                            Pill(text: "Ålert", color: palette.color(.warning))
+                        } else if ends == "block" {
+                            Text(verbatim: "running").font(.system(size: 11)).foregroundStyle(palette.secondaryText)
+                            Color.white.frame(width: 6, height: FarCastCardContent.barLine)
+                        } else {
+                            Text(verbatim: ends).font(.system(size: 11)).foregroundStyle(palette.secondaryText)
+                        }
+                    }
+                    .frame(width: width)
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .background(palette.panelBar)
+                    .clipShape(corner)
+                    let drawn = try WallpaperTests.render(ZStack(alignment: .topLeading) { palette.panelBar; bar }, size: size)
+                    var ink = 0, rightmost = -CGFloat.infinity
+                    var cut: [CGPoint] = []
+                    for y in 0..<Int((AppPanel.titleBarHeight * scale - 1) * 2) {
+                        for x in 0..<Int(size.width * 2) {
+                            let p = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
+                            guard NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ground) else { continue }
+                            ink += 1
+                            rightmost = max(rightmost, p.x)
+                            if !inner.contains(p) { cut.append(p) }
+                        }
+                    }
+                    #expect(ink > 100 && abs(rightmost - (size.width - padding * scale)) < 1.5, "\(at): \(ink) pixels to \(rightmost)")
+                    #expect(cut.isEmpty, "\(at): \(cut.count) pixels under the ring or the corner, from \(cut.prefix(4))")
+                }
+            }
+        }
+        // Past the corner nothing is cut, however far down: a continuous
+        // corner ends within 2 radii of the top.
+        for (radius, y) in [(CGFloat(0.5), CGFloat(8)), (18, 72), (18, 200), (13, 30)] {
+            #expect(FarCastCardContent.cornerInset(radius: radius, at: y) == 0, "\(radius) at \(y)")
+        }
+        #expect(FarCastCardContent.cornerInset(radius: 18, at: 1) > 5)
+    }
+
+    @Test("a full card's title bar, laid out at the card's width, holds its dot, its name, its pill and its state whole, its role cut to an ellipsis at least, at the narrowest width a card spans, 320 points (a narrow iPad split), and on a phone on its side within the island's 62 points a side; for every component of the fixture and every preset")
     func titleBarFits() throws {
         var widest = (0.0 as CGFloat, "")
         let ellipsis = FarCastSheetLayer.textWidth("…", size: 11)
+        let island = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 62)
         for (name, model, instances) in try Self.worlds() {
             for instance in instances {
                 for (app, component) in try Self.components(model, instance) {
                     let summary = SystemSummary(app: app, model: model)
                     let problem = FarCastCard.problem(summary, component: component)
-                    // The padding, the dot and the gaps of `PanelTitleBar`:
-                    // 12, the dot's 8 and 8; the name and 8; the role, cut
-                    // to an ellipsis, 8, the spacer's 4 and 8; the pill, its
-                    // 7 a side, and 8; the state and 12.
-                    let fixed = 12 + 8 + 8 + FarCastSheetLayer.textWidth(SystemGlance.name(component.role), size: 13, weight: .semibold) + 8
-                        + ellipsis + 8 + 4 + 8 + FarCastSheetLayer.textWidth(FarCastCard.stateWord(component), size: 11) + 12
+                    // Inside the padding, the dot and the gaps of
+                    // `PanelTitleBar`: the dot's 8 and 8; the name and 8;
+                    // the role, cut to an ellipsis, 8, the spacer's 4 and 8;
+                    // the pill, its 7 a side, and 8; the state.
+                    let fixed = 8 + 8 + FarCastSheetLayer.textWidth(SystemGlance.name(component.role), size: 13, weight: .semibold) + 8
+                        + ellipsis + 8 + 4 + 8 + FarCastSheetLayer.textWidth(FarCastCard.stateWord(component), size: 11)
                     let pill = { (text: String) in FarCastSheetLayer.textWidth(text, size: 10, weight: .semibold) + 2 * 7 + 8 }
                     let whole = fixed + (problem.map { pill($0.text) } ?? 0)
-                    let least = fixed + (problem == nil ? 0 : pill("…"))
                     let card = "\(name) \(app.id)"
-                    #expect(whole <= 320, "\(card): \(whole)")
-                    #expect(least <= WorldModel.leastFullPanelWidth, "\(card): \(least)")
+                    for (width, sides) in [(CGFloat(320), EdgeInsets()), (874, island)] {
+                        let bar = FarCastCardContent.barPadding(sides: sides)
+                        #expect(bar.leading + whole + bar.trailing <= width, "\(card) at \(width): \(whole)")
+                    }
                     if whole > widest.0 { widest = (whole, card) }
                 }
             }
         }
-        // Some pill is cut at 280.
-        #expect(widest.0 > WorldModel.leastFullPanelWidth, "\(widest)")
+        // The widest takes most of the narrowest card: FatLine's, with an
+        // alert about refusals no app is tied to.
+        #expect(widest.0 > 280 - 24 && widest.1.hasSuffix("fatline"), "\(widest)")
     }
 
-    @Test("drawn, a full card's title bar keeps its name and its state whole where it turns full at 280 points, and its pill whole at 320, as on a card 1120 wide; at 280 its pill is cut")
+    @Test("drawn at the card's width, a full card's title bar keeps its name, its pill and its state as wide as on a card 1440 wide, at 320 points and on a phone on its side; there it starts 74 points in and ends 74 before the card's end, clear of the island")
     func titleBarDrawn() throws {
         // The widest title bar of the fixture's and the presets' cards
         // (`titleBarFits`): FatLine's, with an alert about refusals no app
@@ -222,18 +525,19 @@ struct FarCastCardTests {
         let summary = SystemSummary(app: app, model: model)
         try #require(FarCastCard.problem(summary, component: component)?.text == "refusals not tied to an app")
         let ground = try NameKnockoutTests.paint(Palette.standard.panelBar)
-        /// The runs of ink across the bar drawn `width` wide, left to right,
-        /// each its first and last pixel column: a dot, a word or words, a
-        /// pill. Two runs are 5 points apart or more.
-        func runs(_ width: CGFloat) throws -> [ClosedRange<Int>] {
-            let size = CGSize(width: width, height: 60)
+        /// The runs of ink across the bar of a card `width` wide with
+        /// `sides`, drawn at one to one, left to right, each its first and
+        /// last pixel column: a dot, a word or words, a pill. Two runs are 5
+        /// points apart or more.
+        func runs(_ width: CGFloat, sides: EdgeInsets = EdgeInsets()) throws -> [ClosedRange<Int>] {
+            let size = CGSize(width: width, height: 30)
             let drawn = try WallpaperTests.render(
-                FarCastCardFull(summary: summary, component: component, size: size, scale: width / Metrics.panel.width)
+                FarCastCardFull(summary: summary, component: component, size: size, scale: 1, width: width, sides: sides)
                     .background(Palette.standard.panelBar),
                 size: size
             )
             var found: [ClosedRange<Int>] = []
-            for x in 0..<Int(width * 2) where (4..<60).contains(where: { NameKnockoutTests.differs(drawn.pixels.rgb(x, $0), ground) }) {
+            for x in 0..<Int(width * 2) where (4..<58).contains(where: { NameKnockoutTests.differs(drawn.pixels.rgb(x, $0), ground) }) {
                 if let last = found.last, x - last.upperBound < 10 {
                     found[found.count - 1] = last.lowerBound...x
                 } else {
@@ -242,16 +546,20 @@ struct FarCastCardTests {
             }
             return found
         }
-        let roomy = try runs(Metrics.panel.width), mac = try runs(320), least = try runs(WorldModel.leastFullPanelWidth)
+        let island = EdgeInsets(top: 0, leading: 62, bottom: 0, trailing: 62)
+        let roomy = try runs(1440), narrow = try runs(320), side = try runs(874, sides: island)
         func width(_ run: ClosedRange<Int>?) -> Int { run.map { $0.upperBound - $0.lowerBound } ?? -1 }
-        try #require(roomy.count >= 5 && mac.count >= 4 && least.count >= 4, "\(roomy) \(mac) \(least)")
+        try #require(roomy.count >= 5 && narrow.count >= 5 && side.count >= 5, "\(roomy) \(narrow) \(side)")
         // The name, after the dot; the state, last; the pill, before it.
-        for (drawn, at) in [(mac, "320"), (least, "280")] {
+        for (drawn, at) in [(narrow, "320"), (side, "874 on its side")] {
             #expect(abs(width(drawn[1]) - width(roomy[1])) <= 1, "the name at \(at): \(drawn) against \(roomy)")
             #expect(abs(width(drawn.last) - width(roomy.last)) <= 1, "the state at \(at): \(drawn) against \(roomy)")
+            #expect(abs(width(drawn[drawn.count - 2]) - width(roomy[roomy.count - 2])) <= 1, "the pill at \(at): \(drawn) against \(roomy)")
         }
-        #expect(abs(width(mac[mac.count - 2]) - width(roomy[roomy.count - 2])) <= 1, "the pill at 320: \(mac) against \(roomy)")
-        #expect(width(least[least.count - 2]) < width(roomy[roomy.count - 2]) - 4, "the pill at 280 is whole: \(least) against \(roomy)")
+        // The dot starts at the bar's padding, 12 points in, or 74 on a
+        // phone on its side; the state ends at the padding before the end.
+        #expect(abs((narrow.first?.lowerBound ?? 0) - 24) <= 2 && abs((side.first?.lowerBound ?? 0) - 148) <= 2, "\(narrow.first as Any) \(side.first as Any)")
+        #expect((side.last?.upperBound ?? .max) <= (874 - 74) * 2 + 1 && (narrow.last?.upperBound ?? .max) <= (320 - 12) * 2 + 1, "\(side.last as Any) \(narrow.last as Any)")
     }
 
     @Test("a full card's pill is its most urgent problem: its headline's first part of the most urgent kind, a warning or worse, else its first alert's phrase, the alert's where it is more urgent; none for a card with neither")
@@ -295,7 +603,7 @@ struct FarCastCardTests {
         #expect(FarCastCard.problem(summary, component: component) == nil)
     }
 
-    @Test("a page's figures fill rows of six, each row as tall as its tallest figure; its notes fill three columns in reading order, split where the tallest column is shortest")
+    @Test("a page's figures fill rows of their columns, each row as tall as its tallest figure; its notes fill their columns in reading order, split where the tallest column is shortest")
     func pageColumns() {
         #expect(EqualColumns.rowHeights([1, 5, 2, 3, 4, 6, 7], count: 6) == [6, 7])
         #expect(EqualColumns.rowHeights([3, 2], count: 6) == [3])
@@ -449,30 +757,44 @@ struct FarCastCardTests {
         }
     }
 
-    @Test("a card's level is an app panel's: across Camera.scales, sampled, the card and a panel at the same scale take the same PanelLevel")
+    @Test("a card and an app turn full at the same scale, 0.4, and a card turns a glance at an app's glance width; where an app shows a still frame a card shows a glance or a marker by its drawn width: across Camera.scales, sampled, every card, the map's panel width wide, and all three levels are seen")
     func levels() throws {
         let model = RenderHarness.model(try Fixtures.world())
         let territory = try #require(model.geometry.territories["atlas"]).frame
         let sheet = FarCastSheet(
             instance: "atlas", territory: territory,
-            referenceHeights: [.kernel: 386, .storage: 335, .boundary: 271, .monitor: 181]
+            cardWidth: model.metrics.panel.width, heights: [.kernel: 386, .storage: 335, .boundary: 271, .monitor: 181], metrics: model.metrics
         )
-        let panel = try #require(model.geometry.apps["atlas/home/notes"])
+        let screen = model.viewport.width
+        let glance = MapLevels.glanceWidth(screenWidth: screen)
         let low = log(Camera.scales.lowerBound), high = log(Camera.scales.upperBound)
-        var seen: Set<PanelLevel> = []
+        var seen: Set<PanelLevel> = [], stills = 0
         for i in 0..<60 {
             let camera = Camera(center: CGPoint(x: territory.midX, y: territory.midY), scale: exp(low + (high - low) * CGFloat(i) / 59))
-            for fullWidth in [280, 300, 320] as [CGFloat] {
-                for role in SystemGlance.order {
-                    let card = camera.screen(try #require(sheet.cards[role]), in: model.viewport)
-                    let app = camera.screen(panel, in: model.viewport)
-                    let level = PanelLevel(width: card.width, fullWidth: fullWidth)
-                    #expect(level == PanelLevel(width: app.width, fullWidth: fullWidth), "\(camera.scale) \(fullWidth) \(role)")
-                    seen.insert(level)
+            // An app's panel drawn at this scale, as the map draws it.
+            let drawnApp = CGSize(width: model.metrics.panel.width * camera.scale, height: model.metrics.panel.height * camera.scale)
+            let app = AppLevel(scale: camera.scale, drawn: drawnApp, screenWidth: screen)
+            for role in SystemGlance.order {
+                let card = camera.screen(try #require(sheet.cards[role]), in: model.viewport)
+                let level = PanelLevel.card(scale: camera.scale, drawnWidth: card.width, screenWidth: screen)
+                #expect(abs(card.width - model.metrics.panel.width * camera.scale) < 1e-9, "\(camera.scale) \(role)")
+                // Full exactly where an app is.
+                #expect((level == .full) == (app == .full), "\(camera.scale) \(role): \(level), an app \(app)")
+                #expect((level == .full) == (camera.scale >= MapLevels.full - 1e-9), "\(camera.scale) \(role)")
+                // Short of it, a glance from an app's glance width, a
+                // marker below, whatever an app shows there.
+                if level != .full {
+                    #expect(level == (card.width >= glance ? .glance : .marker), "\(camera.scale) \(role): \(level)")
                 }
+                if app == .still { stills += 1 }
+                // An app's glance needs the width and a height; a card's,
+                // the width alone.
+                if app == .glance { #expect(level == .glance, "\(camera.scale) \(role)") }
+                seen.insert(level)
             }
         }
         #expect(seen == [.marker, .glance, .full])
+        #expect(stills > 0)
     }
 
     @Test("the glance's colour and line")
@@ -549,22 +871,28 @@ struct FarCastCardTests {
             """)
     }
 
-    @Test("a reference height is measured once, the same twice, and grows with what the card says")
-    func referenceHeights() throws {
+    @Test("a card's height is measured the same twice, whatever the palette, grows with what the card says, is taller on a narrower screen, where its figures and notes stand in fewer columns, and is 0 for an app that is no component")
+    func heights() throws {
         let fixture = FarCastSummaryTests.model(try Fixtures.world())
         let kernel = try #require(fixture.index.apps["atlas/farcast-system/technocore"])
-        let once = FarCastCard.referenceHeight(app: kernel, model: fixture, palette: .standard)
-        #expect(FarCastCard.referenceHeight(app: kernel, model: fixture, palette: .standard) == once)
+        func height(_ app: Application, _ model: WorldModel, palette: Palette = .standard, width: CGFloat = 1120) -> CGFloat {
+            FarCastCard.height(app: app, model: model, palette: palette, width: width, sides: EdgeInsets())
+        }
+        let once = height(kernel, fixture)
+        #expect(height(kernel, fixture) == once)
         // The palette colours the card; it does not change its height.
-        #expect(FarCastCard.referenceHeight(app: kernel, model: fixture, palette: Palette(PaletteSeed(shadowHue: 90, shadowChroma: 0.03, lightHue: 200, lightChroma: 0.1))) == once)
+        #expect(height(kernel, fixture, palette: Palette(PaletteSeed(shadowHue: 90, shadowChroma: 0.03, lightHue: 200, lightChroma: 0.1))) == once)
         let floor = FarCastSummaryTests.model(try RenderHarness.vector("at_floor"))
-        let atFloor = FarCastCard.referenceHeight(app: try #require(floor.index.apps[Presets.id(.kernel)]), model: floor, palette: .standard)
+        let atFloor = height(try #require(floor.index.apps[Presets.id(.kernel)]), floor)
         #expect(atFloor > once)
         // Shrike says least, TechnoCore most.
-        let shrike = FarCastCard.referenceHeight(app: try #require(fixture.index.apps["atlas/farcast-system/shrike"]), model: fixture, palette: .standard)
+        let shrike = height(try #require(fixture.index.apps["atlas/farcast-system/shrike"]), fixture)
         #expect(shrike < once)
+        // On an upright phone TechnoCore's six figures take three rows of
+        // two, and its notes one column: taller than in a Mac window.
+        #expect(height(kernel, fixture, width: 402) > height(kernel, fixture, width: 1440) + 40)
         // An app that is not a component has no card.
-        #expect(FarCastCard.referenceHeight(app: try #require(fixture.index.apps["atlas/home/notes"]), model: fixture, palette: .standard) == 0)
+        #expect(height(try #require(fixture.index.apps["atlas/home/notes"]), fixture) == 0)
     }
 
     @Test("a card's border: an alert's ring is 2.5 points in its severity, a target's not by an alert 3 points in focus blue, both 2 on a marker, and otherwise 1 point, half a point on a marker")
@@ -626,6 +954,10 @@ struct FarCastCardTests {
         model.filter = .all
         let camera = model.camera
         model.toggleFarCast("atlas")
+        // Opening flies to the sheet's view; the whole world is shown again
+        // for what follows.
+        #expect(model.flight?.path.to == model.view(of: .farcast("atlas")))
+        model.show(.world)
         #expect(model.camera == camera && model.flight == nil)
         let open = try screen()
         let sheet = try #require(model.farcastSheet)
@@ -726,7 +1058,7 @@ struct FarCastCardTests {
         // colour nowhere it was not already (a few of the chip's text's
         // smoothed pixels are), and as it was closed but for the button,
         // which shows the menu open.
-        let foot = TerritoryLabel.row(camera.screen(atlas.header, in: viewport), scale: camera.scale)
+        let foot = TerritoryLabel.row(camera.screen(atlas.header, in: viewport), scale: camera.scale, unit: model.metrics.unit)
         let above = CGRect(x: layout.ground.minX, y: foot.lowerBound, width: layout.ground.width, height: tail.apex.y - 1 - foot.lowerBound)
         let (ax, ay) = NameKnockoutTests.pixels(inside: above, open)
         var ground = 0, moved = 0
@@ -845,8 +1177,21 @@ struct FarCastCardTests {
         model.toggleFarCast("atlas")
         let sheet = try #require(model.farcastSheet)
         let ink = try NameKnockoutTests.paint(Palette.standard.text)
+        // atlas's cards, tallest first: DataSphere's 263 units, TechnoCore's
+        // 215, FatLine's 196, Shrike's 169. A marker holds its name's ink
+        // from the scale its height is `markerNameHeight`: only DataSphere's
+        // halfway between its scale and TechnoCore's, every one 5% past
+        // Shrike's. Both are far out: the markers at least 30 points wide,
+        // narrower than the sheet moves at its depth from.
+        let tallest = FarCastSheet.order.compactMap { sheet.cards[$0]?.height }.sorted(by: >)
+        let least = FarCastSheetLayer.markerNameHeight
+        let one = (least / tallest[0] + least / tallest[1]) / 2, all = least / tallest[3] * 1.05
+        try #require(
+            tallest.count == 4 && sheet.cardWidth * one >= 30 && FarCastSheet.depthRamp(scale: all, cardWidth: sheet.cardWidth) == 0,
+            "\(tallest), \(one), \(all)"
+        )
         var namedAt: [CGFloat: Int] = [:]
-        for scale: CGFloat in [0.03, 0.056] {
+        for scale: CGFloat in [one, all] {
             let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: scale)
             let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
             #expect(layout.levels.count == 4 && layout.levels.values.allSatisfy { $0 == .marker }, "at \(scale)")
@@ -860,8 +1205,8 @@ struct FarCastCardTests {
                 #expect(marker.width >= 30, "a marker \(marker.width) wide at \(scale) has no name")
                 // Centred on its marker and cut to the sheet's width less
                 // 6, a name keeps 3 points inside each side.
-                let width = FarCastSheet.markerNameWidth(cardWidth: marker.width, scale: scale)
-                #expect(abs(width - (1240 * scale - 6)) < 1e-9, "\(role) at \(scale)")
+                let width = FarCastSheet.markerNameWidth(cardWidth: marker.width, scale: scale, side: sheet.side)
+                #expect(abs(width - (sheet.frame.width * scale - 6)) < 1e-9, "\(role) at \(scale)")
                 #expect(abs((marker.midX - width / 2) - (frame.minX + 3)) < 1e-6 && abs((marker.midX + width / 2) - (frame.maxX - 3)) < 1e-6, "\(role) at \(scale)")
             }
             // Drawn over black: the names' colour on each named marker,
@@ -871,12 +1216,15 @@ struct FarCastCardTests {
                 ZStack { Color.black; FarCastSheetLayer(model: model, camera: camera, viewport: viewport, headers: [:], reduceMotion: true) },
                 size: viewport
             )
-            func names(in rect: CGRect) -> Int {
+            /// The pixels of a name's colour in `rect`, but on any marker of
+            /// `others`, which may carry its own name.
+            func names(in rect: CGRect, except others: [CGRect] = []) -> Int {
                 let (xs, ys) = NameKnockoutTests.pixels(inside: rect, drawn)
                 var count = 0
                 for y in ys {
                     for x in xs where !NameKnockoutTests.differs(drawn.pixels.rgb(x, y), ink) {
-                        count += 1
+                        let p = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
+                        if !others.contains(where: { $0.contains(p) }) { count += 1 }
                     }
                 }
                 return count
@@ -888,24 +1236,40 @@ struct FarCastCardTests {
                 rows.append(row)
                 let named = FarCastSheetLayer.named(marker, level: .marker)
                 namedAt[scale, default: 0] += named ? 1 : 0
-                let count = names(in: row)
+                // A row reaches 1.5 points past its marker, over the next
+                // marker where the 20 units between them are drawn under 3
+                // points: there the next marker's own name's ink may reach
+                // its top, as DataSphere's does under TechnoCore's row at the
+                // first scale. The other markers are left out of the row.
+                let others = FarCastSheet.order.filter { $0 != role }.compactMap { layout.cards[$0] }
+                let count = names(in: row, except: others)
                 #expect(named ? count > 10 : count == 0, "\(role) at \(scale), named \(named): \(count) pixels of a name's colour on its row")
             }
-            // The rest of the sheet, rows apart: the title row, the gaps and
-            // the ground under the last card.
-            var edges = [frame.minY] + rows.flatMap { [$0.minY, $0.maxY] } + [frame.maxY]
-            edges.sort()
+            // The rest of the sheet, outside every row: the title row, the
+            // gaps and the ground under the last card. Two rows overlap where
+            // the gap between their markers, 20 units, is drawn under the
+            // halo's 1.5 points a side.
+            var rest: [(top: CGFloat, foot: CGFloat)] = []
+            var reached = frame.minY
+            for row in rows.sorted(by: { $0.minY < $1.minY }) {
+                if row.minY > reached { rest.append((reached, row.minY)) }
+                reached = max(reached, row.maxY)
+            }
+            if frame.maxY > reached { rest.append((reached, frame.maxY)) }
             var elsewhere = 0
-            for i in stride(from: 0, to: edges.count - 1, by: 2) where edges[i + 1] > edges[i] {
-                elsewhere += names(in: CGRect(x: frame.minX, y: edges[i], width: frame.width, height: edges[i + 1] - edges[i]))
+            for (top, foot) in rest {
+                elsewhere += names(in: CGRect(x: frame.minX, y: top, width: frame.width, height: foot - top))
             }
             #expect(elsewhere == 0, "at \(scale): \(elsewhere) pixels of a name's colour off the markers")
         }
-        // At 0.03 only DataSphere's marker, atlas's tallest, holds a name;
-        // at 0.056 every one does.
-        #expect(namedAt[0.03] == 1 && namedAt[0.056] == 4, "\(namedAt)")
-        // At 0.03 TechnoCore's name is wider than the sheet: it is cut.
-        #expect(FarCastSheetLayer.textWidth("TechnoCore", size: 10) > FarCastSheet.markerNameWidth(cardWidth: 1120 * 0.03, scale: 0.03))
+        // At the first only DataSphere's marker, atlas's tallest, holds a
+        // name; at the second every one does.
+        #expect(namedAt[one] == 1 && namedAt[all] == 4, "\(namedAt)")
+        // At the first TechnoCore's name is wider than the sheet: it is cut.
+        #expect(
+            FarCastSheetLayer.textWidth("TechnoCore", size: 10)
+                > FarCastSheet.markerNameWidth(cardWidth: sheet.cardWidth * one, scale: one, side: sheet.side)
+        )
         // Glances have no names on them, and the ground is the sheet's, as
         // drawn: moved by its shift.
         let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.15)
@@ -918,13 +1282,16 @@ struct FarCastCardTests {
 
     @Test("a marker is filled in its state's colour and carries an alert on its border")
     func markerColours() throws {
-        let viewport = CGSize(width: 400, height: 400)
+        // A Mac's width: a card turns a glance at 0.08 × 1440 = 115.2
+        // points (`MapLevels.glanceWidth`).
+        let viewport = CGSize(width: 1440, height: 400)
         let model = try FarCastMenuTests.model()
         model.toggleFarCast("borealis")
         let sheet = try #require(model.farcastSheet)
-        // At 0.1, a marker as wide as a marker is drawn, so its inside
-        // shows on each side of its name, which lies on it.
-        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 0.1)
+        // A marker 112 points wide, nearly as wide as a marker is drawn on
+        // this screen, so its inside shows on each side of its name, which
+        // lies on it: the cards, the window's width, at 112 / 1440.
+        let camera = Camera(center: CGPoint(x: sheet.frame.midX, y: sheet.frame.midY), scale: 112 / sheet.cardWidth)
         let layout = try FarCastDepthTests.layout(model, at: camera, viewport: viewport)
         let marker = try #require(layout.cards[.storage])
         let name = FarCastSheetLayer.textWidth("DataSphere", size: 10, weight: .medium)
@@ -1035,6 +1402,10 @@ struct FarCastCardTests {
         let model = try FarCastMenuTests.model()
         model.show(.instance("atlas"))
         model.toggleFarCast("atlas")
+        // Opening flies to the sheet's view, where the cards are full; the
+        // instance's view is shown again, where they are glances.
+        #expect(model.flight?.path.to == model.view(of: .farcast("atlas")))
+        model.show(.instance("atlas"))
         let host = LegendFilterTests.Host(WorldScreen(model: model, library: WallpaperLibrary(seed: 1, builtIn: nil)), size: FarCastMenuTests.mac)
         host.settle()
         let glance = try #require(model.glances["atlas"])
@@ -1059,8 +1430,8 @@ struct FarCastCardTests {
         let camera = model.camera
         let sheetValue = try #require(model.farcastSheet)
         let layout = FarCastSheetLayer.layout(
-            sheetValue, camera: camera, viewport: FarCastMenuTests.mac, fullWidth: model.fullPanelWidth, header: nil,
-            shift: model.farcastShift(at: camera)
+            sheetValue, camera: camera, viewport: FarCastMenuTests.mac, screenWidth: FarCastMenuTests.mac.width, metrics: model.metrics,
+            header: nil, shift: model.farcastShift(at: camera), sides: model.cardSides
         )
         let cards = children(container)
         try #require(cards.count == 4, "\(cards.map(label))")

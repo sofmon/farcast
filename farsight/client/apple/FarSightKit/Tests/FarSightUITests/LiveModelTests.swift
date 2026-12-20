@@ -17,13 +17,13 @@ struct LiveModelTests {
         return model
     }
 
-    /// Drags `group` by its header `dx` world units to the right, or left
-    /// where `dx` is negative.
-    func drag(_ model: WorldModel, _ group: String, by dx: CGFloat) {
+    /// Drags `group` by its header `columns` cells to the right, or left
+    /// where it is negative.
+    func drag(_ model: WorldModel, _ group: String, by columns: Int) {
         let grab = model.camera.screen(model.geometry.groups[group]!.header.origin, in: viewport)
         let point = CGPoint(x: grab.x + 10, y: grab.y + 5)
         #expect(model.beginMove(.group(group), at: point))
-        model.move(.group(group), to: CGPoint(x: point.x + dx * model.camera.scale, y: point.y))
+        model.move(.group(group), to: CGPoint(x: point.x + CGFloat(columns) * model.metrics.pitch.width * model.camera.scale, y: point.y))
         model.endMove(.group(group))
     }
 
@@ -38,7 +38,7 @@ struct LiveModelTests {
     func updateKeepsDraggedGroup() throws {
         let world = try Fixtures.world()
         let model = model(world)
-        drag(model, "atlas/home", by: -300)
+        drag(model, "atlas/home", by: -1)
         let moved = try #require(model.arrangement.groupOrigins["atlas/home"])
         #expect(moved != Arrangement.standard(for: world).groupOrigins["atlas/home"])
 
@@ -147,12 +147,13 @@ struct LiveModelTests {
     func arrangementPerSource() throws {
         let (defaults, suite) = try defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(ArrangementStore.key(for: .fixture) == "farsight.arrangement.v2")
+        #expect(ArrangementStore.key(for: .fixture) == "farsight.arrangement.v3")
+        #expect(ArrangementStore.key(for: .live) == "farsight.arrangement.live.v2")
         #expect(ArrangementStore.key(for: .live) != ArrangementStore.key(for: .fixture))
 
         let fixture = try Fixtures.world()
         let model = model(fixture, store: ArrangementStore(defaults: defaults))
-        drag(model, "atlas/home", by: -300)
+        drag(model, "atlas/home", by: -1)
         let saved = try #require(defaults.data(forKey: ArrangementStore.key(for: .fixture)))
         let dragged = model.arrangement.groupOrigins["atlas/home"]
 
@@ -163,7 +164,7 @@ struct LiveModelTests {
         #expect(model.arrangement.groupOrigins["atlas/home"] != dragged)
 
         model.show(.world)
-        drag(model, "atlas/dev", by: 300)
+        drag(model, "atlas/dev", by: 1)
         #expect(defaults.data(forKey: ArrangementStore.key(for: .live)) != nil)
         #expect(defaults.data(forKey: ArrangementStore.key(for: .fixture)) == saved)
 
@@ -247,7 +248,7 @@ struct LiveModelTests {
         #expect(model.geometry.rooms.keys.sorted() == ["atlas", "borealis"])
         let atlas = try #require(model.geometry.territories["atlas"]?.frame)
         let borealis = try #require(model.geometry.territories["borealis"]?.frame)
-        #expect(borealis.minY - atlas.maxY == Metrics.instanceGap)
+        #expect(borealis.minY - atlas.maxY == model.metrics.instanceGap)
 
         // atlas's read lands: its web group, of four apps in two rows.
         var read = Worlds.slice("atlas")
@@ -268,7 +269,7 @@ struct LiveModelTests {
         for host in read.hosts where host.instanceID == "atlas" {
             band = band.union(try #require(model.geometry.hosts[host.id]))
         }
-        #expect(moved.minY - band.maxY == Metrics.instanceGap)
+        #expect(moved.minY - band.maxY == model.metrics.instanceGap)
         #expect(moved.minY - borealis.minY == band.maxY - atlas.maxY && moved.size == borealis.size)
     }
 
