@@ -23,7 +23,9 @@ import (
 // whose words hold gcloud's whole NOT_FOUND line after another status, which
 // is not gcloud's NOT_FOUND line, since it does not start the line, and so
 // is not read, never absent; and a refusal that says the object may not
-// exist [inf: its words], which is a refusal, never absent.
+// exist, in the words gcloud used for a deleted account in the install walk
+// of 2026-12-21, which is a refusal, never absent: the accounts it refuses
+// are there, and the list of the project's accounts names them.
 var refusalMessages = []struct {
 	name, msg string
 	mode      deletedMode

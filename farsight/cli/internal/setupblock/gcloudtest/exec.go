@@ -23,6 +23,12 @@ type State struct {
 	// their state, as a list with --show-deleted would [inf: without it, a
 	// list leaves them out].
 	ListShowsDeleted bool `json:"listShowsDeleted,omitempty"`
+	// MissingAccount is how an invocation naming an account the project
+	// does not hold answers; "" is AccountDenied, as gcloud answered in the
+	// install walk of 2026-12-21. A service-accounts list never names such
+	// an account; a Refusal of "iam service-accounts list" makes the list
+	// fail.
+	MissingAccount Missing `json:"missingAccount,omitempty"`
 	// Refusals are the refusals to inject, checked in order.
 	Refusals []Refusal `json:"refusals,omitempty"`
 	// IAMNeedsItsAPI refuses every iam invocation that reads or changes the
@@ -50,6 +56,24 @@ const (
 	// DescribeNotFound: NOT_FOUND, as if it were gone, though its ID stays
 	// taken.
 	DescribeNotFound Describe = "NOT_FOUND"
+)
+
+// Missing is how an invocation naming an account the project does not hold
+// answers.
+type Missing string
+
+const (
+	// AccountDenied: PERMISSION_DENIED, in the words that say the account
+	// may not exist, then the ErrorInfo's detail lines (errAccountDenied).
+	// The install walk of 2026-12-21 (gcloud 595.0.0 in Cloud Shell, as the
+	// project's Owner) met it for a describe and a get-iam-policy of an
+	// account deleted minutes earlier, never NOT_FOUND; for the account's
+	// delete and its policy's changes it is [inf].
+	AccountDenied Missing = "PERMISSION_DENIED"
+	// AccountNotFound: gcloud's NOT_FOUND line, which the fake answered
+	// before that walk [inf]; an account never created may still meet it
+	// [unverified].
+	AccountNotFound Missing = "NOT_FOUND"
 )
 
 // Refusal refuses invocations of Verb (as Call.Verb names it, such as
@@ -165,8 +189,12 @@ func (st *State) refusal(c command) *Refusal {
 }
 
 // apiError is an error gcloud prints and exits 1 on: Google's status and its
-// words, or gcloud's own words with no status.
-type apiError struct{ status, text string }
+// words, or gcloud's own words with no status, and the lines gcloud prints
+// after its error line, if any (detail).
+type apiError struct {
+	status, text string
+	detail       []string
+}
 
 func (e *apiError) Error() string { return e.status + ": " + e.text }
 
@@ -175,13 +203,18 @@ type notModelledError string
 
 func (e notModelledError) Error() string { return string(e) }
 
-// errorLine is gcloud's error line for verb.
+// errorLine is gcloud's error line for verb, then e's detail lines, each
+// ending with Marker.
 func errorLine(verb string, e *apiError) string {
 	msg := e.text
 	if e.status != "" {
 		msg = e.status + ": " + msg
 	}
-	return "ERROR: (gcloud." + strings.ReplaceAll(verb, " ", ".") + ") " + msg + " " + Marker + "\n"
+	out := "ERROR: (gcloud." + strings.ReplaceAll(verb, " ", ".") + ") " + msg + " " + Marker + "\n"
+	for _, d := range e.detail {
+		out += d + " " + Marker + "\n"
+	}
+	return out
 }
 
 // iamAPI is the API the project's iam invocations need (IAMNeedsItsAPI,
@@ -206,21 +239,69 @@ func (st *State) needsIAMAPI(c command) bool {
 // errAPIOff is Google's refusal of an iam invocation while the IAM API is not
 // enabled in the project numbered number [inf: its words].
 func errAPIOff(number string) *apiError {
-	return &apiError{"PERMISSION_DENIED", "Identity and Access Management (IAM) API has not been used in project " + number +
+	return &apiError{status: "PERMISSION_DENIED", text: "Identity and Access Management (IAM) API has not been used in project " + number +
 		" before or it is disabled. Enable it by visiting the API library, then retry."}
 }
 
 func errNotFound() error {
-	return &apiError{"NOT_FOUND", "Requested entity was not found."}
+	return &apiError{status: "NOT_FOUND", text: "Requested entity was not found."}
+}
+
+// Caller is the account the fake's gcloud is authenticated as: the Owner
+// NewWorld's policy names.
+const Caller = "owner@example.com"
+
+// accountPermissions are the permissions a refusal of each verb naming an
+// account names: the walk's for describe and get-iam-policy; [inf] for the
+// delete, and for a binding's add or removal, which gcloud makes by reading
+// the account's policy first.
+var accountPermissions = map[string]string{
+	"iam service-accounts describe":                  "iam.serviceAccounts.get",
+	"iam service-accounts get-iam-policy":            "iam.serviceAccounts.getIamPolicy",
+	"iam service-accounts delete":                    "iam.serviceAccounts.delete",
+	"iam service-accounts add-iam-policy-binding":    "iam.serviceAccounts.getIamPolicy",
+	"iam service-accounts remove-iam-policy-binding": "iam.serviceAccounts.getIamPolicy",
+}
+
+// errAccountDenied is how gcloud answered for an account deleted minutes
+// earlier in the install walk of 2026-12-21 (AccountDenied): exit 1 and six
+// lines, the error line PERMISSION_DENIED naming the permission, then
+// "denied on resource (or it may not exist)" and the account gcloud is
+// authenticated as, then the ErrorInfo's detail lines, which begin
+// "- '@type': type.googleapis.com/google.rpc.ErrorInfo" [inf: the rest of
+// them, as gcloud prints an ErrorInfo's fields].
+func errAccountDenied(permission string) *apiError {
+	return &apiError{status: "PERMISSION_DENIED",
+		text: "Permission '" + permission + "' denied on resource (or it may not exist). This command is authenticated as " + Caller + ".",
+		detail: []string{
+			"- '@type': type.googleapis.com/google.rpc.ErrorInfo",
+			"  domain: iam.googleapis.com",
+			"  metadata:",
+			"    permission: " + permission,
+			"  reason: IAM_PERMISSION_DENIED",
+		}}
+}
+
+// missingAccount is the answer to c, which names an account the project
+// does not hold, in st's MissingAccount.
+func (st *State) missingAccount(c command) error {
+	if st.MissingAccount == AccountNotFound {
+		return &apiError{status: "NOT_FOUND", text: "Unknown service account"}
+	}
+	p, ok := accountPermissions[c.verb]
+	if !ok {
+		return notModelledError(c.verb + " names an account the project does not hold, and has no answer for it")
+	}
+	return errAccountDenied(p)
 }
 
 func errAlreadyExists() error {
-	return &apiError{"ALREADY_EXISTS", "Requested entity already exists"}
+	return &apiError{status: "ALREADY_EXISTS", text: "Requested entity already exists"}
 }
 
-func errInvalid(text string) error { return &apiError{"INVALID_ARGUMENT", text} }
+func errInvalid(text string) error { return &apiError{status: "INVALID_ARGUMENT", text: text} }
 
-func errPrecondition(text string) error { return &apiError{"FAILED_PRECONDITION", text} }
+func errPrecondition(text string) error { return &apiError{status: "FAILED_PRECONDITION", text: text} }
 
 // errBindingNotFound is gcloud's own refusal of a removal that matches no
 // binding [inf: its words].
@@ -622,7 +703,7 @@ func (st *State) describeRole(c command) (string, error) {
 	case !ok:
 		return "", errNotFound()
 	case def.Unreadable:
-		return "", &apiError{"PERMISSION_DENIED", "Permission 'iam.roles.get' denied on resource (or it may not exist)."}
+		return "", &apiError{status: "PERMISSION_DENIED", text: "Permission 'iam.roles.get' denied on resource (or it may not exist)."}
 	}
 	return lines(def.Permissions), nil
 }
@@ -635,7 +716,7 @@ func (st *State) account(c command, readFile func(string) ([]byte, error)) (stri
 			return "", errInvalid("The account ID is not valid.")
 		}
 		if _, ok := w.CreateAccount(c.pos[0]); !ok {
-			return "", &apiError{"ALREADY_EXISTS", "Service account " + c.pos[0] + " already exists within project projects/" + w.Project + "."}
+			return "", &apiError{status: "ALREADY_EXISTS", text: "Service account " + c.pos[0] + " already exists within project projects/" + w.Project + "."}
 		}
 		return "", nil
 	}
@@ -645,7 +726,7 @@ func (st *State) account(c command, readFile func(string) ([]byte, error)) (stri
 	}
 	a, ok := w.Accounts[email]
 	if !ok {
-		return "", &apiError{"NOT_FOUND", "Unknown service account"}
+		return "", st.missingAccount(c)
 	}
 	switch c.verb {
 	case "iam service-accounts describe":

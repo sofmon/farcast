@@ -52,25 +52,30 @@ func baseWorld(t *testing.T, project string) gcloudtest.World {
 	return w
 }
 
-// deletedMode is one way Google may answer for a soft-deleted pool or
-// provider [unverified]: described as DELETED, and listed with it, or
-// NOT_FOUND, and left out of a list.
+// deletedMode is one way Google may answer for what is gone: a soft-deleted
+// pool or provider described as DELETED, and listed with it, or NOT_FOUND,
+// and left out of a list [unverified]; and an account the project does not
+// hold refused PERMISSION_DENIED in the words that say it may not exist, or
+// NOT_FOUND. The first mode is what the install walk of 2026-12-21 met for
+// both (a deleted pool described as DELETED, a deleted account's describe
+// and get-iam-policy refused); the second is the other answer for each.
 type deletedMode struct {
 	name     string
 	describe gcloudtest.Describe
 	listed   bool
+	account  gcloudtest.Missing
 }
 
 var deletedModes = []deletedMode{
-	{"deleted-shown", gcloudtest.DescribeDeleted, true},
-	{"deleted-hidden", gcloudtest.DescribeNotFound, false},
+	{"deleted-shown", gcloudtest.DescribeDeleted, true, gcloudtest.AccountDenied},
+	{"deleted-hidden", gcloudtest.DescribeNotFound, false, gcloudtest.AccountNotFound},
 }
 
 // state is a fake's state: w, answered in mode m, with every iam invocation
 // of the project's refused while the IAM API is not enabled, as Google does
 // [inf].
 func (m deletedMode) state(w gcloudtest.World) gcloudtest.State {
-	return gcloudtest.State{World: w, DeletedDescribe: m.describe, ListShowsDeleted: m.listed, IAMNeedsItsAPI: true}
+	return gcloudtest.State{World: w, DeletedDescribe: m.describe, ListShowsDeleted: m.listed, MissingAccount: m.account, IAMNeedsItsAPI: true}
 }
 
 // withSetupAPIs is apis with each of setupAPIs that it does not name added.

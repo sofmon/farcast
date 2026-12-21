@@ -173,6 +173,9 @@ var allowedProductImporters = []string{
 // abandon's block under gcloudtest to each of its four endings (M3b.14);
 // the cli test that runs install's own setup block, and fallback 3's,
 // under gcloudtest and gives install the line it prints (M3b.14);
+// the cli test that holds install's prompt to joining a setup line a
+// terminal broke, by the line's tag and its check's refusals (the install
+// walk of 2026-12-21);
 // and cli's TestMain, which answers as gcloudtest's gcloud when those
 // tests' blocks start the cli test binary as gcloud (M3b.6).
 var allowedTestImporters = []string{
@@ -181,6 +184,7 @@ var allowedTestImporters = []string{
 	"farsight/cli/internal/cli/m3b14b_abandon_test.go",
 	"farsight/cli/internal/cli/m3b14b_setup_test.go",
 	"farsight/cli/internal/cli/m3b14c_paste_test.go",
+	"farsight/cli/internal/cli/m3b14walk_line_test.go",
 	"farsight/cli/internal/cli/m3b5setupblock_test.go",
 	"farsight/cli/internal/cli/m3b6lines_test.go",
 	"farsight/cli/internal/cli/m3b6paste_test.go",

@@ -207,9 +207,18 @@ func TestSpecHoldsTheReadersProjectShape(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, n := range []string{"", "Rehearsal", "-a", "a-", "a/b", "a_b", "abcdefghijklmnopqrstuvwxyz0123456"} {
+	// A name beginning with farcast- too, which install refuses since the
+	// install walk of 2026-12-21; farcast and a name holding farcast- later
+	// it takes.
+	for _, n := range []string{"", "Rehearsal", "-a", "a-", "a/b", "a_b", "abcdefghijklmnopqrstuvwxyz0123456",
+		"farcast-rehearsal", "farcast-a"} {
 		if validInstance(n) == nil {
 			t.Errorf("validInstance accepted %q", n)
+		}
+	}
+	for _, n := range []string{DefaultInstance, "farcast", "farcastrehearsal", "my-farcast-rehearsal"} {
+		if err := validInstance(n); err != nil {
+			t.Error(err)
 		}
 	}
 	dir := filepath.Join(t.TempDir(), "r")

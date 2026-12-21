@@ -578,9 +578,10 @@ func checkTrustStore(t *testing.T, name, body string, want []byte) {
 // account is deleted, the providers before the pool, the pool before the
 // accounts, and the node account last. Every read whose failure may mean
 // absent writes its error to $ERR and gives three answers: found, absent
-// only when the error is gcloud's NOT_FOUND line, and otherwise not read,
-// which marks the block incomplete. The full teardowns delete the accounts
-// only when nothing above was incomplete, and otherwise say they kept them.
+// only when the error is gcloud's NOT_FOUND line, or for an account when
+// account_absent says so, and otherwise not read, which marks the block
+// incomplete. The full teardowns delete the accounts only when nothing above
+// was incomplete, and otherwise say they kept them.
 func TestTeardownSkipsAbsent(t *testing.T) {
 	tb := newTestBlocks(t)
 	guards := []string{" describe ", "get-iam-policy", "held ", `"$POOL_PRESENT" = yes`, `[ -s "$LIST" ]`, `read -r P`, `"$LISTED" = yes`}
@@ -649,9 +650,11 @@ func TestTeardownSkipsAbsent(t *testing.T) {
 
 // checkThreeAnswers: in a teardown, every gcloud read that writes its error
 // to $ERR is an if whose next branch at its indentation is the test for
-// gcloud's NOT_FOUND line, the one answer that reads as absent, and whose
-// last is an else that marks the block incomplete; every describe of an account, a pool or a
-// provider, and the node account's policy read, is one of them.
+// absent, and whose last is an else that marks the block incomplete: for a
+// pool or a provider, gcloud's NOT_FOUND line; for an account,
+// account_absent of the account the read names (accountAbsentFunc). Every
+// describe of an account, a pool or a provider, and the node account's
+// policy read, is one of them.
 func checkThreeAnswers(t *testing.T, name string, p parsed) {
 	t.Helper()
 	indent := func(l string) string { return l[:len(l)-len(strings.TrimLeft(l, " "))] }
@@ -686,9 +689,18 @@ func checkThreeAnswers(t *testing.T, name string, p parsed) {
 				}
 			}
 		}
-		if len(branches) != 3 || strings.TrimSpace(p.lines[branches[0]]) != `elif grep -qE -e '^ERROR: \(gcloud\.[a-z0-9.-]+\) NOT_FOUND: ' "$ERR"; then` ||
+		absent := `elif grep -qE -e '^ERROR: \(gcloud\.[a-z0-9.-]+\) NOT_FOUND: ' "$ERR"; then`
+		if strings.HasPrefix(tl, "if gcloud iam service-accounts ") {
+			words := mustWords(t, tl)
+			v := wordAfter(words, "describe") + wordAfter(words, "get-iam-policy")
+			absent = `elif account_absent "` + v + `"; then`
+			if !slices.Contains([]string{"$READER_SA", "$WRITER_SA", "$NODE_SA"}, v) {
+				t.Errorf("%s: an account read names no account of the instance's: %.100s", name, l)
+			}
+		}
+		if len(branches) != 3 || strings.TrimSpace(p.lines[branches[0]]) != absent ||
 			strings.TrimSpace(p.lines[branches[1]]) != "else" {
-			t.Errorf("%s: a read does not give the three answers, absent only on NOT_FOUND: %.100s", name, l)
+			t.Errorf("%s: a read does not give the three answers, absent only on NOT_FOUND or account_absent: %.100s", name, l)
 			continue
 		}
 		var unread []string

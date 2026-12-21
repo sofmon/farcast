@@ -22,18 +22,31 @@ import (
 // other refuses, and the longest name is the same. The names are derived, not
 // listed, so a range one character wider in either rule is seen: every byte
 // value as a whole name, first, in the middle and last, and every length up
-// to two past the longest, of letters and of a hyphenated name.
+// to two past the longest, of letters and of a hyphenated name. Since the
+// install walk of 2026-12-21 both refuse a name that begins with farcast-,
+// the prefix FarCast puts on the cluster and registry names itself: every
+// prefix of farcast- with a name after it, every byte after farcast-, and
+// every length after it up to the longest, are derived too.
 func TestConfigInstanceRuleIsInstallsRule(t *testing.T) {
 	if config.MaxInstanceName != maxInstanceName {
 		t.Errorf("config.MaxInstanceName = %d; install allows %d", config.MaxInstanceName, maxInstanceName)
 	}
+	if config.ReservedInstancePrefix != clusterPrefix {
+		t.Errorf("config.ReservedInstancePrefix = %q; install's cluster prefix is %q", config.ReservedInstancePrefix, clusterPrefix)
+	}
 	names := []string{"", "prod", "farcast-reader-atlas", "a--b", "../x", "a/b", "é", "aé", "a\u200b"}
 	for b := range 256 {
 		c := string([]byte{byte(b)})
-		names = append(names, c, c+"a", "a"+c, "a"+c+"a", "a"+c+"-a")
+		names = append(names, c, c+"a", "a"+c, "a"+c+"a", "a"+c+"-a", clusterPrefix+c, clusterPrefix+c+"a")
 	}
 	for n := 1; n <= maxInstanceName+2; n++ {
 		names = append(names, strings.Repeat("a", n), "a"+strings.Repeat("-0", n/2)+strings.Repeat("z", n%2))
+		if n+len(clusterPrefix) <= maxInstanceName+2 {
+			names = append(names, clusterPrefix+strings.Repeat("a", n))
+		}
+	}
+	for i := range len(clusterPrefix) + 1 {
+		names = append(names, clusterPrefix[:i], clusterPrefix[:i]+"atlas", "x"+clusterPrefix[:i]+"atlas")
 	}
 	accepted := 0
 	for _, n := range names {

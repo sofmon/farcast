@@ -27,8 +27,9 @@
 //   - AddDevice and AddWriterRole: a device's providers and bindings;
 //   - Renew: each provider's trust store replaced by its new anchor alone;
 //   - DeviceRm, AbandonDeviceAdd, Abandon and Release: the teardowns, each
-//     line skipping an object that is absent (not found, or DELETED) and
-//     keeping one it could not read, which marks the block incomplete;
+//     line skipping an object that is absent (not found, or DELETED; an
+//     account as account_absent reads it) and keeping one it could not
+//     read, which marks the block incomplete;
 //   - GoogleMadeKey, fallback 3: InstancePart, then the console steps that
 //     make the writer's key, which the block never makes;
 //   - ConsoleGuide, the console route beside Setup, as structured steps.

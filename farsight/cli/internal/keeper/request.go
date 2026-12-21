@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-yaml"
@@ -106,7 +107,9 @@ const MaxInstanceLen = 32
 
 // ValidateInstance is the CLI's instance-name rule (install's
 // validateInstanceName): a lowercase letter first, only lowercase letters,
-// digits and dashes, no trailing dash, at most MaxInstanceLen bytes.
+// digits and dashes, no trailing dash, at most MaxInstanceLen bytes, and not
+// beginning with "farcast-", which FarCast puts on the instance's cluster and
+// image registry names itself (the install walk of 2026-12-21).
 //
 // It lives here because Install builds a directory path from a packet's
 // instance, and 'keeper request' builds one from its argument: a name that
@@ -130,6 +133,9 @@ func ValidateInstance(instance string) error {
 	}
 	if instance[len(instance)-1] == '-' {
 		return errors.New("keeper: an instance name does not end with a dash")
+	}
+	if strings.HasPrefix(instance, "farcast-") {
+		return errors.New("keeper: an instance name does not begin with farcast-, which FarCast puts on the instance's cluster and image registry names itself")
 	}
 	return nil
 }

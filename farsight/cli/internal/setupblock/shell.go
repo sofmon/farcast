@@ -486,7 +486,13 @@ func (s *script) bind(r role) {
 //   - absent: the read succeeded with the state exactly DELETED, which
 //     Google keeps for about 30 days after a delete, or it failed and its
 //     error is gcloud's NOT_FOUND line (notFound). A provider is absent too
-//     once the pool is. The line says "absent" and removes nothing.
+//     once the pool is. An account is absent on gcloud's NOT_FOUND line, or
+//     on two answers together: gcloud's PERMISSION_DENIED line that says it
+//     may not exist, which the install walk of 2026-12-21 met for every read
+//     of a deleted account, and a list of the project's accounts, read once
+//     a run, that succeeded and does not name it (accountAbsentFunc). That
+//     refusal alone is never absent. The line says "absent" and removes
+//     nothing.
 //   - not read: any other failure, such as a refusal, a quota or an outage.
 //     The line says "not read; kept", keeps the object, and marks the block
 //     incomplete. In Release a provider not read by its ID says "not read"
@@ -514,12 +520,65 @@ func (s *script) bind(r role) {
 
 // notFound is the test that a read's error, in $ERR, is gcloud's error line
 // with the status NOT_FOUND: a line that starts "ERROR: (gcloud.<command>)
-// NOT_FOUND: ". [inf] gcloud prints that line for a pool, a provider or a
-// service account that does not exist, and for a get-iam-policy of an
-// account that does not. NOT_FOUND anywhere else in the error, such as in
-// the words of another status, is not read: the narrower test can only keep
-// an object, never call one absent.
+// NOT_FOUND: ". [inf] gcloud prints that line for a pool or a provider that
+// does not exist. NOT_FOUND anywhere else in the error, such as in the words
+// of another status, is not read: the narrower test can only keep an object,
+// never call one absent. An account's read takes it as absent too, but
+// gcloud did not print it for one in the install walk of 2026-12-21
+// (accountAbsentFunc).
 const notFound = `grep -qE -e '^ERROR: \(gcloud\.[a-z0-9.-]+\) NOT_FOUND: ' "$ERR"`
+
+// mayNotExist is the test that a read's error, in $ERR, is gcloud's error
+// line for a service-accounts command with the status PERMISSION_DENIED and
+// the words "(or it may not exist)" after it. In the install walk of
+// 2026-12-21, gcloud 595.0.0 in Cloud Shell, as the project's Owner,
+// answered a describe and a get-iam-policy of an account deleted minutes
+// earlier with that line, its first of six (exit 1), and never NOT_FOUND. A
+// refusal of an account that is there says the same: alone it is never
+// absent (accountAbsentFunc).
+const mayNotExist = `grep -qE -e '^ERROR: \(gcloud\.iam\.service-accounts\.[a-z-]+\) PERMISSION_DENIED: .*\(or it may not exist\)' "$ERR"`
+
+// accountAbsentFunc is account_absent, which an account's read that failed
+// calls with the account's email, its error in $ERR: it reports the account
+// absent when the error is gcloud's NOT_FOUND line (notFound); or when it is
+// gcloud's PERMISSION_DENIED line that says the account may not exist
+// (mayNotExist) and a list of the project's accounts succeeded and does not
+// name it, two answers that do not rest on each other. The list is read once
+// a run, at the first such refusal, into $ACCTS, and ACCTS_LISTED keeps its
+// answer: a list that failed is not read again, and calls no account absent.
+// Any other error, a list that failed, or an account the list names, is not
+// absent: the caller then says "not read", keeps the account and marks the
+// block incomplete. The email is matched as a whole line, and a grep that
+// fails other than by finding no line (exit 2) is not absent either.
+const accountAbsentFunc = `ACCTS_LISTED=pending
+account_absent() {
+  if ` + notFound + `; then
+    return 0
+  fi
+  ` + mayNotExist + ` || return 1
+  if [ "$ACCTS_LISTED" = pending ]; then
+    if gcloud iam service-accounts list --project="$PROJECT" --format='value(email)' --quiet </dev/null >"$ACCTS" 2>/dev/null; then
+      ACCTS_LISTED=yes
+    else
+      ACCTS_LISTED=no
+    fi
+  fi
+  [ "$ACCTS_LISTED" = yes ] || return 1
+  grep -qxF -e "$1" "$ACCTS" && return 1
+  [ "$?" -eq 1 ]
+}`
+
+// accountReads defines account_absent for a teardown, whose temporaries
+// must hold ACCTS and ERR (teardownTemps).
+func (s *script) accountReads() {
+	s.line(accountAbsentFunc)
+}
+
+// accountAbsent is the test, after a's read failed, that a is absent
+// (accountAbsentFunc).
+func accountAbsent(a account) string {
+	return `account_absent "$` + a.variable() + `"`
+}
 
 // heldFunc reports whether the flattened policy file $3 holds role $1 for
 // member $2.
@@ -543,8 +602,8 @@ func (s *script) readProjectPolicy() {
 // (M3a's ungrantProject, with the node account's grant beside it): a project
 // grant when $POLICY shows it; the node account's when the node account's
 // own policy, read here, does. That policy read gives the three answers: an
-// account that is not found holds no grant, and a read that fails otherwise
-// keeps the grant and marks the block incomplete. The storage grant is
+// account that is absent (accountAbsentFunc) holds no grant, and a read that
+// fails otherwise keeps the grant and marks the block incomplete. The storage grant is
 // removed whatever its condition (--all); the others are unconditional.
 func (s *script) removeGrant(g grant) {
 	label := grantLabel(g)
@@ -577,7 +636,7 @@ func (s *script) removeGrant(g grant) {
 		s.line(`  else`)
 		s.line(`    echo '`, label, `: absent'`)
 		s.line(`  fi`)
-		s.line(`elif `, notFound, `; then`)
+		s.line(`elif `, accountAbsent(nodeAccount), `; then`)
 		s.line(`  echo '`, label, `: absent'`)
 		s.line(`else`)
 		s.line(`  INCOMPLETE=yes`)
@@ -591,8 +650,8 @@ func (s *script) removeGrant(g grant) {
 // unbind (M3a's, widened) removes, from account a's policy, every binding of
 // the members the awk program filter prints from that policy (role, tab,
 // member), whatever the role and its condition (--all): D4's "whatever each
-// principal's role". The account is read first: not found, it has none;
-// not read, its bindings are kept and the block is incomplete. Its policy is
+// principal's role". The account is read first: absent (accountAbsentFunc), it
+// has none; not read, its bindings are kept and the block is incomplete. Its policy is
 // read once, into $POLICY; a policy that cannot be read keeps its bindings
 // and marks the block incomplete.
 func (s *script) unbind(a account, filter string) {
@@ -616,7 +675,7 @@ func (s *script) unbind(a account, filter string) {
 	s.line(`    INCOMPLETE=yes`)
 	s.line(`    echo '`, a.word(), ` account policy: not read; its bindings are kept'`)
 	s.line(`  fi`)
-	s.line(`elif `, notFound, `; then`)
+	s.line(`elif `, accountAbsent(a), `; then`)
 	s.line(`  echo '`, label, `: absent'`)
 	s.line(`else`)
 	s.line(`  INCOMPLETE=yes`)
@@ -817,8 +876,9 @@ func (s *script) deleteAccounts() {
 	s.line(`fi`)
 }
 
-// deleteSA deletes an account that is found. An account that is not read is
-// kept, and marks the block incomplete.
+// deleteSA deletes an account that is found, and says one that is absent
+// (accountAbsentFunc) is. An account that is not read is kept, and marks the
+// block incomplete.
 func (s *script) deleteSA(a account) {
 	label := a.word() + " account"
 	s.line(`if gcloud iam service-accounts describe "$`, a.variable(), `" --project="$PROJECT" --quiet </dev/null >"$OUT" 2>"$ERR"; then`)
@@ -827,7 +887,7 @@ func (s *script) deleteSA(a account) {
 	s.line(`  else`)
 	s.line(`    refused '`, label, `'`)
 	s.line(`  fi`)
-	s.line(`elif `, notFound, `; then`)
+	s.line(`elif `, accountAbsent(a), `; then`)
 	s.line(`  echo '`, label, `: absent'`)
 	s.line(`else`)
 	s.line(`  INCOMPLETE=yes`)

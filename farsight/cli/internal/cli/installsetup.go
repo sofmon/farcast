@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -465,6 +468,169 @@ func checkAnswer(answer string, w setupWant) (number string, err error) {
 		return "", errNumberNotVerified
 	}
 	return number, nil
+}
+
+// maxLinePieces is how many lines askLine reads as one setup line: the one
+// it was given and up to three more a terminal broke it into.
+const maxLinePieces = 4
+
+// maxNumberDigits is the longest project number a setup line gives, as
+// setupblock's number shape and config.CheckProjectNumber take it.
+const maxNumberDigits = 20
+
+// brokenLine is the setup line a pending install takes, as askLine joins one
+// a terminal broke (the install walk of 2026-12-21): setupWant's line as
+// setupblock renders it, AbsentField for a field it does not have, split at
+// its single spaces. fields[0] is the tag and fields[2] the number's place,
+// the one field not known before the line comes back. The zero value joins
+// nothing: a want setupblock does not render is one checkAnswer refuses
+// every line against anyway.
+type brokenLine struct {
+	fields []string
+}
+
+// brokenLineOf is w's brokenLine. The line is rendered with a placeholder
+// number, which line replaces. The field after the number is the pool's ID,
+// which begins with a letter, or AbsentField, never a digit, so where the
+// number ends in a text with no white space is never in doubt; a rendering
+// that broke that would join nothing.
+func brokenLineOf(w setupWant) brokenLine {
+	l := w.line
+	l.Number = "0"
+	s, err := l.Line()
+	if err != nil {
+		return brokenLine{}
+	}
+	f := strings.Split(s, " ")
+	if len(f) != 9 || f[0] != setupblock.SetupLineTag || f[1] == "" || f[3] == "" || isDigit(f[3][0]) {
+		return brokenLine{}
+	}
+	return brokenLine{fields: f}
+}
+
+// starts reports whether answer begins with the setup line's tag as a
+// word: after any leading white space, the tag, then white space or nothing
+// more (a break right after the tag).
+func (b brokenLine) starts(answer string) bool {
+	if b.fields == nil {
+		return false
+	}
+	rest, ok := strings.CutPrefix(strings.TrimLeftFunc(answer, unicode.IsSpace), b.fields[0])
+	if !ok {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return rest == "" || unicode.IsSpace(r)
+}
+
+// text is the text of pieces after the tag with every white space removed:
+// the first piece's leading white space and its tag dropped (starts held
+// them there), then every piece's text but its white space.
+func (b brokenLine) text(pieces []string) string {
+	first := strings.TrimPrefix(strings.TrimLeftFunc(pieces[0], unicode.IsSpace), b.fields[0])
+	noSpace := func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}
+	var sb strings.Builder
+	sb.WriteString(strings.Map(noSpace, first))
+	for _, p := range pieces[1:] {
+		sb.WriteString(strings.Map(noSpace, p))
+	}
+	return sb.String()
+}
+
+// lineState is where a joined text stands against the lines an install
+// takes.
+type lineState int
+
+const (
+	lineBroken lineState = iota // no line the install takes begins with it
+	linePrefix                  // a proper prefix of one
+	lineWhole                   // a whole one
+)
+
+// match is where text, a line after its tag with no white space, stands:
+// the project's ID, then 1 to maxNumberDigits digits, then every field after
+// the number as fields holds it, a whole such line, whose number it returns,
+// a proper prefix of one, or neither.
+func (b brokenLine) match(text string) (lineState, string) {
+	project, tail := b.fields[1], strings.Join(b.fields[3:], "")
+	if len(text) <= len(project) {
+		if strings.HasPrefix(project, text) {
+			return linePrefix, ""
+		}
+		return lineBroken, ""
+	}
+	rest, ok := strings.CutPrefix(text, project)
+	if !ok {
+		return lineBroken, ""
+	}
+	n := 0
+	for n < len(rest) && isDigit(rest[n]) {
+		n++
+	}
+	switch {
+	case n > maxNumberDigits:
+		return lineBroken, ""
+	case n == len(rest):
+		// The number, which the line may go on with.
+		return linePrefix, ""
+	case n == 0:
+		return lineBroken, ""
+	case rest[n:] == tail:
+		return lineWhole, rest[:n]
+	case strings.HasPrefix(tail, rest[n:]):
+		return linePrefix, ""
+	}
+	return lineBroken, ""
+}
+
+// line is the canonical setup line, its fields separated by single spaces,
+// with number in the number's place.
+func (b brokenLine) line(number string) string {
+	f := slices.Clone(b.fields)
+	f[2] = number
+	return strings.Join(f, " ")
+}
+
+// join reads on from first, an answer starts holds and checkAnswer refused,
+// as askLine says: through the prompter's reads, which ask nothing, while
+// the text of the lines read is a proper prefix of a line the install takes,
+// up to maxLinePieces lines in all. Once it is a whole one, the canonical
+// line is checked as an answer is (checkAnswer), so its number is returned
+// or refused as a pasted line's would be. Once a line read makes it neither,
+// or at the bound, the lines read are checked as one, each without its
+// surrounding white space and joined by single spaces, and checkAnswer
+// refuses them in its own words: their text is no whole line, and so no line
+// checkAnswer takes. No line after that one is read. closed is the input
+// closing before either.
+func (b brokenLine) join(prompt *prompter, first string, w setupWant) (number string, closed bool, err error) {
+	pieces := []string{first}
+	for {
+		state, n := b.match(b.text(pieces))
+		switch {
+		case state == lineWhole:
+			number, err = checkAnswer(b.line(n), w)
+			return number, false, err
+		case state == lineBroken || len(pieces) == maxLinePieces:
+			var read []string
+			for _, p := range pieces {
+				if p = strings.TrimSpace(p); p != "" {
+					read = append(read, p)
+				}
+			}
+			number, err = checkAnswer(strings.Join(read, " "), w)
+			return number, false, err
+		}
+		next, rerr := prompt.read()
+		if rerr != nil {
+			return "", true, nil
+		}
+		pieces = append(pieces, next)
+	}
 }
 
 // pendingStoreWords is a pending store's refusal in fixed words, for

@@ -130,7 +130,8 @@ Modes:
                          machine's keys for it and remove it.
 
 Flags:
-  --name <name>             Instance name (DNS label); basis for the cluster name farcast-<name>
+  --name <name>             Instance name (DNS label, not beginning with farcast-); basis for
+                            the cluster name farcast-<name>
   --provider <id>           Cloud provider (default: gke)
   --project <id>            Cloud project (GCP project ID; required)
   --region <region>         Cloud region (default: us-central1)
@@ -692,18 +693,40 @@ func pendingNotSaved(name, what string, err error) error {
 // askLine is F10: the prompt, on stderr, until an answer checkAnswer takes
 // (C8), or the input closes (msgLineNotGiven). A refusal says why in fixed
 // words and never quotes the answer.
+//
+// It joins a setup line the terminal broke (the install walk of 2026-12-21:
+// Cloud Shell's copy broke the line across two lines at the window's edge,
+// inside the writer's account, and a second copy elsewhere). An answer
+// checkAnswer refuses that begins with the setup line's tag as a word
+// (brokenLine.starts) is read on, without asking again, while the text of
+// the lines read after the tag, every white space removed, is a proper
+// prefix of a line this install takes, up to maxLinePieces lines in all
+// (brokenLine.join): wantOfPending's values as the line renders them, and
+// any digits for the number. A whole such line is rebuilt with single spaces
+// and checked as an answer is. A line that makes the text neither, or the
+// bound, ends the join with checkAnswer's refusal of the lines read, and the
+// prompt asks again; no line after it is read. The input closing mid-join is
+// msgLineNotGiven. A bare number is checked as before, and --coordinates
+// never comes here.
 func askLine(env *Env, prompt *prompter, p *config.Pending) (string, error) {
 	label, refused := msgLinePrompt, msgLineRefused
 	if p.Route != config.RouteCertificate {
 		label, refused = msgLinePromptKey, msgLineRefusedKey
 	}
 	want := wantOfPending(p)
+	broken := brokenLineOf(want)
 	for {
 		answer, err := prompt.line(label)
 		if err != nil {
 			return "", fmt.Errorf(msgLineNotGiven, p.Name, p.Name, p.Name)
 		}
 		number, err := checkAnswer(answer, want)
+		if err != nil && broken.starts(answer) {
+			var closed bool
+			if number, closed, err = broken.join(prompt, answer, want); closed {
+				return "", fmt.Errorf(msgLineNotGiven, p.Name, p.Name, p.Name)
+			}
+		}
 		if err == nil {
 			return number, nil
 		}
@@ -1473,7 +1496,9 @@ func defaultProviderName() string {
 
 // validateInstanceName enforces that the instance name yields a legal GKE
 // cluster name (clusterPrefix + name): lowercase letters/digits/hyphens,
-// starting with a letter, not ending with a hyphen, and short enough.
+// starting with a letter, not ending with a hyphen, and short enough. It
+// also refuses a name that begins with clusterPrefix (reservedName): FarCast
+// puts that prefix on the instance's cluster and image registry names itself.
 func validateInstanceName(name string) error {
 	if name == "" {
 		return errors.New("instance name is required")
@@ -1495,7 +1520,23 @@ func validateInstanceName(name string) error {
 			return fmt.Errorf("instance name %q has an invalid character %q (use lowercase letters, digits, hyphens)", name, string(ch))
 		}
 	}
+	if reservedName(name) {
+		return fmt.Errorf("instance name %q must not begin with %q: FarCast puts that prefix on the instance's cluster and image registry names itself",
+			name, clusterPrefix)
+	}
 	return nil
+}
+
+// reservedName reports whether name begins with clusterPrefix, which no
+// instance name does (validateInstanceName; config.ReservedInstancePrefix is
+// config's copy). planck names the instance's image registry clusterPrefix
+// and the name, but keeps a name that already begins with it whole, and
+// reads the instance back from the registry by trimming the prefix: for such
+// a name release's ownership check expects a shorter name than the
+// registry's label carries and refuses to delete it, stranding the registry
+// and the bucket after the cluster is gone (the install walk of 2026-12-21).
+func reservedName(name string) bool {
+	return strings.HasPrefix(name, clusterPrefix)
 }
 
 type installResult struct {

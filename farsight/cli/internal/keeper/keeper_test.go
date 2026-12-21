@@ -300,12 +300,14 @@ func TestValidateDevice(t *testing.T) {
 }
 
 func TestValidateInstance(t *testing.T) {
-	for _, ok := range []string{"a", "prod", "a-1", strings.Repeat("x", MaxInstanceLen)} {
+	for _, ok := range []string{"a", "prod", "a-1", strings.Repeat("x", MaxInstanceLen), "farcast", "farcastprod", "my-farcast-prod"} {
 		if err := ValidateInstance(ok); err != nil {
 			t.Errorf("ValidateInstance(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "Prod", "1a", "a-", "a_b", "../x", "a/b", ".", strings.Repeat("x", MaxInstanceLen+1)} {
+	// farcast-prod: install refuses a name beginning with farcast- since the
+	// install walk of 2026-12-21.
+	for _, bad := range []string{"", "Prod", "1a", "a-", "a_b", "../x", "a/b", ".", strings.Repeat("x", MaxInstanceLen+1), "farcast-prod", "farcast-a"} {
 		err := ValidateInstance(bad)
 		if err == nil {
 			t.Errorf("ValidateInstance(%q) = nil, want a refusal", bad)

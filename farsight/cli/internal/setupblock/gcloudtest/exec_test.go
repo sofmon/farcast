@@ -438,3 +438,71 @@ func TestIAMNeedsItsAPI(t *testing.T) {
 	off := State{World: NewWorld(testProject, testNumber)}
 	mustDo(t, &off, create, nil, 0)
 }
+
+// An invocation naming an account the project does not hold, a deleted one
+// among them, answers by the mode: AccountDenied, the default, as gcloud
+// answered a describe and a get-iam-policy of a deleted account in the
+// install walk of 2026-12-21: exit 1 and six lines, the first gcloud's
+// PERMISSION_DENIED line naming the verb's permission and saying the account
+// may not exist, then the ErrorInfo's detail lines, every line ending with
+// the marker, and no NOT_FOUND; AccountNotFound, gcloud's NOT_FOUND line
+// alone. A list of the project's accounts leaves a deleted one out, and a
+// refusal of the list fails it and changes nothing.
+func TestAMissingAccountAnswersByTheMode(t *testing.T) {
+	const gone = "gone0001@probe-project-1.iam.gserviceaccount.com"
+	const tail = " --project=probe-project-1 --quiet"
+	const policyTail = " --project=probe-project-1 --flatten=bindings[].members --format=value(bindings.role,bindings.members) --quiet"
+	const list = "iam service-accounts list --project=probe-project-1 --format=value(email) --quiet"
+	for _, c := range []struct {
+		verb, line, permission string
+	}{
+		{"describe", "iam service-accounts describe " + gone + tail, "iam.serviceAccounts.get"},
+		{"get-iam-policy", "iam service-accounts get-iam-policy " + gone + policyTail, "iam.serviceAccounts.getIamPolicy"},
+		{"delete", "iam service-accounts delete " + gone + tail, "iam.serviceAccounts.delete"},
+		{"add-iam-policy-binding", "iam service-accounts add-iam-policy-binding " + gone + " --project=probe-project-1 --member=user:owner@example.com --role=roles/iam.workloadIdentityUser --condition=None --quiet", "iam.serviceAccounts.getIamPolicy"},
+		{"remove-iam-policy-binding", "iam service-accounts remove-iam-policy-binding " + gone + " --project=probe-project-1 --member=user:owner@example.com --role=roles/iam.workloadIdentityUser --all --quiet", "iam.serviceAccounts.getIamPolicy"},
+	} {
+		for _, mode := range []Missing{"", AccountDenied, AccountNotFound} {
+			st := State{World: NewWorld(testProject, testNumber), MissingAccount: mode}
+			mustDo(t, &st, "iam service-accounts create gone0001"+tail, nil, 0)
+			mustDo(t, &st, "iam service-accounts create kept0001"+tail, nil, 0)
+			mustDo(t, &st, "iam service-accounts delete "+gone+tail, nil, 0)
+			before := st.World.Key()
+			out, errOut, code := do(&st, c.line, nil)
+			lines := strings.Split(strings.TrimSuffix(errOut, "\n"), "\n")
+			for _, l := range lines {
+				if !strings.HasSuffix(l, " "+Marker) {
+					t.Errorf("%s, %q: a line does not end with the marker: %q", c.verb, mode, l)
+				}
+			}
+			switch mode {
+			case AccountNotFound:
+				if code != 1 || out != "" || len(lines) != 1 || !strings.HasPrefix(lines[0], "ERROR: (gcloud.iam.service-accounts."+c.verb+") NOT_FOUND: ") {
+					t.Errorf("%s, %q: exit %d %q", c.verb, mode, code, errOut)
+				}
+			default:
+				first := "ERROR: (gcloud.iam.service-accounts." + c.verb + ") PERMISSION_DENIED: Permission '" + c.permission +
+					"' denied on resource (or it may not exist). This command is authenticated as " + Caller + ". " + Marker
+				if code != 1 || out != "" || len(lines) != 6 || lines[0] != first || strings.Contains(errOut, "NOT_FOUND") ||
+					lines[1] != "- '@type': type.googleapis.com/google.rpc.ErrorInfo "+Marker || !strings.Contains(errOut, "permission: "+c.permission+" ") {
+					t.Errorf("%s, %q: exit %d %q", c.verb, mode, code, errOut)
+				}
+			}
+			if st.World.Key() != before {
+				t.Errorf("%s, %q changed the world", c.verb, mode)
+			}
+			if got := mustDo(t, &st, list, nil, 0); got != "kept0001@probe-project-1.iam.gserviceaccount.com\n" {
+				t.Errorf("%q: the list after a delete: %q", mode, got)
+			}
+		}
+	}
+	st := State{World: NewWorld(testProject, testNumber), Refusals: []Refusal{{Verb: "iam service-accounts list", Message: "UNAVAILABLE: try again"}}}
+	mustDo(t, &st, "iam service-accounts create kept0001"+tail, nil, 0)
+	before := st.World.Key()
+	if out, errOut, code := do(&st, list, nil); code != 1 || out != "" || !strings.HasPrefix(errOut, "ERROR: (gcloud.iam.service-accounts.list) UNAVAILABLE: ") {
+		t.Errorf("a refused list: exit %d %q %q", code, out, errOut)
+	}
+	if st.World.Key() != before || st.Refusals[0].Used != 1 {
+		t.Error("a refused list changed the world, or was not counted")
+	}
+}

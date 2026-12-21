@@ -517,13 +517,23 @@ func (d Dir) InstancePath(name string) string { return d.instanceDir(name) }
 // so the cluster's name, farcast- and the name, stays within GKE's 40.
 const MaxInstanceName = 32
 
+// ReservedInstancePrefix is what no instance name begins with: FarCast puts
+// it on the instance's cluster (cli's clusterPrefix) and image registry
+// (planck's repository prefix) names itself. planck keeps a name that already
+// begins with it as the registry's whole name, then reads the instance back
+// from the registry by trimming it, so release's ownership check expected a
+// shorter name than the registry's label and refused to delete it, stranding
+// the registry and the bucket (the install walk of 2026-12-21).
+const ReservedInstancePrefix = "farcast-"
+
 // ValidateInstanceName is the rule 'farcast install' names an instance by,
 // config's own copy (cli's validateInstanceName; a cli test holds the two to
 // agree): a lowercase letter first, then lowercase letters, digits and
-// hyphens, not ending with a hyphen, at most MaxInstanceName characters. A
-// name that passes it is one path segment, with no separator, no dot and no
-// control character, so the pending store and the identity paths check it
-// before they build any path from it.
+// hyphens, not ending with a hyphen, at most MaxInstanceName characters, and
+// not beginning with ReservedInstancePrefix. A name that passes it is one
+// path segment, with no separator, no dot and no control character, so the
+// pending store and the identity paths check it before they build any path
+// from it.
 func ValidateInstanceName(name string) error {
 	switch {
 	case name == "":
@@ -541,6 +551,10 @@ func ValidateInstanceName(name string) error {
 		default:
 			return fmt.Errorf("instance name %q has an invalid character %q (use lowercase letters, digits, hyphens)", name, string(ch))
 		}
+	}
+	if strings.HasPrefix(name, ReservedInstancePrefix) {
+		return fmt.Errorf("instance name %q must not begin with %q: FarCast puts that prefix on the instance's cluster and image registry names itself",
+			name, ReservedInstancePrefix)
 	}
 	return nil
 }

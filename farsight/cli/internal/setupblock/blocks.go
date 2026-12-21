@@ -40,9 +40,10 @@ var (
 	countTemps = []string{"BINDS", "ACCTS", "ROLES", "PERMS", "NEEDED"}
 	setupTemps = append([]string{"APIS", "TRUST", "COND"}, countTemps...)
 	partTemps  = append([]string{"APIS", "COND"}, countTemps...)
-	// teardownTemps: a policy, a list, the principals to remove, and a
-	// read's standard error, which no line prints.
-	teardownTemps = []string{"POLICY", "LIST", "MEMBERS", "ERR"}
+	// teardownTemps: a policy, a list, the principals to remove, a
+	// read's standard error, which no line prints, and the project's
+	// accounts, which account_absent lists (accountAbsentFunc).
+	teardownTemps = []string{"POLICY", "LIST", "MEMBERS", "ERR", "ACCTS"}
 )
 
 // accountOrder is the order a setup creates the accounts in (D7: the
@@ -281,6 +282,7 @@ func removeRoles(inst Instance, roles []role, question string, labelled bool) (B
 	s.open(inst, tagStep, question, teardownTemps...)
 	s.number(inst)
 	s.iamEnabled(iamOffDevice)
+	s.accountReads()
 	s.membersFile(roles)
 	s.unbind(readerAccount, membersFilter)
 	s.unbind(writerAccount, membersFilter)
@@ -327,6 +329,7 @@ func Abandon(inst Instance, dev Device) (Block, error) {
 	s.open(inst, tagStep, abandonQuestion, teardownTemps...)
 	s.number(inst)
 	s.iamEnabled(iamOff)
+	s.accountReads()
 	if len(roles) > 0 {
 		s.membersFile(roles)
 		s.unbind(readerAccount, membersFilter)
@@ -396,6 +399,7 @@ func Release(inst Instance, providers []string) (Block, error) {
 	s.open(inst, tagStep, question, teardownTemps...)
 	s.number(inst)
 	s.iamEnabled(iamOff)
+	s.accountReads()
 	if inst.Pool != "" {
 		for _, a := range deleteOrder {
 			s.unbind(a, poolFilter)

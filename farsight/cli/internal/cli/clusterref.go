@@ -111,6 +111,11 @@ const (
 	msgGooglePublicKey    = "instance %q's Google API calls on the public-key route are not made before M3b.18; the installer's key was not read"
 	msgGoogleNoWriter     = "instance %q's record names no writer on this machine (%s), so its Google API calls are not made with the installer's key; the installer's key was not read"
 	msgGoogleRouteNotMade = "instance %q's Google API calls on the %s route are not ones farcast makes; the installer's key was not read"
+	// msgRecordNameReserved is checkRecordIdentity's refusal of a record
+	// under a name that begins with clusterPrefix, the instance's name
+	// quoted and then the prefix.
+	msgRecordNameReserved = "instance %q's name begins with %q, which FarCast puts on the instance's cluster and image registry names itself: " +
+		"install refuses such a name, and its registry could not be released; farcast renders nothing from its record"
 )
 
 // checkRecordIdentity refuses a loaded record whose identity farcast does
@@ -123,9 +128,20 @@ const (
 // through recordNamed or beside it, and so do openCluster's step 1 and
 // openRole, which have no name but the recorded one; it is not in
 // config.LoadInstanceMetadata, which the record's own writers use.
+//
+// Before either, it refuses a record under a name that begins with
+// clusterPrefix (reservedName, msgRecordNameReserved), errCredentialMissing
+// too: install refuses such a name, and planck could not release the
+// registry of an instance so named, so a release would delete the cluster
+// and then strand the registry and the bucket (the install walk of
+// 2026-12-21). No farcast writes such a record any more, and none an older
+// one wrote is supported; every command refuses it before it uses it.
 func checkRecordIdentity(name string, meta *config.InstanceMetadata) error {
 	if meta == nil {
 		return errors.New("cli: checkRecordIdentity needs the instance's record")
+	}
+	if reservedName(name) {
+		return refuse(errCredentialMissing, msgRecordNameReserved, name, clusterPrefix)
 	}
 	if _, err := config.CheckedIdentity(meta); err != nil {
 		return identityRecordRefused(name, err)

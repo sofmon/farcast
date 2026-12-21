@@ -590,6 +590,7 @@ struct CLIDocumentsTests {
         ("atlas", true), ("a", true), ("a-1", true), (String(repeating: "a", count: 32), true),
         ("", false), ("-a", false), ("a-", false), ("A", false), ("a_b", false), ("a/b", false), ("..", false),
         (String(repeating: "a", count: 33), false), ("atlas\n", false), ("1a", false), ("atlás", false),
+        ("farcast-atlas", false), ("farcast-a", false), ("farcast", true), ("farcastatlas", true), ("my-farcast-atlas", true),
     ])
     func instanceNames(name: String, readable: Bool) {
         #expect(InstanceName.isReadable(name) == readable)

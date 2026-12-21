@@ -18,7 +18,12 @@
 // roles in a project or an organization, any of which may be unreadable to the
 // caller. How a describe answers for a soft-deleted pool or provider is one of
 // two modes (DescribeDeleted, DescribeNotFound), because which Google does is
-// [unverified]. Any invocation of a verb can be refused with a message of the
+// [unverified]. How an invocation naming an account the project does not
+// hold answers is one of two modes too: AccountDenied, PERMISSION_DENIED in
+// the words that say it may not exist, with its detail lines, as gcloud
+// answered a describe and a get-iam-policy of a deleted account in the
+// install walk of 2026-12-21, and the default; or AccountNotFound, gcloud's
+// NOT_FOUND line. Any invocation of a verb can be refused with a message of the
 // test's (Refusal); with IAMNeedsItsAPI, every iam invocation of the
 // project's is refused while the IAM API is not enabled, as Google does
 // [inf]; and every invocation is logged, with a snapshot of the world after

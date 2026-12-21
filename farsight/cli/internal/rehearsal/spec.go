@@ -235,9 +235,13 @@ func SetScenario(dir, name string) error {
 	return writeSpec(root, s)
 }
 
-// The instance name rule 'farcast install' applies (validateInstanceName).
+// The instance name rule 'farcast install' applies (validateInstanceName),
+// whose last clause refuses a name beginning with "farcast-": FarCast puts
+// that prefix on the instance's cluster and image registry names itself, and
+// every farcast command refuses a record so named.
 func validInstance(name string) error {
-	if name == "" || len(name) > 32 || name[0] < 'a' || name[0] > 'z' || name[len(name)-1] == '-' {
+	if name == "" || len(name) > 32 || name[0] < 'a' || name[0] > 'z' || name[len(name)-1] == '-' ||
+		strings.HasPrefix(name, "farcast-") {
 		return fmt.Errorf("instance name %q is not one 'farcast install' would create", name)
 	}
 	for i := range len(name) {

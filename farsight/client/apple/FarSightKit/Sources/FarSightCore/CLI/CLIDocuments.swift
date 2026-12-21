@@ -488,7 +488,10 @@ public enum CLIDocuments {
 }
 
 /// The names `farcast install` creates (`validateInstanceName`, install.go):
-/// 1–32 bytes of [a-z0-9-], starting with [a-z], not ending with "-".
+/// 1–32 bytes of [a-z0-9-], starting with [a-z], not ending with "-", and
+/// not beginning with "farcast-", which FarCast puts on the instance's
+/// cluster and image registry names itself (every farcast command refuses a
+/// record so named, since the install walk of 2026-12-21).
 /// The only names the app ever passes to `world`, and the only ones used as
 /// an id prefix it trusts.
 public enum InstanceName {
@@ -498,6 +501,7 @@ public enum InstanceName {
         func lower(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z") }
         func digit(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") }
         guard lower(first), last != UInt8(ascii: "-") else { return false }
+        guard !bytes.starts(with: Array("farcast-".utf8)) else { return false }
         return bytes.allSatisfy { lower($0) || digit($0) || $0 == UInt8(ascii: "-") }
     }
 }

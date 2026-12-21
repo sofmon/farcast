@@ -2298,6 +2298,8 @@ func TestKeeperInstanceRuleIsInstallsRule(t *testing.T) {
 	for _, n := range []string{
 		"prod", "a", "a-1", "z9", strings.Repeat("a", 32), strings.Repeat("a", 33),
 		"Prod", "1a", "a-", "-a", "a_b", "../x", "a/b", "a.b", "", "a b", "é",
+		// The install walk of 2026-12-21: farcast- begins no instance name.
+		"farcast-prod", "farcast-a", "farcast-", "farcast", "farcastprod", "my-farcast-prod", "farcast-" + strings.Repeat("a", 24),
 	} {
 		k, i := keeper.ValidateInstance(n), validateInstanceName(n)
 		if (k == nil) != (i == nil) {
