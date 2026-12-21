@@ -42,26 +42,39 @@ type tokenStep struct {
 
 // sequenceTokens is a token source that returns its steps in order (the last
 // repeats) and records, for each call, whether its context carried a
-// deadline. After each call it sends the call's number on called, if set; its
-// second call then waits for gate to close, if set, so a test decides when a
-// background refresh may finish.
+// deadline, and whether any call began while another was still running.
+// After each call it sends the call's number on called, if set; its second
+// call then waits for gate to close, if set, so a test decides when a
+// background refresh may finish. Unlike farcast's RoleTokens it keeps no
+// token, so it counts every call the library's cache makes.
 type sequenceTokens struct {
-	mu        sync.Mutex
-	steps     []tokenStep
-	calls     int
-	deadlines []bool
-	called    chan int
-	gate      chan struct{}
+	mu         sync.Mutex
+	steps      []tokenStep
+	calls      int
+	running    int
+	overlapped bool
+	deadlines  []bool
+	called     chan int
+	gate       chan struct{}
 }
 
 func (s *sequenceTokens) Token(ctx context.Context) (string, time.Time, error) {
 	s.mu.Lock()
 	i := s.calls
 	s.calls++
+	if s.running > 0 {
+		s.overlapped = true
+	}
+	s.running++
 	_, has := ctx.Deadline()
 	s.deadlines = append(s.deadlines, has)
 	step := s.steps[min(i, len(s.steps)-1)]
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.running--
+		s.mu.Unlock()
+	}()
 	if s.called != nil {
 		s.called <- i + 1
 	}
@@ -71,10 +84,12 @@ func (s *sequenceTokens) Token(ctx context.Context) (string, time.Time, error) {
 	return step.value, time.Now().Add(step.ttl), nil
 }
 
-func (s *sequenceTokens) record() (int, []bool) {
+// record is the number of calls so far, whether each one's context carried
+// a deadline, and whether any call began while another was running.
+func (s *sequenceTokens) record() (int, []bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.calls, append([]bool(nil), s.deadlines...)
+	return s.calls, append([]bool(nil), s.deadlines...), s.overlapped
 }
 
 // returnTokens is a token source that returns one fixed answer.
@@ -261,6 +276,18 @@ func TestTheTokenAdapterRefusesAnEmptyTokenOrNoExpiry(t *testing.T) {
 // expiring, refreshes it in the background with a context that carries no
 // deadline: the source is asked again off the request's path, and the next
 // requests carry the new token.
+//
+// The library may ask once more. A request that reads the token as stale
+// just as the refresh stores its successor finds no refresh running and
+// starts another, because tokenNonBlocking reads the state and starts the
+// refresh under two separate locks (vendor/cloud.google.com/go/auth/auth.go).
+// That refresh carries no deadline either and never overlaps the first, and
+// it may still be on its way when the test counts. There is never a fourth:
+// the request that starts it already carries the new token, so it ends the
+// loop. farcast's RoleTokens answers that refresh from the token it keeps,
+// so nothing more is sent (TestRoleTokensConcurrentRefresh); this source
+// keeps none. That one refresh runs at a time is shown while the first is
+// held at the gate: a request made then starts no other.
 func TestATokenSourceDrivesTheRegistryClient(t *testing.T) {
 	quietGoogleEnvironment(t)
 	var mu sync.Mutex
@@ -310,7 +337,14 @@ func TestATokenSourceDrivesTheRegistryClient(t *testing.T) {
 		t.Fatal("the stale token started no background refresh")
 	}
 	// The second request has returned with the stale token while the refresh
-	// waits at the gate; now let it finish.
+	// waits at the gate. A third carries it too and starts no other refresh.
+	call()
+	select {
+	case n := <-src.called:
+		t.Fatalf("a request made while the refresh waited asked the source again (call %d), want one refresh at a time", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// Now let the refresh finish.
 	release()
 	// The refresh stores its token once the source returns; wait for a request
 	// to carry it.
@@ -332,27 +366,23 @@ func TestATokenSourceDrivesTheRegistryClient(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), seen...)
 	mu.Unlock()
-	if got[0] != "Bearer ya29.first" || got[1] != "Bearer ya29.first" {
-		t.Errorf("the first two requests carried %q, want the first token twice", got[:2])
+	if got[0] != "Bearer ya29.first" || got[1] != "Bearer ya29.first" || got[2] != "Bearer ya29.first" {
+		t.Errorf("the first three requests carried %q, want the first token three times", got[:3])
 	}
 	for _, h := range got {
 		if h != "Bearer ya29.first" && h != "Bearer ya29.second" {
 			t.Errorf("a request carried %q, not one of the source's tokens", h)
 		}
 	}
-	// The library may ask once more. Its non-blocking path reads the token's
-	// state under one lock and checks for a running refresh under another
-	// (tokenNonBlocking, then tokenAsync, in cloud.google.com/go/auth), so a
-	// call whose read saw the stale token just before the refresh stored the
-	// new one finds no refresh running and starts another, again with no
-	// deadline. The calls here are sequential, so at most one straddles that
-	// store: about one run in twenty under -race asked 3 times (2026-12-21).
-	calls, deadlines := src.record()
+	calls, deadlines, overlapped := src.record()
 	if calls != 2 && calls != 3 {
-		t.Errorf("the source was asked %d times, want 2 (the first request, then the background refresh), or 3 when a call straddled the refresh's store", calls)
+		t.Errorf("the source was asked %d times, want 2 (the first request, then the background refresh), or 3 where a request read the stale token as the refresh stored its successor", calls)
 	}
-	if len(deadlines) == calls && (!deadlines[0] || slices.Contains(deadlines[1:], true)) {
+	if len(deadlines) >= 2 && (!deadlines[0] || slices.Contains(deadlines[1:], true)) {
 		t.Errorf("deadlines of the source's calls = %v, want the request's first and none for the background refreshes", deadlines)
+	}
+	if overlapped {
+		t.Error("the source was asked while one of its calls was running, want one refresh at a time")
 	}
 
 	tok, err := c.token(context.Background())
