@@ -42,8 +42,10 @@
 #      and one action-free scheme; the guardrails in effect for every
 #      configuration and SDK), swift build and swift test, the app built for
 #      macOS, the iOS simulator and the visionOS simulator, and xcodebuild
-#      test on macOS and an iOS simulator (minutes, the first time), each
-#      test run ended after 15 minutes against a hang. Each of the three
+#      test on macOS and on an iOS simulator the run makes for itself and
+#      deletes, so gates in two worktrees never test on one device at once
+#      (minutes, the first time), each test run ended after 15 minutes
+#      against a hang. Each of the three
 #      test runs includes ADR 0020's Apple regression: mutual TLS
 #      from URLSession and NWConnection to Go servers built from the PKI
 #      vectors and FatLine's ServerTLSConfig, on 127.0.0.1, whose live tests
@@ -91,7 +93,19 @@ fixture_stop() {
   [ -n "$FIXTURE_PID" ] && { kill "$FIXTURE_PID" 2>/dev/null; wait "$FIXTURE_PID" 2>/dev/null; } || true
   FIXTURE_PID=''
 }
-cleanup() { fixture_stop; [ -n "$TMP" ] && rm -rf "$TMP" || true; }
+# The iOS simulator step 7d makes for this run, shut down and deleted however
+# the check ends. Each simctl call is ended after two minutes, so a stuck
+# simulator service cannot hold the check's exit; a device left behind (by
+# that, or a kill -9) carries the name the next run's step 7d deletes it by.
+# Every command is guarded: a failure here must not change the check's result.
+OWN_SIM=''
+sim_drop() {
+  local c
+  for c in shutdown delete; do
+    perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' 120 xcrun simctl "$c" "$1" >/dev/null 2>&1 9>&- || true
+  done
+}
+cleanup() { fixture_stop; [ -z "$OWN_SIM" ] || sim_drop "$OWN_SIM"; OWN_SIM=''; [ -n "$TMP" ] && rm -rf "$TMP" || true; }
 on_err() {
   local rc=$?
   printf '\n%s✗ FAILED during: %s%s\n' "$RED$BOLD" "$STEP" "$RST" >&2
@@ -157,6 +171,9 @@ done
 for tool in swift xcodebuild xcrun perl; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH. The Apple client's guardrails need Xcode (ADR 0021 decision 4); install it and run xcode-select."
 done
+# Step 7d reads simctl's JSON listing with JSON::PP, a core module of perl
+# since 5.14, which macOS's own perl carries: no tool beyond perl itself.
+perl -MJSON::PP -e 1 2>/dev/null || die "perl lacks JSON::PP, a core module step 7d reads the simulator listing with; use macOS's own perl (/usr/bin/perl)"
 # First lines are read with awk, which drains its input: under pipefail, a
 # 'head -n1' that closes the pipe early fails the check with SIGPIPE.
 XCODE=$(xcodebuild -version 2>/dev/null | awk 'NR == 1')
@@ -715,7 +732,7 @@ ok "iOS simulator"
 xcode build-visionos build -destination 'generic/platform=visionOS Simulator'
 ok "visionOS simulator"
 
-step "7d — xcodebuild test, on macOS and an iOS simulator"
+step "7d — xcodebuild test, on macOS and an iOS simulator of the run's own"
 # The tests live in FarSightKit; the app target has none of its own, and an
 # app scheme cannot reach a local package's test targets from the command
 # line. So the package's own scheme runs them, under xcodebuild, on each
@@ -744,42 +761,129 @@ kit_test() {
 # call would leave bash a saved copy of it in that shell.
 tests=$(exec 9>&-; kit_test test-macos -destination 'platform=macOS')
 ok "macOS: $tests tests"
-# All of xcodebuild's output is read (no early exit), so it is never cut off
-# mid-write; the first eligible iPhone wins. The eligible ones come first.
-# Xcode 27.2 heads the rest "Destinations incompatible", and each of them
-# names an error. This check was first written to stop at "Ineligible
-# destinations", which never matches on 27.2; it still ends the search, for an
-# Xcode that heads them so. No line after either heading, and no line with an
-# error:, is taken.
+# The iOS tests run on a simulator this run makes for itself and deletes. Until
+# 2026-12-21 they ran on the first eligible iPhone, the same device for every
+# worktree's gate: that day two gates from two worktrees tested on it at once,
+# and one run's FarSightCoreTests process was ended with SIGKILL on five tests
+# ("Test crashed with signal kill."), with no assertion failed and no crash
+# report, while its log showed com.apple.metal's lock busy (errno 35); alone,
+# the run passed. A lock around the step, shared by every worktree, was weighed
+# and not taken. It holds only between runs that take it, so a worktree
+# branched before it, Xcode, or a hand run of xcodebuild still lands on the
+# shared device; it makes a run wait out the other's whole iOS step; and a lock
+# a killed run leaves, or one a child that outlives xcodebuild inherits, stalls
+# every later gate until a timeout. A device of the run's own has a UDID no
+# other process was given, so no other run, of this check's version or an
+# older one, tests on it, and no run waits; it starts empty, so no run inherits
+# another's state; and the check boots no simulator anyone else uses. Its cost
+# is the device's first boot, about 35 s on the dev Mac (2026-12-21), inside
+# the test run's limit, and a few seconds to shut it down and delete it.
+#
+# The device is named "FarCast check <pid>", by this shell's pid. A run killed
+# with no chance to clean up (kill -9) leaves one behind, so each run first
+# deletes those whose run is gone: a pid no process has, or this shell's own,
+# since it has made none yet. A pid some process has, or one this shell may
+# not signal, is kept, because a check may still be testing on it. Nothing
+# else is ever shut down or deleted: no other name matches.
+stale=$( (xcrun simctl list -j devices) 9>&- | perl -MJSON::PP -e '
+  my $list = decode_json(do { local $/; <STDIN> });
+  for my $devices (values %{ $list->{devices} }) {
+    for my $d (@$devices) {
+      next unless $d->{name} =~ /^FarCast check ([0-9]+)$/;
+      my $pid = $1;
+      print "$d->{udid}\n" if $pid == $ARGV[0] || !(kill(0, $pid) || $!{EPERM});
+    }
+  }' "$$") || die "the simulator listing (xcrun simctl list -j devices) could not be read"
+swept=0
+for udid in $stale; do
+  [[ $udid =~ ^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$ ]] || continue
+  sim_drop "$udid"
+  swept=$((swept + 1))
+done
+[ "$swept" -eq 0 ] || note "deleted $swept iOS simulator(s) named \"FarCast check <pid>\" that killed runs of this check left behind"
+
+# Asks xcodebuild for the scheme's destinations until the first eligible iOS
+# simulator whose line matches the regular expression $1 is listed, and puts
+# its id in FOUND, or nothing once the tries are spent. All of xcodebuild's
+# output is read (no early exit), so it is never cut off mid-write. The
+# eligible ones come first. Xcode 27.2 heads the rest "Destinations
+# incompatible", and each of them names an error. This check was first written
+# to stop at "Ineligible destinations", which never matches on 27.2; it still
+# ends the search, for an Xcode that heads them so. No line after either
+# heading, and no line with an error:, is taken.
 # Twice on 2026-11-27, -showdestinations listed no iPhone simulator although
 # the iOS 26 ones were installed and the simulator service was running, and
 # once a fresh call 20 seconds later listed no iOS simulator but the
 # placeholder. Each time, the next call, straight after xcrun simctl had listed
 # the runtimes and the devices, listed the iOS 26 simulators again; both were
-# over within 29 seconds. Neither the cause nor whether simctl helps is known.
+# over within 29 seconds. On 2026-12-21 the first call after a simulator had
+# booted listed no simulator at all, and the next, three seconds later, listed
+# them all. Neither the cause nor whether simctl helps is known.
 # So each try runs both simctl listings first, and xcodebuild is asked up to
 # eight times, with a five-second pause between tries (about 50 seconds in
-# all), before no iPhone simulator is taken as the answer. A failing xcodebuild
-# is not asked again. Should the fault outlast that, the message below, right
-# for a Mac with none installed, is wrong: the notes and the listing printed
-# before it tell the two apart.
+# all), before no match is taken as the answer. A failing xcodebuild is not
+# asked again. Should the fault outlast that, the message the caller prints,
+# right for a Mac with no such simulator, is wrong: the notes and the listing
+# printed before it tell the two apart.
 tries=8
-for ((try = 1; try <= tries; try++)); do
-  (xcrun simctl list runtimes >/dev/null 2>&1; xcrun simctl list devices available >/dev/null 2>&1) 9>&- || true
-  (cd "$KIT" && xcodebuild -showdestinations -scheme FarSightKit-Package >"$TMP/destinations.txt" 2>&1) 9>&- \
-    || { tail -n 20 "$TMP/destinations.txt" >&2; die "xcodebuild -showdestinations failed"; }
-  SIM=$(awk -F'id:' '/Ineligible destinations|Destinations incompatible/ { done = 1 } !done && !found && /platform:iOS Simulator/ && /name:iPhone/ && !/placeholder/ && !/error:/ { split($2, a, ","); print a[1]; found = 1 }' "$TMP/destinations.txt")
-  if [ -n "$SIM" ] || [ "$try" -eq "$tries" ]; then break; fi
-  note "xcodebuild listed no eligible iPhone simulator (try $try of $tries); asking again"
-  sleep 5 9>&-
-done
-if [ -z "$SIM" ]; then
+find_sim() {  # <regular expression> <what, for the note>
+  local try
+  FOUND=''
+  for ((try = 1; try <= tries; try++)); do
+    (xcrun simctl list runtimes >/dev/null 2>&1; xcrun simctl list devices available >/dev/null 2>&1) 9>&- || true
+    (cd "$KIT" && xcodebuild -showdestinations -scheme FarSightKit-Package >"$TMP/destinations.txt" 2>&1) 9>&- \
+      || { tail -n 20 "$TMP/destinations.txt" >&2; die "xcodebuild -showdestinations failed"; }
+    FOUND=$(awk -F'id:' -v want="$1" '/Ineligible destinations|Destinations incompatible/ { done = 1 } !done && !found && /platform:iOS Simulator/ && $0 ~ want && !/placeholder/ && !/error:/ { split($2, a, ","); print a[1]; found = 1 }' "$TMP/destinations.txt")
+    if [ -n "$FOUND" ] || [ "$try" -eq "$tries" ]; then return 0; fi
+    note "xcodebuild listed no eligible $2 (try $try of $tries); asking again"
+    sleep 5 9>&-
+  done
+}
+sim_listing() {
   printf '\n  xcodebuild'"'"'s last listing, its iOS Simulator lines:\n' >&2
   grep 'platform:iOS Simulator' "$TMP/destinations.txt" >&2 || true
+}
+# The first eligible iPhone is the template: the run's device is made with
+# its device type and runtime, which xcodebuild has just found the package can
+# run on. The template is only read, never booted.
+find_sim 'name:iPhone' 'iPhone simulator'
+TEMPLATE=$FOUND
+if [ -z "$TEMPLATE" ]; then
+  sim_listing
   die "no iPhone simulator that runs iOS 26 or later is installed to test on. Add one in Xcode (Settings › Components), then re-run."
 fi
-tests=$(exec 9>&-; kit_test test-ios -destination "id=$SIM")
-ok "iOS simulator $SIM: $tests tests"
+kind=$( (xcrun simctl list -j devices) 9>&- | perl -MJSON::PP -e '
+  my $list = decode_json(do { local $/; <STDIN> });
+  for my $runtime (keys %{ $list->{devices} }) {
+    for my $d (@{ $list->{devices}{$runtime} }) {
+      print "$d->{deviceTypeIdentifier} $runtime\n" if $d->{udid} eq $ARGV[0];
+    }
+  }' "$TEMPLATE") || die "the simulator listing (xcrun simctl list -j devices) could not be read"
+read -r devtype runtime _ <<<"$kind" || true
+[ -n "${devtype:-}" ] && [ -n "${runtime:-}" ] || die "xcrun simctl does not list the simulator $TEMPLATE that xcodebuild offered"
+made=$(exec 9>&-; xcrun simctl create "FarCast check $$" "$devtype" "$runtime") \
+  || die "xcrun simctl create could not make an iOS simulator ($devtype, $runtime) for this run"
+[[ $made =~ ^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$ ]] || die "xcrun simctl create answered '$made', not a device's UDID"
+OWN_SIM=$made
+find_sim "id:$OWN_SIM," "simulator $OWN_SIM, this run's own"
+if [ -z "$FOUND" ]; then
+  sim_listing
+  die "xcodebuild does not offer the iOS simulator this run made ($OWN_SIM, ${devtype##*.}, ${runtime##*.}) as a destination"
+fi
+note "testing on an iOS simulator of this run's own: FarCast check $$ ($OWN_SIM), ${devtype##*.}, ${runtime##*.}, made like $TEMPLATE"
+tests=$(exec 9>&-; kit_test test-ios -destination "id=$OWN_SIM")
+sim_drop "$OWN_SIM"
+# grep reads all its input (no -q): under pipefail an early exit could fail
+# printf with SIGPIPE, and a device still listed would read as deleted.
+if ! listing=$( (xcrun simctl list devices) 9>&- 2>/dev/null); then
+  gone="deleted, unchecked (xcrun simctl list devices failed)"
+elif printf '%s\n' "$listing" | grep -F "$OWN_SIM" >/dev/null; then
+  gone="not deleted; the next run deletes it"
+else
+  gone=deleted
+fi
+OWN_SIM=''
+ok "iOS simulator of the run's own, ${devtype##*.}, ${runtime##*.}: $tests tests; the simulator is $gone"
 fixture_stop
 ok "the ADR 0020 live tests passed by name on macOS and the iOS simulator; the Go servers are stopped"
 
