@@ -709,7 +709,7 @@ Each item holds only if its step passes. A failure is recorded as the answer the
 - A33-20: `kernel deploy` creates `farcast-builder` before any build (W4.7); *(2026-11-24, M2 walked: it held: `farcast-builder` existed after W4.7, before any build.)*
 - the cluster's version (W4.6), and `run`'s resets live (W3.4), if an adaptation happened by W4.17's limit; *(2026-11-24, M2 walked: both held: 1.36.4-gke.2377000, minor 1.36; one adaptation at 60 minutes, and the second run printed 2 reset lines and reset the requests.)*
 - [U] only: *(2026-11-24, M2 walked: none of these, on [B].)*
-  - the reader end to end with farcast's scope pair, A22-7's open reader evidence (W4.3, W4.5, W4.6, W4.14); *(2026-11-24, M2 walked: not on [B], where key upload is blocked. A22-7's reader evidence stays open.)*
+  - the reader end to end with farcast's scope pair, A22-7's open reader evidence (W4.3, W4.5, W4.6, W4.14); *(2026-11-24, M2 walked: not on [B], where key upload is blocked. A22-7's reader evidence stays open.)* *(2026-12-21, ADR 0024's M3b install walk: closed for the certificate-route reader, walked end to end with farcast's pair in the install walk of 2026-12-21 ([its runbook](adr-0024-m3b-install-walk.md)); the uploaded-key reader is still not walked.)*
   - three of the six reader plans with their `--confirm`: `kernel deploy`'s, `storage deploy`'s with `--grant-bucket`, and `run`'s deploy plan; *(2026-11-24, M2 walked: not on [B]; there each was refused `credential_missing`.)*
   - `build`'s plan, printed and not confirmed; *(2026-11-24, M2 walked: not on [B]; there `build --plan` was refused `credential_missing` (W4.12).)*
   - `--grant-bucket`'s terminal consent (W4.15); *(2026-11-24, M2 walked: on [B] the same terminal questions ran at W4.8 and W4.15, without a reader.)*
@@ -723,14 +723,14 @@ Each item holds only if its step passes. A failure is recorded as the answer the
 - the kernel's `/scale` write under Autopilot (A31-12): no step reaches the cost limit. W2's `technocore` half, beyond W4.17's optional read; *(2026-11-24, M2 walked: not walked. W4.17's optional read was taken: alpha's managers are farcast/Apply, kube-controller-manager/Update/status and technocore/Update.)*
 - the real-API suite's twelve tests (the design's §38, *What is still not run*), A38-17's preconditions included; *(2026-11-24, M2 walked: not run. Offered at G0b; the yes came without it.)*
 - R0, the second host; *(2026-11-24, M2 walked: not run.)*
-- `storage key pin` and `storage key rotate` with a keyholder, and their plans; `kernel meter` and `kernel confirm`; `reader grant`'s and `build`'s `--confirm`; *(2026-11-24, M2 walked: not walked.)*
+- `storage key pin` and `storage key rotate` with a keyholder, and their plans; `kernel meter` and `kernel confirm`; `reader grant`'s and `build`'s `--confirm`; *(2026-11-24, M2 walked: not walked.)* *(2026-12-21, ADR 0024's M3b install walk: `reader grant`'s `--confirm` was walked there, on the certificate route; the rest still not ([its runbook](adr-0024-m3b-install-walk.md)).)*
 - writes through the keyholder under the uid. Only its start-up check and its reads are observed; that `objectAdmin` covers its writes is [inf]; *(2026-11-24, M2 walked: still [inf].)*
-- on [B], the reader end to end and every reader plan under `--confirm`. On [U], the blocked organization's refusals beyond the paste's stop, walked 2026-11-16; *(2026-11-24, M2 walked: on [B], as expected: the reader is not walked.)*
+- on [B], the reader end to end and every reader plan under `--confirm`. On [U], the blocked organization's refusals beyond the paste's stop, walked 2026-11-16; *(2026-11-24, M2 walked: on [B], as expected: the reader is not walked.)* *(2026-12-21, ADR 0024's M3b install walk: walked there on the certificate route: the reader end to end, and the reader plans of `kernel deploy`, `storage deploy` and `run` under `--confirm` ([its runbook](adr-0024-m3b-install-walk.md)).)*
 - A22-3, the init script's silenced managed check. It is not fixed, and the walk can meet it; *(2026-11-24, M2 walked: not met: the legacy constraint stopped `reader init`'s paste first (W4.3).)*
 - risk 5 (removed applications keep billing) and risk 7 (two runs racing on the egress policy); *(2026-11-24, M2 walked: not walked.)*
 - ADR 0019's checklist, unless W5.3 is chosen; *(2026-11-24, M2 walked: W5.3 was chosen and walked.)*
 - any instance an older farcast wrote: none exists, and no migration remains (M2.9a); *(2026-11-24, M2 walked: none existed; the walk installed fresh.)*
-- M3a and M3b, M4, M5, and every FarSight client claim. *(2026-11-24, M2 walked: not settled by this walk. M3a was walked on its own, 2026-11-23; W-FED answered M3b's largest unknown on S1 ([W-FED's Results](#w-feds-results)); M3b has not started.)*
+- M3a and M3b, M4, M5, and every FarSight client claim. *(2026-11-24, M2 walked: not settled by this walk. M3a was walked on its own, 2026-11-23; W-FED answered M3b's largest unknown on S1 ([W-FED's Results](#w-feds-results)); M3b has not started.)* *(2026-12-21, ADR 0024's M3b install walk: M3b.1 to M3b.14's install was walked on its own, 2026-12-21; M3b.15 to M3b.18 are not built ([its runbook](adr-0024-m3b-install-walk.md)).)*
 
 ---
 
@@ -792,7 +792,7 @@ It tests M3b's largest unknown on a cluster that exists anyway: whether GKE's DN
 
 **What it settles:** that GKE's DNS endpoint accepts an impersonated token carrying the scope pair; what username Kubernetes sees, as "email matches"; and how the endpoint answers a direct federated token. *(2026-11-24, M2 walked: all three, on S1: the impersonated token was accepted for `GET /version`, the namespace list and a SelfSubjectReview; Kubernetes sees the reader SA's email; the federated token itself is authenticated, then refused, 403.)*
 
-**What it does not settle:** the reader's RBAC with farcast's own RoleBindings, since the grant here is IAM's `container.viewer`; and the delegation entries of Artifact Registry and Cloud Storage, which are M3b's walk's.
+**What it does not settle:** the reader's RBAC with farcast's own RoleBindings, since the grant here is IAM's `container.viewer`; and the delegation entries of Artifact Registry and Cloud Storage, which are M3b's walk's. *(2026-12-21, ADR 0024's M3b install walk: both were walked there: the federated reader read under farcast's RoleBindings, and the entries made as either role carry its role ID in the delegation subject ([its runbook](adr-0024-m3b-install-walk.md)).)*
 
 ### W-FED's Results
 

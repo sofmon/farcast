@@ -264,7 +264,7 @@ against a local API server only. This step is still not walked.)* *(2026-11-24, 
    *(2026-11-15, ADR 0023 M2.5: it also needs step 2's installer key in the instance's
    `credentials.yaml`, which step 5's `--credentials` stored. It opens the instance's
    writer with that key, before it asks anything, to run the apply, though it makes no
-   in-process call as the writer. Not yet walked.)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: `install` takes no `--credentials`. `reader grant` opens the writer the instance's record names: the certificate route's federated writer after an install from the paste, or on fallback 3 the key `install --google-made-key` staged and moved into the instance's `credentials.yaml`.)*
+   in-process call as the writer. Not yet walked.)* *(2026-12-19, ADR 0024's M3b.14, built offline, not walked: `install` takes no `--credentials`. `reader grant` opens the writer the instance's record names: the certificate route's federated writer after an install from the paste, or on fallback 3 the key `install --google-made-key` staged and moved into the instance's `credentials.yaml`.)* *(2026-12-21, ADR 0024's M3b install walk: walked on the certificate route: `reader grant` opened the federated writer after its terminal yes and after `--confirm`'s comparison ([its runbook](adr-0024-m3b-install-walk.md)); fallback 3 was not walked.)*
 
    *(2026-11-18, ADR 0023 M2.7, built, not walked: the apply runs in-process as the
    instance's writer, with that key, and so mints its token. It needs no kubectl and no
