@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -339,12 +340,19 @@ func TestATokenSourceDrivesTheRegistryClient(t *testing.T) {
 			t.Errorf("a request carried %q, not one of the source's tokens", h)
 		}
 	}
+	// The library may ask once more. Its non-blocking path reads the token's
+	// state under one lock and checks for a running refresh under another
+	// (tokenNonBlocking, then tokenAsync, in cloud.google.com/go/auth), so a
+	// call whose read saw the stale token just before the refresh stored the
+	// new one finds no refresh running and starts another, again with no
+	// deadline. The calls here are sequential, so at most one straddles that
+	// store: about one run in twenty under -race asked 3 times (2026-12-21).
 	calls, deadlines := src.record()
-	if calls != 2 {
-		t.Errorf("the source was asked %d times, want 2 (the first request, then the background refresh)", calls)
+	if calls != 2 && calls != 3 {
+		t.Errorf("the source was asked %d times, want 2 (the first request, then the background refresh), or 3 when a call straddled the refresh's store", calls)
 	}
-	if len(deadlines) == 2 && (!deadlines[0] || deadlines[1]) {
-		t.Errorf("deadlines of the source's calls = %v, want the request's first and none for the background refresh", deadlines)
+	if len(deadlines) == calls && (!deadlines[0] || slices.Contains(deadlines[1:], true)) {
+		t.Errorf("deadlines of the source's calls = %v, want the request's first and none for the background refreshes", deadlines)
 	}
 
 	tok, err := c.token(context.Background())

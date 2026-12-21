@@ -134,7 +134,7 @@ M3b.6 + M3b.12 + M3b.13 (+ X2) ────────────────�
 all ─► M3b.19 records + runbook ─► the billable walk (approval at G0)
 ```
 
-- **The critical path** is M3b.3 → M3b.7 → M3b.8 → M3b.9 → M3b.10 → M3b.11 → M3b.13 → M3b.14 → M3b.15 → M3b.16 → M3b.19.
+- **The critical path** is M3b.3 → M3b.7 → M3b.8 → M3b.9 → M3b.10 → M3b.11 → M3b.13 → M3b.14 → M3b.15 → M3b.16 → M3b.19. *(2026-12-19, after M3b.14: by the operator's decision of that day, the install is walked before M3b.15 to M3b.18 are built, by a runbook of its own, [adr-0024-m3b-install-walk.md](../runbooks/adr-0024-m3b-install-walk.md), written that day and not walked; M3b.15 to M3b.18 then wait behind the macOS install wizard, and M3b.19's runbook keeps the rest of M3b's walk.)*
 - **Built beside it:**
   - M3b.1, M3b.2 and M3b.4 beside M3b.3;
   - M3b.5 and M3b.6 beside M3b.7 to M3b.11;
@@ -1146,7 +1146,7 @@ Commit only when the operator asks.
 ## 9. The billable M3b walk
 
 **Before.**
-- M3b.1 to M3b.17 built; M3b.18 optional.
+- M3b.1 to M3b.17 built; M3b.18 optional. *(2026-12-19, after M3b.14: not so for the install's walk, which the operator brought forward that day: it walks M3b.1 to M3b.14 by [its own runbook](../runbooks/adr-0024-m3b-install-walk.md), and leaves §9's steps 8 and 9 to this walk.)*
 - `./check.sh` green on the walked commit.
 - A release `farcast` from `farcast-release`.
 - The runbook from M3b.19.
