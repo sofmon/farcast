@@ -59,8 +59,12 @@ public final class WorldModel {
 
     /// The app the operator is looking at: its connections are lifted, every
     /// other line dims, unless FarCast's menu is open (`liftedLines`).
-    /// `focus(on:)` never focuses one of FarCast's components.
-    public var focus: String?
+    /// `focus(on:)` never focuses one of FarCast's components. A change of
+    /// it notes whether an app fills the screen (`appFillsScreen`): a tap on
+    /// bare map clears it without moving the camera.
+    public var focus: String? {
+        didSet { noteFullScreen() }
+    }
     public var filter: ConnectionFilter = .all
     /// Whether ⌘K's palette is up. Closing it, however it closes, clears
     /// `paletteShowsAlerts`.
@@ -209,12 +213,16 @@ public final class WorldModel {
     }
 
     /// How long the settle window stays open (`report`): after a new
-    /// viewport, HUD layout or safe area, the HUD's pieces report where they
-    /// now are a layout pass or more later, and in any order.
+    /// viewport, HUD layout or safe area, and as the bottom widgets open
+    /// again when a flight by name takes the camera off an app filling the
+    /// screen (`fly(to:)`), the HUD's pieces report where they now are a
+    /// layout pass or more later, and in any order.
     static let settleWindow: Duration = .milliseconds(500)
 
     /// When the settle window last opened, by `now`; nil once a pan, a
-    /// pinch, a drag or a flight by name (`fly(to:)`, `show(_:)`) closed it.
+    /// pinch, a drag or a flight by name (`fly(to:)`, `show(_:)`) closed it,
+    /// though a flight by name off an app filling the screen opens it again
+    /// once its goal is placed.
     @ObservationIgnored private var settleStart: ContinuousClock.Instant?
 
     /// Opens the settle window from now.
@@ -357,17 +365,19 @@ public final class WorldModel {
     /// What each app's page is told the HUD covers, in layout points, which
     /// are points at one to one: its top and bottom from the HUD's bands,
     /// its sides the device's safe area (`notePageInsets`). The same for
-    /// every app, and held steady in a layout: an alert coming or going lays
-    /// no page out again. Changed only where a side moves by more than half
-    /// a point.
+    /// every app, and held steady in a layout: an alert coming or going, or
+    /// the bottom widgets folding or opening, lays no page out again, so no
+    /// page can tell when the operator makes an app fill the screen.
+    /// Changed only where a side moves by more than half a point.
     private(set) var pageInsets = EdgeInsets()
 
     /// The device's safe area around the HUD, as the screen reports it
-    /// (`WorldScreen`): the page insets' sides, and where no piece of the
-    /// HUD is recorded, their top and bottom. A change notes the page
-    /// insets, measures the open sheet's cards again at new sides, frames
-    /// a resting level again, since the sheet's camera keeps clear of the
-    /// safe area (`hudFree`), and opens the settle window (`report`).
+    /// (`WorldScreen`): the page insets' sides, where no piece of the HUD
+    /// is recorded their top, and in the short layout their bottom. A
+    /// change notes the page insets, measures the open sheet's cards again
+    /// at new sides, frames a resting level again, since the sheet's camera
+    /// keeps clear of the safe area (`hudFree`), and opens the settle
+    /// window (`report`).
     @ObservationIgnored var safeArea = EdgeInsets() {
         didSet {
             guard safeArea != oldValue else { return }
@@ -409,8 +419,16 @@ public final class WorldModel {
     ///   alerts. So larger text raises the reserve once, and in no layout
     ///   does an alert coming or going move it. Then 8 points more, rounded
     ///   up to a whole point;
-    /// - the bottom: from the bottom HUD's top (`bottomHUDTop`) to the
-    ///   viewport's foot, 8 points more, rounded up;
+    /// - the bottom: in the compact and regular layouts the HUD's floor,
+    ///   from the free area's foot (`CameraBounds.free`, the HUD's insets)
+    ///   to the viewport's foot, never the bottom widgets' measured tops,
+    ///   so their folding and opening (`widgetExpanded`) moves nothing on a
+    ///   page (the operator's decision of 2026-12-21): 158 points in the
+    ///   regular layout, where the open legend stands 67 points over it in
+    ///   a 1440 × 900 Mac window, and 152 in the compact one, the minimap's
+    ///   top on an iPhone 17 Pro upright; in the short layout, which has
+    ///   nothing at the foot, from the bottom HUD's top (`bottomHUDTop`),
+    ///   the safe area's bottom; either 8 points more, rounded up;
     /// - the sides: the safe area's.
     /// Nothing is stored before the viewport has a size.
     private func notePageInsets() {
@@ -440,13 +458,17 @@ public final class WorldModel {
             reserved = bar + reserve + Self.alertsSpacing
         }
         let top = max(reserved, bar, others.max() ?? 0)
+        let floor: CGFloat = switch hudLayout {
+        case .short: bottomHUDTop
+        case .compact, .regular: bounds.free.maxY
+        }
         // A millionth over a whole point, left by converting the regions,
         // rounds down to it.
         let whole = { (value: CGFloat) in (value - 1e-6).rounded(.up) }
         let insets = EdgeInsets(
             top: whole(top + 8),
             leading: safeArea.leading,
-            bottom: whole(viewport.height - bottomHUDTop + 8),
+            bottom: whole(viewport.height - floor + 8),
             trailing: safeArea.trailing
         )
         let old = pageInsets
@@ -684,12 +706,14 @@ public final class WorldModel {
     }
 
     /// Sets where the camera rests, brought inside `reach`: a pan or a
-    /// scroll past a limit stops at it.
+    /// scroll past a limit stops at it. It notes the instance the camera is
+    /// over and whether an app fills the screen (`appFillsScreen`).
     private func place(_ camera: Camera) {
         let camera = reach.clamped(camera)
         self.camera = camera
         cameraEpoch += 1
         noteCurrentInstance()
+        noteFullScreen()
     }
 
     /// Stores the instance the camera is over (`currentInstanceID`).
@@ -758,30 +782,37 @@ public final class WorldModel {
     /// `reach`: a glide's or a zoom step's goal is not on screen yet.
     /// Either way a flight under way ends, the camera is put there at once,
     /// and a pan or a pinch under way takes hold again where it is. Then
-    /// the settle window opens (`report`).
+    /// the settle window opens (`report`). Whether an app fills the screen
+    /// is noted once, at the end (`noteFullScreen(after:)`): an app that
+    /// filled the screen fills it again at the new size, though the map is
+    /// laid out for that size before the camera frames the app there.
     public func viewportChanged(to size: CGSize) {
         guard size.width > 0, size.height > 0, size != viewport else { return }
-        // First, so an anchor on the dragged item is taken where it started.
-        cancelMove()
-        // Before the size changes: the sheet is drawn by it, and the map by
-        // the old sizes; and the camera as it is drawn, mid-flight included.
-        let drawn = drawnCamera()
-        let anchor = mapAnchor(at: drawn.center, seenFrom: drawn)
-        viewport = size
-        flight = nil
-        // The camera stays where it is until it is framed or anchored
-        // below: where it rests is judged against where it was sent.
-        layOut(for: MapMetrics(viewport: size))
-        noteViewportCards()
-        if !hasFramed, let whole = fitted(.world) {
-            hasFramed = true
-            place(whole)
-            sent = (.world, camera)
-        } else if !reframeResting(endingFlight: true) {
-            place(camera(anchoredAt: anchor, scale: drawn.scale))
+        noteFullScreen {
+            // First, so an anchor on the dragged item is taken where it
+            // started.
+            cancelMove()
+            // Before the size changes: the sheet is drawn by it, and the map
+            // by the old sizes; and the camera as it is drawn, mid-flight
+            // included.
+            let drawn = drawnCamera()
+            let anchor = mapAnchor(at: drawn.center, seenFrom: drawn)
+            viewport = size
+            flight = nil
+            // The camera stays where it is until it is framed or anchored
+            // below: where it rests is judged against where it was sent.
+            layOut(for: MapMetrics(viewport: size))
+            noteViewportCards()
+            if !hasFramed, let whole = fitted(.world) {
+                hasFramed = true
+                place(whole)
+                sent = (.world, camera)
+            } else if !reframeResting(endingFlight: true) {
+                place(camera(anchoredAt: anchor, scale: drawn.scale))
+            }
+            notePageInsets()
+            openSettleWindow()
         }
-        notePageInsets()
-        openSettleWindow()
     }
 
     /// How long the viewport's size must have been quiet for a change of
@@ -867,15 +898,19 @@ public final class WorldModel {
     /// (`reframeResting`); any other is kept inside the bounds the new HUD
     /// gives. The pages are told the new HUD's bands (`pageInsets`), the
     /// app strip is decided again (`stripShown`), and the settle window
-    /// opens (`report`).
+    /// opens (`report`). Whether an app fills the screen is noted again at
+    /// the end (`noteFullScreen(after:)`): the new insets bound an app's
+    /// view, and a camera already inside them is not placed again.
     func layoutChanged(compact: Bool, short: Bool = false) {
-        let layout: HUDLayout = short ? .short : compact ? .compact : .regular
-        if layout != hudLayout { hudLayout = layout }
-        hudInsets = short ? Self.shortInsets : compact ? Self.compactInsets : Self.regularInsets
-        if !reframeResting(endingFlight: false) { keepInBounds() }
-        notePageInsets()
-        noteStrip()
-        openSettleWindow()
+        noteFullScreen {
+            let layout: HUDLayout = short ? .short : compact ? .compact : .regular
+            if layout != hudLayout { hudLayout = layout }
+            hudInsets = short ? Self.shortInsets : compact ? Self.compactInsets : Self.regularInsets
+            if !reframeResting(endingFlight: false) { keepInBounds() }
+            notePageInsets()
+            noteStrip()
+            openSettleWindow()
+        }
     }
 
     /// Whether the HUD draws the app strip: only in the regular layout,
@@ -896,6 +931,118 @@ public final class WorldModel {
             shown = HUD.stripShown(room: minimap.minX - legend.maxX - 2 * HUD.rowSpacing, wasShown: stripShown)
         }
         if shown != stripShown { stripShown = shown }
+    }
+
+    // MARK: - The bottom widgets
+
+    /// Whether an app fills the screen: the focused app, where the camera
+    /// rests at its view (`activeApp(at:)`), judged where the camera rests
+    /// (`camera`), which is a flight's goal from its take-off. So it turns
+    /// true as a flight to an app sets off, stays true on a flight from an
+    /// app that fills the screen on to another, and turns false at the
+    /// first move away: a pan of a hundredth of a point, any zoom out, the
+    /// minimap, Esc, 0, FarCast's sheet, a jump elsewhere, the focus
+    /// cleared, or a live read or a drop that moves the app's panel from
+    /// under the camera, which stays where it is (`update(world:)`). A zoom
+    /// in at one to one moves nothing, and leaves it true. While it is true
+    /// the bottom widgets are folded (`widgetExpanded`). Stored, and changed
+    /// only when it changes (`noteFullScreen`), so the HUD, which reads it,
+    /// is not drawn again on every event of a pan, nor on a flight from one
+    /// app to another; never worked out in the HUD from the camera, which
+    /// changes on every one.
+    private(set) var appFillsScreen = false
+
+    /// The app that fills the screen (`appFillsScreen`), or nil: the visit
+    /// the widgets opened for it belong to (`visitExpanded`). Not observed:
+    /// nothing is drawn from which app it is.
+    @ObservationIgnored private var fullScreenApp: String?
+
+    /// Whether a change under way notes whether an app fills the screen
+    /// once, when it is done (`noteFullScreen(after:)`), rather than at each
+    /// of its steps.
+    @ObservationIgnored private var holdingFullScreen = false
+
+    /// The operator's own choice of the bottom widgets each layout draws
+    /// open, kept in memory for the session, each layout's its own, so a
+    /// phone turned on its side and back, or an iPad's split narrowed and
+    /// widened, finds each widget as the operator last left it in that
+    /// layout. At first both are open in the regular layout and the minimap
+    /// alone in the compact one, as the HUD drew them before they folded;
+    /// the short layout has neither. Changed only by a tap made while no
+    /// app fills the screen (`toggleWidget`).
+    private(set) var expandedWidgets: [HUDLayout: Set<HUDWidget>] = [.regular: [.legend, .minimap], .compact: [.minimap], .short: []]
+
+    /// While an app fills the screen, the widgets the operator opened, true,
+    /// or folded again, false, for this visit to it alone (`toggleWidget`).
+    /// Cleared whenever the app that fills the screen changes: a flight on
+    /// to another app folds them again, and leaving the app gives each
+    /// widget back as the operator's own choice has it (`expandedWidgets`).
+    private(set) var visitExpanded: [HUDWidget: Bool] = [:]
+
+    /// Whether `widget` is drawn open in `layout`, the HUD's own
+    /// (`hudLayout`) where nil: while an app fills the screen, folded, but
+    /// where the operator opened it for this visit (`visitExpanded`);
+    /// otherwise as the operator last chose in that layout
+    /// (`expandedWidgets`).
+    func widgetExpanded(_ widget: HUDWidget, in layout: HUDLayout? = nil) -> Bool {
+        if appFillsScreen { return visitExpanded[widget] ?? false }
+        return expandedWidgets[layout ?? hudLayout]?.contains(widget) ?? false
+    }
+
+    /// A tap on a widget's title row, on the folded minimap's bar or on the
+    /// open minimap's fold button: folds it where it is drawn open, opens it
+    /// where it is folded. While an app fills the screen, for this visit
+    /// alone (`visitExpanded`); otherwise as the operator's own choice for
+    /// `layout`, the HUD's own where nil (`expandedWidgets`).
+    func toggleWidget(_ widget: HUDWidget, in layout: HUDLayout? = nil) {
+        let layout = layout ?? hudLayout
+        let expanded = !widgetExpanded(widget, in: layout)
+        if appFillsScreen {
+            visitExpanded[widget] = expanded
+        } else if expanded {
+            expandedWidgets[layout, default: []].insert(widget)
+        } else {
+            expandedWidgets[layout, default: []].remove(widget)
+        }
+    }
+
+    /// Stores whether an app fills the screen (`appFillsScreen`), and
+    /// which, from where the camera rests, each only where it changed.
+    /// Where the app changes, the widgets opened or folded for the last
+    /// visit are forgotten (`visitExpanded`). It opens no settle window of
+    /// its own: a flight by name that takes the camera off an app filling
+    /// the screen opens it (`fly(to:)`), for the widgets opening again then,
+    /// and nothing else that ends a visit needs it. A pan, a pinch or the
+    /// minimap leaves no level resting; a live read or a drop that moves the
+    /// app's panel from under the camera leaves the app's level resting
+    /// where it was, and a window open then would send the camera after the
+    /// panel as the widgets reported, though a live read leaves the camera
+    /// where it is (`update(world:)`). Nothing is noted while a change holds
+    /// it (`noteFullScreen(after:)`).
+    private func noteFullScreen() {
+        guard !holdingFullScreen else { return }
+        let app = activeApp(at: camera)
+        if app != fullScreenApp {
+            fullScreenApp = app
+            if !visitExpanded.isEmpty { visitExpanded = [:] }
+        }
+        let fills = app != nil
+        if fills != appFillsScreen { appFillsScreen = fills }
+    }
+
+    /// Runs `change`, noting whether an app fills the screen once, after
+    /// it, not at each of its steps (`noteFullScreen`): a new viewport lays
+    /// the map out at the new size before it frames an app filling the
+    /// screen again there, and a focus moved on to another app comes before
+    /// the flight to it, and neither step of the way should forget a
+    /// visit's widgets, nor fold or open them. Inside another such change,
+    /// that change notes it.
+    private func noteFullScreen(after change: () -> Void) {
+        guard !holdingFullScreen else { return change() }
+        holdingFullScreen = true
+        change()
+        holdingFullScreen = false
+        noteFullScreen()
     }
 
     /// Opens ⌘K's palette: from the alerts' pill, `alerts`, its list with
@@ -1423,8 +1570,20 @@ public final class WorldModel {
     /// Flies the camera to `target`. A flight to a place by name, an app,
     /// a repo, an instance, a device or the whole world, closes FarCast's
     /// menu first, so what the camera flies to is never under it; one to a
-    /// card or a sheet keeps it. It closes the settle window (`report`).
+    /// card or a sheet keeps it. It closes the settle window (`report`),
+    /// and opens it again once the goal is placed and sent, where the
+    /// flight takes the camera off an app that filled the screen
+    /// (`appFillsScreen`): the bottom widgets open again as it sets off,
+    /// and the camera of a card or FarCast's sheet, which F, the strip's
+    /// FarCast chip and Jump's FarCast row fly to from an app filling the
+    /// screen and which keeps clear of the bottom HUD as measured
+    /// (`cardView`, `sheetView`), was worked out from them folded, so their
+    /// reports in the window send the flight on to them open
+    /// (`reframeResting`). A flight on to another app keeps it filled, and
+    /// Esc and 0 clear the focus before they fly, so their flights, framed
+    /// by the HUD's fixed insets, open none.
     public func fly(to target: Target) {
+        let filled = appFillsScreen
         settleStart = nil
         switch target {
         case .card, .farcast: break
@@ -1433,16 +1592,21 @@ public final class WorldModel {
         guard let goal = fitted(target) else { return }
         fly(to: goal, style: .arc)
         sent = (target, camera)
+        if filled, !appFillsScreen { openSettleWindow() }
     }
 
     /// Puts the camera on `target` at once, without flying. It never closes
-    /// FarCast's menu. It closes the settle window (`report`).
+    /// FarCast's menu. It closes the settle window (`report`), and opens it
+    /// again where it takes the camera off an app that filled the screen,
+    /// as `fly(to:)` does.
     public func show(_ target: Target) {
+        let filled = appFillsScreen
         settleStart = nil
         guard let goal = fitted(target) else { return }
         flight = nil
         place(goal)
         sent = (target, camera)
+        if filled, !appFillsScreen { openSettleWindow() }
     }
 
     /// Flies to `goal` brought inside `reach`, so a flight lands where the
@@ -1623,8 +1787,10 @@ public final class WorldModel {
     /// sheet instead, and the focus stays as it was.
     public func focus(on appID: String) {
         if openCard(appID, viaAlert: false) { return }
-        focus = appID
-        fly(to: .app(appID))
+        noteFullScreen {
+            focus = appID
+            fly(to: .app(appID))
+        }
     }
 
     /// How long after a tap on the map that acted another is ignored: a
@@ -2020,6 +2186,9 @@ public final class WorldModel {
         nameRooms = MarkerNamePlace.rooms(geometry: geometry, routes: routes)
         placeSheet()
         noteCurrentInstance()
+        // A live read or a drop can move the app filling the screen from
+        // under a camera that stays.
+        noteFullScreen()
     }
 
     /// The map laid out for `metrics`: everything drawn again at those
@@ -2437,6 +2606,15 @@ nonisolated enum HUDLayout: Hashable, Sendable {
     case regular
     case compact
     case short
+}
+
+/// The two widgets along the HUD's foot, in the compact and regular
+/// layouts, that fold to a bar as tall as a title row, keeping their width
+/// and their foot (`WorldModel.widgetExpanded`): the Connections legend
+/// and the minimap. The short layout has neither.
+nonisolated enum HUDWidget: Hashable, Sendable, CaseIterable {
+    case legend
+    case minimap
 }
 
 /// Keeps the operator's arrangement on this device. ADR 0021 gives layout

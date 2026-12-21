@@ -293,7 +293,7 @@ struct HitTestTests {
     }
 
     @Test(
-        "known issues, on the Mac: with atlas's open sheet framed on TechnoCore's card, its header row lowered below the top HUD's foot, a hit test on each alert of the alerts' row, on the World button and on Jump to… finds it, above the sheet's ground; on the minimap, over the ground, it finds the sheet, which is read before it; with DataSphere's card framed, TechnoCore's card lies under the alerts' row, and a hit test on each alert finds the sheet too; in a window the sheet lies inside and in two it spans",
+        "known issues, on the Mac: with atlas's open sheet framed on TechnoCore's card, its header row lowered below the top HUD's foot, a hit test on each alert of the alerts' row, on the World button and on Jump to… finds it, above the sheet's ground; on the minimap and on its fold button, over the ground, it finds the sheet, which is read before them; with DataSphere's card framed, TechnoCore's card lies under the alerts' row, and a hit test on each alert finds the sheet too; in a window the sheet lies inside and in two it spans",
         .enabled(if: LegendFilterTests.onTheMac, "NSHostingView's accessibility tree; an iOS test run has no window scene"),
         arguments: Framed.allCases
     )
@@ -340,12 +340,12 @@ struct HitTestTests {
                 try #require(elements.first { Tree.label($0) == name }, "\(framed): no element is labelled '\(name)'")
             }
             // The alerts' row, an element an alert, each labelled with its
-            // title, in the world's order; then World, Jump to… and the
-            // minimap.
+            // title, in the world's order; then World, Jump to…, the
+            // minimap and its fold button.
             let titles = model.world.alerts.map { Display.message($0.title) }
             try #require(!titles.isEmpty)
             let alerts = try titles.map(find)
-            let hud = try alerts + ["World", "Jump to…", "Minimap"].map(find)
+            let hud = try alerts + ["World", "Jump to…", "Minimap", "Collapse minimap"].map(find)
             // Each element's point: in the middle across, 3 points above its
             // foot.
             let point = { (element: AnyObject) -> CGPoint in
@@ -389,13 +389,14 @@ struct HitTestTests {
             // The alerts' row, World and Jump to… stand above the header
             // row, lowered to 96, and so above the ground under it. The
             // sheet, 40 points wider than its card, which is the window's
-            // width, spans the 1120-point and 667-point windows; in the
-            // 1440-point window it stands from 140 to 1300, so it holds the
+            // width, spans all three windows, 20 points past each side: in
+            // the 1440-point window from -20 to 1460, so it holds the
             // minimap's point, 1299 across (the minimap 250 wide, 16 in from
-            // the right), and ends left of Jump to…. The minimap lies over
-            // the sheet in all three.
+            // the right), and its fold button's, about 1404, in the
+            // minimap's top right corner. The minimap and its fold button
+            // lie over the sheet in all three.
             #expect(alerts.allSatisfy { point($0).y < row.lowerBound }, "\(framed): \(alerts.map(point)), the row from \(row.lowerBound)")
-            #expect(over == ["Minimap"], "\(framed): \(over) lie over the sheet's ground \(ground)")
+            #expect(over == ["Minimap", "Collapse minimap"], "\(framed): \(over) lie over the sheet's ground \(ground)")
 
             // A later card framed: DataSphere's, its top 8 points under the
             // foot, 92, with TechnoCore's card above it, under the alerts'
@@ -506,6 +507,19 @@ extension HitTestTests {
         init(_ view: some View, size: CGSize) {
             host = LegendFilterTests.Host(view, size: size)
             host.settle()
+        }
+
+        /// The tree of a view already hosted.
+        init(host: LegendFilterTests.Host) {
+            self.host = host
+        }
+
+        /// The value of the one button labelled `name`; nil where there is
+        /// no such button, or more than one.
+        func value(of name: String) -> String? {
+            let found = elements.filter { Self.label($0) == name && Self.role($0) == NSAccessibility.Role.button.rawValue }
+            guard found.count == 1 else { return nil }
+            return found[0].value(forKey: "accessibilityValue") as? String
         }
 
         static func children(_ element: AnyObject) -> [AnyObject] {

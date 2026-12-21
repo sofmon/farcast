@@ -202,12 +202,13 @@ struct PageTests {
     @Test("a page's sketch fills its size inside its insets: on an upright phone, told the HUD's bands, the list has no sidebar and the tiles 2 columns; in a Mac window, a sidebar and 6 columns; every block in the content box; the header band from the page's top edge to 52 under the top inset, the title 20 in and 15 down; the dashboard's chart's line, stroked as it is drawn at a still frame's, a full page's and one to one's scale, its ends moved in by half its width and the points between in proportion, and its ink, as the page draws it, inside its block's sides")
     func sketches() throws {
         // The iPhone 17 Pro upright, its strip hidden: the top as its page
-        // insets say (180), the bottom from the minimap's top, 730, to the
-        // foot, 874, and 8 (152). A Mac window 1440 × 900: the alerts' foot,
-        // 111, and 8 (119); the legend's top, 683, to the foot, and 8 (225).
+        // insets say (180), the bottom from the HUD's floor, the open
+        // minimap's top, 730, to the foot, 874, and 8 (152). A Mac window
+        // 1440 × 900: the alerts' foot, 111, and 8 (119); the HUD's floor,
+        // 750, to the foot, and 8 (158).
         let cases: [(size: CGSize, insets: EdgeInsets, sidebar: Bool, columns: Int, across: Int)] = [
             (CGSize(width: 402, height: 874), EdgeInsets(top: 180, leading: 0, bottom: 152, trailing: 0), false, 2, 1),
-            (CGSize(width: 1440, height: 900), EdgeInsets(top: 119, leading: 0, bottom: 225, trailing: 0), true, 6, 3),
+            (CGSize(width: 1440, height: 900), EdgeInsets(top: 119, leading: 0, bottom: 158, trailing: 0), true, 6, 3),
         ]
         for (size, insets, sidebar, columns, across) in cases {
             let content = PageSketch.content(size: size, insets: insets)
@@ -311,7 +312,7 @@ struct PageTests {
         #expect(none.blocks.isEmpty && none.chart.isEmpty)
     }
 
-    @Test("every page lies inside its content box at every size the map lays it out at, panels being the screen's size: the smallest Mac window, phones upright and on their side, iPads either way, a Mac window and the reference size, told insets from none to more than the screen leaves; its blocks and its chart in the content box, and blocks wherever the box has room; in the smallest Mac window, under the regular HUD's bands, a box 24 points tall holds a row of tiles and the dashboard's cards cut to its height")
+    @Test("every page lies inside its content box at every size the map lays it out at, panels being the screen's size: the smallest Mac window, phones upright and on their side, iPads either way, a Mac window and the reference size, told insets from none to more than the screen leaves; its blocks and its chart in the content box, and blocks wherever the box has room; in the smallest Mac window, under the regular HUD's bands, a box 91 points tall holds a row of tiles and the dashboard's cards cut to its height")
     func pagesInsideTheirContent() throws {
         let screens: [CGSize] = [
             WorldScreen.minimumWindow, CGSize(width: 402, height: 874), CGSize(width: 874, height: 402), CGSize(width: 393, height: 852),
@@ -319,9 +320,11 @@ struct PageTests {
             CGSize(width: 834, height: 1210), CGSize(width: 1210, height: 834), MapMetrics.reference.panel, CGSize(width: 1440, height: 900),
         ]
         // The HUD's bands as the layouts tell them, with none and more: the
-        // short layout's 53 and 29, the regular's 119 and 225, the compact's
-        // 180 and 152, an iPad's legend's 313; the island's 62 a side.
-        let tops: [CGFloat] = [0, 53, 119, 180, 250], bottoms: [CGFloat] = [0, 29, 152, 225, 313], sides: [CGFloat] = [0, 62]
+        // short layout's 53 and 29, the regular's 119 and 158, the compact's
+        // 180 and 152; and more at the foot, 225 and 313, as the open
+        // widgets' tops on a Mac and an iPad would give, were the insets
+        // still to follow them; the island's 62 a side.
+        let tops: [CGFloat] = [0, 53, 119, 180, 250], bottoms: [CGFloat] = [0, 29, 152, 158, 225, 313], sides: [CGFloat] = [0, 62]
         var checked = 0, empty = 0
         for size in screens {
             for top in tops {
@@ -348,17 +351,17 @@ struct PageTests {
             }
         }
         #expect(checked == screens.count * tops.count * bottoms.count * sides.count * 3 && empty > 0 && empty < checked / 2, "\(empty) of \(checked)")
-        // The smallest Mac window under the regular HUD: 460 − 119 − 225 −
-        // 92 = 24 points of content, 627 wide. Three tiles across, 198.3
-        // wide, would be 148.8 tall: one row, held to 24; two of the
-        // dashboard's cards, 120 tall, held to 24, and no chart.
-        let insets = EdgeInsets(top: 119, leading: 0, bottom: 225, trailing: 0)
+        // The smallest Mac window under the regular HUD: 460 − 119 − 158 −
+        // 92 = 91 points of content, 627 wide. Three tiles across, 198.3
+        // wide, would be 148.8 tall: one row, held to 91; two of the
+        // dashboard's cards, 120 tall, held to 91, and no chart.
+        let insets = EdgeInsets(top: 119, leading: 0, bottom: 158, trailing: 0)
         let content = PageSketch.content(size: WorldScreen.minimumWindow, insets: insets)
-        #expect(content.height == 24)
+        #expect(content.height == 91)
         let tiles = PageSketch.plan(seed: try Self.seed(.tiles), size: WorldScreen.minimumWindow, insets: insets)
-        #expect(tiles.blocks.count == 3 && tiles.blocks.allSatisfy { $0.rect.height == 24 && $0.rect.minY == content.minY }, "\(tiles.blocks.map(\.rect))")
+        #expect(tiles.blocks.count == 3 && tiles.blocks.allSatisfy { $0.rect.height == 91 && $0.rect.minY == content.minY }, "\(tiles.blocks.map(\.rect))")
         let dashboard = PageSketch.plan(seed: try Self.seed(.dashboard), size: WorldScreen.minimumWindow, insets: insets)
-        #expect(dashboard.blocks.count == 2 && dashboard.blocks.allSatisfy { $0.rect.height == 24 } && dashboard.chart.isEmpty, "\(dashboard.blocks.map(\.rect))")
+        #expect(dashboard.blocks.count == 2 && dashboard.blocks.allSatisfy { $0.rect.height == 91 } && dashboard.chart.isEmpty, "\(dashboard.blocks.map(\.rect))")
     }
 
     @Test("the active app, the focused one at its view, at one to one, is drawn with no title bar and square corners; at one to one unfocused, or focused and framed at 0.5, it has its bar and its rounded corners; mid-flight to it, it is not active yet")

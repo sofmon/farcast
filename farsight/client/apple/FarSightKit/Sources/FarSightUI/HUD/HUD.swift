@@ -4,7 +4,10 @@ import FarSightCore
 /// Everything that floats over the map, all of it Liquid Glass: instances and
 /// jump along the top, alerts under them, the connection legend bottom left,
 /// the minimap bottom right, and between them, where the regular layout
-/// leaves room, the app strip (`WorldModel.stripShown`).
+/// leaves room, the app strip (`WorldModel.stripShown`). The legend and the
+/// minimap fold to their title rows, by the operator's taps and while an
+/// app fills the screen (`WorldModel.widgetExpanded`), each keeping its
+/// width and its foot.
 struct HUD: View {
     let model: WorldModel
 
@@ -39,6 +42,27 @@ struct HUD: View {
         wasShown ? room >= stripLeastRoom - stripHysteresis : room >= stripLeastRoom
     }
 
+    /// How the bottom widgets fold and open, whether the operator's tap or
+    /// an app filling the screen folds or opens them: as the legend opened
+    /// before it could fold; at once under Reduce Motion
+    /// (`WorldModel.reduceMotion`), as the approved mockup draws it.
+    static let foldAnimation: Animation = .smooth(duration: 0.25)
+
+    /// The layout this HUD is drawn in, by its size classes: the one whose
+    /// choice of open widgets it shows (`WorldModel.widgetExpanded`), so a
+    /// widget is drawn as its layout's choice has it from the first frame,
+    /// before the model hears of the layout (`WorldModel.layoutChanged`).
+    private var layout: HUDLayout {
+        short ? .short : compact ? .compact : .regular
+    }
+
+    /// Which of the bottom widgets are open in this layout, legend first:
+    /// what the foot's animation follows, so a fold the model makes, as an
+    /// app comes to fill the screen, animates as a tap's does.
+    private var fold: [Bool] {
+        HUDWidget.allCases.map { model.widgetExpanded($0, in: layout) }
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 10) {
@@ -59,14 +83,15 @@ struct HUD: View {
                     // No app strip: it would push the legend and the
                     // minimap up over the app in view.
                     HStack(alignment: .bottom, spacing: 8) {
-                        ConnectionLegend(model: model, startsExpanded: false, compact: true)
+                        ConnectionLegend(model: model, layout: .compact)
                             .hudRegion(model, "legend")
                             .layoutPriority(-1)
-                        Minimap(model: model, size: CGSize(width: 110, height: 80))
+                        Minimap(model: model, layout: .compact, size: CGSize(width: 110, height: 80))
                     }
+                    .animation(model.reduceMotion ? nil : Self.foldAnimation, value: fold)
                 } else {
                     HStack(alignment: .bottom, spacing: Self.rowSpacing) {
-                        ConnectionLegend(model: model, startsExpanded: true)
+                        ConnectionLegend(model: model, layout: .regular)
                             .hudRegion(model, "legend")
                         // The strip's slot yields, so the legend and the
                         // minimap take their own widths first and the room
@@ -78,10 +103,17 @@ struct HUD: View {
                                     .hudRegion(model, "app strip")
                             }
                         }
+                        // Not animated by the fold: a chip's highlight, or
+                        // the instance it lists, changed in the update that
+                        // folds the widgets, as a chip's tap at the whole
+                        // world makes it, changes at once, as it does when
+                        // nothing folds.
+                        .transaction { $0.animation = nil }
                         .frame(maxWidth: .infinity)
                         .layoutPriority(-1)
-                        Minimap(model: model, size: CGSize(width: 230, height: 160))
+                        Minimap(model: model, layout: .regular, size: CGSize(width: 230, height: 160))
                     }
+                    .animation(model.reduceMotion ? nil : Self.foldAnimation, value: fold)
                 }
             }
             .padding(compact ? 10 : 16)

@@ -697,12 +697,12 @@ The build that made every app's panel the size of the screen, and FarCast's card
 - **Fix.** Decide with the operator; if wanted, clamp the chip's type to a share of the band.
 
 ### B132. The Mac's minimum window and the HUD's layout by points
-- **What.** `WorldScreen.minimumWindow`, 667 × 460, was chosen for 1120 × 740 panels; with an active app filling the window, the HUD leaves about 122 of its 460 points clear. macOS has no size classes: the HUD's layout there is regular at every size.
+- **What.** `WorldScreen.minimumWindow`, 667 × 460, was chosen for 1120 × 740 panels. With an active app filling the window the bottom widgets fold to their bars (the operator's decision of 2026-12-21), so the HUD leaves about 290 of its 460 points clear, from the alerts' row's foot, about 111, to the bars' tops, 400; with the widgets open, as the operator may open them for the visit, about 106, to the open legend's top, 217 (measured in a test host, 2026-12-21). macOS has no size classes: the HUD's layout there is regular at every size.
 - **Why it waited.** Open for the operator, as the spec says.
 - **Fix.** Decide the least window, and whether a narrow or short Mac window takes the compact or short layout by points.
 
 ### B133. The minimap's box does not take the screen's aspect
-- **What.** The minimap is a fixed box, 230 × 160 (110 × 80 in the compact layout), each padded 10 points, whatever the screen's aspect.
+- **What.** The open minimap is a fixed box, 230 × 160 (110 × 80 in the compact layout), each padded 10 points, whatever the screen's aspect; folded, it is a bar as wide as that box and its padding (since 2026-12-21).
 - **Why it waited.** Out of the build's scope.
 - **Fix.** Size the box to the world's aspect within its region.
 
@@ -728,7 +728,7 @@ The build that made every app's panel the size of the screen, and FarCast's card
 - **Fix.** Scale the card's type with the content size category, and re-measure on a change of it.
 
 ### B137. The HUD loses VoiceOver's hit test where the sheet lies under it
-- **What.** SwiftUI answers an accessibility hit test with the first element in reading order whose frame holds the point, and FarCast's open sheet is read before the HUD, so wherever the sheet's ground lies under a piece of the HUD, a hit test there finds the sheet or one of its cards: on the Mac the minimap with TechnoCore's card framed; the alerts, World and Jump once the operator pans the sheet under them; and, with a later card framed, the alerts over the card above it. `HitTestTests.hudOverTheSheet` pins two of these as they stand, on the Mac: the minimap with TechnoCore's card framed, and the alerts with DataSphere's card framed; no test pins the alerts, World and Jump once the operator pans the sheet under them. With TechnoCore framed, the card's camera lowers the header row below the HUD's foot, so the alerts lie above the sheet and are found. On an iPhone, with a later card framed, the card above lies under the alerts' pill and the instance chips, and no iOS test run can host the tree, so it is untested there.
+- **What.** SwiftUI answers an accessibility hit test with the first element in reading order whose frame holds the point, and FarCast's open sheet is read before the HUD, so wherever the sheet's ground lies under a piece of the HUD, a hit test there finds the sheet or one of its cards: on the Mac the minimap with TechnoCore's card framed, its fold button in its top right corner (added 2026-12-21) with it; the alerts, World and Jump once the operator pans the sheet under them; and, with a later card framed, the alerts over the card above it. `HitTestTests.hudOverTheSheet` pins two of these as they stand, on the Mac: the minimap and its fold button with TechnoCore's card framed, and the alerts with DataSphere's card framed; no test pins the alerts, World and Jump once the operator pans the sheet under them. With TechnoCore framed, the card's camera lowers the header row below the HUD's foot, so the alerts lie above the sheet and are found. On an iPhone, with a later card framed, the card above lies under the alerts' pill and the instance chips, and no iOS test run can host the tree, so it is untested there.
 - **Why it waited.** The drawing is right; the reading order decides.
 - **Fix.** Read the HUD before the map in the accessibility order, or cut the sheet's accessibility shape by the HUD's regions; check with VoiceOver on the Mac and the iPhone.
 
@@ -827,3 +827,42 @@ ADR 0024's M3b install walk of 2026-12-21, at 4edf229 ([the runbook](runbooks/ad
 - **What.** 9d45b75 added lines to the files it changed, so a citation by line number to a line at or after a file's first changed hunk now names a line its text no longer sits at. Counted in `docs/` and every README at 9d45b75 against `git diff -U0 4edf229 9d45b75`: 261 such citations, none in a README, into nine files: `cli/install.go` 162 (its first hunk at line 133), `cli/installsetup.go` 25 (line 11), `config/instance.go` 23 (line 520), `cli/clusterref.go` 23 (line 114), `setupblock/shell.go` 13 (line 489), `setupblock/blocks.go` 7 (line 43), `setupblock/imports_test.go` 4 (line 176), `setupblock/doc.go` 3 (line 30) and `farsight/client/apple/FarSightKit/Sources/FarSightCore/CLI/CLIDocuments.swift` 1 (line 491). By document: `docs/design/adr-0024-design.md` 90, `docs/runbooks/adr-0024-m3b-install-walk.md` 60, `docs/design/adr-0023-m2-design.md` 56, `docs/design/adr-0024-m3b-plan.md` 48, `docs/adr/0024-paste-the-certificate.md` 5, `docs/adr/0021-farsight-native-client.md` 1 and `docs/adr/0023-one-download-farcast.md` 1. A range counts once, and a bare `:N` or `, N` after a file's citation on the same line counts as that file's (93 of the 261). 81 more citations into these files lie before the first hunk and still hold; `keeper/request.go`, `rehearsal/spec.go` and `setupblock/gcloudtest/exec.go` have none past theirs. The count does not say how many already pointed elsewhere before 9d45b75: the M2 design's, for one, were written against earlier trees.
 - **Why it waited.** Cosmetic: each cited text is still found by its name, and the records pass of 2026-12-21 kept every existing line of every document where it was, appending only at the end of three, so citations into the docs hold.
 - **Fix.** Re-point the citations that describe the current tree by 9d45b75's hunks: a line after a hunk moves by the lines the hunks before it added, and a line inside one is read again. Leave the runbook's walked text, and dated notes that describe an earlier tree, as written, or name the commit they were read at.
+
+## From folding the bottom widgets (review round 1, 2026-12-21)
+
+The build that folds the Connections legend and the minimap, by the operator's tap and while an app fills the screen (`farsight/client/apple/README.md`, *Folding the bottom widgets*), and its first review's findings left for later. Paths are under `farsight/client/apple/FarSightKit` unless named otherwise.
+
+### B155. Folding the minimap drops VoiceOver's focus
+- **What.** The open minimap's "Collapse minimap" button and the folded "Minimap" bar are two views swapped by an `if` (`Sources/FarSightUI/HUD/Minimap.swift`), and nothing moves VoiceOver's focus to the one that replaces the other, so a VoiceOver user who folds or opens the minimap loses the element they were on, and focus jumps elsewhere, often to the top of the screen. The legend's title button survives its own fold.
+- **Why it waited.** Not critical; the fold works, and no VoiceOver run has checked it.
+- **Fix.** Hold an `AccessibilityFocusState` in `Minimap` and, after a toggle, focus the bar on folding and the fold button, or the map, on opening, as FarCast's menu moves focus where it replaces what is read; check with VoiceOver on the Mac and the iPhone.
+
+### B156. The two folded bars' glass is not one glass
+- **What.** The minimap keeps its glass's corner radius, 20, when it folds, while the legend's is 22 (`Minimap.swift`, `ConnectionLegend.swift`), so on the Mac, where both bars are 44 points tall, the folded legend is a capsule and the folded minimap is not, side by side and level. And the folded minimap is one button the size of its glass, yet its glass is not interactive (`hudGlass(in:interactive:)`), as the HUD's other whole-glass buttons, the alerts, the alerts' pill and the strip's chips, are.
+- **Why it waited.** Cosmetic, and the radius was listed for the operator in the README.
+- **Fix.** Give the folded minimap the legend's radius, 22, or animate between 20 open and 22 folded, and pass `interactive: true` while it is folded; check the look with the operator.
+
+### B157. The folded legend takes a tap on its title row's line alone
+- **What.** The folded legend's 14-point padding lies outside its title button (`ConnectionLegend.swift`), so it takes a tap only on the row's line, about 20 of its 48⅓ points on an iPhone, under the platform's 44-point least, while the folded minimap's bar beside it, which looks the same, takes a tap anywhere on it. A tap near the top or foot of the legend's bar does nothing.
+- **Why it waited.** Not critical: the row itself works, and the spec asks a tap anywhere of the minimap's bar alone.
+- **Fix.** While folded, make the whole bar the toggle's hit area, the padding inside the title button's label, leaving the open legend's filter and entries out of it; add a click near the bar's edge to `WidgetFoldTests.clicks`.
+
+### B158. The minimap's fold button's press on touch screens
+- **What.** The fold button takes a press in a circle 40 points across round the 28 it draws, as the approved mockup's does (`Minimap.swift`, since review round 1). That is under iOS's and iPadOS's 44-point least and visionOS's 60, on a compact minimap of 130 × 100 with the button in its corner, and a miss lands on the map, whose touch glides the camera there, which ends a visit's opened widgets while an app fills the screen. Only the Mac's clicks are tested.
+- **Why it waited.** The mockup's size was approved as drawn; a larger target on a small map is the operator's trade-off.
+- **Fix.** Ask the operator; if wanted, give touch platforms a 44-point press (60 on visionOS) round the 28-point circle, and test it on the iPhone 17 Pro simulator.
+
+### B159. No test compares the phone's legend open and folded
+- **What.** On an iPhone upright the legend starts folded, and `WidgetFoldTests.laidOut` folds only the widgets that are open, so the open regions it checks the phone's folded legend against already hold it folded, and its width check passes whatever the open legend's width. The Mac and the iPads are compared open against folded.
+- **Why it waited.** A test's gap; the widths agree today by the layout's reading.
+- **Fix.** In the iPhone case, open the legend first, settle, record its open region, and fold both, so `checkFolded` compares a legend open, 244 points wide, with it folded.
+
+### B160. No test pins the layout change's note of a full screen
+- **What.** `WorldModel.layoutChanged` notes whether an app fills the screen once, after the change (`noteFullScreen(after:)`), and no test fails when that note is taken away: an app's view does not depend on the HUD's insets today, so a layout change at an app filling the screen keeps it filled whether or not it notes. The live read's note in `rebuild()` is pinned since review round 1 (`WidgetFoldTests.liveReadMovesTheApp`).
+- **Why it waited.** Insurance against a later change of the app's view, with no behaviour of its own to pin today.
+- **Fix.** Pin it once an app's view depends on the layout, or find a layout change that moves the app's view under a camera that is not placed again, and test it in `WidgetFoldTests.signal`.
+
+### B161. No test reads the folded minimap's hint
+- **What.** The folded minimap's bar has the hint "Expands the minimap" (`Minimap.swift`), which the spec asks for, and no test reads it: `WidgetFoldTests.clicks` reads the bar's value, "collapsed", alone.
+- **Why it waited.** A test's gap.
+- **Fix.** Read the bar's `accessibilityHelp`, AppKit's name for the hint, in `clicks` (a `HitTestTests.Tree` accessor beside `value(of:)`), and expect "Expands the minimap".

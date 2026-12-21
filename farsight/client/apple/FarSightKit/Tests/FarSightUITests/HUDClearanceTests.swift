@@ -66,16 +66,18 @@ struct HUDClearanceTests {
     static let iPhone17ProSafeArea = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
 
     /// The HUD's pieces on the iPhone 17 Pro, upright, as its simulator laid
-    /// them out offscreen with `iPhone17ProSafeArea` (2026-12-20): the two
-    /// instance chips on two lines each, World and Jump, the alerts' pill
-    /// (three icons and "3 alerts", 33⅓ tall, its foot 171⅔), and at the
-    /// foot the legend and the minimap with no app strip, the minimap's top
-    /// at 730. For the Mac's run of the iPhone's case.
+    /// them out offscreen with `iPhone17ProSafeArea` (2026-12-20; the
+    /// legend 2026-12-21, folded to its title row, which its folded form
+    /// has been since): the two instance chips on two lines each, World and
+    /// Jump, the alerts' pill (three icons and "3 alerts", 33⅓ tall, its
+    /// foot 171⅔), and at the foot the legend, folded as the compact layout
+    /// starts it, 48⅓ tall, and the minimap, open, with no app strip, the
+    /// minimap's top at 730. For the Mac's run of the iPhone's case.
     static let iPhone17ProRegions: [String: CGRect] = [
         "instances": CGRect(x: 10, y: 72, width: 244.33, height: 56.33),
         "top buttons": CGRect(x: 296, y: 83.67, width: 96, height: 33),
         "alerts": CGRect(x: 124.33, y: 138.33, width: 153.33, height: 33.33),
-        "legend": CGRect(x: 10, y: 740.67, width: 244, height: 89.33),
+        "legend": CGRect(x: 10, y: 781.67, width: 244, height: 48.33),
         "minimap": CGRect(x: 262, y: 730, width: 130, height: 100),
     ]
 
@@ -152,6 +154,30 @@ struct HUDClearanceTests {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
                 _ = try #require(renderer.cgImage)
             }
+            #endif
+        }
+
+        /// The screen laid out again after its model changed under it, as a
+        /// widget folding or opening (`WorldModel.widgetExpanded`), until
+        /// `done`: on the Mac for `seconds` at least, so the HUD's
+        /// animations run out and the views they take away go, then until
+        /// `done`, for five seconds at most; on iOS rendered again, the main
+        /// loop run a moment between renders, twice at least and until
+        /// `done`, ten times at most.
+        func settle(_ seconds: TimeInterval = 0.5, until done: () -> Bool = { true }) throws {
+            #if os(macOS)
+            let least = Date().addingTimeInterval(seconds), most = Date().addingTimeInterval(5)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                window.contentView?.layoutSubtreeIfNeeded()
+            } while Date() < least || (!done() && Date() < most)
+            #else
+            for render in 0..<10 {
+                _ = try #require(renderer.cgImage)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                if render >= 1, done() { break }
+            }
+            _ = try #require(renderer.cgImage)
             #endif
         }
     }
@@ -624,22 +650,20 @@ struct HUDClearanceTests {
     /// `WorldModel.notePageInsets` says, for the compact and regular
     /// layouts: the top bar's foot with `row` and the HUD's 10 points
     /// reserved under it, never above another piece along the top; the
-    /// bottom HUD's top, never below the free area's foot; 8 points more,
-    /// rounded up.
+    /// free area's foot, the HUD's floor, whatever the pieces at the foot
+    /// (the operator's decision of 2026-12-21); 8 points more, rounded up.
     static func pageInsets(_ model: WorldModel, row: CGFloat) -> EdgeInsets {
         let foot = { (name: String) in model.hudRegions[name].map { $0.maxY - model.viewportFrame.minY } }
         let bar = ["instances", "top buttons"].compactMap(foot).max() ?? model.safeArea.top
         let others = ["alerts", "refresh", "listing problem", "illustrative"].compactMap(foot)
         let top = max(bar + row + 10, others.max() ?? 0)
-        let tops = ["legend", "minimap", "app strip"].compactMap { model.hudRegions[$0].map { $0.minY - model.viewportFrame.minY } }
-        let bottom = tops.min().map { min($0, model.bounds.free.maxY) } ?? model.viewport.height - model.safeArea.bottom
         return EdgeInsets(
             top: (top + 8 - 1e-6).rounded(.up), leading: model.safeArea.leading,
-            bottom: (model.viewport.height - bottom + 8 - 1e-6).rounded(.up), trailing: model.safeArea.trailing
+            bottom: (model.viewport.height - model.bounds.free.maxY + 8 - 1e-6).rounded(.up), trailing: model.safeArea.trailing
         )
     }
 
-    @Test("on the iPhone 17 Pro upright, the HUD under the Dynamic Island, every page is told 180 points at the top, the instances' foot (128⅓) with the alerts' pill reserved (33⅓ and 10) and 8, rounded up, whether the alerts are there or not; at the bottom, from the minimap's top (730, no app strip) to the foot and 8, 152; at the sides the safe area's 0; the same with the viewport elsewhere in the window")
+    @Test("on the iPhone 17 Pro upright, the HUD under the Dynamic Island, every page is told 180 points at the top, the instances' foot (128⅓) with the alerts' pill reserved (33⅓ and 10) and 8, rounded up, whether the alerts are there or not; at the bottom, from the HUD's floor, which is the open minimap's top (730, no app strip), to the foot and 8, 152; at the sides the safe area's 0; the same with the viewport elsewhere in the window")
     func pageInsetsOnTheIPhone() throws {
         var told: [EdgeInsets] = []
         for world in [try Fixtures.world(), try Self.withoutAlerts()] {
@@ -684,7 +708,7 @@ struct HUDClearanceTests {
         #expect(told[0] == told[1])
     }
 
-    @Test("in a regular HUD 1440 × 900, laid out, the pages are told the same insets with the alerts and without them: on the Mac, the alerts' foot (111) and 8 at the top, the legend's top (683) to the foot and 8 at the bottom; the screen reports its safe area, the HUD 16 points under it")
+    @Test("in a regular HUD 1440 × 900, laid out, the pages are told the same insets with the alerts and without them: on the Mac, the alerts' foot (111) and 8 at the top, the HUD's floor (750; the open legend's top, 683, stands over it) to the foot and 8 at the bottom; the screen reports its safe area, the HUD 16 points under it")
     func pageInsetsInARegularHUD() throws {
         var told: [EdgeInsets] = []
         for world in [try Fixtures.world(), try Self.withoutAlerts()] {
@@ -704,7 +728,8 @@ struct HUDClearanceTests {
                 #expect(abs(row.height - WorldModel.alertsRowHeight(.regular)) < 0.01, "\(row)")
             }
             if LegendFilterTests.onTheMac {
-                #expect(insets.top == 119 && insets.bottom == 225, "alerts \(alerts): \(insets)")
+                #expect(insets.top == 119 && insets.bottom == 158, "alerts \(alerts): \(insets)")
+                #expect(model.hudRegions["legend"]?.minY == 683 && model.bounds.free.maxY == 750, "\(String(describing: model.hudRegions["legend"]))")
             }
             told.append(insets)
             _ = laid
@@ -712,16 +737,17 @@ struct HUDClearanceTests {
         #expect(told[0] == told[1], "\(told)")
     }
 
-    @Test("the pages' insets: a taller alerts' row raises the reserve once, and it stays when the alerts go; each layout keeps its own, the short one included, whose alerts are in the top bar, from the bar's top taken from its other pieces, so alerts taller than them move nothing; a layout change takes no alerts laid out in another layout; with nothing at the foot, the safe area's bottom; never under the free area's foot; a side that moves by half a point or less is not stored, nor is anything before the viewport has a size")
+    @Test("the pages' insets: a taller alerts' row raises the reserve once, and it stays when the alerts go; each layout keeps its own, the short one included, whose alerts are in the top bar, from the bar's top taken from its other pieces, so alerts taller than them move nothing; a layout change takes no alerts laid out in another layout; at the bottom, in the regular and compact layouts the HUD's floor, from the free area's foot, whatever the pieces at the foot or the safe area, and in the short one, with nothing at the foot, the safe area's bottom; a side that moves by half a point or less is not stored, nor is anything before the viewport has a size")
     func pageInsetsRules() throws {
         let model = try Menu.model(Menu.mac)
         let free = model.bounds.free
         // No piece recorded: the safe area's top with the row reserved, and
-        // the viewport's foot less the safe area's bottom.
+        // the HUD's floor, 900 − 750 and 8.
         let row = WorldModel.alertsRowHeight(.regular)
-        #expect(model.pageInsets == EdgeInsets(top: (row + 18 - 1e-6).rounded(.up), leading: 0, bottom: 8, trailing: 0), "\(model.pageInsets)")
+        #expect(free.maxY == 750)
+        #expect(model.pageInsets == EdgeInsets(top: (row + 18 - 1e-6).rounded(.up), leading: 0, bottom: 158, trailing: 0), "\(model.pageInsets)")
         model.safeArea = EdgeInsets(top: 32, leading: 0, bottom: 20, trailing: 0)
-        #expect(model.pageInsets.top == (32 + row + 18 - 1e-6).rounded(.up) && model.pageInsets.bottom == 28, "\(model.pageInsets)")
+        #expect(model.pageInsets.top == (32 + row + 18 - 1e-6).rounded(.up) && model.pageInsets.bottom == 158, "\(model.pageInsets)")
 
         // The Mac's top bar and alerts' row, as its window lays them out.
         model.hudRegions["instances"] = CGRect(x: 86, y: 48, width: 368, height: 24)
@@ -814,14 +840,29 @@ struct HUDClearanceTests {
         turned.report("alerts", token: tallPill, frame: nil)
         #expect(turned.hudRegions["alerts"] == nil && turned.pageInsets.top == 55, "\(turned.pageInsets)")
 
-        // The bottom: the highest top of the pieces at the foot; never
-        // under the free area's foot.
+        // The bottom: the HUD's floor, whatever the pieces at the foot,
+        // open or folded, though the bottom HUD's top, which the sheet's
+        // camera keeps clear of (`hudFree`), is the highest top of those
+        // pieces, never under the free area's foot.
         model.hudRegions["legend"] = CGRect(x: 16, y: 683, width: 358, height: 201)
         model.hudRegions["minimap"] = CGRect(x: 1174, y: 704, width: 250, height: 180)
-        #expect(model.bottomHUDTop == 683 && model.pageInsets.bottom == CGFloat(900 - 683 + 8), "\(model.pageInsets)")
+        #expect(model.bottomHUDTop == 683 && model.pageInsets.bottom == 158, "\(model.pageInsets)")
+        model.hudRegions["legend"] = WidgetFoldTests.macFoldedLegend
+        model.hudRegions["minimap"] = WidgetFoldTests.macFoldedMinimap
+        #expect(model.bottomHUDTop == free.maxY && model.pageInsets.bottom == 158, "\(model.pageInsets), \(free)")
         model.hudRegions["legend"] = CGRect(x: 16, y: 860, width: 100, height: 30)
         model.hudRegions["minimap"] = nil
         #expect(model.bottomHUDTop == free.maxY && model.pageInsets.bottom == (900 - free.maxY + 8 - 1e-6).rounded(.up), "\(model.pageInsets), \(free)")
+        // The compact layout's floor, 900 − (900 − 144) and 8; the short
+        // one's, with nothing at the foot, the safe area's bottom, 20, and
+        // 8.
+        model.layoutChanged(compact: true)
+        #expect(model.pageInsets.bottom == 152, "\(model.pageInsets)")
+        model.layoutChanged(compact: true, short: true)
+        model.hudRegions["legend"] = nil
+        #expect(model.pageInsets.bottom == 28, "\(model.pageInsets)")
+        model.layoutChanged(compact: false)
+        #expect(model.pageInsets.bottom == 158, "\(model.pageInsets)")
 
         // The sides: the safe area's, stored only past half a point.
         let before = model.pageInsets

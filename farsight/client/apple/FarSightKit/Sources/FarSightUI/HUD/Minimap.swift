@@ -8,10 +8,28 @@ import FarSightCore
 /// 3 × 3 points (`MinimapFit.mark`), so in a large world marks can overlap:
 /// everything is drawn in the world's order, never a dictionary's, so they
 /// overlap the same way each time.
+///
+/// It folds (`WorldModel.widgetExpanded`): open, a round button in its top
+/// right corner, over the map, folds it; folded, it is a bar as wide as
+/// the open minimap and as tall as the folded Connections legend, its
+/// title row the legend's (`WidgetTitle`), reading "Minimap", and a tap
+/// anywhere on it opens it. Both forms are one glass and report one region
+/// (`hudRegion`), so the region stays recorded across a fold.
 struct Minimap: View {
     let model: WorldModel
+    /// The layout the HUD draws it in: the one whose choice it shows
+    /// (`WorldModel.expandedWidgets`).
+    let layout: HUDLayout
     let size: CGSize
     @Environment(\.palette) private var palette
+
+    /// The open minimap's padding round its map.
+    static let padding: CGFloat = 10
+
+    /// How far the fold button stands in from the open minimap's top and
+    /// right edges, and how large it is across, in points.
+    static let foldInset: CGFloat = 6
+    static let foldSize: CGFloat = 28
 
     /// The FarCast dot for a territory drawn at `mapped`: 5 points across,
     /// 3 points in from its top right corner.
@@ -33,8 +51,71 @@ struct Minimap: View {
     }
 
     var body: some View {
+        // One container, so one glass and one region whichever form is
+        // drawn: the region's token survives the fold.
+        VStack(spacing: 0) {
+            if model.widgetExpanded(.minimap, in: layout) {
+                map
+                    .padding(Self.padding)
+                    // A sibling of the map over its top right corner, never
+                    // inside it, so a press on it never reaches the map's
+                    // drag, which moves the camera.
+                    .overlay(alignment: .topTrailing) { foldButton }
+                    .transition(OpacityTransition())
+            } else {
+                bar
+                    .transition(OpacityTransition())
+            }
+        }
+        .hudGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .hudRegion(model, "minimap")
+    }
+
+    /// The open minimap's fold button: a chevron pointing down in a small
+    /// round button. It takes a press in a circle `foldInset` wider each
+    /// way than the one drawn, 40 points across, as the approved mockup's
+    /// does, the inset inside the button: a near miss folds the minimap
+    /// rather than reaching the map round it, which moves the camera.
+    private var foldButton: some View {
+        Button {
+            model.toggleWidget(.minimap, in: layout)
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold))
+                .frame(width: Self.foldSize, height: Self.foldSize)
+                .background(Circle().fill(.black.opacity(0.55)))
+                .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 1))
+                .padding(Self.foldInset)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Collapse minimap")
+        .help("Collapse minimap")
+    }
+
+    /// The folded minimap: the legend's title row, reading "Minimap", as
+    /// wide as the open minimap, its padding included, and a tap anywhere
+    /// on it opens it.
+    private var bar: some View {
+        Button {
+            model.toggleWidget(.minimap, in: layout)
+        } label: {
+            WidgetTitle(title: "Minimap", expanded: false)
+                .padding(WidgetTitle.padding)
+                .frame(width: size.width + 2 * Self.padding)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Minimap")
+        .accessibilityValue("collapsed")
+        .accessibilityHint("Expands the minimap")
+    }
+
+    /// The open minimap's map, which runs a timeline only during a flight,
+    /// so its viewport follows the camera's flight.
+    private var map: some View {
         let palette = self.palette
-        TimelineView(.animation(minimumInterval: nil, paused: model.flight == nil)) { timeline in
+        return TimelineView(.animation(minimumInterval: nil, paused: model.flight == nil)) { timeline in
             let camera = model.camera(at: timeline.date)
             let fit = MinimapFit(bounds: model.geometry.bounds, size: size, unit: model.geometry.metrics.unit)
             Canvas { context, _ in
@@ -86,15 +167,16 @@ struct Minimap: View {
             .gesture(
                 // The touch-down glides there; the sweep after it follows the
                 // finger. Nothing is kept between gestures, so none can stick.
+                // Folded, the map takes none: as it fades out it still takes
+                // a press, wherever the bar does not stand
+                // (`WidgetFoldTests.clicks`).
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard model.widgetExpanded(.minimap, in: layout) else { return }
                         model.look(at: fit.unmap(value.location), animated: value.translation == .zero)
                     }
             )
         }
-        .padding(10)
-        .hudGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .hudRegion(model, "minimap")
         .accessibilityLabel("Minimap")
         .accessibilityHint("Tap a place to move the camera there")
     }

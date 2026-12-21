@@ -12,7 +12,8 @@ import AppKit
 /// segments at that width once it is clicked, past its frame and out of the
 /// legend. A click cannot be made here, so what is held is the cause: in
 /// every window, and for every choice, the control is laid out at its own
-/// width, inside the legend.
+/// width, inside the legend. Folded, the legend draws no filter at all, and
+/// is as wide as open (`ConnectionLegend.filterWidths`).
 ///
 /// The tests are the Mac's: elsewhere the filter is UIKit's control, laid
 /// out as before, which draws its titles smaller to fit, and an iOS test run
@@ -75,6 +76,48 @@ struct LegendFilterTests {
     }
 
     @Test(
+        "folded, the legend is its title row alone, as wide as open and on the same foot, with no segmented control left in the window, drawn or hidden, for a click, Tab or VoiceOver to reach, and its title row says it is collapsed; open again, the one filter is back at its own width, and the legend as it was",
+        .enabled(if: LegendFilterTests.onTheMac, "the Mac's segmented control only"),
+        arguments: Window.allCases
+    )
+    func foldedWidth(window: Window) throws {
+        #if os(macOS)
+        try HitTestTests.asAssistiveClient {
+            let size = size(window)
+            let model = model()
+            model.viewportChanged(to: size)
+            let host = Host(HUD(model: model), size: size)
+            host.settle()
+            let open = try #require(model.hudRegions["legend"])
+            try #require(host.segmentedControls().count == 1, "one filter in the open legend")
+            let tree = HitTestTests.Tree(host: host)
+            #expect(tree.value(of: "Connections") == "expanded", "\(size)")
+
+            model.toggleWidget(.legend)
+            #expect(!model.widgetExpanded(.legend))
+            host.settle(0.5) { host.segmentedControls().isEmpty }
+            let folded = try #require(model.hudRegions["legend"])
+            #expect(abs(folded.width - open.width) < 0.5 && abs(folded.minX - open.minX) < 0.5, "\(size): folded \(folded), open \(open)")
+            #expect(abs(folded.maxY - open.maxY) < 0.5 && folded.height < open.height - 100, "\(size): folded \(folded), open \(open)")
+            let controls = host.segmentedControls()
+            #expect(controls.isEmpty, "\(size): \(controls.count) segmented controls in the folded legend's window")
+            let segments = ["All", "Boundary", "Wall", "Inside", "Off"]
+            let reachable = tree.elements.map(HitTestTests.Tree.label).filter(segments.contains)
+            #expect(reachable.isEmpty, "\(size): \(reachable) read by an assistive client")
+            #expect(tree.value(of: "Connections") == "collapsed", "\(size)")
+
+            model.toggleWidget(.legend)
+            host.settle(0.5) { host.segmentedControls().count == 1 }
+            let reopened = try #require(model.hudRegions["legend"])
+            #expect(ViewportTests.same(reopened, open, 0.5), "\(size): \(reopened), was \(open)")
+            let back = host.segmentedControls()
+            try #require(back.count == 1, "one filter in the legend open again, found \(back.count)")
+            #expect(abs(back[0].convert(back[0].bounds, to: host.root).width - back[0].intrinsicContentSize.width) < 0.5)
+        }
+        #endif
+    }
+
+    @Test(
         "offered less than its filter's own width, the legend is wider than offered rather than squeeze the filter",
         .enabled(if: LegendFilterTests.onTheMac, "the Mac's segmented control only")
     )
@@ -82,7 +125,7 @@ struct LegendFilterTests {
         #if os(macOS)
         let host = Host(
             HStack {
-                ConnectionLegend(model: model(), startsExpanded: true).frame(width: 200)
+                ConnectionLegend(model: model()).frame(width: 200)
                 Spacer(minLength: 0)
             }
             .frame(width: 600, height: 400),
@@ -128,11 +171,29 @@ struct LegendFilterTests {
             window.contentView = root
         }
 
+        /// A view hosted already, at `root` in `window`.
+        init(root: NSView, window: NSWindow) {
+            self.root = root
+            self.window = window
+        }
+
         func settle() {
             for _ in 0..<5 {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
                 root.layoutSubtreeIfNeeded()
             }
+        }
+
+        /// Runs the window for `seconds` at least, so an animation started
+        /// in it runs out and a view it takes away goes, and then until
+        /// `done`, for five seconds at most: a test run with every suite at
+        /// once on a busy Mac can be slow.
+        func settle(_ seconds: TimeInterval, until done: () -> Bool = { true }) {
+            let least = Date().addingTimeInterval(seconds), most = Date().addingTimeInterval(5)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                root.layoutSubtreeIfNeeded()
+            } while Date() < least || (!done() && Date() < most)
         }
 
         func segmentedControls() -> [NSSegmentedControl] { Self.find(in: root) }
