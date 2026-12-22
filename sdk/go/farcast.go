@@ -16,9 +16,8 @@
 // and the ergonomic call surface takes priority. Logging keeps the
 // idiomatic name Logger.
 //
-// As of phases 0.2 and 0.3 of the build plan, logging (farcast.Log) is the
-// only implemented capability. The Config, Storage, Net, and AI accessors
-// return stubs whose methods yield ErrNotImplemented until their respective
+// Logging, storage, config and secrets are implemented. The Net and AI
+// accessors return stubs whose methods yield ErrNotImplemented until their
 // phases land, so applications can compile against the full surface early.
 //
 // See README.md in this directory for the full specification.

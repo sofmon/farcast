@@ -1,6 +1,6 @@
 # ADR 0025 — AllThing: Three Depths of Intelligence, and GPUs That Run on a Schedule
 
-**Status:** Proposed (2026-12-22). Nothing below is built. AllThing has no code yet: `main` is empty, and [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, is itself still Proposed. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
+**Status:** Accepted (2026-12-22) by the operator, with the names casual, focused and deep, and with decision 3's recommendation to leave deep without a model at first. Proposed the same day. [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, was accepted with it. Nothing below is built, and AllThing has no code yet: its `main` is empty. What *Left open* lists is still open. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
 
 **Date:** 2026-12-22
 
@@ -56,7 +56,7 @@ The idea holds. It makes AllThing much cheaper to run, but not simpler to build:
 | **focused** | medium | drafting, longer summaries, questions with several steps |
 | **deep** | high | long reasoning over a lot of material |
 
-Other sets that were considered: *light / steady / deep*; *quick / thoughtful / profound*; *everyday / skilled / expert* (this one describes the model, and makes the first sound like a fault). The names are the operator's to choose, and cheap to change until 6.0 freezes them.
+Other sets that were considered: *light / steady / deep*; *quick / thoughtful / profound*; *everyday / skilled / expert* (this one describes the model, and makes the first sound like a fault). The operator chose casual, focused and deep on 2026-12-22. They can still be changed cheaply until 6.0 freezes them.
 
 "Public" is **not** a fourth depth. It is a place, not an amount of thought. Any depth may be answered in a public model, if the task allows it and the catalog has one for that depth. In the contract the word stays `external`, as in ADR 0012.
 
@@ -306,7 +306,7 @@ These replace ADR 0012's. The kernel half comes first, because it is what makes 
 
 | Phase | What | Cloud cost |
 |---|---|---|
-| **6.0** | The contract: `Depth`, tasks, `Submit` / `Result`, the new answers and wire codes, and the documents corrected | none |
+| **6.0** | The contract: `Depth`, tasks, `Submit` / `Result`, the new answers and wire codes, and the older sections of `allthing/README.md` rewritten | none |
 | **6.1** | The kernel's half (GPU price, start charge, `elective`, status document, projection, longest window). The gateway that refuses. The planner over fakes, tested on simulated months. AllThing's storage identity. `farcast ai deploy`, `status`, `task` | about $4 a month while deployed |
 | **6.2** | The first window: casual and focused on one L4, from an operator task, then `farcast chat`. Ends with a walk that measures five starts, on demand and Spot, the removal delay, both models' speed on an L4, and the machine Google actually picks, and then runs *The snapshot test* | billable, asked first |
 | **6.3** | Applications' tasks (manifest and SDK), and Gemini as the public model, its spending in the ledger from the first call | billable, asked first |
@@ -318,18 +318,18 @@ These replace ADR 0012's. The kernel half comes first, because it is what makes 
 
 ### Left open
 
-1. **The names** casual, focused and deep.
-2. **Deep:** unmapped at first, as recommended, or mapped from the start.
-3. **The time zone.** "Every day at 07:00" needs one, and no instance records any today. Proposed: `farcast ai deploy` asks, offering the machine's own. Costs stay in UTC.
-4. **FatLine.** ADR 0012 planned a separate listener on `:3129` for AllThing. Since then FatLine tells callers apart by credential, so AllThing may need only its own entry in the ordinary policy. To be settled in 6.2.
-5. **The GPU Pod's network.** GKE documents that Pods under a NetworkPolicy need to reach its metadata server. ADR 0012's inference Pod has an empty list. A live test decides. If it must be opened, the Pod runs as an account with no rights.
-6. **First guesses:** the 5 % kept back, the two-hour longest window, the five minutes of work a slot, and the snapshot test's 10 % and one third.
+1. **The time zone.** "Every day at 07:00" needs one, and no instance records any today. Proposed: `farcast ai deploy` asks, offering the machine's own. Costs stay in UTC.
+2. **FatLine.** ADR 0012 planned a separate listener on `:3129` for AllThing. Since then FatLine tells callers apart by credential, so AllThing may need only its own entry in the ordinary policy. To be settled in 6.2.
+3. **The GPU Pod's network.** GKE documents that Pods under a NetworkPolicy need to reach its metadata server. ADR 0012's inference Pod has an empty list. A live test decides. If it must be opened, the Pod runs as an account with no rights.
+4. **First guesses:** the 5 % kept back, the two-hour longest window, the five minutes of work a slot, and the snapshot test's 10 % and one third.
 
 ### Sentences this ADR corrects
 
-In this change: [`allthing/README.md`](../../allthing/README.md), Phase 6 of [`PLAN.md`](../../PLAN.md), and dated notes in ADRs 0012 and 0021.
+When it was proposed: [`allthing/README.md`](../../allthing/README.md), Phase 6 of [`PLAN.md`](../../PLAN.md), and dated notes in ADRs 0012 and 0021.
 
-On acceptance, with 6.0: the sentences ADR 0012 promised to correct and that still call AllThing a layer over external AI services (`README.md`, `AGENTS.md`, `docs/hyperion-reference.md`, `sdk/go/ai.go`, `sdk/go/farcast.go`, `sdk/go/README.md`, `farsight/cli/README.md`, `shrike/README.md`, and ADR 0002's note); the list in `AGENTS.md` of what a manifest declares, and its line on sequencing; the manifest specification's rules, which would start at 34; and notes in ADRs 0009, 0018 and 0023.
+On acceptance, the same day: the sentences ADR 0012 promised to correct and that still called AllThing a layer over external AI services, in `README.md`, `AGENTS.md`, `docs/hyperion-reference.md`, `sdk/go/ai.go` and `sdk/go/README.md`; the package comment in `sdk/go/farcast.go`; Shrike's phase number; Phase 6's line in the build progress; the list in `AGENTS.md` of what a manifest declares, and its line on sequencing; the manifest specification's *Reserved* list; and notes in ADRs 0002, 0009, 0018 and 0023 and in `technocore/README.md`. `AGENTS.md` gained a paragraph on AllThing, and ADRs 0012 and 0021, `PLAN.md` and `allthing/README.md` now say accepted.
+
+Left for 6.0: the SDK's shapes, among them `ChatRequest`'s `Model` field, and the older sections of `allthing/README.md`. Left for 6.3: the manifest's rules, which start at 34.
 
 ### Revisit when
 

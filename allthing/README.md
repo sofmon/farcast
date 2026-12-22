@@ -6,7 +6,7 @@ AllThing is the module that turns "a request for intelligence" into "an answer t
 
 This document specifies **Phase 6.0–6.2** — the application contract, the gateway, and the first private backend: an OpenAI-compatible inference runtime on the instance's own accelerator, fetched, verified and scaled to zero by the instance itself — and outlines the phases after it. The decisions it rests on are recorded in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md).
 
-> **Changed 2026-12-22 (proposed).** [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) gives every task a **depth** (casual, focused, deep) and a **schedule**, and runs the GPU in planned windows. [Depths, tasks and windows](#depths-tasks-and-windows) specifies it. All the other sections were written for ADR 0012 alone, with one model that wakes when asked. Where they differ, that section wins, and the largest differences are marked *(ADR 0025)*. They are rewritten in 6.0.
+> **Changed 2026-12-22.** [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) gives every task a **depth** (casual, focused, deep) and a **schedule**, and runs the GPU in planned windows. [Depths, tasks and windows](#depths-tasks-and-windows) specifies it. All the other sections were written for ADR 0012 alone, with one model that wakes when asked. Where they differ, that section wins, and the largest differences are marked *(ADR 0025)*. They are rewritten in 6.0.
 
 > **Status.** **Specification only — nothing below is implemented.** `allthing/cmd/allthing/main.go` is an empty `main` and `allthing/internal/{chat,providers}` are placeholders that this specification retires (the packages below replace them). The SDK's `farcast.AI()` is a stub returning `ErrNotImplemented`. Every cost figure is a model of a published rate card dated 2026-09 and has not met an invoice; every item marked *[to confirm live]* names how the Phase 6 runbooks confirm it. **Out of scope (later phases):** public models, Gemini first, and their spending in the cost ledger (6.3), system callers (6.5), embeddings, vision and reranking, the FarSight GUI tile (7.3), Node/Python SDKs (8.4).
 
@@ -282,7 +282,7 @@ func (c *Controller) Release()                          // lands on idle, never 
 
 ## Depths, tasks and windows
 
-*Added 2026-12-22, proposed in [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md). This section is the specification; the ADR has the reasons and the prices.*
+*Added 2026-12-22 from [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md). This section is the specification; the ADR has the reasons and the prices.*
 
 ### Words
 
@@ -744,7 +744,7 @@ Per [AGENTS.md](../AGENTS.md) and [ADR 0002](../docs/adr/0002-backend-language-s
 
 ## Decisions
 
-All (proposed); the reasoning is in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md).
+All accepted 2026-12-22, as changed by ADR 0025 (below); the reasoning is in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md).
 
 1. **AllThing owns the semantics of asking and nothing about compute, egress or money.** The name stays; sub-packages are plain.
 2. **Two privacy classes with `Private` as the zero value; no "preferred" class; `Model` removed from the request.** Preference is the operator's `--fallback`, default `never`.
@@ -769,7 +769,7 @@ All (proposed); the reasoning is in [ADR 0012](../docs/adr/0012-allthing-private
 21. **AllThing output never authorises an action.**
 22. **The first milestone is a private answer with the guarantee provable from outside, reached through a no-GPU phase first.**
 
-[ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) would change 2, 3, 4, 5, 6, 10, 13 to 19 and 22, and adds:
+[ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) changes 2, 3, 4, 5, 6, 10, 13 to 19 and 22, and adds:
 
 - **Every task states a depth, a schedule, its slack, and whether its content may leave. The operator sets how much model time it may use a slot.**
 - **The operator maps each depth to a reviewed model. Work is answered at its depth or deeper, never shallower.**
@@ -786,7 +786,7 @@ All (proposed); the reasoning is in [ADR 0012](../docs/adr/0012-allthing-private
 
 | Phase | Adds |
 |---|---|
-| **6.0** | The contract: this specification rewritten as one text; the SDK's `Privacy`, `Depth`, tasks, sentinels and `aiwire.go`; `gateway/wire.go` and its mirror test; `docs/wire.md` with fixtures; the translator's `FARCAST_AI_*` block and egress rule; every document that calls AllThing a provider shim corrected. Nothing deployed. |
+| **6.0** | The contract: this specification rewritten as one text; the SDK's `Privacy`, `Depth`, tasks, sentinels and `aiwire.go`; `gateway/wire.go` and its mirror test; `docs/wire.md` with fixtures; the translator's `FARCAST_AI_*` block and egress rule. Nothing deployed. |
 | **6.1** | TechnoCore's half over fakes: the accelerator price, the start charge, `elective`, `technocore-status`, window spending outside the projection (an always-on model stays inside it), the longest window. The gateway that refuses, `schedule` tested on simulated months, `store` and the `system/allthing` identity, `farcast ai deploy\|status\|task`. ~$3.70/month. No GPU. |
 | **6.2** | The catalog, `allthing fetch`/`verify`, the volume, the inference Deployments, the first window from an operator task, `farcast chat`; the runbook that measures five starts, on demand and Spot, the removal delay, and both models' speed on an L4, and then tests Pod snapshots. **First milestone.** Billable. |
 | **6.3** | Applications' tasks (`ai.tasks`, manifest rules from 34) and `Submit`/`Result`; Gemini as the public model through `openaicompat`; Shrike's reason map and CONNECT correlation; token spend accrued in the one limit from the first call. |

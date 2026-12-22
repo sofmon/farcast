@@ -2,13 +2,14 @@ package farcast
 
 import "context"
 
-// AIAPI provides access to AI through AllThing. It is provider-agnostic:
-// the application asks for a completion and AllThing routes it to whichever
-// provider the operator configured (Gemini, Claude, OpenAI), without the
-// application naming a provider or holding a key.
+// AIAPI provides access to AI through AllThing. The application asks for a
+// completion and AllThing answers with an open model the instance runs
+// itself, or with a public one only where the application and the operator
+// both allow it. The application never names a provider or holds a key.
 //
-// The request and response shapes below are a starting point, refined in
-// the AI implementation phase.
+// The request and response shapes below are a starting point. Phase 6.0
+// replaces them (docs/adr/0025): a request will state a depth and whether its
+// content may leave the instance, and Model goes away.
 type AIAPI interface {
 	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
 	ChatStream(ctx context.Context, req ChatRequest) (Stream, error)

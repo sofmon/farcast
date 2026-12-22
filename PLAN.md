@@ -389,7 +389,7 @@ Two things it does not do were already stated rather than implied — the deskto
 
 *Goal: AllThing gives the system and its applications intelligence the instance runs itself, on GPUs that exist only while there is work.*
 
-*Rewritten 2026-12-22 to follow [ADR 0012](docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md), both Proposed. The phase as first written here, a layer over Gemini, Claude and OpenAI, is what ADR 0012 replaced. The specification is [allthing/README.md](allthing/README.md).*
+*Rewritten 2026-12-22 to follow [ADR 0012](docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md), both accepted 2026-12-22. The phase as first written here, a layer over Gemini, Claude and OpenAI, is what ADR 0012 replaced. The specification is [allthing/README.md](allthing/README.md).*
 
 *Sequenced after Phase 7 ([ADR 0021](docs/adr/0021-farsight-native-client.md) decision 9, 2026-11-11). Since 2026-12-22, by the operator's choice, the steps that need nothing from FarSight may be built beside it. Only the chat endpoint on the FarSight server and its tile (7.3) wait for it.*
 
@@ -397,7 +397,7 @@ Two things it does not do were already stated rather than implied — the deskto
 
 ### 6.0 The contract
 - An application states a depth (casual, focused, deep), a schedule, and whether content may leave the instance; never a model
-- SDK: tasks (`Submit`, `Result`) beside `Chat`; the wire codes; the documents that still describe AllThing as a provider layer
+- SDK: tasks (`Submit`, `Result`) beside `Chat`; the wire codes; the older sections of [allthing/README.md](allthing/README.md) rewritten
 
 ### 6.1 The gateway that refuses, and the kernel's half
 - TechnoCore: GPU price, a charge for each start, the `elective` tier, the status document, the projection, the longest window

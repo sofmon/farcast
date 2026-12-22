@@ -8,7 +8,7 @@ FarCast is a cloud-native operating system by [Sofmon](https://sofmon.com). It t
 
 ### Build progress
 
-Phases 0–5 of 8 complete · **21 of 35 sections**
+Phases 0–5 of 8 complete · **21 of 37 sections**
 
 ```
 Phase 0  Foundation                     ████████████████████  3/3 ✅
@@ -17,7 +17,7 @@ Phase 2  Networking & security boundary █████████████�
 Phase 3  Storage                        ████████████████████  3/3 ✅
 Phase 4  Run applications               ████████████████████  4/4 ✅
 Phase 5  Intelligent resources          ████████████████████  4/4 ✅
-Phase 6  AI layer                       ····················  0/4  (after Phase 7)
+Phase 6  AI layer                       ····················  0/6  (may start beside Phase 7)
 Phase 7  FarSight GUI                   ····················  0/5  (begun; ADR 0021)
 Phase 8  Multi-provider & hardening     ····················  0/5
 ```
@@ -115,15 +115,15 @@ farcast/
 │       ├── providers/              ← S3, GCS adapters
 │       └── crypto/                 ← Encryption-at-rest
 │
-├── allthing/                       ← AI abstraction layer
+├── allthing/                       ← Private AI on scheduled GPUs
 │   ├── README.md
 │   ├── docs/
 │   ├── cmd/
 │   │   └── allthing/
 │   │       └── main.go
 │   └── internal/
-│       ├── providers/              ← Gemini, Claude, OpenAI adapters
-│       └── chat/                   ← Chat interface
+│       ├── providers/              ← Placeholder, replaced in Phase 6
+│       └── chat/                   ← Placeholder, replaced in Phase 6
 │
 ├── shrike/                         ← Security monitor & policy enforcement
 │   ├── README.md
@@ -190,7 +190,7 @@ farcast/
 | **Planck** | Go | Compute abstraction — cloud-agnostic layer over managed Kubernetes (EKS, GKE, AKS) |
 | **FatLine** | Go | Networking layer — routing, proxy, encryption, application traffic in/out |
 | **DataSphere** | Go | Storage abstraction layer — cloud-agnostic proxy with encryption-at-rest |
-| **AllThing** | Go | AI abstraction — cloud-agnostic layer over managed AI services (Gemini, Claude, OpenAI) |
+| **AllThing** | Go | Private AI — open models on GPUs the instance rents only while there is work; public models only by permission |
 | **Shrike** | Go | Security monitor — validates traffic against manifest declarations and raises attributed alerts; blocking is FatLine's, inline and fail-closed |
 | **FarSight** | Go + Swift (Apple client) | The "farcast" app — native GUI (the app world map), CLI, and an in-instance server for tile registry, sessions and layout state |
 
@@ -284,7 +284,7 @@ Three things do not pass through FatLine ([ADR 0019](docs/adr/0019-what-the-clus
 A FarSight client's traffic is claimed to go through FatLine only per platform, once that platform's packet-capture gate passes ([ADR 0021](docs/adr/0021-farsight-native-client.md)).
 
 ### AllThing
-AllThing is the AI abstraction layer. Like Planck abstracts compute and DataSphere abstracts storage, AllThing abstracts cloud AI services — Gemini, Claude, OpenAI, or any provider the operator chooses. Applications interact with AI through AllThing via the SDK, never directly with a provider. Initially, AllThing provides a chat interface accessible through FarSight. Over time, it becomes the AI backbone for the entire system — powering TechnoCore's adaptive resource management, Shrike's traffic analysis, and any application that needs intelligence.
+AllThing gives applications and the operator intelligence the instance runs itself. It is specified and not built yet ([ADR 0012](docs/adr/0012-allthing-private-inference-first.md), [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md)). Open models are to run on a GPU the instance rents only while there is work. A task says how much thought it needs (casual, focused or deep), how often it runs, how late it may start, and whether its content may leave the instance; it never names a model. AllThing groups the waiting tasks, starts one model, runs them and releases the GPU, inside the instance's one cost limit. Work that may leave can go to a public model, Gemini on Google Cloud first, when the operator allows it. Private work is never sent there: if it cannot run, it waits. While a model runs, prompts and answers are in plain text in memory on the provider's hardware, protected only by the provider not looking. The operator is to chat with it from the terminal first and in FarSight later. FarCast's own components come last: Shrike's traffic review and TechnoCore's advice, which never authorise an action.
 
 ### FarCast SDK
 The farcast SDK is a set of language-level libraries that let applications interact with the FarCast environment — analogous to syscalls in a traditional OS. Instead of directly calling cloud APIs or managing infrastructure, applications import the farcast library and get access to storage (DataSphere), networking (FatLine), configuration, secrets, and environment defaults. The SDK abstracts the OS boundary so that applications remain cloud-agnostic and portable across any FarCast instance.
@@ -416,7 +416,7 @@ Each module folder contains its own `README.md` with:
 | FatLine | 🟡 In progress | 🟡 Core proxy: mTLS tunnel, deny-by-default egress, per-application egress policy |
 | DataSphere | 🟡 In progress | 🟡 Encrypting store, blob formats v1+v2, keyring, GCS adapter, in-cluster keyholder with a mutually-authenticated data path, one key space per application, operator-only secrets subtree |
 | Shrike | 🟡 In progress | 🟡 Policy engine, with violations *and* allowed traffic attributed to the application that caused them; deployed as a sidecar beside FatLine |
-| AllThing | 🔲 Draft | 🔲 Not started |
+| AllThing | 🟡 In progress | 🔲 Not started |
 | FarSight | 🟡 In progress | 🟡 CLI: the full `install → connect → run → release` lifecycle, plus `redeploy`, `instances`, `world`, `storage`, `secret`, `keeper`, `kernel`, `toolchain`, `reader`, `git-credential`, `ps`, `logs`, `costs`, `usage`; engine-less image build (`build`); `--plan` and `--confirm` on every command that writes to a cluster (ADR 0023 M2, built; walked 2026-11-24 for `connect` and `redeploy`, without a reader) (GUI, Phase 7: its prototype step built, the app world map and on macOS the read-only Connected view) |
 | SDK | 🟡 In progress | 🟡 Go: logging, storage, config and secrets live — a `Secret` that refuses to print or marshal itself, and a storage client that proves which application it is; AI is Phase 6 |
 | Manifest Spec | ✅ Complete | ✅ Parser + tests |

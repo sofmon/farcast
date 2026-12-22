@@ -338,6 +338,7 @@ The following are deliberately absent from Phase 0.1. They are listed here so re
 - **Base images, build steps, language runtimes.** Expressed in the Containerfile.
 - **Startup command.** Expressed in the Containerfile via `CMD` / `ENTRYPOINT`.
 - **Health checks and probes.** TechnoCore monitors applications automatically.
+- **AI tasks and public models** (`ai`). Decided in [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) and planned for Phase 6.3: an application will declare the AI tasks it needs, each with a depth and a schedule, and whether it may use a public model. Never a model or a GPU. Until then `ai` is an unknown key and is refused.
 - **Wildcard hosts** (e.g. `*.stripe.com`) and **IP address hosts**. A future version of the specification may add these; Phase 0.1 is DNS-hostname-only to keep FatLine's Phase 2 enforcement, and Shrike's monitoring of it, simple.
 - **Schema version field.** Strict unknown-key rejection leaves room to introduce `schema_version` additively in a future version without ambiguity.
 

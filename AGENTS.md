@@ -8,7 +8,7 @@ FarCast is a cloud operating system where privacy is the foundational principle.
 
 ## Architectural Principles
 
-**Never reinvent cloud infrastructure.** Cloud providers have mature compute (K8s), storage (S3/GCS), networking, and AI services. FarCast wraps these with a sovereign abstraction layer — it doesn't replace them. Planck abstracts compute, DataSphere abstracts storage, FatLine abstracts networking, AllThing abstracts AI.
+**Never reinvent cloud infrastructure.** Cloud providers have mature compute (K8s), storage (S3/GCS), networking, and AI services. FarCast wraps these with a sovereign abstraction layer — it doesn't replace them. Planck abstracts compute, DataSphere abstracts storage, FatLine abstracts networking, AllThing runs open AI models on rented GPUs, and reaches public ones only by permission.
 
 **Zero central dependency.** Every FarCast instance is fully autonomous. There is no central registry, no update server, no phone-home mechanism. Instances do not announce their existence to anyone. Discovery between instances happens out-of-band — operators exchange FatLine addresses manually or through their own private channels.
 
@@ -22,7 +22,7 @@ Spending is tracked as **two figures, not one**: `expected` is metered locally f
 
 The two non-negotiable pillars of FarCast are: (1) security/privacy, (2) cost control. Everything else is secondary.
 
-**Manifests describe what, not how.** The `./farcast` manifest is intentionally minimal. A single manifest declares one or more applications grouped as a deployment: each application's identity, its Containerfile, and the external services it connects to. Build steps and startup commands live in the Containerfile. Manifests never specify resources, ports, or infrastructure details. TechnoCore monitors and adapts resources automatically.
+**Manifests describe what, not how.** The `./farcast` manifest is intentionally minimal. A single manifest declares one or more applications grouped as a deployment: each application's identity, its Containerfile, and the external services it connects to; from Phase 6.3 also the AI tasks it needs, each with a depth and a schedule, never a model ([ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md)). Build steps and startup commands live in the Containerfile. Manifests never specify resources, ports, or infrastructure details. TechnoCore monitors and adapts resources automatically.
 
 ## Key Design Decisions
 
@@ -40,7 +40,7 @@ The two non-negotiable pillars of FarCast are: (1) security/privacy, (2) cost co
 - **The shape.** FarSight is one product with one wire contract and a native shell per platform family. First comes one Swift/SwiftUI codebase for macOS, iPadOS, iOS and visionOS, using system frameworks only. Android and Windows are decided when they start.
 - **Two kinds of UI.** Application UIs are web tiles behind an in-app loopback bridge that does the mutual TLS to FatLine, and each tile reaches only its own application. The operator's own surfaces are native.
 - **No unproven traffic claim.** No document says "all traffic goes through FatLine" for a platform until that platform's packet-capture gate passes. On Apple, WebRTC is known to escape a web view's proxy.
-- **Sequencing.** FarSight is sequenced ahead of AllThing.
+- **Sequencing.** FarSight is sequenced ahead of AllThing. Since 2026-12-22 the AllThing steps that need nothing from FarSight may be built beside it.
 - **What it rests on.** [ADR 0020](docs/adr/0020-instance-pki-ecdsa-p256.md) moves the instance PKI from Ed25519 to ECDSA P-256, because Apple's TLS cannot use Ed25519 and the hardware key stores on every target hold P-256.
 
 Full reasoning: [ADR 0021](docs/adr/0021-farsight-native-client.md).
@@ -55,6 +55,8 @@ Full reasoning: [ADR 0021](docs/adr/0021-farsight-native-client.md).
 - **What no app can remove.** A Google account; the Cloud sign-up and a billing account; a privileged setup by the human account once per instance, which folds in the once-per-project part, and again for each device added, renewed or revoked, in the provider's console or its cloud shell, pasting what the installer shows: the setup block `install` shows, or its console steps, with the line it prints given back (since ADR 0024's M3b.14, built 2026-12-18 to 2026-12-19, the block walked 2026-12-21, the console steps not), the certificates to add or renew a device, and the delete lines to revoke one (ADR 0024's procedure, accepted 2026-11-22, the device steps proposed, not built); for a pending install abandoned, a project Owner's paste into Cloud Shell of the teardown block `install --abandon` prints (since M3b.14, walked 2026-12-21); once an instance is released, a project Owner's paste into Cloud Shell of the teardown block `release` prints for what its setup made (since ADR 0024's M3b.13, built 2026-12-18, walked 2026-12-21); and reading the bill for `kernel confirm`.
 
 Full reasoning: [ADR 0023](docs/adr/0023-one-download-farcast.md).
+
+**AllThing runs private models on a schedule.** Accepted 2026-12-22, nothing built. A task states a depth (casual, focused or deep), how often it runs, how late it may start, and whether its content may leave; never a model, a GPU or a price. The operator maps each depth to an open model. The gateway groups waiting work into windows, one model on one GPU at a time, and releases the GPU after each. Shallower work may ride in a deeper window, never the reverse. An application's question never starts a GPU, and private work never falls back to a public model. All of it, public models included, is inside the one cost limit. Full reasoning: [ADR 0012](docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md).
 
 **TimeTomb is deferred.** Snapshot and recovery functionality (TimeTomb) is a future concept documented in the appendix. It is not part of the initial scope.
 
@@ -75,7 +77,7 @@ Full reasoning: [ADR 0023](docs/adr/0023-one-download-farcast.md).
 - **TechnoCore** is the kernel. It manages instance lifecycle, adapts application resources (CPU, memory, replicas) based on observed behaviour, and enforces cost limits. It is the last thing to shut down — if cost limits are breached, TechnoCore stops apps but stays alive to report status.
 - **Planck** translates application requirements into cloud-native K8s workloads. It is the compute abstraction.
 - **DataSphere** proxies storage and enforces encryption-at-rest. The cloud provider only sees encrypted blobs — under opaque names, but with their sizes, count and tree shape visible.
-- **AllThing** abstracts cloud AI services (Gemini, Claude, OpenAI). Starts as a chat interface in FarSight, evolves into the AI backbone for the entire system (TechnoCore resource decisions, Shrike traffic analysis, etc.).
+- **AllThing** answers with open models the instance runs itself, on a GPU that is up only while there is work, and with a public model only by permission. It plans when a GPU starts; TechnoCore only ever stops one. FarCast's own tasks (Shrike's traffic review, TechnoCore's advice) come last, and its output never authorises an action. Specified, not built.
 - **FarSight** is the entire UX layer: native clients (application UIs in web tiles, the operator's own surfaces native), the CLI, and an in-instance server that keeps the tile registry, sessions and layout state.
 - **SDK** provides syscall-like libraries so applications can interact with the FarCast environment (storage, networking, AI, config, secrets).
 

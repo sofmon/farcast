@@ -24,7 +24,7 @@ FarCast is **not** custom systems software. It is a sovereign abstraction layer 
 
 - **Planck** — manifest → K8s objects; provision EKS/GKE/AKS; build images. (`client-go`, first-party cloud SDKs, BuildKit)
 - **TechnoCore** — control loop reading K8s metrics, adjusting replicas, polling billing APIs. (`client-go`/controller-runtime, billing SDKs)
-- **AllThing** — HTTP+SSE client over Gemini/Claude/OpenAI. (provider SDKs)
+- **AllThing** — HTTP+SSE client over Gemini/Claude/OpenAI. (provider SDKs) *(2026-12-22, [ADR 0012](0012-allthing-private-inference-first.md) and [ADR 0025](0025-allthing-depths-and-scheduled-windows.md) accepted: still Go and still standard-library HTTP and SSE, with no provider SDKs. The first backend is an OpenAI-compatible runtime inside the instance.)*
 - **DataSphere** — S3/GCS proxy with AES-256-GCM at rest. (object-storage SDKs)
 - **Shrike** — policy comparison + traffic inspection. (reuses manifest types)
 - **FarSight server / CLI, SDK, manifest** — UX composition, syscall-like libraries, YAML.
