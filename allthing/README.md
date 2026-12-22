@@ -1,12 +1,14 @@
 # AllThing
 
-> Sovereign intelligence — private inference the instance runs itself, scaled to zero; external providers only by declared policy.
+> Sovereign intelligence — private inference the instance runs itself, on GPUs that exist only while there is work; public models only by declared policy.
 
-AllThing is the module that turns "a request for intelligence" into "an answer the operator's policy admits". It owns the semantics of asking — who may answer, where the content may be, what it cost — and nothing about the machines that answer ([Planck](../planck/README.md), Kubernetes), the bytes that leave ([FatLine](../fatline/README.md)), or the money that stops them ([TechnoCore](../technocore/README.md)). Applications reach it through the [SDK](../sdk/go/README.md); the operator reaches it through `farcast`. A request that says nothing about privacy is served inside the instance or not at all.
+AllThing is the module that turns "a request for intelligence" into "an answer the operator's policy admits". It owns the semantics of asking — who may answer, where the content may be, what it cost — and nothing about the machines that answer ([Planck](../planck/README.md), Kubernetes), the bytes that leave ([FatLine](../fatline/README.md)), or the money that stops them ([TechnoCore](../technocore/README.md)). Applications reach it through the [SDK](../sdk/go/README.md); the operator reaches it through `farcast`. A request, or a task, that says nothing about privacy is served inside the instance or not at all.
 
-This document specifies **Phase 6.0–6.2** — the application contract, the gateway, and the first private backend: an OpenAI-compatible inference runtime on the instance's own accelerator, fetched, verified and scaled to zero by the instance itself — and outlines the phases after it. The decisions it rests on are recorded in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md).
+This document specifies **Phase 6.0–6.2** — the application contract, the gateway, and the first private backend: an OpenAI-compatible inference runtime on the instance's own accelerator, fetched, verified and scaled to zero by the instance itself — and outlines the phases after it. The decisions it rests on are recorded in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md).
 
-> **Status.** **Specification only — nothing below is implemented.** `allthing/cmd/allthing/main.go` is an empty `main` and `allthing/internal/{chat,providers}` are placeholders that this specification retires (the packages below replace them). The SDK's `farcast.AI()` is a stub returning `ErrNotImplemented`. Every cost figure is a model of a published rate card dated 2026-09 and has not met an invoice; every item marked *[to confirm live]* names how the Phase 6 runbooks confirm it. **Out of scope (later phases):** external providers (6.3), external spend in the cost ledger (6.4), system callers (6.5), embeddings, vision and reranking, a Gemini dialect (8.3), the FarSight GUI tile (7.3), Node/Python SDKs (8.4).
+> **Changed 2026-12-22 (proposed).** [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) gives every task a **depth** (casual, focused, deep) and a **schedule**, and runs the GPU in planned windows. [Depths, tasks and windows](#depths-tasks-and-windows) specifies it. All the other sections were written for ADR 0012 alone, with one model that wakes when asked. Where they differ, that section wins, and the largest differences are marked *(ADR 0025)*. They are rewritten in 6.0.
+
+> **Status.** **Specification only — nothing below is implemented.** `allthing/cmd/allthing/main.go` is an empty `main` and `allthing/internal/{chat,providers}` are placeholders that this specification retires (the packages below replace them). The SDK's `farcast.AI()` is a stub returning `ErrNotImplemented`. Every cost figure is a model of a published rate card dated 2026-09 and has not met an invoice; every item marked *[to confirm live]* names how the Phase 6 runbooks confirm it. **Out of scope (later phases):** public models, Gemini first, and their spending in the cost ledger (6.3), system callers (6.5), embeddings, vision and reranking, the FarSight GUI tile (7.3), Node/Python SDKs (8.4).
 
 ---
 
@@ -29,7 +31,9 @@ allthing/
 ├── policy/                    — Candidates: the pure intersection rule (the privacy invariant lives here)
 ├── router/                    — partition at construction; try candidates in order; never widen
 │   └── serveprivate.go        — the private path; a test parses its imports
-├── runtime/                   — the inference runtime's lifecycle: scale 0↔1, phases, the wake rule
+├── schedule/                  — Plan: waiting work + catalog + clock → windows; pure (ADR 0025)
+├── store/                     — tasks, work, answers and sessions in DataSphere's system/allthing scope (ADR 0025)
+├── runtime/                   — the inference runtime's lifecycle: scale 0↔1, phases, the checks before a window
 ├── gateway/                   — the three-mux server: status, control, data; wire codes; SSE
 ├── catalog/                   — reviewed constants: models, files, hashes, licences, runtime arguments
 ├── internal/backends/
@@ -246,6 +250,8 @@ func (c *Controller) Hold(reason string)                // not durable across a 
 func (c *Controller) Release()                          // lands on idle, never ready
 ```
 
+*(ADR 0025: the checks in [Before a window opens](#before-a-window-opens) replace the rule below. A `Private` request no longer wakes the runtime, the ceiling goes, and the kernel's `stopped` record does not block.)*
+
 **The wake rule — a scaler that cannot see the meter does not spend.** `Wake` refuses unless `technocore-status` is present, fresh, `level` is below `Ceiling`, and `allthing-inference` is not in the kernel's `stopped` set. Absent, stale or unreadable reads as `reached`. `enforcing: false` is the kernel's choice; the level is honoured regardless. At `reached` the controller sleeps pre-emptively. If a bug wakes the runtime while `reached`, the kernel stops it within a tick and records it; flapping is bounded to one.
 
 ```
@@ -274,6 +280,184 @@ func (c *Controller) Release()                          // lands on idle, never 
 
 ---
 
+## Depths, tasks and windows
+
+*Added 2026-12-22, proposed in [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md). This section is the specification; the ADR has the reasons and the prices.*
+
+### Words
+
+| Word | Meaning |
+|---|---|
+| **depth** | how much thought the work needs: `casual`, `focused` or `deep`, in that order |
+| **task** | something an application or the operator has declared: a name, a depth, a schedule, and whether its content may leave |
+| **work** | one request handed to a task, waiting for its next slot |
+| **slot** | the moment a schedule makes a task's waiting work due |
+| **slack** (`within`) | how long after its slot the work may still start |
+| **window** | the time one model is up on one GPU, answering the work of one or more tasks |
+
+### What an application sees
+
+```go
+type Depth string
+
+const (
+	Casual  Depth = "casual" // a request that states no depth is refused as bad-request
+	Focused Depth = "focused"
+	Deep    Depth = "deep"
+)
+
+// ChatRequest gains one field. Chat never starts a GPU: it is answered from an
+// open window or an always-on model of this depth or deeper, or by a public
+// model when the request and the operator allow it. Otherwise it returns at
+// once: ErrAIStarting when such a window is starting now, ErrAIHeld when a hold
+// prevents one, ErrAIAsleep in every other case.
+type ChatRequest struct {
+	Privacy  Privacy
+	Depth    Depth
+	Messages []Message
+}
+
+// Optional, discovered by type assertion, like AIStatusAPI.
+type AITasksAPI interface {
+	AIAPI
+	// Submit hands work to a task the manifest declares. The task's depth,
+	// schedule and permission apply; the request cannot widen them. The
+	// permission is fixed here: making the task external later does not release
+	// work that is already waiting.
+	Submit(ctx context.Context, task string, messages []Message) (WorkID, error)
+	// Result returns ErrAIPending until the work has been answered.
+	Result(ctx context.Context, id WorkID) (WorkResult, error)
+	Cancel(ctx context.Context, id WorkID) error
+}
+
+type WorkResult struct {
+	ChatResponse
+	Depth      Depth // the depth that answered: the task's own, or deeper
+	AnsweredAt time.Time
+}
+```
+
+| Wire code | SDK sentinel | What an application does |
+|---|---|---|
+| `asleep` | `ErrAIAsleep` | no window or always-on model of this depth or deeper is up; submit a task. The answer carries the application's own next window, if it has one |
+| `pending` | `ErrAIPending` | the work is waiting; ask again later |
+| `undeclared` | `ErrPermission` | the manifest declares no such task |
+| `sealed` | `ErrStorageSealed` | storage is sealed; nothing was accepted or read; try again later |
+| `failed` | `ErrAIUnavailable` | this work could not be answered; submit it again if it is still wanted |
+| `gone` | `ErrAIGone` | the work was cancelled, or its answer was collected or has expired; submit it again if it is still wanted |
+
+`starting` keeps its code and changes its meaning: a window is starting now, but the request did not cause it.
+
+Work may run twice, if a GPU was taken back or the gateway restarted before the answer was written. Work is keyed, so it gets one result. Work that was started three times without an answer is `failed`.
+
+### Declaring a task
+
+In the manifest, reviewed at `farcast run`:
+
+```yaml
+    ai:
+      external:
+        reason: "Newsletter summaries may use the public model"
+      tasks:
+        - name: triage        # a DNS label, unique in the application
+          depth: casual       # casual | focused | deep
+          every: 6h           # <n>h | day | week | month | always; counted from midnight, Monday, the 1st
+          within: 3h          # default: 1h with `at`, else half the period, at most 12h
+        - name: newsletters
+          depth: casual
+          every: day
+          at: "07:00"         # optional, with day, week or month
+          external: true      # default false; needs ai.external.reason
+```
+
+Or by the operator: `farcast ai task add <instance>` asks for a name, a depth, a rhythm from a list, and the prompt.
+
+`farcast run --plan` and `farcast ai task add` show, for each task, what it adds to the month and what the whole schedule then costs. Both are facts of the plan that `--confirm` binds. The figure rests on a ceiling, also a fact of the plan: how many minutes of model time the task may use a slot, five by default. The operator sets it when accepting the task; the manifest cannot. For a public model it is a number of tokens. An application that may use the public model in `Chat` gets a ceiling too, in tokens a day. A task is refused if its depth has no model, if the month no longer fits the limit, or if it is `always` without the operator's typed yes.
+
+### The planner
+
+```go
+package schedule
+
+// Due is a task's waiting work at one slot.
+type Due struct {
+	Owner, Task string    // Owner as in *What is kept, and where*
+	Slot      time.Time
+	Deadline  time.Time     // Slot + within: the latest start
+	Depth     backend.Depth
+	Items     []Item        // oldest first; each with the minutes it is estimated to take
+	Ceiling   time.Duration // the most this task may use in one slot
+}
+
+type Window struct {
+	Open  time.Time
+	Model    string     // a catalog entry
+	Capacity string     // on-demand, or spot from 6.4
+	Runs  []Due
+	End   time.Duration // the bound, not a wish
+	USD   float64
+}
+
+// Plan is pure: the same input gives the same windows. It never puts a Due in
+// a window shallower than its Depth.
+func Plan(now time.Time, due []Due, c catalog.Catalog, m Measured) []Window
+```
+
+1. Take the due work with the earliest deadline. The window opens at that deadline, less the measured start-up time.
+2. Everything whose slot has come by then joins, if it needs the same GPU class or a smaller one.
+3. The model is the one for the deepest of them.
+4. Shallower work rides along only if that costs less than its own window, or if its deadline would pass first.
+5. A task gets at most its ceiling in one slot, counted at the speed of the slowest model that may answer it on its GPU. What is left waits for its next slot, and `ai status` says how many slots the task is behind.
+6. Work is taken item by item, oldest first. What does not fit the longest window, less the start-up and any wait for a machine, keeps its deadline and opens the next one. An item whose own estimate exceeds the longest window or the task's ceiling is refused at `Submit` with `too-large`.
+7. If a window would still be open when the next one must open, it opens earlier by the overlap, but not before its work's slot. If that is not enough, the later one starts late, and `ai status` says so.
+8. With Spot, a window opens earlier than rule 1 says, by up to an hour but at most half the slack. If no machine has come by rule 1's moment, the on-demand Deployment opens instead, after the money check. That is not a failure to hold for.
+
+An always-on model is not planned. Work of its depth or shallower goes to it at its slot.
+
+### Before a window opens
+
+All four, in this order. Any failure wakes nothing and leaves a reason.
+
+| Check | If it fails |
+|---|---|
+| `technocore-status` is fresh and the level is below `reached` | `held: cost`, or `held: kernel status stale` |
+| the window's cost ≤ limit × 0.95 − spent − the unmetered standing costs not yet in `spent` (the cluster fee and the weights' disk) − everything else's rate × the hours left − accepted public work still to come | `held: cost`; the status says how much is missing |
+| storage is unsealed and the inputs have been read, up to a fixed size; the rest are read as the window runs | `held: storage sealed`. One input that cannot be read is `failed` and does not hold the others. A window the operator opens with `farcast chat` skips this check: while storage is sealed it takes no waiting work, and the conversation is not saved |
+| no other window is open (an always-on model is not a window) | it waits |
+
+The kernel publishes the third term in `technocore-status`: once a bill is confirmed, the bill and the calibration taken from it have already put part of it into `spent`, and only the kernel knows how much. The same money check is made before each public call.
+
+When the cause clears, the newest slot runs once, with the work that waited, oldest first and up to the task's ceiling. Older slots are not repeated.
+
+### Closing a window
+
+Each answer is written as it finishes. The window closes when its work is done or its bound is reached, and the Deployment goes to zero. If a GPU is taken back, the gateway sets the Deployment to zero and closes the window; the unfinished work goes back to the planner, and its next window passes the checks again. If storage seals, no further work starts and the window closes, unless the operator's chat holds it open, and the conversation is then no longer saved; finished answers wait in the gateway's memory until storage is unsealed. On start, the gateway sets to zero any inference Deployment that no open window, and no accepted always-on model, accounts for.
+
+TechnoCore stops an inference Deployment that has stood above zero for longer than the longest window the operator accepted, whatever the gateway says. The bound is an annotation `farcast` renders and the gateway cannot change: two hours by default, two hours if it is missing, and `none` only on a Deployment the operator accepted as always-on.
+
+### What is kept, and where
+
+Everything is in DataSphere, in the scope `system/allthing`. The gateway reaches it as `farcast://<instance>/system/allthing`. Only that identity and the operator's may; the keyholder refuses a device's certificate there.
+
+| Object | Written | Deleted |
+|---|---|---|
+| `tasks/<owner>/<task>` | at `farcast run` or `ai task add` | with the application or the task |
+| `work/<owner>/<task>/<id>` | at `Submit`, with its permission | when it is answered, cancelled or failed |
+| `slots/<owner>/<task>/<slot>` | when a slot's work is finished | when a later slot of the task is finished, or with the task |
+| `starts/<owner>/<id>/<n>` | before each start of the work | with the work |
+| `answers/<owner>/<id>` | as each answer finishes, or when the work is marked failed | an hour after it is first collected, or after 7 days |
+| `sessions/operator/<session>/<turn>` | after each turn | by the operator |
+
+`<owner>` is `app/<namespace>/<name>`, taken from the caller's certificate and never from a header, or `operator` for the operator's own. It separates applications by a check in the gateway, not by a different key. Inside a window all the work passes through one model process, so the gateway gives each owner its own cache salt.
+
+A session is text, and only the operator's chat has one in the first version. It keeps the privacy it began with: a private session is never sent to a public model. The model reads the text again each time, and its working memory is never saved.
+
+### What the operator sees
+
+`farcast ai status` shows which model serves each depth, the next windows, which tasks each one serves, what the month will cost, and what is held and why. `farcast ai task show <instance> <task>` prints a task's newest answers; reading them does not delete them. `farcast chat`, when no window is open, says how long waking takes and what it costs, and asks.
+
+---
+
 ## The gateway
 
 `allthing serve` composes the keyholder's shape, copied not imported ("modules mirror shapes, they do not import each other"): three muxes on three ports, each for a different audience.
@@ -294,7 +478,8 @@ Services: `allthing` (data; readiness-gated on the **gateway**, which is ready a
 
 | Wire code (`X-Farcast-Code`) | HTTP | SDK sentinel | What an application does |
 |---|---|---|---|
-| `starting` | 503 | `ErrAIStarting` | wait and retry (`Retry-After`); the request woke the runtime |
+| `starting` | 503 | `ErrAIStarting` | wait and retry (`Retry-After`); the request woke the runtime *(ADR 0025: a window is starting now; the request did not cause it)* |
+| `asleep`, `pending`, `undeclared`, `sealed`, `failed`, `gone` | 503 / 202 / 403 / 503 / 502 / 410 | see right | *(ADR 0025)* [What an application sees](#what-an-application-sees) |
 | `held` | 503 | `ErrAIHeld` | do not retry; an operator acts; `AIStatusOf` says `cost` or `operator` |
 | `refused` | 403 | `ErrAIRefused` | do not retry as posed; policy admits no backend for this class |
 | `too-large` | 413 | `ErrTooLarge` | shorten the request |
@@ -381,7 +566,7 @@ A digest-pinned upstream reference recorded as a reviewed constant with its main
 
 ### Cold start, measured not recalled
 
-Reported for an L4 Pod on Autopilot (2026-09-03; none measured by this project): node provisioning 60–120 s; image pull 30–90 s with streaming; volume attach seconds; vLLM bootstrap, compile and CUDA-graph capture 1–4 minutes (a persisted compile cache and trimmed capture sizes are the two levers with published effect); weight load 10–30 s. End to end, 3–12 minutes. The 6.2 runbook measures five cold starts and the node-deletion tail; `StartDeadline` and `IdleTimeout` defaults are set from them.
+Reported for an L4 Pod on Autopilot (2026-09-03; none measured by this project): node provisioning 60–120 s; image pull 30–90 s with streaming; volume attach seconds; vLLM bootstrap, compile and CUDA-graph capture 1–4 minutes (a persisted compile cache and trimmed capture sizes are the two levers with published effect); weight load 10–30 s. End to end, 3–12 minutes. The 6.2 runbook measures five cold starts and the node-deletion tail; `StartDeadline` and `IdleTimeout` defaults are set from them. After them it tests GKE Pod snapshots on a hand-made copy of the inference Deployment, which nothing here ships ([ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md#the-snapshot-test)).
 
 ---
 
@@ -400,7 +585,8 @@ const (
 type ChatRequest struct {
 	Privacy  Privacy
 	Messages []Message
-	// No model, backend, quality, latency or cost field: those are the operator's.
+	// No model, backend, latency or cost field: those are the operator's.
+	// ADR 0025 adds Depth: how much thought the work needs, not what serves it.
 }
 
 type ChatResponse struct {
@@ -455,7 +641,7 @@ A `farcast ai` group like `kernel`; `chat` stays a top-level verb.
 
 `meta.AI` records what was deployed and from what — image digests, model, accelerator, idle timeout, ceiling, generation, the hourly figure quoted at enable time with its `AsOf`, enabled providers with host, model, reason and the Secret's *name* — and nothing secret. Provider keys live in a Kubernetes Secret consumed as environment: the "FatLine-server-leaf case, not the keyring case" ([ADR 0010](../docs/adr/0010-application-image-builds.md) decision 4), readable by the managed control plane as every Secret is, stated. They were to move behind `farcast.Secrets()` at 5.3 without changing the contract; 5.3 has shipped `Secrets()`, and this specification predates it. Operating modes are **derived**, never stored: `absent`, `private`, `external-only` (with the warning that every `Private` request is refused), `private + external by policy`. "External disabled" is the absence of four verifiable things — no `--external` argument, no `allthing-external` Secret, no provider host in FatLine's `--system-allow`, `external_backends: []` in the state — each printed by `status`.
 
-The manifest changes nothing in the first milestone; with 6.3 it gains one additive, reviewed key — `ai: {external: {reason: "…"}}` — a security contract like `external:` with its `reason`, rendered by `farcast run` into an operator-written, gateway-read `allthing-policy` ConfigMap. Never a model, an accelerator or a resource hint.
+The manifest changes nothing in the first milestone; with 6.3 it gains one additive, reviewed key — `ai: {external: {reason: "…"}}` — a security contract like `external:` with its `reason`, rendered by `farcast run` into an operator-written, gateway-read `allthing-policy` ConfigMap. Never a model, an accelerator or a resource hint. *(ADR 0025: it also gains `ai.tasks`, and the policy rests in DataSphere, not in a ConfigMap. Public intelligence is Gemini first, with a Google role in place of the key and the Secret described above. The missing role proves nothing by itself: Google refuses a request only after receiving it.)*
 
 ---
 
@@ -463,7 +649,7 @@ The manifest changes nothing in the first milestone; with 6.3 it gains one addit
 
 Stated here because overpromising privacy is worse than not promising it.
 
-**For a `Private` request on private inference:** prompts, completions and the KV cache exist in plaintext in the inference container's memory, in GPU memory and in the gateway's memory, on the provider's hardware — protected by the provider not looking, exactly as [ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md) says of the keyholder. A node memory snapshot, a live migration or a hypervisor-level read exposes them; not defended. The weights rest on a provider-managed disk the provider can snapshot, and in VRAM; they are public, so what the cloud learns is *which model*. Every wake is a node-provisioning event with a timestamp in the provider's logs and bill: a scale event means "someone asked something private". Request timing and byte sizes cross the VPC between the gateway and the inference Pod (content under TLS once the runtime leaf lands; timing and size not); token counts are approximately derivable from streaming cadence. The kernel's status document, the policy document and the usage document are cloud-resident and carry app names and counts — never prompts. Nodes have external IPs (private nodes deferred); the kubelet pulls the inference image from a third-party registry over node-level egress FatLine does not see; GPU utilisation is visible to the provider through its own metrics whether or not FarCast reads them.
+**For a `Private` request on private inference:** prompts, completions and the KV cache exist in plaintext in the inference container's memory, in GPU memory and in the gateway's memory, on the provider's hardware — protected by the provider not looking, exactly as [ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md) says of the keyholder. A node memory snapshot, a live migration or a hypervisor-level read exposes them; not defended. The weights rest on a provider-managed disk the provider can snapshot, and in VRAM; they are public, so what the cloud learns is *which model*. Every wake is a node-provisioning event with a timestamp in the provider's logs and bill: a scale event means "someone asked something private" *(ADR 0025: it means that scheduled work was due, or that the operator woke it)*. Request timing and byte sizes cross the VPC between the gateway and the inference Pod (content under TLS once the runtime leaf lands; timing and size not); token counts are approximately derivable from streaming cadence. The kernel's status document, the policy document and the usage document are cloud-resident and carry app names and counts — never prompts. Nodes have external IPs (private nodes deferred); the kubelet pulls the inference image from a third-party registry over node-level egress FatLine does not see; GPU utilisation is visible to the provider through its own metrics whether or not FarCast reads them.
 
 **Hidden from every third party other than the cloud provider:** everything — no model hub after the fetch, no telemetry, no provider. **Hidden from the cloud provider:** nothing that is in memory; the cloud is blind to content on the wire because of TLS, not blind.
 
@@ -473,11 +659,11 @@ Stated here because overpromising privacy is worse than not promising it.
 
 ## Cost & security posture
 
-**Drivers (us-central1, fetched 2026-09-03; modelled, never reconciled against a bill).** The gateway: 1 × 100m/128Mi ≈ $3.70/month. The PVC: ~$0.10/GiB-month, cents. Inference, while a Pod exists: Autopilot bills the **whole G2 node shape** for an accelerator Pod — g2-standard-4 (4 vCPU, 16 GB, 1×L4) on demand $0.7068/h hardware + $0.0846/h premiums ≈ **$0.79/h**, ≈ $0.81/h with a 100 GiB boot disk; Spot ≈ $0.46/h at the live ~40 % discount — all of it holding only while the Pod's requests fit g2-standard-4 (the shape-choice rule is unpublished; the runbook reads the node's `instance-type` label after the first schedule), the boot disk is ~100 GiB, the cluster runs GKE ≥ 1.29.4-gke.1427000 (Planck pins no version) and the Spot quote is today's. Never idle: ~$589/month; 1 h/day ≈ $24/month. **What a $100 limit affords:** $100 − ~$73 floor − $3.70 ≈ $23 ≈ **28 GPU-hours a month**; below roughly $80/month private inference does not fit, and the gate says so. Per wake: cold start plus the idle window ≈ 15–20 minutes of a billed node ≈ $0.20–0.30 *[to confirm live]*. External tokens: "what the meter cannot see" until 6.4.
+**Drivers (us-central1, fetched 2026-09-03; modelled, never reconciled against a bill).** The gateway: 1 × 100m/128Mi ≈ $3.70/month. The PVC: ~$0.10/GiB-month, cents. Inference, while a Pod exists: Autopilot bills the **whole G2 node shape** for an accelerator Pod — g2-standard-4 (4 vCPU, 16 GB, 1×L4) on demand $0.7068/h hardware + $0.0846/h premiums ≈ **$0.79/h**, ≈ $0.81/h with a 100 GiB boot disk; Spot ≈ $0.46/h at the live ~40 % discount — all of it holding only while the Pod's requests fit g2-standard-4 (the shape-choice rule is unpublished; the runbook reads the node's `instance-type` label after the first schedule), the boot disk is ~100 GiB, the cluster runs GKE ≥ 1.29.4-gke.1427000 (Planck pins no version) and the Spot quote is today's. Never idle: ~$589/month; 1 h/day ≈ $24/month. **What a $100 limit affords** *(2026-12-22: out of date. The floor is about $77 since the Shrike sidecar, two models' weights need about $3 of disk, and ADR 0025 keeps 5 % back, so about $11 a month is left, 13 GPU-hours on demand)*: $100 − ~$73 floor − $3.70 ≈ $23 ≈ **28 GPU-hours a month**; below roughly $80/month private inference does not fit, and the gate says so. Per wake: cold start plus the idle window ≈ 15–20 minutes of a billed node ≈ $0.20–0.30 *[to confirm live]*. External tokens: "what the meter cannot see" until 6.4 *(ADR 0025: accrued from the first call, in 6.3)*.
 
 **The meter changes** (TechnoCore, in the same phase as the gateway, over fakes, before any GPU exists): a dated per-class shape ladder (g2-standard-4/8/12/16/32 for one L4; -24/-48/-96 for two, four and eight) walked to the smallest shape that fits the GPU count, the CPU and the memory — never a flat number, because Autopilot bills the machine type that most closely fits and Google's own example bills 11 vCPU/40 GB as a g2-standard-12; `kube.ResourceList.Extended` for any resource key containing `/`, read from requests and limits; `kube.PodSpec.NodeSelector`, with the class read from `cloud.google.com/gke-accelerator` (what the cloud bills on) and the `farcast.sofmon.com/accelerator` label required to agree, else unknown; an unknown class, or a count, CPU or memory beyond the ladder, priced at the most expensive known shape and counted, never at zero; a fourth tier `elective`, stoppable and sorted first; the `technocore-status` document with `level`, `overhead_hourly_usd` and `stopped[]`. The node's billing tail after scale-to-zero is measured in the runbook and stated as a blind spot until it is a constant.
 
-**The while-active gate**, a new shape — every existing gate quotes a standing monthly figure:
+**The while-active gate**, a new shape — every existing gate quotes a standing monthly figure *(ADR 0025: its figures are out of date. About $11, 13 GPU-hours, are left under a $100 limit, and the 90 % level no longer decides)*:
 
 ```
 Private inference on "p32" adds no standing compute. While a request is being served it
@@ -491,7 +677,7 @@ Enable it? [y/N]
 
 `--yes` passes; non-interactive without it is a usage error naming the hourly figure; below floor + gateway it refuses unless `--yes`; `costgate_test` pins the figure to the class parsed back out of the rendered manifest.
 
-**What AllThing does at each level.**
+**What AllThing does at each level.** *(ADR 0025: only `reached` and a stale status refuse a window by themselves. The 90 % ceiling is replaced by what the rest of the month needs.)*
 
 | Kernel level | Runtime | External backends |
 |---|---|---|
@@ -583,21 +769,32 @@ All (proposed); the reasoning is in [ADR 0012](../docs/adr/0012-allthing-private
 21. **AllThing output never authorises an action.**
 22. **The first milestone is a private answer with the guarantee provable from outside, reached through a no-GPU phase first.**
 
+[ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) would change 2, 3, 4, 5, 6, 10, 13 to 19 and 22, and adds:
+
+- **Every task states a depth, a schedule, its slack, and whether its content may leave. The operator sets how much model time it may use a slot.**
+- **The operator maps each depth to a reviewed model. Work is answered at its depth or deeper, never shallower.**
+- **Waiting work is grouped into windows by a pure planner in the gateway.**
+- **A window opens only when the kernel, the money, storage and the GPU all allow it, and it always ends.**
+- **Tasks, work, answers and sessions rest in DataSphere, under AllThing's own identity.**
+- **Public intelligence is Gemini on Google Cloud first, by permission. Private work never falls back to it.**
+
 ---
 
 ## Roadmap
 
+*Restated 2026-12-22 from [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md); the detail of ADR 0012's phases that it does not change is in [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md#phasing).*
+
 | Phase | Adds |
 |---|---|
-| **6.0** | This specification; the SDK contract (`Privacy`, sentinels, `aiwire.go`, the three-outcome accessor, `AIStatusOf`); `gateway/wire.go` and its mirror test; `docs/wire.md` with fixtures; the translator's `FARCAST_AI_*` block, egress rule and both status-scheme fixes; the manifest Reserved entry; every document that called AllThing a provider shim corrected. Nothing deployed. |
-| **6.1** | The gateway that refuses (no backend), `allthing serve`, `deploy` (gateway objects; the first NetworkPolicy in `farcast-system`), identity leaves, the `allthing` stream route, `farcast ai deploy\|status\|hold\|release`, `farcast chat` replacing the stub; TechnoCore's cost half over fakes: `tier.Elective`, `technocore-status`, `ResourceList.Extended`, the accelerator table, the sort. ~$3.70/month; the flapping conflict closed before the first GPU dollar. |
-| **6.2** | (a) FatLine's `:3129` system listener, `fatline-egress`, its NetworkPolicy; (b) the catalog, `allthing fetch`/`verify`, PVC, Job, the inference Deployment, `planck.AcceleratorProvider`, the controller on the real client, `farcast ai private enable\|disable\|retry\|warm`, `model fetch`, `remove`; (c) the runbook with five measured cold starts and the node tail. **First milestone.** |
-| **6.3** | Applications (with 4.3's `farcast run`) and external providers by declared policy: `openaicompat` for OpenAI, an `anthropic` dialect, Secret via stdin, `farcast ai external enable\|disable`, `--fallback`, manifest rules 31–34 and `allthing-policy`, Shrike's reason map and CONNECT correlation, token spend reported. |
-| **6.4** | `allthing-usage` accrued as `expected`; `farcast costs` lines; the tail constant if material; the deadline-derived wait header; runtime TLS if 6.2 shipped cleartext; Shrike sidecar templating (done: FatLine's `deploy` has co-scheduled Shrike since 2026-09-09); per-app rate limits. |
+| **6.0** | The contract: this specification rewritten as one text; the SDK's `Privacy`, `Depth`, tasks, sentinels and `aiwire.go`; `gateway/wire.go` and its mirror test; `docs/wire.md` with fixtures; the translator's `FARCAST_AI_*` block and egress rule; every document that calls AllThing a provider shim corrected. Nothing deployed. |
+| **6.1** | TechnoCore's half over fakes: the accelerator price, the start charge, `elective`, `technocore-status`, window spending outside the projection (an always-on model stays inside it), the longest window. The gateway that refuses, `schedule` tested on simulated months, `store` and the `system/allthing` identity, `farcast ai deploy\|status\|task`. ~$3.70/month. No GPU. |
+| **6.2** | The catalog, `allthing fetch`/`verify`, the volume, the inference Deployments, the first window from an operator task, `farcast chat`; the runbook that measures five starts, on demand and Spot, the removal delay, and both models' speed on an L4, and then tests Pod snapshots. **First milestone.** Billable. |
+| **6.3** | Applications' tasks (`ai.tasks`, manifest rules from 34) and `Submit`/`Result`; Gemini as the public model through `openaicompat`; Shrike's reason map and CONNECT correlation; token spend accrued in the one limit from the first call. |
+| **6.4** | Spot as the default; runtime TLS if 6.2 shipped cleartext; per-application rate limits. |
 | **6.5** | System callers (`farcast://<instance>/system/<name>`) under "output never authorises an action". |
-| **8.3** | A Gemini dialect; a second accelerator class or cloud realisation of `AcceleratorProvider`. |
+| **Later** | A model for deep; OpenAI and Anthropic as public models; a second cloud's mapping. |
 
-Deferred with named triggers: the image mirror and the OCI weights path (private nodes; a hub rewriting an entry); Planck's quota read (the first quota finding); secondary boot disks (a measured pull dominating cold start); Spot for the elective runtime; embeddings, vision, reranking (each an optional interface and a new route); a chat endpoint on a FarSight server that does not exist; Node/Python SDKs against `docs/wire.md`.
+Deferred with named triggers: the image mirror and the OCI weights path (private nodes; a hub rewriting an entry); Planck's quota read (the first quota finding); secondary boot disks (a measured pull dominating cold start); embeddings, vision, reranking (each an optional interface and a new route); a chat endpoint on a FarSight server that does not exist; Node/Python SDKs against `docs/wire.md`.
 
 ---
 
@@ -606,15 +803,17 @@ Deferred with named triggers: the image mirror and the OCI weights path (private
 Accepted-and-documented, not oversights:
 
 - **Private inference is protected by the provider not looking.** Memory on provider hardware is not defended; [What the cloud still sees](#what-the-cloud-still-sees) is the whole claim.
-- **Below roughly $80/month private inference does not fit**, and the gate says so rather than pretending; under a $100 limit it is about 28 GPU-hours a month.
+- **Below roughly $90/month private inference does not fit**, and the gate says so rather than pretending; under a $100 limit it is about 13 GPU-hours a month on demand, about two short windows a day ([ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md), *What it costs*).
 - **Cold starts are minutes** (3–12 reported, none measured yet); a request during one is answered with `starting`, not held.
 - **A zonal volume pins the inference Pod to one zone** of a regional cluster; a stock-out there blocks a wake while other zones may have capacity.
 - **The inference image is pulled from a third-party registry over node-level egress** FatLine does not see, and it runs as root with a writable cache; the pin makes the registry untrusted transport, not an audited author; the empty egress list is the control.
-- **The node's billing tail after scale-to-zero is unmetered** until the runbook measures it.
+- **The meter cannot see the machine's boot or its removal.** *(ADR 0025)* A fixed charge for each start, 8 minutes, stands in for them until the runbook measures them.
 - **Application identity is a declared name** until 4.4; what a spoofed name can do is bounded, and stated. *(2026-11-24: 4.4 has shipped, with per-application egress credentials, and application leaves came with ADR 0018; this specification predates both.)*
 - **Only Deployments in the kernel's metered namespaces are metered and stoppable**; enabling private inference requires a kernel that meters `farcast-system`.
 - **Every dollar figure is modelled and unreconciled**, and the accelerator line holds only while Autopilot places the inference Pod on g2-standard-4; the accelerator rate is a second unverified model on top of the first, and the 4.1 runbook's criterion 12 now covers two lines.
-- **One private model per instance** in the first implementation; model selection is the operator's, never the application's.
+- **One window at a time, with one model.** *(ADR 0025)* The operator maps each depth to a model. Only an always-on model may stand beside a window. Deep has none at first.
+- **No quick private answer at an arbitrary moment.** *(ADR 0025)* Outside a window an application submits work and collects the answer later, or the operator allows the public model.
+- **Work at night needs an enrolled keeper.** *(ADR 0025)* After both keyholder replicas restart, storage is sealed and every task is held until it is unsealed.
 - **No metrics substrate exists**; counters live in the state and usage documents and vLLM's metrics are scraped by the gateway only; a Prometheus endpoint is a later decision.
 
 ---

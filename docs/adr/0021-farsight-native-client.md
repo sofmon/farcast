@@ -271,6 +271,8 @@ The dashboard, the install wizard, connect and release, keeper custody, and seal
 7. **The iPadOS, iOS and visionOS thin clients,** then the 7.5 keeper.
 8. **Phase 6, AllThing.** Its chat endpoint lands on the 7.2 server, and its chat is an ordinary web tile.
 
+*Amended 2026-12-22: AllThing starts beside FarSight.* By the operator's choice, the steps of Phase 6 that need nothing from FarSight may be built while the install wizard is. The first two, 6.0 and 6.1 ([ADR 0025](0025-allthing-depths-and-scheduled-windows.md), Proposed), start no GPU. AllThing's chat tile keeps its place, after the server of step 6.
+
 *Amended 2026-11-12: a read-only Connected view on macOS comes before 7.1.* The operator brought it forward, after a review of what the map needs against what an instance holds.
 - **What it is.** When the operator presses Refresh, the macOS app runs the operator's own `farcast` and draws what comes back. Anything that changes an instance still waits for step 3 and 7.1. On iPhone, iPad and Vision Pro the app keeps the fixture until those devices have a device leaf and the read route (decision 6).
 - **Two new read-only commands.** `farcast instances` and `farcast world <instance>` were added on 2026-11-12, with their golden vectors, before the app used them. They are the one CLI change ahead of step 3.

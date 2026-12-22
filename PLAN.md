@@ -387,41 +387,41 @@ Two things it does not do were already stated rather than implied — the deskto
 
 ## Phase 6 — AI Layer
 
-*Goal: AllThing provides AI capabilities to the system and applications.*
+*Goal: AllThing gives the system and its applications intelligence the instance runs itself, on GPUs that exist only while there is work.*
 
-*Sequenced after Phase 7 ([ADR 0021](docs/adr/0021-farsight-native-client.md) decision 9, 2026-11-11), by the operator's choice. 6.1, 6.3, 6.4 and `farcast chat` do not depend on FarSight. Only the chat endpoint on the FarSight server (6.2) and its tile (7.3) do.*
+*Rewritten 2026-12-22 to follow [ADR 0012](docs/adr/0012-allthing-private-inference-first.md) and [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md), both Proposed. The phase as first written here, a layer over Gemini, Claude and OpenAI, is what ADR 0012 replaced. The specification is [allthing/README.md](allthing/README.md).*
 
-### 6.1 AllThing — provider adapter
-Abstraction over cloud AI services.
+*Sequenced after Phase 7 ([ADR 0021](docs/adr/0021-farsight-native-client.md) decision 9, 2026-11-11). Since 2026-12-22, by the operator's choice, the steps that need nothing from FarSight may be built beside it. Only the chat endpoint on the FarSight server and its tile (7.3) wait for it.*
 
-- Provider interface (Gemini, Claude, OpenAI)
-- Chat completion API
-- Streaming support
-- Model selection and fallback
+**Status: nothing is built.**
 
-### 6.2 AllThing — chat interface via FarSight
-First user-facing AI feature.
+### 6.0 The contract
+- An application states a depth (casual, focused, deep), a schedule, and whether content may leave the instance; never a model
+- SDK: tasks (`Submit`, `Result`) beside `Chat`; the wire codes; the documents that still describe AllThing as a provider layer
 
-- Chat endpoint on FarSight server
-- CLI: `farcast chat` for terminal-based AI conversation
-- Conversation context management
-- Route through FatLine (AI provider traffic must be declared)
+### 6.1 The gateway that refuses, and the kernel's half
+- TechnoCore: GPU price, a charge for each start, the `elective` tier, the status document, the projection, the longest window
+- The planner over fakes, tested on simulated months; AllThing's storage identity
+- CLI: `farcast ai deploy | status | task`
+- No GPU
 
-### 6.3 SDK — AI implementation
-Wire `farcast.AI()` to AllThing.
+### 6.2 The first window
+- Casual and focused models on one L4, from an operator task, then `farcast chat`
+- The catalog, verified weights, the runtime
+- A walk that measures five starts, on demand and on Spot, and both models' speed. Billable: asked first
+- In the same walk, a test of GKE Pod snapshots, to take them up or drop them on our own numbers ([ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md#the-snapshot-test))
 
-- Applications can call AI through the SDK
-- Provider-agnostic — app doesn't know if it's Gemini or Claude
-- Usage tracking and rate limiting
+### 6.3 Applications, and public intelligence
+- Tasks declared in the manifest and reviewed at `farcast run`
+- Gemini on Google Cloud, by permission for each application and task, its spending in the one limit from the first call. Private work never falls back to it
 
-### 6.4 AllThing — system integration
-AI as an internal capability for FarCast itself.
+### 6.4 Cost and hardening
+- Spot as the default; per-application rate limits
 
-- TechnoCore can query AllThing for resource decisions
-- Shrike can use AllThing for traffic anomaly analysis
-- Foundation for future AI-native features
+### 6.5 System integration
+- FarCast's own tasks: Shrike's traffic review, TechnoCore's advice. AllThing's output never authorises an action
 
-**Phase 6 deliverable:** AI is available as a platform capability. Users can chat through FarSight, applications can call AI through the SDK, and internal modules can use AI for smarter decisions.
+**Phase 6 deliverable:** applications and the operator give AllThing work, a GPU appears for it on a schedule the operator approved, and goes away, inside the one cost limit.
 
 ---
 
@@ -485,7 +485,7 @@ The core UX.
 - Each tile renders an application's web interface and reaches only its own application, through FatLine (the tile-ingress ADR)
 - Tab management
 - No "all traffic proxied through FatLine" claim for a platform until its packet-capture gate passes
-- AllThing chat as a built-in tile, once Phase 6 lands
+- AllThing chat as a built-in tile, with its chat endpoint on the 7.2 server, once Phase 6's `farcast chat` works (6.2)
 
 ### 7.4 FarSight client — install wizard (GUI)
 GUI version of `farcast install`, on macOS only, because among the GUI clients only the Mac app holds the keys of the operator's cloud identity. The app makes its keys on the device and shows their certificates, and the operator pastes them into the provider's console beside it; if Google refuses sign-in in an embedded view, the console opens in the system browser (proposed). Where the certificate route is open, no cloud credential is typed into the app. A provider-made secret is used only where that route is closed, and it is named and consented ([ADR 0024](docs/adr/0024-paste-the-certificate.md), accepted in part 2026-11-22; only M3a's offline code and probe, M3b.1's and M3b.2's additions to `devicekey` and `config` (2026-11-26), and M3b.3's to `kube` (2026-11-27), are built, wired into no command before M3b.7 but for the installer key's load, which now refuses a blank key and quotes nothing of a file that does not parse, and two fixes of the cluster client's token mint, which now keep a token endpoint's unparsable answer out of its errors; a separate fix the same day, outside M3b's plan, keeps an API server's unparsable answer out of the cluster API's errors; M3b.4's additions to `planck` and `datasphere` (2026-11-30) are built too, wired into no command but for planck's token source, which farcast's registry calls use since M3b.9, and datasphere's, which every storage open uses since M3b.10, farcast's environment, from which four more variables are now removed, and the stored key planck's cluster client takes, which must now be a service-account key; M3b.5's new package, `setupblock` (2026-11-30 to 2026-12-01), which renders the Cloud Shell blocks and the console guide, is built too, wired into no command before M3b.13; M3b.6's additions to `setupblock` and `cli` (2026-12-01), the three pasted lines' parsers and checks, the settle rule and enrolment verification, are built too, wired into no command before M3b.14, though `farcast` then linked `devicekey` only through code that opens no key, and the cluster error kinds map IAM's API refusing a read no command made until M3b.12; M3b.7's changes (2026-12-01 to 2026-12-02), in `cli` with `config`, `devicekey`'s stat-only `RoleState`, `storage` and the rehearsal, are built too, the first M3b step wired into commands: one route-aware opener gives every cluster client its credential by the route the record names, every record names its routes, and a record an earlier farcast wrote is refused; on the certificate route, whose records only test fixtures made before M3b.14, cluster reads and plans' reads run as the federated reader, and the writer, until M3b.8, and the installer key's Google API calls, but for `toolchain`'s since M3b.9, those of `storage cp`'s upload, `secret set` and `release` of a record that names no bucket since M3b.10, and the rest since M3b.11, refuse; the installer's key is read only for a writer on `google_made_key`, and a blank one's refusal reads differently; walked 2026-12-21 on the certificate route alone; M3b.8's changes (2026-12-02 to 2026-12-04), in `cli` with `config` and `plan`, are built too, offline, and walked 2026-12-21 but for `kernel meter`, `kernel confirm`, the key pin's raise and `connect`'s resume: the writer opens only after the command's consent on every route, on the certificate route for the cluster, the Google API calls there staying refused, `toolchain`'s until M3b.9, those of `storage cp`'s upload, `secret set` and `release` of a record that names no bucket until M3b.10, and the rest until M3b.11; an interactive run of a command whose plan reads the cluster reads that plan as the reader before it asks where the record names a reader route, or says the cluster was not read; `identity_route` is a plan fact; `kernel meter`, `kernel confirm`, `storage key pin`'s raise and `connect`'s resume now ask; and a writer this machine could not open is refused before the question; M3b.9's changes (2026-12-05 to 2026-12-06), in `cli`, with `storage`'s certificate-route text, are built too, offline, and walked 2026-12-21 but for `redeploy`, a resume, a reconnect and `toolchain`'s question: planck opens with a role's token source but in `install`, until M3b.14, and `release`, until M3b.10, the registry's ensure, pull grant and pushes are the writer's after consent, no plan ensures, a reconnect makes no Google call, and `toolchain` asks, or takes `--yes`; M3b.10's changes (2026-12-11 to 2026-12-13), in `cli`, with `storage`, `kube` and `datasphere`, are built too, offline, and walked 2026-12-21 under `--yes`, not the questions, `rekey` or the key route: every storage open is handed a role's token source, the reads before a question, until M3b.11, the installer's key on `google_made_key` and refused on the certificate route, and the writes and `release`'s deletes the writer's after consent; `storage cp`'s upload and `secret set` ask, or take `--yes`, and every `storage rm` that finds an object asks; `install` refuses a key the key route would refuse; and a machine with no keyring for a created bucket makes none; M3b.11's changes (2026-12-15 to 2026-12-16), in `cli`, with `storage`, `plan`, `config`, `planck` and `datasphere`, are built too, offline, and walked 2026-12-21 for the federated reader, not `reader.key` or the writer's reads where no reader may: a plan's Google reads and the storage reads before a question are the reader's, or are not made where it may not read, and the writer's only after consent; `reader grant` alone grants the reader the instance's registry and bucket; and plans take the project number from the record; M3b.12's changes (2026-12-16 to 2026-12-17), in `cli`, with `config`, `kube`, `oci`, `rehearsal`, `planck`, `datasphere` and the Apple app, are built too, offline, and walked 2026-12-21 but for the warnings, an expired anchor and the app: `instances` and `world` at schema 3 name each role's route and grade this machine's anchors, and `instances` lists pending installs and device adds; every command warns of an anchor near or past its end and of a stale pending entry; an expired anchor is `credential_expired`; every account in a remote party's words is withheld at its source, with the exceptions `docs/backlog.md` B46 and B48 record (B37's ended with M3b.14); and FarSightCore ports the pasted lines' parser, for the install wizard; M3b.13's changes (2026-12-18), in `cli`, with `config`, `devicekey` and `storage`, are built too, offline, and walked 2026-12-21 by a rerun after the first run's refusal (F3), not on a marked record: `release` prints its teardown block once every cloud delete has returned, erases this machine's keys and removes the record last; and the commands that create a bucket or registry refuse an instance being released; M3b.14's changes (2026-12-18 to 2026-12-19), in `cli`, with `config`, `devicekey` and `planck`, are built too, offline, and walked 2026-12-21, not `--google-made-key`, `--coordinates` or the console route, the walk's three defects fixed in 9d45b75: the CLI's `install` makes this machine's keys, shows the setup block, its console steps and the keys' certificates, takes back the line the block prints or the project's number, verifies the setup, and records and creates the instance only after the cost question; fallback 3 is `--google-made-key`, never under `--yes`; and `install --abandon` prints a pending install's teardown block before it removes it).
@@ -522,8 +522,8 @@ Add the other major provider (AWS if you started with GCP, or vice versa).
 ### 8.2 DataSphere — second storage provider
 Match the second compute provider with its storage equivalent.
 
-### 8.3 AllThing — second AI provider
-Add a second AI provider to validate the abstraction.
+### 8.3 AllThing — the second cloud
+Map each depth to a model and a GPU on the second cloud, and add a second public model, to validate the abstraction.
 
 ### 8.4 SDK — Node.js and Python
 Port the SDK interfaces and implementations.
@@ -562,7 +562,7 @@ Phase 5: TechnoCore (adaptive) → SDK Config/Secrets → farcast keeper (deskto
               ↓
 Phase 7: ADR 0020 (P-256 PKI) → standalone CLI (ADR 0023 M0–M2) → FarSight client (Apple, native; ADR 0023 M3–M5 with or after it) → FarSight server → App world map → Mobile keeper
               ↓
-Phase 6: AllThing (1st provider) → Chat → SDK AI → System integration
+Phase 6: AllThing contract → Gateway + kernel half → First GPU window → SDK AI + public model → System integration (may run beside Phase 7, all but the chat endpoint and its tile)
               ↓
 Phase 8: 2nd cloud provider → 2nd storage → 2nd AI → Node/Python SDK → Hardening
 ```
