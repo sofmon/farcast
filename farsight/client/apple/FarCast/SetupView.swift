@@ -4,7 +4,8 @@ import FarSightCore
 
 /// What a window of the Connected view shows before any paths are
 /// confirmed: how to read your instances with your own `farcast`, and a way
-/// to the illustrative world meanwhile. Nothing is run from here.
+/// to the illustrative world and the install wizard's prototype meanwhile.
+/// Nothing is run from here.
 struct SetupView: View {
     let app: ConnectedApp
     @Environment(\.openWindow) private var openWindow
@@ -29,6 +30,9 @@ struct SetupView: View {
                     .buttonStyle(.borderedProminent)
                     Button("Show the illustrative world") {
                         openWindow(id: "illustrative")
+                    }
+                    Button(InstallPrototypeWindow.command) {
+                        openWindow(id: InstallPrototypeWindow.id)
                     }
                 }
             }

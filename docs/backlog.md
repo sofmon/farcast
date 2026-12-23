@@ -866,3 +866,138 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** The folded minimap's bar has the hint "Expands the minimap" (`Minimap.swift`), which the spec asks for, and no test reads it: `WidgetFoldTests.clicks` reads the bar's value, "collapsed", alone.
 - **Why it waited.** A test's gap.
 - **Fix.** Read the bar's `accessibilityHelp`, AppKit's name for the hint, in `clicks` (a `HitTestTests.Tree` accessor beside `value(of:)`), and expect "Expands the minimap".
+
+## From the install wizard's prototype (W1, review round 1, 2026-12-22; the items of the screens replaced on 2026-12-23 are gone)
+
+[The wizard's design](design/install-wizard-design.md); W numbers are its steps (§11).
+
+### B162. A running instance beside a device add or an unreadable entry shows no Release
+- **What.** On the wizard's first screen, `StartEntry.init(both:)` never offers a way out for an instance that also has a pending entry, and `InstallResume` lets an unreadable entry win over a running instance, so its line says only that what this Mac holds cannot be read, with no word that the instance bills. farcast refuses a release only beside a readable pending install, or beside an unreadable entry while the record is at `provisioning` (`handOffUnfinished`, release.go).
+- **Why it waited.** No fixture has such a pair, and farcast has no device add before M3b.16.
+- **Fix.** In `InstallResume.init?(_:in:)` let an unreadable entry win only at `provisioning`; in `StartEntry.init(both:)` take the standing and the way out from the instance, and drop the way out only where farcast refuses. Correct the comment there, and add both pairs to the resume tests.
+
+### B164. A create refused before it began is told as one that may bill
+- **What.** Any failure of the install's confirm but a changed plan sets `clusterMayExist`, so a refusal before anything was made says the cluster may be there and bill, and offers a removal that fails `install_state`.
+- **Why it waited.** It errs on the safe side, and the prototype cannot reach it. Due with W10: the design's §5.9 already has the wizard read `instances` after a failure.
+- **Fix.** After a failed confirm, run the listing and keep the failure on screen, and set `clusterMayExist` from whether the record exists. Never decide it from the phases alone: a lost event stream would hide a cluster that bills.
+
+### B165. Keep it, after a failed erase, drops the last copy of the teardown without a word
+- **What.** On the removal's page Keep it goes back to the start, which forgets the teardown the flow kept after a failed erase. The last page guards the same loss with a warning.
+- **Why it waited.** Rare: farcast erases before it removes the entry, so a rerun prints a block again.
+- **Fix.** In `InstallJourney.leaveName` and `removalHint`, when a teardown is kept, a failure stands and it was not ticked, say "Leave anyway" and the last page's warning, and give the button no shortcut.
+
+### B166. After a check that failed, going back to the setup means pasting its line again
+- **What.** "Show the setup again" shows the five steps with an empty box, and Check it stays closed until the line is pasted again, though farcast holds the line. So it is too for an install resumed at `coordinates_received`.
+- **Why it waited.** Not a dead end: Try again stands on the check, and the setup prints its line each time it is pasted.
+- **Fix.** Keep in `InstallFlow` that farcast holds an accepted line. With it and an empty box, let the main button check with no line, and have the box say the line is already on this Mac.
+
+### B167. An instance with no reader is offered an install it cannot finish
+- **What.** `InstallResume` gives `.finishParts` for a reader that is `none`, `key_missing`, `not_uploaded` or unknown, and `reader grant` refuses the first three, so the one plan for the rest would name a grant that always fails.
+- **Why it waited.** It takes an instance installed in a terminal with `--google-made-key`. Due before W5b, whose plan decides it.
+- **Fix.** Finish the parts where the reader is `not_granted` or a part is missing, and leave the reader's grant out of the plan for the others. Say on the instance's line that this Mac has no reader for it, and name `farcast reader init`. Add the rows to the design's §9 and the resume tests.
+
+### B168. The prototype cannot play a stop after the cluster, a failed removal or release, or a hand-off left unfinished
+- **What.** `InstallFixtureRunner`'s install stops at the cluster or not at all, its abandon and release cannot fail, and no listing holds one name both pending and recorded.
+- **Why it waited.** A gap in what the fixtures show. The flow's tests cover the states.
+- **Fix.** Add a course where the install stops once at the load balancer or at TechnoCore, one where a removal's or a release's confirm fails once, and to the unfinished installs a `provisioning` record beside a verified entry of its name and a `keys_made` entry with no setup.
+
+### B171. No advice for a project ID that is already taken
+- **What.** The design's S4 has a row for it, and `BlockTrouble` has none: `.projectRefused` sends the operator to a project of their own.
+- **Why it waited.** The ID is drawn at random, and the words the block would print do not exist before W2b.
+- **Fix.** With W2b, a case of its own with the remedy to start over, possible only where the setup makes the project: the ID is taken, nothing was made, and starting again draws a new one.
+
+### B174. A changed plan does not say what changed
+- **What.** When farcast answers `plan_changed`, the new plan is shown under one sentence, and nothing marks the lines that differ.
+- **Why it waited.** The consent is sound: nothing was done, and only the new plan's digest can be confirmed.
+- **Fix.** Keep the confirmed plan's facts in the flow, compare them with the new plan's, and mark what is new or different.
+
+### B175. A pending install's cost limit cannot be changed
+- **What.** The cost question shows the limit and offers no way to change it: `--cost-limit` exists only on a fresh `install`, so a second thought means a removal and a new paste.
+- **Why it waited.** farcast has no such command; it is not the wizard's defect.
+- **Fix.** Let a verified pending install take a new limit and be planned again, then offer Change the limit beside it. The setup block does not carry the limit [inferred from its text]. Say nothing of changing it later until a command does.
+
+### B176. VoiceOver is not told of what changes within a step
+- **What.** A new step, a failure, a removal's page and the end are announced. The start of the check with Google, the start of the install after the yes, each part that comes up, and a plan that changed are not, and focus is moved nowhere.
+- **Why it waited.** The design puts VoiceOver among W11's builds; nothing built before then has to be redone.
+- **Fix.** Announce those four in `InstallJourney`, beside `say`. Move focus only after someone has listened to it.
+
+### B178. A page's coasting scroll may stop on the region map after a ⌘-zoom [inferred]
+- **What.** `RegionMapModel` keeps that it took a scroll until the next one that is not momentum, so a later page fling can be taken by the map. Reproduced on the model only. It needs a window narrower than 1060 points or lower than 690, where the step scrolls.
+- **Why it waited.** The worst case is a page that stops coasting once.
+- **Fix.** Clear it in `hover(_:in:)` when the pointer leaves the map, and add the case to `RegionMapTests.scroll()`.
+
+### B180. The wizard shows no way to choose a `farcast` it did not find
+- **What.** With none found the first step names Settings (⌘,) and has no Choose…, no dropped file and no Look again, so the operator leaves the window to go on.
+- **Why it waited.** The prototype's finder is a fixture that lists three copies, one of them usable, and no course plays none found. Due with W10 and W11.
+- **Fix.** The three ways of the design's §6, under the same rules as a found one.
+
+### B181. The operator cannot leave while a plan is being made
+- **What.** `InstallFlow.isBusy` counts making a plan as a run that sends something, so Not now and Keep it are out until it answers. Back and the steps still show what was chosen.
+- **Why it waited.** A plan takes seconds, and the design lets a read be left but not a run that reaches Google.
+- **Fix.** Decide it with W10, when the plans' real times are known.
+
+### B182. The flow forgets that Google refused the setup by policy
+- **What.** Where the setup stopped at an organization's policy, the operator says so on the Google step, and the choice is gone once they leave it. So the removal's last page asks "Did a policy refuse it?" of everyone whose setup is not known to have run, instead of telling the one it concerns.
+- **Why it waited.** The removal is the same either way, and the terminal's way in is named for whoever presses it.
+- **Fix.** Keep the trouble chosen in `InstallFlow` until the install is left, and open that help by itself on the last page.
+
+### B183. One of the package's UI test files does not build for visionOS
+- **What.** `HUDStripTests` (two lines) does not compile for visionOS. `./check.sh` never builds it there.
+- **Why it waited.** It predates W1.
+- **Fix.** Put the two lines under the platform they need.
+
+### B185. One cost is called by two names
+- **What.** The Install step's tiles call a part by the wizard's name ("The way in from here · Front door"), and "Every detail…" lists the plan's costs in farcast's words ("the public mTLS load balancer"). The app already matches the two by a name on each cost line of a plan, which only the prototype's plans carry.
+- **Why it waited.** farcast's plan carries words and no name. Due with W4 and W5b: without the name, an install gone on with later shows no part's cost.
+- **Fix.** Each cost line of a plan carries the floor line's name (`cluster`, `carrier`, `fatline`, `technocore`, `keyholder`), and "Every detail…" says the wizard's own words for it, farcast's where it knows no such name.
+
+### B186. A record farcast cannot read stays on the first screen for good
+- **What.** For an instance whose record cannot be read, the wizard explains how to end its billing in Google's console. Afterwards the entry is still listed, and nothing says how to clear it.
+- **Why it waited.** farcast has no command that removes such a record. Rare.
+- **Fix.** A farcast command that removes an unreadable record and this Mac's keys for it, by consent, and a button for it on that screen.
+
+### B187. The map flies under Reduce Motion
+- **What.** With Reduce Motion on, the app world map still flies its camera from place to place, up to about a second; the setting reaches only its wallpaper, its cards and its widgets. The install wizard, its region map included, cuts instead.
+- **Why it waited.** Found while evaluating the install on the map (2026-12-22), which was not taken; it predates the wizard.
+- **Fix.** `WorldModel.fly` puts the camera there at once under Reduce Motion, as `RegionMapModel` does.
+
+### B188. The app cannot unlock storage after a restart
+- **What.** When Google restarts every machine, both keyholders come back sealed and applications have no storage until the operator unseals them from this Mac (ADR 0008). The wizard's help says so, and the app has no way to do it: it takes a terminal.
+- **Why it waited.** Nothing in the app writes to an instance before 7.1. Due before the live wizard installs DataSphere.
+- **Fix.** The storage card says that storage is locked, and unlocks it with the operator's yes.
+
+### B189. A dot can lie under the region map's Whole world button
+- **What.** After going in on a crowd, the button at the map's lower left may lie over another region's dot, as Dallas's after going in on Ashburn at 1440 by 900. Labels keep clear of it.
+- **Why it waited.** The dot is hidden, not pressed by mistake, and the place is in the list and at another zoom.
+- **Fix.** Keep a margin at the foot when going in, or give the button a place outside the map.
+
+### B190. Small gaps in the guide through Google
+- **What.** On the wizard's Google step:
+  - Copy pressed first, or a later step pressed to read about it, ticks the steps before it, which nobody did;
+  - copying the setup from "Read it first…" does not move the guide on, so the third step still offers Copy;
+  - the place for the line sometimes does not get the keyboard back when the operator returns to the step while it slides in, so Command V does nothing there; the Paste button does;
+  - with the help open in a narrow window two buttons are named "Close the explanation".
+- **Why it waited.** Each has a way on beside it, and nothing is sent, made or lost.
+- **Fix.** Tick only what was said to be done; let that copy count; give the place the keyboard when the slide ends; and name the two apart.
+
+### B191. Keep it leads to the first step, not to where the removal began
+- **What.** Whoever presses "Remove this install…" on the Google step and then "Keep it" lands on Welcome, not on Google.
+- **Why it waited.** Nothing is lost: the install is listed there, and Go on leads back to it.
+- **Fix.** `InstallFlow` remembers the screen a removal began on, and its way out returns there.
+
+### B192. A failed Swift test run may not name the test that failed
+- **What.** When `swift test` or `xcodebuild test` fails, `check.sh` prints the first 40 lines of its log that hold "error", "✘" or "failed", and then deletes the log.
+  - The tests' own names hold "failed" often enough to fill those lines, and this toolchain marks a failure with another symbol.
+  - On 2026-12-23 the test that failed was missing from what it printed.
+- **Why it waited.** The check still fails as it should. The tests run again by hand, with the log kept, name it.
+- **Fix.** Print the lines with "recorded an issue" or "error:" first, and the rest after them.
+
+### B193. The Mac's screen tests take half of their time limit
+- **What.** `FarSightUITests` hosts whole windows on one thread, so they run one after the other. With the install wizard's tests a run takes 5 to 8 minutes on the dev Mac, and `check.sh` ends one after 15.
+- **Why it waited.** The limit is there against a hang, and nothing comes near it on a Mac that does little else.
+- **Fix.** Let the hosted tests wait for what they look for, not for a fixed time, or run them in two processes.
+
+### B194. The Mac app measures the whole wallpaper folder at every start
+- **What.** Each image's thumbnail, clusters and palette are kept in memory only, so every start of the app measures every image in the operator's folder again. On 2026-12-23 a debug build spent about 7 minutes of processor time on it, over about 4 minutes, on up to four queues; after that the app was idle. A release build was not measured.
+- **Why it waited.** It predates the install wizard. Nothing waits for it: FarCast's own wallpaper shows first, and the main thread stays free.
+- **Fix.** Measure a release build first. Then keep the measurements on the Mac by path, size and modification date, in the app's own caches, or measure an image only when it is about to be shown.

@@ -6,14 +6,16 @@ import FarSightUI
 /// The "farcast" app. On macOS one window draws the Connected view: what the
 /// operator's own `farcast` reads from their instances when they press
 /// Refresh (ADR 0021 decision 9, amended 2026-11-12). Settings records and
-/// confirms the tools it runs and where the map's wallpapers come from, and
-/// a second window shows the illustrative world. On iPhone, iPad and Vision
+/// confirms the tools it runs and where the map's wallpapers come from, a
+/// second window shows the illustrative world, and a third plays the install
+/// wizard's prototype against fixtures. On iPhone, iPad and Vision
 /// Pro it draws the illustrative fixture over FarCast's own wallpaper, until
 /// those devices have a device leaf and the read route.
 @main
 struct FarCastApp: App {
     #if os(macOS)
     @State private var connected = ConnectedApp()
+    @State private var install = InstallPrototypeApp()
     #endif
 
     // Both map windows are principal windows whose full-screen behaviour is
@@ -35,6 +37,7 @@ struct FarCastApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .windowManagerRole(.principal)
+        .commands { InstallPrototypeCommands() }
         #endif
         #if os(macOS)
         // No smaller than a focused app can be drawn whole in.
@@ -47,6 +50,17 @@ struct FarCastApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .windowManagerRole(.principal)
+        // The prototype's own menu command opens it, so the scene's Window
+        // menu item is left out. Nor does the window come back by itself at
+        // launch.
+        Window("Install wizard (illustrative)", id: InstallPrototypeWindow.id) {
+            InstallPrototypeWindow(app: install)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(InstallWindow.bestWindow)
+        .windowResizability(.contentMinSize)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
         // Two tabs: the paths farcast runs with, and the wallpapers, the one
         // thing the operator customises on the map.
         Settings {

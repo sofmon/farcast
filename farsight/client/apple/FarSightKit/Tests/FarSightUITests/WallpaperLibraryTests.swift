@@ -366,15 +366,19 @@ struct WallpaperLibraryTests {
         let fadeEnds = try #require(library.fadeEnds)
         #expect(library.previous?.source == .builtIn)
         let before = library.current
-        library.showNext()
-        var looked = 0
-        while ContinuousClock.now < fadeEnds - .milliseconds(100), library.current == before {
-            #expect(library.previous != nil, "the one going let go while the one shown still fades in")
-            looked += 1
-            try await Task.sleep(for: .milliseconds(5))
+        // When either of the two first changes, taken as it does: other
+        // suites share the main actor, and a look at the clock from here can
+        // come after the fade.
+        let changed = Mutex<ContinuousClock.Instant?>(nil)
+        withObservationTracking {
+            _ = (library.previous, library.current)
+        } onChange: {
+            changed.withLock { $0 = ContinuousClock.now }
         }
-        #expect(looked > 0)
+        library.showNext()
         await library.settled(ahead: false)
+        let changedAt = try #require(changed.withLock { $0 })
+        #expect(changedAt >= fadeEnds, "the one going let go while the one shown still fades in")
         #expect(library.current != before && library.previous?.source == before)
         #expect(library.held == 2)
     }

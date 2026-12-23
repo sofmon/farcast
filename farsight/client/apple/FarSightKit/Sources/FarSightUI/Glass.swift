@@ -24,7 +24,7 @@ extension View {
         #if os(visionOS)
         glassBackgroundEffect(in: shape)
         #else
-        glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
+        modifier(HUDGlass(tint: tint, interactive: interactive, shape: shape))
         #endif
     }
 
@@ -75,6 +75,7 @@ struct HUDGlassGroup<Content: View>: View {
 
 private struct HUDButtonStyle: ViewModifier {
     let prominent: Bool
+    @Environment(\.glassStandsIn) private var standsIn
 
     func body(content: Content) -> some View {
         #if os(visionOS)
@@ -84,7 +85,9 @@ private struct HUDButtonStyle: ViewModifier {
             content.buttonStyle(.bordered)
         }
         #else
-        if prominent {
+        if standsIn {
+            content.buttonStyle(GlassStandInButton(prominent: prominent))
+        } else if prominent {
             content.buttonStyle(.glassProminent)
         } else {
             content.buttonStyle(.glass)
@@ -92,3 +95,67 @@ private struct HUDButtonStyle: ViewModifier {
         #endif
     }
 }
+
+// MARK: - In a picture
+
+/// Set by the tests that draw the install's pictures, and by nothing else: a
+/// window that is off every screen draws nothing wherever tinted glass is in
+/// it, so a plain capsule stands in for the glass there.
+nonisolated private struct GlassStandsInKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    nonisolated var glassStandsIn: Bool {
+        get { self[GlassStandsInKey.self] }
+        set { self[GlassStandsInKey.self] = newValue }
+    }
+}
+
+#if !os(visionOS)
+private struct HUDGlass<S: InsettableShape>: ViewModifier {
+    let tint: Color?
+    let interactive: Bool
+    let shape: S
+    @Environment(\.glassStandsIn) private var standsIn
+
+    func body(content: Content) -> some View {
+        if standsIn {
+            content.background {
+                shape.fill(.black.opacity(0.35))
+                shape.fill(tint ?? .white.opacity(0.1))
+                shape.strokeBorder(.white.opacity(0.22))
+            }
+        } else {
+            content.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
+        }
+    }
+}
+
+private struct GlassStandInButton: ButtonStyle {
+    let prominent: Bool
+    @Environment(\.controlSize) private var size
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let height: CGFloat = switch size {
+        case .mini: 16
+        case .small: 20
+        case .large: 30
+        case .extraLarge: 38
+        default: 24
+        }
+        configuration.label
+            .font(size == .extraLarge ? .title3 : size == .large ? .body : .callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, height * 0.42)
+            .frame(minHeight: height)
+            .background {
+                Capsule().fill(.black.opacity(0.3))
+                Capsule().fill(prominent ? Color.accentColor : .white.opacity(0.14))
+                Capsule().strokeBorder(.white.opacity(0.2))
+            }
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+#endif
