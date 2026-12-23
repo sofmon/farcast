@@ -151,6 +151,8 @@ func TestTheWritersAndThePlansRefusalsNameNoCertificateRouteEmail(t *testing.T) 
 			fail: func(fx m3b8dFixture) { fx.s.FailNextApply(http.StatusForbidden, kube.Status{}) }},
 		{name: "kernel deploy", command: "kernel deploy", shape: "the carried image", flags: []string{"--yes"}, writer: true,
 			fail: func(fx m3b8dFixture) { fx.s.FailNextApply(http.StatusForbidden, kube.Status{}) }},
+		{name: "ai deploy", command: "ai deploy", shape: "a first deploy", flags: []string{"--yes"}, writer: true,
+			fail: func(fx m3b8dFixture) { fx.s.FailNextApply(http.StatusForbidden, kube.Status{}) }},
 		{name: "connect", command: "connect", shape: "first deploy", flags: []string{"--yes"}, writer: true,
 			fail: func(fx m3b8dFixture) { fx.s.FailNextApply(http.StatusForbidden, kube.Status{}) }},
 		{name: "git-credential set", command: "git-credential set", shape: "a new credential", confirm: true, writer: true,

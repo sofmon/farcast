@@ -41,20 +41,25 @@ const (
 	// on the data path: a keeper leaf never reads (ADR 0018 decision 2).
 	RoleKeeper Role = "keeper"
 	// RoleDevice is a thin device — a tablet, a second machine — holding a
-	// leaf and no keyring. Served every scope the keyholder holds, and never
-	// admitted to the control surface: a data leaf never pushes.
+	// leaf and no keyring. Served every scope the keyholder holds except those
+	// of FarCast's own components, and never admitted to the control surface:
+	// a data leaf never pushes.
 	RoleDevice Role = "device"
 	// RoleApp is a deployed application, served the scope its identity is
 	// entitled to and nothing else.
 	RoleApp Role = "app"
+	// RoleSystem is a component of FarCast's own, served its own scope and
+	// nothing else. Today that is AllThing (ADR 0025 decision 10).
+	RoleSystem Role = "system"
 )
 
 // Identity is a parsed leaf URI.
 type Identity struct {
 	Role     Role
 	Instance string
-	// Name is the device name for a keeper or device, and the application
-	// name for an app. Namespace is set for an app only.
+	// Name is the device name for a keeper or device, the application name
+	// for an app, and the component for a system identity. Namespace is set
+	// for an app only.
 	Name      string
 	Namespace string
 
@@ -149,18 +154,24 @@ func ParseIdentity(uri, instance string) (Identity, error) {
 		return Identity{Role: RoleDevice, Instance: instance, Name: parts[1]}, nil
 	case len(parts) == 3 && parts[0] == string(RoleApp) && parts[1] != "" && parts[2] != "":
 		return Identity{Role: RoleApp, Instance: instance, Namespace: parts[1], Name: parts[2]}, nil
+	// A closed set, unlike devices and applications. Those are named by the
+	// operator; a component is named here, by whoever decided that it needs an
+	// identity on this path. An issuer's typo reaches nothing.
+	case len(parts) == 2 && parts[0] == string(RoleSystem) && parts[1] == datasphere.AllThing:
+		return Identity{Role: RoleSystem, Instance: instance, Name: parts[1]}, nil
 	}
-	// An unnamed keeper or device, an app with no namespace, an unknown role:
-	// all refused. Every principal is named so that one can be revoked alone.
+	// An unnamed keeper or device, an app with no namespace, a component
+	// nobody declared, an unknown role: all refused. Every principal is named
+	// so that one can be revoked alone.
 	return Identity{}, fmt.Errorf("%w: unrecognized identity shape", ErrNotAuthorized)
 }
 
 // AllowData authorizes the identities admitted to the data path at all.
 //
-// Operator, device and application leaves are admitted; a keeper leaf is not,
-// and the refusal is deliberate rather than an omission. What each admitted
-// role may then reach is decided per request by Identity.MayReach — this
-// answers only "may this peer speak to storage".
+// Operator, device, application and AllThing leaves are admitted; a keeper leaf
+// is not, and the refusal is deliberate rather than an omission. What each
+// admitted role may then reach is decided per request by Identity.MayReach —
+// this answers only "may this peer speak to storage".
 func AllowData(instance string) func(uri string) bool {
 	return func(uri string) bool {
 		id, err := ParseIdentity(uri, instance)
@@ -173,23 +184,33 @@ func AllowData(instance string) func(uri string) bool {
 
 // MayReach reports whether this identity may touch keys in the named scope.
 //
-// The operator and a device reach every scope the keyholder holds. An
-// application reaches exactly one: its own, named for the namespace and
-// application its leaf names (ADR 0018 decision 5). Before per-application
-// scopes this compared against the single shared scope every application was
-// given, which is why authorization was the only thing separating neighbours;
-// now the scope is the boundary and this check is what binds a leaf to it.
+// The operator reaches every scope the keyholder holds. A device reaches every
+// one but those of FarCast's own components (ADR 0025 decision 10): AllThing's
+// holds what every application asked and was answered, and the record of what
+// may leave the instance, which is more than a tablet should open. The refusal
+// is by the name every such scope shares, so it covers the next one too.
+//
+// A component reaches exactly one scope, its own. So does an application: the
+// one named for the namespace and application its leaf names (ADR 0018 decision
+// 5). Before per-application scopes this compared against the single shared
+// scope every application was given, which is why authorization was the only
+// thing separating neighbours; now the scope is the boundary and this check is
+// what binds a leaf to it.
 //
 // A scope name that cannot be composed — the namespace and application are too
 // long together — is not reachable by anyone, which is the safe direction: the
 // mint would have failed too, so there is nothing there to reach.
 func (id Identity) MayReach(scopeName string) bool {
 	switch id.Role {
-	case RoleOperator, RoleDevice:
+	case RoleOperator:
 		return true
+	case RoleDevice:
+		return !strings.HasPrefix(scopeName, datasphere.SystemScopeName(""))
 	case RoleApp:
 		own, err := datasphere.AppScopeName(id.Namespace, id.Name)
 		return err == nil && scopeName == own
+	case RoleSystem:
+		return scopeName == datasphere.SystemScopeName(id.Name)
 	default:
 		return false
 	}
@@ -233,9 +254,9 @@ func (id Identity) MaySeal() bool { return id.Role == RoleOperator }
 // has already answered: an application that reaches the scope reaches its own
 // secrets, and one that does not reaches nothing in it. A second check keyed
 // on the path would be a second place for the rule to live and drift. What
-// remains is refuseSecretMutation — an application still never creates or
-// destroys a secret — which is about the OPERATION and not about whose key it
-// is.
+// remains is refuseSecretMutation — nothing that runs in the instance creates
+// or destroys a secret — which is about the OPERATION and not about whose key
+// it is.
 
 // identityFrom reads the caller's identity from the TLS connection.
 //

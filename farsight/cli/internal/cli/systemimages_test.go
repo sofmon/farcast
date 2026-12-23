@@ -1827,10 +1827,46 @@ func settledImage(ctx context.Context, env *Env, d *fatlineDeployer, reg *regist
 	return d.realizeAndNote(ctx, env, reg, dec)
 }
 
+// Two switches name each component, and what they say of one they do not know
+// is another component's flag, or no record at all. A component left out of
+// them would be refused under FatLine's flag, and its recorded origin would be
+// ignored, so that a build the operator made with --source is replaced by the
+// carried image with nothing said. Shrike is deployed beside FatLine and has
+// no flag of its own.
+func TestEveryComponentHasItsOwnImageFlagAndRecord(t *testing.T) {
+	own := func(name string) config.SystemImage {
+		return config.SystemImage{Image: imageIn(name, versionDigit[name]), Origin: config.OriginOperator}
+	}
+	meta := &config.InstanceMetadata{
+		Kernel:    &config.Kernel{Image: own("technocore").Image},
+		Keyholder: &config.Keyholder{Image: own("datasphered").Image},
+		AI:        &config.AI{Image: own("allthing").Image},
+	}
+	recordDeployedImage(meta, own("fatline").Image)
+	for _, c := range components.All() {
+		recordSystemImage(meta, c.Name, own(c.Name))
+	}
+	for _, c := range components.All() {
+		d := fatlineDeployer{component: c}
+		if want := "--" + c.Name + "-image"; c.Name != components.Shrike.Name && d.imageFlag() != want {
+			t.Errorf("%s's image flag is %s, want %s", c.Name, d.imageFlag(), want)
+		}
+		if got := deployRecordOf(meta, c.Name); got != own(c.Name).Image {
+			t.Errorf("%s's deploy record is %q, want %s", c.Name, got, own(c.Name).Image)
+		}
+		if got, ok, ignored := d.provenance(meta, repoOf(c.Name), false); !ok || got.Origin != config.OriginOperator || ignored != "" {
+			t.Errorf("%s's recorded origin is not used: %+v, %v, %q", c.Name, got, ok, ignored)
+		}
+	}
+	if got := deployRecordOf(&config.InstanceMetadata{}, "allthing"); got != "" {
+		t.Errorf("an instance without AllThing has the deploy record %q for it", got)
+	}
+}
+
 // The version command.
 
 // versionDigit is the hex digit of each component's manifest in carriedVersion.
-var versionDigit = map[string]string{"datasphered": "d", "fatline": "f", "shrike": "5", "technocore": "7"}
+var versionDigit = map[string]string{"allthing": "a", "datasphered": "d", "fatline": "f", "shrike": "5", "technocore": "7"}
 
 func carriedVersion() (bool, string, []components.Artifact) {
 	c := newFakeCarried()
@@ -1841,7 +1877,7 @@ func carriedVersion() (bool, string, []components.Artifact) {
 		arts = append(arts, a)
 	}
 	// Out of order on purpose: the command sorts.
-	arts[0], arts[3] = arts[3], arts[0]
+	arts[0], arts[4] = arts[4], arts[0]
 	return true, image.BaseImage, arts
 }
 
@@ -1870,10 +1906,10 @@ func TestVersionPrintsCarriedComponents(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("%v\n%s", err, raw)
 	}
-	if !doc.Embedded || doc.Base != image.BaseImage || len(doc.Components) != 4 {
+	if !doc.Embedded || doc.Base != image.BaseImage || len(doc.Components) != 5 {
 		t.Fatalf("version printed %s", raw)
 	}
-	for i, name := range []string{"datasphered", "fatline", "shrike", "technocore"} {
+	for i, name := range []string{"allthing", "datasphered", "fatline", "shrike", "technocore"} {
 		c := doc.Components[i]
 		if c.Name != name || c.Go != carriedGo || c.Manifest != sha(versionDigit[name]) || c.DiffID == "" || c.Layer == "" || c.Config == "" || len(c.BinarySHA256) != 64 {
 			t.Errorf("component %d = %+v, want %s with its Go and digests", i, c, name)
@@ -1882,9 +1918,10 @@ func TestVersionPrintsCarriedComponents(t *testing.T) {
 
 	human := versionOf(t, output.ModeHuman, carriedVersion)
 	lines := strings.Split(strings.TrimRight(human, "\n"), "\n")
-	tail := lines[len(lines)-5:]
+	tail := lines[len(lines)-6:]
 	wantTail := []string{
 		"  components (linux/amd64, on " + image.BaseImage + "):",
+		"    allthing     go1.27.4  " + sha("a"),
 		"    datasphered  go1.27.4  " + sha("d"),
 		"    fatline      go1.27.4  " + sha("f"),
 		"    shrike       go1.27.4  " + sha("5"),

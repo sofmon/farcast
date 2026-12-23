@@ -170,9 +170,10 @@ var (
 	// fault in the application, so asking again does not help.
 	ErrAIBadRequest = errors.New("farcast: malformed AI request")
 
-	// ErrAIUnavailable reports that AllThing could not be reached, that the
-	// answer broke off, or that it was not understood. No part of an answer
-	// is returned with it as if it were whole.
+	// ErrAIUnavailable reports that AllThing could not be reached or has no
+	// room now, for this call or for more work of this task, that the answer
+	// broke off, or that it was not understood. Asking again later is right. No
+	// part of an answer is returned with it as if it were whole.
 	//
 	// It is the catch-all that makes the wire mapping total: an answer this
 	// build does not understand must not read as "never will work", and must

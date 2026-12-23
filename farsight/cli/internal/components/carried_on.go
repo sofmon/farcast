@@ -18,7 +18,7 @@ import (
 //go:embed layers/digests.json
 var digestsJSON []byte
 
-//go:embed layers/datasphered.tar.gz layers/fatline.tar.gz layers/shrike.tar.gz layers/technocore.tar.gz
+//go:embed layers/allthing.tar.gz layers/datasphered.tar.gz layers/fatline.tar.gz layers/shrike.tar.gz layers/technocore.tar.gz
 var layerFS embed.FS
 
 // table is the compiled-in digest table, parsed once at start.
@@ -42,7 +42,7 @@ func Artifacts() []Artifact {
 	for _, e := range table.Components {
 		c, ok := ByName(e.Name)
 		if !ok {
-			continue // ParseTable admits exactly the four names
+			continue // ParseTable admits exactly the five names
 		}
 		out = append(out, Artifact{
 			Component:    c,

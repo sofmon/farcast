@@ -4,7 +4,7 @@ import "testing"
 
 func TestOfReadsTheLabel(t *testing.T) {
 	cases := map[string]Tier{
-		"kernel": Kernel, "system": System, "app": App,
+		"kernel": Kernel, "system": System, "app": App, "elective": Elective,
 		"": Unknown, "System": Unknown, "database": Unknown, "APP": Unknown,
 	}
 	for label, want := range cases {
@@ -24,8 +24,8 @@ func TestOfReadsTheLabel(t *testing.T) {
 // little money; stopping a system component whose label was lost costs an
 // instance nobody can unseal while it carries on billing. The tie goes to not
 // stopping.
-func TestOnlyApplicationsAreStoppableByACostShutdown(t *testing.T) {
-	stoppable := map[Tier]bool{App: true, System: false, Kernel: false, Unknown: false}
+func TestOnlyApplicationsAndElectiveWorkAreStoppableByACostShutdown(t *testing.T) {
+	stoppable := map[Tier]bool{App: true, Elective: true, System: false, Kernel: false, Unknown: false}
 	for tr, want := range stoppable {
 		if got := tr.Stoppable(); got != want {
 			t.Errorf("%q.Stoppable() = %v, want %v", tr, got, want)
@@ -43,7 +43,10 @@ func TestAnUnrecognisedTierIsProtectedNotStopped(t *testing.T) {
 	}
 }
 
-func TestRankStopsApplicationsFirstAndTheKernelLast(t *testing.T) {
+func TestRankStopsElectiveWorkFirstAndTheKernelLast(t *testing.T) {
+	if Elective.Rank() >= App.Rank() {
+		t.Errorf("elective work (%d) must be stopped before an application (%d)", Elective.Rank(), App.Rank())
+	}
 	if App.Rank() >= Unknown.Rank() || Unknown.Rank() >= System.Rank() || System.Rank() >= Kernel.Rank() {
 		t.Errorf("ranks out of order: app=%d unknown=%d system=%d kernel=%d",
 			App.Rank(), Unknown.Rank(), System.Rank(), Kernel.Rank())
@@ -62,7 +65,7 @@ func TestValid(t *testing.T) {
 			t.Errorf("%q should be valid", tr)
 		}
 	}
-	for _, tr := range []Tier{Unknown, "database", "APP"} {
+	for _, tr := range []Tier{Unknown, Elective, "database", "APP"} {
 		if tr.Valid() {
 			t.Errorf("%q should not be valid", tr)
 		}

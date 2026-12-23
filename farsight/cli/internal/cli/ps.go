@@ -40,8 +40,9 @@ Usage: farcast ps <instance> [--namespace <name>] [--all]
 
 List what is running in an instance, across every namespace its kernel meters.
 
-By default this shows applications. --all adds FarCast's own components, which
-are the instance machinery a cost shutdown never stops.
+By default this shows applications. --all adds FarCast's own components. A cost
+shutdown never stops those, except the models AllThing runs on a GPU (tier
+"elective"), which it stops first.
 
 Replicas at 0/n are stopped rather than broken: that is what a protective
 shutdown leaves behind, and it is deliberate.`)
@@ -204,10 +205,15 @@ type psResult struct {
 	Currency   string   `json:"currency"`
 }
 
+// replicas counts what WorkloadMonthlyUSD can price: Pods billed by their
+// requests. A model on a GPU is billed by its machine and is up for minutes,
+// so it has no monthly figure to add here; 'farcast costs' has what it spent.
 func (r psResult) replicas() int {
 	var n int
 	for _, a := range r.Apps {
-		n += a.Desired
+		if a.Tier != string(tier.Elective) {
+			n += a.Desired
+		}
 	}
 	return n
 }
@@ -228,7 +234,8 @@ func (r psResult) Human(w io.Writer) error {
 		}
 		var stopped int
 		for _, a := range r.Apps {
-			if a.Desired == 0 {
+			// A model at zero is at rest: that is where every window ends.
+			if a.Desired == 0 && a.Tier != string(tier.Elective) {
 				stopped++
 			}
 		}

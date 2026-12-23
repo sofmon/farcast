@@ -11,10 +11,10 @@
 # What is listed. farcast for darwin/arm64, darwin/amd64, linux/amd64,
 # linux/arm64 and windows/amd64, each untagged and with -tags
 # farcast_embedded (the configuration the release builds), the lines being
-# the union of the two; fatline, shrike, technocore and datasphered for
-# linux/amd64. For each, every non-standard package it links, first-party and
-# vendored, as `go list -e -mod=vendor -deps` reports it with cgo off; each of
-# their files is parsed with go/ast (package execgate). The lines are:
+# the union of the two; fatline, shrike, technocore, datasphered and allthing
+# for linux/amd64. For each, every non-standard package it links, first-party
+# and vendored, as `go list -e -mod=vendor -deps` reports it with cgo off; each
+# of their files is parsed with go/ast (package execgate). The lines are:
 #
 #   <binary> <goos/goarch> import <importpath> os/exec
 #   <binary> <goos/goarch> ref <file> <func> <package>.<Name> <n>x
@@ -73,7 +73,8 @@
 #
 # datasphered links the vendored sites above and does not change its own
 # environment: hardening the in-cluster process is outside ADR 0023 M0 and
-# would change its image digest. fatline, shrike and technocore have no lines.
+# would change its image digest. fatline, shrike and technocore have no lines,
+# and nor does allthing, listed since 2026-12-23.
 #
 # Vendored, farcast on windows/amd64 only (untested until ADR 0023 M4):
 # - cloud.google.com/go/auth/internal/compute and

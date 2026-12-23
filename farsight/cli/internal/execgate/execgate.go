@@ -115,6 +115,7 @@ var shipped = []target{
 	{"shrike", "./shrike/cmd/shrike", []string{"linux/amd64"}, false},
 	{"technocore", "./technocore/cmd/technocore", []string{"linux/amd64"}, false},
 	{"datasphered", "./datasphere/cmd/datasphere", []string{"linux/amd64"}, false},
+	{"allthing", "./allthing/cmd/allthing", []string{"linux/amd64"}, false},
 }
 
 // embeddedTag is the build tag the release builds farcast with.

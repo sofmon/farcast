@@ -12,9 +12,10 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/oci"
 )
 
-// goldenComponents are the four components as the golden tests build them:
+// goldenComponents are the five components as the golden tests build them:
 // name, package and binary path, as components.All() names them.
 var goldenComponents = []struct{ name, pkg, binaryPath string }{
+	{"allthing", "./allthing/cmd/allthing", "/allthing"},
 	{"datasphered", "./datasphere/cmd/datasphere", "/datasphere"},
 	{"fatline", "./fatline/cmd/fatline", "/fatline"},
 	{"shrike", "./shrike/cmd/shrike", "/shrike"},
@@ -107,6 +108,12 @@ func TestPinnedBaseChainsToBaseImage(t *testing.T) {
 // gzip at BestCompression, and the base config and manifest edited and encoded as
 // those rules say), and agreed. A base bump moves the config and manifest columns.
 var realBaseGoldens = map[string]golden{
+	"allthing": {
+		layer:    "sha256:42a3abd91646cfaa4771c87e484e1542c65b62f2e9cf7b2c7f08555e218a39b9",
+		diffID:   "sha256:22cb1df6b70adf996f3a6a6d2ef22b119921b4e170b5c392bb6f044a6ec71cbe",
+		config:   "sha256:a4f9e4e88097c0f3606e71b3ae36ee1a9ab5f44ea5f183c2fbb7f0fb27ef7709",
+		manifest: "sha256:ca1252dead1e3cc43256532f74bae00327ccd491840671c11918bed3a5f9e24b",
+	},
 	"datasphered": {
 		layer:    "sha256:539f3658bbbea28040c7a14162fd8f7792ba7b295f6083245837a8499f03ec8f",
 		diffID:   "sha256:f55ba6a4ef5a1c647fe070996316fe9cb66e4bc58a28f2328d4426dfb4a48cd7",
@@ -159,6 +166,12 @@ func syntheticBaseDocuments() (pin string, index, manifest, config []byte) {
 
 // syntheticGoldens are the golden digests on syntheticBaseDocuments.
 var syntheticGoldens = map[string]golden{
+	"allthing": {
+		layer:    "sha256:42a3abd91646cfaa4771c87e484e1542c65b62f2e9cf7b2c7f08555e218a39b9",
+		diffID:   "sha256:22cb1df6b70adf996f3a6a6d2ef22b119921b4e170b5c392bb6f044a6ec71cbe",
+		config:   "sha256:7182ab6761232c57327fff930df96ef3dcc4a24b4f7a6543a3989e089815552a",
+		manifest: "sha256:c500e9ad5636bec4e90c5e8724e4cd898773d5f7a6a4eb86f90d6f1c3019a058",
+	},
 	"datasphered": {
 		layer:    "sha256:539f3658bbbea28040c7a14162fd8f7792ba7b295f6083245837a8499f03ec8f",
 		diffID:   "sha256:f55ba6a4ef5a1c647fe070996316fe9cb66e4bc58a28f2328d4426dfb4a48cd7",

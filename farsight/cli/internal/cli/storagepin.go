@@ -715,10 +715,10 @@ keyholder replica now.
 The pin is the list of key IDs every bundle pushed to the keyholder must hold,
 and the ones no scope may write under any more. It is what lets a replica that
 restarted — holding nothing to compare with — refuse a keeper enrolled before
-a rotation or a new application. It is IDs only: no key, nothing derived from
-one, and no scope name. 'storage key rotate', 'run' and 'storage deploy' keep
-it up to date; this is for when one of them could not write it, or when the
-pin's ConfigMap was deleted.
+a rotation, a new application or AllThing. It is IDs only: no key, nothing
+derived from one, and no scope name. 'storage key rotate', 'run', 'ai deploy'
+and 'storage deploy' keep it up to date; this is for when one of them could not
+write it, or when the pin's ConfigMap was deleted.
 
 It only ever raises the pin. If this keyring is behind it — it lacks a key the
 pin requires, or writes under one it retired — it refuses: this machine is

@@ -257,3 +257,29 @@ func TestPsHumanQuotesTheClustersText(t *testing.T) {
 		t.Errorf("printable text was quoted:\n%s", b.String())
 	}
 }
+
+// A model on a GPU rests at zero and is priced by its machine: it is neither a
+// stopped application nor a month of a small Pod.
+func TestPsDoesNotReadAnIdleModelAsAStoppedApplication(t *testing.T) {
+	show := func(replicas int) (string, psResult) {
+		dir := config.Dir(t.TempDir())
+		meteringInstance(t, dir, "p43")
+		env, out := testEnv(dir, output.ModeHuman)
+		f := &fakeReader{deployments: map[string][]cluster.Workload{
+			tcdeploy.DefaultNamespace: {appDeployment(tcdeploy.DefaultNamespace, "allthing-casual", replicas, replicas, "elective")},
+		}}
+		c := &psCommand{all: true}
+		c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+		if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), psResult{Apps: []psApp{{Desired: replicas, Tier: "elective"}, {Desired: 2, Tier: "app"}}}
+	}
+	shown, _ := show(0)
+	if !strings.Contains(shown, "elective") || strings.Contains(shown, "protective shutdown") {
+		t.Errorf("an idle model reads as a stopped application:\n%s", shown)
+	}
+	if _, res := show(1); res.replicas() != 2 {
+		t.Errorf("replicas() = %d; a GPU Pod has no monthly price by its requests", res.replicas())
+	}
+}

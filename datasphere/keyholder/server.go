@@ -97,8 +97,8 @@ const EnvNode = "DATASPHERED_NODE"
 // Server is the keyholder's HTTP surface. It exposes three muxes rather than
 // one, because the three audiences are different and must not share a port:
 // the kubelet (unauthenticated, must work while sealed), the operator and
-// keepers (mTLS, may change the seal state), and applications (may read and
-// write plaintext).
+// keepers (mTLS, may change the seal state), and applications, AllThing and
+// devices (mTLS, may read and write plaintext).
 type Server struct {
 	cfg        Config
 	challenger *Challenger
@@ -373,7 +373,8 @@ func (s *Server) ControlHandler() http.Handler {
 	return mux
 }
 
-// DataHandler serves applications the four frozen StorageAPI operations.
+// DataHandler serves the four frozen StorageAPI operations: to applications,
+// and to AllThing, which speaks the same wire.
 func (s *Server) DataHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/object", s.read)
@@ -543,14 +544,15 @@ func (s *Server) resolve(r *http.Request, header string) (string, Identity, data
 	return key, id, scope, store, nil
 }
 
-// refuseSecretMutation keeps applications from creating or destroying secrets.
+// refuseSecretMutation keeps what runs in the instance, an application or
+// AllThing, from creating or destroying secrets.
 //
 // It was written when the data path could not tell one application from
 // another (ADR 0017 decision 3), and it was the one rule that path could
 // enforce honestly: not WHOSE secret, but that no application writes one.
 // Identity on the path (ADR 0018 decision 1) adds the whose — decision 5
 // gave each application its own scope, so resolve refuses a neighbour's
-// subtree outright — and this rule stays, narrowed to the role it was always
+// subtree outright — and this rule stays, narrowed to the callers it was always
 // about.
 //
 // Listing the secrets ROOT is still not refused: the parent prefix is
@@ -562,14 +564,17 @@ func refuseSecretMutation(id Identity, scope datasphere.Scope, key string) error
 		return nil
 	}
 	// Since ADR 0018 decision 1 the path CAN tell who is asking, so the
-	// refusal narrows to exactly the callers it was aimed at: an application
-	// still never creates or destroys a secret, while the operator and a thin
-	// device provision them through the keyholder as they would from the
-	// laptop.
-	if id.Role != RoleApp {
+	// refusal narrows to exactly the callers it was aimed at: the operator and
+	// a thin device provision secrets through the keyholder as they would from
+	// the laptop, and nobody else does. AllThing is refused in its own scope
+	// too: a secret there is one the operator gave it, and whoever takes the
+	// gateway over must not be able to replace it. The two are named rather
+	// than the refused, so a role added later is refused until somebody
+	// decides otherwise.
+	if id.Role == RoleOperator || id.Role == RoleDevice {
 		return nil
 	}
-	return fmt.Errorf("%w: %s/ is provisioned by the operator; applications may read a secret and may not write or delete one",
+	return fmt.Errorf("%w: %s/ is provisioned by the operator; this caller may read a secret and may not write or delete one",
 		ErrSecretsReadOnly, datasphere.SecretsSegment)
 }
 
@@ -602,7 +607,7 @@ func safeMessage(err error) string {
 		ErrNotServing, ErrAlreadyServing, ErrWouldDrop,
 		ErrBelowPin, ErrPinUnreadable, ErrPinInvalid, ErrKeeperBundle,
 		ErrSecretsReadOnly, ErrNotAuthorized, ErrNoIdentity,
-		datasphere.ErrObjectNotFound, datasphere.ErrIntegrity, datasphere.ErrUnknownKey,
+		datasphere.ErrObjectNotFound, datasphere.ErrIntegrity, datasphere.ErrUnknownKey, datasphere.ErrForeignObject,
 		datasphere.ErrInvalidKey, datasphere.ErrTooLarge, datasphere.ErrBundleInvalid,
 		datasphere.ErrKeyringInvalid,
 	} {

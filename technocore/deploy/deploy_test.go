@@ -243,7 +243,7 @@ func TestTheLedgerRoleIsPinnedToItsOwnConfigMap(t *testing.T) {
 			}
 		}
 	}
-	own := map[string]bool{"[technocore-ledger]": true, "[technocore-profiles]": true}
+	own := map[string]bool{"[technocore-ledger]": true, "[technocore-profiles]": true, "[technocore-status]": true}
 	for name := range writable {
 		if !own[name] {
 			t.Errorf("the kernel may write %v, which is not its own state", name)

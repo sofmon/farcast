@@ -1548,6 +1548,49 @@
       }
     },
     {
+      "name": "submit-unavailable",
+      "why": "Storage did not answer, and is not known to be sealed. The SDK does not know the code, and need not.",
+      "call": {
+        "op": "submit",
+        "task": "triage",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/triage/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "unavailable"
+        },
+        "body": {
+          "code": "unavailable",
+          "message": "storage did not answer"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
       "name": "submit-too-large",
       "why": "More than the task may use in one slot.",
       "call": {

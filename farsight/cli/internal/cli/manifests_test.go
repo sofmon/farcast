@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -41,7 +42,7 @@ import (
 // the command calls. A rendered stringData, an unknown kind, a missing
 // namespace or a YAML anchor fails the build.
 //
-// Fourteen places apply a stream today, and this table covers each:
+// Fifteen places apply a stream today, and this table covers each:
 //   - connect and redeploy: renderWorkload, on both carriers, with and
 //     without Shrike;
 //   - kernel deploy: kernelManifests, TechnoCore's workload and the seed,
@@ -52,6 +53,7 @@ import (
 //     and renderReaderBinding, the binding the three commands above add;
 //   - kernel confirm: the confirmations ConfigMap;
 //   - storage deploy: the keyholder's workload;
+//   - ai deploy: AllThing's gateway;
 //   - run: the egress policy, then the workloads with and without storage;
 //   - run and build: the build Job; run: the fetch Job;
 //   - git-credential set: the Git credential's Secret (ADR 0023 M2.8).
@@ -437,6 +439,25 @@ func renderedStreams(t *testing.T) []renderedStream {
 		CACertPEM: mtls.CACertPEM, ServerCertPEM: certPEM, ServerKeyPEM: keyPEM,
 	})
 	add("datasphere deploy", b, err, "StatefulSet "+dsdeploy.DefaultNamespace+"/"+dsdeploy.DefaultName)
+
+	// ai deploy.
+	aiServerCert, aiServerKey, err := identity.IssueAllThingServer(mtls.CACertPEM, mtls.CAKeyPEM, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aiClientCert, aiClientKey, err := identity.IssueSystemClient(mtls.CACertPEM, mtls.CAKeyPEM, instance, identity.AllThing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = aldeploy.Render(aldeploy.Config{
+		Image: "registry.example/allthing@" + sha("9"), Instance: instance,
+		CACertPEM: mtls.CACertPEM, ServerCertPEM: aiServerCert, ServerKeyPEM: aiServerKey,
+		ClientCertPEM: aiClientCert, ClientKeyPEM: aiClientKey,
+	})
+	add("allthing deploy", b, err,
+		"Role "+aldeploy.DefaultNamespace+"/"+aldeploy.Name, "RoleBinding "+aldeploy.DefaultNamespace+"/"+aldeploy.Name,
+		"NetworkPolicy "+aldeploy.DefaultNamespace+"/"+aldeploy.Name, "NetworkPolicy "+aldeploy.DefaultNamespace+"/"+aldeploy.Name+"-storage",
+		"Deployment "+aldeploy.DefaultNamespace+"/"+aldeploy.Name)
 
 	// run: the egress policy, as egressPolicy writes it over the policy
 	// run read.

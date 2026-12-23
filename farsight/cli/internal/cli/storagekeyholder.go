@@ -372,7 +372,7 @@ func (r stateResult) Human(w io.Writer) error {
 	switch {
 	case foreign > 0:
 		fprintf(w, "\n%d replica(s) serve another machine's copy of a scope this machine minted too. Nothing here\n"+
-			"reconciles the two: work with that application from the machine that deployed it.\n", foreign)
+			"reconciles the two: work with whatever uses that scope from the machine that deployed it.\n", foreign)
 	case behind > 0:
 		fprintf(w, "\n%d replica(s) serve keys this machine's keyring does not have, so 'farcast storage unseal %s'\n"+
 			"refuses from here, and says why and what to do. Running it from the machine that changed\n"+
@@ -534,9 +534,9 @@ func (*storageUnsealCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast storage unseal <instance> [--unchecked] [--below-pin]
 
-Hand every keyholder replica the key material for the instance's application
-scopes, so applications can read and write again. A replica that is already
-serving is brought to this machine's keys.
+Hand every keyholder replica the key material for the instance's scopes, one
+for each application and one for AllThing, so they can read and write again. A
+replica that is already serving is brought to this machine's keys.
 
 The push travels through the FatLine tunnel inside its own session that
 terminates in the keyholder, and is sealed to one specific replica process
@@ -739,7 +739,7 @@ func (r unsealResult) Human(w io.Writer) error {
 			r.Loaded, r.Total, r.Generation)
 		fprintf(w, "this instance has no applications yet. 'farcast run' mints a scope for each one.\n")
 	default:
-		fprintf(w, "\n%d of %d replicas hold %d application scope(s) at generation %d.\n",
+		fprintf(w, "\n%d of %d replicas hold %d scope(s) at generation %d.\n",
 			r.Loaded, r.Total, r.Scopes, r.Generation)
 	}
 	if r.NotYetActive != "" {
@@ -946,10 +946,10 @@ type handOverOptions struct {
 // handOverKeys gives the keyholder fleet a keyring without ever leaving one
 // replica writing under a key another cannot read.
 //
-// It is what 'farcast run' (a new application's scope), 'farcast storage key
-// rotate' (new keys) and 'farcast storage unseal' (whatever this machine
-// holds) all do, and it has to get four things right that each of them once
-// got wrong on its own:
+// It is what 'farcast run' (a new application's scope), 'farcast ai deploy'
+// (AllThing's), 'farcast storage key rotate' (new keys) and 'farcast storage
+// unseal' (whatever this machine holds) all do, and it has to get four things
+// right that the callers once got wrong, each on its own:
 //
 //   - Nothing is pushed blind. Every replica is asked what it holds first,
 //     and a keyring that is behind what a serving replica holds — keys or a
@@ -1657,7 +1657,7 @@ func keyringBehindAt(replica int, kind behindKind, what, instance, step string) 
 	var consequence, remedy string
 	switch kind {
 	case behindScope:
-		consequence = "take an application's scope away from a replica serving it — everything written under it would become unreadable"
+		consequence = "take a scope away from a replica serving it — everything written under it would become unreadable"
 		remedy = "Bring this keyring up to date first: " + importIt
 	case behindKey:
 		consequence = "take a key away from a replica using it — everything written under it would become unreadable"
@@ -1668,7 +1668,7 @@ func keyringBehindAt(replica int, kind behindKind, what, instance, step string) 
 		remedy = "An import keeps this machine's active key, so it cannot fix this: run this from the machine that rotated, " +
 			"or run 'farcast storage key rotate " + instance + "' here to move every replica onto a key newer than both" + step
 	}
-	msg := fmt.Sprintf("replica %d %s. This keyring is behind the instance's — another machine rotated or deployed an application, "+
+	msg := fmt.Sprintf("replica %d %s. This keyring is behind the instance's — another machine rotated, or deployed an application or AllThing, "+
 		"or this one was restored or imported from an older copy — and pushing it would %s. %s", replica, what, consequence, remedy)
 	if kind != behindActive {
 		msg += fmt.Sprintf(". If those keys are gone from every machine, 'farcast storage seal %s' and then an unseal from here is the deliberate way past this, "+
@@ -1751,7 +1751,7 @@ func behindRemedyAt(b *pinBehind, instance, step string) string {
 			"and that machine gone, 'farcast storage key pin %s --replace' stops retiring the key this keyring uses — every key the pin "+
 			"requires stays required — and then unseal and rotate from here%s", instance, step, instance, step)
 	}
-	return fmt.Sprintf("This keyring is behind the instance's — another machine rotated or deployed an application, or this one was restored "+
+	return fmt.Sprintf("This keyring is behind the instance's — another machine rotated, or deployed an application or AllThing, or this one was restored "+
 		"or imported from an older copy. Bring it up to date: 'farcast storage key export' on the machine that changed the keys, "+
 		"then 'farcast storage key import' here — or run this from that machine. If the keys the pin requires are gone from every machine, "+
 		"'farcast storage unseal %s --below-pin' unseals past it, and 'farcast storage key pin %s --replace' lowers it%s", instance, instance, step)
@@ -1916,7 +1916,7 @@ func scopeAgainst(name string, held map[string][]string, keys datasphere.Keyring
 	case theirs && len(got) > 0 && !slices.ContainsFunc(got, func(id string) bool { return slices.Contains(mine, id) }):
 		v.Kind, v.Note = diffForeignCopy, fmt.Sprintf("serves a copy of %s minted separately from this machine's — run storage commands for it from the machine that deployed it", name)
 	case !theirs:
-		v.Kind, v.Note = diffNoScope, fmt.Sprintf("lacks scope %s: that application's requests are refused through it", name)
+		v.Kind, v.Note = diffNoScope, fmt.Sprintf("lacks scope %s: requests under it are refused through this replica", name)
 	case slices.ContainsFunc(got, func(id string) bool { return !slices.Contains(mine, id) }):
 		v.Kind, v.Note = diffBehind, fmt.Sprintf("holds a key for %s this machine's keyring does not — this keyring is behind the instance's", name)
 	case len(got) > 0 && got[0] != mine[0] && newerThanActive(scope, got[0]):

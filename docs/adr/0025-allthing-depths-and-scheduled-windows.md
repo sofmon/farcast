@@ -1,6 +1,6 @@
 # ADR 0025 — AllThing: Three Depths of Intelligence, and GPUs That Run on a Schedule
 
-**Status:** Accepted (2026-12-22) by the operator, with the names casual, focused and deep, and with decision 3's recommendation to leave deep without a model at first. Proposed the same day. [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, was accepted with it. Of the phases below, 6.0 is built (2026-12-22, offline); see [*As built*](#as-built). No gateway exists: AllThing's `main` is empty. What *Left open* lists is still open. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
+**Status:** Accepted (2026-12-22) by the operator, with the names casual, focused and deep, and with decision 3's recommendation to leave deep without a model at first. Proposed the same day. [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, was accepted with it. Of the phases below, 6.0 (2026-12-22) and 6.1 (2026-12-23) are built, offline; see [*As built*](#as-built). There is a gateway, never deployed, and no model for it to ask. What *Left open* lists is still open, but for the time zone. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
 
 **Date:** 2026-12-22
 
@@ -120,7 +120,7 @@ The first entries, to be reviewed when they are built. This field changes monthl
 **5. A window opens only after four checks, in this order.** Each one fails closed, wakes nothing, and leaves a named reason that `farcast ai status` and the world map show.
 1. **The kernel's status is fresh and below `reached`.** ADR 0012's principle stands: what cannot see the meter does not spend.
 2. **The money is there** (decision 7).
-3. **Storage is unsealed, and the inputs have been read** into the gateway's memory, up to a fixed size; the rest are read as the window runs. An input that cannot be read is marked failed and does not hold the others. A window the operator opens with `farcast chat` skips this check: while storage is sealed it takes no waiting work, and the conversation is not saved.
+3. **Storage is unsealed, and the inputs have been read** into the gateway's memory, up to a fixed size and for at most half a minute; the rest are read as the window runs. An input that cannot be read is marked failed and does not hold the others. A window the operator opens with `farcast chat` skips this check: while storage is sealed it takes no waiting work, and the conversation is not saved.
 4. **No other window is open.** An always-on model is not a window (decision 9).
 
 A missed slot is not repeated. When the cause clears, the newest slot runs once, with the work that waited, oldest first and up to the task's ceiling (decision 7).
@@ -205,7 +205,7 @@ L4, us-central1, 8 billed minutes of start-up and removal and 5 minutes of work 
 
 The public column assumes 20,000 tokens in and 2,000 out each time, on the EU or US endpoint.
 
-**What a $100 limit leaves.** The floor is about $77 (`farsight/cli/internal/cli/floor.go`), the gateway about $4, the disk with two models' weights about $3, and 5 % is kept back. That leaves **about $11 a month for GPUs, before any application runs**: about 13 hours of L4 on demand, or 23 on Spot. It is about two short windows a day. At $150 it is about $58. ADR 0012's figure of 28 hours used a floor of $73, before the Shrike sidecar was counted, and kept nothing back.
+**What a $100 limit leaves.** The floor is about $77 (`farsight/cli/internal/cli/floor.go`), the gateway about $4, the disk with two models' weights about $3, and 5 % is kept back. That leaves **about $11 a month for GPUs, before any application runs**: about 13 hours of L4 on demand, or 23 on Spot. It is about two short windows a day. *(6.1 counts more for each window, and by its figures it is one.)* At $150 it is about $58. ADR 0012's figure of 28 hours used a floor of $73, before the Shrike sidecar was counted, and kept nothing back.
 
 **What grouping saves.** Eight example tasks, from 6-hourly to weekly, make 13 runs a day, of 2 to 15 minutes each and about 3 on average.
 
@@ -296,7 +296,7 @@ No GPU that Autopilot offers changes this. Confidential GPUs there are one large
 
 - **Good:** the GPU's cost follows the work the operator approved, and has an upper estimate before it is spent. Applications get one simple question to answer, how much thought and how soon. Batch work can use Spot.
 - **Bad:** an application cannot get a quick private answer at an arbitrary moment. It waits for a window, or the operator allows the public model. This is the price of the whole idea.
-- **Bad:** scheduled work at night depends on an enrolled keeper, and AllThing's certificate lasts 90 days, so the instance must warn in time.
+- **Bad:** scheduled work at night depends on an enrolled keeper, and AllThing's certificate lasts 90 days, so the instance must warn in time. *(6.1: only the `farcast ai` commands warn. `farcast world` is to, before applications rely on it in 6.3.)*
 - **Bad:** the gateway can now read all of AllThing's stored work, answers and sessions, not only the request in hand. If it is compromised, all of that is exposed, and with public intelligence enabled it has a route out that FatLine cannot tell from permitted use.
 - **More parts:** a planner, an asynchronous contract, a storage identity, and new rules in the kernel. In exchange an application cannot wake a GPU, and the first public model needs no API key and no Secret. OpenAI and Anthropic, which do, are put off.
 
@@ -327,13 +327,32 @@ These replace ADR 0012's. The kernel half comes first, because it is what makes 
 - **`Submit` takes a struct,** so that work can gain a field later. Every answer also says which depth gave it.
 - **`Served` says where the content went, not who wrote the answer.** By decision 11 a public model may be tried first. If it fails and a private one answers, the content has left all the same, and the answer says `external`.
 - **An answer that a limit or a filter cut off is an error,** `too-large` or `failed`, and never a short answer.
-- **Work is accepted whenever storage is unsealed,** also while models are held, and it does not expire while it waits. If its task is removed it fails.
+- **Work is accepted whenever storage is unsealed,** also while models are held, up to 1000 waiting pieces for each task, and it does not expire while it waits. If its task is removed it fails.
 - **The gateway refuses a FarCast header or a field it does not know.** So an application that says `private` beside work for an external task hears about it.
 - **The client waits a few seconds for the gateway to accept the headers before it sends the prompt.** Normally one that is refused for its privacy, its depth or a sleeping model is not sent.
 
+**6.1, 2026-12-23, offline.** Built over fakes and simulated time; nothing of it has run in a cluster, and nothing was spent. There is no model, so an application's question is `refused`, its work is `undeclared`, and a task of the operator's is refused with `no-model`. The code that opens a window is complete and tested against a simulated cluster, and the deployed gateway has neither the permission nor the route to start one. Where it differs from what is above:
+
+- **The time zone belongs to each task,** not to the instance. `farcast ai task add` takes the machine's own unless told otherwise, and shows it before the yes. This settles the first point of *Left open*.
+- **Rhythms and slack have bounds.** Hours are counted from midnight, so they divide 24. The slack is at least 15 minutes, and at most 28 days for a month.
+- **Riders board after the work the model is up for** (decision 5's fourth rule). Otherwise a window opened for focused work could fill up with casual work and be opened again for the same focused work.
+- **A deeper model is not chosen if answering the first work with it would cost more than a window of its own.** Decision 5 said this of the work that rides along, and the same holds for the work the window opens for.
+- **A repeating prompt is asked once, for its newest slot.** If its older slot is still waiting when the next one comes, the older one is dropped. What applications submit never is.
+- **The month's figure is higher than in *What it costs*,** because it is what the kernel will count: for each window 8 minutes for the start, 6 for loading, and the work. With the loading left out the planner gives this ADR's figures.
+- **A failed window rests the models for an hour, and a second one in a row holds them** until `farcast ai release`. ADR 0012 counted two crash loops in an hour and had a `retry` command. There is none: one command lets windows open again, whoever held them. A model that answers with nothing usable counts as failed too.
+- **What cannot see the meter does not spend, taken further:** a kernel that is told to stop nothing, or that says it cannot see everything, opens no window either, and a level nobody knows is read as the limit reached.
+- **The storage scope is named `system-allthing`** and owns the prefix `system/allthing/`, because a scope's name holds no slash. The keyholder takes a closed set of system identities, of which this is the only one.
+- **What the gateway may reach is a list:** DNS, the keyholder, and any private address on port 443. That last rule is for the API server, whose address is not known when the policy is rendered, so it is wider than the one thing it is for. That the API server answers under it is still to be confirmed on a live cluster; if it does not, the gateway cannot read the kernel's status and opens no window. Nothing on the Internet is on the list, and neither is FatLine, so there is no way out to a public model whatever the gateway is told to do.
+- **The kernel publishes what the hours to come will add,** and the gateway does not work it out. The rate of what runs is modelled, and a confirmed bill says how far the model is off, so `standing_usd_per_hour` holds that correction and the cluster fee. Before the first bill nothing corrects it. If the prices are a third too low, windows opened by then may have spent what the end of the period needed, and no check before a window can see that.
+- **The check before a window compares the most it may cost,** with every task in it using its budget, and not the estimate as decision 7 says. A window is also given that long, so an answer that takes longer than guessed is still paid for and finished.
+- **A window is written down before it opens.** One that was open when the gateway stopped counts as failed, so a model that takes the gateway down with it is not started for ever.
+- **One new code for applications, `unavailable`,** which the SDK reads as "ask again later": the gateway is up and has no room, or storage does not answer. The frozen contract allows additions.
+- **Limits that were left open:** 50 tasks of the operator's, 1000 waiting pieces for each task, 2 MiB for an answer, one piece of work at a time, 32 connections for each caller.
+- **An operator's newest answer stays until the next one,** so that a monthly review can still be read after a week.
+
 ### Left open
 
-1. **The time zone.** "Every day at 07:00" needs one, and no instance records any today. Proposed: `farcast ai deploy` asks, offering the machine's own. Costs stay in UTC.
+1. **The time zone.** *(Settled in 6.1: each task has its own.)* "Every day at 07:00" needs one, and no instance records any today. Proposed: `farcast ai deploy` asks, offering the machine's own. Costs stay in UTC.
 2. **FatLine.** ADR 0012 planned a separate listener on `:3129` for AllThing. Since then FatLine tells callers apart by credential, so AllThing may need only its own entry in the ordinary policy. To be settled in 6.2.
 3. **The GPU Pod's network.** GKE documents that Pods under a NetworkPolicy need to reach its metadata server. ADR 0012's inference Pod has an empty list. A live test decides. If it must be opened, the Pod runs as an account with no rights.
 4. **First guesses:** the 5 % kept back, the two-hour longest window, the five minutes of work a slot, and the snapshot test's 10 % and one third.

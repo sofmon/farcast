@@ -512,7 +512,7 @@ func TestM3b13Fix2BackstopsReadTheRecordOnDisk(t *testing.T) {
 	})
 }
 
-// K-1 for kernel deploy and storage deploy, whose question comes before the
+// K-1 for kernel deploy, storage deploy and ai deploy, whose question comes before the
 // registry's ensure: each, in a terminal, reads its plan as the reader,
 // prints it and asks; while it waits, a release in another process deletes
 // the registry, saves the cloud_deleted mark and stops (simulated: the
@@ -520,7 +520,7 @@ func TestM3b13Fix2BackstopsReadTheRecordOnDisk(t *testing.T) {
 // Answered yes, each opens its writer and is then refused at the ensure,
 // its error starting with releasingRefused's words, kind internal, exit 1,
 // with the registry never ensured and no image pushed or built; kernel
-// deploy applied nothing; storage deploy's refusal goes on to name what it
+// deploy and ai deploy applied nothing; storage deploy's refusal goes on to name what it
 // applied before (the keyholder's ServiceAccount). The record stays at
 // deleting, marked, and the finish, which opens no provider, removes the
 // instance with the registry deleted once and never ensured.
@@ -546,6 +546,13 @@ func TestM3b13Fix2DeploysAnsweredAfterAStoppedReleaseEnsureNothing(t *testing.T)
 		}},
 		{"storage deploy", func(t *testing.T, hook func(config.Dir, *fakeProvider)) deployRun {
 			r := newStorageRig(t, nil)
+			env, _, errb := testEnvBoth(r.dir, output.ModeHuman)
+			env.In = m3b8cAnswering("y\ny\ny\n", func() { hook(r.dir, r.fp) })
+			err := r.cmd(t).Run(t.Context(), env, []string{writeName})
+			return deployRun{dir: r.dir, fp: r.fp, fb: r.fb, err: err, stderr: errb.String(), applied: len(r.fc.applied)}
+		}},
+		{"ai deploy", func(t *testing.T, hook func(config.Dir, *fakeProvider)) deployRun {
+			r := newAIRig(t, nil)
 			env, _, errb := testEnvBoth(r.dir, output.ModeHuman)
 			env.In = m3b8cAnswering("y\ny\ny\n", func() { hook(r.dir, r.fp) })
 			err := r.cmd(t).Run(t.Context(), env, []string{writeName})
@@ -586,8 +593,8 @@ func TestM3b13Fix2DeploysAnsweredAfterAStoppedReleaseEnsureNothing(t *testing.T)
 				t.Errorf("%s ensured the registry %d times, pushed %d images and built %d; want none",
 					row.name, len(run.fp.ensured), len(run.fb.embedded), len(run.fb.built))
 			}
-			if row.name == "kernel deploy" && run.applied != 0 {
-				t.Errorf("kernel deploy applied %d streams; want none", run.applied)
+			if row.name != "storage deploy" && run.applied != 0 {
+				t.Errorf("%s applied %d streams; want none", row.name, run.applied)
 			}
 			if meta, err := run.dir.LoadInstanceMetadata(writeName); err != nil || meta.Status != config.InstanceDeleting || !meta.CloudDeleted {
 				t.Error("the record is not at deleting, marked cloud_deleted, after the refusal")

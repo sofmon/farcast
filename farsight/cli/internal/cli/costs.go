@@ -130,8 +130,10 @@ func (c *costsCommand) Run(ctx context.Context, env *Env, args []string) error {
 		Period: meta.CostLimit.Period, PeriodStart: start, PeriodEnd: end,
 		Expected: accrual.Expected, Confirmed: accrual.Confirmed, Total: accrual.Total,
 		HasConfirmation: accrual.HasConfirmation, ConfirmedThrough: accrual.ConfirmedThrough,
-		Calibration:   accrual.Calibration,
-		Assessment:    cost.Assess(accrual.Total, limit, cp.Observed.RateHourlyUSD, now, end),
+		Calibration: accrual.Calibration,
+		// Projected as the kernel projects it: a GPU window that is open now
+		// closes in minutes or hours, and its rate is not the month's.
+		Assessment:    cost.Assess(accrual.Total, limit, cp.Observed.RateHourlyUSD-cp.Observed.Windows, now, end),
 		Observed:      cp.Observed,
 		ObservedAgo:   since(cp.Observed.At),
 		RecordedLimit: meta.CostLimit.Amount,
@@ -275,8 +277,8 @@ type costsResult struct {
 	// record of its stops: there, no stops listed is not "none were made".
 	RecordsStops bool `json:"records_stops"`
 	// Stops are the applications the kernel scaled to zero, as it last
-	// recorded them, each with its reason — today always "cost_guard", the
-	// only reason the kernel has. A record ends when the kernel next sees the
+	// recorded them, each with its reason: "cost_guard", or "longest_window"
+	// for a GPU window that outlived its bound. A record ends when the kernel next sees the
 	// workload running again or gone, so one brought back since the
 	// checkpoint can still be listed.
 	Stops []kernel.Stop `json:"stops,omitempty"`
@@ -331,6 +333,10 @@ func (r costsResult) Human(w io.Writer) error {
 	}
 	fprintln(w)
 
+	if r.Observed.Windows > 0 {
+		fprintf(w, "             %s %.4f of it is an open GPU window, which the projection leaves out\n", cur, r.Observed.Windows)
+	}
+
 	if a.ProjectedOver {
 		fprintf(w, "\nOn course to reach the limit on %s, at %s %.2f for the period.\n",
 			a.ProjectedAt.Format("2006-01-02 15:04"), cur, a.Projected)
@@ -376,6 +382,10 @@ func (r costsResult) Human(w io.Writer) error {
 	}
 	fprintf(w, "'confirmed' is what catches them.\n")
 
+	if r.Observed.UnknownGPUs > 0 {
+		fprintf(w, "\n%s of a kind the kernel has no price for, billed as the dearest machine it knows.\n",
+			plural(r.Observed.UnknownGPUs, "GPU pod is", "GPU pods are"))
+	}
 	if r.Observed.Unclassified > 0 {
 		fprintf(w, "\n%s carry no tier label and are protected from a cost shutdown as a result.\n",
 			plural(r.Observed.Unclassified, "pod", "pods"))
@@ -405,14 +415,17 @@ func (r costsResult) writeStops(w io.Writer) {
 		return
 	}
 	// Only a record whose reason is the cost guard is listed as the cost
-	// guard's, as 'world' labels only those. The kernel writes no other
-	// reason today; one a later kernel writes is shown with its reason, not
-	// put under a heading that would misattribute it.
-	var guard, other []kernel.Stop
+	// guard's, as 'world' labels only those. A reason a later kernel writes is
+	// shown as it is written, not put under a heading that would misattribute
+	// it.
+	var guard, windows, other []kernel.Stop
 	for _, s := range r.Stops {
-		if s.Reason == kernel.StopReasonCostGuard {
+		switch s.Reason {
+		case kernel.StopReasonCostGuard:
 			guard = append(guard, s)
-		} else {
+		case kernel.StopReasonLongestWindow:
+			windows = append(windows, s)
+		default:
 			other = append(other, s)
 		}
 	}
@@ -423,6 +436,13 @@ func (r costsResult) writeStops(w io.Writer) {
 				kernel.AppKey(s.Namespace, s.Deployment), s.At.UTC().Format("2006-01-02 15:04"), cur, s.HourlyUSD)
 		}
 		fprintf(w, "The kernel never starts them again; bringing one back is yours to decide.\n")
+	}
+	if len(windows) > 0 {
+		fprintf(w, "\nGPU windows the kernel closed because they ran past the longest one you allow:\n")
+		for _, s := range windows {
+			fprintf(w, "  %-32s at %s\n", kernel.AppKey(s.Namespace, s.Deployment), s.At.UTC().Format("2006-01-02 15:04"))
+		}
+		fprintf(w, "AllThing closes its own windows, so this one did not: look at 'farcast ai status %s'.\n", r.Instance)
 	}
 	if len(other) > 0 {
 		fprintf(w, "\nStopped by the kernel for a reason this build does not know:\n")

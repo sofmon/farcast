@@ -49,7 +49,7 @@ A device that holds an mTLS leaf from the instance CA and, at most, a **keeper-c
 
 The split between `keeper` and `device` is what keeps [ADR 0008](0008-in-cluster-key-delivery.md)'s oracle where it was. A stolen phone that can read storage must not be able to re-seed a sealed instance; a stolen keeper that can re-seed must not be able to read what it re-seeds. Least privilege per principal was finding 4's rule for keepers, and this extends it to the data path rather than letting one leaf accumulate both.
 
-*(2026-12-22, not built: [ADR 0025](0025-allthing-depths-and-scheduled-windows.md) decision 10 adds a fifth leaf to this table, `farcast://<i>/system/allthing`, which reads and writes the scope `system/allthing` and nothing else. A `device` leaf is refused in that scope, so "every scope" above gets one exception.)*
+*(2026-12-23, built, not walked: [ADR 0025](0025-allthing-depths-and-scheduled-windows.md) decision 10 adds a fifth leaf to this table, `farcast://<i>/system/allthing`, which reads and writes the scope `system-allthing`, whose prefix is `system/allthing/`, and nothing else. A `device` leaf is refused in that scope, so "every scope" above has one exception.)*
 
 A `device` leaf may write under `secrets/`. The keyholder refuses application writes there today because it cannot tell who is asking ([ADR 0017](0017-application-secrets.md) decision 3); once it can, `farcast secret set` from a thin device is the same act as from the laptop, and the refusal narrows to exactly the callers it was aimed at.
 

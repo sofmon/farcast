@@ -65,7 +65,7 @@ type m3b9bRun struct {
 	opens []m3b9aOpen
 }
 
-// m3b9bDeployer is one of the four commands that deploy one of FarCast's
+// m3b9bDeployer is one of the five commands that deploy one of FarCast's
 // own components, on a record that names no registry: rig builds its
 // fixture, and the run it returns runs it on that fixture as often as a
 // test asks, with the flags given and stdin in (no terminal when nil), its
@@ -149,12 +149,35 @@ func m3b9bDeployers(t *testing.T) []m3b9bDeployer {
 				return m3b9bRun{stdout: out.String(), stderr: errb.String(), err: err, fp: r.fp, fb: r.fb, fc: r.fc, writers: r.writers, meta: meta, opens: log.got()}
 			}
 		}}
+	ai := m3b9bDeployer{name: "ai deploy", components: []components.Component{components.AllThing},
+		rig: func(t *testing.T, configure func(*fatlineDeployer)) func(*testing.T, io.Reader, output.Mode, ...string) m3b9bRun {
+			r := newAIRig(t, nil)
+			m3b8t1gNoRegistry(t, r.dir, writeName)
+			r.fp.registry = m3b9bMadeAs(writeName)
+			return func(t *testing.T, in io.Reader, mode output.Mode, flags ...string) m3b9bRun {
+				t.Helper()
+				env, out, errb := testEnvBoth(r.dir, mode)
+				if in != nil {
+					env.In = in
+				}
+				log := &m3b9aOpens{}
+				c := r.cmd(t, flags...)
+				if configure != nil {
+					configure(&c.deployer)
+				}
+				c.deployer.openProvider = log.wrap(c.deployer.openProvider)
+				err := c.Run(t.Context(), env, []string{writeName})
+				meta, _ := r.dir.LoadInstanceMetadata(writeName)
+				return m3b9bRun{stdout: out.String(), stderr: errb.String(), err: err, fp: r.fp, fb: r.fb, fc: r.fc, writers: r.writers, meta: meta, opens: log.got()}
+			}
+		}}
 	return []m3b9bDeployer{
 		deploy("connect, a first deploy", newConnectRig),
 		deploy("connect, a resume", newConnectRig, resumed, withMaterial),
 		deploy("redeploy", newRedeployRig),
 		kernel,
 		storage,
+		ai,
 	}
 }
 
@@ -185,8 +208,8 @@ func m3b9bPlan(t *testing.T, name string, run func(*testing.T, io.Reader, output
 // it decides, named under that location and name, each digest-shaped and
 // bound into the digest; the plan's notice says the registry is created,
 // and the images pushed to it, after the yes; and nothing is looked up,
-// ensured or written, the writer never opened. Kernel deploy's and storage
-// deploy's plans render their workloads over the planned image.
+// ensured or written, the writer never opened. Kernel deploy's, storage
+// deploy's and ai deploy's plans render their workloads over the planned image.
 func TestM3b9bAPlanOfARecordWithNoRegistryCreatesIt(t *testing.T) {
 	for _, d := range m3b9bDeployers(t) {
 		t.Run(d.name, func(t *testing.T) {
@@ -280,8 +303,8 @@ func m3b9bImagesUnder(t *testing.T, what string, run m3b9bRun, prefix string) {
 
 // Decision 3 (and the review's N1): the plan made with a registry to be
 // created is carried out under the registry the ensure answers. Each of
-// the five deployers (connect's first deploy and resume, redeploy, kernel
-// deploy, storage deploy) is run as a release farcast, pushing the images
+// the six deployers (connect's first deploy and resume, redeploy, kernel
+// deploy, storage deploy, ai deploy) is run as a release farcast, pushing the images
 // it carries, under --confirm of its digest and under --yes; and as a
 // farcast built from source, building every image it deploys, under
 // --confirm of its digest. Each run ensures the registry once, after
@@ -290,8 +313,8 @@ func m3b9bImagesUnder(t *testing.T, what string, run m3b9bRun, prefix string) {
 // repository; a source build's run builds at least one, and pushes no
 // carried image), every image it tells the cluster to run, and the deploy
 // record and provenance it writes for each component it deploys
-// (deployRecordOf: FatLine's recorded digest, Shrike's, the kernel's and
-// the keyholder's image, and SystemImages' entry where there is one) are
+// (deployRecordOf: FatLine's recorded digest, Shrike's, the kernel's,
+// the keyholder's and AllThing's image, and SystemImages' entry where there is one) are
 // under that prefix: never the planned location and name, which is no
 // image reference. --confirm's recomputed plan has the digest --plan
 // printed. Since ADR 0024 M3b.11 the plan opens no provider for a registry
@@ -350,8 +373,8 @@ func TestM3b9bTheUnregisteredPlanIsCarriedOutUnderTheEnsuredRegistry(t *testing.
 }
 
 // Decision 3 with a named image (rule 1), which no run pushes: kernel
-// deploy --technocore-image and storage deploy --datasphered-image, on a
-// record that names no registry, under --confirm of the digest their
+// deploy --technocore-image, storage deploy --datasphered-image and ai
+// deploy --allthing-image, on a record that names no registry, under --confirm of the digest their
 // --plan printed with the same image and under --yes, each succeed, open
 // the plan's role source and then the writer's, with the consent the
 // command's writer opened with, ensure the registry once and record the
@@ -364,6 +387,7 @@ func TestM3b9bANamedImageOnAnUnregisteredRecordIsDeployedAsGivenAndTheRegistryEn
 	named := map[string]struct{ flag, image string }{
 		"kernel deploy":  {"--technocore-image", namedKernelImage},
 		"storage deploy": {"--datasphered-image", namedKeyholderImage},
+		"ai deploy":      {"--allthing-image", namedAllThingImage},
 	}
 	rows := 0
 	for _, d := range m3b9bDeployers(t) {
@@ -416,8 +440,8 @@ func TestM3b9bANamedImageOnAnUnregisteredRecordIsDeployedAsGivenAndTheRegistryEn
 			})
 		}
 	}
-	if rows != 4 {
-		t.Errorf("ran %d rows; want 4, kernel deploy's and storage deploy's, each under --confirm and --yes", rows)
+	if rows != 6 {
+		t.Errorf("ran %d rows; want 6, kernel deploy's, storage deploy's and ai deploy's, each under --confirm and --yes", rows)
 	}
 }
 
@@ -899,13 +923,13 @@ func TestM3b9bANeedForTheRegistryNamesWhatCreatesIt(t *testing.T) {
 
 // Decision 8: yesGetsPast, which names --yes beside a reader gate's
 // remedy, follows the writer's Google gate (googleWriterRefused): kernel
-// deploy's, storage deploy's, build's and run's runs as the writer get past
-// on the Google-made-key route and, since ADR 0024 M3b.11, the certificate
+// deploy's, storage deploy's, ai deploy's, build's and run's runs as the
+// writer get past on the Google-made-key route and, since ADR 0024 M3b.11, the certificate
 // route, and on no other.
 func TestM3b9bYesGetsPastOnThePlansRoutesAlone(t *testing.T) {
 	for _, route := range []config.Route{config.RouteGoogleMadeKey, config.RouteCertificate, config.RouteUploadedKey, config.RouteNone} {
 		_, meta := m3b9aRecord(t, route)
-		for _, command := range []string{"kernel deploy", "storage deploy", "build", "run"} {
+		for _, command := range []string{"kernel deploy", "storage deploy", "ai deploy", "build", "run"} {
 			if got, want := yesGetsPast(command, meta), route == config.RouteGoogleMadeKey || route == config.RouteCertificate; got != want {
 				t.Errorf("yesGetsPast(%q) with the writer on %s = %t; want %t", command, route, got, want)
 			}
@@ -949,6 +973,10 @@ func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
 			"after the bucket, the keyring, the keyholder's ServiceAccount and any bucket grant, before anything is pushed",
 			"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened",
 		}},
+		{"ai deploy", &aiDeployCommand{}, []string{
+			"the registry is created only once the deploy is confirmed, in every run, before anything is pushed",
+			"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened",
+		}},
 		{"build", &buildCommand{}, []string{"Unless the writer is on the Google-made-key or the certificate route, every run but --plan and --confirm is refused before anything is opened"}},
 		{"run", &runCommand{}, []string{"Unless the writer is on the Google-made-key or the certificate route, every run but --plan is refused before anything is opened or fetched"}},
 	} {
@@ -967,8 +995,8 @@ func TestM3b9bTheUsageSaysTheRegistryIsCreatedAfterConsent(t *testing.T) {
 	}
 }
 
-// Decision 3, since ADR 0024 M3b.11 (E6): kernel deploy's and storage
-// deploy's plans on the certificate route, on a record that names no
+// Decision 3, since ADR 0024 M3b.11 (E6): kernel deploy's, storage
+// deploy's and ai deploy's plans on the certificate route, on a record that names no
 // registry, plan the registry's creation, as on the Google-made-key route:
 // --plan prints the plan, and --confirm of another digest is refused at the
 // comparison, plan_changed, each having read the cluster as the reader,
@@ -978,6 +1006,7 @@ func TestM3b9bTheCertificateRoutePlansKernelAndStorageDeploysUnregistered(t *tes
 	for _, tc := range []struct{ name, shape string }{
 		{"kernel deploy", "the carried image"},
 		{"storage deploy", "the recorded bucket"},
+		{"ai deploy", "a first deploy"},
 	} {
 		row := planCommandNamed(t, tc.name, tc.shape)
 		t.Run(row.String(), func(t *testing.T) {

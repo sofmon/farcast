@@ -990,7 +990,7 @@ func runDeployNoticesAreFacts(t *testing.T) {
 	for _, mode := range []output.Mode{output.ModeJSON, output.ModeHuman} {
 		doc, text := runDeployPlan(t, dir, row, mode)
 		if mode == output.ModeJSON {
-			if got := noticesOf(decodedBound(t, doc)); !slices.Contains(got, notice) || !slices.Contains(got, msgRunHandOver) {
+			if got := noticesOf(decodedBound(t, doc)); !slices.Contains(got, notice) || !slices.Contains(got, msgScopeHandOver) {
 				t.Errorf("the deploy plan's notices are %q; want %q and the hand-over's among them", got, notice)
 			}
 		} else if want := strings.Join(noticeLines(noticeFact(notice)), "\n") + "\n"; !strings.Contains(text, want) {

@@ -161,6 +161,7 @@ func TestTunnelAdmitsOnlyOperatorAndKeepers(t *testing.T) {
 	refused := map[string]tls.Certificate{
 		"an application":                 clientCert(t, ca, identity.AppURI("inst", "shop", "api")),
 		"a device":                       clientCert(t, ca, identity.DeviceURI("inst", "tablet")),
+		"AllThing":                       clientCert(t, ca, identity.SystemURI("inst", identity.AllThing)),
 		"an unknown role":                clientCert(t, ca, "farcast://inst/intruder"),
 		"another instance's operator":    clientCert(t, ca, identity.OperatorURI("other")),
 		"an unnamed keeper":              clientCert(t, ca, "farcast://inst/keeper/"),

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/allthing/control"
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/keyholder"
@@ -392,6 +394,32 @@ func TestTheDeployedRoutesReachTheMonitor(t *testing.T) {
 	_, _ = fetchNetwork(context.Background(), d)
 	if d.route != fldeploy.ShrikeStreamRoute {
 		t.Errorf("the reader asks for route %q, the deploy publishes %q", d.route, fldeploy.ShrikeStreamRoute)
+	}
+}
+
+// AllThing's route is in what connect and redeploy render, by the name its
+// client asks for and at the Service its workload creates, or 'farcast ai' is
+// dead in a cluster while its own tests still pass.
+func TestTheDeployedRoutesReachAllThing(t *testing.T) {
+	m, err := identity.Mint("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := renderWorkload("reg/fatline@sha256:aa", "reg/shrike@sha256:bb", fldeploy.Carrier(""),
+		config.MTLSMaterial{CACertPEM: m.CACertPEM, ServerCertPEM: m.ServerCertPEM, ServerKeyPEM: m.ServerKeyPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "--stream-route=allthing=allthing.farcast-system.svc.cluster.local:9443\n"
+	if !strings.Contains(string(out), want) {
+		t.Errorf("the workload does not carry %q", want)
+	}
+	if got := fmt.Sprintf("--stream-route=%s=%s.%s.svc.cluster.local:%d\n", control.StreamRoute, aldeploy.Name, aldeploy.DefaultNamespace, aldeploy.ControlPort); got != want {
+		t.Errorf("the client and the gateway's workload make it %q, want %q", got, want)
+	}
+	// A route here is not one a keeper may open.
+	if strings.Contains(string(out), "--keeper-route="+control.StreamRoute) {
+		t.Error("a keeper may open AllThing's route")
 	}
 }
 

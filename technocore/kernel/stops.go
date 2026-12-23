@@ -27,11 +27,18 @@ func SplitAppKey(key string) (namespace, app string, qualified bool) {
 	return ns, name, true
 }
 
-// StopReasonCostGuard is why the kernel stops a workload: to contain cost. It
-// is the only reason it has, and the only thing it ever scales to.
-const StopReasonCostGuard = "cost_guard"
+// Why the kernel stops a workload. Whatever the reason, the only thing it ever
+// scales to is zero.
+const (
+	// StopReasonCostGuard is the cost limit, reached.
+	StopReasonCostGuard = "cost_guard"
+	// StopReasonLongestWindow is one of AllThing's GPU workloads that stood
+	// above zero for longer than the operator accepted (StopOverdue). It says
+	// nothing about the limit, and an application is never stopped for it.
+	StopReasonLongestWindow = "longest_window"
+)
 
-// Stop is one workload the kernel scaled to zero to contain cost.
+// Stop is one workload the kernel scaled to zero.
 //
 // It is kept in the checkpoint so a restarted kernel — and every report read
 // from that checkpoint — can still say why an application is stopped. It is
@@ -41,6 +48,10 @@ const StopReasonCostGuard = "cost_guard"
 // Until then it is a record of what the kernel did, not a claim about now: a
 // reader labels an application stopped by the cost guard only while it is
 // still at zero.
+//
+// It blocks nothing. AllThing's next window opens whatever is recorded here
+// (ADR 0025 decision 7), because a record that clears only when the workload
+// runs again would otherwise keep it from ever running again.
 type Stop struct {
 	Namespace  string    `json:"namespace"`
 	Deployment string    `json:"deployment"`
@@ -101,8 +112,8 @@ func floorLevers(rep Report) []string {
 
 // recordStop remembers a workload the kernel has just stopped, replacing any
 // older record for the same workload.
-func (r *Reconciler) recordStop(t Target, now time.Time) {
-	s := Stop{Namespace: t.Namespace, Deployment: t.Name, At: now, Reason: StopReasonCostGuard, HourlyUSD: t.HourlyUSD}
+func (r *Reconciler) recordStop(t Target, reason string, now time.Time) {
+	s := Stop{Namespace: t.Namespace, Deployment: t.Name, At: now, Reason: reason, HourlyUSD: t.HourlyUSD}
 	r.Stops = slices.DeleteFunc(r.Stops, func(old Stop) bool {
 		return old.Namespace == s.Namespace && old.Deployment == s.Deployment
 	})

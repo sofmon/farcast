@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -483,6 +484,65 @@ func vectorRunMaterial(t *testing.T, dir config.Dir) {
 	}
 }
 
+// vectorAIDeploy is ai deploy for its vectors: its reader the vectors'
+// cluster, with no key pin yet, and its pin's writer and its keyholder
+// refused.
+func vectorAIDeploy(t *testing.T, flags ...string) Command {
+	c := withFlags(t, &aiDeployCommand{}, flags...)
+	vectorDeployer(&c.deployer)
+	c.newPlanReader = vectorPinReader
+	c.newPinStore = vectorNoPinWriter
+	c.newKeyholder = vectorNoKeyholder
+	return c
+}
+
+// vectorPinnedCluster is the vectors' cluster with a key pin.
+type vectorPinnedCluster struct {
+	vectorCluster
+	pin string
+}
+
+func (c vectorPinnedCluster) ConfigMapData(context.Context, string, string) (map[string]string, string, bool, error) {
+	return map[string]string{dsdeploy.PinKey: c.pin}, "1", true, nil
+}
+
+// vectorAIDeployAgain is ai deploy over a finished one: the pin its reader
+// finds requires every key of this machine's keyring.
+func vectorAIDeployAgain(t *testing.T, flags ...string) Command {
+	c := vectorAIDeploy(t, flags...).(*aiDeployCommand)
+	c.newPlanReader = func(r clusterRef) (pinPlanReader, error) {
+		cl, err := vectorReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return vectorPinnedCluster{cl, pinFor(liveKeyring(t, r.Dir, "atlas")).Marshal()}, nil
+	}
+	return c
+}
+
+// vectorAIDeployed is the atlas record with AllThing deployed.
+func vectorAIDeployed(m *config.InstanceMetadata) {
+	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	image := vecRegistry + "/system/allthing" + digestOf("9")
+	m.AI = &config.AI{Deployed: true, Applied: true, Image: image, LeafExpires: at.AddDate(0, 0, 90), RecordedAt: at}
+	m.SystemImages["allthing"] = config.SystemImage{Image: image, Origin: config.OriginEmbedded, Go: "go1.27.4", Farcast: vectorStamp.Version}
+}
+
+// vectorAIScope adds AllThing's storage scope to the vectors' keyring. Its key
+// is drawn, and no plan states it.
+func vectorAIScope(t *testing.T, dir config.Dir) {
+	t.Helper()
+	scope, err := datasphere.NewSystemScope(datasphere.AllThing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := liveKeyring(t, dir, "atlas").AddScope(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveKeyring(t, dir, "atlas", keys)
+}
+
 // vectorRegistryNamed is the atlas record with its registry's repository and
 // location recorded beside its prefix, as the ensure records them: build's
 // and run's plans refuse a record without them (design §33, A33-15).
@@ -654,6 +714,21 @@ func planVectors() []planVector {
 		}, []string{"atlas"}, []string{"--grant-bucket"}, func(t *testing.T, dir config.Dir) {
 			vectorMaterial(t, dir)
 			vectorReaderKey(t, dir)
+		}, false},
+		// ai deploy's first: the gateway's cost and image, AllThing's storage
+		// scope and its key, the pin that requires them, the two leaves, and
+		// every document of its workload.
+		{"ai_deploy", nil, vectorAIDeploy, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			vectorRunMaterial(t, dir)
+			vectorKey(t, dir)
+		}, false},
+		// ai deploy over AllThing as it runs, its scope held already and
+		// required by the pin: no scope, no key and no pin, the notice that a
+		// replica without the scope is handed it, and the gateway's restart.
+		{"ai_deploy_again", vectorAIDeployed, vectorAIDeployAgain, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			vectorRunMaterial(t, dir)
+			vectorKey(t, dir)
+			vectorAIScope(t, dir)
 		}, false},
 		// storage key pin: the pin this keyring implies, created.
 		{"storage_key_pin", nil, func(t *testing.T, flags ...string) Command {

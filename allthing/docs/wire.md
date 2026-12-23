@@ -2,7 +2,7 @@
 
 How an application talks to AllThing. This is the normative text: every SDK is written against it, and not against another SDK. The [fixtures](wire-fixtures.json) are part of it.
 
-**Frozen since phase 6.0 (2026-12-22),** before any application used it. From here on, things may be added and nothing may be renamed, removed or given another meaning. An application built today must still understand a gateway built years later. The gateway that speaks this is not built yet ([roadmap](../README.md#roadmap)).
+**Frozen since phase 6.0 (2026-12-22),** before any application used it. From here on, things may be added and nothing may be renamed, removed or given another meaning. An application built today must still understand a gateway built years later. The gateway that speaks this is built since phase 6.1, and has no model to ask yet ([roadmap](../README.md#roadmap)).
 
 What the words mean, and why, is in [the specification](../README.md). This page is only about bytes.
 
@@ -28,7 +28,7 @@ If `FARCAST_AI_ENDPOINT` is missing, the application has no AI (`ErrNotImplement
 - `<task>` is the task's name in the manifest: a DNS label.
 - `<id>` is what submitting returned: 1 to 64 letters, digits, `-` and `_`. It means nothing else.
 - An application sees its own work only. Another's `<id>` is answered like one that never existed.
-- **Work is accepted whenever storage is unsealed,** also while models are held. Its result is then `pending`, and never `held`. Work that waits does not expire.
+- **Work is accepted whenever storage is unsealed,** also while models are held, until 1000 pieces of the task wait. After that a submission is `unavailable` until some are answered or cancelled. The result of waiting work is `pending`, and never `held`. It does not expire.
 - The gateway answers within 15 seconds: a chat with the status line, and every other call in full. A client gives up after 30.
 
 ### What a request may do, in headers
@@ -74,6 +74,7 @@ A refusal has the header `X-Farcast-Code`. **The code decides, and the HTTP stat
 | `bad-request` | 400 | `ErrAIBadRequest` | any | malformed, and will be refused every time |
 | `unsupported` | 404 | `ErrNotImplemented` | any | this gateway has no such call. A newer application is talking to an older instance |
 | `upstream` | 502 | `ErrAIUnavailable` | chat | the model broke off or answered nonsense |
+| `unavailable` | 503 | `ErrAIUnavailable` | chat, submit, result, cancel | the gateway or the task has no room now, the body did not arrive in time, or something the gateway needs did not answer, storage above all. It says nothing about the work: a submission may have been accepted. *(Added in 6.1.)* |
 
 **Every other code, and a missing one, is `ErrAIUnavailable`.** So is an answer that cannot be read, and a connection that breaks. It must never be read as "not implemented" or as `refused`: an application would stop asking for good. A client is ready for any code from any call, whatever the table says.
 

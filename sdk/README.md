@@ -10,7 +10,7 @@ The Go SDK is the reference implementation; the Node.js and Python SDKs mirror i
 
 | SDK | Spec | Implementation |
 |---|---|---|
-| **[go/](go/README.md)** | ✅ Complete | 🟡 Logging, config, storage and secrets implemented; `Net()` and `AI()` stubs |
+| **[go/](go/README.md)** | ✅ Complete | 🟡 Logging, config, storage, secrets and AI implemented; `Net()` a stub. No instance gives an application AI yet |
 | **node/** | 🔲 Not started | 🔲 Not started |
 | **python/** | 🔲 Not started | 🔲 Not started |
 

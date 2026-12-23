@@ -29,11 +29,12 @@ func TestWireCodesMatchTheSDK(t *testing.T) {
 	ours := constants(t, "wire.go", `Code([A-Za-z]+)`)
 	theirs := constants(t, sdk+"aiwire.go", `AICode([A-Za-z]+)`)
 
-	// The one code the SDK has no word for, by design.
-	if ours["Upstream"] != CodeUpstream {
-		t.Fatalf("Upstream parsed as %q from our own source", ours["Upstream"])
+	// The two codes the SDK has no word for, by design.
+	if ours["Upstream"] != CodeUpstream || ours["Unavailable"] != CodeUnavailable {
+		t.Fatalf("parsed as %q and %q from our own source", ours["Upstream"], ours["Unavailable"])
 	}
 	delete(ours, "Upstream")
+	delete(ours, "Unavailable")
 
 	if !maps.Equal(ours, theirs) {
 		t.Errorf("the codes differ:\nhere    %v\nthe SDK %v", ours, theirs)
@@ -74,6 +75,7 @@ func TestTheDocumentListsEveryCode(t *testing.T) {
 		sentinels[codes[m[1]]] = m[2]
 	}
 	sentinels[CodeUpstream] = "ErrAIUnavailable"
+	sentinels[CodeUnavailable] = "ErrAIUnavailable"
 
 	listed := map[string]bool{}
 	for _, row := range rows {

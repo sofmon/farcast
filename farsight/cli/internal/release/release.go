@@ -1,4 +1,4 @@
-// Package release is farcast-release: it builds FarCast's four components with
+// Package release is farcast-release: it builds FarCast's five components with
 // exactly go.mod's toolchain Go, writes their layers and the digests a released
 // farcast carries, builds farcast with them embedded, and writes SHA256SUMS
 // (ADR 0023 decision 4). It also writes THIRD_PARTY_NOTICES and the committed
@@ -65,8 +65,8 @@ const (
 const usage = `usage: GOTOOLCHAIN=<pin> go run ./farsight/cli/cmd/farcast-release <subcommand> [flags]
 
 subcommands:
-  build      build the four components, their layers and digest table, and farcast with them embedded
-  layers     build the four components, their layers and digest table only
+  build      build the five components, their layers and digest table, and farcast with them embedded
+  layers     build the five components, their layers and digest table only
   notices    write THIRD_PARTY_NOTICES
   base       fetch the pinned base image's three documents into farsight/cli/internal/image/base/ (network)
   execsites  list what FarCast's shipped binaries can start (the exec gate)

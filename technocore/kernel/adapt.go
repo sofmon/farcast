@@ -148,7 +148,7 @@ func (r *Reconciler) holdReason(t Target, rep Report, a Adaptation, now time.Tim
 	// past it — the cost pillar applied to the one code path in TechnoCore
 	// that can make an instance cost MORE.
 	if delta := a.MonthlyDeltaUSD(); delta > 0 {
-		hourly := rep.RateHourlyUSD + hourlyDelta(a)
+		hourly := rep.RateStandingUSD + hourlyDelta(a)
 		_, periodEnd := r.Ledger.Period()
 		after := cost.Assess(rep.Accrual.Total, r.Limit, hourly, now, periodEnd)
 		if after.ProjectedOver || after.Level.Acts() {

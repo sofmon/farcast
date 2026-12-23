@@ -201,7 +201,7 @@ func TestM3b8bUsageSaysWhenTheWriterOpens(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		cmd  Command
-	}{{"kernel deploy", &kernelDeployCommand{}}, {"storage deploy", &storageDeployCommand{}}} {
+	}{{"kernel deploy", &kernelDeployCommand{}}, {"storage deploy", &storageDeployCommand{}}, {"ai deploy", &aiDeployCommand{}}} {
 		usage := strings.Join(strings.Fields(c.cmd.Usage()), " ")
 		for _, want := range []string{
 			"before it asks anything with a reader route, and after the yes on an instance with none (install's record)",

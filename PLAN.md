@@ -393,7 +393,7 @@ Two things it does not do were already stated rather than implied — the deskto
 
 *Sequenced after Phase 7 ([ADR 0021](docs/adr/0021-farsight-native-client.md) decision 9, 2026-11-11). Since 2026-12-22, by the operator's choice, the steps that need nothing from FarSight may be built beside it. Only the chat endpoint on the FarSight server and its tile (7.3) wait for it.*
 
-**Status: 6.0 is built (2026-12-22), offline. No gateway, no GPU, nothing deployed.**
+**Status: 6.0 (2026-12-22) and 6.1 (2026-12-23) are built, offline. No model, no GPU, nothing deployed, nothing spent.**
 
 ### 6.0 The contract
 - An application states a depth (casual, focused, deep), a schedule, and whether content may leave the instance; never a model
@@ -403,8 +403,9 @@ Two things it does not do were already stated rather than implied — the deskto
 ### 6.1 The gateway that refuses, and the kernel's half
 - TechnoCore: GPU price, a charge for each start, the `elective` tier, the status document, the projection, the longest window
 - The planner over fakes, tested on simulated months; AllThing's storage identity
-- CLI: `farcast ai deploy | status | task`
+- CLI: `farcast ai deploy | status | task | hold | release`
 - No GPU
+- Built 2026-12-23, over fakes and simulated time, and not walked. The catalog is empty, so a deployed gateway refuses every question and every task. What differs from the ADRs is in [ADR 0025, *As built*](docs/adr/0025-allthing-depths-and-scheduled-windows.md#as-built). Deploying it costs about $4 a month and has not been done
 
 ### 6.2 The first window
 - Casual and focused models on one L4, from an operator task, then `farcast chat`

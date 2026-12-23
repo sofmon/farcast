@@ -430,8 +430,9 @@ func (*keyRotateCommand) Usage() string {
 Usage: farcast storage key rotate <instance> [-y] [--plan | --confirm <digest>]
 
 Add a new key-encryption key to the instance's own key space AND to every
-application's scope, and make each the one that wraps new writes. Every
-existing key stays in the keyring, so every stored object stays readable.
+scope, each application's and AllThing's, and make each the one that wraps new
+writes. Every existing key stays in the keyring, so every stored object stays
+readable.
 
 A serving keyholder is handed the new keys in two steps. Every serving
 replica first holds them with the old ones still in use; only once each has
@@ -1561,7 +1562,7 @@ type rotationUnfinished string
 func (r rotationUnfinished) Error() string { return string(r) }
 
 // keepersToReenrol names every keeper device that has not been revoked — each one
-// holding a bundle a rotation or a new application has just made stale.
+// holding a bundle a rotation or a new scope has just made stale.
 func keepersToReenrol(meta *config.InstanceMetadata) []string {
 	var out []string
 	for _, k := range meta.Keepers {

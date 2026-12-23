@@ -82,6 +82,8 @@ func (o *m3b11bOpener) wire(t *testing.T, cmd Command) {
 			o.add("grants", src)
 			return grants(ctx, env, meta, src)
 		}
+	case *aiDeployCommand:
+		c.deployer.openProvider = o.provider(c.deployer.openProvider)
 	case *buildCommand:
 		c.openProvider = o.provider(c.openProvider)
 	case *runCommand:
@@ -218,6 +220,7 @@ func m3b11bPlanCases() []m3b11bPlanCase {
 		{"2 redeploy's registry lookups", named("redeploy", "the carried images"), []string{"--plan"}, m3b11bLookedUp},
 		{"3 kernel deploy's registry lookups", named("kernel deploy", "the carried image"), []string{"--plan"}, m3b11bLookedUp},
 		{"4 storage deploy's registry lookups", named("storage deploy", "the recorded bucket"), []string{"--plan"}, m3b11bLookedUp},
+		{"4 ai deploy's registry lookups", named("ai deploy", "a first deploy"), []string{"--plan"}, m3b11bLookedUp},
 		{"5 build's push-grant policy", named("build", "a named builder"), []string{"--plan"}, func(t *testing.T, what string, run m3b11bPlanRun) {
 			plan(t, what, run)
 			m3b11bReadThePolicy(t, what, run)

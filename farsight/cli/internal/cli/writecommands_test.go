@@ -143,10 +143,11 @@ type writeCommand struct {
 	prepare func(t *testing.T, dir config.Dir)
 }
 
-// writeCommands is the thirteen commands that write to an instance's
+// writeCommands is the fourteen commands that write to an instance's
 // cluster: M2.8's git-credential set and rm are the twelfth and thirteenth
-// (design §33, A33-32), and ADR 0023 M2.9a removed M2.7's migrate (design
-// A37-1, A37-10). Every row but three carries --yes, the writer's consent
+// (design §33, A33-32), ADR 0023 M2.9a removed M2.7's migrate (design
+// A37-1, A37-10), and AllThing's 6.1 added ai deploy, whose keyholder is out
+// of reach here as run's is. Every row but three carries --yes, the writer's consent
 // (ADR 0024 M3b.8), since each asks before its writer opens and runWrite's
 // stdin is no terminal; git-credential's rows ask through their interactive
 // seam, as reader grant's does, since --yes is refused, and set's reads its
@@ -166,6 +167,7 @@ func writeCommands() []writeCommand {
 		{name: "kernel confirm", args: []string{writeName}, flags: []string{"--amount", "1", "--from", thisMonth(1), "--to", thisMonth(2), "--yes"},
 			cmd: func() Command { return &kernelConfirmCommand{} }},
 		{name: "storage deploy", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &storageDeployCommand{} }, prepare: writeMaterial},
+		{name: "ai deploy", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &aiDeployCommand{newKeyholder: noKeyholder} }, prepare: writeMaterial},
 		{name: "storage key pin", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &keyPinCommand{newKeyholder: noKeyholder} }},
 		{name: "storage key rotate", args: []string{writeName}, flags: []string{"--yes"}, cmd: func() Command { return &keyRotateCommand{newKeyholder: noKeyholder} }},
 		{name: "reader grant", args: []string{writeName}, cmd: func() Command {
@@ -401,6 +403,9 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 					if err := dir.SaveInstanceMetadata(writeName, meta); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if wc.prepare != nil {
+					wc.prepare(t, dir)
 				}
 				before := treeFiles(t, string(dir))
 				_, errb, err := runWrite(t, dir, wc)
@@ -1026,8 +1031,8 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 
 // confirmingPlans are the plan rows of the commands that apply, one per
 // state that confirms into a deploy: connect's first deploy and resume,
-// redeploy, build, kernel deploy and storage deploy (ADR 0023 M2.6b and
-// M2.6c); and run's fetch plan, whose --confirm applies the manifest read,
+// redeploy, build, kernel deploy, storage deploy (ADR 0023 M2.6b and
+// M2.6c) and ai deploy; and run's fetch plan, whose --confirm applies the manifest read,
 // and its deploy plan into a metered namespace (M2.6d, A28-11).
 func confirmingPlans(t *testing.T) []planCommand {
 	t.Helper()
@@ -1038,6 +1043,7 @@ func confirmingPlans(t *testing.T) []planCommand {
 		planCommandNamed(t, "build", "a named builder"),
 		planCommandNamed(t, "kernel deploy", "the carried image"),
 		planCommandNamed(t, "storage deploy", "the recorded bucket"),
+		planCommandNamed(t, "ai deploy", "a first deploy"),
 		planCommandNamed(t, "run", "the images named"),
 		runDeployRowNamed(t, "deploy into a metered namespace"),
 	}
@@ -1067,12 +1073,13 @@ func (p applyingPlan) String() string {
 	return p.row.String()
 }
 
-// applyingPlans is a plan of each of the ten commands that apply, and both
+// applyingPlans is a plan of each of the eleven commands that apply, and both
 // of run's (ADR 0023 M2.7): connect's first deploy, redeploy, build, kernel
-// deploy, kernel meter, kernel confirm, storage deploy, reader grant, run's
-// fetch and deploy plans into runTarget, and, since M2.8, git-credential set
-// of a credential the cluster lacks (design §33, A33-32). build's Job is
-// seeded finished, so its apply keeps that status and its wait ends at once.
+// deploy, kernel meter, kernel confirm, storage deploy, ai deploy of an
+// instance that runs AllThing, which mints nothing, reader grant, run's fetch
+// and deploy plans into runTarget, and, since M2.8, git-credential set of a
+// credential the cluster lacks (design §33, A33-32). build's Job is seeded
+// finished, so its apply keeps that status and its wait ends at once.
 func applyingPlans(t *testing.T) []applyingPlan {
 	t.Helper()
 	return []applyingPlan{
@@ -1085,6 +1092,7 @@ func applyingPlans(t *testing.T) []applyingPlan {
 		{row: planCommandNamed(t, "kernel meter", "add")},
 		{row: planCommandNamed(t, "kernel confirm", "a window")},
 		{row: planCommandNamed(t, "storage deploy", "the recorded bucket")},
+		{row: planCommandNamed(t, "ai deploy", "the scope held already")},
 		{row: planCommandNamed(t, "reader grant", "a recorded reader")},
 		{row: runDeployRowNamed(t, "deploy into a metered namespace"), fetch: true},
 		{row: runDeployRowNamed(t, "deploy into a metered namespace")},
@@ -1095,8 +1103,8 @@ func applyingPlans(t *testing.T) []applyingPlan {
 // rolledBack is "" when after is the record a failure of p's command leaves
 // from before, and otherwise what is wrong with it: connect and redeploy
 // record FatLine only once it is
-// applied; kernel deploy and storage deploy record their workload before
-// the apply and keep it, unapplied; kernel meter and kernel confirm put back
+// applied; kernel deploy, storage deploy and ai deploy record their workload
+// before the apply and keep it, unapplied; kernel meter and kernel confirm put back
 // what they recorded before the apply; build, run and reader grant record
 // nothing until they are done; and git-credential set records nothing at
 // all.
@@ -1128,6 +1136,10 @@ func (p applyingPlan) rolledBack(before, after *config.InstanceMetadata) string 
 	case "storage deploy":
 		if after.Keyholder == nil || !after.Keyholder.Deployed {
 			return fmt.Sprintf("with the keyholder %+v; want it recorded", after.Keyholder)
+		}
+	case "ai deploy":
+		if after.AI == nil || !after.AI.Deployed || (after.AI.Applied && !reflect.DeepEqual(before.AI, after.AI)) {
+			return fmt.Sprintf("with AllThing %+v; want it as it was, or recorded and not applied", after.AI)
 		}
 	case "reader grant":
 		return same("the reader", before.Reader, after.Reader)
@@ -1190,6 +1202,8 @@ func (c *confirmation) run(t *testing.T, p applyingPlan, answer ...string) {
 	case *connectCommand:
 		cmd.dial = connectedDial()
 	case *runCommand:
+		cmd.newKeyholder = openerFor(&fakeStateKeyholder{phase: "unsealed"})
+	case *aiDeployCommand:
 		cmd.newKeyholder = openerFor(&fakeStateKeyholder{phase: "unsealed"})
 	case *readerGrantCommand:
 		// Since ADR 0024 M3b.11 (E3, E9) reader grant grants the reader
@@ -1267,6 +1281,8 @@ func realWriter(t *testing.T, cmd Command) Command {
 	case *kernelDeployCommand:
 		c.deployer.newCluster = nil
 	case *storageDeployCommand:
+		c.deployer.newCluster, c.newPinStore = nil, nil
+	case *aiDeployCommand:
 		c.deployer.newCluster, c.newPinStore = nil, nil
 	case *keyPinCommand:
 		c.newPinStore = nil
@@ -1533,7 +1549,7 @@ func TestNoCommandHelpNamesKubectl(t *testing.T) {
 		}
 	}
 	walk("", defaultRegistry())
-	for _, want := range []string{"build", "run", "redeploy", "kernel meter", "reader grant", "usage", "storage key pin", "storage key rotate",
+	for _, want := range []string{"build", "run", "redeploy", "kernel meter", "ai deploy", "reader grant", "usage", "storage key pin", "storage key rotate",
 		"git-credential", "git-credential set", "git-credential rm"} {
 		if !slices.Contains(seen, want) {
 			t.Errorf("the walk never reached %q; it reached %q", want, seen)
@@ -1581,6 +1597,8 @@ func (o *offline) wire(cmd Command) Command {
 			return errors.New("no storage in this test")
 		}
 		c.openBucketGrants = (&fakeBucketGrants{}).open
+	case *aiDeployCommand:
+		c.deployer.openProvider, c.deployer.newBuilder = provider, builder
 	case *buildCommand:
 		c.newBuilder = builder
 	case *runCommand:
@@ -2022,6 +2040,21 @@ func planCommands() []planCommand {
 			return c
 		}
 	}
+	// ai deploy, its deployer as connect's, its pin store as the writer
+	// refused, its keyholder counting, and its plan's reader the instance's.
+	aiDeploy := func(f *planFakes) func() Command {
+		return func() Command {
+			c := &aiDeployCommand{}
+			deployer(&c.deployer, f)
+			c.newPinStore = pinWriter(f)
+			c.newKeyholder = func(context.Context, *Env, string) (sealStateClient, func(), error) {
+				f.keyholders++
+				return nil, nil, errors.New("test: a plan opened the keyholder")
+			}
+			c.newPlanReader = pinReader(f)
+			return c
+		}
+	}
 	// storage key pin, its pin store as the writer refused, its keyholder
 	// counting, and its plan's reader the instance's.
 	keyPin := func(f *planFakes) func() Command {
@@ -2063,6 +2096,7 @@ func planCommands() []planCommand {
 	belowFloor := func(m *config.InstanceMetadata) { m.CostLimit.Amount = 50 }
 	storageCarried, storageFirst, storageBehind, storageNamed := fakes(notFoundForTags), fakes(notFoundForTags), fakes(notFoundForTags), fakes(nil)
 	storageGrant := fakes(notFoundForTags)
+	aiFirst, aiAgain, aiNamed, aiBehind := fakes(notFoundForTags), fakes(notFoundForTags), fakes(nil), fakes(notFoundForTags)
 	pinNew, pinUnion, pinLowered, pinBelow := fakes(nil), fakes(nil), fakes(nil), fakes(nil)
 	noStorage := func(m *config.InstanceMetadata) { m.Storage = nil }
 	rotateHanded, rotateAlone, rotateBelow := fakes(nil), fakes(nil), fakes(nil)
@@ -2152,6 +2186,20 @@ func planCommands() []planCommand {
 			readsCluster: true, cmd: storageDeploy(storageGrant), prepare: writeMaterial, seed: keyholderAccountSeeded, fakes: storageGrant},
 		{name: "storage deploy", shape: "behind the pin", identity: "reader", args: []string{writeName}, readsCluster: true, cmd: storageDeploy(storageBehind),
 			prepare: writeMaterial, seed: pinSeeded(pinRequiringForeign), fakes: storageBehind},
+		// An ai deploy pushes the carried image, mints AllThing's scope, and
+		// creates the pin that requires it, which the cluster lacks; one of an
+		// instance that runs AllThing mints none, creates that pin all the
+		// same, and restarts the gateway; with --allthing-image it still reads
+		// the registry, which it ensures; and a keyring the pin is above blocks
+		// it.
+		{name: "ai deploy", shape: "a first deploy", identity: "reader", args: []string{writeName}, readsCluster: true, cmd: aiDeploy(aiFirst),
+			prepare: writeMaterial, seed: systemNamespace, fakes: aiFirst},
+		{name: "ai deploy", shape: "the scope held already", identity: "reader", args: []string{writeName}, readsCluster: true, cmd: aiDeploy(aiAgain),
+			edit: aiRecorded, prepare: aiScopeHeld, seed: systemNamespace, fakes: aiAgain},
+		{name: "ai deploy", shape: "a named image", identity: "reader", args: []string{writeName}, flags: []string{"--allthing-image", namedAllThingImage},
+			readsCluster: true, cmd: aiDeploy(aiNamed), prepare: writeMaterial, seed: systemNamespace, fakes: aiNamed},
+		{name: "ai deploy", shape: "behind the pin", identity: "reader", args: []string{writeName}, readsCluster: true, cmd: aiDeploy(aiBehind),
+			prepare: writeMaterial, seed: pinSeeded(pinRequiringForeign), fakes: aiBehind},
 		// A key pin creates the pin the cluster lacks; with --replace over
 		// a pin it is not behind it raises it to the union, lowering
 		// nothing; with --replace from behind the pin it lowers it; and
@@ -2253,9 +2301,41 @@ func noKeyring(t *testing.T, dir config.Dir) {
 	}
 }
 
-// namedKernelImage and namedKeyholderImage are operator-named TechnoCore and
-// keyholder images: digest-pinned, as every image flag must be.
+// aiRecorded records AllThing as an earlier ai deploy did.
+func aiRecorded(m *config.InstanceMetadata) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	m.AI = &config.AI{Deployed: true, Applied: true, Image: namedAllThingImage, LeafExpires: at.AddDate(0, 0, 90), RecordedAt: at}
+}
+
+// aiScopeHeld is an ai deploy's fixture where an earlier one minted
+// AllThing's scope: the instance's mTLS material, and a keyring that holds
+// the scope.
+func aiScopeHeld(t *testing.T, dir config.Dir) {
+	t.Helper()
+	writeMaterial(t, dir)
+	raw, err := dir.LoadInstanceKeyring(writeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := datasphere.ParseKeyring(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := datasphere.NewSystemScope(datasphere.AllThing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, err = keys.AddScope(scope); err != nil {
+		t.Fatal(err)
+	}
+	saveKeyring(t, dir, writeName, keys)
+}
+
+// namedKernelImage, namedKeyholderImage and namedAllThingImage are
+// operator-named TechnoCore, keyholder and AllThing images: digest-pinned, as
+// every image flag must be.
 var (
+	namedAllThingImage  = "registry.example/allthing@" + sha("6")
 	namedKernelImage    = "registry.example/technocore@" + sha("7")
 	namedKeyholderImage = "registry.example/datasphered@" + sha("8")
 )
@@ -2747,10 +2827,10 @@ func TestConnectPlanFactsFollowItsState(t *testing.T) {
 // no plan's computes it (runDeployDigest), reads no credentials.yaml: their
 // Google reads are the reader's, the project's number is the record's.
 // Each plan that reads Google (connect's first deploy and resume, redeploy,
-// build, kernel deploy and storage deploy) prints its plan on an instance
-// installed without a key (Application Default Credentials).
+// build, kernel deploy, storage deploy and ai deploy) prints its plan on an
+// instance installed without a key (Application Default Credentials).
 func TestPlansNoLongerReadTheInstallerKey(t *testing.T) {
-	readsGoogle := map[string]bool{"connect": true, "redeploy": true, "build": true, "kernel deploy": true, "storage deploy": true}
+	readsGoogle := map[string]bool{"connect": true, "redeploy": true, "build": true, "kernel deploy": true, "storage deploy": true, "ai deploy": true}
 	for _, row := range planCommands() {
 		t.Run(row.String(), func(t *testing.T) {
 			_, dir := planFixture(t, row)
@@ -4114,6 +4194,7 @@ func TestPlanReadErrorsNameTheReader(t *testing.T) {
 		"build":              "/api/v1/namespaces",
 		"kernel deploy":      "/api/v1/namespaces",
 		"storage deploy":     pinPath,
+		"ai deploy":          "/api/v1/namespaces",
 		"storage key pin":    pinPath,
 		"storage key rotate": pinPath,
 	}

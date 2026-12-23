@@ -850,9 +850,9 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 // pass it), so this machine opens the writer there (writerOpensHere).
 const msgUnmeteredNamespace = "namespace %q exists and is not metered, so its reader cannot read it; run 'farcast kernel meter %s %s' first"
 
-// msgRunHandOver is the notice of a deploy plan that hands new scopes to the
+// msgScopeHandOver is the notice of a deploy plan that hands new scopes to the
 // keyholder (design §9.4).
-const msgRunHandOver = "the new scopes are handed to the keyholder replicas that are serving; which replicas answer is decided when the deploy runs, outside this plan"
+const msgScopeHandOver = "the new scopes are handed to the keyholder replicas that are serving; which replicas answer is decided when the deploy runs, outside this plan"
 
 // appBuild is one application's build, as the deploy plan rendered it: the
 // image it pushes, tagged, the Job's name, and the stream that starts it.
@@ -889,7 +889,7 @@ type preparedDeploy struct {
 	newScopes []string
 	// pin is the key pin the plan decided over the new scopes, under --plan
 	// and --confirm.
-	pin runPinPlan
+	pin scopePinPlan
 	// reader is the reader bound where the deploy starts metering, or "";
 	// readerWarning the line that says why none is.
 	reader        string
@@ -932,20 +932,22 @@ func (p preparedDeploy) review(meta *config.InstanceMetadata) review {
 	return rev
 }
 
-// runPinPlan is the key pin a deploy plan decided over the scopes it mints
-// (A23-48, A28-10): the pin as the plan read it, and the decision, whose pin
-// names each new key by its placeholder id. writes is false when the plan
-// writes none; behind holds why, when this keyring is behind the pin, which
-// the plan says and --confirm warns of as an interactive run does. ids, set
-// by --confirm once the scopes are minted, maps each new key's real id to
-// its placeholder.
-type runPinPlan struct {
+// scopePinPlan is the key pin a deploy plan, run's or ai deploy's, decided over
+// the scopes it mints (A23-48, A28-10): the pin as the plan read it, and the
+// decision, whose pin names each new key by its placeholder id. writes is false
+// when the plan writes none; behind holds why, when this keyring is behind the
+// pin, which the plan says and --confirm warns of as an interactive run does.
+// refused is why the pin is left as it is for any other reason: only an ai
+// deploy that mints nothing goes on past one. ids, set by --confirm once the
+// scopes are minted, maps each new key's real id to its placeholder.
+type scopePinPlan struct {
 	cur     dskeyholder.Pin
 	present bool
 	invalid error
 	dec     pinDecision
 	writes  bool
 	behind  *pinBehind
+	refused error
 	ids     map[datasphere.KeyID]datasphere.KeyID
 }
 
@@ -955,11 +957,14 @@ type runPinPlan struct {
 // placeholder, and it is written at the resourceVersion the plan read, with
 // no retry and no union (writePinOnce). Otherwise, or on a conflict, the pin
 // changed since the plan was made: plan_changed, with nothing written over
-// it. Run never waits on the clock before it mints (A28-10): it mints only
-// fresh scopes and retires no key, so no key's time is in the pin.
-func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Keyring) (pinWrite, error) {
+// it. Such a deploy never waits on the clock before it mints (A28-10): it mints
+// only fresh scopes and retires no key, so no key's time is in the pin.
+func (pp scopePinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Keyring) (pinWrite, error) {
 	if pp.behind != nil {
 		return pinWrite{}, pp.behind
+	}
+	if pp.refused != nil {
+		return pinWrite{}, pp.refused
 	}
 	if !pp.writes {
 		return pinWrite{Pin: pp.dec.pin}, nil
@@ -969,6 +974,36 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 		return pinWrite{}, withKind(kindPlanChanged, errors.New(msgPinChanged))
 	}
 	return writePinOnce(ctx, ps, dec.pin, pp.dec.rv)
+}
+
+// planScopePin reads the key pin through rd, as as, and decides what a deploy
+// that mints scopes raises it to, with the facts its plan states: lists are the
+// keyring's keys and, by their placeholders, the new scopes' (A28-10). A pin
+// that refuses the deploy is blocked, the plan's block.
+//
+// A keyring behind the pin writes none. The new scopes are still handed to the
+// replicas that serve, which refuse them only if one of them has loaded the
+// pin; replicas started before it moved take them (design §9.4's run-deploy
+// row).
+func planScopePin(ctx context.Context, rd pinPlanReader, as kube.Identity, meta *config.InstanceMetadata, lists []scopeKEKs) (pp scopePinPlan, facts []plan.Fact, blocked, err error) {
+	cur, present, rv, invalid, err := readPin(ctx, rd)
+	if err != nil {
+		return pp, nil, nil, planRead(as, err, meta)
+	}
+	pp = scopePinPlan{cur: cur, present: present, invalid: invalid}
+	dec, err := decidePin(cur, present, rv, invalid, lists, false, false)
+	if behind, ok := errors.AsType[*pinBehind](err); ok {
+		pp.behind = behind
+		return pp, []plan.Fact{noticeFact(msgScopeHandOver), noticeFact(behindWarning(behind))}, nil, nil
+	}
+	if err != nil {
+		return pp, nil, err, nil
+	}
+	pp.dec, pp.writes = dec, dec.writes()
+	if facts, err = pinFacts(dec, nil); err != nil {
+		return pp, nil, nil, err
+	}
+	return pp, append(facts, noticeFact(msgScopeHandOver)), nil, nil
 }
 
 // deployPlan is run's deploy plan, stage deploy (design §9.4, §5.4, A23-47,
@@ -1144,29 +1179,12 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		// an interactive one on the summary path, raise it with the loop,
 		// as an interactive run always did (A28-8).
 		if as == kube.Reader && len(p.newScopes) > 0 {
-			cur, present, pinRV, invalid, err := readPin(ctx, rd)
-			if err != nil {
-				return p, plan.Bound{}, planRead(as, err, meta)
+			var refused error
+			if p.pin, pinWrites, refused, err = planScopePin(ctx, rd, as, meta, lists); err != nil {
+				return p, plan.Bound{}, err
 			}
-			p.pin = runPinPlan{cur: cur, present: present, invalid: invalid}
-			dec, err := decidePin(cur, present, pinRV, invalid, lists, false, false)
-			var behind *pinBehind
-			switch {
-			case errors.As(err, &behind):
-				// No pin is written. The new scopes are still handed to
-				// the replicas that serve, which refuse them only if one
-				// of them has loaded the pin; replicas started before it
-				// moved take them (design §9.4's run-deploy row).
-				p.pin.behind = behind
-				pinWrites = []plan.Fact{noticeFact(msgRunHandOver), noticeFact(behindWarning(behind))}
-			case err != nil:
-				return blocked(err)
-			default:
-				p.pin.dec, p.pin.writes = dec, dec.writes()
-				if pinWrites, err = pinFacts(dec, nil); err != nil {
-					return p, plan.Bound{}, err
-				}
-				pinWrites = append(pinWrites, noticeFact(msgRunHandOver))
+			if refused != nil {
+				return blocked(refused)
 			}
 		}
 	}
@@ -1496,7 +1514,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 		return err
 	}
 	if len(minted) > 0 {
-		var planned *runPinPlan
+		var planned *scopePinPlan
 		if m == consentConfirm {
 			pp := p.pin
 			pp.ids = ids
@@ -1721,12 +1739,18 @@ func refuseNoCAKey(dir config.Dir, meta *config.InstanceMetadata) (noKey, err er
 	if !wiresStorage(meta) {
 		return nil, nil
 	}
-	ok, err := dir.InstanceCAKeyExists(meta.Name)
+	return lacksCAKey(dir, meta.Name, noCAKey(meta.Name))
+}
+
+// lacksCAKey is refusal when this machine holds no CA key for instance, told by
+// a stat; err is a key that could not be checked.
+func lacksCAKey(dir config.Dir, instance string, refusal error) (noKey, err error) {
+	ok, err := dir.InstanceCAKeyExists(instance)
 	if err != nil {
-		return nil, fmt.Errorf("check for this machine's CA key for %q: %w", meta.Name, err)
+		return nil, fmt.Errorf("check for this machine's CA key for %q: %w", instance, err)
 	}
 	if !ok {
-		return noCAKey(meta.Name), nil
+		return refusal, nil
 	}
 	return nil, nil
 }
@@ -1771,61 +1795,91 @@ func (c *runCommand) ensureAppScopes(env *Env, instance, namespace string, m par
 	if err != nil {
 		return nil, nil, nil, err
 	}
-
-	out := make(map[string]datasphere.Scope, len(m.Apps))
-	minted := make([]string, 0, len(m.Apps))
-	ids := map[datasphere.KeyID]datasphere.KeyID{}
+	wanted := make([]wantedScope, 0, len(m.Apps))
 	for _, app := range m.Apps {
 		name, err := datasphere.AppScopeName(namespace, app.Name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if existing, ok := keys.ScopeNamed(name); ok {
-			out[app.Name] = existing
-			continue
-		}
-		fresh, err := datasphere.NewAppScope(namespace, app.Name)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		grown, err := keys.AddScope(fresh)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("mint a storage scope for %s: %w", app.Name, err)
-		}
-		keys = grown
-		out[app.Name] = fresh
-		minted = append(minted, app.Name)
-		// A fresh scope holds one key-encryption key: the first a plan
-		// lists for the scope.
-		if keks := fresh.Keyring().KEKs(); len(keks) > 0 {
-			ids[keks[0].ID] = placeholderKeyID(name, 1)
-		}
+		wanted = append(wanted, wantedScope{user: app.Name, name: name,
+			mint: func() (datasphere.Scope, error) { return datasphere.NewAppScope(namespace, app.Name) }})
+	}
+	grown, scopes, minted, ids, err := mintScopes(keys, wanted)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if mode == consentConfirm && !slices.Equal(minted, planned) {
 		return nil, nil, nil, changedAfterPlan(mode, fmt.Sprintf(msgScopesChangedSince, tenantList(namespace, minted), tenantList(namespace, planned)))
 	}
 	if len(minted) == 0 {
-		return out, nil, ids, nil
+		return scopes, nil, ids, nil
 	}
+	if err := saveMintedScopes(env, instance, raw, grown, fmt.Sprintf("%s in %q", strings.Join(minted, ", "), namespace)); err != nil {
+		return nil, nil, nil, err
+	}
+	return scopes, minted, ids, nil
+}
 
+// wantedScope is a storage scope a deploy needs: who uses it, as the deploy's
+// lines name them, its name, and what mints it.
+type wantedScope struct {
+	user string
+	name string
+	mint func() (datasphere.Scope, error)
+}
+
+// mintScopes gives keys each wanted scope it does not hold: the grown keyring,
+// which the caller saves (saveMintedScopes), every wanted scope and every newly
+// minted one by its user, and each new key's real id with the placeholder a plan
+// lists it as.
+func mintScopes(keys datasphere.Keyring, wanted []wantedScope) (grown datasphere.Keyring, scopes map[string]datasphere.Scope, minted []string,
+	ids map[datasphere.KeyID]datasphere.KeyID, err error) {
+	scopes = make(map[string]datasphere.Scope, len(wanted))
+	ids = map[datasphere.KeyID]datasphere.KeyID{}
+	for _, w := range wanted {
+		if existing, ok := keys.ScopeNamed(w.name); ok {
+			scopes[w.user] = existing
+			continue
+		}
+		fresh, err := w.mint()
+		if err != nil {
+			return datasphere.Keyring{}, nil, nil, nil, err
+		}
+		if keys, err = keys.AddScope(fresh); err != nil {
+			return datasphere.Keyring{}, nil, nil, nil, fmt.Errorf("mint a storage scope for %s: %w", w.user, err)
+		}
+		scopes[w.user] = fresh
+		minted = append(minted, w.user)
+		// A fresh scope holds one key-encryption key: the first a plan
+		// lists for the scope.
+		if keks := fresh.Keyring().KEKs(); len(keks) > 0 {
+			ids[keks[0].ID] = placeholderKeyID(w.name, 1)
+		}
+	}
+	return keys, scopes, minted, ids, nil
+}
+
+// saveMintedScopes records keys, the keyring mintScopes grew from raw, and says
+// what was minted, for whom, and that a backup made before now is out of date.
+func saveMintedScopes(env *Env, instance string, raw []byte, keys datasphere.Keyring, forWhom string) error {
 	encoded, err := keys.Marshal()
 	if err != nil {
-		return nil, nil, nil, err
+		return err
 	}
 	if err := env.ConfigDir.SaveInstanceKeyring(instance, raw, encoded); err != nil {
 		if errors.Is(err, config.ErrKeyringChanged) {
-			return nil, nil, nil, fmt.Errorf("record the new storage scopes: %w — another farcast command wrote it meanwhile; nothing was deployed, so run this again", err)
+			return fmt.Errorf("record the new storage scopes: %w — another farcast command wrote it meanwhile; nothing was deployed, so run this again", err)
 		}
-		return nil, nil, nil, fmt.Errorf("record the new storage scopes: %w — nothing was deployed", err)
+		return fmt.Errorf("record the new storage scopes: %w — nothing was deployed", err)
 	}
-	fprintf(env.Err, "Minted a storage scope for %s in %q.\n", strings.Join(minted, ", "), namespace)
+	fprintf(env.Err, "Minted a storage scope for %s.\n", forWhom)
 	warnKeyLoss(env.Err)
 	// The actionable half: the keys just minted exist in this keyring and
 	// nowhere else, so a copy taken earlier cannot restore what is written
 	// under them.
 	fprintf(env.Err, "A backup of keys.yaml made before now does not hold these keys; back it up again: %s\n",
 		terminalText(env.ConfigDir.InstanceKeyringPath(instance)))
-	return out, minted, ids, nil
+	return nil
 }
 
 // appScopesKeyring is the keyring an application's scope is minted into, as
@@ -1834,15 +1888,25 @@ func (c *runCommand) ensureAppScopes(env *Env, instance, namespace string, m par
 // application shared (refuseSharedAppScope). The deploy plan reads its ids
 // and times, and ensureAppScopes mints into it.
 func appScopesKeyring(env *Env, instance string) (datasphere.Keyring, []byte, error) {
-	raw, err := env.ConfigDir.LoadInstanceKeyring(instance)
-	if err != nil {
-		return datasphere.Keyring{}, nil, fmt.Errorf("read the storage keyring for %q, which is where an application's scope is minted: %w", instance, err)
-	}
-	keys, err := datasphere.ParseKeyring(raw)
+	keys, raw, err := scopeKeyring(env, instance, "an application's")
 	if err != nil {
 		return datasphere.Keyring{}, nil, err
 	}
 	if err := refuseSharedAppScope(instance, keys); err != nil {
+		return datasphere.Keyring{}, nil, err
+	}
+	return keys, raw, nil
+}
+
+// scopeKeyring is the keyring a deploy mints a scope into, as this machine
+// holds it, with its bytes. whose is whose scope that is, as a refusal says it.
+func scopeKeyring(env *Env, instance, whose string) (datasphere.Keyring, []byte, error) {
+	raw, err := env.ConfigDir.LoadInstanceKeyring(instance)
+	if err != nil {
+		return datasphere.Keyring{}, nil, fmt.Errorf("read the storage keyring for %q, which is where %s scope is minted: %w", instance, whose, err)
+	}
+	keys, err := datasphere.ParseKeyring(raw)
+	if err != nil {
 		return datasphere.Keyring{}, nil, err
 	}
 	return keys, raw, nil
@@ -1861,44 +1925,89 @@ func tenantList(namespace string, apps []string) string {
 	return strings.Join(out, ", ")
 }
 
-// pinScopes is the hand-over's beforePush for 'farcast run': it raises the
-// instance's key pin to require the scopes just minted, once the hand-over has
-// checked this keyring against every replica that answered and before any
-// replica is handed them. From then on a replica that restarts refuses a
-// keeper's bundle that lacks them, rather than serving without them and
-// refusing those applications' requests. Run never retires a key.
+// scopeUsers are whom a deploy minted storage scopes for, in the words its
+// hand-over says it in. 'farcast run' and 'farcast ai deploy' hand their scopes
+// over on one path, and only these differ.
+type scopeUsers struct {
+	// names lists them: "api, web", or "AllThing".
+	names string
+	// unheld is what they meet while no replica that serves holds the scope.
+	unheld string
+	// partly is what they meet while a replica may lack it.
+	partly string
+	// others is whose current key a hand-over stopped before.
+	others string
+}
+
+// applicationUsers are the applications a run minted scopes for.
+func applicationUsers(minted []string) scopeUsers {
+	return scopeUsers{
+		names:  strings.Join(minted, ", "),
+		unheld: "those applications receive ErrStorageSealed",
+		partly: "a replica without the scope\nrefuses those applications' storage requests (ErrPermission), and a sealed one answers ErrStorageSealed",
+		others: "another application's",
+	}
+}
+
+// scopeHandOver gives a running keyholder the scopes a deploy just minted, or
+// ones an earlier deploy minted and did not get to hand over.
+type scopeHandOver struct {
+	users        scopeUsers
+	newKeyholder keyholderOpener
+	newPinStore  pinStoreOpener
+	// pinned says that the key pin requires the scopes already, so it is left
+	// as it is. earlier says that they were not minted now, so a keeper may have
+	// been enrolled with them. Which one was, nothing here records: a key's own
+	// date is when it was minted, and it may have been imported long after.
+	pinned, earlier bool
+}
+
+// handOverPin is what one hand-over did about the key pin.
+type handOverPin struct {
+	// tried says it came as far as raising the pin, and required that the pin
+	// requires the scopes now.
+	tried, required bool
+	// changed is --confirm's refusal of a pin that is not the one planned.
+	changed error
+}
+
+// pin is the hand-over's beforePush: it raises the instance's key pin to
+// require the scopes just minted, once the hand-over has checked this keyring
+// against every replica that answered and before any replica is handed them.
+// From then on a replica that restarts refuses a keeper's bundle that lacks
+// them, rather than serving without them and refusing their users' requests. It
+// never retires a key.
 //
 // Not before the check: a pin raised from a keyring the fleet then refuses as
 // behind would lock out the machine whose keys the fleet serves. And like the
 // hand-over, nothing here fails the deploy.
 //
-// cl is the writer run opened: the pin is reached through it (pinStoreFor),
-// so a run that raises the pin mints the installer's token once, not once
-// more for a second writer (C-F1).
+// cl is the writer the command opened: the pin is reached through it
+// (pinStoreFor), so a deploy that raises the pin mints the writer's token once,
+// not once more for a second writer (C-F1).
 //
 // Under --confirm, planned is the pin its plan listed, written once and only
 // as listed (A28-10); nil otherwise, for the loop an interactive or --yes run
 // raises it with. A pin that changed since the plan was made stops the
-// hand-over before any push: the error is kept in *failed, which the caller
-// owns, and returned.
-func (c *runCommand) pinScopes(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, cl any, consent roleConsent,
-	planned *runPinPlan, failed *error) func(sealStateClient) error {
+// hand-over before any push. What became of the pin is kept in *done, which the
+// caller owns.
+func (h scopeHandOver) pin(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, cl any, consent roleConsent,
+	planned *scopePinPlan, done *handOverPin) func(sealStateClient) error {
 	return func(client sealStateClient) error {
-		if err := c.raiseScopePin(ctx, env, meta, keys, client, cl, consent, planned); err != nil {
-			*failed = err
-			return err
-		}
-		return nil
+		done.tried = true
+		done.required, done.changed = h.raise(ctx, env, meta, keys, client, cl, consent, planned)
+		return done.changed
 	}
 }
 
-// raiseScopePin raises the pin to require the scopes just minted, and hands
-// it to the replicas. Any failure is a warning, and nothing here fails the
-// deploy, but one: under --confirm a pin that is not the one planned is
-// plan_changed, returned with nothing written over it.
-func (c *runCommand) raiseScopePin(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, client sealStateClient, cl any,
-	consent roleConsent, planned *runPinPlan) error {
-	ps, err := pinStoreFor(c.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: consent}, cl)
+// raise raises the pin to require the scopes just minted, hands it to the
+// replicas, and reports whether the pin requires them now. Any failure is a
+// warning, and nothing here fails the deploy, but one: under --confirm a pin
+// that is not the one planned is plan_changed, returned with nothing written
+// over it.
+func (h scopeHandOver) raise(ctx context.Context, env *Env, meta *config.InstanceMetadata, keys datasphere.Keyring, client sealStateClient, cl any,
+	consent roleConsent, planned *scopePinPlan) (required bool, _ error) {
+	ps, err := pinStoreFor(h.newPinStore, clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: consent}, cl)
 	var w pinWrite
 	switch {
 	case err != nil:
@@ -1906,32 +2015,41 @@ func (c *runCommand) raiseScopePin(ctx context.Context, env *Env, meta *config.I
 		w, err = writePinLoop(ctx, ps, keys, false, false)
 	default:
 		if w, err = planned.write(ctx, ps, keys); kindOf(err) == kindPlanChanged {
-			return err
+			return false, err
 		}
 	}
 	var behind *pinBehind
 	switch {
 	case errors.As(err, &behind):
 		fprintln(env.Err, behindWarning(behind))
-		return nil
+		return false, nil
 	case err != nil:
 		fprintf(env.Err, "warning: the instance's key pin was not raised (%s): a replica that restarts still admits a keeper's bundle without "+
 			"the new scope. %s raises it.\n", terminalText(err.Error()), pinRemedy(meta.Name))
-		return nil
+		return false, nil
 	case !w.Changed:
-		return nil
+		return true, nil
 	}
 	for _, row := range raisePins(ctx, client, replicaCount(meta), w.Pin, false, meta, heldKeys(keys)) {
 		if !row.Raised {
 			fprintf(env.Err, "warning: keyholder replica %d %s\n", row.Ordinal, row.Note)
 		}
 	}
-	return nil
+	return true, nil
 }
 
-// behindWarning is run's warning that this keyring is behind the
+// notRaised says that a hand-over ended before it came to the key pin. It is
+// not raised from here all the same: only the replicas' answers show that this
+// keyring is not behind the one they serve (pin). An unseal from here shows it
+// too.
+func (h scopeHandOver) notRaised(env *Env, instance string) {
+	fprintf(env.Err, "warning: the instance's key pin was not raised, because the hand-over ended before it: a replica that restarts still admits "+
+		"a keeper's bundle without the new scope. Once the keyholder has been unsealed from here, %s raises it.\n", pinRemedy(instance))
+}
+
+// behindWarning is a deploy's warning that this keyring is behind the
 // instance's key pin: printed at the hand-over, and a notice in a deploy
-// plan, beside msgRunHandOver. The hand-over stops only when a replica has
+// plan, beside msgScopeHandOver. The hand-over stops only when a replica has
 // loaded the pin, which a replica reads from its environment as it starts
 // (pinRefuses); a fleet started before the pin moved takes the keys.
 func behindWarning(behind *pinBehind) string {
@@ -1956,12 +2074,23 @@ func refuseSharedAppScope(instance string, k datasphere.Keyring) error {
 	return nil
 }
 
-// handScopesToTheKeyholder gives a running keyholder the scopes just minted.
+// handScopesToTheKeyholder gives a running keyholder the scopes just minted for
+// the applications in minted (scopeHandOver.hand).
+func (c *runCommand) handScopesToTheKeyholder(ctx context.Context, env *Env, meta *config.InstanceMetadata, minted []string, cl any,
+	consent roleConsent, planned *scopePinPlan) error {
+	h := scopeHandOver{users: applicationUsers(minted), newKeyholder: c.newKeyholder, newPinStore: c.newPinStore}
+	if err := h.hand(ctx, env, meta, cl, consent, planned); err != nil {
+		return changedAfterPlan(consentConfirm, msgPinChangedAtHandOver)
+	}
+	return nil
+}
+
+// hand gives the replicas that serve the scopes just minted.
 //
-// A new application's keys exist on this machine the moment they are minted
-// and nowhere else, so without this the application deploys, starts, and gets
-// ErrStorageSealed until somebody notices and unseals. Doing it here closes
-// that window on the ordinary path.
+// New keys exist on this machine the moment they are minted and nowhere else,
+// so without this what is deployed starts, and gets ErrStorageSealed until
+// somebody notices and unseals. Doing it here closes that window on the
+// ordinary path.
 //
 // It will NOT unseal a sealed keyholder, and that restraint is the whole
 // design of this function. Pushing a bundle to a sealed keyholder IS an
@@ -1969,104 +2098,140 @@ func refuseSharedAppScope(instance string, k datasphere.Keyring) error {
 // operator takes knowing the instance was sealed — after a restart, or after
 // they sealed it themselves — and a deploy performing it as a side effect
 // would hide a seal the operator has not seen, and would clear an operator
-// hold with a command whose subject is an application. So every replica is
+// hold with a command whose subject is something else. So every replica is
 // asked what it is first, and only the ones already serving are handed
 // anything.
 //
 // Nothing here fails the deploy. The workloads are what the operator asked
-// for, and an application that starts into ErrStorageSealed is in a
-// documented, recoverable state that one command fixes — where a deploy
-// abandoned halfway is not. The one exception is --confirm's: planned is
-// the key pin its plan listed (nil otherwise), and a pin that changed since
-// the plan was made stops the hand-over before any push and is returned,
-// plan_changed, before the workloads are applied (A23-48, A28-10).
-func (c *runCommand) handScopesToTheKeyholder(ctx context.Context, env *Env, meta *config.InstanceMetadata, minted []string, cl any,
-	consent roleConsent, planned *runPinPlan) error {
-	apps := strings.Join(minted, ", ")
+// for, and one that starts into ErrStorageSealed is in a documented,
+// recoverable state that one command fixes — where a deploy abandoned halfway
+// is not. The one exception is --confirm's: planned is the key pin its plan
+// listed (nil otherwise), and a pin that changed since the plan was made stops
+// the hand-over before any push and is returned, before the workloads are
+// applied (A23-48, A28-10): the caller says what it had written by then.
+func (h scopeHandOver) hand(ctx context.Context, env *Env, meta *config.InstanceMetadata, cl any, consent roleConsent, planned *scopePinPlan) error {
+	who := h.users
 	keys, err := keyringOf(env, meta.Name)
 	if err != nil {
 		// Its error names keys.yaml's path, and is several lines by design
 		// (KeyLossWarning): each line kept, nothing in it acting on the
 		// terminal (A28-3).
-		c.sealedNotice(env, meta.Name, minted, output.ErrorText(err.Error()))
+		h.notHeld(env, meta.Name, output.ErrorText(err.Error()))
+		if !h.pinned {
+			h.notRaised(env, meta.Name)
+		}
 		return nil
 	}
-	var failed error
-	res := handOverKeys(ctx, env, meta, keyholderOpener(c.newKeyholder), keys,
-		handOverOptions{beforePush: c.pinScopes(ctx, env, meta, keys, cl, consent, planned, &failed)})
-	if failed != nil {
-		return changedAfterPlan(consentConfirm, msgPinChangedAtHandOver)
+	var pin handOverPin
+	var opts handOverOptions
+	if !h.pinned {
+		opts.beforePush = h.pin(ctx, env, meta, keys, cl, consent, planned, &pin)
 	}
+	res := handOverKeys(ctx, env, meta, h.newKeyholder, keys, opts)
+	if pin.changed != nil {
+		return pin.changed
+	}
+	held := len(res.Loaded) + len(res.HeldOnly)
 	switch {
 	case res.Unsafe:
 		// Not a seal, and an unseal now would refuse for the same reason: the
-		// refusal says what to fix first. Re-running this deploy afterwards
-		// would not hand the scope over — it exists by then, and only a scope
-		// minted by this run is handed over — so the step after the fix is an
-		// unseal.
-		fprintf(env.Err, "The keyholder was not handed %s's scope: %s.\n", apps, res.Problem)
-		fprintf(env.Err, "Once that is fixed, 'farcast storage unseal %s' hands it over. Until then a replica without the scope\n"+
-			"refuses those applications' storage requests (ErrPermission), and a sealed one answers ErrStorageSealed.\n", meta.Name)
+		// refusal says what to fix first. Re-running 'farcast run' afterwards
+		// would not hand the scope over — it exists by then, and run hands over
+		// only a scope it minted — so the step after the fix is an unseal.
+		fprintf(env.Err, "The keyholder was not handed %s's scope: %s.\n", who.names, res.Problem)
+		fprintf(env.Err, "Once that is fixed, 'farcast storage unseal %s' hands it over. Until then %s.\n", meta.Name, who.partly)
 	case res.Behind != "":
-		fprintf(env.Err, "The keyholder was not handed %s's scope everywhere: %s.\n", apps, res.Behind)
-		fprintf(env.Err, "Once this keyring is up to date, 'farcast storage unseal %s' hands it over. Until then a replica without the scope\n"+
-			"refuses those applications' storage requests (ErrPermission), and a sealed one answers ErrStorageSealed.\n", meta.Name)
+		fprintf(env.Err, "The keyholder was not handed %s's scope everywhere: %s.\n", who.names, res.Behind)
+		fprintf(env.Err, "Once this keyring is up to date, 'farcast storage unseal %s' hands it over. Until then %s.\n", meta.Name, who.partly)
 	case res.Problem != "":
-		c.sealedNotice(env, meta.Name, minted, res.Problem)
+		h.notHeld(env, meta.Name, res.Problem)
 	case !res.Activated && res.Cause == heldNoneServing:
-		c.sealedNotice(env, meta.Name, minted, res.Reason)
+		h.notHeld(env, meta.Name, res.Reason)
 	case !res.Activated:
 		// The new scope went over with the first push — no replica held it,
 		// so nothing was held back for it. Another application's key was: a
 		// serving replica lacked it, and the hand-over stopped before using
 		// it. Which replicas still hold the scope, a later read says.
-		fprintf(env.Err, "The keyholder took %s's scope with the first of two pushes (generation %d), but another application's\n"+
-			"current key is not in use yet, because %s.\n", apps, res.Generation, res.Reason)
+		fprintf(env.Err, "The keyholder took %s's scope with the first of two pushes (generation %d), but %s\n"+
+			"current key is not in use yet, because %s.\n", who.names, res.Generation, who.others, res.Reason)
 		fprintf(env.Err, "Run 'farcast storage state %s' to see each replica, and 'farcast storage unseal %s' once they answer.\n",
 			meta.Name, meta.Name)
 	case res.Complete():
-		fprintf(env.Err, "The keyholder now holds %s's scope (generation %d).\n", apps, res.Generation)
+		fprintf(env.Err, "The keyholder now holds %s's scope (generation %d).\n", who.names, res.Generation)
+	case held == 0 && len(res.Waiting) > 0:
+		h.notHeld(env, meta.Name, fmt.Sprintf("%d of %d keyholder replicas are sealed", len(res.Waiting), res.Total))
+	case held == 0:
+		h.notHeld(env, meta.Name, "no replica took them")
 	case len(res.Waiting) > 0:
-		c.sealedNotice(env, meta.Name, minted,
-			fmt.Sprintf("%d of %d keyholder replicas are sealed", len(res.Waiting), res.Total))
-	case len(res.Loaded)+len(res.HeldOnly) == 0:
-		c.sealedNotice(env, meta.Name, minted, "no replica took them")
+		// Requests go to replicas that serve, so what these hold is in use,
+		// whatever the sealed ones lack.
+		fprintf(env.Err, "The keyholder holds %s's scope on %d of %d replicas (generation %d), and it is in use.\n",
+			who.names, held, res.Total, res.Generation)
+		if held+len(res.Waiting) < res.Total {
+			fprintln(env.Err, "The ones that did not take it are named above.")
+		}
+		fprintf(env.Err, "The sealed replicas (%d) get it from:\n\n  farcast storage unseal %s\n\n", len(res.Waiting), meta.Name)
 	default:
 		// Some replicas hold the scope and some did not answer or declined.
 		// Not a success: a request routed to one without it is refused. A
 		// replica that took only the first of two pushes holds the scope
 		// too — the push carried it — and serves it.
 		fprintf(env.Err, "The keyholder holds %s's scope on %d of %d replicas (generation %d); the rest are named above.\n",
-			apps, len(res.Loaded)+len(res.HeldOnly), res.Total, res.Generation)
+			who.names, held, res.Total, res.Generation)
 		fprintf(env.Err, "Run 'farcast storage state %s' to see each replica, and 'farcast storage unseal %s' once they answer.\n",
 			meta.Name, meta.Name)
 	}
-	// Said whether or not the hand-over finished: the next unseal gives the
-	// replicas the new scope either way. A keeper's bundle carries only the
-	// scopes that existed when it was enrolled, and a keyholder replaces its
-	// whole set on a push — so a keeper re-seeding a restarted replica now
-	// would leave it serving, and refusing every request for the new
-	// application. Keepers see the new scope on a serving replica and refuse
-	// to re-seed instead — and a replica that loaded the key pin refuses them
-	// itself, serving replica or none — which is right and, unannounced, a
-	// fleet quietly switched off.
-	if kept := keepersToReenrol(meta); len(kept) > 0 {
-		fprintf(env.Err, "\nEvery keeper's bundle predates %s, so each refuses to re-seed a replica that restarts\n"+
-			"until it is re-enrolled — a replica restored without %s would refuse its requests:\n", apps, apps)
-		// Each line names a keeper device as the record holds it: enrolment
-		// validated it, and the record is not checked again when it is read,
-		// so it goes through terminalText, as rotate's lines do (A28-3).
-		for _, line := range reenrolLines(meta.Name, kept) {
-			fprintf(env.Err, "      %s\n", terminalText(line))
-		}
+	if !h.pinned && !pin.tried {
+		h.notRaised(env, meta.Name)
 	}
+	h.sayKeepers(env, meta, h.pinned || pin.required)
 	return nil
 }
 
-// sealedNotice says the new scopes did not reach the keyholder, and what to do.
-func (c *runCommand) sealedNotice(env *Env, instance string, minted []string, why string) {
-	fprintf(env.Err, "The keyholder does not hold %s's scope yet — %s.\n", strings.Join(minted, ", "), why)
-	fprintf(env.Err, "Until it does, those applications receive ErrStorageSealed. Run:\n\n  farcast storage unseal %s\n\n", instance)
+// sayKeepers names the keepers to enrol again, and how. required says that the
+// key pin requires the new scopes.
+//
+// It is said whether or not the hand-over finished: the next unseal gives the
+// replicas the new scope either way. A keeper's bundle carries only the scopes
+// that existed when it was enrolled, and a keyholder replaces its whole set on a
+// push — so a keeper re-seeding a restarted replica now would leave it serving,
+// and refusing every request under the new scope. Keepers see the new scope on a
+// serving replica and refuse to re-seed instead — and a replica that loaded the
+// key pin refuses them itself, serving replica or none — which is right and,
+// unannounced, a fleet quietly switched off. Without the pin nothing stops them
+// once no replica serves, so then it is not claimed that they refuse.
+func (h scopeHandOver) sayKeepers(env *Env, meta *config.InstanceMetadata, required bool) {
+	kept := keepersToReenrol(meta)
+	if len(kept) == 0 {
+		return
+	}
+	who := h.users.names
+	switch {
+	case h.earlier && required:
+		fprintf(env.Err, "\nA keeper enrolled before this machine held %s's scope refuses to re-seed a replica that restarts\n"+
+			"until it is enrolled again — a replica restored without it would refuse %s's requests.\nOne enrolled since can be left out:\n", who, who)
+	case h.earlier:
+		fprintf(env.Err, "\nA keeper enrolled before this machine held %s's scope must be enrolled again\n"+
+			"— a replica restored without it would refuse %s's requests. One enrolled since can be left out:\n", who, who)
+	case required:
+		fprintf(env.Err, "\nEvery keeper's bundle predates %s, so each refuses to re-seed a replica that restarts\n"+
+			"until it is re-enrolled — a replica restored without %s would refuse its requests:\n", who, who)
+	default:
+		fprintf(env.Err, "\nEvery keeper's bundle predates %s, so each must be enrolled again\n"+
+			"— a replica restored without %s would refuse its requests:\n", who, who)
+	}
+	// Each line names a keeper device as the record holds it: enrolment
+	// validated it, and the record is not checked again when it is read, so it
+	// goes through terminalText, as rotate's lines do (A28-3).
+	for _, line := range reenrolLines(meta.Name, kept) {
+		fprintf(env.Err, "      %s\n", terminalText(line))
+	}
+}
+
+// notHeld says the new scopes did not reach the keyholder, and what to do.
+func (h scopeHandOver) notHeld(env *Env, instance, why string) {
+	fprintf(env.Err, "The keyholder does not hold %s's scope yet — %s.\n", h.users.names, why)
+	fprintf(env.Err, "Until it does, %s. Run:\n\n  farcast storage unseal %s\n\n", h.users.unheld, instance)
 }
 
 // meter adds the new namespace to what the kernel counts, reusing the same

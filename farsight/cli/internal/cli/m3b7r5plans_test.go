@@ -326,7 +326,7 @@ func r5RealPinWriter(t *testing.T, f *planFakes) func(Command) {
 // cluster sees only the reader, and the federation the reader's exchange and
 // impersonation alone.
 //
-//   - kernel deploy, storage deploy and build read the cluster, then, since
+//   - kernel deploy, storage deploy, ai deploy and build read the cluster, then, since
 //     ADR 0024 M3b.11, read nothing of Google where the reader is not
 //     granted the registry and the bucket (unread), and print their plan;
 //     --confirm of another digest computes the plan again and is refused at
@@ -353,6 +353,7 @@ func TestPlansOpenOnlyTheReaderKeys(t *testing.T) {
 	}{
 		{"kernel deploy", "the carried image", true},
 		{"storage deploy", "the recorded bucket", true},
+		{"ai deploy", "a first deploy", true},
 		{"build", "a named builder", true},
 		{"storage key pin", "a pin to write", false},
 		{"storage key rotate", "with a keyholder", false},

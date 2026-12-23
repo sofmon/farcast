@@ -215,6 +215,10 @@ func TestM3b9eTheUsageSaysWhatThePlanNamesAndWhatToolchainMirrorsInto(t *testing
 			"On an instance that records no registry, its plan names one to be created: nothing is looked up, the image is pushed or built, " +
 				"and the registry is created only once the deploy is confirmed, in every run, before anything is pushed.",
 		}, []string{"its plan creates one"}},
+		{"ai deploy", &aiDeployCommand{}, []string{
+			"On an instance that records no registry, its plan names one to be created: nothing is looked up, the image is pushed or built, " +
+				"and the registry is created only once the deploy is confirmed, in every run, before anything is pushed.",
+		}, []string{"its plan creates one"}},
 		{"storage deploy", &storageDeployCommand{}, []string{
 			"On an instance that records no registry, its plan names one to be created: nothing is looked up, the image is pushed or built, " +
 				"and the registry is created only once the deploy is confirmed, in every run, after the bucket, the keyring, " +

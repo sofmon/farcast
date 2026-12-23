@@ -183,6 +183,58 @@ func IssueAppClient(caCertPEM, caKeyPEM []byte, instance, namespace, app string)
 	return leaf.CertPEM, leaf.KeyPEM, nil
 }
 
+// AllThing is the one component of an instance that has an identity of its own
+// on the keyholder's data path, by the name in its URI.
+const AllThing = "allthing"
+
+// AllThingServerName is the AllThing gateway's pinned identity (a DNS SAN),
+// distinct from FatLine's and the keyholder's. Applications and the operator's
+// machine both verify it.
+func AllThingServerName(instance string) string {
+	return instance + ".allthing.farcast"
+}
+
+// SystemURI is the identity a component of FarCast's own presents to the
+// keyholder's data path: farcast://<instance>/system/<component>. It reaches
+// that component's scope and nothing else (ADR 0025 decision 10).
+func SystemURI(instance, component string) string {
+	return "farcast://" + instance + "/system/" + component
+}
+
+// IssueAllThingServer issues the AllThing gateway's server leaf from an
+// already-minted CA. The CA key is an argument and is never retained.
+func IssueAllThingServer(caCertPEM, caKeyPEM []byte, instance string) (certPEM, keyPEM []byte, err error) {
+	if instance == "" {
+		return nil, nil, errors.New("identity: empty instance name")
+	}
+	ca, err := fcrypto.LoadCA(caCertPEM, caKeyPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	leaf, err := ca.IssueServer(AllThingServerName(instance))
+	if err != nil {
+		return nil, nil, err
+	}
+	return leaf.CertPEM, leaf.KeyPEM, nil
+}
+
+// IssueSystemClient issues a component's client leaf for the keyholder's data
+// path. A server and a client leaf are two, because a leaf has one purpose.
+func IssueSystemClient(caCertPEM, caKeyPEM []byte, instance, component string) (certPEM, keyPEM []byte, err error) {
+	if instance == "" || component == "" {
+		return nil, nil, errors.New("identity: a component identity needs an instance and a component")
+	}
+	ca, err := fcrypto.LoadCA(caCertPEM, caKeyPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	leaf, err := ca.IssueClient(SystemURI(instance, component))
+	if err != nil {
+		return nil, nil, fmt.Errorf("identity: issue component client cert: %w", err)
+	}
+	return leaf.CertPEM, leaf.KeyPEM, nil
+}
+
 // IssueKeyholderServer issues a server leaf for the in-cluster keyholder from
 // an already-minted CA.
 //

@@ -281,6 +281,7 @@ func defaultRegistry() *Registry {
 	reg.Register(newSecretCommand())
 	reg.Register(newKeeperCommand())
 	reg.Register(newKernelCommand())
+	reg.Register(newAICommand())
 	reg.Register(newReaderCommand())
 	reg.Register(newGitCredentialCommand())
 	reg.Register(newStub("chat", "Terminal AI chat through AllThing", "6.2"))

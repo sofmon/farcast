@@ -196,15 +196,17 @@ func TestTunnelAdmitsRule(t *testing.T) {
 		identity.KeeperURI("prod", "laptop"):   true,
 		identity.AppURI("prod", "shop", "api"): false,
 		identity.DeviceURI("prod", "tablet"):   false,
-		identity.OperatorURI("other"):          false,
-		identity.OperatorURI("prod") + "x":     false,
-		"x" + identity.OperatorURI("prod"):     false,
-		identity.KeeperURI("prod", ""):         false,
-		identity.KeeperURI("prod", "a/b"):      false,
-		identity.KeeperURI("prod", "a?b"):      false,
-		identity.KeeperURI("other", "laptop"):  false,
-		"farcast://prod/intruder":              false,
-		"":                                     false,
+		// AllThing's leaf rests in a Kubernetes Secret, as an application's does.
+		identity.SystemURI("prod", identity.AllThing): false,
+		identity.OperatorURI("other"):                 false,
+		identity.OperatorURI("prod") + "x":            false,
+		"x" + identity.OperatorURI("prod"):            false,
+		identity.KeeperURI("prod", ""):                false,
+		identity.KeeperURI("prod", "a/b"):             false,
+		identity.KeeperURI("prod", "a?b"):             false,
+		identity.KeeperURI("other", "laptop"):         false,
+		"farcast://prod/intruder":                     false,
+		"":                                            false,
 	} {
 		if got := admits(uri); got != want {
 			t.Errorf("admits(%q) = %v, want %v", uri, got, want)
@@ -235,6 +237,7 @@ func TestAdmitChecksEachRequest(t *testing.T) {
 		"no TLS":         {nil, http.StatusForbidden},
 		"no certificate": {&tls.ConnectionState{}, http.StatusForbidden},
 		"an application": {leaf(identity.AppURI("inst", "shop", "api")), http.StatusForbidden},
+		"AllThing":       {leaf(identity.SystemURI("inst", identity.AllThing)), http.StatusForbidden},
 		"a keeper":       {leaf(identity.KeeperURI("inst", "laptop")), http.StatusOK},
 		"the operator":   {leaf(identity.OperatorURI("inst")), http.StatusOK},
 	} {

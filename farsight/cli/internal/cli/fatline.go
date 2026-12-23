@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sofmon/farcast/allthing/control"
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
@@ -399,6 +401,8 @@ func (d *fatlineDeployer) imageFlag() string {
 		return "--technocore-image"
 	case components.Datasphered.Name:
 		return "--datasphered-image"
+	case components.AllThing.Name:
+		return "--allthing-image"
 	default:
 		return "--fatline-image"
 	}
@@ -1770,6 +1774,10 @@ func deployRecordOf(meta *config.InstanceMetadata, name string) string {
 		if meta.Keyholder != nil {
 			return meta.Keyholder.Image
 		}
+	case components.AllThing.Name:
+		if meta.AI != nil {
+			return meta.AI.Image
+		}
 	case components.Shrike.Name:
 		return meta.SystemImages[name].Image
 	}
@@ -2311,8 +2319,9 @@ func renderWorkload(img, shrikeImg string, carrier deploy.Carrier, mtls config.M
 // rather than as an unknown route — which would send an operator looking for a
 // misconfiguration in the wrong component.
 //
-// Each replica is addressed through the headless Service, so an unseal reaches
-// one specific pod rather than whichever the load balancer picks.
+// Each keyholder replica is addressed through the headless Service, so an
+// unseal reaches one specific pod rather than whichever the load balancer
+// picks.
 func systemStreamRoutes() []string {
 	return []string{
 		fmt.Sprintf("%s=%s-{ordinal}.%s-unseal.%s.svc.cluster.local:%d=%d",
@@ -2326,5 +2335,11 @@ func systemStreamRoutes() []string {
 		// instance running FatLine alone fails as an honest "cannot reach the
 		// service" rather than as an unknown route.
 		fmt.Sprintf("%s=127.0.0.1:%d", deploy.ShrikeStreamRoute, deploy.ShrikeStatusPort),
+		// AllThing's control listener, for 'farcast ai'. It is here whether or
+		// not a gateway is deployed, as the keyholder's is, so deploying one
+		// needs no redeploy of FatLine. It has no ordinals: the gateway runs
+		// one replica, and its Service is the way to it.
+		fmt.Sprintf("%s=%s.%s.svc.cluster.local:%d",
+			control.StreamRoute, aldeploy.Name, aldeploy.DefaultNamespace, aldeploy.ControlPort),
 	}
 }

@@ -25,7 +25,7 @@ import (
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 )
 
-// ADR 0024 M3b.8, builder D: the tests across the thirteen commands that
+// ADR 0024 M3b.8, builder D: the tests across the fourteen commands that
 // write to a cluster, that the writer opens only after the command's
 // consent (decision 11), through the real role opener, on the certificate
 // route and on fallback 3.
@@ -89,7 +89,7 @@ func m3b8dWriterOnlyFederation(t *testing.T, what string, cert *certificateFixtu
 	}
 }
 
-// m3b8dRow is one of the thirteen commands as these tests run it: its plan
+// m3b8dRow is one of the fourteen commands as these tests run it: its plan
 // row (planCommands), and what it is.
 type m3b8dRow struct {
 	name, shape string
@@ -108,7 +108,7 @@ type m3b8dRow struct {
 	yes bool
 }
 
-// m3b8dRows are the thirteen, each with its first plan's shape.
+// m3b8dRows are the fourteen, each with its first plan's shape.
 func m3b8dRows() []m3b8dRow {
 	return []m3b8dRow{
 		{name: "kernel meter", shape: "add", yes: true},
@@ -121,6 +121,7 @@ func m3b8dRows() []m3b8dRow {
 		{name: "build", shape: "a named builder", google: true, d5: true, summary: true, yes: true},
 		{name: "kernel deploy", shape: "the carried image", google: true, d5: true, summary: true, yes: true},
 		{name: "storage deploy", shape: "the recorded bucket", google: true, d5: true, summary: true, yes: true},
+		{name: "ai deploy", shape: "a first deploy", google: true, d5: true, summary: true, yes: true},
 		{name: "run", shape: "the images named", google: true, d5: true, summary: true, yes: true},
 		{name: "storage key pin", shape: "a pin to write", summary: true, yes: true},
 		{name: "storage key rotate", shape: "with a keyholder", summary: true, yes: true},
@@ -474,7 +475,7 @@ func m3b8t2fNoReaderRoute(t *testing.T, dir config.Dir) {
 }
 
 // ADR 0024 M3b.8 (decision 11, S3c, R7): the writer opens only after the
-// command's consent, at every one of the thirteen commands that write to a
+// command's consent, at every one of the fourteen commands that write to a
 // cluster, through the real role opener.
 //
 // In a terminal, each answered "no" at its first question: on the
@@ -939,6 +940,7 @@ func TestConfirmOpensTheWriterAfterTheComparison(t *testing.T) {
 		{"build", "a named builder", m3b8dFallback},
 		{"kernel deploy", "the carried image", m3b8dFallback},
 		{"storage deploy", "the recorded bucket", m3b8dFallback},
+		{"ai deploy", "a first deploy", m3b8dFallback},
 	} {
 		t.Run(tc.name+", "+string(tc.route)+", farcast-system replaced as the writer opens", func(t *testing.T) {
 			row := planCommandNamed(t, tc.name, tc.shape)
@@ -1032,6 +1034,7 @@ func TestAnInteractiveYesOpensTheWriterAfterItsQuestion(t *testing.T) {
 		{"build", "a named builder", m3b8dFallback},
 		{"kernel deploy", "the carried image", m3b8dFallback},
 		{"storage deploy", "the recorded bucket", m3b8dFallback},
+		{"ai deploy", "a first deploy", m3b8dFallback},
 	} {
 		t.Run(tc.name+", "+string(tc.route)+", farcast-system replaced before the yes", func(t *testing.T) {
 			row := planCommandNamed(t, tc.name, tc.shape)

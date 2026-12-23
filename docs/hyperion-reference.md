@@ -54,7 +54,7 @@ This is the core metaphor for FarCast: your environment exists in the cloud, but
 
 **In the books:** The AllThing is the democratic forum of the Hegemony — a virtual assembly where every citizen can connect, participate, and have their voice heard in collective decision-making. It is the shared intelligence of civilisation, a place where individual minds come together to form something greater.
 
-**In the OS:** AllThing is the instance's shared intelligence, specified and not built yet. It runs open models on GPUs that exist only while there is work, for the operator and for every application, and reaches a public model only where the operator allows it. Applications ask through the SDK and say how much thought the work needs, never which model. Later it also serves FarCast itself: Shrike's traffic review and TechnoCore's advice. Its answers advise and never authorise an action. Like its namesake, AllThing is where individual components come together to access collective intelligence.
+**In the OS:** AllThing is the instance's shared intelligence. Its contract and its gateway are built, and it has no model yet. It runs open models on GPUs that exist only while there is work, for the operator and for every application, and reaches a public model only where the operator allows it. Applications ask through the SDK and say how much thought the work needs, never which model. Later it also serves FarCast itself: Shrike's traffic review and TechnoCore's advice. Its answers advise and never authorise an action. Like its namesake, AllThing is where individual components come together to access collective intelligence.
 
 ### FarSight
 

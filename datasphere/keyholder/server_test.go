@@ -746,6 +746,7 @@ const (
 	asOperator = "farcast://prod/operator"
 	asDevice   = "farcast://prod/device/tablet"
 	asKeeper   = "farcast://prod/keeper/laptop"
+	asAllThing = "farcast://prod/system/allthing"
 )
 
 // doAs is do with a client identity on the connection. An empty uri is a
@@ -792,6 +793,8 @@ func TestParseIdentityMirrorsFatline(t *testing.T) {
 		"farcast://prod/keeper/laptop": {Role: RoleKeeper, Instance: "prod", Name: "laptop"},
 		"farcast://prod/device/tablet": {Role: RoleDevice, Instance: "prod", Name: "tablet"},
 		"farcast://prod/app/shop/api":  {Role: RoleApp, Instance: "prod", Namespace: "shop", Name: "api"},
+		// The one component. The set is closed: see the refusals below.
+		"farcast://prod/system/allthing": {Role: RoleSystem, Instance: "prod", Name: "allthing"},
 	} {
 		got, err := ParseIdentity(uri, "prod")
 		if err != nil {
@@ -806,6 +809,11 @@ func TestParseIdentityMirrorsFatline(t *testing.T) {
 		"", "farcast://staging/operator", "farcast://prod/keeper/", "farcast://prod/device",
 		"farcast://prod/app/api", "farcast://prod/app//api", "farcast://prod/admin",
 		"https://prod/operator", "farcast://prodx/operator", "farcast://prod/OPERATOR",
+		// A component nobody declared is no identity at all, however plausible
+		// its name.
+		"farcast://prod/system", "farcast://prod/system/", "farcast://prod/system/shrike",
+		"farcast://prod/system/allthing/", "farcast://prod/system/allthing/x",
+		"farcast://prod/system/AllThing", "farcast://staging/system/allthing",
 	} {
 		if _, err := ParseIdentity(bad, "prod"); err == nil {
 			t.Errorf("ParseIdentity(%q) accepted", bad)
@@ -816,19 +824,21 @@ func TestParseIdentityMirrorsFatline(t *testing.T) {
 // A data leaf never pushes; a keeper leaf never reads (ADR 0018 decision 2).
 func TestAllowDataAdmitsEveryoneButKeepers(t *testing.T) {
 	allow := AllowData("prod")
-	for _, uri := range []string{asOperator, asDevice, asWeb} {
+	for _, uri := range []string{asOperator, asDevice, asWeb, asAllThing} {
 		if !allow(uri) {
 			t.Errorf("AllowData refused %q", uri)
 		}
 	}
-	for _, uri := range []string{asKeeper, "", "farcast://staging/operator", "farcast://prod/app/web"} {
+	for _, uri := range []string{asKeeper, "", "farcast://staging/operator", "farcast://prod/app/web", "farcast://prod/system/shrike"} {
 		if allow(uri) {
 			t.Errorf("AllowData admitted %q", uri)
 		}
 	}
-	// And the control surface is the mirror image: a device never pushes.
-	if AllowPusher("prod")(asDevice) {
-		t.Error("AllowPusher admitted a device leaf to the control surface")
+	// And the control surface is the mirror image: a data leaf never pushes.
+	for _, uri := range []string{asDevice, asWeb, asAllThing} {
+		if AllowPusher("prod")(uri) {
+			t.Errorf("AllowPusher admitted the data leaf %q to the control surface", uri)
+		}
 	}
 }
 
@@ -853,8 +863,34 @@ func TestMayReach(t *testing.T) {
 	if api.MayReach(appScopeName) {
 		t.Error("api reached web's scope")
 	}
-	if !op.MayReach("ops") || !dev.MayReach("ops") || !op.MayReach(appScopeName) {
-		t.Error("the operator and a device reach every scope")
+	all, _ := ParseIdentity(asAllThing, "prod")
+	allScope := datasphere.SystemScopeName(datasphere.AllThing)
+	for _, scope := range []string{"ops", "systems", appScopeName, apiScopeName} {
+		if !op.MayReach(scope) || !dev.MayReach(scope) {
+			t.Errorf("the operator and a device both reach %q", scope)
+		}
+		if all.MayReach(scope) {
+			t.Errorf("AllThing reached %q, which is not its own", scope)
+		}
+	}
+	if !all.MayReach(allScope) {
+		t.Errorf("AllThing cannot reach its own scope %q", allScope)
+	}
+	// A component's scope is its own and the operator's. The second name is one
+	// nobody has minted yet: it is refused to a device all the same, so adding
+	// a component does not depend on somebody remembering this rule.
+	for _, scope := range []string{allScope, datasphere.SystemScopeName("later")} {
+		if !op.MayReach(scope) {
+			t.Errorf("the operator cannot reach %q", scope)
+		}
+		for name, id := range map[string]Identity{"a device": dev, "an application": web, "a keeper": keeper} {
+			if id.MayReach(scope) {
+				t.Errorf("%s reached %q, a component's own", name, scope)
+			}
+		}
+	}
+	if all.MayReach(datasphere.SystemScopeName("later")) {
+		t.Error("AllThing reached another component's scope")
 	}
 	if keeper.MayReach(appScopeName) {
 		t.Error("a keeper reaches storage")
@@ -916,9 +952,10 @@ func TestAnApplicationReachesItsOwnScopeAndNobodyElses(t *testing.T) {
 	}
 }
 
-// Applications still never create or destroy a secret; the operator and a
-// device now can, through the same path.
-func TestOnlyApplicationsAreRefusedSecretMutation(t *testing.T) {
+// What runs in the instance never creates or destroys a secret; the operator
+// and a device can, through the same path. AllThing's own is
+// TestAllThingReadsItsSecretsAndNeverWritesOne.
+func TestOnlyTheOperatorAndADeviceProvisionSecrets(t *testing.T) {
 	h := newHarness(t)
 	h.unseal(t, 1)
 	const key = "app/apps/web/secrets/TOKEN"
@@ -1075,7 +1112,7 @@ func TestAHandOverNeverUnsealsASealedReplica(t *testing.T) {
 // Defence in depth: ControlTLS skips its URI check when it is given no allow
 // function, so the handler refuses every role but the two it serves.
 func TestTheControlSurfaceRefusesEveryOtherCaller(t *testing.T) {
-	for _, who := range []string{"", asWeb, asDevice} {
+	for _, who := range []string{"", asWeb, asDevice, asAllThing} {
 		h := newHarness(t)
 		for _, req := range []struct{ method, path string }{
 			{"GET", "/v1/state"},

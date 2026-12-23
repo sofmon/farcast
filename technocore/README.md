@@ -8,26 +8,26 @@
 
 [ADR 0009](../docs/adr/0009-technocore-kernel-and-cost-metering.md) settles the three questions Phase 4.1 turns on, and is the specification until this README catches up with the code:
 
-- **TechnoCore is a stateless reconciler and the cluster is its registry.** Declared intent lives as labels and annotations on the workloads themselves, so a restart-sealed instance still has a kernel — the thing that must stay alive to say *why* it is sealed and what it costs while sealed. Its one piece of persisted state is the cost ledger, and that is a ConfigMap because the provider computed every number in it first.
+- **TechnoCore is a stateless reconciler and the cluster is its registry.** Declared intent lives as labels and annotations on the workloads themselves, so a restart-sealed instance still has a kernel — the thing that must stay alive to say *why* it is sealed and what it costs while sealed. Its one piece of persisted state that it reads back is the cost ledger, and that is a ConfigMap because the provider computed every number in it first.
 - **It reaches the API server through a hand-rolled, standard-library client, and polls rather than watches.** `client-go` would roughly triple a vendored tree this repository audits as a security property. For a kernel, a loop that cannot silently stop reconciling is worth more than freshness measured in seconds. Every write names the kernel as its field manager, `technocore` *(since ADR 0023 M2.7, built 2026-11-18, walked 2026-11-24: GKE recorded the kernel's resizes under `technocore`)*: its scale and resize patches, and its ConfigMap writes.
 - **Spending is two figures, not one.** `expected` is metered locally and continuously — Autopilot bills a Pod's *requests*, so spending is a pure function of numbers FarCast itself writes, computed by [`pricing`](pricing/) from the rate card in [ADR 0003](../docs/adr/0003-gke-autopilot.md). It needs no credential and is what every warning and every protective action fires on. One charge is not a Pod: the load-balancer carrier ([ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md)) bills by the hour whatever runs behind it, so since 2026-10-08 the kernel reads FatLine's one Service each tick and meters it as **instance overhead** — counted against the limit, shown on its own by `farcast costs`, never inside an application's share, because no application can be stopped to remove it. A Service it cannot read is billed as present. What it still cannot see from inside the cluster — data through the carrier, bucket storage and operations, registry storage — is named by `farcast costs` every time, and `confirmed` is what catches it. `confirmed` is the provider's own number for a window that has closed; it arrives about a day late, never drives an action, and exists to correct `expected` and calibrate the model behind it. The correction is clamped, and a missing `confirmed` is a named state rather than a zero — so a billing feed that lies, breaks or never arrives can make the estimate wrong but cannot switch the guard off.
 - **No billing credential enters the cluster.** `confirmed` is pulled by the operator's machine, which already holds the credential, and pushed in. Reading it in-cluster would mean a grant scoped to a *billing account* — every project the operator owns, not just FarCast's.
 
 ### What a cost shutdown may not stop
 
-Workloads carry `farcast.sofmon.com/tier` — `kernel`, `system` or `app`. A cost shutdown scales down `app` workloads only, most expensive first. *(2026-12-22, not built: [ADR 0012](../docs/adr/0012-allthing-private-inference-first.md) decision 14 adds `elective`, for AllThing's GPU workloads, stopped before any `app`.)* `datasphered` and FatLine are `system` and are never stopped by one: at ADR 0003's rates the whole system tier — FatLine with its Shrike sidecar, and the keyholder — is about $18.50/month against an instance floor near $77, so stopping it saves a fifth of the bill and makes the instance unsealable while the rest keeps billing ([ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md)'s recovery-floor finding). When every application is stopped and spending is still over the limit, TechnoCore reports the floor and names the levers that remain — releasing the load-balancer carrier, or releasing the instance. Both destroy operator-visible capability; a kernel does not take them on its own.
+Workloads carry `farcast.sofmon.com/tier` — `kernel`, `system`, `app` or, since 2026-12-23, `elective`. A cost shutdown scales down `elective` workloads first, which are AllThing's GPU models ([below](#gpu-windows)), and then `app` ones, most expensive first, and nothing else. `datasphered` and FatLine are `system` and are never stopped by one: at ADR 0003's rates the whole system tier — FatLine with its Shrike sidecar, and the keyholder — is about $18.50/month against an instance floor near $77, so stopping it saves a fifth of the bill and makes the instance unsealable while the rest keeps billing ([ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md)'s recovery-floor finding). When every application is stopped and spending is still over the limit, TechnoCore reports the floor and names the levers that remain — releasing the load-balancer carrier, or releasing the instance. Both destroy operator-visible capability; a kernel does not take them on its own.
 
 ## Packages
 
 | Package | What it is |
 |---|---|
-| [`pricing`](pricing/) | The Autopilot rate card from [ADR 0003](../docs/adr/0003-gke-autopilot.md), and the arithmetic that turns declared Pod requests into money. No dependencies, no cluster access — the sums only. |
+| [`pricing`](pricing/) | The Autopilot rate card from [ADR 0003](../docs/adr/0003-gke-autopilot.md), the GPU machines a GPU Pod is billed as, and the arithmetic that turns declared Pod requests into money. No dependencies, no cluster access — the sums only. |
 | [`kube`](kube/) | A hand-rolled, standard-library Kubernetes client scoped to what a kernel needs: list pods and deployments, read requests and conditions, patch the scale subresource. Polls; does not watch. Its writes name `technocore` as their field manager *(since ADR 0023 M2.7)*. |
-| [`tier`](tier/) | The `farcast.sofmon.com/tier` classification and the rule that only applications are stoppable by a cost shutdown. |
+| [`tier`](tier/) | The `farcast.sofmon.com/tier` classification and the rule that only applications and GPU windows are stoppable by a cost shutdown. |
 | [`cost`](cost/) | The `expected`/`confirmed` ledger, the calibration clamp, and threshold assessment against the limit. |
 | [`usage`](usage/) | What workloads actually consume, as a bounded rolling distribution per application. Advisory: nothing in the cost path reads it. |
 | [`adapt`](adapt/) | What an application's reservation *should* be, given what it used. Pure arithmetic — no cluster, no clock, no side effects. |
-| [`kernel`](kernel/) | The reconcile loop that joins them: observe, meter, assess, act — plus the ConfigMap checkpoint that makes the accounting survive a restart. |
+| [`kernel`](kernel/) | The reconcile loop that joins them: observe, meter, assess, act — plus the ConfigMap checkpoint that makes the accounting survive a restart, and the status document AllThing reads. |
 | [`deploy`](deploy/) | The kernel's own Namespace, ServiceAccount, RBAC and Deployment, rendered as a YAML apply stream. |
 | [`cmd/technocore`](cmd/technocore/) | The in-cluster entrypoint: `technocore serve`. |
 
@@ -60,6 +60,7 @@ The grants are exactly the verbs [`kube`](kube/) calls, and the shape is as impo
 | `configmaps` (named `technocore-confirmed`) | `get` | To read the provider figures the operator pushes — and never to write one. |
 | `configmaps` (named `technocore-namespaces`) | `get` | To read the namespaces the operator asked to meter — and never to widen or narrow its own scope. |
 | `configmaps` (named `technocore-profiles`) | `get`, `update`, `patch` | To maintain the usage profiles, in their own object so they can never make the ledger unwritable. |
+| `configmaps` (named `technocore-status`) | `update` | To say on every tick what it sees, for AllThing. It never reads it back. |
 
 There is no `watch` (the loop polls), no `delete`, and no `get` on anything it does not own. Those absences are each a design decision rather than an oversight, and a test fails if any of them appears.
 
@@ -100,6 +101,19 @@ A namespace the operator asked for but the kernel cannot list is almost always a
 It would be easy for the CLI to list pods and price them itself. That is the mistake: two implementations of the same arithmetic eventually quote two different numbers, and the one an operator reads would not be the one enforcement acts on. The same reasoning is why the observation carries the kernel's limit rather than the operator's recorded one — when a limit has been changed locally and not redeployed, the cluster is still acting on its own, and a report that quietly showed the local figure would be describing an enforcement that is not happening.
 
 The observation rides the checkpoint's schedule rather than adding a write per tick, so it is as stale as the last checkpoint and carries the timestamp that says so. It also carries `Incomplete` and the unreadable namespaces, because a figure built on a partial picture is a floor and not a total.
+
+That report is for the operator. **What the kernel sees now is a second document,** the ConfigMap `technocore-status`, written whole on every tick since 2026-12-23 *(built, not walked)*. It holds the level, the limit, what is spent, the rates, what the cluster itself will still add, and what was stopped, each with its name and what it was costing an hour. It names no other application. AllThing reads it before it opens a GPU window, and opens none when it is old, missing, incomplete or of another version. A write that fails is logged and stops nothing.
+
+### GPU windows
+
+*(2026-12-23, [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) decisions 6 and 7: built and tested over fakes. No GPU workload exists before AllThing's phase 6.2.)*
+
+AllThing raises a model's Deployment for scheduled work and sets it to zero again. The kernel starts none. What it does with one:
+
+- **It prices the whole machine.** A GPU Pod is billed as the smallest machine of its class that holds it, from a dated table, by the class in its node selector. A class or a size nobody has priced costs as much as the dearest one known, and is counted and reported as such.
+- **It charges each start,** once for each Pod: 8 minutes of the machine, for the boot and the removal it cannot see. That is an assumption until 6.2 measures it. Which Pods were charged is in the checkpoint, beside the ledger.
+- **It stops one that is up too long.** The longest window the operator accepted is an annotation on the Deployment, `farcast.sofmon.com/longest-window`: two hours where it is missing or cannot be read, and `none` on a model accepted as always on. This needs no limit reached, and is recorded with the reason `longest_window`.
+- **It keeps windows out of the projection.** A window that burns a dollar an hour for ten minutes would otherwise read as a month of it. What windows have cost is reported beside the total, and is inside it.
 
 ### What it stopped, and the floor, outlive the kernel
 

@@ -6,6 +6,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 	"github.com/sofmon/farcast/technocore/tier"
@@ -24,6 +25,7 @@ func TestSystemWorkloadsAreClassifiedLastToDie(t *testing.T) {
 	for name, manifest := range map[string][]byte{
 		"fatline":     renderFatLine(t),
 		"datasphered": renderDatasphered(t),
+		"allthing":    renderAllThing(t),
 	} {
 		workload, pod := tiersIn(t, manifest)
 		if workload != tier.System {
@@ -33,7 +35,7 @@ func TestSystemWorkloadsAreClassifiedLastToDie(t *testing.T) {
 			t.Errorf("%s: pod-template tier = %q, want %q — the meter reads pods, not workloads", name, pod, tier.System)
 		}
 		if workload.Stoppable() || pod.Stoppable() {
-			t.Errorf("%s is stoppable by a cost shutdown; ADR 0008 says it must not be", name)
+			t.Errorf("%s is stoppable by a cost shutdown; ADR 0008 (and ADR 0012 for AllThing's gateway) says it must not be", name)
 		}
 	}
 }
@@ -108,6 +110,23 @@ func renderDatasphered(t *testing.T) []byte {
 		CACertPEM:     []byte("CA"),
 		ServerCertPEM: []byte("CRT"),
 		ServerKeyPEM:  []byte("KEY"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func renderAllThing(t *testing.T) []byte {
+	t.Helper()
+	out, err := aldeploy.Render(aldeploy.Config{
+		Image:         "example/allthing@sha256:" + strings.Repeat("a", 64),
+		Instance:      "p41",
+		CACertPEM:     []byte("CA"),
+		ServerCertPEM: []byte("CRT"),
+		ServerKeyPEM:  []byte("KEY"),
+		ClientCertPEM: []byte("CLIENT-CRT"),
+		ClientKeyPEM:  []byte("CLIENT-KEY"),
 	})
 	if err != nil {
 		t.Fatal(err)

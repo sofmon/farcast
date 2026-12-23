@@ -116,8 +116,8 @@ func noticesHeader(mods []vendoredModule) string {
 
 This file holds the licence and notice texts of the third-party code that
 FarCast's executables contain. It ships beside farcast, which carries FarCast's
-four components (datasphered, fatline, shrike and technocore); the component
-layers themselves carry no notices file.
+five components (allthing, datasphered, fatline, shrike and technocore); the
+component layers themselves carry no notices file.
 
 It is generated, never edited by hand:
 

@@ -90,12 +90,12 @@ const (
 )
 
 // The Secrets FarCast's renderers write, which a Git credential may not be
-// named (A33-29): FatLine's and the keyholder's mTLS material, and every
-// application's egress credential, <app>-egress.
+// named (A33-29): FatLine's, the keyholder's and AllThing's mTLS material,
+// and every application's egress credential, <app>-egress.
 // TestGitCredentialRefusesEveryRenderedSecretName derives the names from the
 // renderers, so one a renderer adds and this list lacks fails it.
 var (
-	gitCredentialReservedNames  = []string{"fatline-mtls", "datasphered-mtls"}
+	gitCredentialReservedNames  = []string{"fatline-mtls", "datasphered-mtls", "allthing-tls"}
 	gitCredentialReservedSuffix = "-egress"
 )
 

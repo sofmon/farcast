@@ -6,6 +6,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 	"github.com/sofmon/farcast/manifest/parser"
@@ -51,6 +52,85 @@ func TestThePolicyAdmitsWhatTheOtherModulesActuallyRender(t *testing.T) {
 			t.Errorf("the data rule requires namespace label %s=%q; Planck renders %q", k, v, appNS[k])
 		}
 	}
+}
+
+// AllThing's gateway keeps its work here and is not an application, so the
+// keyholder's own policy refuses it, and goes on refusing it: what opens the
+// data port is a policy in AllThing's stream. An instance without AllThing has
+// no such opening, and one with it has this one and no other.
+func TestOnlyAllThingsOwnPolicyAdmitsTheGateway(t *testing.T) {
+	stream := renderAllThing(t)
+	gateway := podTemplateLabels(t, stream)
+	namespace := map[string]string{
+		"app.kubernetes.io/managed-by": "farcast",
+		"kubernetes.io/metadata.name":  dsdeploy.DefaultNamespace,
+	}
+
+	own := ingressRules(t, renderKeyholder(t))
+	for _, port := range []int{dsdeploy.DefaultDataPort, dsdeploy.DefaultUnsealPort} {
+		if admitsPod(t, own[port], namespace, gateway) {
+			t.Errorf("the keyholder's own policy admits the gateway on %d", port)
+		}
+	}
+
+	opening := map[string]any{}
+	for _, doc := range strings.Split(string(stream), "\n---\n") {
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["kind"] == "NetworkPolicy" && dig(m, "metadata", "name") == "allthing-storage" {
+			opening = m
+		}
+	}
+	keyholder := podTemplateLabels(t, renderKeyholder(t))
+	selected := stringMap(dig(opening, "spec", "podSelector", "matchLabels"))
+	if len(selected) == 0 {
+		t.Fatal("allthing-storage selects no Pods by label")
+	}
+	for k, v := range selected {
+		if keyholder[k] != v {
+			t.Errorf("allthing-storage selects %s=%s; the keyholder's Pods carry %q", k, v, keyholder[k])
+		}
+	}
+	// Declaring Egress here would cut the keyholder off from its bucket.
+	if types, _ := dig(opening, "spec", "policyTypes").([]any); len(types) != 1 || types[0] != "Ingress" {
+		t.Errorf("allthing-storage has the policy types %v, want Ingress alone", types)
+	}
+	rules, _ := dig(opening, "spec", "ingress").([]any)
+	if len(rules) != 1 {
+		t.Fatalf("allthing-storage has %d ingress rules, want 1", len(rules))
+	}
+	rule := rules[0].(map[string]any)
+	if ports, _ := rule["ports"].([]any); len(ports) != 1 || toInt(t, dig(ports[0], "port")) != dsdeploy.DefaultDataPort {
+		t.Errorf("allthing-storage opens %v, want the data port alone", rule["ports"])
+	}
+	if !admitsPod(t, rule, namespace, gateway) {
+		t.Error("allthing-storage does not admit the gateway as AllThing renders it")
+	}
+	for who, pod := range map[string]map[string]string{"FatLine": podTemplateLabels(t, renderFatLine(t)), "the keyholder": keyholder} {
+		if admitsPod(t, rule, namespace, pod) {
+			t.Errorf("allthing-storage admits %s too", who)
+		}
+	}
+	if admitsPod(t, rule, map[string]string{"app.kubernetes.io/managed-by": "farcast", "kubernetes.io/metadata.name": "demo"}, gateway) {
+		t.Error("allthing-storage admits a Pod named allthing in an application's namespace")
+	}
+}
+
+// admitsPod is whether a rule with one source admits a Pod with these labels
+// in a namespace with those.
+func admitsPod(t *testing.T, rule map[string]any, namespace, pod map[string]string) bool {
+	t.Helper()
+	source := selectorOf(t, rule)
+	for which, have := range map[string]map[string]string{"namespaceSelector": namespace, "podSelector": pod} {
+		for k, v := range matchLabels(t, source, which) {
+			if have[k] != v {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func ingressRules(t *testing.T, manifest []byte) map[int]map[string]any {
@@ -207,6 +287,19 @@ func renderFatLine(t *testing.T) []byte {
 	out, err := fldeploy.Render(fldeploy.Config{
 		Image: "example/fatline:test", CACertPEM: []byte("CA"),
 		ServerCertPEM: []byte("CRT"), ServerKeyPEM: []byte("KEY"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func renderAllThing(t *testing.T) []byte {
+	t.Helper()
+	out, err := aldeploy.Render(aldeploy.Config{
+		Image: "example/allthing@sha256:" + strings.Repeat("a", 64), Instance: "p42",
+		CACertPEM: []byte("CA"), ServerCertPEM: []byte("CRT"), ServerKeyPEM: []byte("KEY"),
+		ClientCertPEM: []byte("CLIENT-CRT"), ClientKeyPEM: []byte("CLIENT-KEY"),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -50,7 +50,7 @@ func TestParseTableAcceptsAReleaseTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Go != want.Go || got.Base != want.Base || got.Revision != want.Revision || len(got.Components) != 4 {
+	if got.Go != want.Go || got.Base != want.Base || got.Revision != want.Revision || len(got.Components) != 5 {
 		t.Fatalf("ParseTable = %+v", got)
 	}
 	for _, rev := range []string{"", strings.Repeat("f", 64)} {
@@ -96,11 +96,11 @@ func TestParseTableRefuses(t *testing.T) {
 		"a short revision":      {edit: func(t *Table) { t.Revision = "006e479" }},
 		"an uppercase revision": {edit: func(t *Table) { t.Revision = strings.Repeat("A", 40) }},
 		"a revision of 41":      {edit: func(t *Table) { t.Revision = strings.Repeat("0", 41) }},
-		"three components":      {edit: func(t *Table) { t.Components = t.Components[:3] }},
-		"a fifth component": {edit: func(t *Table) {
+		"four components":       {edit: func(t *Table) { t.Components = t.Components[:4] }},
+		"a sixth component": {edit: func(t *Table) {
 			t.Components = append(t.Components, Entry{Name: "keeper"})
 		}},
-		"a component twice": {edit: func(t *Table) { t.Components[3] = t.Components[0] }},
+		"a component twice": {edit: func(t *Table) { t.Components[4] = t.Components[0] }},
 		"an unknown name":   {edit: entry("shrike", func(e *Entry) { e.Name = "shrike2" })},
 		"another package":   {edit: entry("fatline", func(e *Entry) { e.Package = "./evil/cmd/fatline" })},
 		"another binary path": {edit: entry("technocore", func(e *Entry) {
@@ -140,7 +140,7 @@ func TestParseTableRefuses(t *testing.T) {
 func TestEncodeTableIsByteStable(t *testing.T) {
 	table := releaseTable()
 	// Out of order on the way in: the encoding sorts by name.
-	table.Components[0], table.Components[3] = table.Components[3], table.Components[0]
+	table.Components[0], table.Components[4] = table.Components[4], table.Components[0]
 	first := encode(t, table)
 	if table.Components[0].Name != "technocore" {
 		t.Fatal("EncodeTable reordered its input")
@@ -160,7 +160,7 @@ func TestEncodeTableIsByteStable(t *testing.T) {
 	for _, e := range parsed.Components {
 		names = append(names, e.Name)
 	}
-	if strings.Join(names, ",") != "datasphered,fatline,shrike,technocore" {
+	if strings.Join(names, ",") != "allthing,datasphered,fatline,shrike,technocore" {
 		t.Fatalf("components encoded as %v, want sorted by name", names)
 	}
 }
@@ -185,15 +185,16 @@ func TestUntaggedBuildCarriesNothing(t *testing.T) {
 	}
 }
 
-func TestComponentsAreTheFour(t *testing.T) {
+func TestComponentsAreTheFive(t *testing.T) {
 	want := map[string]Component{
+		"allthing":    {Name: "allthing", ImagePath: "system/allthing", Package: "./allthing/cmd/allthing", BinaryPath: "/allthing"},
 		"datasphered": {Name: "datasphered", ImagePath: "system/datasphered", Package: "./datasphere/cmd/datasphere", BinaryPath: "/datasphere"},
 		"fatline":     {Name: "fatline", ImagePath: "system/fatline", Package: "./fatline/cmd/fatline", BinaryPath: "/fatline"},
 		"shrike":      {Name: "shrike", ImagePath: "system/shrike", Package: "./shrike/cmd/shrike", BinaryPath: "/shrike"},
 		"technocore":  {Name: "technocore", ImagePath: "system/technocore", Package: "./technocore/cmd/technocore", BinaryPath: "/technocore"},
 	}
 	all := All()
-	if len(all) != 4 {
+	if len(all) != 5 {
 		t.Fatalf("All() = %v", all)
 	}
 	for i, c := range all {
@@ -208,6 +209,6 @@ func TestComponentsAreTheFour(t *testing.T) {
 		}
 	}
 	if _, ok := ByName("keeper"); ok {
-		t.Fatal("ByName found a fifth component")
+		t.Fatal("ByName found a sixth component")
 	}
 }

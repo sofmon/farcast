@@ -179,6 +179,72 @@ func TestDataPathURIs(t *testing.T) {
 	if got := DeviceURI("prod", "tablet"); got != "farcast://prod/device/tablet" {
 		t.Errorf("DeviceURI = %q", got)
 	}
+	if got := SystemURI("prod", AllThing); got != "farcast://prod/system/allthing" {
+		t.Errorf("SystemURI = %q", got)
+	}
+}
+
+// AllThing has two leaves, one for each direction, and neither stands in for
+// the other or for anything else in the instance.
+func TestAllThingsTwoLeaves(t *testing.T) {
+	m, err := Mint("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(m.CACertPEM)
+	leafOf := func(certPEM, keyPEM []byte, err error) *x509.Certificate {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+			t.Fatalf("the issued leaf and key do not pair: %v", err)
+		}
+		return parseLeaf(t, certPEM)
+	}
+	verifies := func(leaf *x509.Certificate, name string, use x509.ExtKeyUsage) bool {
+		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name, KeyUsages: []x509.ExtKeyUsage{use}})
+		return err == nil
+	}
+
+	server := leafOf(IssueAllThingServer(m.CACertPEM, m.CAKeyPEM, "prod"))
+	if got := AllThingServerName("prod"); got != "prod.allthing.farcast" {
+		t.Errorf("AllThingServerName = %q", got)
+	}
+	if !verifies(server, AllThingServerName("prod"), x509.ExtKeyUsageServerAuth) {
+		t.Error("the server leaf does not verify under AllThing's name")
+	}
+	for _, other := range []string{ServerName("prod"), KeyholderServerName("prod"), AllThingServerName("staging")} {
+		if verifies(server, other, x509.ExtKeyUsageServerAuth) {
+			t.Errorf("AllThing's server leaf stands in for %s", other)
+		}
+	}
+	if verifies(server, "", x509.ExtKeyUsageClientAuth) || len(server.URIs) != 0 {
+		t.Errorf("the server leaf can identify a client (URIs %v)", server.URIs)
+	}
+
+	client := leafOf(IssueSystemClient(m.CACertPEM, m.CAKeyPEM, "prod", AllThing))
+	if !verifies(client, "", x509.ExtKeyUsageClientAuth) {
+		t.Error("the client leaf does not chain to the instance CA as a client")
+	}
+	if verifies(client, "", x509.ExtKeyUsageServerAuth) {
+		t.Error("the client leaf can serve")
+	}
+	if len(client.URIs) != 1 || client.URIs[0].String() != SystemURI("prod", AllThing) {
+		t.Errorf("client URIs = %v, want AllThing's alone", client.URIs)
+	}
+
+	for name, issue := range map[string]func() ([]byte, []byte, error){
+		"a server leaf with no instance":  func() ([]byte, []byte, error) { return IssueAllThingServer(m.CACertPEM, m.CAKeyPEM, "") },
+		"a client leaf with no instance":  func() ([]byte, []byte, error) { return IssueSystemClient(m.CACertPEM, m.CAKeyPEM, "", AllThing) },
+		"a client leaf with no component": func() ([]byte, []byte, error) { return IssueSystemClient(m.CACertPEM, m.CAKeyPEM, "prod", "") },
+		"a server leaf from no CA":        func() ([]byte, []byte, error) { return IssueAllThingServer([]byte("x"), m.CAKeyPEM, "prod") },
+	} {
+		if _, _, err := issue(); err == nil {
+			t.Errorf("%s was issued", name)
+		}
+	}
 }
 
 func TestIssueAppClientChainsToCAWithItsOwnURI(t *testing.T) {

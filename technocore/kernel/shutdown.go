@@ -62,7 +62,8 @@ func (r ShutdownResult) StoppedUSDPerHour() float64 {
 	return sum
 }
 
-// Shutdown stops every stoppable application, most expensive first.
+// Shutdown stops everything stoppable: elective work first, then every
+// application, the most expensive of each first.
 //
 // Not "enough to get under the limit": by the time this runs the limit has
 // already been reached, so the money is spent and every further dollar is an
@@ -92,17 +93,7 @@ func (r *Reconciler) Shutdown(ctx context.Context, rep Report, now time.Time) (S
 		if !t.Tier.Stoppable() {
 			continue
 		}
-		if err := r.Cluster.Scale(ctx, t.Namespace, t.Name, 0); err != nil {
-			out.Failed = append(out.Failed, StopFailure{Target: t, Err: err})
-			continue
-		}
-		out.Stopped = append(out.Stopped, t)
-		// Recorded in the kernel's own state, never on the Deployment: an
-		// annotation would be a second write to the workload — a full-body
-		// audit entry the provider keeps for 400 days (ADR 0019) — outside
-		// the verb set ADR 0009 decision 3 grants.
-		r.recordStop(t, now)
-		out.Recorded = true
+		r.stop(ctx, t, StopReasonCostGuard, now, &out)
 	}
 
 	// The floor is reached when nothing was available to stop, not when
@@ -122,6 +113,21 @@ func (r *Reconciler) Shutdown(ctx context.Context, rep Report, now time.Time) (S
 		r.Floor.Levers = floorLevers(rep)
 	}
 	return out, nil
+}
+
+// stop scales one target to zero and records why.
+func (r *Reconciler) stop(ctx context.Context, t Target, reason string, now time.Time, out *ShutdownResult) {
+	if err := r.Cluster.Scale(ctx, t.Namespace, t.Name, 0); err != nil {
+		out.Failed = append(out.Failed, StopFailure{Target: t, Err: err})
+		return
+	}
+	out.Stopped = append(out.Stopped, t)
+	// Recorded in the kernel's own state, never on the Deployment: an
+	// annotation would be a second write to the workload — a full-body
+	// audit entry the provider keeps for 400 days (ADR 0019) — outside
+	// the verb set ADR 0009 decision 3 grants.
+	r.recordStop(t, reason, now)
+	out.Recorded = true
 }
 
 // Protected lists the workloads a shutdown may not touch, for a report that

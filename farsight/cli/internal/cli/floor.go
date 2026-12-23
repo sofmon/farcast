@@ -4,6 +4,7 @@ import (
 	"io"
 	"sort"
 
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
@@ -13,12 +14,14 @@ import (
 
 // emptyClusterMonthlyUSD is what an Autopilot cluster costs before FarCast
 // runs anything on it: the managed workloads Google schedules and bills for.
+// The figure is the kernel's, which also leaves room for it before AllThing
+// may open a window.
 //
 // It is ADR 0003 §1's modelled figure, not a measured one, and it dominates
 // the floor — which is why every figure derived from it is presented as an
 // estimate and why ADR 0009 decision 10 makes reconciling against one real
 // invoice a phase deliverable rather than a nice-to-have.
-const emptyClusterMonthlyUSD = 37
+const emptyClusterMonthlyUSD = pricing.ClusterMonthlyUSD
 
 // kernelMonthlyUSD is the kernel's own standing compute, derived from the
 // requests its manifest declares so the two cannot disagree. It lives here
@@ -80,6 +83,9 @@ func floorNow(meta *config.InstanceMetadata) instanceFloor {
 		f.add("technocore", pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
 			tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB), "the kernel itself, one replica")
 	}
+	if meta.AI != nil && meta.AI.Deployed {
+		f.addAllThing()
+	}
 	return f
 }
 
@@ -90,6 +96,10 @@ func floorNow(meta *config.InstanceMetadata) instanceFloor {
 // installed today has almost nothing running and a floor of about the cluster
 // fee alone — checking against that would pass a limit the operator is
 // guaranteed to breach two commands later.
+//
+// AllThing is not in it: every instance comes to run the rest, and AllThing is
+// a choice made later, with its own price beside the question ('farcast ai
+// deploy' adds it to this floor).
 func floorFull(meta *config.InstanceMetadata) instanceFloor {
 	f := instanceFloor{}
 	f.addUnmetered("cluster", emptyClusterMonthlyUSD, "Autopilot cluster (ADR 0003, modelled, unverified, not metered by TechnoCore)")
@@ -102,6 +112,15 @@ func floorFull(meta *config.InstanceMetadata) instanceFloor {
 	f.add("technocore", pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
 		tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB), "the kernel itself, one replica")
 	return f
+}
+
+// allThingMonthlyUSD is what AllThing's gateway costs standing still, from the
+// requests its manifest declares.
+var allThingMonthlyUSD = pricing.WorkloadMonthlyUSD(aldeploy.Replicas, aldeploy.RequestCPUMilli, aldeploy.RequestMemMiB)
+
+// addAllThing adds AllThing's gateway.
+func (f *instanceFloor) addAllThing() {
+	f.add("allthing", allThingMonthlyUSD, "AllThing's gateway, one replica, without the windows it opens")
 }
 
 func (f *instanceFloor) add(name string, usd float64, why string) {

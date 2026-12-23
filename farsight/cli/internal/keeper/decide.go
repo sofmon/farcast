@@ -62,8 +62,8 @@ const (
 	// Either the cluster has held a newer generation, which the keyholder
 	// would refuse anyway, or a serving replica's keys and the bundle's
 	// disagree (see Mismatch), or the instance's key pin refuses it (see
-	// Pinned) — the instance's keys were rotated, or an application added,
-	// after this keeper was enrolled, or a hand-over has not reached every
+	// Pinned) — the instance's keys were rotated, or an application or AllThing
+	// added, after this keeper was enrolled, or a hand-over has not reached every
 	// replica yet. Degradation, never corruption. It is about the bundle
 	// only: a re-enrolment is what changes the answer.
 	ActionStale Action = "stale-bundle"
@@ -157,7 +157,7 @@ func Pinned(mine *datasphere.Bundle, states []keyholder.State, errs []error) str
 				return fmt.Sprintf("the instance's key pin, as replica %d reports it, is one this device cannot read", i)
 			}
 			if err := p.Admits(keys); err != nil {
-				return fmt.Sprintf("the instance's key pin refuses this device's bundle (%v) — the instance's keys were rotated, or an application added, "+
+				return fmt.Sprintf("the instance's key pin refuses this device's bundle (%v) — the instance's keys were rotated, or an application or AllThing was added, "+
 					"after it was enrolled; re-enrol it", err)
 			}
 		}
@@ -442,7 +442,7 @@ func Mismatch(mine *datasphere.Bundle, states []keyholder.State) string {
 		for _, name := range names {
 			ids, ok := held[name]
 			if !ok {
-				return fmt.Sprintf("replica %d serves scope %s, which this device's bundle does not carry — an application was added after it was enrolled; re-enrol it", i, name)
+				return fmt.Sprintf("replica %d serves scope %s, which this device's bundle does not carry — an application or AllThing was added after it was enrolled; re-enrol it", i, name)
 			}
 			for _, id := range st.Keys[name] {
 				if _, ok := ids[id]; !ok {

@@ -338,6 +338,13 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-profiles"]
     verbs: ["get", "update", "patch"]
+  # The status AllThing reads before it opens a window, written whole on every
+  # tick. UPDATE ONLY: the kernel never reads it back, and nothing in it is
+  # carried from one tick to the next.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["{{.Name}}-status"]
+    verbs: ["update"]
   # FatLine's tunnel Service, read on every tick so the kernel sees whether
   # the instance pays for the public load balancer (ADR 0005) and meters it as
   # instance overhead (ADR 0009 decision 4). GET only, pinned by name, and in

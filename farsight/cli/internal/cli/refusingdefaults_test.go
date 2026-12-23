@@ -17,7 +17,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// Fifteen seams refuse in the package's tests when a test leaves them unset
+// Sixteen seams refuse in the package's tests when a test leaves them unset
 // (ADR 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
 // deployer, and, since M2.8, of build and run, which read the push grant
 // with it (design §33, A33-22), and, since ADR 0024 M3b.10, of release,
@@ -49,12 +49,14 @@ import (
 // resolver of every storage open's role source (storageTokensDefault), which
 // would parse a fixture's key, and the opener of this process's controlling
 // terminal (controllingTerminalDefault), which secret set asks its question
-// on. The fifteen are openProviderDefault, newBuilderDefault,
+// on; and since AllThing's 6.1 the opener of its gateway (openAllThingDefault),
+// which dials the tunnel for every 'farcast ai' command that asks it. The
+// sixteen are openProviderDefault, newBuilderDefault,
 // mirrorBuilderDefault, connectDialDefault, findSourceDefault,
 // findToolchainDefault, openReaderDefault, ensureStorageDefault,
 // openBucketGrantsDefault, openKeyholderDefault, identityOpener,
-// newFederation, gitCredentialWriterDefault, storageTokensDefault and
-// controllingTerminalDefault. Their defaults refuse here, as
+// newFederation, gitCredentialWriterDefault, storageTokensDefault,
+// controllingTerminalDefault and openAllThingDefault. Their defaults refuse here, as
 // defaultPinStore's does (storagepin_test.go), so no test reaches a real
 // provider, registry, carrier, cluster, bucket, bucket policy, keyholder,
 // identity store, Google's STS or terminal, runs this machine's Go, or binds
@@ -62,7 +64,7 @@ import (
 // drives a command past one sets the seam to a fake of its own, or, through
 // the router, takes fakeDeployDefaults. Other seams keep their real
 // defaults, and some commands open a provider, storage or a tunnel directly,
-// so this guard is no wider than the fifteen.
+// so this guard is no wider than the sixteen.
 
 // errRefusingDefault is what a default seam answers in a test.
 var errRefusingDefault = errors.New("test: a seam was left at its default, which no test may reach; set it to a fake")
@@ -88,6 +90,9 @@ func init() {
 	storageTokensDefault = func(roleSource) (datasphere.TokenSource, error) { return nil, errRefusingDefault }
 	controllingTerminalDefault = func() (io.ReadWriteCloser, error) { return nil, errRefusingDefault }
 	openKeyholderDefault = func(context.Context, *Env, string) (sealStateClient, func(), error) {
+		return nil, nil, errRefusingDefault
+	}
+	openAllThingDefault = func(context.Context, *Env, string) (aiClient, func(), error) {
 		return nil, nil, errRefusingDefault
 	}
 	identityOpener = func(string, kube.Identity, rolePurpose) (identityStore, error) { return nil, errRefusingDefault }
@@ -128,7 +133,7 @@ func (refusingBuilder) Mirror(context.Context, string, string, string, string) (
 
 // TestUnsetSeamsRefuseInTests: every command whose provider, builder, dial,
 // checkout, Go, plan reader, storage mint, bucket IAM, storage token
-// resolver, controlling terminal or keyholder seam is left unset
+// resolver, controlling terminal, keyholder or AllThing seam is left unset
 // gets the refusing default, never the real one; git-credential's
 // writer, left unset, opens no cluster but a loopback test server's; and the
 // certificate route's identity store and federation (ADR 0024 M3b.7) refuse.
@@ -196,12 +201,13 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 	if _, err := kd.newPlanReader(readerRef); !errors.Is(err, errRefusingDefault) {
 		t.Errorf("kernel deploy's default plan reader = %v, want the refusing default", err)
 	}
-	sd, kp, kr := &storageDeployCommand{}, &keyPinCommand{}, &keyRotateCommand{}
+	sd, kp, kr, ad := &storageDeployCommand{}, &keyPinCommand{}, &keyRotateCommand{}, &aiDeployCommand{}
 	sd.ensureDefaults()
+	ad.ensureDefaults()
 	kp.ensureDefaults()
 	kr.ensureDefaults()
 	for name, open := range map[string]func(clusterRef) (pinPlanReader, error){
-		"storage key pin": kp.newPlanReader, "storage key rotate": kr.newPlanReader,
+		"storage key pin": kp.newPlanReader, "storage key rotate": kr.newPlanReader, "ai deploy": ad.newPlanReader,
 	} {
 		if rd, err := open(readerRef); !errors.Is(err, errRefusingDefault) || rd != nil {
 			t.Errorf("%s's default plan reader = %v, %v; want the refusing default", name, rd, err)
@@ -284,6 +290,12 @@ func TestUnsetSeamsRefuseInTests(t *testing.T) {
 		if _, _, err := open(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas"); !errors.Is(err, errRefusingDefault) {
 			t.Errorf("%s's default keyholder = %v, want the refusing default", name, err)
 		}
+	}
+
+	// AllThing's gateway, for an instance this directory has no record of, so
+	// that even the real opener would refuse it before anything is dialled.
+	if gw, _, err := openAllThingDefault(cancelled, &Env{ConfigDir: config.Dir(empty)}, "atlas"); !errors.Is(err, errRefusingDefault) || gw != nil {
+		t.Errorf("AllThing's default opener = %v, %v; want the refusing default", gw, err)
 	}
 
 	// The certificate route's seams (ADR 0024 M3b.7): the identity store's

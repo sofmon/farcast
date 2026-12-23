@@ -16,6 +16,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -189,6 +190,12 @@ type Reconciler struct {
 	Stops []Stop
 	Floor *Floor
 
+	// Up is since when each elective Deployment has been above zero, and
+	// Started the GPU Pods whose start has been charged, as "<namespace>/<uid>".
+	// Both are exported for the checkpoint, as Stops is.
+	Up      []Up
+	Started []string
+
 	// Usage accumulates what workloads actually consume, as opposed to what
 	// they reserve. Nil turns collection off entirely, and everything else
 	// here behaves identically — nothing in the cost path reads it.
@@ -239,6 +246,17 @@ type Workload struct {
 	CPUMilli   int
 	MemMiB     int
 	HourlyUSD  float64
+
+	// GPU marks a Pod priced by the machine it is on and not by its requests.
+	// It costs nothing while it waits for a machine. Known is false when the
+	// machine is not one the price table has, and the dearest it has was used.
+	GPU   bool
+	Known bool
+	// Window marks a Pod of the elective tier that is not always on.
+	Window bool
+
+	key     string // "<namespace>/<uid>"
+	created time.Time
 }
 
 // mergeNames appends names not already present, preserving order.
@@ -280,6 +298,9 @@ type Target struct {
 	// Annotations are the deployment's own, read so a resize can see when it
 	// last changed this workload without a second call.
 	Annotations map[string]string
+
+	pods   []string  // "<namespace>/<name>" of each claimed Pod
+	oldest time.Time // when the oldest of them was created
 }
 
 // AdaptedAt is when the kernel last resized this workload, from the stamp it
@@ -354,7 +375,26 @@ type Report struct {
 
 	// listed is every namespace whose Deployments this tick listed: where a
 	// Deployment that is not among the Targets is gone, rather than unseen.
-	listed map[string]bool
+	// read is the same for Pods, and present every Pod a listing returned,
+	// finished ones too, as "<namespace>/<uid>".
+	listed  map[string]bool
+	read    map[string]bool
+	present map[string]bool
+
+	// RateWindowsUSD is the part of RateHourlyUSD that AllThing's open windows
+	// burn, and RateStandingUSD all the rest, overhead included. Assessment
+	// projects the second alone: a window's rate says nothing about the rest
+	// of a month, because the window will close.
+	RateWindowsUSD  float64
+	RateStandingUSD float64
+	// Overdue are the elective Deployments that have outlived their bound.
+	Overdue []Overdue
+	// Starts counts the GPU Pods whose start this tick charged, StartsUSD what
+	// that added, and UnknownGPUs the GPU Pods priced as the dearest known
+	// machine because the table does not have theirs.
+	Starts      int
+	StartsUSD   float64
+	UnknownGPUs int
 
 	// UsageSampled counts pod readings folded into the profiles this tick.
 	// UsageRepeated counts readings the metrics server had not refreshed
@@ -387,13 +427,17 @@ type Report struct {
 // read.
 func (rep Report) Complete() bool { return len(rep.Unreachable) == 0 }
 
-// Stoppable returns the deployments a cost shutdown may stop, most expensive
-// first, excluding any already scaled to zero.
+// Stoppable returns the deployments a cost shutdown may stop: elective work
+// before any application, and the most expensive of each first, excluding any
+// already scaled to zero.
 //
-// The ordering is [ADR 0009] decision 6's, computed once here rather than
+// The ordering is [ADR 0009] decision 6's, with [ADR 0012]'s elective tier
+// ahead of it, computed once here rather than
 // re-derived at each call site with a subtly different opinion. It matters
 // because a shutdown is not atomic: if only some scale calls succeed, the
 // ones that did should be the ones that were costing the most.
+//
+// [ADR 0012]: ../../docs/adr/0012-allthing-private-inference-first.md
 func (r Report) Stoppable() []Target {
 	var out []Target
 	for _, t := range r.Targets {
@@ -402,6 +446,9 @@ func (r Report) Stoppable() []Target {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if a, b := out[i].Tier.Rank(), out[j].Tier.Rank(); a != b {
+			return a < b
+		}
 		if out[i].HourlyUSD != out[j].HourlyUSD {
 			return out[i].HourlyUSD > out[j].HourlyUSD
 		}
@@ -446,6 +493,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	rep.Metered = metered
 
 	var read []string
+	rep.read, rep.present = map[string]bool{}, map[string]bool{}
 	for _, ns := range metered {
 		pods, err := r.Cluster.ListPods(ctx, ns, r.Selector)
 		if err != nil {
@@ -458,11 +506,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 			continue
 		}
 		read = append(read, ns)
+		rep.read[ns] = true
 		for _, p := range pods {
+			key := ns + "/" + cmp.Or(p.Metadata.UID, p.Metadata.Name)
+			rep.present[key] = true
 			if !p.Billable() {
 				continue
 			}
 			cpu, mem, err := p.Requests()
+			if err != nil {
+				return Report{}, fmt.Errorf("kernel: pod %s/%s: %w", ns, p.Metadata.Name, err)
+			}
+			gpu, isGPU, err := p.Accelerator()
 			if err != nil {
 				return Report{}, fmt.Errorf("kernel: pod %s/%s: %w", ns, p.Metadata.Name, err)
 			}
@@ -475,10 +530,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 				Containers: containerNames(p),
 				CPUMilli:   cpu,
 				MemMiB:     mem,
-				HourlyUSD:  pricing.PodHourlyUSD(cpu, mem),
+				GPU:        isGPU,
+				key:        key,
+				created:    p.Metadata.CreationTimestamp,
 			}
 			if w.Namespace == "" {
 				w.Namespace = ns
+			}
+			switch {
+			case !isGPU:
+				w.HourlyUSD = pricing.PodHourlyUSD(cpu, mem)
+			case p.OnMachine():
+				w.HourlyUSD, w.Known = pricing.AcceleratedPodHourlyUSD(gpu.Class, gpu.Count, cpu, mem, gpu.Spot)
+				if !w.Known {
+					rep.UnknownGPUs++
+				}
 			}
 			if w.Tier == tier.Unknown {
 				rep.Unclassified++
@@ -506,6 +572,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	// A stop is over once the cluster shows it — running again, or gone —
 	// or once its namespace is no longer the kernel's to watch.
 	r.pruneStops(rep)
+	r.observeWindows(&rep, now)
 	r.observeCarrier(ctx, &rep)
 
 	// After the workloads are known and before anything is accrued: a
@@ -523,6 +590,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 		// "web" together, and neither share could be told apart.
 		for _, w := range rep.Workloads {
 			r.Ledger.Accrue(now, AppKey(w.Namespace, w.App), w.HourlyUSD, billed)
+			if w.Window {
+				r.Ledger.NoteWindow(w.HourlyUSD * billed.Hours())
+			}
 		}
 		// A reconstructed gap assumes the carrier stood throughout, as it
 		// assumes the observed Pods did.
@@ -530,11 +600,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 			r.Ledger.AccrueOverhead(now, o.Name, o.HourlyUSD, billed)
 		}
 	}
+	r.chargeStarts(&rep, now)
 	r.Last = now
 
 	rep.Accrual = r.Ledger.Accrued()
 	_, periodEnd := r.Ledger.Period()
-	rep.Assessment = cost.Assess(rep.Accrual.Total, r.Limit, rep.RateHourlyUSD, now, periodEnd)
+	rep.Assessment = cost.Assess(rep.Accrual.Total, r.Limit, rep.RateStandingUSD, now, periodEnd)
 	r.observeFloor(rep)
 	r.Observed = Observation{
 		At:            now,
@@ -542,6 +613,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 		Unclassified:  rep.Unclassified,
 		RateHourlyUSD: rep.RateHourlyUSD,
 		Overhead:      rep.RateOverheadUSD,
+		Windows:       rep.RateWindowsUSD,
+		UnknownGPUs:   rep.UnknownGPUs,
 		Carrier:       string(rep.Carrier),
 		Level:         rep.Assessment.Level.String(),
 		Limit:         r.Limit,
@@ -578,6 +651,7 @@ func (r *Reconciler) observeCarrier(ctx context.Context, rep *Report) {
 	rep.Overhead = append(rep.Overhead, Overhead{Name: OverheadCarrier, HourlyUSD: h, Assumed: rep.Carrier == CarrierUnobserved})
 	rep.RateOverheadUSD += h
 	rep.RateHourlyUSD += h
+	rep.RateStandingUSD += h
 }
 
 // collectTargets lists the deployments in each namespace and attributes the
@@ -626,6 +700,10 @@ func (r *Reconciler) collectTargets(ctx context.Context, rep *Report) error {
 					t.App = w.App
 					t.CPUMilli, t.MemMiB = w.CPUMilli, w.MemMiB
 					t.Containers = mergeNames(t.Containers, w.Containers)
+					t.pods = append(t.pods, w.Namespace+"/"+w.Name)
+					if t.oldest.IsZero() || w.created.Before(t.oldest) {
+						t.oldest = w.created
+					}
 				}
 			}
 			rep.Targets = append(rep.Targets, t)

@@ -105,6 +105,14 @@ type Checkpoint struct {
 	// decision 8). Not carried into another period, where the limit starts
 	// again.
 	Floor *Floor `json:"floor,omitempty"`
+
+	// Up and Started are the kernel's memory of AllThing's GPU workloads:
+	// since when each is up, and which starts were charged. Additive and
+	// omitted when empty, so the version stays. Kept across a period boundary,
+	// as the stops are: a window does not end when the month turns, and its
+	// start is not charged twice.
+	Up      []Up     `json:"up,omitempty"`
+	Started []string `json:"started,omitempty"`
 }
 
 // RecordsStops reports whether the kernel that wrote this checkpoint records
@@ -148,6 +156,13 @@ type Observation struct {
 	RateHourlyUSD float64 `json:"rate_per_hour,omitempty"`
 	Overhead      float64 `json:"overhead_per_hour,omitempty"`
 	Carrier       string  `json:"carrier,omitempty"`
+	// Windows is the part of RateHourlyUSD that AllThing's open windows burn.
+	// A projection leaves it out: rate less windows is what will still be
+	// burning when they have closed.
+	Windows float64 `json:"windows_per_hour,omitempty"`
+	// UnknownGPUs counts the Pods whose GPU machine this kernel cannot price,
+	// billed as the dearest it can.
+	UnknownGPUs int `json:"unknown_gpus,omitempty"`
 
 	// Level is the assessment the kernel is acting on, and Limit the figure it
 	// is acting against. Both are the KERNEL's, not local state's: when a
@@ -291,6 +306,7 @@ func (r *Reconciler) Restore(ctx context.Context, store CheckpointStore) (bool, 
 			r.Stops = append(r.Stops, s)
 		}
 	}
+	r.Up, r.Started = cp.Up, cp.Started
 	start, end := r.Ledger.Period()
 	if !cp.Ledger.PeriodStart.Equal(start) || !cp.Ledger.PeriodEnd.Equal(end) {
 		return false, nil
@@ -318,5 +334,7 @@ func (r *Reconciler) Save(ctx context.Context, store CheckpointStore) error {
 		Observed: r.Observed,
 		Stops:    r.Stops,
 		Floor:    r.Floor,
+		Up:       r.Up,
+		Started:  r.Started,
 	})
 }

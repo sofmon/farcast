@@ -38,6 +38,10 @@ type Snapshot struct {
 	// empty, so the version stays: a checkpoint written before it restores
 	// with none, and an older reader ignores it.
 	Overhead map[string]float64 `json:"overhead,omitempty"`
+
+	// Windows is what AllThing's windows spent, already inside Apps. Additive
+	// and omitted when zero, as Overhead is.
+	Windows float64 `json:"windows,omitempty"`
 }
 
 // Snapshot captures the ledger for checkpointing.
@@ -48,6 +52,7 @@ func (l *Ledger) Snapshot() Snapshot {
 		PeriodEnd:   l.periodEnd,
 		Hourly:      make(map[string]float64, len(l.hourly)),
 		Apps:        make(map[string]float64, len(l.apps)),
+		Windows:     l.windows,
 	}
 	for h, v := range l.hourly {
 		s.Hourly[strconv.FormatInt(h, 10)] = v
@@ -102,6 +107,10 @@ func Restore(s Snapshot) (*Ledger, error) {
 		}
 		l.overhead[k] = v
 	}
+	if s.Windows < 0 {
+		return nil, fmt.Errorf("cost: restore: negative spend %.4f in windows", s.Windows)
+	}
+	l.windows = s.Windows
 	for _, c := range s.Confirmations {
 		if _, err := l.Confirm(c); err != nil {
 			return nil, fmt.Errorf("cost: restore: replay confirmation: %w", err)

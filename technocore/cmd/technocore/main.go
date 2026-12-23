@@ -173,6 +173,7 @@ func run(args []string) error {
 
 	s := &supervisor{
 		log: log, reconciler: r, store: store, profiles: profiles,
+		status:   kernel.ConfigMapStatus{Client: client},
 		currency: *currency, enforce: *enforce, checkpointEvery: *checkpointEvery,
 	}
 	err = r.Run(ctx, s.observe)
@@ -197,6 +198,7 @@ type supervisor struct {
 	reconciler      *kernel.Reconciler
 	store           kernel.CheckpointStore
 	profiles        kernel.ProfileStore
+	status          kernel.StatusStore
 	currency        string
 	enforce         bool
 	checkpointEvery time.Duration
@@ -251,10 +253,19 @@ func (s *supervisor) observe(rep kernel.Report, err error) {
 		"pods", len(rep.Workloads), "unclassified", rep.Unclassified,
 		"rate_per_hour", round(rep.RateHourlyUSD),
 		"overhead_per_hour", round(rep.RateOverheadUSD), "carrier", string(rep.Carrier),
+		"windows_per_hour", round(rep.RateWindowsUSD),
 		"expected", round(rep.Accrual.Expected), "confirmed", round(rep.Accrual.Confirmed),
 		"has_confirmation", rep.Accrual.HasConfirmation,
 		"total", round(a.Total), "limit", round(a.Limit), "level", a.Level.String(),
 		"billed", rep.Billed.String(), "reconstructed", rep.Reconstructed)
+
+	if rep.Starts > 0 {
+		s.log.Info("charged for starting a GPU machine", "starts", rep.Starts, "amount", round(rep.StartsUSD),
+			"assumes", pricing.StartCharge.String())
+	}
+	if rep.UnknownGPUs > 0 {
+		s.log.Warn("GPU pods this kernel has no price for are billed as the dearest machine it knows", "count", rep.UnknownGPUs)
+	}
 
 	// A tick whose every reading was unrefreshed is logged too: that is the
 	// dedupe working, and a log that only ever showed sampled readings could
@@ -283,6 +294,9 @@ func (s *supervisor) observe(rep kernel.Report, err error) {
 
 	if a.Level.Acts() {
 		s.act(ctx, rep)
+	} else {
+		// At the limit act has already stopped every window.
+		s.stopOverdue(ctx, rep)
 	}
 	// A stop, or the floor newly reached, is written now rather than on the
 	// schedule, and again on every tick until a write succeeds: a kernel that
@@ -290,6 +304,14 @@ func (s *supervisor) observe(rep kernel.Report, err error) {
 	// come back with no record of why it is stopped.
 	if s.unsaved {
 		s.saveLedger(ctx)
+	}
+	// After what this tick stopped, and after the ledger. A status that cannot
+	// be written goes stale, and its reader then opens nothing, so it is loud
+	// and never fatal: metering and enforcing do not depend on it.
+	if s.status != nil {
+		if err := s.status.SaveStatus(ctx, s.reconciler.Status(rep, s.enforce)); err != nil {
+			s.log.Error("the status could not be written; AllThing opens no window while it is stale", "err", err)
+		}
 	}
 	s.adapt(ctx, rep)
 	s.checkpoint(ctx, rep.At)
@@ -379,6 +401,29 @@ func (s *supervisor) act(ctx context.Context, rep kernel.Report) {
 			"still_burning_per_hour", round(rep.FloorHourlyUSD()),
 			"carrier_per_hour", round(rep.RateOverheadUSD),
 			"remaining_levers", strings.Join(levers, ", or "))
+	}
+	if res.Recorded {
+		s.unsaved = true
+	}
+}
+
+// stopOverdue stops the GPU windows that outlived the bound the operator
+// accepted. It has nothing to do with the limit, but a kernel told to stop
+// nothing stops nothing here either.
+func (s *supervisor) stopOverdue(ctx context.Context, rep kernel.Report) {
+	if len(rep.Overdue) == 0 {
+		return
+	}
+	if !s.enforce {
+		s.log.Warn("a GPU window has outlived its bound but enforcement is off; nothing stopped", "count", len(rep.Overdue))
+		return
+	}
+	res := s.reconciler.StopOverdue(ctx, rep, rep.At)
+	for _, f := range res.Failed {
+		s.log.Error("could not stop a GPU window that outlived its bound", "namespace", f.Target.Namespace, "name", f.Target.Name, "err", f.Err)
+	}
+	for _, t := range res.Stopped {
+		s.log.Warn("stopped a GPU window that outlived its bound", "namespace", t.Namespace, "name", t.Name, "per_hour", round(t.HourlyUSD))
 	}
 	if res.Recorded {
 		s.unsaved = true

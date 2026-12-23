@@ -481,9 +481,9 @@ func runModel(t *testing.T, seed int64, steps, nMachines int, coverage modelCove
 			if err != nil {
 				t.Fatal(err)
 			}
-			rc := &runCommand{newKeyholder: openerFor(fleet), newPinStore: pinOpener}
+			h := scopeHandOver{newKeyholder: openerFor(fleet), newPinStore: pinOpener}
 			keys := liveKeyring(t, m.dir, instance)
-			res := handOverKeys(ctx, m.env, md, openerFor(fleet), keys, handOverOptions{beforePush: rc.pinScopes(ctx, m.env, md, keys, nil, writerConsent(consentYes, true), nil, nil)})
+			res := handOverKeys(ctx, m.env, md, openerFor(fleet), keys, handOverOptions{beforePush: h.pin(ctx, m.env, md, keys, nil, writerConsent(consentYes, true), nil, &handOverPin{})})
 			log = append(log, fmt.Sprintf("  -> problem=%q activated=%v cause=%q loaded=%v", res.Problem, res.Activated, res.Cause, res.Loaded))
 			if res.Unsafe && strings.Contains(res.Problem, "behind the instance's") {
 				coverage["refuse a keyring behind the fleet"]++

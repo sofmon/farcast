@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 func TestFloorNowCountsOnlyWhatIsDeployed(t *testing.T) {
@@ -39,6 +41,27 @@ func TestFloorNowCountsOnlyWhatIsDeployed(t *testing.T) {
 	// floorNow on a fully provisioned instance is floorFull.
 	if math.Abs(got.Total-floorFull(full).Total) > 0.01 {
 		t.Errorf("floorNow=%.2f floorFull=%.2f; they must agree once everything is deployed", got.Total, floorFull(full).Total)
+	}
+}
+
+// AllThing's gateway is in what an instance costs once it is there, at the
+// price of what its manifest asks for, and never in what a limit has to clear:
+// nobody has to have it.
+func TestAllThingIsInTheFloorOnlyOnceItIsDeployed(t *testing.T) {
+	without := &config.InstanceMetadata{AI: &config.AI{}}
+	with := &config.InstanceMetadata{AI: &config.AI{Deployed: true}}
+	got, want := floorNow(with), pricing.WorkloadMonthlyUSD(aldeploy.Replicas, aldeploy.RequestCPUMilli, aldeploy.RequestMemMiB)
+	if last := got.Items[len(got.Items)-1]; last.Name != "allthing" || last.MonthlyUSD != want || last.Unmetered {
+		t.Errorf("the gateway's line is %+v, want %.2f a month, metered", last, want)
+	}
+	if want < 2 || want > 8 {
+		t.Errorf("the gateway costs $%.2f a month; allthing/README.md says about $4", want)
+	}
+	if n := len(floorNow(without).Items); n != 1 {
+		t.Errorf("an AI block with nothing deployed adds to the floor: %d items", n)
+	}
+	if a, b := floorFull(with).Total, floorFull(without).Total; a != b {
+		t.Errorf("the floor a limit has to clear is %.2f with AllThing and %.2f without", a, b)
 	}
 }
 

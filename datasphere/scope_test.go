@@ -394,6 +394,60 @@ func TestStoredPrefixReportsWhatListingQueries(t *testing.T) {
 	}
 }
 
+// A component's scope: its layout, and that it lives beside every other. The
+// strings are pinned because AllThing mirrors them (allthing/store) and a stored
+// object is found by nothing else.
+func TestSystemScopeLayout(t *testing.T) {
+	if got := SystemScopePrefix(AllThing); got != "system/allthing/" {
+		t.Errorf("prefix = %q", got)
+	}
+	if got := SystemScopeName(AllThing); got != "system-allthing" {
+		t.Errorf("name = %q", got)
+	}
+	s, err := NewSystemScope(AllThing)
+	if err != nil {
+		t.Fatalf("NewSystemScope: %v", err)
+	}
+	if s.Name != SystemScopeName(AllThing) || s.Prefix != SystemScopePrefix(AllThing) {
+		t.Errorf("minted %q over %q", s.Name, s.Prefix)
+	}
+	if err := s.Valid(); err != nil {
+		t.Errorf("the minted scope is not usable: %v", err)
+	}
+	// Nothing that lists applications may take it for one.
+	if ns, app, ok := ParseAppScopePrefix(s.Prefix); ok {
+		t.Errorf("a component's prefix parsed as the application %s/%s", ns, app)
+	}
+	if _, err := NewSystemScope("All Thing"); !errors.Is(err, ErrKeyringInvalid) {
+		t.Errorf("a component name no scope can carry: err = %v", err)
+	}
+
+	// It joins a keyring that already holds an application's, however that
+	// application is named, and takes only its own subtree from the operator:
+	// the rest of system/ stays in the master key space.
+	k := testKeyring(t)
+	for _, add := range []func() (Scope, error){
+		func() (Scope, error) { return NewAppScope("system", "allthing") },
+		func() (Scope, error) { return NewSystemScope(AllThing) },
+	} {
+		scope, err := add()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k, err = k.AddScope(scope); err != nil {
+			t.Fatalf("AddScope(%s): %v", scope.Name, err)
+		}
+	}
+	if owner, ok := k.ScopeOwning("system/allthing/tasks/x"); !ok || owner.Name != s.Name {
+		t.Errorf("system/allthing/tasks/x is owned by %q (%v)", owner.Name, ok)
+	}
+	for _, key := range []string{"system/note", "system/allthing", "system/allthings/x"} {
+		if owner, ok := k.ScopeOwning(key); ok {
+			t.Errorf("%q is owned by the scope %q; it is the operator's own", key, owner.Name)
+		}
+	}
+}
+
 // IsSecretsKey decides what the keyholder refuses to let an application write,
 // so its edges are the rule's edges.
 func TestIsSecretsKey(t *testing.T) {

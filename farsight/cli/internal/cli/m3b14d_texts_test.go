@@ -39,7 +39,7 @@ func TestNoUsageNamesTheRemovedCredentialsFlag(t *testing.T) {
 	}
 	sort.Strings(naming)
 	want := []string{
-		"build", "connect", "git-credential rm", "git-credential set", "kernel confirm", "kernel deploy", "kernel meter",
+		"ai deploy", "build", "connect", "git-credential rm", "git-credential set", "kernel confirm", "kernel deploy", "kernel meter",
 		"reader grant", "redeploy", "run", "storage deploy", "storage key pin", "storage key rotate",
 	}
 	if !slices.Equal(naming, want) {

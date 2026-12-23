@@ -1,6 +1,10 @@
 package kube
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 // Only the fields TechnoCore reads are declared. This is the deliberate half
 // of not vendoring client-go: a typed client models the whole API, and the
@@ -25,13 +29,71 @@ type ObjectMeta struct {
 	DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 }
 
+// ResourceList is a container's requests or limits.
+//
+// Extended holds every other resource whose name has a "/" in it, which is how
+// Kubernetes names what a device plugin offers: "nvidia.com/gpu". They are
+// kept by name rather than by a field for each, so that a GPU from another
+// vendor is seen as a GPU this build cannot price and not as nothing.
 type ResourceList struct {
-	CPU    string `json:"cpu"`
-	Memory string `json:"memory"`
+	CPU      string
+	Memory   string
+	Extended map[string]string
+}
+
+// UnmarshalJSON reads cpu, memory and the extended resources, and drops the
+// rest (ephemeral-storage, hugepages).
+func (r *ResourceList) UnmarshalJSON(b []byte) error {
+	var all map[string]quantity
+	if err := json.Unmarshal(b, &all); err != nil {
+		return err
+	}
+	*r = ResourceList{CPU: string(all["cpu"]), Memory: string(all["memory"])}
+	for k, v := range all {
+		if strings.Contains(k, "/") {
+			if r.Extended == nil {
+				r.Extended = map[string]string{}
+			}
+			r.Extended[k] = string(v)
+		}
+	}
+	return nil
+}
+
+// MarshalJSON writes what UnmarshalJSON reads.
+func (r ResourceList) MarshalJSON() ([]byte, error) {
+	all := make(map[string]string, len(r.Extended)+2)
+	for k, v := range r.Extended {
+		all[k] = v
+	}
+	all["cpu"], all["memory"] = r.CPU, r.Memory
+	return json.Marshal(all)
+}
+
+// quantity is a resource quantity on the wire. The API server writes a string;
+// a manifest may hold a bare number, which means the same.
+type quantity string
+
+func (q *quantity) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*q = quantity(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*q = quantity(n)
+	return nil
 }
 
 type ResourceRequirements struct {
 	Requests ResourceList `json:"requests"`
+	// Limits are read for the extended resources alone: a GPU may be asked
+	// for as a limit with no request, and the API server then sets the
+	// request to it. CPU and memory limits are not billed.
+	Limits ResourceList `json:"limits"`
 }
 
 type Container struct {
@@ -46,6 +108,9 @@ type PodSpec struct {
 	// would under-report a pod whose init step is the expensive one.
 	InitContainers []Container `json:"initContainers"`
 	NodeName       string      `json:"nodeName"`
+	// NodeSelector is how a Pod asks Autopilot for a GPU and for Spot
+	// capacity, and so what the cloud bills on.
+	NodeSelector map[string]string `json:"nodeSelector"`
 }
 
 type PodCondition struct {
@@ -139,6 +204,118 @@ func containerRequests(c Container) (int, int, error) {
 	}
 	return cpu, mem, nil
 }
+
+// The labels a Pod's GPU is read from. The first two are Google's, in the
+// Pod's node selector, and are what Autopilot places and bills by. The last is
+// FarCast's own statement of the same class, on the Pod.
+const (
+	AcceleratorSelector = "cloud.google.com/gke-accelerator"
+	SpotSelector        = "cloud.google.com/gke-spot"
+	AcceleratorLabel    = "farcast.sofmon.com/accelerator"
+)
+
+// Accelerator is the GPU a Pod asks for.
+type Accelerator struct {
+	// Class is the GPU's name in the node selector. It is empty when the Pod
+	// names none, or when FarCast's own label says something else: a Pod whose
+	// two statements differ is not one this build can price.
+	Class string
+	Count int
+	Spot  bool
+}
+
+// Accelerator reports the GPU a Pod asks for, and false when it asks for none.
+//
+// Any one sign is enough: the node selector, the label, or a GPU among the
+// resources. Missing one would price a GPU machine as a small Pod.
+func (p Pod) Accelerator() (Accelerator, bool, error) {
+	var main, first int
+	for _, c := range p.Spec.Containers {
+		n, err := containerGPUs(c)
+		if err != nil {
+			return Accelerator{}, false, err
+		}
+		main += n
+	}
+	for _, c := range p.Spec.InitContainers {
+		n, err := containerGPUs(c)
+		if err != nil {
+			return Accelerator{}, false, err
+		}
+		first = max(first, n)
+	}
+	a := Accelerator{
+		Class: p.Spec.NodeSelector[AcceleratorSelector],
+		Count: max(main, first),
+		Spot:  p.Spec.NodeSelector[SpotSelector] == "true",
+	}
+	label := p.Metadata.Labels[AcceleratorLabel]
+	if a.Class == "" && label == "" && a.Count == 0 {
+		return Accelerator{}, false, nil
+	}
+	if a.Class != label {
+		a.Class = ""
+	}
+	return a, true, nil
+}
+
+// containerGPUs counts the GPUs a container is given: the larger of what it
+// requests and its limit, for each resource that is a GPU or a TPU.
+func containerGPUs(c Container) (int, error) {
+	var n int
+	for name, request := range c.Resources.Requests.Extended {
+		if !isAccelerator(name) {
+			continue
+		}
+		got, err := larger(request, c.Resources.Limits.Extended[name])
+		if err != nil {
+			return 0, err
+		}
+		n += got
+	}
+	for name, limit := range c.Resources.Limits.Extended {
+		if _, both := c.Resources.Requests.Extended[name]; both || !isAccelerator(name) {
+			continue
+		}
+		got, err := larger(limit, "")
+		if err != nil {
+			return 0, err
+		}
+		n += got
+	}
+	return n, nil
+}
+
+// isAccelerator knows a GPU by its resource's name: any vendor's "gpu", a
+// "tpu", and everything of NVIDIA's, whose shares of a GPU have names of their
+// own ("nvidia.com/mig-1g.5gb").
+func isAccelerator(resource string) bool {
+	vendor, name, _ := strings.Cut(resource, "/")
+	return name == "gpu" || name == "tpu" || vendor == "nvidia.com"
+}
+
+func larger(quantities ...string) (int, error) {
+	var most int
+	for _, q := range quantities {
+		if q == "" {
+			continue
+		}
+		v, err := ParseQuantity(q)
+		if err != nil {
+			return 0, err
+		}
+		n, err := ceilInt(v)
+		if err != nil {
+			return 0, err
+		}
+		most = max(most, n)
+	}
+	return most, nil
+}
+
+// OnMachine reports whether the Pod has been given a machine. A GPU Pod that
+// waits for one, for want of quota or of a GPU in the zone, is not billed.
+func (p Pod) OnMachine() bool { return p.Spec.NodeName != "" }
 
 type PodList struct {
 	Items []Pod `json:"items"`

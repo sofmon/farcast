@@ -861,6 +861,7 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		{"run", []string{msgRunYes}, runRefusalNamesThePlan},
 		{"kernel deploy", []string{msgKernelCostYes, msgKernelBelowFloorYes}, kernelDeployRefusalsNameThePlan},
 		{"storage deploy", []string{msgKeyholderCostYes, msgGrantBucketTerminal}, storageDeployRefusalNamesThePlan},
+		{"ai deploy", []string{msgAICostYes, msgAIBelowFloorYes}, aiDeployRefusalsNameThePlan},
 		{"storage key pin", []string{msgKeyPinYes}, keyPinRefusalNamesThePlan},
 		{"storage key rotate", []string{msgRotateYes}, rotateRefusalNamesThePlan},
 		{"reader grant", []string{msgReaderGrantTerminal}, readerGrantRefusalNamesThePlan},
@@ -1020,7 +1021,7 @@ func confirmLineOnTheCommands(t *testing.T) {
 		}
 		rows = append(rows, row)
 	}
-	readsCluster := []string{"kernel deploy", "storage deploy", "storage key pin", "storage key rotate"}
+	readsCluster := []string{"kernel deploy", "storage deploy", "ai deploy", "storage key pin", "storage key rotate"}
 	for _, row := range planCommands() {
 		switch {
 		case row.fakes == nil:

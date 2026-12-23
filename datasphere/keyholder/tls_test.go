@@ -43,6 +43,7 @@ func TestAllowPusher(t *testing.T) {
 		"farcast://staging/operator",      // another instance
 		"farcast://staging/keeper/laptop", // another instance's keeper
 		"farcast://prod/app/web",          // an application
+		"farcast://prod/system/allthing",  // a component: its leaf is for data
 		"farcast://prod/operator/extra",   // not the operator identity
 		"farcast://prodx/operator",        // prefix confusion
 		"https://prod/operator",           // wrong scheme
@@ -142,6 +143,8 @@ func TestDataTLSRefusesTheUnidentifiedAtTheHandshake(t *testing.T) {
 	refusedAtHandshake(t, "a client with no certificate", dial(nil))
 	keeper := ca.issue(t, clientTemplate("farcast://prod/keeper/laptop"))
 	refusedAtHandshake(t, "a keeper leaf", dial(&keeper))
+	undeclared := ca.issue(t, clientTemplate("farcast://prod/system/shrike"))
+	refusedAtHandshake(t, "a leaf for a component nobody declared", dial(&undeclared))
 	// A leaf from a DIFFERENT authority, even with the right name, is refused
 	// by verification rather than by the URI check.
 	other := newHandshakeCA(t)

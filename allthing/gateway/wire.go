@@ -3,17 +3,15 @@
 // Package gateway is AllThing's server: where applications and the operator
 // ask, and where every request is answered or refused.
 //
-// Phase 6.0 is this file: the wire contract with applications, and how a
-// request is read. ../docs/wire.md is the normative text, and the fixtures
-// beside it are what both ends are tested against. The server that speaks it
-// is 6.1.
+// This file is the wire contract with applications, and how a request is read.
+// ../docs/wire.md is the normative text, and the fixtures beside it are what
+// both ends are tested against.
 package gateway
 
 import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -50,6 +48,11 @@ const (
 // AI to be unavailable, which is what an unknown code means there.
 const CodeUpstream = "upstream"
 
+// CodeUnavailable says that something the gateway itself needs did not answer,
+// so it cannot say anything about what was asked. Like CodeUpstream, it is
+// ErrAIUnavailable to the SDK because the SDK does not know it.
+const CodeUnavailable = "unavailable"
+
 // httpStatus is the status each code travels with. It is advice for whatever
 // stands between the two ends; the code decides.
 var httpStatus = map[string]int{
@@ -67,6 +70,7 @@ var httpStatus = map[string]int{
 	CodeBadRequest:  http.StatusBadRequest,
 	CodeUnsupported: http.StatusNotFound,
 	CodeUpstream:    http.StatusBadGateway,
+	CodeUnavailable: http.StatusServiceUnavailable,
 }
 
 // HTTPStatus is the status a code travels with, 500 for one nobody declared.
@@ -308,16 +312,9 @@ func parseDepth(h http.Header) (backend.Depth, error) {
 // send the same again. So a body that states its length is refused unread, and
 // MaxBytesReader has the server wait for the rest of one that does not.
 func ReadMessages(w http.ResponseWriter, r *http.Request) ([]backend.Message, error) {
-	tooLarge := &Refusal{Code: CodeTooLarge, Message: "the request is larger than 4 MiB"}
-	if r.ContentLength > MaxRequestBytes {
-		return nil, tooLarge
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
+	raw, err := receive(w, r)
 	if err != nil {
-		if over := (*http.MaxBytesError)(nil); errors.As(err, &over) {
-			return nil, tooLarge
-		}
-		return nil, badRequest("the body could not be read")
+		return nil, err
 	}
 	var body MessagesBody
 	if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true), oneAtATime); err != nil {

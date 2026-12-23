@@ -3,11 +3,12 @@
 /farcast
 
 # Module harness binaries, if built into the package dir. (Don't ignore a bare
-# "planck"/"fatline"/"shrike" — those are source directories; only the binary at
-# these paths, e.g. from `go build -o fatline ./fatline/cmd/fatline`.)
+# "planck"/"fatline"/"shrike"/"allthing" — those are source directories; only
+# the binary at these paths, e.g. from `go build -o fatline ./fatline/cmd/fatline`.)
 /planck/planck
 /fatline/fatline
 /shrike/shrike
+/allthing/allthing
 
 # The Phase 2 validation runbook builds farcast/fatline/shrike into ./bin/.
 /bin/

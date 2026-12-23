@@ -510,7 +510,7 @@ func TestADeployPlanBehindThePinStatesTheHandOver(t *testing.T) {
 	notices := noticesOf(db)
 	warning := "warning: this keyring is behind the instance's key pin: it lacks 1 key the instance's key pin requires (" +
 		foreignKeyID + "); if any keyholder replica has loaded this pin, the hand-over is refused."
-	if !slices.Contains(notices, msgRunHandOver) || !slices.Contains(notices, warning) {
+	if !slices.Contains(notices, msgScopeHandOver) || !slices.Contains(notices, warning) {
 		t.Fatalf("a plan behind the pin carries the notices %q; want the hand-over's and %q", notices, warning)
 	}
 	kh := &fakeStateKeyholder{phase: "unsealed"}

@@ -207,6 +207,8 @@ Defined in 3.1 so 3.2 maps errors instead of inventing them (when this was writt
 
 `ErrUnknownKey` and `ErrIntegrity` are deliberately distinct — "your keyring is missing a key" and "the stored data was tampered with" demand different operator responses — but the adversary controls which one fires (one bit of the key ID converts one into the other), so **no sentinel's message may instruct a destructive recovery**: the remediation text is part of the attack surface. In particular, "restore from backup" advice must never mean overwrite-the-live-file — a stale keyring restored over the live one destroys every KEK appended since the backup, which is exactly the key-loss catastrophe a tampering cloud would be steering the operator into.
 
+*(2026-12-23, offline.)* **An object no key of the scope can name** fails a listing on the data path with the `integrity` code. It used to be a 500 with no code, which is what an outage looks like, so a caller would have waited for something that never comes right. On the operator's machine the same finding stays apart from damage (`ErrForeignObject`): a listing there asks every key space in turn, and each is expected to fail on the others' objects.
+
 ---
 
 ## The encrypting Store
@@ -407,7 +409,24 @@ The keyholder's workload carries a NetworkPolicy, and it is a control rather tha
 
 **Since [ADR 0018](../docs/adr/0018-thin-device-storage.md) decision 1 the data path is mutually authenticated, and the network is one of two controls rather than the only one.** Until then [`sdk/go/storageclient.go`](../sdk/go/storageclient.go) presented no client certificate: an application verified that it was talking to *the* keyholder, the keyholder could not tell one application from another, and the NetworkPolicy was the whole of access control. Now every application presents a leaf the instance CA issued at `farcast run`, naming it `farcast://<instance>/app/<namespace>/<name>`; the keyholder derives what the caller may reach from that name and admits nothing it cannot identify — at the handshake, not in a handler. The policy stays: on a provider whose network enforces less, the identity survives.
 
-**What a role is served.** The operator and a thin `device` leaf reach every scope the keyholder holds. An `app` leaf reaches exactly one: its own, `app/<namespace>/<name>/`, named by the namespace and application on the leaf. A `keeper` leaf is refused at the handshake; a keeper leaf never reads, exactly as a data leaf never pushes. The scope header the SDK sends remains as a cross-check refused on mismatch, and is no longer what authorizes.
+**What a role is served.** What a caller may reach follows from its leaf. The scope header it also sends is a cross-check, refused on mismatch, and authorizes nothing.
+
+| Leaf | Reaches on the data path |
+|---|---|
+| `operator` | every scope the keyholder holds |
+| `device/<name>`, a thin device | every scope except those of FarCast's own components |
+| `app/<namespace>/<name>` | exactly one, its own: `app/<namespace>/<name>/`, named by the namespace and application on the leaf |
+| `system/allthing`, the AllThing gateway | exactly one, its own: `system/allthing/` |
+| `keeper/<device>` | nothing. It is refused at the handshake: a keeper leaf never reads, exactly as a data leaf never pushes |
+
+**AllThing's identity and scope** *(built 2026-12-23, offline: [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) decision 10, Phase 6.1. The keyholder's half is tested over real mutual TLS against an object store in memory. It has not run in a cluster, and until AllThing is deployed no such leaf or scope exists).* AllThing keeps tasks, waiting work and answers in a scope of its own, **named** `system-allthing` and owning the prefix `system/allthing/`: a scope's name cannot hold a slash.
+
+- **A device is refused there.** The scope holds what every application asked and was answered, and from AllThing's phase 6.3 the record of what may leave the instance. The refusal is by the `system-` that begins every such scope's name, so a second component's scope is refused to a device from its first day.
+- **The set of components is closed.** `system/allthing` is the one name `ParseIdentity` takes. A leaf for any other `system/<name>`, issued by mistake, is refused at the handshake like an unknown role.
+- **The leaf is for data alone.** It cannot unseal, seal, place a hold or read the control surface's state, and FatLine's public tunnel refuses it, as it refuses an application's.
+- **The rest of `system/` stays the operator's,** in the master key space, which the keyholder does not hold.
+
+This check is a rule in the keyholder's process, and an image from before it refuses AllThing's leaf and would still serve a device there. Nothing issues a device leaf yet.
 
 **One scope per application, which is what makes the separation cryptographic.** Every application's scope carries its own name key and KEK, minted by `farcast run` when the application is deployed and recorded in `keys.yaml` before anything is. A neighbour's keys cannot compute the stored name of an object outside their own subtree, let alone unwrap it — so the boundary does not depend on the keyholder enforcing a rule, and holds for ordinary objects as well as secrets. There is deliberately **no scope owning `app/` itself**: a scope owns a whole subtree, so one owning the root and one owning `app/<ns>/<name>/` would both claim the same keys under two different name keys, and `AddScope` refuses that pairing.
 
@@ -416,7 +435,7 @@ A keyring therefore starts with no scopes, and a bundle may carry none. That is 
 | Port | Who may reach it | Why |
 |---|---|---|
 | status | anyone | Kubelet probes come from the **node**, not a pod, so no selector can express them. It exposes what [ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md) decision 7 deliberately made reportable: seal state, generation, scope names — metadata, never key material and never object content. |
-| data | FarCast applications only | A namespace FarCast manages **and** a pod classified `farcast.sofmon.com/tier: app`. |
+| data | FarCast applications, and the AllThing gateway where it is deployed | A namespace FarCast manages **and** a pod classified `farcast.sofmon.com/tier: app`. This policy says nothing of AllThing, whose Pods are `tier: system`: AllThing's own manifests carry a second policy, `allthing-storage`, which admits them to this port. Policies add up, so an instance without AllThing has no opening for it. |
 | unseal | FatLine only | The operator's push arrives through the tunnel's stream relay, so FatLine is the only legitimate source — and this is the port where key material lands. |
 
 Three details are easy to get wrong and each is pinned by a test:
@@ -445,14 +464,14 @@ It exists because the second replica only survives one node's loss while the two
 
 A replica that restarts holds nothing, so it had nothing to compare a bundle against: a keeper enrolled before a rotation re-seeded the old keys into a fleet that restarted all at once. The **key pin** is the reference that survives a restart ([ADR 0008](../docs/adr/0008-in-cluster-key-delivery.md#the-in-cluster-key-pin-and-a-keeper-bound-to-its-bundle)): a ConfigMap, `datasphered-pin`, holding two flat sets of KEK IDs — every key a bundle must hold, and the keys no scope may write under any more. Each replica reads it at start through an optional `env` reference, the operator raises it on running replicas over the control surface (`POST /v1/pin`), and every push — operator, hand-over or keeper, sealed or serving — is checked against it (`below-pin`).
 
-- **Who writes it.** `storage deploy` creates it before any replica exists; `storage key rotate` requires a rotation's new keys once every serving replica holds them and raises it on every replica before any uses them, then retires the old ones once the new are in use; `farcast run` requires a new application's keys once its hand-over has checked the keyring against the replicas. Every write is over the version it read, and none lowers a pin it can read. `storage key pin` re-arms it, and `--replace` lowers it deliberately — on the replicas too. It is bounded at about 3,000 key-encryption keys across all scopes (one environment value), and the CLI refuses to write past that.
+- **Who writes it.** `storage deploy` creates it before any replica exists; `storage key rotate` requires a rotation's new keys once every serving replica holds them and raises it on every replica before any uses them, then retires the old ones once the new are in use; `farcast run` requires a new application's keys once its hand-over has checked the keyring against the replicas, and so does `farcast ai deploy` for AllThing's scope. Every write is over the version it read, and none lowers a pin it can read. `storage key pin` re-arms it, and `--replace` lowers it deliberately — on the replicas too. It is bounded at about 3,000 key-encryption keys across all scopes (one environment value), and the CLI refuses to write past that.
 - **What it cannot bind on its own.** A key ID is a label. A bundle carrying junk under a pinned ID passes it, and a test pins that limit. What binds a keeper is its leaf: `keeper enroll` issues it with a second URI SAN naming the digest of the exact bundle it is given, and the keyholder refuses a keeper's push of any other bundle (`keeper-bundle`) — and every push from a keeper leaf that names none.
 - **How it fails.** Absent: nothing is checked, as before. Unreadable: keepers are refused (`pin-unreadable`) and the operator is admitted. Unsatisfiable: `storage unseal --below-pin`, which needs no cloud, and the replica reports that it serves below its pin.
 - **What it is not.** In-cluster code: it binds thieves, tenants and stale keepers, never the cloud.
 
 ### The secrets subtree: no application creates or destroys a secret (Phase 5.3, narrowed by ADR 0018)
 
-One key-space rule reaches into DataSphere itself: a key under `<scope>/secrets/` may not be written or deleted by an application. `PUT` and `DELETE` from an `app` leaf are refused with `keyholder.ErrSecretsReadOnly`, reported as the frozen `permission` code, before any request body is read. The operator and a thin device provision secrets through the same path, which is what lets `farcast secret set` run from a machine that holds no keyring.
+One key-space rule reaches into DataSphere itself: a key under `<scope>/secrets/` may not be written or deleted by an application, nor, since 2026-12-23, by AllThing in its own scope, where a secret would be one the operator gave it. `PUT` and `DELETE` from an `app` or a `system` leaf are refused with `keyholder.ErrSecretsReadOnly`, reported as the frozen `permission` code, before any request body is read. The operator and a thin device provision secrets through the same path, which is what lets `farcast secret set` run from a machine that holds no keyring.
 
 The rule is about the **operation**, not about whose secret it is. When it was written the data path could not tell one application from another, so "not whose, but that no application writes one" was the only honest rule available. Since [ADR 0018](../docs/adr/0018-thin-device-storage.md) an application's secrets are inside its own scope, so *whose* is answered before the key is decoded — a neighbour's leaf does not reach the scope at all. A second check keyed on the path would be a second place for the same rule to live and drift, and was removed with the layout that needed it.
 

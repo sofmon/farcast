@@ -347,6 +347,28 @@ var fix1Subjects = []fix1Subject{
 		},
 		argv: func(*testing.T) []string { return []string{"kernel", "deploy", "atlas"} },
 	},
+	{
+		name:  "ai deploy",
+		plans: true,
+		run: func(r *fix1Rig, env *Env, _ *m3b10cAnswers, flags []string) error {
+			c := withFlags(r.t, &aiDeployCommand{}, flags...)
+			r.deployer(&c.deployer)
+			c.newPlanReader = func(clusterRef) (pinPlanReader, error) {
+				r.note("plan reader")
+				return nil, errFix1Reached
+			}
+			c.newPinStore = func(clusterRef) (pinStore, error) {
+				r.note("pin store")
+				return nil, errFix1Reached
+			}
+			c.newKeyholder = func(context.Context, *Env, string) (sealStateClient, func(), error) {
+				r.note("keyholder")
+				return nil, nil, errFix1Reached
+			}
+			return c.Run(r.t.Context(), env, []string{"atlas"})
+		},
+		argv: func(*testing.T) []string { return []string{"ai", "deploy", "atlas"} },
+	},
 }
 
 // fix1Consent is how a row answers: in a terminal whose answer is yes (no

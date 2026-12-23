@@ -308,6 +308,23 @@ type Kernel struct {
 	RecordedAt time.Time `yaml:"recorded_at,omitempty"`
 }
 
+// AI records AllThing's gateway, if one has been deployed. It holds nothing
+// secret, and nothing the gateway knows: tasks, their schedules and their
+// answers are in the instance's encrypted storage, and 'farcast ai status'
+// asks for them.
+type AI struct {
+	// Deployed is written before the apply and Applied after it, as for the
+	// kernel.
+	Deployed bool   `yaml:"deployed,omitempty"`
+	Applied  bool   `yaml:"applied,omitempty"`
+	Image    string `yaml:"image,omitempty"` // digest-pinned
+
+	// LeafExpires is when the gateway's certificates lapse. Nothing renews
+	// them but another 'farcast ai deploy'.
+	LeafExpires time.Time `yaml:"leaf_expires,omitzero"`
+	RecordedAt  time.Time `yaml:"recorded_at,omitzero"`
+}
+
 // KernelConfirmation is one closed window's confirmed cost, as pushed.
 //
 // Nothing secret is here either: the provider computed every number in it
@@ -322,7 +339,7 @@ type KernelConfirmation struct {
 // SystemImage is where one of FarCast's own components' deployed image came
 // from (ADR 0023 decision 4). It is valid only while Image equals the
 // component's deploy record: Registry.FatLineDigest for fatline, Kernel.Image
-// for technocore and Keyholder.Image for datasphered. Shrike has no deploy
+// for technocore, Keyholder.Image for datasphered and AI.Image for allthing. Shrike has no deploy
 // record of its own, so this is its only one.
 //
 // Nothing secret lives here. Source is a local path, in a local 0600 file, and
@@ -446,6 +463,9 @@ type InstanceMetadata struct {
 	// Kernel records the in-cluster TechnoCore, if one has been deployed.
 	Kernel *Kernel `yaml:"kernel,omitempty"`
 
+	// AI records AllThing's gateway, if one has been deployed.
+	AI *AI `yaml:"ai,omitempty"`
+
 	// Toolchain records the third-party images this instance runs to turn a
 	// repository into a deployable image, pointer-typed like the rest.
 	Toolchain *Toolchain `yaml:"toolchain,omitempty"`
@@ -455,8 +475,8 @@ type InstanceMetadata struct {
 	// recorded under another repository unless told to replace it.
 	Deployments map[string]Deployment `yaml:"deployments,omitempty"`
 
-	// SystemImages is, per component name (datasphered, fatline, shrike,
-	// technocore), where the image this machine last deployed came from (ADR
+	// SystemImages is, per component name (allthing, datasphered, fatline,
+	// shrike, technocore), where the image this machine last deployed came from (ADR
 	// 0023 decision 4). It is merged per key, so two commands deploying
 	// different components at once do not conflict (see mergeOntoNewer).
 	SystemImages map[string]SystemImage `yaml:"system_images,omitempty"`

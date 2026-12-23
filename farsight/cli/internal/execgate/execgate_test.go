@@ -118,9 +118,9 @@ func listEnviron() []string { return append(os.Environ(), "GOPROXY=off") }
 // names does not exist: a site only the release's farcast links is a line.
 func TestListingIncludesTaggedFiles(t *testing.T) {
 	// The gate's own targets, exactly: farcast on its five platforms, listed
-	// with -tags farcast_embedded too, and the four components for
-	// linux/amd64. Neither the tagged listing nor fatline, shrike or
-	// technocore adds a line today, so dropping one would shrink what step 1b
+	// with -tags farcast_embedded too, and the five components for
+	// linux/amd64. Neither the tagged listing nor fatline, shrike, technocore
+	// or allthing adds a line today, so dropping one would shrink what step 1b
 	// sees with no line of its output changing.
 	wantShipped := []target{
 		{"farcast", "./farsight/cli/cmd/farcast", []string{"darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64", "windows/amd64"}, true},
@@ -128,6 +128,7 @@ func TestListingIncludesTaggedFiles(t *testing.T) {
 		{"shrike", "./shrike/cmd/shrike", []string{"linux/amd64"}, false},
 		{"technocore", "./technocore/cmd/technocore", []string{"linux/amd64"}, false},
 		{"datasphered", "./datasphere/cmd/datasphere", []string{"linux/amd64"}, false},
+		{"allthing", "./allthing/cmd/allthing", []string{"linux/amd64"}, false},
 	}
 	if !reflect.DeepEqual(shipped, wantShipped) {
 		t.Errorf("the gate lists\n%+v\nwant exactly\n%+v", shipped, wantShipped)

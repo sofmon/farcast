@@ -120,6 +120,10 @@ type Ledger struct {
 	// threshold, and is never attributed to an application.
 	overhead map[string]float64
 
+	// windows is the part of apps that AllThing's windows spent: money the
+	// month-end projection leaves out, because no rate can be read from it.
+	windows float64
+
 	confirmations []Confirmation
 	discrepancies []Discrepancy
 }
@@ -156,6 +160,85 @@ func (l *Ledger) Accrue(now time.Time, app string, usdPerHour float64, d time.Du
 	}
 	l.apps[app] += usdPerHour * d.Hours()
 	l.spread(now, usdPerHour, d)
+}
+
+// Charge records an amount that belongs to no interval the meter saw, at now:
+// what a GPU machine bills before its Pod is on it and after the Pod has gone.
+//
+// It lands in the hour that holds now. Spreading it back over the time it
+// stands for could put part of it in a period that has already closed.
+func (l *Ledger) Charge(now time.Time, app string, usd float64) {
+	if usd <= 0 {
+		return
+	}
+	l.apps[app] += usd
+	l.hourly[hourKey(now)] += usd
+}
+
+// NoteWindow records that usd, already accrued or charged to an application,
+// was spent in a window. It adds nothing to the total.
+func (l *Ledger) NoteWindow(usd float64) {
+	if usd > 0 {
+		l.windows += usd
+	}
+}
+
+// Windows is expected USD spent in windows in the period to date. Like the
+// per-application figures it is the model's, before any calibration.
+func (l *Ledger) Windows() float64 { return l.windows }
+
+// Standing is what an hour of what runs now will add to the total: its modelled
+// rate, and a standing charge that the meter cannot observe.
+//
+// Total multiplies every estimate no bill covers by the calibration, so the
+// hours to come will be counted at that and not at the modelled rate. A
+// calibration above 1 came from bills that hold the charge too, so of the two
+// only the larger is added. One below 1 is not taken off: what a bill made
+// cheaper may be what has stopped since.
+func (l *Ledger) Standing(usdPerHour, charge float64) float64 {
+	usdPerHour = max(0, usdPerHour)
+	return usdPerHour + max(0, charge, usdPerHour*(l.Accrued().Calibration-1))
+}
+
+// Uncounted is how much of a standing charge the meter cannot observe is
+// missing from the total for the hours gone, because no bill covers them.
+// Standing has the hours to come.
+//
+// The total already holds some of it, in two ways, and only the ledger can
+// tell. A bill for a closed window includes the charge. And a calibration
+// above 1, taken from such a bill, raises every later estimate by about the
+// charge's share. Counting the charge again on top of either would refuse
+// spending the instance can afford; leaving it out would let the end of the
+// period arrive over the limit.
+//
+// A bill the clamp refused as far too low counts for nothing here, because the
+// total kept the model's figure, which does not hold the charge.
+func (l *Ledger) Uncounted(usdPerHour float64, now time.Time) float64 {
+	if usdPerHour <= 0 {
+		return 0
+	}
+	if now.Before(l.periodStart) {
+		now = l.periodStart
+	}
+	if now.After(l.periodEnd) {
+		now = l.periodEnd
+	}
+	gone := now.Sub(l.periodStart)
+	for _, c := range l.confirmations {
+		if expected := l.expectedIn(c.Start, c.End); expected > 0 && c.USD/expected < MinCalibration {
+			continue
+		}
+		end := c.End
+		if end.After(now) {
+			end = now
+		}
+		if end.After(c.Start) {
+			gone -= end.Sub(c.Start)
+		}
+	}
+	a := l.Accrued()
+	held := max(0, a.Expected-a.Expected/a.Calibration)
+	return max(0, usdPerHour*gone.Hours()-held)
 }
 
 // AccrueOverhead records an instance-level standing charge (ADR 0009 decision

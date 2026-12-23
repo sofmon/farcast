@@ -240,7 +240,7 @@ func m3b8t1iUnreadableCA(t *testing.T, dir config.Dir) (readable func(), sysErr 
 // terminal and no answer splits by command, on purpose, in human and JSON
 // mode alike.
 //
-//   - kernel deploy, storage deploy, build, run, and connect's first deploy
+//   - kernel deploy, storage deploy, ai deploy, build, run, and connect's first deploy
 //     and resume keep their usage errors, exit 2, in their own no-terminal
 //     words, which name --yes and the plan's route: each is refused from
 //     the record alone and looks for no key (fix round 3, U3's decision), so
@@ -285,6 +285,9 @@ func TestM3b8eWithNoTerminalAndNoInstallerKeyTheRefusalsSplitByCommand(t *testin
 		}},
 		{name: "storage deploy", shape: "the recorded bucket", usage: true, want: func(*config.InstanceMetadata) string {
 			return fmt.Sprintf(msgKeyholderCostYes, amount(cents(keyholderMonthlyUSD)), keyholderReplicas)
+		}},
+		{name: "ai deploy", shape: "a first deploy", usage: true, want: func(*config.InstanceMetadata) string {
+			return fmt.Sprintf(msgAICostYes, amount(cents(allThingMonthlyUSD)))
 		}},
 		{name: "build", shape: "a named builder", usage: true, want: func(meta *config.InstanceMetadata) string {
 			job := buildCost(meta).OneOff[0]

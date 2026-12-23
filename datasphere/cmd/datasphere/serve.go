@@ -115,8 +115,8 @@ func serve(ctx context.Context, opt options, sopt serveOptions, out, errw io.Wri
 
 		// Data: mutually authenticated since ADR 0018 decision 1. The same
 		// CA that admits the operator and keepers to the control surface
-		// admits applications and devices here; what each may reach is
-		// decided per request from the leaf's role.
+		// admits applications, devices and AllThing here; what each may
+		// reach is decided per request from the leaf's role.
 		{
 			Addr:      sopt.listen,
 			Handler:   srv.DataHandler(),

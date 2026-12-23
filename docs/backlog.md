@@ -866,3 +866,47 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** The folded minimap's bar has the hint "Expands the minimap" (`Minimap.swift`), which the spec asks for, and no test reads it: `WidgetFoldTests.clicks` reads the bar's value, "collapsed", alone.
 - **Why it waited.** A test's gap.
 - **Fix.** Read the bar's `accessibilityHelp`, AppKit's name for the hint, in `clicks` (a `HitTestTests.Tree` accessor beside `value(of:)`), and expect "Expands the minimap".
+
+## From AllThing 6.1's review (2026-12-23)
+
+None of these can cost anything before phase 6.2, because no model exists that a window could start.
+
+### B162. A window that closes while the kernel is down is mostly missing from the ledger
+- **What.** When the kernel comes back it charges the time it was away to what it finds running then (`billableInterval`, `technocore/kernel/reconcile.go`). A window that was open when it went away and has closed since is not found, so its time after the last checkpoint is uncounted, up to two hours of one GPU (about $1.60), until the next confirmed bill.
+- **Why it waited.** No new window opens while the kernel is silent, so it is one window for each outage, and the bill corrects it.
+- **Fix.** Before 6.2's walk, let the kernel read the gateway's note of the window, or the Deployment's own times, when it comes back, and charge the hours between.
+
+### B163. Waiting work should get the model before conversations
+- **What.** A window serves one piece of work at a time, and conversations join it beside that. Nothing gives the work the first place, so a busy conversation makes the work slower and the window longer, up to its bound (`allthing/runtime/window.go`).
+- **Why it waited.** There is no `farcast chat` before 6.2, and applications have no route to a model before 6.3.
+- **Fix.** In 6.2, when the runtime's behaviour under two requests is measured: give work a priority or a place of its own.
+
+### B164. `ai deploy` does not read what the instance has spent
+- **What.** It warns when the cost limit is under the floor, from the record alone. When the limit is reached already it deploys the gateway all the same, which adds about $4 a month (`farsight/cli/internal/cli/aideploy.go`).
+- **Why it waited.** The amount is small and the operator sees it before the yes. `run --yes`, which deploys nothing at the limit, protects against more.
+- **Fix.** Read the kernel's ledger in the plan, as `run` does, and say in the question that the limit is reached.
+
+### B165. `ai hold` needs unsealed storage
+- **What.** The hold is an object in AllThing's scope, so the gateway refuses it while storage is sealed, and for up to half a minute after it is unsealed. A window for the newest slots may open in that half minute, before the operator can hold it.
+- **Why it waited.** No window opens while storage is sealed, and the one that may open was accepted and paid for within the limit.
+- **Fix.** Before 6.2: keep the hold in memory at once, whatever storage does, and write it when storage is back.
+
+### B166. No command shows more than an own task's ten newest answers
+- **What.** `ai task show` prints ten answers and says how many older ones are kept. They cannot be read, and are deleted after 7 days. An hourly task keeps about 168.
+- **Why it waited.** Daily and rarer tasks are not affected, and the command now says what it leaves out.
+- **Fix.** With 6.2: a flag for more, or for the answer of one slot.
+
+### B167. Only `farcast ai` warns that AllThing's certificates lapse
+- **What.** The gateway's two certificates last 90 days. The `farcast ai` commands other than `deploy` warn from three weeks before; `world`, `instances` and the warnings every command prints do not. On an instance with only applications' tasks nobody may run a `farcast ai` command in that time, and then every task stops.
+- **Why it waited.** Applications have no tasks before 6.3, and who has a task of their own reads its answers with a command that warns.
+- **Fix.** Before 6.3: call `warnAILeaf` with the common warnings, and show the date in `world`. It needs only the record.
+
+### B168. A second scope for AllThing can still be minted from an older keyring, in one case
+- **What.** `ai deploy` mints no scope where the key pin, a serving replica or this machine's record shows that there is one. If the pin was never raised (the first deploy's tunnel was down, and the `storage key pin` it named was not run), every replica is sealed, and the deploy runs on another machine that holds the CA key and an older `keys.yaml`, nothing shows it. That deploy mints a second scope, and the two keyrings can no longer be joined.
+- **Why it waited.** It takes all three at once, the first deploy says how to avoid it, and the machine that minted first keeps its keys, so nothing stored is lost.
+- **Fix.** Let the gateway's Deployment carry the ids of its scope's keys, which are not secret, and compare them in the plan.
+
+### B169. An application stays with a keyholder replica that has sealed
+- **What.** The SDK's storage client keeps its connection when the keyholder answers "sealed" (`sdk/go/storageclient.go`). While the other replica serves, an application that keeps calling can meet the sealed one each time, because the client sets no limit on how long it keeps a connection, and reads `ErrStorageSealed` of storage that works. Found by reading while AllThing's own client was corrected (`allthing/store/keyholder.go` reads the refusal, then closes its kept connections); not reproduced.
+- **Why it waited.** It is older than AllThing, needs one replica sealed and the other not, and ends when the replica is unsealed.
+- **Fix.** Do the same in the SDK, with the same test: the call after a sealed answer reaches the replica that serves.

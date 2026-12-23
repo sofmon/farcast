@@ -91,13 +91,39 @@ func NewAppScope(namespace, app string) (Scope, error) {
 	return NewScope(name, AppScopePrefix(namespace, app))
 }
 
+// SystemScopeRoot is the segment the scopes of FarCast's own components hang
+// under. Today there is one, AllThing's (ADR 0025 decision 10): everything
+// applications ask it and everything it answers.
+const SystemScopeRoot = "system"
+
+// AllThing is the component that has it.
+const AllThing = "allthing"
+
+// SystemScopePrefix is the subtree one component owns: system/<component>/.
+func SystemScopePrefix(component string) string {
+	return SystemScopeRoot + ScopePrefixSuffix + component + ScopePrefixSuffix
+}
+
+// SystemScopeName is the keyring's label for that scope. A label has no slash,
+// so it is not the prefix. No application's scope can have this name: theirs
+// all begin with "app-".
+func SystemScopeName(component string) string {
+	return SystemScopeRoot + "-" + component
+}
+
+// NewSystemScope mints one component's scope.
+func NewSystemScope(component string) (Scope, error) {
+	return NewScope(SystemScopeName(component), SystemScopePrefix(component))
+}
+
 // SecretsSegment is the reserved first segment of a scope's secrets subtree:
 // <scope prefix>secrets/<secret>.
 //
 // It is the one piece of key-space layout DataSphere knows about, and it earns
-// that by carrying a rule: the keyholder refuses application WRITES and
-// DELETES under it (see keyholder.Server), so a secret is created and removed
-// by the operator from their own machine and by nobody else.
+// that by carrying a rule: the keyholder refuses the WRITES and DELETES of
+// applications and of FarCast's own components under it (see
+// keyholder.Server), so a secret is created and removed by the operator from
+// their own machine and by nothing that runs in the cluster.
 //
 // The same constant is mirrored, deliberately and frozen, in the Go SDK
 // (farcast.SecretsSegment) — that module has no dependencies and cannot

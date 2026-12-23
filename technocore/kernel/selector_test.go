@@ -6,6 +6,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	aldeploy "github.com/sofmon/farcast/allthing/deploy"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
@@ -34,6 +35,7 @@ func TestEverySystemPodCarriesTheLabelTheKernelSelectsOn(t *testing.T) {
 		"fatline":     renderFatLine(t),
 		"datasphered": renderDatasphered(t),
 		"technocore":  renderTechnoCore(t),
+		"allthing":    renderAllThing(t),
 	} {
 		labels := podTemplateLabels(t, manifest)
 		if labels == nil {
@@ -114,6 +116,19 @@ func renderTechnoCore(t *testing.T) []byte {
 	out, err := tcdeploy.Render(tcdeploy.Config{
 		Image:    "example/technocore@sha256:" + strings.Repeat("a", 64),
 		Instance: "p41", CostLimit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func renderAllThing(t *testing.T) []byte {
+	t.Helper()
+	out, err := aldeploy.Render(aldeploy.Config{
+		Image: "example/allthing@sha256:" + strings.Repeat("a", 64), Instance: "p41",
+		CACertPEM: []byte("CA"), ServerCertPEM: []byte("CRT"), ServerKeyPEM: []byte("KEY"),
+		ClientCertPEM: []byte("CLIENT-CRT"), ClientKeyPEM: []byte("CLIENT-KEY"),
 	})
 	if err != nil {
 		t.Fatal(err)

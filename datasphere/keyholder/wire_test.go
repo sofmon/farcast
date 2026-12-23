@@ -81,6 +81,7 @@ func TestClassify(t *testing.T) {
 		{datasphere.ErrObjectNotFound, http.StatusNotFound, CodeNotFound},
 		{datasphere.ErrIntegrity, http.StatusBadGateway, CodeIntegrity},
 		{datasphere.ErrUnknownKey, http.StatusBadGateway, CodeIntegrity},
+		{&datasphere.NameError{Stored: "x", Err: datasphere.ErrForeignObject}, http.StatusBadGateway, CodeIntegrity},
 		{datasphere.ErrInvalidKey, http.StatusBadRequest, CodeInvalidKey},
 		{datasphere.ErrTooLarge, http.StatusRequestEntityTooLarge, CodeTooLarge},
 		{ErrOperatorHold, http.StatusConflict, CodeOperatorHold},
@@ -110,7 +111,7 @@ func TestClassify(t *testing.T) {
 // an unknown key must never reach it as absence either (same outcome, second
 // route).
 func TestSealAndIntegrityAreNeverNotFound(t *testing.T) {
-	for _, err := range []error{ErrSealed, datasphere.ErrUnknownKey, datasphere.ErrIntegrity} {
+	for _, err := range []error{ErrSealed, datasphere.ErrUnknownKey, datasphere.ErrIntegrity, datasphere.ErrForeignObject} {
 		if _, code := classify(err); code == CodeNotFound {
 			t.Errorf("classify(%v) produced %q — silent data loss by a second route", err, CodeNotFound)
 		}

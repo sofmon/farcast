@@ -256,7 +256,7 @@ func releaseBuild() buildinfo.Info {
 func sha(hexDigit string) string { return "sha256:" + strings.Repeat(hexDigit, 64) }
 
 // fakeCarried stands in for what a farcast carries (ADR 0023 decision 4): by
-// default the four components, whose manifests are sha256:e…, built at
+// default the five components, whose manifests are sha256:e…, built at
 // testRevision against image.BaseImage. none is a source build: it carries
 // nothing.
 type fakeCarried struct {

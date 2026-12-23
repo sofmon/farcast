@@ -246,8 +246,8 @@ func productionWriters(t *testing.T) map[string]string {
 // that can write to a cluster is a writeCommands row, so the tests over
 // writeCommands run it. The writers are derived from farcast itself
 // (productionWriters), never listed: their names must be exactly
-// writeCommands' names, thirteen since ADR 0023 M2.9a removed migrate (design
-// A37-10). The walk reaches a seam held in an embedded fatlineDeployer
+// writeCommands' names: fourteen, since ADR 0023 M2.9a removed migrate (design
+// A37-10) and AllThing's 6.1 added ai deploy. The walk reaches a seam held in an embedded fatlineDeployer
 // (connect), in a named one (kernel meter's deployer), of a named func type
 // (storage key pin's pinStoreOpener), and git-credential rm's, whose writer
 // deletes (ADR 0023 M2.8, row 93d).
@@ -265,11 +265,12 @@ func TestEveryProductionWriterIsAWriteCommand(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the commands farcast's router reaches that write to a cluster are %q; writeCommands holds %q", got, want)
 	}
-	if len(got) != 13 {
-		t.Errorf("%d commands write to a cluster; ADR 0023 M2.9a has thirteen: %q", len(got), got)
+	if len(got) != 14 {
+		t.Errorf("%d commands write to a cluster; want fourteen: %q", len(got), got)
 	}
 	for name, seam := range map[string]string{
 		"kernel meter":      "deployer.newCluster",
+		"ai deploy":         "deployer.newCluster",
 		"connect":           "fatlineDeployer.newCluster",
 		"storage key pin":   "newPinStore",
 		"git-credential rm": "newCluster",

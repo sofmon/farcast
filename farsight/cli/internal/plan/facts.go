@@ -200,6 +200,11 @@ const (
 	MintAppLeaf          = "app_leaf"
 	MintEgressCredential = "egress_credential"
 	MintAppScope         = "app_scope"
+	// AllThing's own: its storage scope, the leaf its gateway serves with, and
+	// the one it presents to the keyholder.
+	MintSystemScope        = "system_scope"
+	MintAllThingLeaf       = "allthing_leaf"
+	MintAllThingClientLeaf = "allthing_client_leaf"
 )
 
 func (MintFact) FactType() string { return TypeMint }

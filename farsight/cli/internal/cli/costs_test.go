@@ -480,3 +480,43 @@ func TestCostsListsOnlyTheCostGuardsStopsAsTheCostGuards(t *testing.T) {
 		t.Errorf("the other stop is not shown apart, with its reason:\n%s", shown)
 	}
 }
+
+// An open GPU window is in the rate and not in the projection: at its rate a
+// month of it would pass any limit, and it closes within the hour. A stop for
+// outliving its bound is said as what it is.
+func TestCostsReadsAGPUWindowAsAWindow(t *testing.T) {
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	ledger, err := cost.NewLedger(start, start.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := func(windows float64) string {
+		raw, err := json.Marshal(kernel.Checkpoint{
+			Version: kernel.CheckpointVersion, Ledger: ledger.Snapshot(), Last: now,
+			Observed: kernel.Observation{At: now, Level: "ok", Limit: 0.01, RateHourlyUSD: 0.8051, Windows: windows, Pods: 1, UnknownGPUs: 1},
+			Stops: []kernel.Stop{{Namespace: "farcast-system", Deployment: "allthing-casual", At: now,
+				Reason: kernel.StopReasonLongestWindow, HourlyUSD: 0.8051}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	shown := runCosts(t, checkpoint(0.8051), output.ModeHuman)
+	for _, want := range []string{"0.8051 of it is an open GPU window", "ran past the longest one you allow", "farcast-system/allthing-casual",
+		"1 GPU pod is of a kind the kernel has no price for"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("costs does not say %q:\n%s", want, shown)
+		}
+	}
+	for _, not := range []string{"On course", "does not know", "Stopped by the cost guard"} {
+		if strings.Contains(shown, not) {
+			t.Errorf("costs says %q of a window:\n%s", not, shown)
+		}
+	}
+	// The same rate burnt by something that will not close is projected.
+	if shown := runCosts(t, checkpoint(0), output.ModeHuman); !strings.Contains(shown, "On course") {
+		t.Errorf("a standing rate over the limit is not projected:\n%s", shown)
+	}
+}

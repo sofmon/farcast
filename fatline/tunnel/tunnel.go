@@ -14,6 +14,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -89,6 +90,43 @@ func (c *Conn) Close() error {
 	return nil
 }
 
+// What FatLine says of a stream it did not open. A caller tests for them with
+// errors.Is, because the two ask for different things of an operator.
+var (
+	// ErrUnknownRoute: this FatLine has no route of that name. One deployed
+	// before the route existed answers so, and only a redeploy teaches it.
+	// It answers the same to an ordinal its route does not take.
+	ErrUnknownRoute = errors.New("fatline: no such stream route")
+	// ErrServiceUnreachable: the route is there, and nothing answered behind
+	// it.
+	ErrServiceUnreachable = errors.New("fatline: the service behind the route does not answer")
+)
+
+// streamRefusal is FatLine's refusal of a stream: the text it always had, and
+// what it is.
+type streamRefusal struct {
+	route, status string
+	is            error
+}
+
+func (r *streamRefusal) Error() string {
+	return fmt.Sprintf("fatline: dial stream %q: %s", r.route, r.status)
+}
+
+func (r *streamRefusal) Unwrap() error { return r.is }
+
+// refusalOf is what a status other than 200 says of the stream, nil for one
+// that says nothing a caller can act on.
+func refusalOf(status int) error {
+	switch status {
+	case http.StatusNotFound:
+		return ErrUnknownRoute
+	case http.StatusBadGateway:
+		return ErrServiceUnreachable
+	}
+	return nil
+}
+
 // DialStream opens an opaque, full-duplex byte stream to a named in-instance
 // service through the tunnel.
 //
@@ -105,6 +143,9 @@ func (c *Conn) Close() error {
 //
 // The returned connection's deadline methods are no-ops: the stream's lifetime
 // is governed by ctx, and cancelling it tears the stream down.
+//
+// A stream FatLine refused is ErrUnknownRoute or ErrServiceUnreachable when
+// its answer says which.
 func (c *Conn) DialStream(ctx context.Context, route string, ordinal int) (net.Conn, error) {
 	if route == "" {
 		return nil, fmt.Errorf("fatline: stream route is required")
@@ -133,7 +174,7 @@ func (c *Conn) DialStream(ctx context.Context, route string, ordinal int) (net.C
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		_ = pw.Close()
-		return nil, fmt.Errorf("fatline: dial stream %q: %s", route, resp.Status)
+		return nil, &streamRefusal{route: route, status: resp.Status, is: refusalOf(resp.StatusCode)}
 	}
 	// A relay that fell back to HTTP/1.1 would not be duplex, and the
 	// symptom is a hang rather than an error — so it is refused here.

@@ -20,7 +20,7 @@ import (
 // question. No failure message here quotes a path, an email, a key or a
 // drawn ID.
 
-// m3b11fUnreadRows are the five commands whose plans make Google reads
+// m3b11fUnreadRows are the six commands whose plans make Google reads
 // through planGoogleFor before their consent, each with its plan's shape
 // (planCommands).
 var m3b11fUnreadRows = []struct{ name, shape string }{
@@ -28,6 +28,7 @@ var m3b11fUnreadRows = []struct{ name, shape string }{
 	{"redeploy", "the carried images"},
 	{"kernel deploy", "the carried image"},
 	{"storage deploy", "the recorded bucket"},
+	{"ai deploy", "a first deploy"},
 	{"build", "a named builder"},
 }
 
@@ -83,6 +84,8 @@ func m3b11fResolving(t *testing.T, cmd Command) Command {
 		c.openProvider = provider(c.openProvider)
 	case *kernelDeployCommand:
 		c.deployer.openProvider = provider(c.deployer.openProvider)
+	case *aiDeployCommand:
+		c.deployer.openProvider = provider(c.deployer.openProvider)
 	case *buildCommand:
 		c.openProvider = provider(c.openProvider)
 	case *storageDeployCommand:
@@ -115,7 +118,7 @@ func m3b11fOpens(row planCommand) m3b11fOpened {
 }
 
 // Fix round 1, C-1: connect's first deploy, redeploy, kernel deploy, storage
-// deploy over a recorded bucket and build, each in a terminal answered no,
+// deploy over a recorded bucket, ai deploy and build, each in a terminal answered no,
 // on fallback 3 and on the certificate route, with the instance's reader
 // verified and granted neither the registry nor the bucket, so every plan
 // read of Google is unread, each provider and bucket IAM open resolving its

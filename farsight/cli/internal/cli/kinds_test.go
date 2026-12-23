@@ -62,7 +62,7 @@ func TestTheREADMEDocumentsEveryErrorKind(t *testing.T) {
 // not_found — inferred by the router, since none of them named it.
 func TestAMissingRecordIsNotFoundForEveryCommand(t *testing.T) {
 	dir := vectorConfigDir(t)
-	for _, args := range [][]string{{"ps", "nowhere"}, {"costs", "nowhere"}, {"usage", "nowhere"}, {"world", "nowhere"}} {
+	for _, args := range [][]string{{"ps", "nowhere"}, {"costs", "nowhere"}, {"usage", "nowhere"}, {"world", "nowhere"}, {"ai", "status", "nowhere"}} {
 		out, code := runRouter(t, append([]string{"--config", dir.Path(), "-o", "json"}, args...)...)
 		var env struct {
 			Error struct {

@@ -73,7 +73,14 @@ func classify(err error) (status int, code string) {
 	// An unknown key id and a failed authentication are one flipped bit
 	// apart in cloud-writable bytes, and an application can act on neither
 	// distinction. Both arrive as integrity; the difference is logged here.
-	case errors.Is(err, datasphere.ErrIntegrity), errors.Is(err, datasphere.ErrUnknownKey):
+	//
+	// So does an object no key of the scope can name, which only a listing
+	// meets. On the operator's machine that is routine, because a listing there
+	// asks every key space in turn. Here it is not: the listing is already
+	// narrowed to a prefix only this scope's keys compute, so whatever lies
+	// under it and does not open was damaged or put there.
+	case errors.Is(err, datasphere.ErrIntegrity), errors.Is(err, datasphere.ErrUnknownKey),
+		errors.Is(err, datasphere.ErrForeignObject):
 		return http.StatusBadGateway, CodeIntegrity
 
 	case errors.Is(err, datasphere.ErrInvalidKey):
