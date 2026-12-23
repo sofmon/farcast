@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How your files are locked · FarCast</title>
+<meta name="description" content="Every file and its name is locked before the cloud stores it. Where each key is, why storage locks itself after a restart, and what new keys can and cannot repair.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1519">
+<link rel="canonical" href="https://farcast.one/how-it-works/files-and-keys/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour-4k.avif" media="(min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx))">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour.avif" media="not ((min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx)))">
+<link rel="stylesheet" href="/theme/golden-hour.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="site-bar">
+<a class="brand" href="/">FarCast</a>
+<button class="menu-button" type="button" popovertarget="site-menu">Menu</button>
+<nav class="site-menu" id="site-menu" popover aria-label="Main"><ul>
+<li><button type="button" popovertarget="menu-what-it-is" tabindex="0">What it is</button>
+<div class="family" id="menu-what-it-is" popover>
+<a class="head" href="/what-it-is/"><b>What is FarCast?</b> <small>What is it, in ordinary words?</small></a>
+<div class="pages"><p class="label" id="menu-what-it-is-pages">In this part</p><ul aria-labelledby="menu-what-it-is-pages"><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/names/"><span><b>Words and names</b></span> <small>What does this word mean?</small></a></li><li><a href="/about/"><span><b>About this website</b></span> <small>Who makes this, and does the site run on FarCast?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-what-it-is-also">See also</p><ul aria-labelledby="menu-what-it-is-also"><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
+<div class="family" id="menu-privacy" popover>
+<a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud company still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/" aria-current="page"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
+<div class="family" id="menu-cost" popover>
+<a class="head" href="/cost/"><b>What it costs</b> <small>What will I pay, and can the bill run away?</small></a>
+<div class="pages"><p class="label" id="menu-cost-pages">In this part</p><ul aria-labelledby="menu-cost-pages"><li><a href="/leaving/"><span><b>Closing it down</b></span> <small>How do I leave, and what stays behind?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-cost-also">See also</p><ul aria-labelledby="menu-cost-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/your-own/"><span><b>Get your own FarCast</b></span> <small>What does it take to have one?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-apps" tabindex="0">Apps and AI</button>
+<div class="family" id="menu-apps" popover>
+<a class="head" href="/apps/"><b>What you can run</b> <small>What can I run on it?</small></a>
+<div class="pages"><p class="label" id="menu-apps-pages">In this part</p><ul aria-labelledby="menu-apps-pages"><li><a href="/apps/publishing/"><span><b>Opening an app to the internet</b></span> <small>Can I put my website on it?</small></a></li><li><a href="/ai/"><span><b>Private AI</b></span> <small>Can I use AI without handing my words to an AI company?</small></a></li><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-apps-also">See also</p><ul aria-labelledby="menu-apps-also"><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-how-it-works" tabindex="0" aria-current="true">How it works</button>
+<div class="family" id="menu-how-it-works" popover>
+<a class="head" href="/how-it-works/"><b>How it works</b> <small>What are the parts, and what does each one do?</small></a>
+<div class="pages"><p class="label" id="menu-how-it-works-pages">In this part</p><ul aria-labelledby="menu-how-it-works-pages"><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li><li><a href="/how-it-works/files-and-keys/" aria-current="page"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-your-own" tabindex="0">Get started</button>
+<div class="family" id="menu-your-own" popover>
+<a class="head" href="/your-own/"><b>Get your own FarCast</b> <small>What does it take to have one?</small></a>
+<div class="pages"><p class="label" id="menu-your-own-pages">In this part</p><ul aria-labelledby="menu-your-own-pages"><li><a href="/today/"><span><b>What works today</b></span> <small>What is finished, and what comes next?</small></a></li><li><a href="/today/how-we-test/"><span><b>How we test it</b></span> <small>Why should I believe any of this?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-your-own-also">See also</p><ul aria-labelledby="menu-your-own-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li></ul></div>
+</div></li>
+</ul></nav>
+</header>
+<nav class="pane kin" aria-label="How it works"><ul><li><a href="/how-it-works/">Overview</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/" aria-current="page">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></nav>
+<main id="main">
+<section class="section">
+<div class="pane opening">
+<hgroup><p class="label"><a href="/how-it-works/">How it works</a></p>
+<h1>How your files are locked</h1></hgroup>
+<div>
+<p>A part called DataSphere scrambles each file and its name before the cloud stores it. The main keys stay on your Mac. The keys your apps work with are sent to your FarCast, which keeps them only in memory.</p>
+</div>
+</div>
+<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#where">Where each key is</a></li><li><a href="#locking">What happens to a file</a></li><li><a href="#passwords">Your apps’ passwords</a></li><li><a href="#sealed">Why storage locks itself</a></li><li><a href="#new-keys">What changing keys repairs</a></li></ul></nav>
+</section>
+
+<section class="section" id="where">
+<div class="pane opening">
+<hgroup><p class="label">Every key</p>
+<h2>Where each key is</h2></hgroup>
+<div>
+<p>There are only a few kinds, and it matters where each one lives.</p>
+</div>
+</div>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="Where each key is"><table>
+<thead><tr><th scope="col">Key</th><th scope="col">Where it is</th><th scope="col">What it opens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Your main file keys</th><td>On your Mac only</td><td>Everything you ever stored</td></tr>
+<tr><th scope="row">The key that issues certificates</th><td>On your Mac only</td><td>The way in, for new devices and apps</td></tr>
+<tr><th scope="row">The keys for the cloud account</th><td>On your Mac only</td><td>Looking, and with a second key, changing things</td></tr>
+<tr><th scope="row">Your apps’ file keys</th><td>On your Mac, on each keeper, and in your FarCast’s memory, never written down in the cloud</td><td>One app’s own files each</td></tr>
+<tr><th scope="row">Each app’s certificate</th><td>In your FarCast, where the cloud company could read it</td><td>That app’s way to its own files, while storage is unlocked</td></tr>
+<tr><th scope="row">The key of a public website</th><td>In your FarCast, where the cloud company could read it</td><td>That site’s certificate, no files</td></tr>
+</tbody></table></div></div>
+<div class="pane halves"><div class="flow"><h3>On your Mac they are files</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>They lie in one folder that only your user account may open. They are not in the Mac’s security chip yet. Anyone who can use your account, and any backup that copies the folder, has them.</p></div></div>
+</section>
+
+<section class="section" id="locking">
+<div class="pane opening">
+<hgroup><p class="label">Locking</p>
+<h2>What happens to a file</h2></hgroup>
+<div>
+<p>What you copy up from your Mac is locked before it leaves it. What an app saves is locked inside your FarCast.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>A new key each time</h3><p>Every saved version of every file gets a key of its own. That key is locked with yours and stored beside the file.</p></div>
+<div class="pane"><h3>The name as well</h3><p>The cloud company sees a row of scrambled letters. It can tell roughly how long the name is.</p></div>
+<div class="pane"><h3>A seal against changes</h3><p>If a file is changed or swapped on the cloud company’s side, it does not open, and you get an error instead of a false file.</p></div>
+</div>
+<div class="pane halves"><h3>Questions about locking</h3><div>
+<details class="more"><summary>Which method is used?</summary><div class="flow"><p>AES-256-GCM, with a new 256-bit key for every version. It is a well-known standard. How FarCast applies it to files and names is its own design, which no outside expert has checked yet.</p></div></details>
+<details class="more"><summary>Can the size of a file give something away?</summary><div class="flow"><p>Yes. The locked file is almost exactly as long as the original. We looked at hiding that and found no way that really helps, so we say it instead.</p></div></details>
+<details class="more"><summary>How large can a file be?</summary><div class="flow"><p>From your Mac, any size. An app can write up to 64 megabytes at once.</p></div></details>
+</div></div>
+</section>
+
+<section class="section" id="passwords">
+<div class="pane opening">
+<hgroup><p class="label">Secrets</p>
+<h2>Your apps’ passwords</h2></hgroup>
+<div>
+<p>An app often needs a password for some other service. You give it to your FarCast, never to the app’s code.</p>
+</div>
+</div>
+<div class="cards" data-across="2">
+<div class="pane"><h3>Stored like a file</h3><p>Locked with the same kind of keys. The app can read its own passwords, and no app can read those of another.</p></div>
+<div class="pane"><h3>Only you can change one</h3><p>An app cannot create, change or delete a password. You do that with a command.</p></div>
+</div>
+</section>
+
+<section class="section" id="sealed">
+<div class="pane opening">
+<hgroup><p class="label">After a restart</p>
+<h2>Why storage locks itself</h2></hgroup>
+<div>
+<p>Keys that are never written down are forgotten when a machine restarts. That is on purpose: the alternative would be to leave them with the cloud company.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>Twice in memory</h3><p>Two copies run at the same time. After one restart your apps go on, but that copy stays locked until it gets the keys back.</p></div>
+<div class="pane"><h3>You give them back</h3><p>With one command from your Mac. Until then your apps cannot use their files, and nothing is lost.</p></div>
+<div class="pane"><h3>Or a second device does</h3><p>A keeper, a small device of yours that stays on, looks every 15 minutes and gives the keys back.</p></div>
+</div>
+<div class="pane closing"><p>If you lock your storage on purpose, a keeper leaves it locked.</p><a class="button" data-kind="quiet" href="/trouble/#locked">When storage has locked itself</a></div>
+</section>
+
+<section class="section" id="new-keys">
+<div class="pane opening">
+<hgroup><p class="label">New keys</p>
+<h2>What changing keys repairs</h2></hgroup>
+<div>
+<p>You can make new keys and lock all your files again with them. It helps with what comes after, not with what is already out.</p>
+</div>
+</div>
+<div class="pane halves"><div class="flow"><h3>What it cannot do</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Someone who copied your files and has the old keys can still read those copies. The names of your files cannot be locked again. And FarCast cannot tell if the cloud company hands back an older version of a file.</p></div></div>
+<div class="pane closing"><p>Without your main keys nobody can open your files. That is the point, and also the danger.</p><a class="button" data-kind="quiet" href="/trouble/#first">Keep a copy of your keys</a></div>
+</section>
+</main>
+<footer class="section site-foot">
+<div class="pane index">
+<div class="flow">
+<a class="brand" href="/">FarCast</a>
+<p class="quiet small">Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.</p>
+</div>
+<nav aria-label="Every page">
+<section><h2>First questions</h2><ul class="links"><li><a href="/what-it-is/">What is FarCast?</a></li><li><a href="/privacy/">What stays private</a></li><li><a href="/cost/">What it costs</a></li><li><a href="/apps/">What you can run</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/your-own/">Get your own FarCast</a></li></ul></section>
+<section><h2>Living with it</h2><ul class="links"><li><a href="/map/">Everything on one map</a></li><li><a href="/ai/">Private AI</a></li><li><a href="/apps/publishing/">Opening an app to the internet</a></li><li><a href="/what-it-is/clouds/">The clouds it runs on</a></li><li><a href="/trouble/">When something goes wrong</a></li><li><a href="/leaving/">Closing it down</a></li></ul></section>
+<section><h2>In detail</h2><ul class="links"><li><a href="/privacy/what-the-cloud-sees/">What the cloud company still sees</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></section>
+<section><h2>About</h2><ul class="links"><li><a href="/open-source/">Open to everyone, for good</a></li><li><a href="/today/">What works today</a></li><li><a href="/today/how-we-test/">How we test it</a></li><li><a href="/names/">Words and names</a></li><li><a href="/about/">About this website</a></li></ul></section>
+</nav>
+</div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,57 @@
+desc: A FarCast runs programs whose code you can point it to: a website, a small tool, a quiet helper, something that uses AI. What an app gets, what it does not, and what to check first.
+rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/0010-application-image-builds.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
+---
+<section>
+<open label="Apps and AI" title="What you can run">
+<p>You can run programs whose code lies in a repository, an online folder of code: your own, or ones that others have published. FarCast builds each one inside your space, starts it closed to the world, and lets it reach only what you approved.</p>
+</open>
+<contents/>
+</section>
+
+<section id="kinds">
+<open label="For example" title="What people might use it for">
+<p>There is no shop of ready-made apps. But many kinds of programs fit well.</p>
+</open>
+<cards n="4">
+<card icon="globe" to="/apps/publishing/" t="A website"><p>A company site, a blog, a manual or a gallery, at your own address. Like the one you are reading.</p></card>
+<card icon="person" t="A tool of your own"><p>Something small that only you use: a tracker, a list, a page that shows you what matters.</p></card>
+<card icon="gauge" t="A quiet helper"><p>A program without any page. It looks something up every hour, sorts it and stores the result.</p></card>
+<card icon="spark" to="/ai/" t="Something that thinks"><p>An app that hands texts to your private AI, to sort them or sum them up, and uses the answers.</p></card>
+</cards>
+</section>
+
+<section id="gets">
+<open label="Inside" title="What every app gets">
+<p>It does not have to be written for FarCast. But it may need a change, to go out through the door and to keep its files in the locked storage. So far only programs written in Go have a library for that.</p>
+</open>
+<cards n="4">
+<card t="A place of its own"><p>Separate from all others. An app cannot look into its neighbour.</p></card>
+<card t="Locked storage"><p>Files, and the passwords you gave it, locked under keys that only this app uses. What it saves anywhere else is gone when it restarts.</p></card>
+<card t="A list of services"><p>It reaches what is on its list, through a guarded door, and nothing else outside.</p></card>
+<card t="A place on your map"><p>You open it there, see what it contacts, and see what it costs.</p></card>
+</cards>
+<close to="/map/" say="Everything on one map">A small app costs about $4 a month for being there, whether you use it or not.</close>
+</section>
+
+<section id="choose">
+<open label="Before you run it" title="How to choose an app">
+<p>FarCast shows you what an app wants, but does not check whether its code is good. That part is yours.</p>
+</open>
+<steps n="3" label="How to choose an app">
+<step t="Find its code"><p>It needs a build recipe and one small file named <code>farcast</code>. If the file is missing, somebody has to add it. It is four lines long.</p></step>
+<step t="Read its list"><p>Which services does it want to contact, and does the reason make sense? A photo album has no business with an advertising company.</p></step>
+<step t="Ask who wrote it"><p>Run only code you trust, or that somebody you trust has read. While an app is being built, its list does not hold yet.</p></step>
+</steps>
+<close to="/how-it-works/running-an-app/" say="From code to a running app">The page for people who write programs shows the file and the command.</close>
+</section>
+
+<section id="fits">
+<open label="To be fair" title="What fits, and what does not yet">
+<p>FarCast is young. Some things that sound simple are not possible yet.</p>
+</open>
+<cards n="2">
+<card state="works" t="Fits today"><ul><li>Programs in any language that can be packed for Linux</li><li>Small web apps that only you use</li><li>Public websites that people read</li><li>Programs that keep running and do a job every hour or every night</li></ul></card>
+<card state="planned" t="Not yet"><ul><li>Public sites with logins, forms or uploads</li><li>Apps that need another app in your FarCast</li><li>Programs that need more than one copy of themselves</li><li>Desktop programs, such as an office suite</li></ul></card>
+</cards>
+<beside t="There is no button to remove one app" limit><p>If you take an app out of its file, it keeps running and keeps costing. For now you delete it by hand at the cloud company. When you close down your whole FarCast, all apps go with it.</p></beside>
+</section>

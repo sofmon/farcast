@@ -1,0 +1,72 @@
+desc: Every file and its name is locked before the cloud stores it. Where each key is, why storage locks itself after a restart, and what new keys can and cannot repair.
+rests: datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0018-thin-device-storage.md, farsight/cli/README.md
+---
+<section>
+<open label="How it works" title="How your files are locked">
+<p>A part called DataSphere scrambles each file and its name before the cloud stores it. The main keys stay on your Mac. The keys your apps work with are sent to your FarCast, which keeps them only in memory.</p>
+</open>
+<contents/>
+</section>
+
+<section id="where">
+<open label="Every key" title="Where each key is">
+<p>There are only a few kinds, and it matters where each one lives.</p>
+</open>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="Where each key is"><table>
+<thead><tr><th scope="col">Key</th><th scope="col">Where it is</th><th scope="col">What it opens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Your main file keys</th><td>On your Mac only</td><td>Everything you ever stored</td></tr>
+<tr><th scope="row">The key that issues certificates</th><td>On your Mac only</td><td>The way in, for new devices and apps</td></tr>
+<tr><th scope="row">The keys for the cloud account</th><td>On your Mac only</td><td>Looking, and with a second key, changing things</td></tr>
+<tr><th scope="row">Your apps’ file keys</th><td>On your Mac, on each keeper, and in your FarCast’s memory, never written down in the cloud</td><td>One app’s own files each</td></tr>
+<tr><th scope="row">Each app’s certificate</th><td>In your FarCast, where the cloud company could read it</td><td>That app’s way to its own files, while storage is unlocked</td></tr>
+<tr><th scope="row">The key of a public website</th><td>In your FarCast, where the cloud company could read it</td><td>That site’s certificate, no files</td></tr>
+</tbody></table></div></div>
+<beside t="On your Mac they are files" limit><p>They lie in one folder that only your user account may open. They are not in the Mac’s security chip yet. Anyone who can use your account, and any backup that copies the folder, has them.</p></beside>
+</section>
+
+<section id="locking">
+<open label="Locking" title="What happens to a file">
+<p>What you copy up from your Mac is locked before it leaves it. What an app saves is locked inside your FarCast.</p>
+</open>
+<cards n="3">
+<card t="A new key each time"><p>Every saved version of every file gets a key of its own. That key is locked with yours and stored beside the file.</p></card>
+<card t="The name as well"><p>The cloud company sees a row of scrambled letters. It can tell roughly how long the name is.</p></card>
+<card t="A seal against changes"><p>If a file is changed or swapped on the cloud company’s side, it does not open, and you get an error instead of a false file.</p></card>
+</cards>
+<div class="pane halves"><h3>Questions about locking</h3><div>
+<ask q="Which method is used?"><p>AES-256-GCM, with a new 256-bit key for every version. It is a well-known standard. How FarCast applies it to files and names is its own design, which no outside expert has checked yet.</p></ask>
+<ask q="Can the size of a file give something away?"><p>Yes. The locked file is almost exactly as long as the original. We looked at hiding that and found no way that really helps, so we say it instead.</p></ask>
+<ask q="How large can a file be?"><p>From your Mac, any size. An app can write up to 64 megabytes at once.</p></ask>
+</div></div>
+</section>
+
+<section id="passwords">
+<open label="Secrets" title="Your apps’ passwords">
+<p>An app often needs a password for some other service. You give it to your FarCast, never to the app’s code.</p>
+</open>
+<cards n="2">
+<card t="Stored like a file"><p>Locked with the same kind of keys. The app can read its own passwords, and no app can read those of another.</p></card>
+<card t="Only you can change one"><p>An app cannot create, change or delete a password. You do that with a command.</p></card>
+</cards>
+</section>
+
+<section id="sealed">
+<open label="After a restart" title="Why storage locks itself">
+<p>Keys that are never written down are forgotten when a machine restarts. That is on purpose: the alternative would be to leave them with the cloud company.</p>
+</open>
+<cards n="3">
+<card t="Twice in memory"><p>Two copies run at the same time. After one restart your apps go on, but that copy stays locked until it gets the keys back.</p></card>
+<card t="You give them back"><p>With one command from your Mac. Until then your apps cannot use their files, and nothing is lost.</p></card>
+<card t="Or a second device does"><p>A keeper, a small device of yours that stays on, looks every 15 minutes and gives the keys back.</p></card>
+</cards>
+<close to="/trouble/#locked" say="When storage has locked itself">If you lock your storage on purpose, a keeper leaves it locked.</close>
+</section>
+
+<section id="new-keys">
+<open label="New keys" title="What changing keys repairs">
+<p>You can make new keys and lock all your files again with them. It helps with what comes after, not with what is already out.</p>
+</open>
+<beside t="What it cannot do" limit><p>Someone who copied your files and has the old keys can still read those copies. The names of your files cannot be locked again. And FarCast cannot tell if the cloud company hands back an older version of a file.</p></beside>
+<close to="/trouble/#first" say="Keep a copy of your keys">Without your main keys nobody can open your files. That is the point, and also the danger.</close>
+</section>

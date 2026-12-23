@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everything on one map · FarCast</title>
+<meta name="description" content="The FarCast app shows everything you run as places on one large map, with a line to each service an app contacts. What you see, how you move, and on which devices.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1519">
+<link rel="canonical" href="https://farcast.one/map/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour-4k.avif" media="(min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx))">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour.avif" media="not ((min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx)))">
+<link rel="stylesheet" href="/theme/golden-hour.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="site-bar">
+<a class="brand" href="/">FarCast</a>
+<button class="menu-button" type="button" popovertarget="site-menu">Menu</button>
+<nav class="site-menu" id="site-menu" popover aria-label="Main"><ul>
+<li><button type="button" popovertarget="menu-what-it-is" tabindex="0">What it is</button>
+<div class="family" id="menu-what-it-is" popover>
+<a class="head" href="/what-it-is/"><b>What is FarCast?</b> <small>What is it, in ordinary words?</small></a>
+<div class="pages"><p class="label" id="menu-what-it-is-pages">In this part</p><ul aria-labelledby="menu-what-it-is-pages"><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/names/"><span><b>Words and names</b></span> <small>What does this word mean?</small></a></li><li><a href="/about/"><span><b>About this website</b></span> <small>Who makes this, and does the site run on FarCast?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-what-it-is-also">See also</p><ul aria-labelledby="menu-what-it-is-also"><li><a href="/map/" aria-current="page"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
+<div class="family" id="menu-privacy" popover>
+<a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud company still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
+<div class="family" id="menu-cost" popover>
+<a class="head" href="/cost/"><b>What it costs</b> <small>What will I pay, and can the bill run away?</small></a>
+<div class="pages"><p class="label" id="menu-cost-pages">In this part</p><ul aria-labelledby="menu-cost-pages"><li><a href="/leaving/"><span><b>Closing it down</b></span> <small>How do I leave, and what stays behind?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-cost-also">See also</p><ul aria-labelledby="menu-cost-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/your-own/"><span><b>Get your own FarCast</b></span> <small>What does it take to have one?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-apps" tabindex="0" aria-current="true">Apps and AI</button>
+<div class="family" id="menu-apps" popover>
+<a class="head" href="/apps/"><b>What you can run</b> <small>What can I run on it?</small></a>
+<div class="pages"><p class="label" id="menu-apps-pages">In this part</p><ul aria-labelledby="menu-apps-pages"><li><a href="/apps/publishing/"><span><b>Opening an app to the internet</b></span> <small>Can I put my website on it?</small></a></li><li><a href="/ai/"><span><b>Private AI</b></span> <small>Can I use AI without handing my words to an AI company?</small></a></li><li><a href="/map/" aria-current="page"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-apps-also">See also</p><ul aria-labelledby="menu-apps-also"><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-how-it-works" tabindex="0">How it works</button>
+<div class="family" id="menu-how-it-works" popover>
+<a class="head" href="/how-it-works/"><b>How it works</b> <small>What are the parts, and what does each one do?</small></a>
+<div class="pages"><p class="label" id="menu-how-it-works-pages">In this part</p><ul aria-labelledby="menu-how-it-works-pages"><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-your-own" tabindex="0">Get started</button>
+<div class="family" id="menu-your-own" popover>
+<a class="head" href="/your-own/"><b>Get your own FarCast</b> <small>What does it take to have one?</small></a>
+<div class="pages"><p class="label" id="menu-your-own-pages">In this part</p><ul aria-labelledby="menu-your-own-pages"><li><a href="/today/"><span><b>What works today</b></span> <small>What is finished, and what comes next?</small></a></li><li><a href="/today/how-we-test/"><span><b>How we test it</b></span> <small>Why should I believe any of this?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-your-own-also">See also</p><ul aria-labelledby="menu-your-own-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li></ul></div>
+</div></li>
+</ul></nav>
+</header>
+<main id="main">
+<section class="section">
+<div class="pane opening">
+<hgroup><p class="label">Apps and AI</p>
+<h1>Everything on one map</h1></hgroup>
+<div>
+<p>The FarCast app shows everything you run as places on one large map. You do not switch between windows. You move to the place where an app is, and use it there. Lines show which services each app contacts.</p>
+</div>
+</div>
+<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#see">What you see</a></li><li><a href="#move">How you get around</a></li><li><a href="#honest">It does not guess</a></li><li><a href="#devices">On Mac, iPad and iPhone</a></li></ul></nav>
+</section>
+
+<section class="section" id="see">
+<div class="pane opening">
+<hgroup><p class="label">The map</p>
+<h2>What you see</h2></hgroup>
+<div>
+<p>Your FarCast is an area with a wall around it. Your apps stand inside, and the rest of the internet is outside.</p>
+</div>
+</div>
+<div class="open">
+<figure class="map" role="img" aria-label="The FarCast map, drawn with example data. One FarCast named home, with two groups of apps. Photos holds two apps and desk holds one. Lines show the outside services two of them may contact, each crossing the wall at a gate.">
+<div class="pane place">
+<p class="row"><strong>home</strong><span class="mark" data-state="example">These apps are made up.</span></p>
+<div class="group"><span class="quiet">photos</span>
+<div class="app">Album<svg viewBox="0 0 120 80"><rect width="36" height="36" rx="4"/><rect x="42" width="36" height="36" rx="4"/><rect x="84" width="36" height="36" rx="4"/><rect y="42" width="36" height="36" rx="4"/><rect x="42" y="42" width="36" height="36" rx="4"/><rect x="84" y="42" width="36" height="36" rx="4"/></svg></div>
+<div class="app">Sorter<svg viewBox="0 0 120 80"><rect width="22" height="22" rx="4"/><rect x="30" y="8" width="90" height="6" rx="3"/><rect y="28" width="22" height="22" rx="4"/><rect x="30" y="36" width="70" height="6" rx="3"/><rect y="56" width="22" height="22" rx="4"/><rect x="30" y="64" width="82" height="6" rx="3"/></svg></div>
+</div>
+<div class="group"><span class="quiet">desk</span>
+<div class="app">Notes<svg viewBox="0 0 120 80"><rect y="6" width="120" height="6" rx="3"/><rect y="22" width="104" height="6" rx="3"/><rect y="38" width="114" height="6" rx="3"/><rect y="54" width="60" height="6" rx="3"/></svg></div>
+</div>
+</div>
+<div class="pane service">maps.example</div>
+<div class="pane service">mail.example</div>
+</figure>
+</div>
+<div class="cards" data-across="4">
+<div class="pane"><h3>Places</h3><p>Each app has one. Apps that came from the same code stand together, under its name.</p></div>
+<div class="pane"><h3>Lines</h3><p>From an app to each service it may contact. You can tell a connection that was used from one that was only allowed.</p></div>
+<div class="pane"><h3>The wall</h3><p>With one gate in, for you, and one gate out. If a connection was refused, its line ends at the wall with a cross.</p></div>
+<div class="pane"><h3>One button for the rest</h3><p>Behind it are the parts of FarCast itself: spending, storage, the door and the watcher.</p></div>
+</div>
+</section>
+
+<section class="section" id="move">
+<div class="pane opening">
+<hgroup><p class="label">Moving</p>
+<h2>How you get around</h2></hgroup>
+<div>
+<p>Like on a map of a town: look from above, then go closer.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>Fly to an app</h3><p>Tap it, or type its name, and the map takes you there. Go up again to see everything at once.</p></div>
+<div class="pane"><h3>Arrange it your way</h3><p>Put what you use most in the middle. Your arrangement stays on that device.</p></div>
+<div class="pane"><h3>Go to what needs you</h3><p>One tap takes you to the next warning: an app that was stopped, a refused connection, storage that needs your keys again.</p></div>
+</div>
+</section>
+
+<section class="section" id="honest">
+<div class="pane opening">
+<hgroup><p class="label">What it tells you</p>
+<h2>It does not guess</h2></hgroup>
+<div>
+<p>A picture is easily more certain than it should be. This one shows where it does not know.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>Costs, in two figures</h3><p>What is confirmed, and what is expected. They are never added up into one number that looks exact.</p></div>
+<div class="pane"><h3>Stopped apps stay</h3><p>An app the spending guard has switched off keeps its place, and says why it is off.</p></div>
+<div class="pane"><h3>Gaps are shown</h3><p>If something could not be read, the map says so. It does not show an old value as if it were new.</p></div>
+</div>
+<div class="pane halves"><div class="flow"><h3>It looks when you do</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The map is as fresh as your last look, and you refresh it yourself. It sends you no messages, so a warning waits until you open the app.</p></div></div>
+</section>
+
+<section class="section" id="devices">
+<div class="pane opening">
+<hgroup><p class="label">Your devices</p>
+<h2>On Mac, iPad and iPhone</h2></hgroup>
+<div>
+<p>It is one app, made with Apple’s own tools, and it looks at home on each of them. What it may do differs, on purpose.</p>
+</div>
+</div>
+<div class="cards" data-across="3" data-parts="2">
+<div class="pane"><h3 class="mark" data-state="works">Mac</h3><p>Installs FarCast, holds your keys, makes changes and shows the map. Some things, such as starting a new app or opening one to the internet, are still typed in the Mac’s Terminal.</p></div>
+<div class="pane"><h3 class="mark" data-state="works">iPad and iPhone</h3><p>Show the map and open your apps. They never hold the keys to your cloud account, so a lost phone cannot change or delete the installation. But whoever can unlock it can open your apps. On a phone you see one app at a time.</p></div>
+<div class="pane"><h3 class="mark" data-state="planned">Android, Windows and Linux</h3><p>Come soon after the Apple apps. There is no date yet.</p></div>
+</div>
+<div class="pane closing"><p>From the App Store for €2.50 a month, or built from the code for nothing. You need macOS, iPadOS or iOS 26.</p><a class="button" data-kind="quiet" href="/open-source/">How to get the app</a></div>
+</section>
+</main>
+<footer class="section site-foot">
+<div class="pane index">
+<div class="flow">
+<a class="brand" href="/">FarCast</a>
+<p class="quiet small">Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.</p>
+</div>
+<nav aria-label="Every page">
+<section><h2>First questions</h2><ul class="links"><li><a href="/what-it-is/">What is FarCast?</a></li><li><a href="/privacy/">What stays private</a></li><li><a href="/cost/">What it costs</a></li><li><a href="/apps/">What you can run</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/your-own/">Get your own FarCast</a></li></ul></section>
+<section><h2>Living with it</h2><ul class="links"><li><a href="/map/">Everything on one map</a></li><li><a href="/ai/">Private AI</a></li><li><a href="/apps/publishing/">Opening an app to the internet</a></li><li><a href="/what-it-is/clouds/">The clouds it runs on</a></li><li><a href="/trouble/">When something goes wrong</a></li><li><a href="/leaving/">Closing it down</a></li></ul></section>
+<section><h2>In detail</h2><ul class="links"><li><a href="/privacy/what-the-cloud-sees/">What the cloud company still sees</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></section>
+<section><h2>About</h2><ul class="links"><li><a href="/open-source/">Open to everyone, for good</a></li><li><a href="/today/">What works today</a></li><li><a href="/today/how-we-test/">How we test it</a></li><li><a href="/names/">Words and names</a></li><li><a href="/about/">About this website</a></li></ul></section>
+</nav>
+</div>
+</footer>
+</body>
+</html>

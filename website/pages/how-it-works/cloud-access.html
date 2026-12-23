@@ -1,0 +1,60 @@
+desc: You paste one text into the cloud company’s own site, and it makes three limited accounts that trust your Mac’s certificate. What the text allows, what it cannot do, and how you take it back.
+rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
+---
+<section>
+<open label="How it works" title="The access you give it">
+<p>FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud company’s site, and from then on the company trusts this one Mac, for a few things only.</p>
+</open>
+<contents/>
+</section>
+
+<section id="how">
+<open label="Once" title="How it is done">
+<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you.</p>
+</open>
+<steps n="4" label="How the access is given">
+<step t="Your Mac makes keys"><p>Two pairs of them. The secret halves stay on the Mac.</p></step>
+<step t="It shows you a text"><p>With the public halves in it, called certificates. You can read all of it first, and nothing in it is secret.</p></step>
+<step t="You paste it"><p>Into Cloud Shell, a window for commands on Google’s own site. It asks whether you agree, and runs.</p></step>
+<step t="You bring back one line"><p>FarCast checks it by signing in. In our test this took seven seconds.</p></step>
+</steps>
+<beside t="Paste only your own" limit><p>Whoever pastes needs full rights over the project at Google. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></beside>
+</section>
+
+<section id="allows">
+<open label="What it allows" title="Three accounts, each with one job">
+<p>The text makes three accounts at the company that are not people. None of them can do everything.</p>
+</open>
+<cards n="3" parts="2">
+<card t="One that looks"><p>It reads what is running and what it costs. If it fetches your files, it gets them locked.</p></card>
+<card t="One that changes"><p>It starts and stops things, and stores files. Your Mac uses this key only after you said yes to something.</p></card>
+<card t="One for the machines"><p>The machines themselves use it, to fetch the programs they should run.</p></card>
+</cards>
+<beside t="How far they reach" limit><p>The account that changes things may do so in the whole project, not only in your FarCast. So give each FarCast a project of its own. A project is a kind of separate drawer in your account at Google.</p></beside>
+</section>
+
+<section id="ends">
+<open label="It runs out" title="Access that ends by itself">
+<p>After about 13 months the company stops trusting this Mac. That is on purpose: a device you forgot in a drawer should not keep its rights forever.</p>
+</open>
+<cards n="3">
+<card t="You renew it by a paste"><p>FarCast warns you from 45 days before, whenever you use it. We are still building the renewal, and nobody needs it in the first year.</p></card>
+<card t="If you miss it"><p>This Mac is locked out, while your FarCast runs on and costs money. A late paste will repair that.</p></card>
+<card t="You can end it at any time"><p>Delete this Mac’s two entries on Google’s site, from any browser. In our test, new sign-ins stopped within two seconds.</p></card>
+</cards>
+<close to="/trouble/#lost" say="If your Mac is lost">A pass that was already given out can go on working for up to about two hours.</close>
+</section>
+
+<section id="company">
+<open label="The other side" title="What the company learns">
+<p>It knows that these accounts are used by a FarCast, and by which device.</p>
+</open>
+<div class="pane halves"><h3>Questions about access</h3><div>
+<ask q="What does Google see each time?"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></ask>
+<ask q="Can someone else still get in at Google?"><p>Yes. Whoever can sign in to your Google account can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></ask>
+<ask q="Are the keys on my Mac safe?"><p>They are files that only your user account may open. Someone who administers your Mac could open them too, and a backup may copy them. They do not sit in the Mac’s security chip yet.</p></ask>
+<ask q="What if my company forbids this?"><p>Some organizations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></ask>
+<ask q="Will it be the same on other clouds?"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts at other companies, a secret made by them may be needed.</p></ask>
+</div></div>
+<close to="/leaving/" say="How it is taken away again">When you close your FarCast down, one last paste removes the accounts.</close>
+</section>

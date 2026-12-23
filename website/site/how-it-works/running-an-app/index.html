@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From code to a running app · FarCast</title>
+<meta name="description" content="What to add to your code so that it runs on FarCast, what happens after you say run, and how to open it to visitors or let it use your private AI.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1519">
+<link rel="canonical" href="https://farcast.one/how-it-works/running-an-app/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour-4k.avif" media="(min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx))">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour.avif" media="not ((min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx)))">
+<link rel="stylesheet" href="/theme/golden-hour.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="site-bar">
+<a class="brand" href="/">FarCast</a>
+<button class="menu-button" type="button" popovertarget="site-menu">Menu</button>
+<nav class="site-menu" id="site-menu" popover aria-label="Main"><ul>
+<li><button type="button" popovertarget="menu-what-it-is" tabindex="0">What it is</button>
+<div class="family" id="menu-what-it-is" popover>
+<a class="head" href="/what-it-is/"><b>What is FarCast?</b> <small>What is it, in ordinary words?</small></a>
+<div class="pages"><p class="label" id="menu-what-it-is-pages">In this part</p><ul aria-labelledby="menu-what-it-is-pages"><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/names/"><span><b>Words and names</b></span> <small>What does this word mean?</small></a></li><li><a href="/about/"><span><b>About this website</b></span> <small>Who makes this, and does the site run on FarCast?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-what-it-is-also">See also</p><ul aria-labelledby="menu-what-it-is-also"><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
+<div class="family" id="menu-privacy" popover>
+<a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud company still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
+<div class="family" id="menu-cost" popover>
+<a class="head" href="/cost/"><b>What it costs</b> <small>What will I pay, and can the bill run away?</small></a>
+<div class="pages"><p class="label" id="menu-cost-pages">In this part</p><ul aria-labelledby="menu-cost-pages"><li><a href="/leaving/"><span><b>Closing it down</b></span> <small>How do I leave, and what stays behind?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-cost-also">See also</p><ul aria-labelledby="menu-cost-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/your-own/"><span><b>Get your own FarCast</b></span> <small>What does it take to have one?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-apps" tabindex="0">Apps and AI</button>
+<div class="family" id="menu-apps" popover>
+<a class="head" href="/apps/"><b>What you can run</b> <small>What can I run on it?</small></a>
+<div class="pages"><p class="label" id="menu-apps-pages">In this part</p><ul aria-labelledby="menu-apps-pages"><li><a href="/apps/publishing/"><span><b>Opening an app to the internet</b></span> <small>Can I put my website on it?</small></a></li><li><a href="/ai/"><span><b>Private AI</b></span> <small>Can I use AI without handing my words to an AI company?</small></a></li><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-apps-also">See also</p><ul aria-labelledby="menu-apps-also"><li><a href="/how-it-works/running-an-app/" aria-current="page"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-how-it-works" tabindex="0" aria-current="true">How it works</button>
+<div class="family" id="menu-how-it-works" popover>
+<a class="head" href="/how-it-works/"><b>How it works</b> <small>What are the parts, and what does each one do?</small></a>
+<div class="pages"><p class="label" id="menu-how-it-works-pages">In this part</p><ul aria-labelledby="menu-how-it-works-pages"><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/how-it-works/running-an-app/" aria-current="page"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-your-own" tabindex="0">Get started</button>
+<div class="family" id="menu-your-own" popover>
+<a class="head" href="/your-own/"><b>Get your own FarCast</b> <small>What does it take to have one?</small></a>
+<div class="pages"><p class="label" id="menu-your-own-pages">In this part</p><ul aria-labelledby="menu-your-own-pages"><li><a href="/today/"><span><b>What works today</b></span> <small>What is finished, and what comes next?</small></a></li><li><a href="/today/how-we-test/"><span><b>How we test it</b></span> <small>Why should I believe any of this?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-your-own-also">See also</p><ul aria-labelledby="menu-your-own-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li></ul></div>
+</div></li>
+</ul></nav>
+</header>
+<nav class="pane kin" aria-label="How it works"><ul><li><a href="/how-it-works/">Overview</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/" aria-current="page">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></nav>
+<main id="main">
+<section class="section">
+<div class="pane opening">
+<hgroup><p class="label"><a href="/how-it-works/">How it works</a></p>
+<h1>From code to a running app</h1></hgroup>
+<div>
+<p>You add one small file to your code that names the program, points to its build recipe and lists every outside service it needs. FarCast shows you that list, builds exactly the version you approved, and starts it.</p>
+<p class="small quiet">This page is for people who write programs, or who like to look over their shoulder.</p>
+</div>
+</div>
+<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#file">The file</a></li><li><a href="#run">What happens when you run it</a></li><li><a href="#after">Updating and removing</a></li><li><a href="#publishing">Opening it to the internet</a></li><li><a href="#ai">Letting it use your private AI</a></li><li><a href="#helper">The helper library</a></li></ul></nav>
+</section>
+
+<section class="section" id="file">
+<div class="pane opening">
+<hgroup><p class="label">What you add</p>
+<h2>The file</h2></hgroup>
+<div>
+<p>It is called <code>farcast</code> and lies at the top of your repository, the folder that holds your code and its history.</p>
+</div>
+</div>
+<div class="cards" data-across="2">
+<div class="pane"><h3>The smallest one is four lines</h3>
+<pre tabindex="0" role="group" aria-label="The smallest farcast file"><code>name: my-site
+apps:
+  - name: web
+    containerfile: ./Containerfile</code></pre>
+<p>The Containerfile is the build recipe, in a standard form that many developers already use. The <code>farcast</code> file never asks you for machine sizes or network settings.</p></div>
+<div class="pane" id="outside"><h3>Outside services</h3>
+<pre tabindex="0" role="group" aria-label="A farcast file with one outside service"><code>name: my-site
+apps:
+  - name: web
+    containerfile: ./Containerfile
+    external:
+      - host: api.example.com
+        reason: Opening hours on the front page</code></pre>
+<p>A program that needs an outside service names it, with a reason a person can read. Those are the only services the running program can contact.</p></div>
+</div>
+<div class="pane halves"><h3>Questions about the file</h3><div>
+<details class="more"><summary>Does my program need to change?</summary><div class="flow"><p>Perhaps a little. It has to send its web requests through the address FarCast gives it, in a setting named <code>FARCAST_FATLINE_PROXY</code>. A program that ignores it does not slip past. It reaches nothing. And it has to keep its files in FarCast’s storage, because whatever it saves on its own disk is gone when it restarts.</p></div></details>
+<details class="more"><summary>Can one repository hold several programs?</summary><div class="flow"><p>Yes. They start together from one file. Each has its own list of services, its own storage and its own passwords.</p></div></details>
+<details class="more"><summary>Can I use a private repository?</summary><div class="flow"><p>Yes, with an access token that can only read. The cloud company could read that token for as long as it is stored, so give it no other rights.</p></div></details>
+</div></div>
+</section>
+
+<section class="section" id="run">
+<div class="pane opening">
+<hgroup><p class="label">One command</p>
+<h2>What happens when you run it</h2></hgroup>
+<div>
+<p>A few things are set up once, before the first app. After that it is one command.</p>
+<pre tabindex="0" role="group" aria-label="The command that runs an app"><code>farcast run my-farcast github.com/you/my-site</code></pre>
+</div>
+</div>
+<ol class="cards counted" data-across="4" role="list" aria-label="What happens, in order">
+<li class="pane"><h3>Your FarCast reads the file</h3><p>It asks you first, because this already costs a little. Then it fetches the file itself. Your Mac downloads nothing.</p></li>
+<li class="pane"><h3>You see what it wants</h3><p>The exact version, every outside service with its reason, and what it is expected to cost.</p></li>
+<li class="pane"><h3>You say yes, or no</h3><p>Say no, and nothing is built.</p></li>
+<li class="pane"><h3>It is built and started</h3><p>What you approved is what is built. If the code changes while you decide, the change is not included.</p></li>
+</ol>
+<div class="pane halves"><div class="flow"><h3>While it is being built</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The list protects you while the program runs, not while it is being built. During the build, its recipe can contact any public address, and the cloud company can read the code. Run only code you trust.</p>
+<details class="more"><summary>What is set up once?</summary><div class="flow"><p>Your FarCast copies the building tools in, with the command <code>farcast toolchain</code>. And you allow its builder to store finished programs, by pasting a line that FarCast prints into Google’s site.</p></div></details>
+<details class="more"><summary>Which tool builds my program?</summary><div class="flow"><p>One called kaniko. It needs no special rights on the machine it runs on. Google, which made it, no longer maintains it, and FarCast uses one fixed copy until there is something better.</p></div></details>
+<details class="more"><summary>How long does it take?</summary><div class="flow"><p>In a test in November 2026, two small programs were read, built and started in about three minutes. A build may take half an hour at the most.</p></div></details></div></div>
+</section>
+
+<section class="section" id="after">
+<div class="pane opening">
+<hgroup><p class="label">Later</p>
+<h2>Updating and removing</h2></hgroup>
+<div>
+<p>To update a program, run the same command again. It shows you the new list and asks you the same way.</p>
+</div>
+</div>
+<div class="pane halves"><div class="flow"><h3>Removing one program</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>No command removes a single program yet. One that you take out of the file keeps running, and keeps costing money, until you delete it by hand at the cloud company.</p></div></div>
+</section>
+
+<section class="section" id="publishing">
+<div class="pane opening">
+<hgroup><p class="label">For everyone to see</p>
+<h2>Opening it to the internet</h2></hgroup>
+<div>
+<p>Nothing in the file can do this. It is a command of its own, so that an app can never make itself public.</p>
+<pre tabindex="0" role="group" aria-label="The command that opens an app to the internet"><code>farcast publish add my-farcast https://www.example.com --app my-site/web --budget 10</code></pre>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>What the program must do</h3><p>Answer plain web requests on port 8080, from any address and not only from its own machine. FarCast adds the lock and the certificate in front of it.</p></div>
+<div class="pane"><h3>What you do</h3><p>The first time, paste one block at the cloud company and accept the terms of the certificate authority. Then add three entries, <code>A</code>, <code>TXT</code> and <code>CAA</code>, where you bought your address.</p></div>
+<div class="pane"><h3>What the program is told</h3><p>The path, and what follows a question mark in the address. So strangers can send it short texts. It is not told who the visitor is, and gets no cookies, no posted forms and no uploads.</p></div>
+</div>
+<div class="pane halves"><h3>The other publishing commands</h3><div class="flow">
+<pre tabindex="0" role="group" aria-label="More publishing commands"><code>farcast publish check  my-farcast
+farcast publish budget my-farcast 20
+farcast publish rm     my-farcast https://www.example.com</code></pre>
+<p><code>check</code> tells you what is still missing, <code>budget</code> changes what visitors may cost, and <code>rm</code> closes the site again.</p>
+</div></div>
+<div class="pane closing"><p>The next time you run the app, the new version is public at once.</p><a class="button" data-kind="quiet" href="/apps/publishing/">See what visitors can reach</a></div>
+</section>
+
+<section class="section" id="ai">
+<div class="pane opening">
+<hgroup><p class="label">A thinking app</p>
+<h2>Letting it use your private AI</h2></hgroup>
+<div>
+<p>The app says in its file what it wants to ask, how much thought that needs, and how often. You see it, with its cost, before you say yes.</p>
+</div>
+</div>
+<div class="cards" data-across="2">
+<div class="pane"><h3>In the file</h3>
+<pre tabindex="0" role="group" aria-label="A farcast file with one AI task"><code>    ai:
+      tasks:
+        - name: triage
+          depth: casual
+          every: 6h
+          within: 3h</code></pre></div>
+<div class="pane"><h3>What it says</h3><p>Every six hours there is something to sort, a light task, and it may start up to three hours late.</p><p>It does not name a model, a processor or a price. Those are yours to decide. Unless the file asks for more and you agree, its texts stay inside your FarCast.</p></div>
+</div>
+<div class="pane closing"><p>The app hands in its question and collects the answer later. It cannot wake the AI by itself.</p><a class="button" data-kind="quiet" href="/ai/">Private AI</a></div>
+</section>
+
+<section class="section" id="helper">
+<div class="pane opening">
+<hgroup><p class="label">If you want more</p>
+<h2>The helper library</h2></hgroup>
+<div>
+<p>A small program can do without it. The library is the easy way to the locked storage, the passwords and the AI. It exists for the Go language, and others come later.</p>
+</div>
+</div>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What the helper library offers"><table>
+<thead><tr><th scope="col">What a program can do with it</th><th scope="col">Go</th><th scope="col">Node.js, Python</th></tr></thead>
+<tbody>
+<tr><th scope="row">Write messages that you can read</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Read its settings and its passwords</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Store files, locked with your keys</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Ask your private AI</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Talk to another app in your FarCast</th><td><span class="mark" data-state="planned">Planned</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+</tbody></table></div></div>
+<div class="pane closing"><p>Everything FarCast is made of is open, this library included.</p><a class="button" data-kind="quiet" href="https://github.com/sofmon/farcast">Read the code</a></div>
+</section>
+</main>
+<footer class="section site-foot">
+<div class="pane index">
+<div class="flow">
+<a class="brand" href="/">FarCast</a>
+<p class="quiet small">Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.</p>
+</div>
+<nav aria-label="Every page">
+<section><h2>First questions</h2><ul class="links"><li><a href="/what-it-is/">What is FarCast?</a></li><li><a href="/privacy/">What stays private</a></li><li><a href="/cost/">What it costs</a></li><li><a href="/apps/">What you can run</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/your-own/">Get your own FarCast</a></li></ul></section>
+<section><h2>Living with it</h2><ul class="links"><li><a href="/map/">Everything on one map</a></li><li><a href="/ai/">Private AI</a></li><li><a href="/apps/publishing/">Opening an app to the internet</a></li><li><a href="/what-it-is/clouds/">The clouds it runs on</a></li><li><a href="/trouble/">When something goes wrong</a></li><li><a href="/leaving/">Closing it down</a></li></ul></section>
+<section><h2>In detail</h2><ul class="links"><li><a href="/privacy/what-the-cloud-sees/">What the cloud company still sees</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></section>
+<section><h2>About</h2><ul class="links"><li><a href="/open-source/">Open to everyone, for good</a></li><li><a href="/today/">What works today</a></li><li><a href="/today/how-we-test/">How we test it</a></li><li><a href="/names/">Words and names</a></li><li><a href="/about/">About this website</a></li></ul></section>
+</nav>
+</div>
+</footer>
+</body>
+</html>

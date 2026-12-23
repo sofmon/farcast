@@ -1,0 +1,114 @@
+desc: What to add to your code so that it runs on FarCast, what happens after you say run, and how to open it to visitors or let it use your private AI.
+rests: manifest/README.md, docs/adr/0010-application-image-builds.md, docs/adr/0011-build-toolchain-mirroring.md, docs/adr/0013-per-application-egress-identity.md, docs/adr/0026-publishing-an-application.md, allthing/README.md, farsight/cli/README.md, sdk/go/README.md
+---
+<section>
+<open label="How it works" title="From code to a running app">
+<p>You add one small file to your code that names the program, points to its build recipe and lists every outside service it needs. FarCast shows you that list, builds exactly the version you approved, and starts it.</p>
+<p class="small quiet">This page is for people who write programs, or who like to look over their shoulder.</p>
+</open>
+<contents/>
+</section>
+
+<section id="file">
+<open label="What you add" title="The file">
+<p>It is called <code>farcast</code> and lies at the top of your repository, the folder that holds your code and its history.</p>
+</open>
+<cards n="2">
+<card t="The smallest one is four lines">
+<pre tabindex="0" role="group" aria-label="The smallest farcast file"><code>name: my-site
+apps:
+  - name: web
+    containerfile: ./Containerfile</code></pre>
+<p>The Containerfile is the build recipe, in a standard form that many developers already use. The <code>farcast</code> file never asks you for machine sizes or network settings.</p></card>
+<card t="Outside services" id="outside">
+<pre tabindex="0" role="group" aria-label="A farcast file with one outside service"><code>name: my-site
+apps:
+  - name: web
+    containerfile: ./Containerfile
+    external:
+      - host: api.example.com
+        reason: Opening hours on the front page</code></pre>
+<p>A program that needs an outside service names it, with a reason a person can read. Those are the only services the running program can contact.</p></card>
+</cards>
+<div class="pane halves"><h3>Questions about the file</h3><div>
+<ask q="Does my program need to change?"><p>Perhaps a little. It has to send its web requests through the address FarCast gives it, in a setting named <code>FARCAST_FATLINE_PROXY</code>. A program that ignores it does not slip past. It reaches nothing. And it has to keep its files in FarCast’s storage, because whatever it saves on its own disk is gone when it restarts.</p></ask>
+<ask q="Can one repository hold several programs?"><p>Yes. They start together from one file. Each has its own list of services, its own storage and its own passwords.</p></ask>
+<ask q="Can I use a private repository?"><p>Yes, with an access token that can only read. The cloud company could read that token for as long as it is stored, so give it no other rights.</p></ask>
+</div></div>
+</section>
+
+<section id="run">
+<open label="One command" title="What happens when you run it">
+<p>A few things are set up once, before the first app. After that it is one command.</p>
+<pre tabindex="0" role="group" aria-label="The command that runs an app"><code>farcast run my-farcast github.com/you/my-site</code></pre>
+</open>
+<steps n="4" label="What happens, in order">
+<step t="Your FarCast reads the file"><p>It asks you first, because this already costs a little. Then it fetches the file itself. Your Mac downloads nothing.</p></step>
+<step t="You see what it wants"><p>The exact version, every outside service with its reason, and what it is expected to cost.</p></step>
+<step t="You say yes, or no"><p>Say no, and nothing is built.</p></step>
+<step t="It is built and started"><p>What you approved is what is built. If the code changes while you decide, the change is not included.</p></step>
+</steps>
+<beside t="While it is being built" limit><p>The list protects you while the program runs, not while it is being built. During the build, its recipe can contact any public address, and the cloud company can read the code. Run only code you trust.</p>
+<ask q="What is set up once?"><p>Your FarCast copies the building tools in, with the command <code>farcast toolchain</code>. And you allow its builder to store finished programs, by pasting a line that FarCast prints into Google’s site.</p></ask>
+<ask q="Which tool builds my program?"><p>One called kaniko. It needs no special rights on the machine it runs on. Google, which made it, no longer maintains it, and FarCast uses one fixed copy until there is something better.</p></ask>
+<ask q="How long does it take?"><p>In a test in November 2026, two small programs were read, built and started in about three minutes. A build may take half an hour at the most.</p></ask></beside>
+</section>
+
+<section id="after">
+<open label="Later" title="Updating and removing">
+<p>To update a program, run the same command again. It shows you the new list and asks you the same way.</p>
+</open>
+<beside t="Removing one program" limit><p>No command removes a single program yet. One that you take out of the file keeps running, and keeps costing money, until you delete it by hand at the cloud company.</p></beside>
+</section>
+
+<section id="publishing">
+<open label="For everyone to see" title="Opening it to the internet">
+<p>Nothing in the file can do this. It is a command of its own, so that an app can never make itself public.</p>
+<pre tabindex="0" role="group" aria-label="The command that opens an app to the internet"><code>farcast publish add my-farcast https://www.example.com --app my-site/web --budget 10</code></pre>
+</open>
+<cards n="3">
+<card t="What the program must do"><p>Answer plain web requests on port 8080, from any address and not only from its own machine. FarCast adds the lock and the certificate in front of it.</p></card>
+<card t="What you do"><p>The first time, paste one block at the cloud company and accept the terms of the certificate authority. Then add three entries, <code>A</code>, <code>TXT</code> and <code>CAA</code>, where you bought your address.</p></card>
+<card t="What the program is told"><p>The path, and what follows a question mark in the address. So strangers can send it short texts. It is not told who the visitor is, and gets no cookies, no posted forms and no uploads.</p></card>
+</cards>
+<div class="pane halves"><h3>The other publishing commands</h3><div class="flow">
+<pre tabindex="0" role="group" aria-label="More publishing commands"><code>farcast publish check  my-farcast
+farcast publish budget my-farcast 20
+farcast publish rm     my-farcast https://www.example.com</code></pre>
+<p><code>check</code> tells you what is still missing, <code>budget</code> changes what visitors may cost, and <code>rm</code> closes the site again.</p>
+</div></div>
+<close to="/apps/publishing/" say="See what visitors can reach">The next time you run the app, the new version is public at once.</close>
+</section>
+
+<section id="ai">
+<open label="A thinking app" title="Letting it use your private AI">
+<p>The app says in its file what it wants to ask, how much thought that needs, and how often. You see it, with its cost, before you say yes.</p>
+</open>
+<cards n="2">
+<card t="In the file">
+<pre tabindex="0" role="group" aria-label="A farcast file with one AI task"><code>    ai:
+      tasks:
+        - name: triage
+          depth: casual
+          every: 6h
+          within: 3h</code></pre></card>
+<card t="What it says"><p>Every six hours there is something to sort, a light task, and it may start up to three hours late.</p><p>It does not name a model, a processor or a price. Those are yours to decide. Unless the file asks for more and you agree, its texts stay inside your FarCast.</p></card>
+</cards>
+<close to="/ai/" say="Private AI">The app hands in its question and collects the answer later. It cannot wake the AI by itself.</close>
+</section>
+
+<section id="helper">
+<open label="If you want more" title="The helper library">
+<p>A small program can do without it. The library is the easy way to the locked storage, the passwords and the AI. It exists for the Go language, and others come later.</p>
+</open>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What the helper library offers"><table>
+<thead><tr><th scope="col">What a program can do with it</th><th scope="col">Go</th><th scope="col">Node.js, Python</th></tr></thead>
+<tbody>
+<tr><th scope="row">Write messages that you can read</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Read its settings and its passwords</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Store files, locked with your keys</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Ask your private AI</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Talk to another app in your FarCast</th><td><span class="mark" data-state="planned">Planned</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+</tbody></table></div></div>
+<close to="https://github.com/sofmon/farcast" say="Read the code">Everything FarCast is made of is open, this library included.</close>
+</section>

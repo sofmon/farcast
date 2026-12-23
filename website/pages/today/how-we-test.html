@@ -1,0 +1,70 @@
+desc: We say something works only after trying it on a real cloud account, and we write down what failed. How FarCast is tested, what that found, and who writes the code.
+rests: docs/runbooks/, check.sh, AGENTS.md, docs/adr/0002-backend-language-strategy.md, docs/backlog.md, PLAN.md (Phase 8)
+---
+<section>
+<open label="Get started" title="How we test it">
+<p>We say that something works only after we have tried it on a real cloud account, step by step, and written down what happened. What fails stays in the notes. No outside expert has checked FarCast yet, and we say that too.</p>
+</open>
+<contents/>
+</section>
+
+<section id="walk">
+<open label="On a real cloud" title="A test we call a walk">
+<p>We write down every step beforehand, and what should happen. Then we do it, on Google Cloud, with real machines and real money.</p>
+</open>
+<steps n="4" label="How a walk goes">
+<step t="Write the plan"><p>Each step, what we expect, and what would count as a failure.</p></step>
+<step t="Walk it"><p>Install, use, break and remove, like a stranger would.</p></step>
+<step t="Keep what failed"><p>With the cause, in the same document. It is not rewritten afterwards to look better.</p></step>
+<step t="Repair and repeat"><p>If a repair could not be tried again on a real cloud, the notes say so, and so do these pages.</p></step>
+</steps>
+<close to="https://github.com/sofmon/farcast" say="Read the notes">The notes of every walk are public, together with the code.</close>
+</section>
+
+<section id="found">
+<open label="What it found" title="Mistakes we would have missed">
+<p>All of these got past our automatic checks. Only the real test showed them, and all of them were repaired.</p>
+</open>
+<cards n="4">
+<card t="Keys that were all zeros"><p>Files were being locked, but with a key anyone could guess. Every automatic check was green.</p><p class="small quiet">31 August 2026, repaired the same day</p></card>
+<card t="A guard that slept"><p>The spending guard counted nothing. It would have shown zero dollars for ever.</p><p class="small quiet">1 September 2026, repaired the same day</p></card>
+<card t="Notes in the wrong place"><p>What apps wrote about themselves had been landing in Google’s own records.</p><p class="small quiet">10 November 2026, none arrived in the next test</p></card>
+<card t="A closing that got stuck"><p>Closing down stopped halfway because of how a test FarCast was named. We finished it by hand.</p><p class="small quiet">21 December 2026, repaired the same day, <span class="blank">date tried again on Google Cloud</span></p></card>
+</cards>
+</section>
+
+<section id="automatic">
+<open label="Before every change" title="What a machine checks">
+<p>One program checks all of the code before a change is kept. If it finds something, the change does not go in.</p>
+</open>
+<cards n="3">
+<card t="Thousands of small tests"><p>They cover the parts one by one. They also look for faults of timing, which people hardly ever find by reading.</p></card>
+<card t="Nothing slips in"><p>FarCast uses about thirty parts made by others, on a fixed list. A new one is noticed.</p></card>
+<card t="The same result each time"><p>The parts that run in your cloud are built three times over and must be identical. So others can build them and compare.</p></card>
+</cards>
+<beside t="What this cannot show" limit><p>It runs on one Mac and never touches a cloud. That is why we walk.</p></beside>
+</section>
+
+<section id="who">
+<open label="Who writes it" title="Written by AI, decided by people">
+<p>The code of FarCast is written by AI. A person decides what FarCast should be, what it must never do, and what is good enough. Nobody reads every line, and we would rather tell you than have you find out.</p>
+</open>
+<cards n="3">
+<card t="So the checks are strict"><p>They are not optional, because no person stands behind each line. Other AI reviewers try to prove a change wrong before it is kept.</p></card>
+<card t="So the decisions are written"><p>Each important choice has its own document, with what was turned down and why.</p></card>
+<card t="So the code is open"><p>Anyone can read what we have not. <a href="/open-source/">Open to everyone, for good</a></p></card>
+</cards>
+</section>
+
+<section id="not-yet">
+<open label="Not done" title="What nobody has tested">
+<p>These are the biggest gaps we know of.</p>
+</open>
+<cards n="4">
+<card t="No outside audit"><p>An expert’s check of how files are locked is planned, and not done.</p></card>
+<card t="No real bill"><p>All costs are worked out from price lists. None was compared with an invoice.</p></card>
+<card t="One cloud, one region"><p>Google Cloud, in the United States. Elsewhere the cost estimate is usually too low, and many regions have no private AI.</p></card>
+<card t="No long run"><p>Our tests lasted hours, not months. <span class="blank">How long farcast.one has been running</span></p></card>
+</cards>
+<close to="/today/" say="See what works today">We keep a list of smaller known faults as well. It is public, with the code.</close>
+</section>

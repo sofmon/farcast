@@ -1,0 +1,90 @@
+desc: About 77 US dollars a month for one FarCast on Google Cloud before any app, paid to Google. What each thing adds, how the monthly limit works, and why the real bill can still pass it.
+rests: technocore/pricing/pricing.go, farsight/cli/internal/cli/floor.go, technocore/README.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
+---
+<section>
+<open label="Cost" title="What it costs">
+<p>One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code, or €2.50 a month from the App Store. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.</p>
+<p class="small quiet">All figures are estimates from Google’s list prices for one US region, read in 2026. None has been checked against a real bill yet.</p>
+</open>
+<contents/>
+</section>
+
+<section id="lines">
+<open label="Each month" title="The bill, line by line">
+<p>The first three lines are always there. The rest you add when you want it.</p>
+</open>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What each part costs a month"><table>
+<thead><tr><th scope="col">What</th><th scope="col">About, a month</th><th scope="col">Does the limit count it?</th></tr></thead>
+<tbody>
+<tr><th scope="row">Google’s managed service, which looks after the machines</th><td>$37</td><td><span class="mark" data-state="limit">No</span></td></tr>
+<tr><th scope="row">Your private entrance</th><td>$18</td><td>Yes</td></tr>
+<tr><th scope="row">FarCast’s own small programs</th><td>$22</td><td>Yes</td></tr>
+<tr><th scope="row">A small app</th><td>$4 each</td><td>Yes</td></tr>
+<tr><th scope="row">Opening the first app to the internet</th><td>$5, and $1 for each further app</td><td>Yes</td></tr>
+<tr><th scope="row">What visitors download</th><td>Up to the budget you set, for example $10</td><td>Yes</td></tr>
+<tr><th scope="row">Private AI, ready to be asked</th><td>$7</td><td>All but $3 for storing the model</td></tr>
+<tr><th scope="row">Private AI, five minutes of work a day</th><td>$8</td><td>Yes</td></tr>
+<tr><th scope="row">Your stored files</th><td>2 cents for each gigabyte</td><td><span class="mark" data-state="limit">No</span></td></tr>
+</tbody></table></div></div>
+<div class="pane halves"><h3>Questions about the figures</h3><div>
+<ask q="I already have a cluster at Google. Does that change it?"><p>Yes. Google gives each billing account one free cluster, a group of machines run as one. If yours is taken, Google adds about $73 a month, and the limit does not count it.</p></ask>
+<ask q="What does it cost in Europe, or in Asia?"><p>Usually more than in the US region we calculate with. In Google’s own example Singapore is about a quarter dearer. FarCast has no price list for other regions yet, so there its estimate is too low.</p></ask>
+<ask q="And on another cloud?"><p>We have no figures yet. They will come with each cloud.</p></ask>
+<ask q="Can I change the limit later?"><p>Yes, with a command in the Mac’s Terminal. Apps that were already switched off stay off until you start them again.</p></ask>
+</div></div>
+</section>
+
+<section id="farcast">
+<open label="And FarCast itself?" title="Free, or €2.50 a month">
+<p>FarCast is open source. You owe us nothing, whatever you do with it.</p>
+</open>
+<cards n="3">
+<card amount="From the code" t="€0"><p>Build it yourself and use it for as long as you like.</p></card>
+<card amount="From the App Store" t="€2.50 a month"><p>The same app, ready to use on Mac, iPad and iPhone. Installing a FarCast takes a Mac. Your subscription supports the work.</p></card>
+<card amount="For companies" t="By contract"><p>With support and warranties. In the making. <a href="/about/#contact">Contact us</a></p></card>
+</cards>
+<close to="/open-source/" say="Why it is open, and what you pay for">The cloud company’s bill is separate, and comes on top either way.</close>
+</section>
+
+<section id="examples">
+<open label="Three examples" title="What people might pay">
+<p>Added up from the lines above, and rounded. The app’s subscription is not included.</p>
+</open>
+<cards n="3">
+<card amount="About" t="$85 a month"><p>A FarCast with two small apps for yourself.</p></card>
+<card amount="About" t="$86 a month"><p>This website: a FarCast, the site’s own app and the visitors’ entrance. What visitors download comes on top.</p></card>
+<card amount="About" t="$96 a month"><p>One small app, and private AI that works five minutes a day.</p></card>
+</cards>
+</section>
+
+<section id="limit">
+<open label="The limit" title="You set it before anything is created">
+<p>The installer offers 100, 200 or 400 US dollars, or an amount of your own. There is no way to skip it.</p>
+</open>
+<steps n="3" label="What happens as your spending grows">
+<step t="On the way there"><p>FarCast warns at 50, 75 and 90 percent, and earlier if you are spending too fast. You see the warning when you look. It cannot write to you.</p></step>
+<step t="At 90 percent"><p>Your public websites close first. Your private apps keep running.</p></step>
+<step t="At the limit"><p>AI stops, then all your apps, the most expensive first. Nothing is deleted. Your way in and your storage keep running, so that you can still reach your files.</p></step>
+</steps>
+<close to="/how-it-works/spending/" say="See how it counts">Your apps do not start again by themselves, not even in the next month. Only planned AI work goes on, once there is room under the limit again.</close>
+</section>
+
+<section id="beyond">
+<open label="Be careful" title="The real bill can pass the limit">
+<p>The limit is a guard, not a wall. It works with FarCast’s own estimate, because Google’s figure comes about a day late.</p>
+</open>
+<cards n="3">
+<card t="It does not count everything"><p>Google’s managed service, stored files and some traffic are left out. The managed service alone is about $37 a month.</p></card>
+<card t="Not everything stops"><p>After a full stop, FarCast itself still costs about $2.55 a day.</p></card>
+<card t="An attack can cost you"><p>What strangers send to a public website is not limited. A strong attack could cost about $80 a day, a stronger one more, even while the site is closed. It ends when you take down your last public site.</p></card>
+</cards>
+<beside t="How far it can go" limit><p>With a limit of $100, reached on the last day of the month, expect a bill of about $137. Reached in the middle of the month, about $157, because FarCast’s own parts run on until the month ends.</p>
+<ask q="So which limit should I choose?"><p>100 dollars is enough for a few small apps. It is not enough for a public website with a budget of 10 dollars. FarCast opens one only if everything together, Google’s $37 included, stays under 90 percent of the limit, and that takes about $107. Nor is it enough for daily AI beside an app. For those, take 200, or raise the limit first.</p></ask></beside>
+</section>
+
+<section id="stop">
+<open label="Leaving" title="How to stop paying">
+<p>Only closing your FarCast down ends the bill.</p>
+</open>
+<close to="/leaving/" say="See how to close it down">It takes one command, or one button in the app, and one last text that you paste into the cloud company’s site.</close>
+</section>

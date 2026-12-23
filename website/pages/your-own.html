@@ -1,0 +1,60 @@
+desc: What it takes to have your own FarCast: a Mac, a Google account with billing, about 20 minutes and about 80 dollars a month. The installation step by step.
+rests: docs/design/install-wizard-design.md, docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-install-walk.md, farsight/cli/README.md
+---
+<section>
+<open label="Get started" title="Get your own FarCast">
+<p>You need a Mac, about 20 minutes, and an account with a way to pay at Google Cloud, the first cloud FarCast runs on. The app guides you through eight steps, from choosing a cloud to the finished map. You choose, and hardly type anything. Nothing costs money before you say yes.</p>
+</open>
+<contents/>
+</section>
+
+<section id="need">
+<open label="Before you start" title="What you need">
+<p>Most of it you may have already.</p>
+</open>
+<cards n="4">
+<card t="A Mac"><p>With macOS 26 or later. An iPad or iPhone can join afterwards, but cannot install.</p></card>
+<card t="A Google account"><p>With billing switched on at Google Cloud, so that you can rent machines. Google asks for a payment card. <a href="/what-it-is/clouds/">Other clouds will follow</a></p></card>
+<card t="About $80 a month"><p>To Google, for the machines. A good deal less, if you only try it for an hour and close it down again.</p></card>
+<card t="The FarCast app"><p>€2.50 a month from the App Store, or free if you build it from the code. <a href="/open-source/">Both ways</a></p></card>
+</cards>
+<beside t="Before you decide"><p>If you use a company’s Google account, its rules may not allow this. Ask whoever looks after it.</p>
+<ask q="Is it a good idea for me?"><p>There is <a href="/what-it-is/#suits">a short list</a> of whom it suits today, and who should wait a little.</p></ask>
+<ask q="Do I need an account with you?"><p>No. The app never asks for one, and never asks for your Google password either.</p></ask></beside>
+</section>
+
+<section id="steps">
+<open label="Step by step" title="How the installation goes">
+<p>You can stop after your keys are made and go on another day.</p>
+</open>
+<steps n="4" label="The eight steps of the installation">
+<step t="Welcome"><p>What you need, and how long it takes.</p></step>
+<step t="Cloud"><p>You choose whose machines to rent. Google Cloud is ready. The others are shown, and cannot be picked yet.</p></step>
+<step t="Place"><p>You pick where the machines stand, on a map of the world. Fewer than half of the places have what private AI needs.</p></step>
+<step t="Limit"><p>You pick what it may cost in a month: 100, 200 or 400 dollars, or an amount of your own. Nothing is picked for you.</p></step>
+<step t="Name"><p>The app suggests two plain words. Take them, or type a name. Google can see it, so put no secret in it.</p></step>
+<step t="Keys"><p>One press, and your Mac makes its own keys. They do not leave it. After this, your choices are fixed. Only the limit can be changed later.</p></step>
+<step t="Connect"><p>You open Google’s own site in your browser, paste one text there, and bring one line back.</p></step>
+<step t="Install"><p>Six parts are listed, each with its cost. One yes installs them all, in about 12 minutes. Then the map opens.</p></step>
+</steps>
+<close to="/how-it-works/cloud-access/" say="See what you paste, and what it allows">The times are estimates. Opening a new account at Google is not included.</close>
+</section>
+
+<section id="after">
+<open label="Right after" title="Three things to do first">
+<p>None of them takes long, and the first one matters most.</p>
+</open>
+<cards n="3">
+<card t="Save a copy of your keys"><p>The app offers a copy of your file keys, with a passphrase you choose. Copy the whole key folder too, or a new Mac cannot get in. Do it again after you add an app. <a href="/trouble/#first">What to copy, and where</a></p></card>
+<card t="Run something"><p>You give your FarCast the address of an app’s code. Before the very first one, it copies its building tools in, and you allow the builder at Google with one more paste. <a href="/apps/">What you can run</a></p></card>
+<card t="Switch on what you want"><p>Private AI and a public website are not part of the installation. You add them when you need them, and see the cost first. <a href="/ai/">Private AI</a></p></card>
+</cards>
+<beside t="Some things are still typed" limit><p>The app does the installation with you. Some things after that are commands in the Mac’s Terminal, such as starting a new app, or opening one to the internet. The pages here show them. <span class="blank">Where App Store users get the farcast command</span></p></beside>
+</section>
+
+<section id="leave">
+<open label="No strings" title="If you do not like it">
+<p>Close it down again, on any day. What you stored goes with it, so copy that out first.</p>
+</open>
+<close to="/leaving/" say="How to close it down">A try of about an hour costs well under a dollar in rented machines, by our estimate.</close>
+</section>

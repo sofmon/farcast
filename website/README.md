@@ -1,0 +1,128 @@
+# The website of farcast.one
+
+The first thing most people will read about FarCast. It says in plain words what FarCast is, and keeps the detail one step further away, for whoever wants it.
+
+**State.** All pages are written, as they should read on the day the site goes live. Nothing is published. [`docs/launch.md`](docs/launch.md) lists what has to be true first, and what only the operator can fill in.
+
+## What is here
+
+| | |
+|---|---|
+| [`pages/`](pages) | The words: one file for each page |
+| [`build/`](build) | A small Go program that puts the bar, the foot and the head around each page. [`site.go`](build/site.go) holds the list of pages, the bar and the foot |
+| [`site/`](site) | The finished site, written by the program. Any web server can serve this folder as it is |
+| [`site/theme/golden-hour.css`](site/theme/golden-hour.css) | The whole theme, in one file |
+| `site/theme/golden-hour-4k.avif`, `golden-hour.avif`, `.jpg` | The sky behind every page: 3840 × 2560 for a large or high-resolution screen, 2560 × 1707 for the rest, and a JPEG for browsers without AVIF |
+| `art/golden-hour-master.heic` | The same picture at 3840 × 2560 and high quality, to make others from. It is not part of the site |
+| [`docs/sitemap.md`](docs/sitemap.md) | What each page answers, says and rests on. Written by the program |
+| [`docs/launch.md`](docs/launch.md) | What must be true before the site goes live |
+
+To write the site again after changing a page, and to check it:
+
+```bash
+go run ./website/build
+```
+
+```bash
+go test ./website/build
+```
+
+To look at it:
+
+```bash
+python3 -m http.server 8791 --bind 127.0.0.1 --directory website/site
+```
+
+Then open `http://127.0.0.1:8791/`. Before publishing, `go run ./website/build -ready` must succeed: it fails while a page still has a blank.
+
+### Writing a page
+
+A file in `pages/` begins with two lines, `desc:` for search engines and `rests:` for the documents its claims rest on. After a line of three dashes comes the page, in HTML with a few short tags:
+
+| Tag | Makes |
+|---|---|
+| `<section id="…">` | A section. With an `id` it is listed under *On this page* |
+| `<open label="…" title="…">` | Its opening. The first one on a page holds the page's title |
+| `<cards n="3">`, `<card t="…">` | Cards. `n` is how many stand side by side, `parts` how many parts of them line up. A card may have `icon`, `to`, `amount`, `state` or `id` |
+| `<steps n="4" label="…">`, `<step t="…">` | Numbered cards |
+| `<beside t="…">` | A title at the left, words at the right. With `limit` it carries that mark |
+| `<limit>` | The limit of a card's promise |
+| `<ask q="…?">` | A folded question |
+| `<close to="…" say="…">` | The last line of a section, with a button |
+| `<contents/>` | *On this page* |
+| `<blank>` | Something only the operator can fill in |
+
+A new page needs its file, a line in `site.go`, and a place in the bar and in the foot. The tests say so if one is missing.
+
+## The theme
+
+Golden hour is the look of the FarCast app, and the site takes it from there: the colours come from [`Palette.swift`](../farsight/client/apple/FarSightKit/Sources/FarSightUI/Wallpaper/Palette.swift), and the sky is the app's own wallpaper. A page is glass lying over that picture, as in the app. The colours of the lines, the labels and the marks are a step lighter than the app's, because the panels here are lighter at night.
+
+- **A page opens in full daylight, and dusk falls as a reader starts to scroll.** Over the first screen a dark sheet comes over the picture, up to 82% (`--night`; 86% on a phone), and stays. It is warm where the sun stands, or the sun would turn grey.
+- **The panels light up as the sky goes dark.** By day they are dark glass on a bright sky, and at night lit glass on a dark sky, so they stand out in both. In between, panel and sky are equally bright for a moment. That moment is kept short, and a gold edge holds the panels through it. If you change one side, change the other: with 60 to 75% dusk, or with panels only a little lighter, the two blend together.
+- **Where a reader has asked for less transparency or more contrast**, and on paper, the panels are plain and do not change.
+- **The words are readable on the panels alone**, at every moment of the change: 4.5 to 1 or better, even with a white picture behind them.
+- **The picture moves a little** as the page scrolls, slower than the page. That is the app's rule too (`LayerDepth.swift`). It stops for a reader who has asked for less motion. A link to a place on the same page glides there, and that stops for the same reader. The panels themselves stand still.
+- **Every section is built the same way**, so a reader always knows where they are. What changes from one section to the next is only the thing in its middle.
+- **Text is 16 pixels**, a little more in openings and 15 in cards, and a paragraph is never wider than about 90 characters.
+
+### Laying out a page
+
+Two fine lines run down the whole page. A third crosses them halfway between two sections, with a point of light at each crossing and the same sky above it and below (`--sky`). Everything stands inside that frame, on one grid, with one gap between panels (`--gap`).
+
+A page is a list of `<section class="section">`, and a section has up to three parts, in this order:
+
+| Part | Class | What it holds |
+|---|---|---|
+| Opening | `pane opening`, with an `hgroup` and a `div` | A small label and the heading in the left half, one short paragraph at the foot of the right |
+| Body | one of those below | The thing itself |
+| Closing | `pane closing` | One short line at the left, one button at the right. A page's first section may list its contents here (`contents`) |
+
+| Body | Class | For |
+|---|---|---|
+| Cards | `cards` with `data-across="2"`, `"3"` or `"4"` | Things of the same kind. Four across from 1280 pixels, three from 768, two from 704, one below that |
+| Numbered cards | the same on an `<ol>`, with `counted` | Steps |
+| Words beside words | `pane halves` | A title at the left, what there is to say at the right |
+| A drawing | `open` | It lies on the picture with no panel behind it, and each box in it brings its own ground |
+| A table or code | `pane` | |
+
+- `data-parts="4"` on cards lines up their four parts across the row: the icon, the title, the words and the limit. The number must cover every part a card has, or they are printed over each other; a test checks it. A line opened in such a card gives it a whole row, with its text in columns.
+- `data-wide` on a card gives it two places in a row of three.
+- The bar has the glass of the panels. Each of its titles opens a sheet that comes out of the bar, with the first page of that part at the left, the pages behind it, and a few from other parts (`family`, with `head`, `pages` and `also`). It opens under the mouse, on a click, a tap or Enter, and closes on Escape or on a click beside it. In a window under 832 pixels everything waits behind one word, *Menu*, as one list. There is no script in it: a sheet is a popover, and an older browser shows plain links.
+- The pages of one family, such as *How it works*, have a second line under the bar (`pane kin`) that names them all.
+- A home page begins with `section hero`, one panel low in the right half, opposite the sun, so that the picture has the first screen almost to itself.
+
+Keep a card to a title and two or three lines. If a section needs two kinds of body, it is usually two sections.
+
+The picture is the app's wallpaper, `default.heic` in the same folder as `Palette.swift`, enlarged from 1536 × 1024 on 2026-12-23. macOS's own super resolution model (`VTSuperResolutionScaler`) enlarged it four times from a slightly cleaner JPEG of the same picture; it was then reduced to 3840 × 2560, with its broad colours held to the original's. That sharpens what is there and redraws nothing.
+
+On the same day SeedVR2 (3B, an open model under Apache 2.0, run on the Mac with mflux 0.25.0, seed 42) redrew the finer detail from the same JPEG. The picture here takes its drawing for the towers, the icons and the lines, about half of it in the clouds and less near the sun, and keeps the original's colours everywhere. The operator chose this version over one that was only sharpened. The app still uses the smaller original.
+
+## Rules for the words
+
+- **FarCast is an operating system for a cloud**, and turns a public cloud into a sovereign private space. Never call it a computer: a reader will think of a remote desktop on a machine in a cloud. For the same reason it is not a virtual machine, and not "your own server".
+- **The site is read on the day it goes live.** It is then served by a FarCast itself, so publishing, the graphical installation and private AI are written as working. What is planned for later says so.
+- **Google Cloud is the first cloud, and more follow.** Say both, and give no dates.
+- **Everything is open source under the MIT licence, for everyone.** The app in the App Stores costs €2.50 a month and supports the work. It does nothing the version from the code does not. Contracts for companies are in the making, with a link to the contact address.
+- **A limit stands beside the promise it changes**, and is never folded away.
+- **A state is a word, a shape and a colour**, never a colour alone. *Works* means that it was tried on a real cloud account.
+- **A closed line is named by the question it answers**, never "Read more", and holds no closed line of its own.
+- **Plain words first.** "Locked" for encrypted, "your FarCast" for an instance. The names of the parts appear on the pages for whoever wants detail.
+
+Some things the site must not say, because they are not true:
+
+| Not this | Because |
+|---|---|
+| The cloud company sees nothing, or cannot see visitors or questions to the AI | It sees sizes, times and addresses, and runs the machines on which everything is unlocked |
+| End-to-end encrypted, zero knowledge | The same |
+| The bill is capped, or never passes the limit | The limit stops apps. Some costs are not counted, and FarCast's own parts run on |
+| All traffic goes through FatLine | Name lookups, builds, image downloads, commands and a site's visitors do not |
+| Shrike blocks | It watches. FatLine refuses |
+| Works on any cloud | It is made for any cloud, and works on Google Cloud |
+| Always online, protected from attacks | A site has one copy, and a flood costs money |
+| Audited, or checked against a real bill | Neither has happened |
+
+## Rules for the pages
+
+- **No script, and nothing loaded from anywhere else.** No trackers, no forms, no web fonts, no style inside a page. A FarCast serves a site so that it can load from its own address only.
+- **Clouds are named, never shown by their logos.**

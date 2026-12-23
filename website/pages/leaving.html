@@ -1,0 +1,51 @@
+desc: One command, or one button in the app, deletes your FarCast, its machines and its stored files. What to copy out first, the last paste, and which records the cloud company keeps.
+rests: farsight/cli/README.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/adr/0019-what-the-cluster-tells-its-provider.md, docs/adr/0026-publishing-an-application.md
+---
+<section>
+<open label="Cost" title="Closing it down">
+<p>You can leave on any day. One command, or one button in the app, deletes your FarCast with its machines and its stored files. One last paste removes the access you gave it at the cloud company.</p>
+</open>
+<contents/>
+</section>
+
+<section id="before">
+<open label="First" title="Take with you what you want to keep">
+<p>There is no undo. The stored files are deleted for good, and the cloud company’s recycle bin is switched off.</p>
+</open>
+<cards n="3">
+<card t="Your files"><p>Copy them out while your FarCast is running. Afterwards nobody can bring them back.</p></card>
+<card t="Your apps"><p>Their code is in its own repository and is not touched. Only the running copies go.</p></card>
+<card t="Your web addresses"><p>Point them somewhere else first. If an address still leads to a place you gave up, whoever gets that place next gets your visitors.</p></card>
+</cards>
+</section>
+
+<section id="steps">
+<open label="The way out" title="What happens, in order">
+<p>FarCast asks you to type its name, and to say clearly that the files may go too.</p>
+</open>
+<steps n="4" label="What happens when you close it down">
+<step t="Everything in the cloud goes"><p>The machines, the stored programs, then your files. In our last test the machines took about six minutes.</p></step>
+<step t="You get a last block of text"><p>It lists what was once set up for FarCast at the cloud company. Copy it at once, because it cannot be shown again later.</p></step>
+<step t="Your device forgets"><p>FarCast’s keys and notes are deleted from this device. On other devices you added you do that yourself.</p></step>
+<step t="You paste the block"><p>On the cloud company’s own site, as when you installed it. It ends with the words “Teardown complete.”</p></step>
+</steps>
+<beside t="If it stops halfway"><p>Start it again. It finds what is left and finishes. It also works if you have lost the keys to your files.</p>
+<p class="mark" data-state="limit">The limit</p><p>In our test of 21 December 2026 one step had to be finished by hand. The cause is fixed. <span class="blank">Date of the test that showed the fix working on Google Cloud</span></p></beside>
+</section>
+
+<section id="stays">
+<open label="Afterwards" title="What stays at the cloud company">
+<p>Your account with it, and its own records. FarCast cannot delete those.</p>
+</open>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What Google keeps, and for how long"><table>
+<thead><tr><th scope="col">What Google keeps</th><th scope="col">For about</th></tr></thead>
+<tbody>
+<tr><th scope="row">Messages from the system, such as an app that started or crashed</th><td>30 days</td></tr>
+<tr><th scope="row">Who changed what, and when: names of apps, times, addresses</th><td>400 days</td></tr>
+<tr><th scope="row">Measurements, such as how busy an app was</th><td>24 months</td></tr>
+</tbody></table></div></div>
+<beside t="What is not in those records"><p>What your files said. They were locked before they were stored, and the keys are gone.</p>
+<ask q="Can I make the records go sooner?"><p>Some. The 30 days you can shorten in your Google account, and the measurements go when you delete the whole project. The list of changes cannot be deleted by anyone. If a website of yours was public, its name also stays in the public lists of certificates.</p></ask>
+<ask q="Will I still pay anything?"><p>An empty project should cost nothing. If you had a public website, the place at Google that its address led to may still be reserved. That costs about 24 cents a day until you give it back. Look at the bill once more after a few days.</p></ask></beside>
+<close to="/trouble/" say="When something goes wrong">Lost your Mac or your keys, and only want to stop the bill? You can always delete the project on the cloud company’s site.</close>
+</section>

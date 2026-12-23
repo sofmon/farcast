@@ -1,0 +1,66 @@
+desc: The main decisions behind FarCast in plain words, what was turned down for each, and what each one costs you.
+rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-plane-ingress.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0021-farsight-native-client.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0025-allthing-depths-and-scheduled-windows.md, docs/adr/0026-publishing-an-application.md
+---
+<section>
+<open label="How it works" title="Why it is built this way">
+<p>Every part of FarCast follows from two questions: does anyone else learn something about you, and can the bill surprise you? These are the main decisions, what we turned down, and what each one costs you.</p>
+</open>
+<contents/>
+</section>
+
+<section id="foundation">
+<open label="The ground" title="What it stands on">
+<p>Big cloud companies are very good at running machines. We did not want to do that again, and we did not want to be tied to one of them.</p>
+</open>
+<cards n="3" parts="3">
+<card t="A layer, not another cloud"><p>FarCast uses the cloud’s own machines, storage and network, and puts a private layer on top. Turned down: running our own servers.</p><limit>The company below still sees sizes, times and counts.</limit></card>
+<card t="Any cloud, one at a time"><p>Only a few parts know which cloud they stand on, above all the builder and the store. Another cloud means new versions of those few. Turned down: supporting several at once, and none of them well.</p><limit>For now there is one, Google’s.</limit></card>
+<card t="Machines that look after themselves"><p>The cloud company updates and repairs them. It bills each app by what it reserves, and a fixed part every month. Turned down: renting whole machines and minding them ourselves.</p><limit>It costs about twice as much for each unit of computing.</limit></card>
+</cards>
+</section>
+
+<section id="independence">
+<open label="Independence" title="No headquarters">
+<p>FarCast was first planned with a central place that knew every instance and sent out updates. We removed it. It would have been the one place that knows who has a FarCast.</p>
+</open>
+<cards n="3" parts="3">
+<card t="Nothing calls home"><p>No list, no update server, no account with us.</p><limit>What runs in your cloud stays as old as you leave it.</limit></card>
+<card t="The main keys stay with you"><p>Turned down: the cloud’s own service for keys, because then every unlocking would be the cloud’s doing.</p><limit>If you lose them, nobody can help. Storage locks itself after some restarts. And the keys your apps work with are open in the memory of the company’s machines.</limit></card>
+<card t="A certificate, not a password"><p>To set it up you paste something public into the cloud company’s site. The secret half never leaves your Mac. Turned down: letting the company make a key file for you.</p><limit>A paste to begin, a paste each year, and a paste to leave.</limit></card>
+</cards>
+</section>
+
+<section id="closed">
+<open label="Doors" title="Closed, until you open it">
+<p>Most systems begin open and are closed bit by bit. FarCast begins closed.</p>
+</open>
+<cards n="3" parts="3">
+<card t="An app names what it needs"><p>And you agree before it starts. Turned down: letting apps out first, and watching.</p><limit>Some programs need a small change before they run here.</limit></card>
+<card t="Only you make an app public"><p>Turned down: a line in the app’s own file that asks for visitors. People get used to saying yes to such lines.</p><limit>It takes a command and a visit to your address’s settings.</limit></card>
+<card t="Your entrance has a public address"><p>It answers only to your certificate. Turned down: coming in through the cloud company’s control panel.</p><limit>About $18 a month.</limit></card>
+</cards>
+</section>
+
+<section id="money">
+<open label="Money" title="A limit, always">
+<p>A cloud bill can grow while you sleep. So there is no FarCast without a limit.</p>
+</open>
+<cards n="3" parts="3">
+<card t="It counts for itself"><p>The company’s own figure comes about a day late. Turned down: waiting for it, or reading your whole billing account.</p><limit>It is an estimate, and it leaves some things out.</limit></card>
+<card t="Apps stop, files stay"><p>Turned down: switching everything off. You would be locked out of your own files while the bill goes on.</p><limit>What stays on keeps costing.</limit></card>
+<card t="AI works by the clock"><p>It collects work and wakes for it. Turned down: a processor that starts for every question, or never sleeps.</p><limit>You wait.</limit></card>
+</cards>
+</section>
+
+<section id="honest">
+<open label="Honesty" title="Saying what is not protected">
+<p>The worst thing we could do is let you believe you are safe where you are not. So each limit stands beside its promise, on every page.</p>
+</open>
+<div class="pane halves"><h3>Questions about choices</h3><div>
+<ask q="Why an app for Apple devices first?"><p>One app, made with Apple’s own tools, covers the Mac, iPad and iPhone. We turned down a web browser packed as an app. It needs frequent security fixes, and those would have to come from an update server.</p></ask>
+<ask q="Is there a full snapshot I can go back to?"><p>No. It is an idea for later, and it already has a name: TimeTomb.</p></ask>
+<ask q="Why is all of it open?"><p>Because every person deserves to know what code their private space is running. There is no better version for people who pay. <a href="/open-source/">Open to everyone, for good</a></p></ask>
+<ask q="Who made these decisions?"><p>A person decides what FarCast is. The code is written by AI and has to pass automatic checks. <a href="/today/how-we-test/#who">How we test it</a></p></ask>
+</div></div>
+<close to="/today/how-we-test/" say="See how we test it">Every one of these decisions is written down with its reasons, and changed in writing when we learn better.</close>
+</section>

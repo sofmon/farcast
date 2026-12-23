@@ -1,0 +1,64 @@
+desc: FarCast is made of seven parts, each with one job. What they do, how a file and an app travel through them, and the rules they all keep.
+rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md
+---
+<section>
+<open label="How it works" title="How it works">
+<p>FarCast is made of a few parts, each with one job: a door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.</p>
+</open>
+<contents/>
+</section>
+
+<section id="parts">
+<open label="Seven parts" title="Who does what">
+<p>The names come from the Hyperion novels. You never need them to use FarCast, but you will meet them on some screens.</p>
+</open>
+<cards n="4" parts="3">
+<card to="/how-it-works/in-and-out/" t="FatLine"><p class="quiet">The door</p><p>Your apps leave through it, only to places you approved. You come in through it, with your certificate.</p></card>
+<card to="/how-it-works/in-and-out/#watcher" t="Shrike"><p class="quiet">The watcher</p><p>Looks at what the door refuses and tells you which app it was. It watches, and does not block.</p></card>
+<card to="/how-it-works/files-and-keys/" t="DataSphere"><p class="quiet">The store</p><p>Locks every file and its name with your keys before the cloud keeps it.</p></card>
+<card to="/how-it-works/spending/" t="TechnoCore"><p class="quiet">The spending guard</p><p>Estimates what you spend, though not every charge, and stops your apps at your limit.</p></card>
+<card to="/how-it-works/running-an-app/" t="Planck"><p class="quiet">The builder</p><p>Turns an app’s code into something the cloud can run. It is one of the few parts that know which cloud they stand on.</p></card>
+<card to="/ai/" t="AllThing"><p class="quiet">The thinker</p><p>Runs an open AI model for you while there is work, and lets the processor go again.</p></card>
+<card to="/map/" t="FarSight"><p class="quiet">The screen</p><p>The app on your devices, with its map, the guided installation, and the commands for those who like to type.</p></card>
+<card t="Underneath"><p class="quiet">The cloud’s own</p><p>Machines, storage and network. FarCast does not build these again. It uses what the cloud company already runs well.</p></card>
+</cards>
+</section>
+
+<section id="file">
+<open label="Follow one" title="The way of a file">
+<p>You copy a letter from your Mac into your FarCast, and an app reads it.</p>
+</open>
+<steps n="4" label="The way of a file">
+<step t="It is locked on your Mac"><p>With a key made for this one file. That key is locked with one of yours.</p></step>
+<step t="The cloud stores it"><p>As scrambled content, under a scrambled name.</p></step>
+<step t="An app asks for it"><p>The store checks who is asking. An app gets only what belongs to it.</p></step>
+<step t="It is unlocked in memory"><p>Inside your FarCast, on the cloud company’s machine, for as long as it is needed. It is never written down unlocked.</p></step>
+</steps>
+<close to="/how-it-works/files-and-keys/" say="See where every key is">This is why the cloud company cannot read what it stores, and why memory is the weak spot.</close>
+</section>
+
+<section id="app">
+<open label="Follow one" title="The way of an app">
+<p>You have found a program you like, and its code is in a public repository, an online folder that keeps its history.</p>
+</open>
+<steps n="4" label="The way of an app">
+<step t="You give its address"><p>Your FarCast fetches one small file from it, in which the program says what it needs.</p></step>
+<step t="You read and decide"><p>Which outside services it wants, why, and what it will cost. Say no, and nothing is built.</p></step>
+<step t="It is built and started"><p>Inside your FarCast, from exactly the version you saw.</p></step>
+<step t="It is on your map"><p>With a line to each service it may contact. Nobody outside can reach it, until you open it.</p></step>
+</steps>
+<close to="/how-it-works/running-an-app/" say="From code to a running app">The page behind this shows the file, and the command.</close>
+</section>
+
+<section id="rules">
+<open label="The same everywhere" title="Rules that every part keeps">
+<p>If two things are in conflict, privacy and cost win.</p>
+</open>
+<cards n="4">
+<card t="Closed unless opened"><p>A running app reaches only services you approved, and nobody comes in unless you said so.</p></card>
+<card t="No headquarters"><p>No part of FarCast calls us, or anyone who keeps a list.</p></card>
+<card t="Never without a limit"><p>A FarCast without a spending limit cannot be created.</p></card>
+<card t="Say what is not protected"><p>We think a promise that is too big is worse than none.</p></card>
+</cards>
+<close to="/how-it-works/why/" say="See why it is built this way">For people who know clouds: underneath is the cloud’s own managed Kubernetes, with one policy that refuses everything by default.</close>
+</section>

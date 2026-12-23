@@ -1,0 +1,62 @@
+desc: How FarCast works out what you spend every 30 seconds, what it switches off at your limit, in which order, and what it cannot count.
+rests: technocore/README.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0016-adaptive-resources.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
+---
+<section>
+<open label="How it works" title="The spending guard">
+<p>A small program called TechnoCore runs inside your FarCast and works out your spending every 30 seconds. When its estimate reaches your limit it switches off your apps, the most expensive first, and leaves your way in and your storage running.</p>
+</open>
+<contents/>
+</section>
+
+<section id="counts">
+<open label="Two figures" title="How it knows what you spend">
+<p>On Google Cloud, the first cloud FarCast runs on, the company’s own figure comes about a day late. That is too late to protect you, so FarCast counts for itself.</p>
+</open>
+<cards n="2" parts="3">
+<card t="Its own estimate, all the time"><p>Google bills each app by what it reserves, not by how busy it is. TechnoCore reads what is reserved and multiplies it by Google’s list price. This is the figure it acts on.</p><limit>The price is that of one US region, wherever yours is. In a dearer place it counts too little, and switches your apps off too late.</limit></card>
+<card t="Google’s figure, when you enter it"><p>You can type in what Google’s bill says for days that are over. It corrects the estimate. A figure that is far too low is ignored, so it cannot switch the guard off. A high one counts in full, and can stop your apps.</p><limit>This is built, and nobody has done it with a real bill yet.</limit></card>
+</cards>
+<div class="pane halves"><h3>Questions about counting</h3><div>
+<ask q="Why does it not read my bill by itself?"><p>Because a billing account often covers all your projects, not only this one. Letting FarCast read it would show it far more than it needs.</p></ask>
+<ask q="Can I see what one app costs?"><p>Yes. Each app has its own figure, and so has FarCast itself. You find them on the map, or with the command <code>farcast costs</code>.</p></ask>
+<ask q="Which month does it use?"><p>The calendar month, by the world’s standard time, UTC.</p></ask>
+</div></div>
+</section>
+
+<section id="order">
+<open label="In order" title="What it switches off">
+<p>First what costs money and matters least to you, then your apps. Your files stay where they are.</p>
+</open>
+<steps n="4" label="What is switched off, in order">
+<step t="Your websites close"><p>At 90 percent of the limit, or when the visitors’ own budget is used up. The app behind a site keeps running, for you.</p></step>
+<step t="AI stops"><p>At the limit, a model that is awake is stopped first. Before that, none was started that this month’s limit could not carry.</p></step>
+<step t="Your apps stop"><p>All of them, in one go, the most expensive first. The map then says that they were stopped to save money.</p></step>
+<step t="The rest stays on"><p>The way in, the storage keys and TechnoCore itself. Without them you could not reach your files, while the bill went on.</p></step>
+</steps>
+<close to="/cost/#limit" say="See what the limit means for you">You start your apps again yourself. They do not come back on their own, not even when a new month begins. Only planned AI work goes on once the limit has room again.</close>
+</section>
+
+<section id="websites">
+<open label="Visitors" title="A budget for your websites">
+<p>What visitors download is paid by you, so it has a budget of its own inside the limit. The entrance for visitors may send only what TechnoCore has allowed it, a few minutes at a time.</p>
+</open>
+<cards n="2">
+<card t="Resting"><p>A tenth of the month’s budget was used in one day. The site is closed until midnight, UTC, and opens again by itself.</p></card>
+<card t="Closed"><p>The month’s budget is used up, or FarCast’s own count reached 90 percent of your limit. Only you open it again.</p></card>
+</cards>
+<close to="/apps/publishing/#budget" say="See what a visit costs">If TechnoCore itself stops, your websites close within about ten minutes. FarCast prefers a closed site to an open bill.</close>
+</section>
+
+<section id="not-counted">
+<open label="The limit of the limit" title="What it cannot count">
+<p>These are on your bill and not in the estimate.</p>
+</open>
+<cards n="3">
+<card t="Fixed charges"><p>About $37 a month for Google’s managed service, and about $73 more if your billing account already has a cluster.</p></card>
+<card t="Storage"><p>Your files, the stored copies of your apps, and the space an AI model takes.</p></card>
+<card t="Some traffic"><p>What passes through your own entrance, and whatever strangers send to a public site.</p></card>
+</cards>
+<beside t="It only watches this FarCast"><p>Anything else you run at the same cloud company is not counted and never touched.</p>
+<ask q="Can it make my apps smaller to save money?"><p>Yes, if you allow it. In a test, two apps that had reserved too much went down to half after an hour. Each app restarts when that happens, so FarCast does this only after you have switched it on.</p></ask>
+<ask q="Why does it never add copies of a busy app?"><p>Because it cannot know whether your app is safe with two copies of itself running at once. Some would damage their own data.</p></ask></beside>
+</section>

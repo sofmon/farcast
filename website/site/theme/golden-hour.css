@@ -1,0 +1,2339 @@
+/* Golden hour: the look of farcast.one.
+ *
+ * It is FarSight's look on a page. The colours below start from the app's: the
+ * night and light sides from `Palette.standard`, which the app derives from
+ * FarCast's own wallpaper, and the meaning colours from its fixed ones
+ * (farsight/client/apple/FarSightKit/Sources/FarSightUI/Wallpaper/Palette.swift).
+ * Lines, labels and marks are a step lighter here, to be read on lit glass. The
+ * sky was measured from the same wallpaper.
+ *
+ * One idea carries the layout: a frame of light over an open picture. Two fine
+ * lines run down the whole page, and one crosses them halfway between two
+ * sections. Everything stands inside, a gap away from the lines, on one grid.
+ *
+ *   section     one subject. Its parts stand one gap apart, and the sky before
+ *               the next section is many times that, so it is seen as one sheet
+ *               of glass that the light has cut
+ *     opening   label and heading in the left half, a paragraph at the foot
+ *               of the right half
+ *     body      one of: cards, a drawing, folded lines, a table, code
+ *     closing   a short line at the left, one button at the right
+ *
+ * The opening and the closing never change. Only the body does.
+ *
+ * Rules the stylesheet keeps:
+ * - A page opens in full daylight, and the light goes down as a reader starts
+ *   to scroll. As the sky goes dark the panes light up, so they stand out from
+ *   it by day and by night.
+ * - Words never stand on the picture. A pane alone holds 4.5:1 for --text,
+ *   --text-2, --wall and every colour a mark uses, all the way through the
+ *   change, even if the picture were white.
+ * - Nothing is fetched from anywhere else: the reader's own system font, one
+ *   picture beside this file, no script.
+ * - A state is a word and a shape, and only then a colour.
+ * - Two things move: the picture, slowly, as the page scrolls, and the small
+ *   arrow of a line being opened. Both stop under Reduce Motion. The change of
+ *   light is not movement, and stays. The sheet of the menu fades in, and under
+ *   Reduce Motion it is simply there.
+ */
+
+@layer tokens, base, layout, parts, media;
+
+/* ------------------------------------------------------------- tokens --- */
+
+@layer tokens {
+  :root {
+    color-scheme: dark;
+
+    /* The night side: the wallpaper's shadow, from deepest to nearest. */
+    --ground: #0d1519;
+    --group: #121b1f;
+    --territory: #182125;
+    --tile: #212a2f;
+    --stroke: #6d736f;
+
+    /* The light side: walls, outlines and words. All but --text are a step
+       lighter than the app's, because the glass here is lighter at night. */
+    --wall: #dcc09a;
+    --wall-dim: #a9916f;
+    --wall-faint: #8f7a5c;
+    --text: #f3eade;
+    --text-2: #d2c7b8;
+
+    /* The sky, measured from the wallpaper, sun first. */
+    --sun: #fff5de;
+    --glow: #efd2a2;
+    --haze: #cdad82;
+    --cloud: #93826b;
+    --storm: #2c373e;
+
+    /* Meaning. The app's hues, a step lighter, so a colour says one thing in
+       both and is still easy to read on the lit glass. */
+    --works: #79dfc2;
+    --partly: #cfd3d8;
+    --planned: #cbbdff;
+    --limit: #ffb161;
+    --refused: #ff8d7c;
+    --observed: #7fb8f2;
+    --money: #e8c98a;
+    --focus: #7fb8f2;
+
+    /* Type: whatever the reader's machine speaks. */
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans",
+      "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", "Roboto Mono", Menlo,
+      Consolas, monospace;
+
+    --size-small: 0.875rem;
+    --size-card: 0.9375rem;
+    --size-body: 1rem;
+    --size-lead: clamp(1.0625rem, 0.95rem + 0.2vw, 1.25rem);
+    --size-h3: 1.0625rem;
+    --size-h2: clamp(1.625rem, 1.25rem + 0.9vw, 2.25rem);
+    --size-h1: min(clamp(2.25rem, 1.75rem + 1.5vw, 3.5rem), 12vw);
+
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.5rem;
+    --space-6: 2.25rem;
+
+    /* The frame: how wide the glass is, and what is left beside it at least.
+       It grows more slowly than the window, so a wide one shows more sky. */
+    --frame: min(36rem + 46vw, 110rem);
+    --edge: clamp(1.25rem, 0.4rem + 3.4vw, 2.5rem);
+
+    /* Only two distances: the gap between the parts of a section, which is
+       also the gap from the glass to the lines, and the sky over and under a
+       section. The line between two sections has the same sky on both sides,
+       so it runs exactly through the middle. */
+    --gap: clamp(0.75rem, 0.6rem + 0.7vw, 1.5rem);
+    --sky: clamp(3.5rem, 2.75rem + 1.7vw, 5.5rem);
+
+    /* The padding of every pane, so that words line up with words below. */
+    --inset: clamp(1.25rem, 1rem + 0.6vw, 1.75rem);
+
+    /* The longest line that is still easy to read. */
+    --measure: 38rem;
+
+    /* Round outside, nearly square where two panes face each other. */
+    --round: 20px;
+    --cut: 6px;
+
+    --light: rgb(255 245 222 / 0.55);
+    --shade: rgb(13 21 25 / 0.2);
+
+    --bar-height: 3.75rem;
+
+    /* Dusk. It falls over the first screen of scrolling, and the glass turns
+       with it: dark panes on a bright sky by day, lit panes on a dark sky by
+       night. On the way a pane and the sky are once equally bright. So the sky
+       darkens slowly at first (--night-turn, at 55% of the way) and the rest is
+       quick, and a gold edge (--edge-turn) holds the panes at that moment.
+
+       --glass is how much of the picture's light comes through a pane.
+       --fall-night is the shadow round a lit pane, in wider windows only:
+       painting it would cost a phone its smooth scrolling, so there the sky
+       itself is a little darker. */
+    --dusk: 85vh;
+    --night-turn: 0.3;
+    --night: 0.86;
+    --glass-day: 0.3;
+    --glass-turn: 0.395;
+    --glass-night: 1.15;
+    --pane-day: rgb(24 33 37 / 0.5);
+    --pane-night: rgb(63 71 77 / 0.66);
+    --edge-day: rgb(197 165 122 / 0.34);
+    --edge-turn: rgb(239 210 162 / 0.62);
+    --edge-night: rgb(222 193 150 / 0.42);
+    --fall-night: rgb(6 10 12 / 0.42);
+
+    /* The sheet of the menu. It lies over lit panes, not over the sky, so at
+       night it lets less through than a pane. Only its tint changes: when
+       the glass itself changes with the scrolling, Safari loses it on whatever
+       was hidden before. Behind a constant glass (0.45) these tints give what
+       --pane-day and --pane-night give behind 0.3 and 0.7. */
+    --sheet-day: rgb(18 25 28 / 0.67);
+    --sheet-turn: rgb(21 29 33 / 0.56);
+    --sheet-night: rgb(88 99 108 / 0.47);
+
+    /* What stands in a drawing, from the outermost to the nearest. */
+    --far-night: rgb(28 35 41);
+    --inner-night: rgb(44 51 58);
+    --near-night: rgb(55 62 69);
+  }
+
+  @media (width >= 44rem) {
+    :root {
+      --night: 0.82;
+    }
+  }
+}
+
+/* --------------------------------------------------------------- base --- */
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    background: var(--ground);
+    color: var(--text);
+    font: 400 100%/1.55 var(--font);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-top: 6rem;
+    accent-color: var(--glow);
+  }
+
+  /* A link to a place on the same page glides there, so that the reader sees
+     where it lies. Only while such a link is being used: arriving from another
+     page, or going back, must land at once. Whoever has asked for less motion
+     is taken there at once as well, and so is the Enter key in Chrome, which
+     lets go of the link before it scrolls. The browser sets the speed. */
+  @media (prefers-reduced-motion: no-preference) {
+    html:has(a[href^="#"]:is(:hover, :focus, :active)) {
+      scroll-behavior: smooth;
+    }
+  }
+
+  body {
+    margin: 0;
+    font-size: var(--size-body);
+    min-height: 100svh;
+    overflow-wrap: break-word;
+  }
+
+  /* Behind everything lie three sheets, in this order: the picture, the night,
+     and the frame's lines, which therefore stay bright when the sky does not.
+
+     The picture. It is fixed, and drawn a little larger than the window, the
+     app's 3% reserve, so that it has room to move. */
+  html::before {
+    content: "";
+    position: fixed;
+    z-index: -1;
+    inset: -3%;
+    pointer-events: none;
+
+    /* The gradient is the same sky, near enough, until the picture arrives. */
+    --before-the-picture: linear-gradient(
+      165deg,
+      var(--glow),
+      var(--haze) 30%,
+      var(--cloud) 60%,
+      var(--storm)
+    );
+    background: url("golden-hour.jpg") 16% 12% / cover no-repeat;
+    background-image:
+      image-set(
+        url("golden-hour.avif") type("image/avif"),
+        url("golden-hour.jpg") type("image/jpeg")
+      ),
+      var(--before-the-picture);
+  }
+
+  /* The picture in 4K, where the screen has the pixels to show it. A page
+     that preloads the picture asks the same question. */
+  @media (min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx)) {
+    html::before {
+      background-image:
+        image-set(
+          url("golden-hour-4k.avif") type("image/avif"),
+          url("golden-hour.jpg") type("image/jpeg")
+        ),
+        var(--before-the-picture);
+    }
+  }
+
+  /* The night. A page opens in full light, and it falls over the first screen
+     of scrolling (see the media layer). It is warm where the sun stands, or
+     the sun would turn grey. A browser that cannot tie it to the scrolling
+     shows a little of it from the start, and the panes stay as by day. */
+  body::before {
+    content: "";
+    position: fixed;
+    z-index: -1;
+    inset: -3%;
+    pointer-events: none;
+    background: radial-gradient(circle at 22% 27%, #3a2a12, var(--ground) 48vmax);
+    opacity: 0.21;
+  }
+
+  /* The frame's two lines, from the top of the page to its end, on the picture
+     and under the glass. A line of light would be lost in the bright sky, so
+     it has a thin shade at each side. */
+  body {
+    display: flow-root;
+    position: relative;
+  }
+
+  body::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline: calc(max(var(--edge), (100% - var(--frame)) / 2) - var(--gap));
+    pointer-events: none;
+    border: solid var(--light);
+    border-width: 0 1px;
+    box-shadow:
+      0 0 0 1px var(--shade),
+      inset 1px 0 var(--shade),
+      inset -1px 0 var(--shade);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    margin: 0;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.018em;
+    text-wrap: balance;
+  }
+
+  h1 {
+    color: var(--sun);
+    font-size: var(--size-h1);
+    font-weight: 500;
+    line-height: 1.06;
+    letter-spacing: -0.028em;
+  }
+
+  h2 {
+    color: var(--sun);
+    font-size: var(--size-h2);
+    font-weight: 500;
+    letter-spacing: -0.022em;
+  }
+
+  h3 {
+    font-size: var(--size-h3);
+    line-height: 1.3;
+    letter-spacing: -0.008em;
+  }
+
+  h4 {
+    font-size: 1em;
+    line-height: 1.4;
+    letter-spacing: 0;
+  }
+
+  p,
+  ul,
+  ol,
+  dl,
+  figure,
+  blockquote,
+  pre,
+  table {
+    margin: 0;
+  }
+
+  p,
+  li,
+  dd {
+    text-wrap: pretty;
+  }
+
+  ul,
+  ol {
+    padding-inline-start: 1.25em;
+  }
+
+  li::marker {
+    color: var(--wall);
+  }
+
+  strong {
+    font-weight: 600;
+  }
+
+  a {
+    color: var(--glow);
+    text-decoration: underline;
+    text-decoration-color: var(--wall-dim);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.22em;
+  }
+
+  a:hover {
+    color: var(--sun);
+    text-decoration-color: currentColor;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: var(--wall);
+    color: var(--ground);
+  }
+
+  img,
+  svg {
+    display: block;
+    max-width: 100%;
+  }
+
+  code,
+  kbd,
+  pre {
+    font-family: var(--mono);
+    font-size: 0.9em;
+  }
+
+  pre > code {
+    font-size: inherit;
+  }
+
+  :not(pre) > code {
+    padding: 0.1em 0.35em;
+    border-radius: 5px;
+    background: rgb(13 21 25 / 0.7);
+    color: var(--glow);
+    overflow-wrap: anywhere;
+  }
+
+  hr {
+    height: 1px;
+    margin: 0;
+    border: 0;
+    background: var(--stroke);
+  }
+}
+
+/* ------------------------------------------------------------- layout --- */
+
+@layer layout {
+  /* One subject. The section is as wide as the window, so that its line can
+     cross the whole sky, and its parts stand in the frame.
+
+     "minmax(0, 1fr)" and not the default, here and below: nothing on a page
+     may make the page wider than the screen. */
+  .section {
+    --side: max(var(--edge), (100% - var(--frame)) / 2);
+    position: relative;
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: minmax(0, 1fr);
+    margin-block-start: var(--sky);
+    padding: var(--sky) var(--side) 0;
+  }
+
+  /* The line between it and the section before, and a light where that crosses
+     the frame. */
+  .section::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: var(--light);
+    box-shadow: 0 0 0 1px var(--shade);
+  }
+
+  .section::after {
+    content: "";
+    position: absolute;
+    top: -4px;
+    inset-inline: calc(var(--side) - var(--gap) - 4px);
+    height: 9px;
+    background:
+      radial-gradient(circle, var(--sun) 2.5px, transparent 3.25px) 0 0 / 9px 9px,
+      radial-gradient(circle, var(--sun) 2.5px, transparent 3.25px) 100% 0 / 9px 9px;
+    background-repeat: no-repeat;
+  }
+
+  /* The first section of a page starts under the bar, with no line. */
+  main > .section:first-child {
+    margin-block-start: clamp(4rem, 14svh, 9rem);
+    padding-block-start: 0;
+  }
+
+  main > .section:first-child::before,
+  main > .section:first-child::after {
+    content: none;
+  }
+
+  /* Halves of the frame, with the frame's own gap between them: what stands in
+     the right half stands exactly under and over the third card of four. */
+  .opening,
+  .halves {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (width >= 44rem) {
+    .opening,
+    .halves {
+      column-gap: calc(2 * var(--inset) + var(--gap) + 2px);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* The label and the heading are one side. What stands beside them has the
+       whole height of the pane and stands at its foot, where the heading ends:
+       that looks right with one line and with many. */
+    .opening > div {
+      align-self: end;
+    }
+  }
+
+  .opening > * {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+
+  /* A row of equal cards, one across in a narrow window. Pairs and fours stand
+     two across as soon as there is room, threes go straight to three, and fours
+     to four in a wide window. A card with data-wide takes two places, which makes an uneven pair out of
+     a row of three. */
+  .cards {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: repeat(var(--across, 1), minmax(0, 1fr));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--size-card);
+  }
+
+  @media (width >= 44rem) {
+    .cards:is([data-across="2"], [data-across="4"]) {
+      --across: 2;
+    }
+  }
+
+  @media (width >= 48rem) {
+    .cards[data-across="3"] {
+      --across: 3;
+    }
+
+    .cards > [data-wide] {
+      grid-column-end: span 2;
+    }
+  }
+
+  @media (width >= 80rem) {
+    .cards[data-across="4"] {
+      --across: 4;
+    }
+  }
+
+  .cards > .pane {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  /* Cards in a row are read across as well as down: with data-parts="4" the
+     four parts of every card, its icon, its title, its words and its limit,
+     stand at the same four heights in the whole row. */
+  @supports (grid-template-rows: subgrid) {
+    .cards[data-parts="2"] {
+      --parts: 2;
+    }
+
+    .cards[data-parts="3"] {
+      --parts: 3;
+    }
+
+    .cards[data-parts="4"] {
+      --parts: 4;
+    }
+
+    .cards[data-parts="5"] {
+      --parts: 5;
+    }
+
+    .cards[data-parts] > .pane {
+      display: grid;
+      grid-row: span var(--parts);
+      grid-template-rows: subgrid;
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+  }
+
+  /* While a line in one card is open, the cards beside it keep their own
+     height, or they would stretch into tall empty panels. */
+  .cards:has(> .pane > .more[open]) {
+    align-items: start;
+  }
+
+  /* Cards that are read across hold more under their lines. There the open one
+     takes a whole row under its neighbours, and they close up. */
+  @media (width >= 44rem) {
+    .cards[data-parts]:has(> .pane > .more[open]) {
+      grid-auto-flow: row dense;
+    }
+
+    .cards[data-parts] > .pane:has(> .more[open]) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  /* Words at the left, what to do about them at the right: the closing of a
+     section, and the last question of a page. */
+  .closing,
+  .last {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-5);
+  }
+
+  /* Evenly spaced children, for anything that is read top to bottom. */
+  .flow > * + * {
+    margin-block-start: var(--flow, var(--space-3));
+  }
+
+  .flow > * + :is(h2, h3) {
+    margin-block-start: var(--space-5);
+  }
+
+  .flow > :is(h2, h3) + * {
+    margin-block-start: var(--space-2);
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  :where(.pane) :is(p, li) {
+    max-width: var(--measure);
+  }
+}
+
+/* -------------------------------------------------------------- parts --- */
+
+@layer parts {
+  .skip {
+    position: absolute;
+    inset-inline-start: var(--edge);
+    top: 0;
+    z-index: 20;
+    padding: var(--space-3) var(--space-4);
+    border-radius: 0 0 var(--cut) var(--cut);
+    background: var(--glow);
+    color: var(--ground);
+    transform: translateY(-110%);
+  }
+
+  .skip:focus {
+    transform: none;
+  }
+
+  /* Glass. Without backdrop-filter a pane is nearly opaque. With it, the
+     picture behind is brought to under a third of its brightness first, which
+     is what lets the pane itself stay thin and the gold come through it. At
+     night it lets more through (see the media layer). */
+  .pane,
+  .site-bar::before,
+  :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+    background: rgb(24 33 37 / 0.93);
+  }
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    .pane,
+    .site-bar::before {
+      background: var(--pane-day);
+      -webkit-backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-day));
+      backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-day));
+    }
+
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      background: var(--sheet-day);
+      -webkit-backdrop-filter: blur(22px) saturate(1.9) brightness(0.45);
+      backdrop-filter: blur(22px) saturate(1.9) brightness(0.45);
+    }
+  }
+
+  .pane {
+    padding: var(--inset);
+    border: 1px solid var(--edge-day);
+    border-radius: var(--cut);
+    box-shadow: inset 0 1px 0 rgb(255 245 222 / 0.14);
+  }
+
+  /* The parts of a section make one sheet: round at its outer corners. That is
+     why a section ends with a pane, its closing or another, and not with a
+     row of cards. */
+  .section > .pane:first-child {
+    border-start-start-radius: var(--round);
+    border-start-end-radius: var(--round);
+  }
+
+  .section > .pane:last-child {
+    border-end-start-radius: var(--round);
+    border-end-end-radius: var(--round);
+  }
+
+  /* The first screen belongs to the picture: the sun at the left, and one pane
+     low at the right, opposite it. Under the pane is the same sky as under any
+     section, and the line that follows is just in sight. */
+  main > .hero:first-child {
+    align-content: end;
+    min-height: calc(100svh - var(--bar-height) - 2 * var(--sky) - 1rem);
+    margin-block-start: var(--sky);
+  }
+
+  .hero > .pane {
+    --flow: var(--space-4);
+    justify-self: end;
+    width: max((100% - var(--gap)) / 2, min(100%, 34rem));
+    padding-block: clamp(1.5rem, 0.8rem + 1.6vw, 2.5rem);
+  }
+
+  .hero h1 {
+    text-wrap: wrap;
+  }
+
+  .hero .row {
+    margin-block-start: var(--space-5);
+  }
+
+  .lead {
+    font-size: var(--size-lead);
+    line-height: 1.5;
+    text-wrap: balance;
+  }
+
+  /* Words that go to the next line together. */
+  .keep {
+    display: inline-block;
+  }
+
+  .label {
+    color: var(--wall);
+    font-size: var(--size-card);
+    font-weight: 500;
+  }
+
+  .label a {
+    color: inherit;
+  }
+
+  .opening > div > p:not(.mark, .small) {
+    font-size: 1.03125rem;
+    text-wrap: balance;
+  }
+
+  /* A command in an opening has half the width, so it takes a second line. */
+  .opening pre > code {
+    white-space: pre-wrap;
+  }
+
+  .last {
+    row-gap: var(--space-5);
+    padding-block: calc(2 * var(--inset));
+  }
+
+  .last h2 {
+    font-size: var(--size-h1);
+  }
+
+  .closing {
+    padding-block: var(--space-3);
+  }
+
+  .closing > p {
+    flex: 1 1 16rem;
+    max-width: 48rem;
+    text-wrap: balance;
+  }
+
+  .closing .button {
+    font-size: var(--size-card);
+  }
+
+  /* The bar is the head of the frame. It hangs between the two lines, a gap
+     wider than the glass at each side, so what scrolls under it is gone. */
+  .site-bar {
+    position: sticky;
+    z-index: 10;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: calc(min(100% - 2 * var(--edge), var(--frame)) + 2 * var(--gap));
+    min-height: var(--bar-height);
+    margin-inline: auto;
+    padding-inline: calc(var(--gap) + var(--inset))
+      calc(var(--gap) + var(--inset) - var(--space-4));
+  }
+
+  /* Its glass is a layer of its own: glass inside glass would see only the
+     glass, and the menu that opens under the bar must see the page. */
+  .site-bar::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border: solid var(--light);
+    border-width: 0 1px 1px;
+  }
+
+  .brand {
+    margin-inline-end: auto;
+    color: var(--text);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+  }
+
+  /* The menu. Every title opens the pages behind it, on a sheet of the same
+     glass that comes out of the bar. In a narrow window all of it waits behind
+     one word, on one sheet. A sheet is a popover: the browser opens it on a
+     click, a tap or Enter, and closes it on Escape or on a tap beside it. With
+     a mouse it is enough to rest on a title. */
+  .site-menu,
+  .family {
+    display: block;
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    background: none;
+    color: inherit;
+  }
+
+  .site-menu ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .site-bar button {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    min-height: 2.75rem;
+    padding: 0 var(--space-4);
+    border: 0;
+    border-radius: 1.375rem;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.9375rem;
+    cursor: pointer;
+  }
+
+  .site-bar button[aria-current] {
+    background: rgb(197 165 122 / 0.2);
+    color: var(--sun);
+  }
+
+  .family a {
+    display: grid;
+    gap: var(--space-1);
+    align-content: start;
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .family b {
+    font-size: var(--size-card);
+    font-weight: 600;
+    text-decoration: underline transparent;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.22em;
+  }
+
+  .family .mark {
+    margin-inline-start: var(--space-2);
+  }
+
+  .family small {
+    color: var(--text-2);
+    font-size: var(--size-small);
+    line-height: 1.45;
+  }
+
+  .family a:hover b,
+  .family a[aria-current] b {
+    color: var(--sun);
+    text-decoration-color: currentColor;
+  }
+
+  @supports selector(:popover-open) {
+    /* A sheet is as wide as the bar and hangs from it. */
+    .site-menu:popover-open,
+    .site-menu:not(:popover-open) > ul .family {
+      position: fixed;
+      inset: var(--bar-height) 0 auto;
+      width: calc(min(100% - 2 * var(--edge), var(--frame)) + 2 * var(--gap));
+      margin-inline: auto;
+      border: solid var(--light);
+      border-width: 0 1px 1px;
+    }
+
+    /* The page beside it and below goes dim: a layer with a hole in it, where
+       the bar and the sheet are. */
+    .site-menu:popover-open::before,
+    .site-menu:not(:popover-open) > ul .family::before {
+      content: "";
+      position: absolute;
+      inset: calc(-1 * var(--bar-height)) calc(-100vmax - 1px) calc(-200vmax - 1px);
+      background: rgb(6 10 12 / 0.45);
+      clip-path: polygon(
+        0 0,
+        100vmax 0,
+        100vmax calc(100% - 200vmax),
+        calc(100% - 100vmax) calc(100% - 200vmax),
+        calc(100% - 100vmax) 0,
+        100% 0,
+        100% 100%,
+        0 100%
+      );
+      pointer-events: none;
+    }
+
+    /* Points of light, where its lower edge meets the frame. */
+    .site-menu:popover-open::after,
+    .site-menu:not(:popover-open) > ul .family::after {
+      content: "";
+      position: absolute;
+      inset: auto -5px -5px;
+      height: 9px;
+      background:
+        radial-gradient(circle, var(--sun) 2.5px, transparent 3.25px) 0 0 / 9px 9px,
+        radial-gradient(circle, var(--sun) 2.5px, transparent 3.25px) 100% 0 / 9px 9px;
+      background-repeat: no-repeat;
+      pointer-events: none;
+    }
+
+    /* Whoever moves on with the keyboard sees where they are, even when the
+       mouse still rests on a title. */
+    :root:has(:is(main, .kin, .site-foot) :focus-visible) .site-bar :is(:popover-open, .family) {
+      visibility: hidden !important;
+    }
+  }
+
+  @media (width >= 52rem) {
+    .site-bar .menu-button {
+      display: none;
+    }
+
+    /* A window that grew, or a tablet that was turned, while the one list was
+       open. The next tap closes it, and the titles are back. */
+    .site-menu:popover-open {
+      display: none;
+    }
+
+    .site-bar:has(> .site-menu:popover-open) > .menu-button {
+      display: flex;
+    }
+
+    .site-menu > ul {
+      display: flex;
+    }
+
+    /* As high as the bar, so that the way down to the sheet has no hole. */
+    .site-menu > ul > li {
+      padding-block: calc((var(--bar-height) - 2.75rem) / 2);
+    }
+
+    .site-menu button::after {
+      content: "";
+      width: 0.45em;
+      height: 0.45em;
+      border: solid var(--wall);
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-0.15em) rotate(45deg);
+    }
+
+    .site-menu button:has(+ :popover-open)::after {
+      transform: translateY(0.1em) rotate(-135deg);
+    }
+
+    .site-menu li:hover > button:not([aria-current]),
+    .site-menu button:not([aria-current]):has(+ :popover-open) {
+      background: rgb(255 245 222 / 0.08);
+    }
+
+    @media (width < 60rem) {
+      .site-menu button {
+        padding-inline: var(--space-3);
+      }
+    }
+
+    /* Its columns are those of three cards in a row. */
+    .family {
+      display: grid;
+      visibility: hidden;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: calc(2 * var(--inset) + var(--gap));
+      padding: var(--space-6) calc(var(--gap) + var(--inset));
+      opacity: 0;
+    }
+
+    .family:popover-open {
+      visibility: visible;
+      opacity: 1;
+    }
+
+    .head b {
+      font-size: var(--size-h2);
+      font-weight: 500;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .head small {
+      font-size: var(--size-body);
+      text-wrap: balance;
+    }
+
+    .family ul {
+      display: grid;
+      gap: var(--space-5) calc(2 * var(--inset) + var(--gap));
+      margin-block-start: var(--space-4);
+    }
+
+    .pages:last-child {
+      grid-column: span 2;
+    }
+
+    .pages:last-child > ul {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* In a short window, or with very large text, a column scrolls by itself,
+       or its end is out of reach. The half rem is room for the ring of focus. */
+    .family > div {
+      max-height: calc(100svh - var(--bar-height) - 2 * var(--space-6) + 1rem - 1px);
+      margin: -0.5rem;
+      padding: 0.5rem;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    /* Resting on a title. A short wait on both sides, so that crossing the bar
+       opens nothing and the way down to the sheet closes nothing. A click keeps
+       the sheet, and a second one closes it, pointer or not. */
+    @media (hover: hover) and (pointer: fine) {
+      .family {
+        transition:
+          opacity 0.16s 0.12s,
+          visibility 0s 0.28s;
+      }
+
+      .family:popover-open {
+        transition: opacity 0.16s;
+      }
+
+      .site-menu:not(:has(:popover-open)) li:hover:not(:has(> button:focus)) > .family {
+        visibility: visible;
+        opacity: 1;
+        transition:
+          opacity 0.16s 0.14s,
+          visibility 0s 0.14s;
+      }
+
+      .site-menu:not(:has(:popover-open)) li:hover:not(:has(> button:focus)) > button::after {
+        transform: translateY(0.1em) rotate(-135deg);
+      }
+    }
+  }
+
+  @media (width < 52rem) {
+    .site-menu:not(:popover-open),
+    .site-menu button,
+    .family :is(small, .label),
+    .also {
+      display: none;
+    }
+
+    .site-menu > ul {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+      gap: var(--space-5) var(--inset);
+      /* It scrolls by itself: it is longer than a phone is high. */
+      max-height: calc(100svh - var(--bar-height) - var(--space-5));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: var(--space-4) calc(var(--gap) + var(--inset)) var(--space-5);
+    }
+
+    .family a {
+      align-items: center;
+      min-height: 2.5rem;
+    }
+
+    .family li b {
+      font-weight: 400;
+    }
+
+    /* Air between a title of two lines and the next one. */
+    .family li a {
+      padding-block: 0.45rem;
+    }
+
+    .family li {
+      padding-inline-start: var(--space-4);
+      border-inline-start: 1px solid var(--wall-faint);
+    }
+  }
+
+  /* An older browser cannot open a sheet. It shows the first page of every
+     title in the bar, and the index at the end has the rest. */
+  @supports not selector(:popover-open) {
+    .site-bar {
+      flex-wrap: wrap;
+      position: relative;
+      padding-block: var(--space-2);
+    }
+
+    .site-bar .site-menu > ul {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+      padding: 0;
+    }
+
+    .site-bar .site-menu .family {
+      display: block;
+      visibility: visible;
+      padding: var(--space-2) var(--space-4);
+      opacity: 1;
+    }
+
+    .site-bar .site-menu .head b {
+      font: inherit;
+      font-size: var(--size-card);
+    }
+
+    .site-bar button,
+    .family > div,
+    .family small {
+      display: none;
+    }
+  }
+
+  /* The pages that belong together, under the bar: a page of detail says which
+     family it is in and which of them it is. A narrow window has the label
+     over the heading for that, and the index at the end. */
+  .kin {
+    display: none;
+    width: calc(min(100% - 2 * var(--edge), var(--frame)) + 2 * var(--gap));
+    margin-inline: auto;
+    padding: 0 calc(var(--gap) + var(--inset) - var(--space-3));
+    border-color: var(--light);
+    border-block-start: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  @media (width >= 52rem) {
+    .kin {
+      display: block;
+    }
+  }
+
+  .kin ul,
+  .contents ul {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .kin a {
+    display: flex;
+    align-items: center;
+    min-height: 2.5rem;
+    padding-inline: var(--space-3);
+    color: var(--text);
+    font-size: var(--size-small);
+    text-decoration: none;
+  }
+
+  .kin a:hover {
+    color: var(--sun);
+  }
+
+  .kin a[aria-current] {
+    box-shadow: inset 0 -2px var(--glow);
+    color: var(--sun);
+  }
+
+  /* What is on this page, in the place where a section has its closing. */
+  .contents {
+    justify-content: flex-start;
+  }
+
+  .contents ul {
+    column-gap: var(--space-5);
+  }
+
+  .contents a {
+    display: inline-block;
+    padding-block: 0.3rem;
+    font-size: var(--size-card);
+  }
+
+  /* Where a link led. */
+  .cards > .pane:target {
+    --rim: var(--glow);
+    border-color: var(--rim);
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: var(--space-2) var(--space-5);
+    border: 1px solid transparent;
+    border-radius: 1.5rem;
+    background: var(--glow);
+    color: var(--ground);
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .button:hover {
+    background: var(--sun);
+    color: var(--ground);
+  }
+
+  .button[data-kind="quiet"] {
+    border-color: var(--wall-dim);
+    background: rgb(13 21 25 / 0.55);
+    color: var(--text);
+  }
+
+  .button[data-kind="quiet"]:hover {
+    border-color: var(--wall);
+    background: rgb(13 21 25 / 0.8);
+  }
+
+  /* What is true today, beside every claim that needs it. The word carries
+     it, the shape repeats it, the colour comes last. */
+  .mark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45em;
+    color: var(--mark, var(--partly));
+    font-size: var(--size-small);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .mark::before {
+    content: "";
+    flex: none;
+    width: 0.7em;
+    height: 0.7em;
+    border: 0.14em solid currentColor;
+    border-radius: 50%;
+  }
+
+  .flow > .mark {
+    display: flex;
+  }
+
+  h3.mark {
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+
+  .mark[data-state="works"] {
+    --mark: var(--works);
+  }
+
+  .mark[data-state="works"]::before {
+    background: currentColor;
+  }
+
+  .mark[data-state="partly"]::before {
+    background: linear-gradient(to right, currentColor 50%, transparent 50%);
+  }
+
+  .mark[data-state="planned"] {
+    --mark: var(--planned);
+  }
+
+  /* A ring of dashes, drawn: of a dashed border this small, Safari shows only
+     three specks. */
+  .mark[data-state="planned"]::before {
+    border: 0;
+    background: repeating-conic-gradient(currentColor 0 36deg, transparent 0 60deg);
+    -webkit-mask: radial-gradient(closest-side, transparent 66%, #000 70%);
+    mask: radial-gradient(closest-side, transparent 66%, #000 70%);
+  }
+
+  .mark[data-state="limit"] {
+    --mark: var(--limit);
+  }
+
+  .mark[data-state="limit"]::before {
+    border-radius: 1px;
+    transform: rotate(45deg) scale(0.86);
+  }
+
+  /* Read more. Closed, it is one line that says what is inside. Open, the
+     answer hangs from a line like the wallpaper's beacons, on darker ground:
+     one step further from the sun. */
+  .more {
+    border-block-start: 1px solid var(--stroke);
+  }
+
+  .more:last-of-type {
+    border-block-end: 1px solid var(--stroke);
+  }
+
+  .more + .more {
+    margin-block-start: 0;
+  }
+
+  .more > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 3rem;
+    padding-block: var(--space-3);
+    color: var(--glow);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .more > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .more > summary::before {
+    content: "";
+    flex: none;
+    width: 0.55em;
+    height: 0.55em;
+    margin-inline: 0.2em 0.1em;
+    border: solid var(--wall);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+    transition: transform 0.18s ease-out;
+  }
+
+  .more[open] > summary::before {
+    transform: translateY(-0.12em) rotate(45deg);
+  }
+
+  .more > summary:hover {
+    color: var(--sun);
+  }
+
+  /* A mark on a closed line stands under its words, where a narrow panel has
+     room for it. */
+  .more > summary:has(> .mark) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+
+  .more > summary > .mark {
+    grid-column: 2;
+  }
+
+  .more > div {
+    max-width: calc(var(--measure) + var(--space-6));
+    margin: 0 0 var(--space-5) 0.42em;
+    padding: var(--space-2) 0 var(--space-2) var(--space-5);
+    border-inline-start: 1px solid var(--wall);
+    border-image: linear-gradient(to bottom, var(--glow), var(--wall-faint)) 1;
+  }
+
+  /* In a card that is open over a whole row, the text stands in columns. */
+  @media (width >= 44rem) {
+    .cards[data-parts] > .pane > .more[open] > div {
+      max-width: none;
+      columns: 20rem 3;
+      column-gap: 3rem;
+    }
+
+    .cards[data-parts] > .pane > .more[open] > div > h4 {
+      break-after: avoid;
+    }
+
+    .cards[data-parts] > .pane > .more[open] > div > :is(p, ul) {
+      break-inside: avoid;
+    }
+  }
+
+  /* The limit of a promise, in the same card, under a line, and as easy to
+     read as the promise. */
+  .limit {
+    padding-block-start: var(--space-3);
+    border-block-start: 1px solid var(--stroke);
+  }
+
+  .limit > .mark {
+    display: flex;
+    margin-block-end: var(--space-1);
+  }
+
+  /* A card that is a door: all of it leads where its title leads. A link
+     inside its text stays an ordinary link, above that. */
+  .door {
+    position: relative;
+  }
+
+  .door h3 a {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .door h3 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .door:hover {
+    --rim: var(--wall);
+    border-color: var(--rim);
+  }
+
+  .door:hover h3 a {
+    color: var(--sun);
+  }
+
+  .door:has(h3 a:focus-visible) {
+    /* Inside the glass: on the bright sky the ring would not be seen. */
+    outline: 2px solid var(--focus);
+    outline-offset: -5px;
+  }
+
+  .door h3 a:focus-visible {
+    outline: none;
+  }
+
+  .door p a {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Something only the operator can fill in. The site is not published while
+     one is left: `go run ./website/build -ready` says so. */
+  .blank {
+    padding: 0.05em 0.45em;
+    color: var(--sun);
+    border: 1px dashed var(--sun);
+    border-radius: 6px;
+  }
+
+  .quiet {
+    color: var(--text-2);
+  }
+
+  .small {
+    font-size: var(--size-small);
+  }
+
+  /* The drawing in an icon starts a little inside its box: this puts it, and
+     not the box, over the first letter of the words under it. */
+  .icon {
+    width: 1.75rem;
+    height: 1.75rem;
+    margin-inline-start: -0.3125rem;
+    fill: none;
+    stroke: var(--wall);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* Things that really happen in order: cards with a number. */
+  .counted {
+    counter-reset: step;
+  }
+
+  .counted > li {
+    counter-increment: step;
+  }
+
+  .counted > li::before {
+    content: counter(step);
+    color: var(--money);
+    font-size: 1.75rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+
+  /* The big word of a card, with a small one over it: "About", $77 a month. */
+  .amount {
+    color: var(--money);
+    font-size: clamp(1.625rem, 1.1rem + 1.1vw, 2.375rem);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+  }
+
+  .amount > small {
+    display: block;
+    color: var(--text);
+    font-size: var(--size-card);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.55;
+  }
+
+  pre {
+    overflow-x: auto;
+    padding: var(--space-3) 0.6rem;
+    border: 1px solid var(--stroke);
+    border-radius: var(--cut);
+    background: rgb(13 21 25 / 0.72);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    tab-size: 2;
+  }
+
+  .scroll {
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th,
+  td {
+    padding: var(--space-3) var(--space-4) var(--space-3) 0;
+    border-block-end: 1px solid var(--stroke);
+    text-align: start;
+    vertical-align: top;
+  }
+
+  th {
+    font-weight: 600;
+  }
+
+  /* A state is one thing, so it stays on one line. */
+  td > .mark {
+    white-space: nowrap;
+  }
+
+  /* A table of two columns has its second where the right half of the page
+     begins. */
+  @media (width >= 44rem) {
+    thead th:first-child:nth-last-child(2) {
+      width: 50%;
+    }
+
+    tr > :nth-child(2):last-child {
+      padding-inline-start: calc(var(--inset) + var(--gap) / 2 + 1px);
+    }
+  }
+
+  thead th {
+    color: var(--text-2);
+    font-size: var(--size-small);
+  }
+
+  /* The open body of a section: no glass, because what stands there is made of
+     glass itself. Drawings and the app's map lie on the picture, as they do in
+     the app, and every place in them brings its own dark ground for its words.
+
+     A line means what it means on the app's map, and lies on a casing in the
+     ground's colour, so it is seen on the bright sky.
+
+     The same drawing may be there twice: first lying down, with data-lying,
+     for where there is room, and then upright. Only one is shown or read. */
+  .open {
+    padding-block: var(--space-3);
+    container-type: inline-size;
+  }
+
+  .drawing {
+    width: 100%;
+    max-width: 22.5rem;
+    height: auto;
+    margin-inline: auto;
+    font: 500 15px/1.3 var(--font);
+  }
+
+  .drawing[data-lying] {
+    display: none;
+    max-width: 88rem;
+  }
+
+  @container (width >= 43rem) {
+    .drawing[data-lying] {
+      display: block;
+    }
+
+    .drawing[data-lying] + .drawing {
+      display: none;
+    }
+  }
+
+  /* The letters shrink with the drawing, so a small one starts with larger. */
+  @container (width < 52rem) {
+    .drawing[data-lying] {
+      font-size: 21px;
+    }
+  }
+
+  .drawing text {
+    fill: var(--text);
+  }
+
+  .drawing .quiet {
+    fill: var(--text-2);
+  }
+
+  .drawing .refused {
+    fill: var(--refused);
+  }
+
+  .drawing .place {
+    fill: rgb(24 33 37 / 0.93);
+    stroke: var(--wall);
+    stroke-width: 1.25;
+  }
+
+  .drawing .inside {
+    fill: var(--group);
+    stroke: var(--wall-faint);
+  }
+
+  .drawing .company {
+    fill: var(--group);
+    stroke: var(--wall-dim);
+    stroke-dasharray: 3 5;
+  }
+
+  /* A gate: where a line may cross a wall. */
+  .drawing .gate {
+    fill: var(--ground);
+    stroke: var(--glow);
+    stroke-width: 2;
+  }
+
+  .drawing .casing {
+    fill: none;
+    stroke: var(--ground);
+    stroke-width: 5;
+  }
+
+  .drawing .line {
+    fill: none;
+    stroke: var(--observed);
+    stroke-width: 2;
+  }
+
+  .drawing .line[data-kind="refused"] {
+    stroke: var(--refused);
+    stroke-dasharray: 5 4;
+  }
+
+  .drawing .line[data-solid] {
+    stroke-dasharray: none;
+  }
+
+  .drawing .line[data-kind="storage"] {
+    stroke: var(--works);
+  }
+
+  /* The app's map, drawn the way the app draws it: a place is glass over
+     the picture, and a line crosses the open sky to a service outside. It is
+     panels and not an image, so its words keep their size. In a narrow window
+     the services go under the place; in a very wide one the place stops
+     growing, and --reach, the sky the lines cross, takes the rest. */
+  .map {
+    --reach: max(2.5rem, 5cqi, (100cqi - 80rem) / 2);
+    --inset: clamp(min(0.625rem, 3.2cqi), 1.6cqi, 1.25rem);
+    display: grid;
+    gap: var(--reach) var(--gap);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* It is a picture, so its letters fit its boxes at any size of text. */
+    font-size: min(0.9375rem, max(13px, 4cqi));
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .map > .place {
+    grid-area: 1 / 1 / auto / -1;
+    display: grid;
+    gap: var(--inset);
+    grid-template-columns: 2fr 1fr;
+    padding: var(--inset);
+    --rim: var(--wall);
+    border-color: var(--rim);
+    border-radius: var(--round);
+  }
+
+  .map > .place > .row {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    max-width: none;
+    padding-inline: var(--space-2);
+  }
+
+  .group {
+    display: grid;
+    gap: var(--space-2) var(--inset);
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    grid-template-rows: auto 1fr;
+    padding: var(--space-2) var(--inset) var(--inset);
+    border: 1px solid var(--wall-faint);
+    border-radius: 12px;
+    background: rgb(13 21 25 / 0.32);
+  }
+
+  .group > .quiet {
+    grid-column: 1 / -1;
+  }
+
+  .app {
+    grid-row: 2;
+    padding: clamp(0.375rem, 1.6cqi, 0.75rem);
+    border: 1px solid var(--stroke);
+    border-radius: 8px;
+    background: var(--tile);
+  }
+
+  .app > svg {
+    width: 100%;
+    margin-block-start: var(--space-3);
+    fill: rgb(239 210 162 / 0.24);
+  }
+
+  .app rect:nth-child(even) {
+    opacity: 0.6;
+  }
+
+  .service {
+    --length: calc(var(--reach) + 2 * var(--inset) + 3px);
+    --gate-at: calc(100% + var(--reach) - 0.375rem);
+    position: relative;
+    justify-self: start;
+    padding: 0.8em 1.1em;
+    border-radius: 12px;
+  }
+
+  .service:last-child {
+    justify-self: end;
+  }
+
+  .service::before,
+  .service::after {
+    content: "";
+    position: absolute;
+  }
+
+  /* From the service to the wall, and through it to the app. */
+  .service::before {
+    inset: auto auto 100% calc(50% - 1px);
+    width: 2px;
+    height: var(--length);
+    background: var(--observed);
+  }
+
+  /* Declared, and not used yet: the line is dotted. */
+  .service:last-child::before {
+    background: repeating-linear-gradient(
+      var(--along, to bottom),
+      var(--partly) 0 3px,
+      transparent 3px 7px
+    );
+  }
+
+  .service::after {
+    inset: auto auto var(--gate-at) calc(50% - 0.375rem);
+    width: 0.75rem;
+    height: 0.75rem;
+    border: 2px solid var(--glow);
+    border-radius: 50%;
+    background: var(--ground);
+  }
+
+  @container (width >= 48rem) {
+    .map {
+      --along: to right;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: var(--reach);
+      align-items: center;
+    }
+
+    .map > .place {
+      grid-area: 1 / 2;
+    }
+
+    .service::before {
+      inset: calc(50% - 1px) auto auto 100%;
+      width: var(--length);
+      height: 2px;
+    }
+
+    .service::after {
+      inset: calc(50% - 0.375rem) auto auto var(--gate-at);
+    }
+
+    .service:last-child::before {
+      inset-inline: auto 100%;
+    }
+
+    .service:last-child::after {
+      inset-inline: auto var(--gate-at);
+    }
+  }
+
+  /* The first line of a card: its icon, and what is true of it today. */
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  /* A list of doors. */
+  .links {
+    display: grid;
+    padding: 0;
+    list-style: none;
+  }
+
+  .links a {
+    display: inline-block;
+    padding-block: 0.3rem;
+    color: var(--text);
+    font-size: 0.9375rem;
+    text-decoration-color: transparent;
+  }
+
+  /* A page that is not finished says so, beside its name or under it. */
+  .links li:has(> .mark) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-2);
+  }
+
+  .links a:hover {
+    text-decoration-color: currentColor;
+  }
+
+  /* The end of the page: an index in one pane. */
+  .site-foot {
+    padding-block-end: var(--sky);
+  }
+
+  .index,
+  .index > nav {
+    display: grid;
+    gap: var(--space-6) var(--space-5);
+  }
+
+  .index > nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  }
+
+  @media (width >= 64rem) {
+    .index {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    }
+
+    .index > nav {
+      grid-template-columns: 1fr 1.3fr 1.3fr 0.85fr;
+    }
+  }
+
+  .index h2 {
+    margin-block-end: var(--space-2);
+    color: var(--wall);
+    font-size: var(--size-card);
+    font-weight: 500;
+    line-height: 1.55;
+    letter-spacing: 0;
+  }
+
+  .index .small {
+    max-width: 24rem;
+  }
+}
+
+/* -------------------------------------------------------------- media --- */
+
+@layer media {
+  /* The sun goes down over the first screen of scrolling, and stays there. The
+     picture moves all the way, slower than the page over it. A change of light
+     is not movement, so only the second stops under Reduce Motion. */
+  @supports (animation-timeline: scroll()) {
+    body::before,
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family),
+    .drawing :is(.company, .inside, .place, .casing) {
+      animation: nightfall linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0 var(--dusk);
+    }
+
+    /* A page too short to scroll stays in full daylight. */
+    body::before {
+      opacity: 0;
+    }
+
+    /* On a phone everything about a pane changes in one animation: a second one,
+       or a sheet laid over it, costs it its smooth scrolling. --rim is the edge of a
+       pane that has one of its own, or is under the pointer. */
+    .pane {
+      animation-name: panelight;
+    }
+
+    @media (width >= 44rem) {
+      .pane {
+        animation-name: panelight, falllight;
+      }
+    }
+
+    /* It has scrolled away before the light turns. */
+    .kin {
+      animation: none;
+    }
+
+    .site-bar::before {
+      animation-name: barlight;
+    }
+
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      animation-name: sheetlight;
+    }
+
+    .drawing .company {
+      animation-name: farlight;
+    }
+
+    .drawing .inside {
+      animation-name: innerlight;
+    }
+
+    .drawing .place {
+      animation-name: nearlight;
+    }
+
+    .drawing .casing {
+      animation-name: casinglight;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      html::before {
+        animation: drift linear both;
+        animation-timeline: scroll(root);
+      }
+    }
+  }
+
+  @keyframes nightfall {
+    0% {
+      opacity: 0;
+    }
+    55% {
+      opacity: var(--night-turn);
+    }
+    100% {
+      opacity: var(--night);
+    }
+  }
+
+  @keyframes panelight {
+    55% {
+      background-color: var(--pane-day);
+      border-color: var(--rim, var(--edge-day));
+      -webkit-backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-turn));
+      backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-turn));
+    }
+    78% {
+      border-color: var(--rim, var(--edge-turn));
+    }
+    100% {
+      background-color: var(--pane-night);
+      border-color: var(--rim, var(--edge-night));
+      -webkit-backdrop-filter: blur(22px) saturate(2.1) brightness(var(--glass-night));
+      backdrop-filter: blur(22px) saturate(2.1) brightness(var(--glass-night));
+    }
+  }
+
+  @keyframes falllight {
+    55% {
+      box-shadow:
+        inset 0 1px 0 rgb(255 245 222 / 0.14),
+        0 0 1.5rem transparent;
+    }
+    100% {
+      box-shadow:
+        inset 0 1px 0 rgb(255 245 222 / 0.14),
+        0 0 1.5rem var(--fall-night);
+    }
+  }
+
+  /* As a pane, a touch darker: lit panes and bright buttons pass under it. */
+  @keyframes barlight {
+    55% {
+      background-color: var(--pane-day);
+      -webkit-backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-turn));
+      backdrop-filter: blur(22px) saturate(1.7) brightness(var(--glass-turn));
+    }
+    100% {
+      background-color: var(--pane-night);
+      -webkit-backdrop-filter: blur(22px) saturate(2.1) brightness(0.9);
+      backdrop-filter: blur(22px) saturate(2.1) brightness(0.9);
+    }
+  }
+
+  @keyframes sheetlight {
+    55% {
+      background-color: var(--sheet-turn);
+    }
+    100% {
+      background-color: var(--sheet-night);
+    }
+  }
+
+  @keyframes farlight {
+    0%,
+    55% {
+      fill: var(--group);
+    }
+    100% {
+      fill: var(--far-night);
+    }
+  }
+
+  @keyframes innerlight {
+    0%,
+    55% {
+      fill: var(--group);
+    }
+    100% {
+      fill: var(--inner-night);
+    }
+  }
+
+  @keyframes nearlight {
+    0%,
+    55% {
+      fill: rgb(24 33 37 / 0.93);
+    }
+    100% {
+      fill: var(--near-night);
+    }
+  }
+
+  @keyframes casinglight {
+    0%,
+    55% {
+      stroke: var(--ground);
+    }
+    100% {
+      stroke: transparent;
+    }
+  }
+
+  @keyframes drift {
+    from {
+      transform: translateY(1.4%);
+    }
+    to {
+      transform: translateY(-1.4%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      /* Not "none": the menu's short waits must stay, or its sheet is gone
+         before the pointer gets there. */
+      transition-duration: 0s !important;
+    }
+  }
+
+  /* Where the panes must be plain, they do not turn with the light, and the
+     night stays thin enough for dark panes to stand out from it. */
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active), print {
+    :root {
+      --night-turn: 0.23;
+      --night: 0.42;
+    }
+
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family),
+    .drawing :is(.company, .inside, .place, .casing) {
+      animation: none;
+    }
+
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      background: var(--territory);
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --text-2: #ded3c3;
+      --stroke: #8f8477;
+      --wall-dim: #c5a57a;
+      --wall-faint: #c5a57a;
+    }
+
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      background: var(--ground);
+    }
+  }
+
+  @media (forced-colors: active) {
+    html::before,
+    body::before,
+    :is(.site-menu, .family)::before {
+      display: none;
+    }
+
+    .pane,
+    .site-bar::before,
+    :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family) {
+      background: Canvas;
+    }
+
+    .section::before {
+      background: CanvasText;
+    }
+
+    .mark::before,
+    .more > summary::before {
+      forced-color-adjust: none;
+      border-color: CanvasText;
+      color: CanvasText;
+    }
+
+    [aria-current] {
+      text-decoration: underline 2px;
+    }
+
+    .cards > .pane:target {
+      outline: 2px solid Highlight;
+    }
+
+    /* The map's lines: one drawn, one dotted. */
+    .service::before {
+      width: 0;
+      outline: 0;
+      background: none;
+      border-inline-start: 2px solid CanvasText;
+    }
+
+    .service:last-child::before {
+      background: none;
+      border-inline-start-style: dotted;
+    }
+
+    @container (width >= 48rem) {
+      .service::before {
+        width: var(--length);
+        height: 0;
+        border-inline-start: 0;
+        border-block-start: 2px solid CanvasText;
+      }
+
+      .service:last-child::before {
+        border-block-start-style: dotted;
+      }
+    }
+
+    /* A drawing is not recoloured by the browser, so it is told how. The
+       shapes of the lines still say what the colours said. */
+    .drawing {
+      --ground: Canvas;
+      --territory: Canvas;
+      --group: Canvas;
+      --tile: Canvas;
+      --stroke: GrayText;
+      --wall: CanvasText;
+      --wall-dim: CanvasText;
+      --glow: CanvasText;
+      --text: CanvasText;
+      --text-2: CanvasText;
+      --works: CanvasText;
+      --partly: CanvasText;
+      --refused: CanvasText;
+      --observed: CanvasText;
+    }
+
+    .drawing .company,
+    .drawing .place {
+      fill: Canvas;
+    }
+  }
+
+  /* On paper there is no sky: black on white, everything unfolded. */
+  @media print {
+    :root {
+      color-scheme: light;
+      --text: #000;
+      --text-2: #333;
+      --glow: #000;
+      --sun: #000;
+      --stroke: #999;
+      --wall: #555;
+      --wall-dim: #777;
+      --ground: #fff;
+      --territory: #fff;
+      --group: #fff;
+      --tile: #fff;
+      --works: #000;
+      --partly: #000;
+      --planned: #000;
+      --limit: #000;
+      --refused: #000;
+      --observed: #000;
+      --money: #000;
+    }
+
+    html {
+      background: #fff;
+      font-size: 11pt;
+    }
+
+    html::before,
+    body::before,
+    .site-bar,
+    .site-foot,
+    .skip {
+      display: none;
+    }
+
+    body::after,
+    .section::before,
+    .section::after {
+      content: none;
+    }
+
+    .section:not(.site-foot) {
+      display: block;
+      min-height: 0;
+      margin: 0 0 2rem;
+      padding: 0;
+    }
+
+    .section > *,
+    .cards > * {
+      margin-block: 0 1rem;
+    }
+
+    .pane,
+    pre {
+      padding: 0;
+      border: 0;
+      background: none;
+      box-shadow: none;
+    }
+
+    .mark,
+    .map,
+    .map *,
+    .map *::before,
+    .map *::after {
+      print-color-adjust: exact;
+    }
+
+    /* The map is made of panels, so on paper it keeps their walls. */
+    .map .pane {
+      padding: 0.6em 1em;
+      border: 1px solid #777;
+    }
+
+    .map .group {
+      background: none;
+    }
+
+    :not(pre) > code {
+      padding: 0;
+      background: none;
+    }
+
+    .button {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: #000;
+      text-decoration: underline;
+    }
+
+    .hero > .pane {
+      width: auto;
+      justify-self: auto;
+    }
+
+    .drawing {
+      max-width: 9cm;
+    }
+
+    .drawing[data-lying] {
+      max-width: 16cm;
+    }
+
+    .drawing .company,
+    .drawing .place {
+      fill: none;
+    }
+
+    .opening,
+    .cards > .pane,
+    figure,
+    pre,
+    tr {
+      break-inside: avoid;
+    }
+
+    h2,
+    h3,
+    h4,
+    summary {
+      break-after: avoid;
+    }
+
+    .more::details-content {
+      content-visibility: visible;
+      block-size: auto;
+    }
+  }
+}

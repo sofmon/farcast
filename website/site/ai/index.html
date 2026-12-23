@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private AI · FarCast</title>
+<meta name="description" content="FarCast runs open AI models inside your own space, on a graphics processor that is rented only while there is work. What private means here, how long you wait and what it costs.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1519">
+<link rel="canonical" href="https://farcast.one/ai/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour-4k.avif" media="(min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx))">
+<link rel="preload" as="image" type="image/avif" href="/theme/golden-hour.avif" media="not ((min-width: 1600px) or ((min-width: 900px) and (min-resolution: 1.5dppx)))">
+<link rel="stylesheet" href="/theme/golden-hour.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="site-bar">
+<a class="brand" href="/">FarCast</a>
+<button class="menu-button" type="button" popovertarget="site-menu">Menu</button>
+<nav class="site-menu" id="site-menu" popover aria-label="Main"><ul>
+<li><button type="button" popovertarget="menu-what-it-is" tabindex="0">What it is</button>
+<div class="family" id="menu-what-it-is" popover>
+<a class="head" href="/what-it-is/"><b>What is FarCast?</b> <small>What is it, in ordinary words?</small></a>
+<div class="pages"><p class="label" id="menu-what-it-is-pages">In this part</p><ul aria-labelledby="menu-what-it-is-pages"><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/names/"><span><b>Words and names</b></span> <small>What does this word mean?</small></a></li><li><a href="/about/"><span><b>About this website</b></span> <small>Who makes this, and does the site run on FarCast?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-what-it-is-also">See also</p><ul aria-labelledby="menu-what-it-is-also"><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
+<div class="family" id="menu-privacy" popover>
+<a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud company still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
+<div class="family" id="menu-cost" popover>
+<a class="head" href="/cost/"><b>What it costs</b> <small>What will I pay, and can the bill run away?</small></a>
+<div class="pages"><p class="label" id="menu-cost-pages">In this part</p><ul aria-labelledby="menu-cost-pages"><li><a href="/leaving/"><span><b>Closing it down</b></span> <small>How do I leave, and what stays behind?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-cost-also">See also</p><ul aria-labelledby="menu-cost-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/your-own/"><span><b>Get your own FarCast</b></span> <small>What does it take to have one?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-apps" tabindex="0" aria-current="true">Apps and AI</button>
+<div class="family" id="menu-apps" popover>
+<a class="head" href="/apps/"><b>What you can run</b> <small>What can I run on it?</small></a>
+<div class="pages"><p class="label" id="menu-apps-pages">In this part</p><ul aria-labelledby="menu-apps-pages"><li><a href="/apps/publishing/"><span><b>Opening an app to the internet</b></span> <small>Can I put my website on it?</small></a></li><li><a href="/ai/" aria-current="page"><span><b>Private AI</b></span> <small>Can I use AI without handing my words to an AI company?</small></a></li><li><a href="/map/"><span><b>Everything on one map</b></span> <small>What does it look like, and on which devices?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-apps-also">See also</p><ul aria-labelledby="menu-apps-also"><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-how-it-works" tabindex="0">How it works</button>
+<div class="family" id="menu-how-it-works" popover>
+<a class="head" href="/how-it-works/"><b>How it works</b> <small>What are the parts, and what does each one do?</small></a>
+<div class="pages"><p class="label" id="menu-how-it-works-pages">In this part</p><ul aria-labelledby="menu-how-it-works-pages"><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/spending/"><span><b>The spending guard</b></span> <small>How does FarCast know what I spend, and what does it switch off?</small></a></li><li><a href="/how-it-works/running-an-app/"><span><b>From code to a running app</b></span> <small>What do I add to my code, and what happens after I say run?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li><li><a href="/how-it-works/why/"><span><b>Why it is built this way</b></span> <small>What was chosen, what was turned down, and what does it cost me?</small></a></li></ul></div>
+</div></li>
+<li><button type="button" popovertarget="menu-your-own" tabindex="0">Get started</button>
+<div class="family" id="menu-your-own" popover>
+<a class="head" href="/your-own/"><b>Get your own FarCast</b> <small>What does it take to have one?</small></a>
+<div class="pages"><p class="label" id="menu-your-own-pages">In this part</p><ul aria-labelledby="menu-your-own-pages"><li><a href="/today/"><span><b>What works today</b></span> <small>What is finished, and what comes next?</small></a></li><li><a href="/today/how-we-test/"><span><b>How we test it</b></span> <small>Why should I believe any of this?</small></a></li></ul></div>
+<div class="also"><p class="label" id="menu-your-own-also">See also</p><ul aria-labelledby="menu-your-own-also"><li><a href="/open-source/"><span><b>Open to everyone, for good</b></span> <small>What does FarCast itself cost, and can I see the code?</small></a></li><li><a href="/what-it-is/clouds/"><span><b>The clouds it runs on</b></span> <small>Which cloud company do I need, and can I choose?</small></a></li><li><a href="/how-it-works/cloud-access/"><span><b>The access you give it</b></span> <small>What do I paste into the cloud company’s site, and what does it allow?</small></a></li></ul></div>
+</div></li>
+</ul></nav>
+</header>
+<main id="main">
+<section class="section">
+<div class="pane opening">
+<hgroup><p class="label">Apps and AI</p>
+<h1>Private AI</h1></hgroup>
+<div>
+<p>FarCast can run open AI models inside your own space, on a graphics processor that is rented only while there is work. Nothing you ask is sent to a public AI, unless you allow it.</p>
+<p class="small quiet">An open model is one whose makers let anyone run it.</p>
+</div>
+</div>
+<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#ask">Three ways to ask</a></li><li><a href="#depths">Three depths, not a list of models</a></li><li><a href="#waiting">It wakes up, works, and is gone again</a></li><li><a href="#private">What private means here</a></li><li><a href="#cost">What it adds to your bill</a></li></ul></nav>
+</section>
+
+<section class="section" id="ask">
+<div class="pane opening">
+<hgroup><p class="label">What you can ask</p>
+<h2>Three ways to ask</h2></hgroup>
+<div>
+<p>It works with text: it sums up, sorts, picks out facts, drafts, and answers questions that take a few steps.</p>
+</div>
+</div>
+<div class="cards" data-across="3" data-parts="3">
+<div class="pane"><h3>Now, in a conversation</h3><p>You open a chat. If the model is asleep, FarCast says what waking it costs, and asks you first.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> Waking it takes about eight minutes. After that, a page of text takes about a minute. The chat closes ten minutes after the last answer, and after two hours at the latest.</p></div>
+<div class="pane"><h3>Every day at seven</h3><p>You write a question once and say how often it should be asked. The answers wait for you.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> It knows only what you wrote. It cannot look at your mail, your files or the web.</p></div>
+<div class="pane"><h3>From one of your apps</h3><p>An app can hand over its own text, such as a message to sort, and collect the answer later. You see what it will ask for, and what that costs, before the app runs.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> An app can never start the graphics processor by itself. Its work waits for the next time you planned.</p></div>
+</div>
+<div class="pane closing"><p>No pictures, no speech, and it does nothing on its own: an answer is only ever text.</p><a class="button" data-kind="quiet" href="/how-it-works/running-an-app/#ai">See how an app asks</a></div>
+</section>
+
+<section class="section" id="depths">
+<div class="pane opening">
+<hgroup><p class="label">How hard to think</p>
+<h2>Three depths, not a list of models</h2></hgroup>
+<div>
+<p>You and your apps say how much thought the work needs. Which model answers is your choice, made once, from a list that comes with FarCast.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3>Casual</h3><p>Sort messages that an app hands over. Add a label. Sum up a page in three lines.</p></div>
+<div class="pane"><h3>Focused</h3><p>Draft a letter. Sum up something longer. Answer a question that takes several steps.</p></div>
+<div class="pane"><h3>Deep</h3><p>Long thinking over a lot of material. No model on the list is strong enough for this yet, so FarCast says no instead of giving you a weaker answer.</p></div>
+</div>
+<div class="pane halves"><h3>Questions about the models</h3><div>
+<details class="more"><summary>Which model is it?</summary><div class="flow"><p>At launch it is Gemma 4 12B, an open model made by Google, for casual and focused work. The list will change as better ones appear. FarCast ships only models whose files it has checked, so you cannot add one of your own.</p></div></details>
+<details class="more"><summary>Is it as good as the famous ones?</summary><div class="flow"><p>It is a much smaller model, and we have not compared them. Expect help with everyday text, and check what it tells you, as with any AI.</p></div></details>
+<details class="more"><summary>How do I switch it on?</summary><div class="flow"><p>It is not part of the installation. You add it with commands when you want it, and see the cost first. Every 90 days you renew its certificates, also with a command. If you forget, its work stops until you do.</p></div></details>
+<details class="more"><summary>How much can I give it at once?</summary><div class="flow"><p>About 24,000 English words, the answer included. A long report fits. A whole book does not.</p></div></details>
+</div></div>
+</section>
+
+<section class="section" id="waiting">
+<div class="pane opening">
+<hgroup><p class="label">Why you wait</p>
+<h2>It wakes up, works, and is gone again</h2></hgroup>
+<div>
+<p>A graphics processor that never sleeps would cost about 590 US dollars a month. So FarCast collects the work that can wait, rents one for a few minutes, and gives it back.</p>
+</div>
+</div>
+<ol class="cards counted" data-across="4" role="list" aria-label="How a question that can wait is answered">
+<li class="pane"><h3>Work collects</h3><p>Questions and tasks are stored, locked with your keys, until their time comes.</p></li>
+<li class="pane"><h3>The money is checked</h3><p>FarCast starts only if the most it could cost still fits in this month’s limit.</p></li>
+<li class="pane"><h3>It wakes and answers</h3><p>One model, on one processor, does everything that is due. If a stronger model is awake anyway, simpler work goes along.</p></li>
+<li class="pane"><h3>It is switched off</h3><p>When the work is done, and after two hours at the latest.</p></li>
+</ol>
+<div class="pane halves"><div class="flow"><h3>When it cannot start</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The cloud company may have no graphics processor free, or your limit may leave no room. Then the work waits, and FarCast tells you why. If your storage has locked itself after a restart, work at night waits until it is unlocked.</p></div></div>
+<div class="pane halves"><div class="flow"><h3>Before you install</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Google has such processors in fewer than half of the places you can choose, and your FarCast cannot be moved later. So if you want private AI, first check Google’s list of places that have a graphics processor called L4, and pick one of them.</p><p>You also have to ask Google once for permission to use them. That is free, can take days, and is not given to trial accounts.</p></div></div>
+</section>
+
+<section class="section" id="private">
+<div class="pane opening">
+<hgroup><p class="label">Privacy</p>
+<h2>What private means here</h2></hgroup>
+<div>
+<p>Private work is answered inside your own space, or not at all. It is never passed on to a public AI because yours is busy.</p>
+</div>
+</div>
+<div class="cards" data-across="3" data-parts="2">
+<div class="pane"><h3>What is locked</h3><p>Your questions, the answers and your conversations, wherever they are stored, and on the way between the parts of FarCast. The model has no way out to the internet.</p></div>
+<div class="pane"><h3>What is not</h3><p>While the model works, your words are open in the memory of the cloud company’s machine. No lock protects them there, only the company’s own promise not to look.</p></div>
+<div class="pane"><h3>What the company can tell</h3><p>That a graphics processor ran, when, how long and with which model. How much was stored and when. Its records do not say what you asked.</p></div>
+</div>
+<div class="pane halves"><div class="flow"><h3>If you want a public AI after all</h3></div><div class="flow"><p>You can allow one, such as Google’s Gemini, for the work you choose. Something leaves only if four things are true: the question itself says that it may, the app gave a reason, you accepted that reason, and you switched a public AI on.</p>
+<details class="more"><summary>What happens to words that leave?</summary><div class="flow"><p>They are sent to the company that runs the public AI, and its rules apply from then on. FarCast tells the app, with every answer, whether the words left. What has left cannot be called back.</p></div></details></div></div>
+<div class="pane closing"><p>This is the same limit as for everything that runs in a cloud: locked in storage, open while it works.</p><a class="button" data-kind="quiet" href="/privacy/">See what stays private</a></div>
+</section>
+
+<section class="section" id="cost">
+<div class="pane opening">
+<hgroup><p class="label">Cost</p>
+<h2>What it adds to your bill</h2></hgroup>
+<div>
+<p>These are estimates from Google’s list prices for one US region. They have not been checked against a bill.</p>
+</div>
+</div>
+<div class="cards" data-across="3">
+<div class="pane"><h3 class="amount"><small>About</small> $7 a month</h3><p>For having it ready, even if you never ask: about 4 for the part that takes questions and 3 for storing the model.</p></div>
+<div class="pane"><h3 class="amount"><small>About</small> $8 a month</h3><p>For five minutes of work every day, with the time it takes to wake up.</p></div>
+<div class="pane"><h3 class="amount"><small>About</small> 30 cents</h3><p>For waking it once to talk. A conversation that keeps it awake for the full two hours costs about 1.70.</p></div>
+</div>
+<div class="pane closing"><p>There is no second budget. All but the 3 dollars for storing the model count toward your monthly limit, and when that is reached the AI stops first.</p><a class="button" data-kind="quiet" href="/cost/">See what it all costs</a></div>
+</section>
+</main>
+<footer class="section site-foot">
+<div class="pane index">
+<div class="flow">
+<a class="brand" href="/">FarCast</a>
+<p class="quiet small">Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.</p>
+</div>
+<nav aria-label="Every page">
+<section><h2>First questions</h2><ul class="links"><li><a href="/what-it-is/">What is FarCast?</a></li><li><a href="/privacy/">What stays private</a></li><li><a href="/cost/">What it costs</a></li><li><a href="/apps/">What you can run</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/your-own/">Get your own FarCast</a></li></ul></section>
+<section><h2>Living with it</h2><ul class="links"><li><a href="/map/">Everything on one map</a></li><li><a href="/ai/">Private AI</a></li><li><a href="/apps/publishing/">Opening an app to the internet</a></li><li><a href="/what-it-is/clouds/">The clouds it runs on</a></li><li><a href="/trouble/">When something goes wrong</a></li><li><a href="/leaving/">Closing it down</a></li></ul></section>
+<section><h2>In detail</h2><ul class="links"><li><a href="/privacy/what-the-cloud-sees/">What the cloud company still sees</a></li><li><a href="/how-it-works/in-and-out/">What gets in and out</a></li><li><a href="/how-it-works/files-and-keys/">How your files are locked</a></li><li><a href="/how-it-works/spending/">The spending guard</a></li><li><a href="/how-it-works/running-an-app/">From code to a running app</a></li><li><a href="/how-it-works/cloud-access/">The access you give it</a></li><li><a href="/how-it-works/why/">Why it is built this way</a></li></ul></section>
+<section><h2>About</h2><ul class="links"><li><a href="/open-source/">Open to everyone, for good</a></li><li><a href="/today/">What works today</a></li><li><a href="/today/how-we-test/">How we test it</a></li><li><a href="/names/">Words and names</a></li><li><a href="/about/">About this website</a></li></ul></section>
+</nav>
+</div>
+</footer>
+</body>
+</html>
