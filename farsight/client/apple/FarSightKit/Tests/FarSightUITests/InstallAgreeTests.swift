@@ -218,7 +218,7 @@ import UIKit
         #expect(journey.nextName == nil)
         journey.next()
         // Nor does the Next of a step looked back at.
-        try await hosted.press("Google, done")
+        try await hosted.press("Connect, done")
         try await hosted.press("Next")
         #expect(journey.step == .install && journey.state == .question)
 
@@ -548,8 +548,9 @@ private struct Walked {
         let walked = Walked(course, copy: copy), (model, journey) = (walked.model, walked.journey)
         model.send(.look)
         try await walked.settle()
-        for step in [InstallStep.welcome, .place, .limit, .name, .keys, .google] {
+        for step in [InstallStep.welcome, .cloud, .place, .limit, .name, .keys, .google] {
             guard journey.step == step else { throw Lost(at: "\(journey.step), not \(step)") }
+            if step == .cloud { model.edit { $0.draft.cloud = .google } }
             if step == .limit { model.edit { $0.draft.cost = .amount(limitCents) } }
             if step == .google { model.edit { flow in flow.pasted = flow.setup.map { InstallFixtures.cloudShellLines($0)[0].text } ?? "" } }
             journey.next()

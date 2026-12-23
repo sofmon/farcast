@@ -11,14 +11,15 @@ struct KeysChoices: View {
         VStack(spacing: size.gap) {
             InstallPane(depth: 1.4, fills: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(verbatim: journey.isFixed ? "Made for these four, which stay as they are." : "After this, these four cannot be changed.")
+                    Text(verbatim: journey.isFixed ? "Made for these five, which stay as they are." : "After this, these five cannot be changed.")
                         .font(size == .phone ? .headline : .title2.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     let facts = facts
                     if size == .phone {
                         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                            GridRow { fact(facts[0]); fact(facts[1]) }
-                            GridRow { fact(facts[2]); fact(facts[3]) }
+                            GridRow { fact(facts[0]).gridCellColumns(2) }
+                            GridRow { fact(facts[1]); fact(facts[2]) }
+                            GridRow { fact(facts[3]); fact(facts[4]) }
                         }
                     } else {
                         HStack(alignment: .top, spacing: 16) { ForEach(facts, id: \.name) { fact($0) } }
@@ -70,6 +71,7 @@ struct KeysChoices: View {
         case .existing(let id): Display.name(id)
         }
         return [
+            ("Cloud", draft.cloud?.name ?? "", .cloud),
             ("Place", region.map(RegionWords.short) ?? "", .place),
             ("Limit", draft.costLimitCents.map { "\(InstallWords.dollars($0)) a month" } ?? "", .limit),
             ("Name", Display.name(draft.name), .name),

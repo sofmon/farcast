@@ -28,16 +28,11 @@ struct WelcomeChoices: View {
 
     // MARK: - What it takes
 
-    /// The whole of it a month, before anything is asked for.
-    private var price: String {
-        journey.offer.map { CostWords.capitalised(CostWords.about($0.floor.totalCents)) } ?? "Set up in Google Cloud"
-    }
-
     private var needs: some View {
         Grid(horizontalSpacing: size.gap, verticalSpacing: size.gap) {
             GridRow {
-                tile("account", "person.crop.circle", "A Google account", "The one that pays")
-                tile("billing", "creditcard", "Billing", price)
+                tile("account", "person.crop.circle", "A cloud account", "The one that pays")
+                tile("billing", "creditcard", "Billing", "Straight from the provider")
             }
             GridRow {
                 tile("browser", "safari", "Your browser", "For one paste")

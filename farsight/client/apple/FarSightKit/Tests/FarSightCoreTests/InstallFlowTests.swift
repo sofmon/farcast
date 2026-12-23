@@ -119,6 +119,7 @@ extension InstallFlow {
         var flow = listing()
         flow.answer(flow.handle(.startNew))
         _ = flow.handle(.goAhead)
+        flow.draft.cloud = .google
         flow.draft.cost = .amount(20_000)
         return flow
     }
@@ -225,10 +226,15 @@ struct InstallFlowTests {
         #expect(flow.screen == .basics && flow.running == .offer)
         flow.reply(.offer(R.offer()))
         #expect(flow.draft.regionID == "north-two1" && flow.draft.name == "amber-birch")
-        // The limit has no default, so the form waits for it.
+        // Neither the cloud nor the limit has a default, so the form waits
+        // for both.
+        flow.draft.cost = .amount(20_000)
+        #expect(!flow.canGoAhead && flow.draft.cloud == nil)
+        flow.draft.cloud = .google
+        flow.draft.cost = .notChosen
         #expect(!flow.canGoAhead)
         flow.draft.cost = .amount(20_000)
-        let inputs = InstallInputs(name: "amber-birch", project: .new, region: "north-two1", costLimitCents: 20_000)
+        let inputs = InstallInputs(cloud: .google, name: "amber-birch", project: .new, region: "north-two1", costLimitCents: 20_000)
         #expect(flow.handle(.goAhead) == .check(inputs))
         flow.reply(.checked(InstallCheck(pricedElsewhere: true)))
         #expect(flow.screen == .keys && flow.name == nil)
@@ -267,7 +273,7 @@ struct InstallFlowTests {
         }
         #expect(flow.screen == .ready)
         #expect(runs == [
-            .setup(InstallInputs(name: "amber-birch", project: .new, region: "north-two1", costLimitCents: 20_000)),
+            .setup(InstallInputs(cloud: .google, name: "amber-birch", project: .new, region: "north-two1", costLimitCents: 20_000)),
             .verify(name: "amber-birch", line: R.line("amber-birch")),
             .plan(.install, name: "amber-birch"),
             .confirm(.install, name: "amber-birch", digest: "digest-1"),
@@ -925,7 +931,10 @@ struct InstallFlowTests {
     /// What the operator might have typed, pasted or picked meanwhile.
     static func fillIn(_ flow: inout InstallFlow, _ random: inout Seeded) {
         switch (flow.screen, Int.random(in: 0..<8, using: &random)) {
-        case (.basics, 0...2): flow.draft.cost = .amount(20_000)
+        case (.basics, 0...2):
+            flow.draft.cloud = .google
+            flow.draft.cost = .amount(20_000)
+        case (.basics, 6): flow.draft.cloud = CloudProvider.allCases.randomElement(using: &random)
         case (.basics, 3): flow.draft.name = ["birch", "Not a name", "cedar"].randomElement(using: &random) ?? ""
         case (.basics, 4): flow.draft.pick(R.regions.regions.randomElement(using: &random)?.id ?? "")
         case (.basics, 5): flow.draft.restrictedAcknowledged.toggle()

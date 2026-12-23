@@ -66,6 +66,8 @@ struct InstallDraftTests {
     func needs() {
         var draft = InstallDraft()
         draft.project = .existing("")
+        #expect(draft.needs(in: R.regions) == [.cloud, .region, .name, .project, .cost])
+        draft.cloud = .google
         #expect(draft.needs(in: R.regions) == [.region, .name, .project, .cost])
         draft.pick("south-one1")
         #expect(draft.needs(in: R.regions) == [.acknowledgement, .name, .project, .cost])
@@ -75,10 +77,23 @@ struct InstallDraftTests {
         draft.project = .existing(" made-up-birch ")
         draft.cost = .other("149.50")
         #expect(draft.needs(in: R.regions).isEmpty)
-        #expect(draft.inputs(in: R.regions) == InstallInputs(name: "birch", project: .existing("made-up-birch"), region: "south-one1", costLimitCents: 14_950))
+        #expect(draft.inputs(in: R.regions) == InstallInputs(cloud: .google, name: "birch", project: .existing("made-up-birch"), region: "south-one1", costLimitCents: 14_950))
         // A region the catalogue does not hold is none.
         draft.pick("north-nine9")
         #expect(draft.needs(in: R.regions) == [.region])
+    }
+
+    @Test("a form whole but for its cloud is none: with none said, or one FarCast cannot be installed on", arguments: [nil, .amazon, .microsoft] as [CloudProvider?])
+    func clouds(_ cloud: CloudProvider?) {
+        var draft = InstallDraft()
+        draft.name = "birch"
+        draft.cost = .amount(20_000)
+        draft.pick("north-one1")
+        draft.cloud = cloud
+        #expect(draft.needs(in: R.regions) == [.cloud] && draft.inputs(in: R.regions) == nil)
+        draft.cloud = .google
+        #expect(draft.inputs(in: R.regions)?.cloud == .google)
+        #expect(CloudProvider.allCases.filter(\.isReady) == [.google])
     }
 
     @Test("an acknowledgement does not follow the selection, back again included")

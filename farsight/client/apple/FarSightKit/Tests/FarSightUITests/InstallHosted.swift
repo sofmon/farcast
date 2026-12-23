@@ -44,7 +44,7 @@ struct InstallHosted {
             .environment(\.glassStandsIn, true)
         tree = HitTestTests.Tree(host: LegendFilterTests.Host(view, size: size))
         // The window has set the Mac's own as it opened.
-        tree.host.settle()
+        draw()
         journey.reduceMotion = true
         try await settle()
     }
@@ -55,7 +55,7 @@ struct InstallHosted {
     /// the hosted tests share it, and an answer can queue for minutes behind
     /// the others.
     func settle() async throws {
-        tree.host.settle()
+        draw()
         // The steps follow a change in a turn of their own, and may start a
         // run then.
         var still = 0
@@ -64,7 +64,20 @@ struct InstallHosted {
             still = isWaiting ? 0 : still + 1
         }
         try #require(!isWaiting, "a run did not answer")
-        tree.host.settle()
+        draw()
+    }
+
+    /// Lets the window take in what changed and lay it out, in as many turns
+    /// of the run loop as `Host.settle` gives, each a tenth as long. No
+    /// slide or fade runs here to be waited out, and the time is taken from
+    /// the main actor, which every hosted suite shares: at `Host.settle`'s
+    /// own the wizard's suites took 230 seconds together, and at these 105
+    /// (2026-12-23).
+    func draw() {
+        for _ in 0..<5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+            tree.host.root.layoutSubtreeIfNeeded()
+        }
     }
 
     private var isWaiting: Bool {
@@ -92,7 +105,7 @@ struct InstallHosted {
     private func reading<T>(_ body: ([AnyObject]) throws -> T) throws -> T {
         var read: T?
         try HitTestTests.asAssistiveClient {
-            tree.host.settle()
+            draw()
             read = try body(elements)
         }
         return try #require(read)

@@ -41,7 +41,7 @@ struct InstallPrototypeTools: View {
     @Environment(\.palette) private var palette
     @Environment(\.installSize) private var size
 
-    static let words = "Illustrative: nothing here runs farcast, opens a browser or reaches Google"
+    static let words = "Illustrative: nothing here runs farcast, opens a browser or reaches a cloud"
 
     /// The setup whose line Cloud Shell would print, on the screen that
     /// waits for it.

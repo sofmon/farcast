@@ -2,7 +2,7 @@
 
 Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11); W2 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
-On 2026-12-22 and 2026-12-23, having tried W1, the operator decided two more things: one yes installs the whole FarCast, and the wizard is one window that shows the install and nothing else, a few panes at a time. W1's screens were made again for both on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
+On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
 
 *Kept in the repository 2026-12-21. Read at 64899e3. Every cited file that origin/main changed or added was read at bbbe4b5, and its line numbers are bbbe4b5's: `check.sh`, `docs/backlog.md`, `farsight/client/apple/README.md`, `UI/HUD/Minimap.swift`, `UI/WorldModel.swift`, and `HitTestTests.swift` and `WidgetFoldTests.swift` under `farsight/client/apple/FarSightKit/Tests/FarSightUITests/`. Paths are relative to the repository root. Nothing was run, built or tested for this document. [inferred] marks reasoning, as against something read in a file. [platform report] marks a fact about Apple or Google that came from one of the platform reports and could not be checked here, since nothing here reached the network.*
 
@@ -225,20 +225,23 @@ The operator's decisions, on trying W1:
 - **A steady ground.** The task stands on glass, blurred and darkened, that stays as it is, and the wallpaper shows between the panes.
 - **Several panes a step.** Whoever presses something on the right reads on the left what it is. On a phone that help is behind a (?).
 - **The way on is at the bottom centre:** Back, the steps, and Next.
+- **Any cloud** (2026-12-23). The first thing chosen is the cloud: Google Cloud, Amazon Web Services or Microsoft Azure. FarCast is made for any cloud, and whoever installs it is to see that from the start.
 
 So the wizard is one window with the wallpaper over all of it, a title pane, a help pane, the panes of what is chosen, and the bar. The next step slides in from the right; under Reduce Motion it is there at once.
 
 | Step | What the user does | Of the first screens |
 |---|---|---|
 | Welcome | reads what it takes; or, where this Mac holds an install already, picks it to go on with, or a new one; until 7.1, picks the found `farcast` first | S0, S1 |
+| Cloud | picks one of three, none picked beforehand: Google Cloud, or presses one of the two in development and reads that it cannot be installed there yet | none |
 | Place | picks a region on the map, in the list, or among the four nearest | S2 |
 | Limit | picks one of three amounts, none picked beforehand, or types another | S2 |
 | Name | takes the suggestion, draws another or types one; a new project, or one they have | S2 |
-| Keys | reads that the four choices stay from here on, and presses Make the keys | S3 |
-| Google | five small steps in the browser, then the line back and Check it | S4, S5, S6 |
+| Keys | reads that the five choices stay from here on, and presses Make the keys | S3 |
+| Connect | five small steps in Google's pages, in the browser, then the line back and Check it | S4, S5, S6 |
 | Install | reads the six parts with their costs and five terms, and presses Install FarCast or Not now; watches the parts come up; opens the map | S7, S8, S9, S10 |
 | (a removal) | in the same panes, with Remove it in the bar's place, and beside it Keep it, or Not now for a FarCast that was made, whose release may have begun before | SA, release |
 
+- **The cloud.** Welcome and the bar name no provider; Google is named from the Cloud step on, and the step that goes through its pages is called Connect. What FarCast costs a month there is in the help once Google Cloud is picked, and in a smaller window, where the help is behind the (?), on its card. "In development" is the operator's wording: planck has no adapter but GKE's, and none for EKS or AKS is begun. The clouds stand alike, by name in the app's own type and under one drawing. They have no logos, by the operator's decision of 2026-12-23: their owners' pages, read that day, ask for written permission to show the Google Cloud, AWS or Azure logo in another's app, and a cloud added later, beyond these three, then needs no more than its name.
 - **The bar.** A step been to can be looked at again, but for the choices of an install gone on with later, which this window does not know. Before the keys are made its choice opens again; after, it shows what was chosen, and the way to remove the install. While the keys are being made no other step opens. A step not yet reached opens by Next alone. Where Next is closed a line over the bar says why. The same line says, on another step, that the install stopped, was planned anew or is ready, or that the check with Google stopped, and where to go. The yes is not in the bar, and Return does not give it.
 - **The help** follows what was pressed. A tile that only explains has a (?), so it is not taken for a choice, but for the six parts on a phone and those already up; a choice has a ring once it is picked. In a window narrower than 1060 points or lower than 690 the help lies over the panes and is closed by its X or Escape.
 - **What must be known before the yes stands beside it, unpressed:** the total and each part's cost, which for an install gone on with later is what the plan adds for the parts not up yet; that Google's own fee, about $73 a month, comes on top where the billing account already runs a cluster (ADR 0003); that Google bills until it is removed; that the bill can pass the limit; that the master storage keys are only on this Mac, and that losing them loses the data; who the public address lets in; and what this app sees.
@@ -918,6 +921,7 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 
 *(2026-12-23, W1's screens made again for the operator's decisions; how they are is §4's *The screens since 2026-12-23*. This list replaces the one above where the two differ.)*
 - **Built:** `InstallFlow` with one plan and one confirm for all six parts, S9 and its skips gone; the one window, its panes, bar and help; the removal and the finished install in the same look. `InstallJourney` holds what is looked at, and never what is so: that is `InstallFlow`'s.
+- **The cloud step**, added last. The draft holds the cloud, and nothing is checked or made without one that is ready. farcast is not told of it yet: W10's command lines carry it as `--provider`, which `install` takes already (`gke` unless said otherwise), and what a second cloud needs of the steps after it is not designed.
 - **Opening it.** As before. The strip over the window picks a course of events, eleven now, one of them with no `farcast` picked.
 - **Where it departs from the first design, for the operator to accept or change:**
   - The four nearest regions stand as cards under the map, and the list is behind a button in the map's corner. The map's one button, "Whole world", undoes a zoom.
@@ -927,7 +931,7 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
   - Where an erasing failed half way, the screen says that its teardown may be the only copy left, since farcast may have lost it with the rest, and the way out is Leave anyway and not Keep it. Nothing is said to be unchanged once an erasing began.
   - That a removal takes one more paste is said at the yes, under "Google bills you until you remove it.", and no longer at the start.
   - The limit's step says that no message comes as spending nears it: the kernel only logs it, and the map shows it when it is refreshed.
-- **Checked.** `./check.sh` passed. Every step and the removal were looked at as the tests draw them, and in the running Mac app the steps from Welcome to Google; Install, the finished install and the removal were not looked at there.
+- **Checked.** `./check.sh` passed. Every step and the removal were looked at as the tests draw them, and in the running Mac app the steps from Welcome to Google; Install, the finished install and the removal were not looked at there. The cloud step was looked at as the tests draw it, in four window sizes, and pressed in the running app, where how it looks on glass was not seen.
 - **What is not so yet.** The one yes is played by the fixtures: farcast has no such plan before W5b. The copy of the storage keys saves nothing.
 
 **W2, documents, kinds and the inputs check (CLI).**

@@ -28,6 +28,15 @@ import AppKit
             try await walk.rest("welcome-help")
         }
         journey.next()
+        try await walk.rest("cloud")
+        #expect(!journey.canGoOn && model.flow.draft.cloud == nil, "no cloud is picked for the operator")
+        journey.explain(CloudProvider.amazon.id, on: .cloud, opens: !isWide)
+        try await walk.rest("cloud-amazon")
+        journey.picked[.cloud] = nil
+        journey.isHelpOpen = false
+        model.edit { $0.draft.cloud = .google }
+        try await walk.rest("cloud-picked")
+        journey.next()
         try await walk.rest("place")
         journey.listsPlaces = true
         try await walk.rest("place-list")
@@ -198,6 +207,7 @@ import AppKit
                     if failure.kind == .clusterFailed { journey.remove() } else { model.send(.tryAgain) }
                 default:
                     if !flow.isFarcastConfirmed { model.send(.pickFarcast(InstallFixtureProbe.farcast)) }
+                    if journey.step == .cloud { model.edit { $0.draft.cloud = .google } }
                     if journey.step == .limit, flow.draft.costLimitCents == nil { model.edit { $0.draft.cost = .amount(20_000) } }
                     if flow.screen == .google, let setup = flow.setup { model.edit { $0.pasted = InstallFixtures.cloudShellLines(setup)[0].text } }
                     if let failure = flow.failure {

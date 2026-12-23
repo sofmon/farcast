@@ -506,6 +506,7 @@ private extension InstallHosted {
         journey.reduceMotion = true
         while journey.step < step {
             let from = journey.step
+            if from == .cloud { model.edit { $0.draft.cloud = .google } }
             journey.next()
             try await settle()
             try #require(journey.step > from, "no way on from \(from)")

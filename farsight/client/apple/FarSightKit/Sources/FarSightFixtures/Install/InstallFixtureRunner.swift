@@ -442,7 +442,7 @@ public actor InstallFixtureRunner: InstallRunner {
                     since: now.addingTimeInterval(TimeInterval(-86_400 * days)), ageDays: days, stale: stale
                 ),
                 setup: InstallFixtures.setup(
-                    for: InstallInputs(name: name, project: .new, region: "europe-west4", costLimitCents: 20_000), number: number
+                    for: InstallInputs(cloud: .google, name: name, project: .new, region: "europe-west4", costLimitCents: 20_000), number: number
                 )
             )
         }
@@ -467,7 +467,7 @@ public actor InstallFixtureRunner: InstallRunner {
     /// half its parts, and one with nothing left to do.
     private static func unfinishedRecords() -> [Record] {
         func setup(_ name: String, _ number: Int, limit: Int) -> SetupDocument {
-            InstallFixtures.setup(for: InstallInputs(name: name, project: .new, region: "us-east4", costLimitCents: limit), number: number)
+            InstallFixtures.setup(for: InstallInputs(cloud: .google, name: name, project: .new, region: "us-east4", costLimitCents: limit), number: number)
         }
         return [
             record(setup("patient-otter", 201, limit: 20_000), .provisioning),

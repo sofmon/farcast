@@ -4,11 +4,11 @@ import FarSightCore
 /// The install's steps, in order; the bar at the foot names them. A removal
 /// is no step of an install: it stands in the place of one.
 enum InstallStep: Int, Identifiable, Comparable {
-    case welcome, place, limit, name, keys, google, install
+    case welcome, cloud, place, limit, name, keys, google, install
     case removal
 
-    /// The seven on the bar.
-    static let path: [InstallStep] = [.welcome, .place, .limit, .name, .keys, .google, .install]
+    /// The eight on the bar.
+    static let path: [InstallStep] = [.welcome, .cloud, .place, .limit, .name, .keys, .google, .install]
     /// The height every step's title stands at the top of, so that only what
     /// changes moves.
     static let tallest: CGFloat = 550
@@ -19,11 +19,13 @@ enum InstallStep: Int, Identifiable, Comparable {
     var label: String {
         switch self {
         case .welcome: "Welcome"
+        case .cloud: "Cloud"
         case .place: "Place"
         case .limit: "Limit"
         case .name: "Name"
         case .keys: "Keys"
-        case .google: "Google"
+        // The bar is read before a cloud is chosen, and names none.
+        case .google: "Connect"
         case .install: "Install"
         case .removal: "Remove"
         }
@@ -34,7 +36,7 @@ enum InstallStep: Int, Identifiable, Comparable {
     static func of(_ screen: InstallScreen) -> [InstallStep] {
         switch screen {
         case .start, .before: [.welcome]
-        case .basics: [.place, .limit, .name]
+        case .basics: [.cloud, .place, .limit, .name]
         case .keys: [.keys]
         case .google, .checking: [.google]
         case .cost, .creating, .ready: [.install]

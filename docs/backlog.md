@@ -993,11 +993,27 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Fix.** Print the lines with "recorded an issue" or "error:" first, and the rest after them.
 
 ### B193. The Mac's screen tests take half of their time limit
-- **What.** `FarSightUITests` hosts whole windows on one thread, so they run one after the other. With the install wizard's tests a run takes 5 to 8 minutes on the dev Mac, and `check.sh` ends one after 15.
-- **Why it waited.** The limit is there against a hang, and nothing comes near it on a Mac that does little else.
-- **Fix.** Let the hosted tests wait for what they look for, not for a fixed time, or run them in two processes.
+- **What.** `FarSightUITests` hosts whole windows on one thread, so they run one after the other. With the install wizard's tests a run took 5 to 8 minutes on the dev Mac, and `check.sh` ends one after 15. On 2026-12-23, beside a virtual machine and another worktree's tests, one took 752 seconds, and on the iOS simulator `WallpaperLibraryTests.manyAtOnce`, which waits a minute at least for twenty wallpapers, gave up; run again, it passed.
+- **Why it waited.** The limit is there against a hang, and nothing comes near it on a Mac that does little else. The wizard's own fixed waits were cut to a tenth the same day, and its suites from 230 seconds to 105, run by themselves.
+- **Fix.** Let the other hosted tests too wait for what they look for, not for a fixed time (`LegendFilterTests.Host.settle` holds the thread for a tenth of a second each time), or run them in two processes.
 
 ### B194. The Mac app measures the whole wallpaper folder at every start
 - **What.** Each image's thumbnail, clusters and palette are kept in memory only, so every start of the app measures every image in the operator's folder again. On 2026-12-23 a debug build spent about 7 minutes of processor time on it, over about 4 minutes, on up to four queues; after that the app was idle. A release build was not measured.
 - **Why it waited.** It predates the install wizard. Nothing waits for it: FarCast's own wallpaper shows first, and the main thread stays free.
 - **Fix.** Measure a release build first. Then keep the measurements on the Mac by path, size and modification date, in the app's own caches, or measure an image only when it is about to be shown.
+
+### B195. A step gone back to while the name is checked is left again
+- **What.** Whoever presses Next on the wizard's Name step and, while "Checking the name…" shows, goes back to Cloud, Place or Limit, is taken on to Keys when the check passes, if they changed nothing meanwhile.
+  - `InstallJourneyTests.leftAlone` says they are left where they went; it changes the limit, and so misses this.
+- **Why it waited.** It predates the Cloud step. The check is short, nothing is made or sent, and Back undoes it.
+- **Fix.** `InstallJourney.turn` flies from the form to Keys only for whoever is on Name or asked for the keys. Add the case that changes nothing to the test.
+
+### B196. Small text on a picked or lit card is under the contrast of the rest
+- **What.** The second line of a card, in the wizard's secondary colour, measured about 3.7 to 1 against a card that is picked or lit, in the drawings of 2026-12-23, and 4.6 to 1 or more on one that is not. The Cloud step's cards no longer use that colour.
+- **Why it waited.** The words can be read, and it is one colour in one place.
+- **Fix.** Draw the second line of a picked or lit card in the text's own colour, a little faded, for all steps at once.
+
+### B197. The command line's tests take half an hour or more
+- **What.** `farsight/cli/internal/cli` runs its tests one after another, and under `-race` they took 1618 to 2932 seconds on the dev Mac on 2026-12-23, the longest beside other heavy work. Most of `./check.sh`'s time is spent there. The timeout was 30 minutes, was met once that day, and is 60 minutes since.
+- **Why it waited.** They pass, and the longer limit still ends a hung test.
+- **Fix.** Measure where the time goes first. Many fixtures make a new RSA key each, which a few keys made once for the whole run could replace; then see which tests can run side by side, or split the package.

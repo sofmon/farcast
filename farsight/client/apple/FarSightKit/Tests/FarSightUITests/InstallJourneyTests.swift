@@ -71,6 +71,7 @@ struct InstallJourneyTests {
         /// As far as `step`, with $200 a month and the first of everything.
         func go(to step: InstallStep) async throws {
             while journey.step < step {
+                if journey.step == .cloud { model.edit { $0.draft.cloud = .google } }
                 if journey.step == .limit { model.edit { $0.draft.cost = .amount(20_000) } }
                 if journey.step == .google { try paste() }
                 try await next()
@@ -380,11 +381,11 @@ struct InstallJourneyTests {
         let walk = try await Walk(.unfinishedInstalls, answer: Self.failingOnce { $0 == .offer })
         walk.journey.pick = .new
         try await walk.next()
-        #expect(walk.journey.step == .place && walk.journey.nextName == "Try again")
+        #expect(walk.journey.step == .cloud && walk.journey.nextName == "Try again")
         walk.journey.back()
         try await walk.settle()
         try await walk.next()
-        #expect(walk.journey.step == .place && walk.journey.offer != nil)
+        #expect(walk.journey.step == .cloud && walk.journey.offer != nil)
     }
 
     @Test("what comes of a run is said on the other steps, and where it is")
@@ -422,7 +423,7 @@ struct InstallJourneyTests {
         walk.journey.go(to: .limit)
         await gate.open()
         try await walk.settle()
-        #expect(walk.journey.step == .limit && walk.journey.hint?.text == "The check with Google stopped. Go to Google")
+        #expect(walk.journey.step == .limit && walk.journey.hint?.text == "The check with Google stopped. Go to Connect")
     }
 
     @Test("a name that is refused has no tick, and one typed after a draw that failed is kept")

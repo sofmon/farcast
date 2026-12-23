@@ -24,6 +24,9 @@ public struct InstallDraft: Sendable, Equatable {
         case existing(String)
     }
 
+    /// Where it is to run: none until the operator says, since it is theirs
+    /// to say who holds their data and bills them.
+    public var cloud: CloudProvider?
     /// "" until the offer comes.
     public private(set) var regionID = ""
     public private(set) var regionReason: RegionReason = .suggested(.catalogueDefault)
@@ -54,6 +57,8 @@ public struct InstallDraft: Sendable, Equatable {
 
     /// One thing the form still needs, in its order down the screen.
     public enum Need: Sendable, Equatable, Hashable, CaseIterable {
+        /// A cloud FarCast can be installed on.
+        case cloud
         case region
         /// The region takes only some customers, and the operator has not
         /// said they are one.
@@ -65,7 +70,7 @@ public struct InstallDraft: Sendable, Equatable {
 
     /// What Continue waits for; empty when the form is whole.
     public func needs(in catalogue: RegionCatalogue) -> [Need] {
-        var needs: [Need] = []
+        var needs: [Need] = cloud?.isReady == true ? [] : [.cloud]
         if let region = catalogue.region(regionID) {
             if region.access != .open, !restrictedAcknowledged { needs.append(.acknowledgement) }
         } else {
@@ -79,12 +84,12 @@ public struct InstallDraft: Sendable, Equatable {
 
     /// The form as farcast is asked it; nil while it needs something.
     public func inputs(in catalogue: RegionCatalogue) -> InstallInputs? {
-        guard needs(in: catalogue).isEmpty, let costLimitCents else { return nil }
+        guard needs(in: catalogue).isEmpty, let cloud, let costLimitCents else { return nil }
         let project: InstallProject = switch project {
         case .new: .new
         case .existing(let text): .existing(Self.trimmed(text))
         }
-        return InstallInputs(name: name, project: project, region: regionID, costLimitCents: costLimitCents)
+        return InstallInputs(cloud: cloud, name: name, project: project, region: regionID, costLimitCents: costLimitCents)
     }
 
     // MARK: - The name

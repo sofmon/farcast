@@ -31,7 +31,7 @@
 #      type-checked here and linted in step 5, never run
 #   5  golangci-lint, mandatory — a missing linter fails the check; the
 #      tagged files included
-#   6  go test -race, with a 30-minute timeout per test binary
+#   6  go test -race, with a 60-minute timeout per test binary
 #   7  the Apple client: the source gate (only allowed file types and the
 #      one wallpaper image, no links; the CLI's vectors and FatLine's PKI
 #      vectors copied byte for byte; no unsafe, unsafeFlags or attribute
@@ -334,12 +334,13 @@ ok "sdk/go: 0 issues"
 step "6 — go test -race"
 # The timeout is per test binary, against a hung test, not a speed budget.
 # The farsight/cli/internal/cli package runs its tests one after another,
-# because they swap package-level seams, and under -race it takes about ten
-# to twenty minutes on the dev Mac, with other work running: 576 s at ADR 0023
-# M2.8's step 0, 609 s at M2.8a, 651 s to 676 s at M2.8b, 663 s at M2.9a's
-# step 1, 877 s at ADR 0024 M3b.9's gates (1714 s once, on a loaded Mac) and
-# 1210 s at M3b.10's. That is past go test's 10-minute default.
-go test -mod=vendor -race -timeout 30m ./...
+# because they swap package-level seams, and under -race it takes half an hour
+# or more on the dev Mac, with other work running: 576 s at ADR 0023 M2.8's
+# step 0, 877 s at ADR 0024 M3b.9's gates (1714 s once, on a loaded Mac),
+# 1210 s at M3b.10's, and 1618 s to 2932 s on 2026-12-23, when one run, beside
+# Swift builds and another worktree's tests, met the 30-minute timeout this
+# had. By the operator's decision that day it is 60 minutes.
+go test -mod=vendor -race -timeout 60m ./...
 ok "root"
 (cd sdk/go && go test -race ./...)
 ok "sdk/go"

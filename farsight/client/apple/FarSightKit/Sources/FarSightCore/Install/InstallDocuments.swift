@@ -75,12 +75,14 @@ public enum InstallProject: Sendable, Equatable {
 
 /// What a fresh install is asked for.
 public struct InstallInputs: Sendable, Equatable {
+    public var cloud: CloudProvider
     public var name: String
     public var project: InstallProject
     public var region: String
     public var costLimitCents: Int
 
-    public init(name: String, project: InstallProject, region: String, costLimitCents: Int) {
+    public init(cloud: CloudProvider, name: String, project: InstallProject, region: String, costLimitCents: Int) {
+        self.cloud = cloud
         self.name = name
         self.project = project
         self.region = region

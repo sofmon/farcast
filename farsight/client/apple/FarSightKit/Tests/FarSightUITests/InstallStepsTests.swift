@@ -21,10 +21,11 @@ extension InstallSeat {
         try await settle()
     }
 
-    /// On by the bar's own way alone, with a limit of $200 where none is
-    /// chosen.
+    /// On by the bar's own way alone, on Google Cloud, with a limit of $200
+    /// where none is chosen.
     func reach(_ step: InstallStep) async throws {
-        for _ in 0..<8 where journey.step < step {
+        for _ in 0..<9 where journey.step < step {
+            if journey.step == .cloud, model.flow.draft.cloud == nil { model.edit { $0.draft.cloud = .google } }
             if journey.step == .limit, model.flow.draft.costLimitCents == nil { model.edit { $0.draft.cost = .amount(20_000) } }
             try await next()
         }
@@ -72,6 +73,14 @@ extension InstallSeat {
                 still = model.flow.running == nil ? still + 1 : 0
             }
             try #require(still == 4, "a run did not answer")
+        }
+    }
+
+    /// A farcast that holds nothing, and is still finding out what it offers.
+    struct Silent: InstallRunner {
+        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+            if command != .listing { try? await Task.sleep(for: .seconds(600)) }
+            return .listing(InstallListing())
         }
     }
 
@@ -254,7 +263,7 @@ extension InstallSeat {
         let beside = try await Sitting(.unfinishedInstalls)
         beside.journey.pick = .new
         try await beside.next()
-        #expect(beside.journey.step == .place)
+        #expect(beside.journey.step == .cloud)
         beside.journey.back()
         #expect(beside.journey.step == .welcome && beside.journey.held.isEmpty && beside.journey.canGoBack)
         beside.journey.back()
@@ -306,13 +315,64 @@ extension InstallSeat {
         try await sitting.next()
         #expect(journey.step == .google)
 
-        // Begun beside others, the offer is still to come when Place opens.
+        // Begun beside others, the offer is still to come when Cloud opens.
         let beside = try await Sitting(runner: Refusing(.unfinishedInstalls, [.offer: refusal("no offer")]))
         beside.journey.pick = .new
         try await beside.next()
-        #expect(beside.journey.step == .place && beside.journey.trouble != nil && beside.journey.nextName == "Try again")
+        #expect(beside.journey.step == .cloud && beside.journey.trouble != nil && beside.journey.nextName == "Try again")
         try await beside.next()
         #expect(beside.journey.trouble == nil && beside.flow.draft.regionID == "europe-west4")
+    }
+
+    @Test("no cloud is named before one is asked for, and none is chosen for the operator: Next waits for one, and one in development is explained and never taken")
+    func clouds() async throws {
+        let sitting = try await Sitting(), journey = sitting.journey
+        // The first step and the bar are for every cloud.
+        for pick in [nil, "account", "billing", "browser", "time"] {
+            journey.picked[.welcome] = pick
+            let help = journey.help(.welcome)
+            let said = [journey.title(.welcome), journey.about(.welcome), help.title] + help.text + InstallStep.path.map(\.label)
+            #expect(help.address == nil, "a page opens before a cloud is picked")
+            #expect(!said.contains { text in ["Google", "Amazon", "Microsoft"].contains { text.contains($0) } }, "\(said)")
+        }
+        try await sitting.next()
+        #expect(journey.step == .cloud && sitting.flow.draft.cloud == nil)
+        #expect(!journey.canGoOn && journey.nextName == "Next" && journey.hint?.text == "Pick a cloud to go on")
+        for cloud in CloudProvider.allCases where !cloud.isReady {
+            journey.explain(cloud.id, on: .cloud, opens: false)
+            let help = journey.help(.cloud)
+            #expect(help.title == cloud.name && help.text.contains { $0.contains("cannot install it here yet") })
+            #expect(sitting.flow.draft.cloud == nil && !journey.canGoOn)
+        }
+        journey.picked[.cloud] = nil
+        sitting.model.edit { $0.draft.cloud = .google }
+        // What it costs there, and whom that is paid to, before anything else.
+        #expect(journey.help(.cloud).text.first == "FarCast costs about $77.42 a month there. Google bills you directly, and you pay FarCast nothing.")
+        #expect(journey.help(.cloud).address == .billing && journey.canGoOn && journey.hint == nil)
+        try await sitting.next()
+        #expect(journey.step == .place && journey.isDone(.cloud))
+        sitting.model.edit { $0.draft.cloud = nil }
+        #expect(!journey.isDone(.cloud))
+        try await sitting.reach(.name)
+        #expect(!journey.canGoOn && journey.hint?.text == "Cloud is not settled yet")
+    }
+
+    @Test("a cloud can be picked, and gone on from, while farcast is still finding what it costs")
+    func cloudFirst() async throws {
+        let model = InstallModel(
+            flow: InstallFixtures.flow(farcastConfirmed: true, timeZone: "Europe/Amsterdam"), runner: Silent(), open: { _ in }, copy: { _ in }
+        )
+        let journey = InstallJourney(model: model)
+        journey.reduceMotion = true
+        model.send(.look)
+        for _ in 0..<4_000 where model.flow.running != .offer { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(model.flow.running == .offer && journey.canGoOn)
+        journey.next()
+        #expect(journey.step == .cloud && !journey.canGoOn && journey.hint?.text == "Pick a cloud to go on")
+        model.edit { $0.draft.cloud = .google }
+        #expect(journey.canGoOn && journey.help(.cloud).text.first == "Google bills you directly, and you pay FarCast nothing.")
+        journey.next()
+        #expect(journey.step == .place && !journey.canGoOn && model.flow.draft.cloud == .google)
     }
 
     @Test("no limit is chosen for the operator: Next waits for one and the word by it says so, and one typed counts once it is an amount")
@@ -382,7 +442,7 @@ extension InstallSeat {
     @Test("a project that holds a FarCast already is warned about once, by the project, and then taken")
     func projectInUse() async throws {
         let sitting = try await Sitting(.unfinishedInstalls), journey = sitting.journey
-        let used = InstallFixtures.setup(for: InstallInputs(name: "misty-garden", project: .new, region: "europe-west4", costLimitCents: 20_000), number: 102).project
+        let used = InstallFixtures.setup(for: InstallInputs(cloud: .google, name: "misty-garden", project: .new, region: "europe-west4", costLimitCents: 20_000), number: 102).project
         journey.pick = .new
         try await sitting.next()
         try await sitting.reach(.name)
@@ -402,6 +462,11 @@ extension InstallSeat {
     @Test("until the keys are made each choice can be changed; from then on it is shown as it was, says why it stays, and leads to the install's removal")
     func fixed() async throws {
         let sitting = try await Sitting(), journey = sitting.journey
+        try await sitting.reach(.cloud)
+        // Another cloud read about after the pick changes nothing of it.
+        sitting.model.edit { $0.draft.cloud = .google }
+        journey.explain(CloudProvider.amazon.id, on: .cloud, opens: false)
+        #expect(journey.help(.cloud).title == "Amazon Web Services" && journey.canGoOn)
         try await sitting.reach(.keys)
         journey.go(to: .limit)
         #expect(sitting.flow.screen == .basics && journey.help(.limit).acts.isEmpty && journey.help(.limit).notice == nil)
@@ -412,12 +477,13 @@ extension InstallSeat {
         try await sitting.next()
         #expect(journey.step == .google && journey.isFixed && journey.nextName == "Check it")
         let draft = journey.draft
-        for step in [InstallStep.place, .limit, .name] {
+        for step in [InstallStep.cloud, .place, .limit, .name] {
             journey.go(to: step)
             #expect(journey.step == step && sitting.flow.screen == .google, "\(step)")
             #expect(journey.help(step).notice?.text.contains("so it stays") == true, "\(step)")
             #expect(journey.help(step).acts.map(\.title) == ["Remove this install…"], "\(step)")
             #expect(journey.nextName == "Next" && journey.canGoOn, "\(step)")
+            if step == .cloud { #expect(journey.help(.cloud).title == "Google Cloud", "the keys are said to be for a cloud only read about") }
         }
         try await sitting.next()
         #expect(journey.step == .keys, "Next goes to the step after, and not to the last one been to")
@@ -480,7 +546,7 @@ private struct Seen {
 
     var buttons: [Thing] { all.filter { $0.role == NSAccessibility.Role.button.rawValue } }
     var fields: [Thing] { all.filter { $0.role == NSAccessibility.Role.textField.rawValue } }
-    /// The bar's seven, in their order.
+    /// The bar's eight, in their order.
     var chips: [Thing] {
         let labels = InstallStep.path.flatMap { step in ["this step", "done", "seen", "to come"].map { "\(step.label), \($0)" } }
         return buttons.filter { labels.contains($0.label) }
@@ -590,7 +656,7 @@ extension InstallStepsTests {
     }
 
     @Test(
-        "the first step says what it takes and its price, and a press explains a thing; the bar says of every step whether it is this one, done, seen or to come",
+        "the first step says what it takes and names no cloud, and a press explains a thing; the bar says of every step whether it is this one, done, seen or to come",
         .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac)
     )
     func bar() async throws {
@@ -600,18 +666,18 @@ extension InstallStepsTests {
         var seen = try hosted.seen()
         #expect(seen.says(InstallPrototypeTools.words), "nothing says that none of it is real")
         #expect(seen.says("How it goes"))
-        for thing in ["A Google account, The one that pays", "Billing, About $77.42 a month", "Your browser, For one paste", "20 minutes, "] {
+        for thing in ["A cloud account, The one that pays", "Billing, Straight from the provider", "Your browser, For one paste", "20 minutes, "] {
             let button = try seen.button(thing)
             #expect(button.isEnabled && button.element.value(forKey: "accessibilityHelp") as? String == "Explains it", "\(thing)")
         }
-        #expect(seen.chips.map(\.label) == ["Welcome, this step"] + ["Place", "Limit", "Name", "Keys", "Google", "Install"].map { "\($0), to come" })
+        #expect(seen.chips.map(\.label) == ["Welcome, this step"] + ["Cloud", "Place", "Limit", "Name", "Keys", "Connect", "Install"].map { "\($0), to come" })
         #expect(seen.chips.filter(\.isEnabled).map(\.label) == ["Welcome, this step"])
         #expect(seen.chips.filter(\.isSelected).map(\.label) == ["Welcome, this step"])
         #expect(try !seen.button("Back").isEnabled)
         seen = try await hosted.press(seen.button("Limit, to come"))
         #expect(journey.step == .welcome)
         seen = try await hosted.press(seen.button("Billing"))
-        #expect(seen.says("you pay FarCast nothing") && seen.buttons.contains { $0.label == "Open billing in your browser" })
+        #expect(seen.says("you pay FarCast nothing") && !seen.says("Google") && !seen.buttons.contains { $0.label.hasPrefix("Open ") })
         seen = try await hosted.press(seen.button("Billing"))
         #expect(seen.says("How it goes") && !seen.says("you pay FarCast nothing"))
 
@@ -621,11 +687,11 @@ extension InstallStepsTests {
         seen = try await hosted.press(seen.button("Limit, done"))
         #expect(journey.step == .limit)
         #expect(seen.chips.map(\.label) == [
-            "Welcome, done", "Place, done", "Limit, this step", "Name, done", "Keys, seen", "Google, to come", "Install, to come",
+            "Welcome, done", "Cloud, done", "Place, done", "Limit, this step", "Name, done", "Keys, seen", "Connect, to come", "Install, to come",
         ])
-        #expect(seen.chips.filter { !$0.isEnabled }.map(\.label) == ["Google, to come", "Install, to come"])
+        #expect(seen.chips.filter { !$0.isEnabled }.map(\.label) == ["Connect, to come", "Install, to come"])
         #expect(try seen.button("Limit, this step").isSelected && !seen.button("Keys, seen").isSelected)
-        seen = try await hosted.press(seen.button("Google, to come"))
+        seen = try await hosted.press(seen.button("Connect, to come"))
         #expect(journey.step == .limit)
         try await hosted.press(seen.button("Keys, seen"))
         #expect(journey.step == .keys)
@@ -666,7 +732,7 @@ extension InstallStepsTests {
         seen = try await one.press(seen.button("Go on with quiet-harbor"))
         seen = try await one.press(try #require(seen.buttons.first { $0.label == "Go on" }))
         #expect(one.journey.step == .google)
-        #expect(seen.chips.filter(\.isEnabled).map(\.label) == ["Welcome, done", "Google, this step"])
+        #expect(seen.chips.filter(\.isEnabled).map(\.label) == ["Welcome, done", "Connect, this step"])
         one.journey.back()
         #expect(one.journey.step == .welcome)
         #endif
@@ -789,7 +855,58 @@ extension InstallStepsTests {
     }
 
     @Test(
-        "Keys names the four choices that cannot be changed after it, each a way back to it; once the keys are made they are shown and take no press",
+        "the bar fits the narrowest window that has it: no step is squeezed, and Back and Next stand clear of the window's edges",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [InstallStep.welcome, .keys, .google]
+    )
+    func barFits(_ step: InstallStep) async throws {
+        #if os(macOS)
+        // Beside it a window of the same kind, with room to spare.
+        var widths: [[CGFloat]] = []
+        for width in [660.0, 1000] {
+            let hosted = try await InstallHosted(size: CGSize(width: width, height: 860))
+            let seen = try await hosted.skip(to: step)
+            let frames = seen.chips.map { HitTestTests.Tree.frame($0.element) }
+            try #require(frames.count == InstallStep.path.count)
+            widths.append(frames.map(\.width))
+            let window = hosted.tree.host.window.frame
+            let ends = try [seen.button("Back"), seen.button(try #require(hosted.journey.nextName))].map { HitTestTests.Tree.frame($0.element) }
+            #expect(ends[0].minX >= window.minX + 14 && ends[1].maxX <= window.maxX - 14, "\(ends) in \(window)")
+            #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.maxX <= $1.minX }, "\(frames)")
+        }
+        #expect(zip(widths[0], widths[1]).allSatisfy { abs($0 - $1) < 0.5 }, "\(widths)")
+        #endif
+    }
+
+    @Test(
+        "Cloud shows all three, each with where it stands; a press takes the one that is ready, and says of another that it is in development",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: ["1440x900", "393x852"]
+    )
+    func cloudCards(_ window: String) async throws {
+        #if os(macOS)
+        let hosted = try await InstallHosted(size: try InstallWalkTests.size(window)), (model, journey) = (hosted.model, hosted.journey)
+        var seen = try await hosted.press(hosted.seen().button("Start"))
+        try #require(journey.step == .cloud)
+        // Read as its owner's name and the service's, or, in a row, whole.
+        let cards = window == "393x852"
+            ? ["Google Cloud, Ready to use, about $77.42 a month", "Amazon Web Services, In development", "Microsoft Azure, In development"]
+            : ["Google, Cloud, Ready to use", "Amazon, Web Services, In development", "Microsoft, Azure, In development"]
+        #expect(seen.buttons.map(\.label).filter(cards.contains) == cards && seen.buttons.filter(\.isSelected).map(\.label) == ["Cloud, this step"])
+        #expect(try !seen.button("Next").isEnabled)
+        seen = try await hosted.press(seen.button(cards[1]))
+        #expect(seen.says("you cannot install it here yet") && model.flow.draft.cloud == nil && journey.isHelpOpen == (window == "393x852"))
+        #expect(try !seen.button("Next").isEnabled)
+        if journey.isHelpOpen { seen = try await hosted.press(seen.button("Close the explanation")) }
+        seen = try await hosted.press(seen.button(cards[0]))
+        #expect(try model.flow.draft.cloud == .google && seen.button(cards[0]).isSelected && seen.button("Next").isEnabled)
+        #expect(!seen.says("you cannot install it here yet"))
+        // What it costs there is beside it, or behind the (?).
+        if window == "393x852" { seen = try await hosted.press(seen.button("Explain this step")) }
+        #expect(try seen.says("Google bills you directly") && seen.button("Open billing in your browser").isEnabled)
+        #endif
+    }
+
+    @Test(
+        "Keys names the five choices that cannot be changed after it, each a way back to it; once the keys are made they are shown and take no press",
         .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac)
     )
     func keys() async throws {
@@ -798,20 +915,20 @@ extension InstallStepsTests {
         // The places as their list: the map has tests of its own.
         journey.listsPlaces = true
         var seen = try await hosted.skip(to: .keys)
-        #expect(seen.says("After this, these four cannot be changed."))
-        let facts = ["Place, Eemshaven", "Limit, $200 a month", "Name, quiet-harbor", "Project, a new one"]
+        #expect(seen.says("After this, these five cannot be changed."))
+        let facts = ["Cloud, Google Cloud", "Place, Eemshaven", "Limit, $200 a month", "Name, quiet-harbor", "Project, a new one"]
         #expect(seen.buttons.map(\.label).filter(facts.contains) == facts)
-        seen = try await hosted.press(seen.button(facts[0]))
+        seen = try await hosted.press(seen.button(facts[1]))
         #expect(journey.step == .place && model.flow.screen == .basics)
         #expect(try seen.button("Frankfurt, Germany").isEnabled)
 
         try await Sitting(hosted).reach(.google)
         let draft = journey.draft
         seen = try await hosted.after { journey.go(to: .keys) }
-        #expect(seen.says("Made for these four, which stay as they are.") && !seen.says("After this"))
-        seen = try await hosted.press(seen.button(facts[3]))
+        #expect(seen.says("Made for these five, which stay as they are.") && !seen.says("After this"))
+        seen = try await hosted.press(seen.button(facts[4]))
         let closed: [(step: InstallStep, choices: [String])] = [
-            (.name, ["A new project", "One I have"]), (.limit, ["$100", "$400"]), (.place, ["Frankfurt, Germany", "Dammam, Saudi Arabia"]),
+            (.name, ["A new project", "One I have"]), (.limit, ["$100", "$400"]), (.place, ["Frankfurt, Germany", "Dammam, Saudi Arabia"]), (.cloud, ["Google, Cloud", "Microsoft, Azure"]),
         ]
         for (step, choices) in closed {
             if step != .name { seen = try await hosted.after { journey.go(to: step) } }
@@ -847,7 +964,7 @@ extension InstallStepsTests {
             #expect(!journey.isHelpOpen && !seen.says("How it goes"))
         }
         seen = try await hosted.press(seen.button("Billing"))
-        #expect(try seen.says("you pay FarCast nothing") && seen.button("Open billing in your browser").isEnabled)
+        #expect(seen.says("you pay FarCast nothing"))
         let isTaken = try hosted.escape()
         seen = try hosted.seen()
         #expect(try isTaken && !journey.isHelpOpen && !seen.says("you pay FarCast nothing") && seen.button("Billing").isEnabled)
@@ -858,7 +975,7 @@ extension InstallStepsTests {
         seen = try await hosted.skip(to: .limit)
         #expect(!journey.isHelpOpen, "the help follows to the next step")
         #expect(seen.says("The cluster, about $37, storage and traffic are extra.") && !seen.says(CostWords.belowFloor))
-        #expect(seen.chips.map(\.label).prefix(4) == ["Welcome, done", "Place, done", "Limit, this step", "Name, to come"])
+        #expect(seen.chips.map(\.label).prefix(4) == ["Welcome, done", "Cloud, done", "Place, done", "Limit, this step"])
         seen = try await hosted.edit { $0.draft.cost = .other("50") }
         #expect(seen.says(CostWords.belowFloor), "the warning is behind the (?)")
         #endif
@@ -875,14 +992,14 @@ extension InstallStepsTests {
         let hosted = try await InstallHosted(size: try InstallWalkTests.size(window)), journey = hosted.journey
         var seen = try hosted.seen()
         let read = seen.all.map { $0.label.isEmpty ? $0.value : $0.label }
-        let tiles = read.indices.filter { at in ["A Google account", "Billing", "Your browser", "20 minutes"].contains { read[at].hasPrefix("\($0), ") } }
+        let tiles = read.indices.filter { at in ["A cloud account", "Billing", "Your browser", "20 minutes"].contains { read[at].hasPrefix("\($0), ") } }
         try #require(tiles.count == 4)
         // With its element for each tile, nothing else stands between them.
         for at in tiles[0]...tiles[3] where !tiles.contains(at) { #expect(!read[at].hasPrefix("How it goes") && !read[at].hasPrefix("Paste one text"), "\(read)") }
         let title = try #require(read.firstIndex(of: "Your own FarCast")), back = try #require(read.firstIndex(of: "Back"))
         #expect(title < tiles[0] && tiles[3] < back, "\(read)")
 
-        for step in [InstallStep.welcome, .limit, .name, .keys] {
+        for step in [InstallStep.welcome, .cloud, .limit, .name, .keys] {
             seen = try await hosted.skip(to: step)
             #expect(seen.all.filter { $0.role == NSAccessibility.Role.image.rawValue && !$0.label.isEmpty }.map(\.label) == [], "\(step)")
             #expect(seen.chips.filter(\.isSelected).map(\.label) == ["\(step.label), this step"])

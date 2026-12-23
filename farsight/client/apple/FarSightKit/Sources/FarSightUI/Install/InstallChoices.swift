@@ -9,6 +9,7 @@ struct InstallChoices: View {
     var body: some View {
         switch step {
         case .welcome: WelcomeChoices(journey: journey)
+        case .cloud: CloudChoices(journey: journey)
         case .place: PlaceChoices(journey: journey)
         case .limit: LimitChoices(journey: journey)
         case .name: NameChoices(journey: journey)

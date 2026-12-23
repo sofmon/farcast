@@ -53,7 +53,7 @@ public enum InstallFixtures {
     // MARK: - The setup
 
     /// A form filled in, for a screen shown on its own.
-    public static let inputs = InstallInputs(name: suggestedNames[0], project: .new, region: "europe-west4", costLimitCents: 20_000)
+    public static let inputs = InstallInputs(cloud: .google, name: suggestedNames[0], project: .new, region: "europe-west4", costLimitCents: 20_000)
 
     /// The setup for one install. `number` sets its IDs apart from another
     /// install's, which farcast does by drawing them at random.
@@ -172,7 +172,7 @@ public enum InstallFixtures {
     public static func cloudShellLines(_ setup: SetupDocument) -> [(title: String, text: String)] {
         let line = printed(setup.expect)
         let fields = line.split(separator: " ")
-        let another = InstallInputs(name: setup.name, project: .new, region: setup.region, costLimitCents: setup.costLimitCents)
+        let another = InstallInputs(cloud: .google, name: setup.name, project: .new, region: setup.region, costLimitCents: setup.costLimitCents)
         return [
             ("This install's line", line),
             ("The line, broken by the terminal", wrapped(line, into: 3)),

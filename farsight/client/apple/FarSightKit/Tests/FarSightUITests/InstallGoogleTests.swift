@@ -644,7 +644,8 @@ extension InstallGoogleTests {
         /// From the first step, by the bar's own button.
         func toGoogle() async throws {
             try await settle()
-            for _ in 0..<8 where model.flow.screen != .google {
+            for _ in 0..<9 where model.flow.screen != .google {
+                if journey.step == .cloud { model.edit { $0.draft.cloud = .google } }
                 if journey.step == .limit { model.edit { $0.draft.cost = .amount(InstallFixtures.inputs.costLimitCents) } }
                 journey.next()
                 try await settle()

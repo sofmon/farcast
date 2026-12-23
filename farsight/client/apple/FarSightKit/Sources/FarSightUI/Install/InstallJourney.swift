@@ -193,7 +193,7 @@ public final class InstallJourney {
         case .keys: isFixed
         case .removal: false
         case .name: isFixed || (step < reached && wants(step) == nil && flow.failure?.isOfTheName != true && flow.currentCheck?.isAccepted != false)
-        case .welcome, .place, .limit: isFixed || (step < reached && wants(step) == nil)
+        case .welcome, .cloud, .place, .limit: isFixed || (step < reached && wants(step) == nil)
         }
     }
 
@@ -201,6 +201,7 @@ public final class InstallJourney {
     private func wants(_ step: InstallStep) -> InstallDraft.Need? {
         guard let offer = flow.offer else { return nil }
         let mine: [InstallDraft.Need] = switch step {
+        case .cloud: [.cloud]
         case .place: [.region, .acknowledgement]
         case .limit: [.cost]
         case .name: [.name, .project]
@@ -243,7 +244,7 @@ public final class InstallJourney {
             case .welcome:
                 if flow.screen == .keys { model.send(.back) }
                 if flow.screen == .basics { model.send(.back) }
-            case .place, .limit, .name:
+            case .cloud, .place, .limit, .name:
                 if flow.screen == .keys { model.send(.back) }
                 if flow.screen == .before { model.send(.goAhead) }
                 guard flow.screen == .basics else { return }
@@ -285,7 +286,8 @@ public final class InstallJourney {
             guard flow.isFarcastConfirmed else { return model.send(.checkFarcast) }
             if let entry { return model.send(.goOn(entry.name)) }
             if flow.screen == .start { model.send(.startNew) }
-            go(to: .place)
+            go(to: .cloud)
+        case .cloud: go(to: .place)
         case .place: go(to: .limit)
         case .limit: go(to: .name)
         case .name: go(to: .keys)
@@ -298,10 +300,12 @@ public final class InstallJourney {
     var canGoOn: Bool {
         if trouble != nil { return step != .name || flow.offer == nil || flow.canGoAhead }
         if step < reached, isFixed { return true }
-        guard flow.running == nil || step == .welcome else { return false }
+        // The offer holds nobody up before the step that shows it.
+        guard flow.running == nil || step <= .cloud else { return false }
         let needs = flow.offer.map { flow.draft.needs(in: $0.catalogue) } ?? InstallDraft.Need.allCases
         return switch step {
-        case .welcome: !flow.isFarcastConfirmed ? flow.farcast != nil && flow.running == nil : flow.screen == .before ? flow.offer != nil || flow.running == nil : !held.isEmpty
+        case .welcome: !flow.isFarcastConfirmed ? flow.farcast != nil && flow.running == nil : flow.screen == .before || !held.isEmpty
+        case .cloud: flow.draft.cloud?.isReady == true
         case .place: !needs.contains(.region) && !needs.contains(.acknowledgement)
         case .limit: !needs.contains(.cost)
         case .name, .keys: flow.canGoAhead
@@ -317,7 +321,7 @@ public final class InstallJourney {
         if step < reached, isFixed { return "Next" }
         return switch step {
         case .welcome: !flow.isFarcastConfirmed ? "Check it" : entry?.action ?? "Start"
-        case .place, .limit, .name: "Next"
+        case .cloud, .place, .limit, .name: "Next"
         case .keys: "Make the keys"
         case .google: flow.failure?.kind == .setupMismatch ? nil : flow.screen == .checking && flow.failure != nil ? "Try again" : "Check it"
         case .install, .removal: nil
@@ -335,18 +339,20 @@ public final class InstallJourney {
             case .keys: return ("Making the keys on this \(InstallWords.device)…", true)
             case .google where flow.screen == .checking: return ("Asking Google…", true)
             case .install where state == .asking: return ("Asking Google what is there already…", true)
+            case .cloud: break
             default: return nil
             }
         }
         guard !canGoOn else { return nil }
         switch step {
         case .welcome: return flow.isFarcastConfirmed || flow.candidates.isEmpty ? nil : ("Pick a copy to go on", false)
+        case .cloud: return ("Pick a cloud to go on", false)
         case .place: return flow.draft.regionID.isEmpty ? ("Pick a place to go on", false) : ("Say that your billing qualifies, or pick another place", false)
         case .limit:
             if case .other(let typed) = flow.draft.cost, !typed.isEmpty { return ("Type dollars, such as 150 or 149.50", false) }
             return ("Pick a limit to go on", false)
         case .name:
-            for before in [InstallStep.place, .limit] where wants(before) != nil { return ("\(before.label) is not settled yet", false) }
+            for before in [InstallStep.cloud, .place, .limit] where wants(before) != nil { return ("\(before.label) is not settled yet", false) }
             // What is wrong with either is said beside it.
             return wants(.name) == nil ? nil : ("It needs a name and a project", false)
         case .google: return flow.screen == .google && flow.setup != nil ? ("It needs the line Cloud Shell prints", false) : nil
@@ -356,7 +362,7 @@ public final class InstallJourney {
 
     /// What came of a run while another step is looked at.
     private var news: String? {
-        if step != .google, flow.screen == .checking, flow.failure != nil { return "The check with Google stopped. Go to Google" }
+        if step != .google, flow.screen == .checking, flow.failure != nil { return "The check with Google stopped. Go to Connect" }
         guard step != .install else { return nil }
         if case .stopped = state { return "The install stopped. Go to Install" }
         if flow.screen == .cost, flow.note == .planChanged, flow.plan != nil { return "The plan changed, and nothing was done. Go to Install" }
@@ -369,6 +375,8 @@ public final class InstallJourney {
         flights += 1
         let mine = flights
         step = next
+        // What was only read about there is not what was chosen.
+        if next == .cloud { picked[.cloud] = nil }
         reached = max(reached, next)
         isHelpOpen = false
         reading = nil

@@ -72,7 +72,7 @@ struct InstallFixturesTests {
         let second = try #require(await runner.offered())
         #expect(first != second)
         // Every name, once round: the one an install took is passed over.
-        let inputs = InstallInputs(name: first, project: .new, region: "europe-west4", costLimitCents: 20_000)
+        let inputs = InstallInputs(cloud: .google, name: first, project: .new, region: "europe-west4", costLimitCents: 20_000)
         _ = await runner.run(.setup(inputs)) { _ in }
         var offered: Set<String> = []
         for _ in InstallFixtures.suggestedNames { offered.insert(try #require(await runner.offered())) }
@@ -349,7 +349,7 @@ struct InstallFixturesTests {
     func verdicts() async {
         let runner = InstallFixtureRunner(course: .unfinishedInstalls, pace: 0)
         func check(_ name: String, _ project: InstallProject = .new, _ region: String = "us-central1", _ cents: Int = 10_000) async -> InstallReply {
-            await runner.run(.check(InstallInputs(name: name, project: project, region: region, costLimitCents: cents))) { _ in }
+            await runner.run(.check(InstallInputs(cloud: .google, name: name, project: project, region: region, costLimitCents: cents))) { _ in }
         }
         let held = InstallFixtures.setup(number: 101).project
         #expect(await check("a-new-one") == .checked(InstallCheck()))
@@ -547,6 +547,7 @@ private struct Walk {
         await act(.startNew)
         await act(.goAhead)
         #expect(flow.screen == .basics)
+        flow.draft.cloud = .google
         flow.draft.cost = .amount(20_000)
         await act(.goAhead)
         #expect(flow.screen == .keys)

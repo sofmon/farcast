@@ -8,6 +8,7 @@ extension InstallJourney {
     func height(_ step: InstallStep) -> CGFloat {
         switch step {
         case .welcome: held.count > 1 ? InstallStep.tallest : held.isEmpty ? 400 : 300
+        case .cloud: 400
         case .google: 500
         case .install: isReady ? 420 : InstallStep.tallest
         case .keys: 400
@@ -21,6 +22,7 @@ extension InstallJourney {
     func title(_ step: InstallStep) -> String {
         switch step {
         case .welcome: !flow.isFarcastConfirmed ? "Where is farcast?" : held.isEmpty ? "Your own FarCast" : "Welcome back"
+        case .cloud: "Choose your cloud"
         case .place: "Where should it run?"
         case .limit: "Set a limit"
         case .name: "Give it a name"
@@ -44,8 +46,9 @@ extension InstallJourney {
         case .welcome:
             if !flow.isFarcastConfirmed { return "FarCast works through it. Pick the copy on this \(InstallWords.device)." }
             if held.count > 1 { return "This \(InstallWords.device) holds these already." }
-            guard let held = held.first else { return "A private cloud, in your own Google account." }
+            guard let held = held.first else { return "A private cloud, on the provider you choose." }
             return "\(Display.name(held.name)) is \(held.group == .ready ? "ready" : held.group == .stuck ? "here, and needs a look" : "not finished")."
+        case .cloud: return "FarCast belongs to none of them."
         case .place: return "Near you is quickest."
         case .limit:
             let cluster = offer?.floor.lines.first { !$0.metered }
@@ -74,6 +77,7 @@ extension InstallJourney {
         let pick = picked[step]
         var help = switch step {
         case .welcome: welcomeHelp(pick)
+        case .cloud: cloudHelp(pick)
         case .place: placeHelp
         case .limit: limitHelp
         case .name: nameHelp(pick)
@@ -110,21 +114,20 @@ extension InstallJourney {
         }
         switch pick {
         case "account":
-            return InstallHelp(symbol: "person.crop.circle", title: "A Google account", text: ["The one that should own this and pay for it. Most personal accounts can make a project in Google Cloud."])
+            return InstallHelp(symbol: "person.crop.circle", title: "A cloud account", text: ["Your own, at a cloud provider. It owns your FarCast and pays for it.", "The next step shows which providers you can use."])
         case "billing":
             return InstallHelp(
                 symbol: "creditcard", title: "Billing",
-                text: ["Google bills you directly, and you pay FarCast nothing.", "Look whether your account has billing set up, and add it there if not."],
-                address: .billing
+                text: ["Your provider bills you directly, and you pay FarCast nothing.", "The next step says about how much."]
             )
         case "browser":
-            return InstallHelp(symbol: "safari", title: "Your browser", text: ["You paste one text into a Google page, and bring one line back. FarCast never signs in as you."])
+            return InstallHelp(symbol: "safari", title: "Your browser", text: ["You paste one text into a page of your provider's, and bring one line back. FarCast never signs in as you."])
         case "time":
             return InstallHelp(symbol: "clock", title: "About 20 minutes", text: ["Once its keys are made you can stop, and go on another day. While it installs, keep FarCast open."])
         default:
             return InstallHelp(
                 symbol: "signpost.right", title: "How it goes",
-                text: ["Choose where it runs, and set a limit.", "Paste one text into a Google page.", "Say yes, once, and FarCast installs itself."]
+                text: ["Choose a cloud and a place, and set a limit.", "Paste one text into your provider's page.", "Say yes, once, and FarCast installs itself."]
             )
         }
     }
@@ -146,6 +149,34 @@ extension InstallJourney {
             ],
             notice: flow.candidates.isEmpty ? (.warning, "FarCast found no farcast in the places it looks.") : nil
         )
+    }
+
+    private func cloudHelp(_ pick: String?) -> InstallHelp {
+        switch pick.flatMap(CloudProvider.init) ?? draft.cloud {
+        case .google:
+            let price = offer.map { "FarCast costs \(CostWords.about($0.floor.totalCents)) there. " } ?? ""
+            return InstallHelp(
+                symbol: "checkmark.seal", title: CloudProvider.google.name,
+                text: [
+                    "\(price)Google bills you directly, and you pay FarCast nothing.",
+                    "You need a Google account with billing set up. Most personal accounts will do.",
+                ],
+                address: .billing
+            )
+        case .some(let cloud):
+            return InstallHelp(
+                symbol: "hammer", title: cloud.name,
+                text: ["FarCast is being made to run here too, but you cannot install it here yet.", "Today it runs on \(CloudProvider.google.name)."]
+            )
+        case nil:
+            return InstallHelp(
+                symbol: "cloud", title: "Any cloud, still yours",
+                text: [
+                    "FarCast is a system of its own, and not a part of any cloud. It runs in your own account at the provider you choose.",
+                    "It keeps what you store encrypted, so whichever you choose cannot read it.",
+                ]
+            )
+        }
     }
 
     private var placeHelp: InstallHelp {

@@ -51,7 +51,7 @@ struct InstallBar: View {
                     .padding(.horizontal, 8)
                     .hudGlass()
             } else {
-                HStack(spacing: 6) { ForEach(InstallStep.path) { chip($0) } }
+                HStack(spacing: size == .wide ? 6 : 4) { ForEach(InstallStep.path) { chip($0) } }
             }
             Group {
                 if let name = journey.nextName {
@@ -118,7 +118,7 @@ struct InstallBar: View {
             .font(.callout.weight(isHere ? .semibold : .regular))
             .foregroundStyle(palette.text.opacity(can ? 1 : 0.66))
             .frame(minWidth: 18, minHeight: 18)
-            .padding(.horizontal, 11)
+            .padding(.horizontal, size == .wide ? 11 : 7)
             .padding(.vertical, 7)
             .hudGlassTarget()
         }
