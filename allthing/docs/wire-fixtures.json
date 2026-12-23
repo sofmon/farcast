@@ -1,0 +1,2184 @@
+{
+  "version": 1,
+  "exchanges": [
+    {
+      "name": "chat-answered",
+      "why": "A call that says nothing about privacy sends the word private.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: state\ndata: {}\n\nevent: delta\ndata: {\"content\":\"Overdue \"}\n\nevent: state\ndata: {}\n\nevent: delta\ndata: {\"content\":\"invoice\"}\n\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "casual",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-answered-deeper",
+      "why": "Casual work may be answered at a deeper depth, and the answer says so.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Answer in one word."
+          },
+          {
+            "role": "user",
+            "content": "Is 7 prime?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes"
+          },
+          {
+            "role": "user",
+            "content": "And 9? <&> é"
+          }
+        ],
+        "privacy": "private"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "Answer in one word."
+            },
+            {
+              "role": "user",
+              "content": "Is 7 prime?"
+            },
+            {
+              "role": "assistant",
+              "content": "Yes"
+            },
+            {
+              "role": "user",
+              "content": "And 9? <&> é"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"No\"}\n\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"focused\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "No",
+          "served": "private",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-external",
+      "why": "A permitted request that left the instance.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ],
+        "privacy": "external"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "external",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Bill\"}\n\nevent: done\ndata: {\"served\":\"external\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "Bill",
+          "served": "external",
+          "depth": "casual",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-external-answered-inside",
+      "why": "The permission to leave is not a wish to.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ],
+        "privacy": "external"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "external",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Bill\"}\n\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "Bill",
+          "served": "private",
+          "depth": "casual",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-unknown-events",
+      "why": "Comments, unknown events and CR LF line ends are not faults.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": ": a comment\n\nevent: news\ndata: {\"any\":\"thing\"}\n\nevent: delta\r\ndata: {\"content\":\"Bill\"}\r\n\r\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "Bill",
+          "served": "private",
+          "depth": "casual",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-from-a-newer-gateway",
+      "why": "Fields and a depth that this contract does not have yet do not spoil an answer.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue invoice\",\"index\":0}\n\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"profound\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3,\"cached_tokens\":7},\"window\":\"w1\"}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "profound",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-empty-answer",
+      "why": "A model may say nothing. The answer is still complete.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: done\ndata: {\"served\":\"private\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "answer": {
+          "content": "",
+          "served": "private",
+          "depth": "casual",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-starting",
+      "why": "A window is starting. The time is an estimate.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "starting",
+          "Retry-After": "240"
+        },
+        "body": {
+          "code": "starting",
+          "message": "a model is starting"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIStarting",
+        "retry_after": 240
+      }
+    },
+    {
+      "name": "chat-asleep",
+      "why": "Nothing is up, and this application has work scheduled.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "asleep",
+          "Retry-After": "19800"
+        },
+        "body": {
+          "code": "asleep",
+          "message": "no model of this depth is up"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIAsleep",
+        "retry_after": 19800
+      }
+    },
+    {
+      "name": "chat-asleep-no-window",
+      "why": "Nothing is up, and this application has no window of its own.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "asleep"
+        },
+        "body": {
+          "code": "asleep",
+          "message": "no model of this depth is up"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIAsleep"
+      }
+    },
+    {
+      "name": "chat-held",
+      "why": "A hold prevents a window.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "held"
+        },
+        "body": {
+          "code": "held",
+          "message": "models are held down on this instance"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIHeld"
+      }
+    },
+    {
+      "name": "chat-refused",
+      "why": "No model serves this depth.",
+      "call": {
+        "op": "chat",
+        "depth": "deep",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "deep",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "refused"
+        },
+        "body": {
+          "code": "refused",
+          "message": "nothing on this instance may answer this request"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIRefused"
+      }
+    },
+    {
+      "name": "chat-too-large",
+      "why": "Longer than any model that may answer it can take.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "too-large"
+        },
+        "body": {
+          "code": "too-large",
+          "message": "the request is longer than the model can take"
+        }
+      },
+      "outcome": {
+        "error": "ErrTooLarge"
+      }
+    },
+    {
+      "name": "chat-permission",
+      "why": "The certificate is not one that may ask.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "permission"
+        },
+        "body": {
+          "code": "permission",
+          "message": "this caller may not ask"
+        }
+      },
+      "outcome": {
+        "error": "ErrPermission"
+      }
+    },
+    {
+      "name": "chat-no-depth",
+      "why": "Forgetting the depth is refused, not answered by the lightest model.",
+      "call": {
+        "op": "chat",
+        "depth": "",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "bad-request"
+        },
+        "body": {
+          "code": "bad-request",
+          "message": "no depth is stated"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIBadRequest"
+      }
+    },
+    {
+      "name": "chat-unknown-privacy",
+      "why": "A word that is nearly the permission is not the permission.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ],
+        "privacy": "External"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "External",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "bad-request"
+        },
+        "body": {
+          "code": "bad-request",
+          "message": "privacy must be private or external"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIBadRequest"
+      }
+    },
+    {
+      "name": "chat-wrong-turns",
+      "why": "The last message must be the user's.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Answer in one word."
+          },
+          {
+            "role": "user",
+            "content": "Is 7 prime?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes"
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "Answer in one word."
+            },
+            {
+              "role": "user",
+              "content": "Is 7 prime?"
+            },
+            {
+              "role": "assistant",
+              "content": "Yes"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "bad-request"
+        },
+        "body": {
+          "code": "bad-request",
+          "message": "the last message must be the user's"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIBadRequest"
+      }
+    },
+    {
+      "name": "chat-upstream",
+      "why": "The model broke off. The code is not one an application has a word for.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Over\"}\n\nevent: error\ndata: {\"code\":\"upstream\",\"message\":\"the model stopped answering\"}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-held-midway",
+      "why": "The cost limit was reached during the answer. The code of an error event counts as much as that of a refusal.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Over\"}\n\nevent: error\ndata: {\"code\":\"held\",\"message\":\"the cost limit was reached\"}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIHeld"
+      }
+    },
+    {
+      "name": "chat-cut-short",
+      "why": "An answer cut off by a length limit is an error, and never a shorter answer.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue \"}\n\nevent: error\ndata: {\"code\":\"too-large\",\"message\":\"the answer is longer than the model can give\"}\n\n"
+      },
+      "outcome": {
+        "error": "ErrTooLarge"
+      }
+    },
+    {
+      "name": "chat-stopped",
+      "why": "A model that stops by itself, or a provider's filter, does not finish an answer either.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue \"}\n\nevent: error\ndata: {\"code\":\"failed\",\"message\":\"the model stopped before the end\"}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIFailed"
+      }
+    },
+    {
+      "name": "chat-broken-off",
+      "why": "A stream that ends without done is not a short answer.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue\"}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-half-a-done",
+      "why": "Nor is one whose last event was cut.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue\"}\n\nevent: done\ndata: {\"served\":\"private\""
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-damaged-piece",
+      "why": "A piece that cannot be read is not left out of the answer: the answer fails.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"do \"}\n\nevent: delta\ndata: {\"content\":\"not \n\nevent: delta\ndata: {\"content\":\"pay\"}\n\nevent: done\ndata: {\"served\":\"private\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-origin-missing",
+      "why": "An answer must say where it came from.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue\"}\n\nevent: done\ndata: {\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-external-origin-missing",
+      "why": "A permitted request too must be told where its content went.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ],
+        "privacy": "external"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "external",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Over\"}\n\nevent: done\ndata: {\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-depth-missing",
+      "why": "An answer must say which depth gave it.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Over\"}\n\nevent: done\ndata: {\"served\":\"private\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-private-served-outside",
+      "why": "A gateway never does this. If one did, it must not look normal.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/event-stream"
+        },
+        "stream": "event: delta\ndata: {\"content\":\"Overdue\"}\n\nevent: done\ndata: {\"served\":\"external\",\"depth\":\"casual\",\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\n"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-unknown-code",
+      "why": "A code from a newer gateway.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "on-holiday"
+        },
+        "body": {
+          "code": "on-holiday",
+          "message": "a word nobody knows yet"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "chat-no-code",
+      "why": "Something other than the gateway answered.",
+      "call": {
+        "op": "chat",
+        "depth": "casual",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat",
+        "headers": {
+          "X-Farcast-Privacy": "private",
+          "X-Farcast-Depth": "casual",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "stream": "no healthy upstream"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "submit-accepted",
+      "why": "The work is stored before this is sent.",
+      "call": {
+        "op": "submit",
+        "task": "triage",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/triage/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "w_4Tq9-Zk"
+        }
+      },
+      "outcome": {
+        "id": "w_4Tq9-Zk"
+      }
+    },
+    {
+      "name": "submit-longest-names",
+      "why": "A task name may have 63 characters and an id 64.",
+      "call": {
+        "op": "submit",
+        "task": "ta1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-zz",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/ta1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-a1-zz/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "w_aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-_9"
+        }
+      },
+      "outcome": {
+        "id": "w_aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-aZ9-_9"
+      }
+    },
+    {
+      "name": "submit-undeclared",
+      "why": "The manifest declares no such task.",
+      "call": {
+        "op": "submit",
+        "task": "cleanup",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/cleanup/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "undeclared"
+        },
+        "body": {
+          "code": "undeclared",
+          "message": "no such task is declared"
+        }
+      },
+      "outcome": {
+        "error": "ErrPermission"
+      }
+    },
+    {
+      "name": "submit-sealed",
+      "why": "Nothing was accepted.",
+      "call": {
+        "op": "submit",
+        "task": "triage",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/triage/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "sealed"
+        },
+        "body": {
+          "code": "sealed",
+          "message": "storage is sealed"
+        }
+      },
+      "outcome": {
+        "error": "ErrStorageSealed"
+      }
+    },
+    {
+      "name": "submit-too-large",
+      "why": "More than the task may use in one slot.",
+      "call": {
+        "op": "submit",
+        "task": "triage",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Sort this: invoice 42 is overdue."
+          }
+        ]
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/tasks/triage/work",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Sort this: invoice 42 is overdue."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "too-large"
+        },
+        "body": {
+          "code": "too-large",
+          "message": "this is more than the task may use in one slot"
+        }
+      },
+      "outcome": {
+        "error": "ErrTooLarge"
+      }
+    },
+    {
+      "name": "result-answered",
+      "why": "The same answer is given again for an hour.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      },
+      "outcome": {
+        "answer": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      }
+    },
+    {
+      "name": "result-answered-outside",
+      "why": "The task's content went to a public model, and the answer says so.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "content": "Overdue invoice",
+          "served": "external",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      },
+      "outcome": {
+        "answer": {
+          "content": "Overdue invoice",
+          "served": "external",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      }
+    },
+    {
+      "name": "result-origin-missing",
+      "why": "A collected answer too must say where its content went.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "content": "Overdue invoice",
+          "depth": "focused",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "result-depth-missing",
+      "why": "And which depth gave it.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "result-from-a-newer-gateway",
+      "why": "The same for a result.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "profound",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z",
+          "window": "w1"
+        }
+      },
+      "outcome": {
+        "answer": {
+          "content": "Overdue invoice",
+          "served": "private",
+          "depth": "profound",
+          "usage": {
+            "input_tokens": 21,
+            "output_tokens": 3
+          },
+          "answered_at": "2026-12-22T07:04:09Z"
+        }
+      }
+    },
+    {
+      "name": "result-pending",
+      "why": "The status is in the 200s, and it is still not a result.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "pending",
+          "Retry-After": "3600"
+        },
+        "body": {
+          "code": "pending",
+          "message": "the work has not been answered yet"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIPending",
+        "retry_after": 3600
+      }
+    },
+    {
+      "name": "result-code-beats-status",
+      "why": "A code is there, so this is not a result, whatever the status says.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "pending"
+        },
+        "body": {
+          "code": "pending",
+          "message": "the work has not been answered yet"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIPending"
+      }
+    },
+    {
+      "name": "result-failed",
+      "why": "Final for this work.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 502,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "failed"
+        },
+        "body": {
+          "code": "failed",
+          "message": "the work was tried three times without an answer"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIFailed"
+      }
+    },
+    {
+      "name": "result-too-large",
+      "why": "Its answer did not fit what the task may use in one slot.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "too-large"
+        },
+        "body": {
+          "code": "too-large",
+          "message": "the answer needs more than the task may use in one slot"
+        }
+      },
+      "outcome": {
+        "error": "ErrTooLarge"
+      }
+    },
+    {
+      "name": "result-gone",
+      "why": "Cancelled, expired, or another application's: the answer does not say which.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 410,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "gone"
+        },
+        "body": {
+          "code": "gone",
+          "message": "no such work"
+        }
+      },
+      "outcome": {
+        "error": "ErrAIGone"
+      }
+    },
+    {
+      "name": "result-sealed",
+      "why": "The answer may be there. Nobody can read it now.",
+      "call": {
+        "op": "result",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "sealed"
+        },
+        "body": {
+          "code": "sealed",
+          "message": "storage is sealed"
+        }
+      },
+      "outcome": {
+        "error": "ErrStorageSealed"
+      }
+    },
+    {
+      "name": "cancel-done",
+      "why": "Also when there was nothing left to cancel.",
+      "call": {
+        "op": "cancel",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 204,
+        "headers": {}
+      },
+      "outcome": {}
+    },
+    {
+      "name": "cancel-sealed",
+      "why": "Nothing was cancelled.",
+      "call": {
+        "op": "cancel",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "sealed"
+        },
+        "body": {
+          "code": "sealed",
+          "message": "storage is sealed"
+        }
+      },
+      "outcome": {
+        "error": "ErrStorageSealed"
+      }
+    },
+    {
+      "name": "cancel-no-code",
+      "why": "Something other than the gateway answered. The work may still run.",
+      "call": {
+        "op": "cancel",
+        "id": "w_4Tq9-Zk"
+      },
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/work/w_4Tq9-Zk",
+        "headers": {}
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "stream": "no healthy upstream"
+      },
+      "outcome": {
+        "error": "ErrAIUnavailable"
+      }
+    },
+    {
+      "name": "status",
+      "why": "What a private chat of each depth would get, and whether this application's external one may leave.",
+      "call": {
+        "op": "status"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/status",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "depths": {
+            "casual": {
+              "private": "ready",
+              "external": true
+            },
+            "focused": {
+              "private": "held",
+              "hold": "cost",
+              "external": true
+            },
+            "deep": {
+              "private": "absent",
+              "external": false
+            }
+          }
+        }
+      },
+      "outcome": {
+        "status": {
+          "casual": {
+            "private": "ready",
+            "external": true
+          },
+          "focused": {
+            "private": "held",
+            "hold": "cost",
+            "external": true
+          },
+          "deep": {
+            "private": "absent",
+            "external": false
+          }
+        }
+      }
+    },
+    {
+      "name": "status-idle",
+      "why": "The usual state: nothing is up, or something is on its way.",
+      "call": {
+        "op": "status"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/status",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "depths": {
+            "casual": {
+              "private": "starting",
+              "external": false
+            },
+            "focused": {
+              "private": "starting",
+              "external": false
+            },
+            "deep": {
+              "private": "asleep",
+              "external": false
+            }
+          }
+        }
+      },
+      "outcome": {
+        "status": {
+          "casual": {
+            "private": "starting",
+            "external": false
+          },
+          "focused": {
+            "private": "starting",
+            "external": false
+          },
+          "deep": {
+            "private": "asleep",
+            "external": false
+          }
+        }
+      }
+    },
+    {
+      "name": "status-from-a-newer-gateway",
+      "why": "A depth, a word and a field that this contract does not have yet. An unknown word never means ready.",
+      "call": {
+        "op": "status"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/status",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "depths": {
+            "casual": {
+              "private": "warming",
+              "external": true,
+              "queue": 2
+            },
+            "profound": {
+              "private": "ready",
+              "external": false
+            }
+          },
+          "time": "2026-12-22T07:04:09Z"
+        }
+      },
+      "outcome": {
+        "status": {
+          "casual": {
+            "private": "unknown",
+            "external": true
+          },
+          "profound": {
+            "private": "ready",
+            "external": false
+          }
+        }
+      }
+    },
+    {
+      "name": "status-unsupported",
+      "why": "A gateway older than a call says so. It is the only answer that means \"this instance never will\".",
+      "call": {
+        "op": "status"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/status",
+        "headers": {}
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Farcast-Code": "unsupported"
+        },
+        "body": {
+          "code": "unsupported",
+          "message": "this gateway has no such call"
+        }
+      },
+      "outcome": {
+        "error": "ErrNotImplemented"
+      }
+    }
+  ]
+}

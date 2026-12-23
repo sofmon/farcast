@@ -74,6 +74,14 @@ data:
   FARCAST_STORAGE_CLIENT_CERT: "{{.ClientCertB64}}"
   FARCAST_STORAGE_CLIENT_KEY: "{{.ClientKeyB64}}"
 {{- end}}
+{{- if .HasAI}}
+  # This application's identity at AllThing: a leaf of the same kind, and the
+  # key that proves it. AllThing takes the application's name from it, so whose
+  # work this is, and whether it may leave the instance, is never something
+  # the application says about itself (ADR 0025 decision 10).
+  FARCAST_AI_CLIENT_CERT: "{{.AICertB64}}"
+  FARCAST_AI_CLIENT_KEY: "{{.AIKeyB64}}"
+{{- end}}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -121,6 +129,16 @@ data:
   # every TLS handshake, and guarding it more than this would imply otherwise.
   FARCAST_STORAGE_CA: |
 {{$.StorageCA}}
+{{- end}}
+{{- if .HasAI}}
+  # AllThing, for the applications that are given AI. One address: the
+  # application asks about AllThing's condition in the same place, where
+  # AllThing knows who is asking.
+  FARCAST_AI_ENDPOINT: https://{{$.AIService}}.{{$.SystemNamespace}}.svc.cluster.local:{{$.AIPort}}
+  # The name AllThing's certificate must carry, which is not the address.
+  FARCAST_AI_SERVER_NAME: {{$.AIServerName}}
+  FARCAST_AI_CA: |
+{{$.AICA}}
 {{- end}}
   # Where this application's secrets live, fully qualified. The SDK never
   # derives it: a prefix guessed one segment away addresses somebody else's
@@ -203,6 +221,21 @@ spec:
           port: {{$.StoragePort}}
         - protocol: TCP
           port: {{$.StorageStatusPort}}
+{{- end}}
+{{- if .HasAI}}
+    # AllThing's data port, and not its other two: one is the kubelet's and
+    # one the operator's. The model itself is behind AllThing, and no
+    # application has a route to it.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{$.SystemNamespace}}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{$.AIService}}
+      ports:
+        - protocol: TCP
+          port: {{$.AIPort}}
 {{- end}}
 ---
 apiVersion: apps/v1

@@ -55,6 +55,13 @@ const (
 	StorageStatusService = "datasphered-status"
 	StorageStatusPort    = 8444
 
+	// AIService and AIPort are AllThing's data path. It is one port: an
+	// application asks for its answers and for AllThing's condition in the
+	// same place, where AllThing knows who is asking. AIService is the
+	// gateway's pod label too, which the egress NetworkPolicy selects on.
+	AIService = "allthing"
+	AIPort    = 8443
+
 	// NodeLocalDNS is the link-local address GKE's NodeLocal DNSCache listens
 	// on, and applications must be allowed to reach it or they resolve
 	// nothing at all.
@@ -128,6 +135,21 @@ type Config struct {
 	// FARCAST_STORAGE_SERVER_NAME).
 	StorageServerName string
 
+	// AI maps the name of each app that is given AI to its identity there.
+	//
+	// Unlike Storage it may name some apps and not others: an app that is not
+	// here gets no address, no certificate and no route to AllThing, and its
+	// SDK reports the capability as absent. A name the manifest does not have
+	// is refused, because it is an app that was meant to have AI and would
+	// not.
+	AI map[string]AppAI
+
+	// AICAPEM and AIServerName are to AllThing what StorageCAPEM and
+	// StorageServerName are to the keyholder. Both are required when AI names
+	// an app.
+	AICAPEM      []byte
+	AIServerName string
+
 	// Credentials maps each app's name to its egress credential (ADR 0013).
 	//
 	// Every app in the manifest must have one. A translation that left one out
@@ -160,6 +182,17 @@ type AppStorage struct {
 	// SecretsPrefix is this application's secrets subtree, fully qualified
 	// and ending in "/".
 	SecretsPrefix string
+}
+
+// AppAI is one application's identity at AllThing: the client leaf that names
+// it farcast://<instance>/app/<namespace>/<name>, and its key. AllThing takes
+// the application's name from the leaf and from nowhere else (ADR 0025
+// decision 10).
+//
+// It is the same kind of leaf as AppStorage's, and may be the same one.
+type AppAI struct {
+	CertPEM []byte
+	KeyPEM  []byte
 }
 
 func (c *Config) withDefaults() {
@@ -199,6 +232,13 @@ func Render(c Config) ([]byte, error) {
 		return nil, fmt.Errorf("translate: refusing to deploy into the managed namespace %q (ADR 0003)", c.Namespace)
 	}
 
+	if len(c.AI) > 0 && (len(c.AICAPEM) == 0 || c.AIServerName == "") {
+		// Rendering the rest would deploy applications that report AI as
+		// broken, one by one, for a fault that is here.
+		return nil, fmt.Errorf("translate: AI is wired without the instance CA or without AllThing's name; " +
+			"no application could verify the gateway it asks")
+	}
+
 	data := templateData{
 		Namespace:            c.Namespace,
 		Deployment:           c.Manifest.Name,
@@ -211,6 +251,10 @@ func Render(c Config) ([]byte, error) {
 		StoragePort:          StoragePort,
 		StorageStatusService: StorageStatusService,
 		StorageStatusPort:    StorageStatusPort,
+		AIService:            AIService,
+		AIPort:               AIPort,
+		AIServerName:         c.AIServerName,
+		AICA:                 indentPEM(c.AICAPEM),
 
 		StorageServerName: c.StorageServerName,
 		StorageCA:         indentPEM(c.StorageCAPEM),
@@ -264,7 +308,21 @@ func Render(c Config) ([]byte, error) {
 			entry.Scope = st.Scope
 			entry.SecretsPrefix = st.SecretsPrefix
 		}
+		if ai, ok := c.AI[app.Name]; ok {
+			if len(ai.CertPEM) == 0 || len(ai.KeyPEM) == 0 {
+				return nil, fmt.Errorf("translate: no AI identity for app %q; AllThing admits only callers it can "+
+					"identify, so it would get no answer at all", app.Name)
+			}
+			entry.HasAI = true
+			entry.AICertB64 = secretValue(blockScalarText(ai.CertPEM))
+			entry.AIKeyB64 = secretValue(blockScalarText(ai.KeyPEM))
+		}
 		data.Apps = append(data.Apps, entry)
+	}
+	for app := range c.AI {
+		if !seen[app] {
+			return nil, fmt.Errorf("translate: AI is wired for app %q, which the manifest does not have", app)
+		}
 	}
 
 	var buf bytes.Buffer
@@ -354,6 +412,11 @@ type appData struct {
 	// Scope and SecretsPrefix are this application's own key space.
 	Scope         string
 	SecretsPrefix string
+	// HasAI is whether this app is given AI, and AICertB64 and AIKeyB64 the
+	// base64 of its identity there, laid out like the storage pair.
+	HasAI     bool
+	AICertB64 string
+	AIKeyB64  string
 }
 
 type templateData struct {
@@ -373,6 +436,10 @@ type templateData struct {
 	FatLineEgressPort    int
 	StoragePort          int
 	StorageStatusPort    int
+	AIService            string
+	AIServerName         string
+	AICA                 string
+	AIPort               int
 	RequestCPUMilli      int
 	RequestMemMiB        int
 	Port                 int

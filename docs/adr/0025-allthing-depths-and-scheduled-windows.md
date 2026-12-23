@@ -1,6 +1,6 @@
 # ADR 0025 — AllThing: Three Depths of Intelligence, and GPUs That Run on a Schedule
 
-**Status:** Accepted (2026-12-22) by the operator, with the names casual, focused and deep, and with decision 3's recommendation to leave deep without a model at first. Proposed the same day. [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, was accepted with it. Nothing below is built, and AllThing has no code yet: its `main` is empty. What *Left open* lists is still open. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
+**Status:** Accepted (2026-12-22) by the operator, with the names casual, focused and deep, and with decision 3's recommendation to leave deep without a model at first. Proposed the same day. [ADR 0012](0012-allthing-private-inference-first.md), which this ADR changes, was accepted with it. Of the phases below, 6.0 is built (2026-12-22, offline); see [*As built*](#as-built). No gateway exists: AllThing's `main` is empty. What *Left open* lists is still open. Every price is a published rate read on 2026-12-22, and every start-up time is somebody else's measurement or an assumption. Nothing here was measured on a FarCast instance.
 
 **Date:** 2026-12-22
 
@@ -315,6 +315,21 @@ These replace ADR 0012's. The kernel half comes first, because it is what makes 
 | **Later** | A deep model. OpenAI and Anthropic as public models. A second cloud's mapping | |
 
 **6.0 and 6.1 need nothing from FarSight** and work mostly in other folders (`allthing/`, `sdk/go`, `technocore/`, `datasphere/`, `fatline/identity`), so they can be built while the install wizard is. They meet in `farsight/cli/internal/cli`, `PLAN.md` and `AGENTS.md`. The chat tile still waits for FarSight's server.
+
+### As built
+
+**6.0, 2026-12-22, offline.** The normative text is [`allthing/docs/wire.md`](../../allthing/docs/wire.md), and it is frozen. Where it settles what this ADR and ADR 0012 left open, or says it differently:
+
+- **An application is known by its certificate alone.** No header states a name. It needs `FARCAST_AI_CLIENT_CERT` and `FARCAST_AI_CLIENT_KEY`, which `farcast run` is to issue from 6.3.
+- **It asks for the state on the same authenticated port,** because the answer is its own: whether a public model may answer *it*. The state is given for each depth, in the words a private `Chat` would get.
+- **`POST /v1/chat` always answers with a stream.** `Chat` in the SDK reads it to its end.
+- **Two more answers have their own error:** `failed`, for what was tried and will have no answer, and `bad-request`. Both would otherwise read as "ask again later". A call that an older gateway does not have is `unsupported`, which the SDK reports as not implemented.
+- **`Submit` takes a struct,** so that work can gain a field later. Every answer also says which depth gave it.
+- **`Served` says where the content went, not who wrote the answer.** By decision 11 a public model may be tried first. If it fails and a private one answers, the content has left all the same, and the answer says `external`.
+- **An answer that a limit or a filter cut off is an error,** `too-large` or `failed`, and never a short answer.
+- **Work is accepted whenever storage is unsealed,** also while models are held, and it does not expire while it waits. If its task is removed it fails.
+- **The gateway refuses a FarCast header or a field it does not know.** So an application that says `private` beside work for an external task hears about it.
+- **The client waits a few seconds for the gateway to accept the headers before it sends the prompt.** Normally one that is refused for its privacy, its depth or a sleeping model is not sent.
 
 ### Left open
 

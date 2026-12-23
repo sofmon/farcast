@@ -6,7 +6,7 @@ The Go SDK is the library an application imports to talk to the FarCast environm
 
 This document is the specification for the Go SDK. It describes the full capability surface, the way each capability reaches its backing module, and — in detail — the logging capability that is implemented first.
 
-> **Status.** [`PLAN.md`](../../PLAN.md) phases **0.2** (core interfaces) and **0.3** (logging implementation) are done: the package, interface types, capability accessors, context helpers, and error sentinels are in place, and logging is a working structured logger (`go test -race`, `go vet`, and `golangci-lint` all clean). **Storage is wired** as of phase 3.2: `farcast.Storage()` talks to the instance's DataSphere keyholder, with `ErrStorageSealed` as a first-class application state. **Config and Secrets are wired** as of phase 5.3: `farcast.Config()` reads the process environment (refusing the platform's own namespace), and `farcast.Secrets()` reads operator-provisioned secrets that are encrypted at rest in DataSphere and never placed in a Kubernetes Secret — read [Secrets](#secrets--farcastsecrets) for what that boundary is: since [ADR 0018](../../docs/adr/0018-thin-device-storage.md) it is the **application**, where [ADR 0017](../../docs/adr/0017-application-secrets.md) recorded the instance. `Net()` and `AI()` return stubs until they are wired to their modules; see the [roadmap](#roadmap).
+> **Status.** [`PLAN.md`](../../PLAN.md) phases **0.2** (core interfaces) and **0.3** (logging implementation) are done: the package, interface types, capability accessors, context helpers, and error sentinels are in place, and logging is a working structured logger (`go test -race`, `go vet`, and `golangci-lint` all clean). **Storage is wired** as of phase 3.2: `farcast.Storage()` talks to the instance's DataSphere keyholder, with `ErrStorageSealed` as a first-class application state. **Config and Secrets are wired** as of phase 5.3: `farcast.Config()` reads the process environment (refusing the platform's own namespace), and `farcast.Secrets()` reads operator-provisioned secrets that are encrypted at rest in DataSphere and never placed in a Kubernetes Secret — read [Secrets](#secrets--farcastsecrets) for what that boundary is: since [ADR 0018](../../docs/adr/0018-thin-device-storage.md) it is the **application**, where [ADR 0017](../../docs/adr/0017-application-secrets.md) recorded the instance. **AI has its contract and its client** as of phase 6.0: `farcast.AI()` speaks [AllThing's wire contract](../../allthing/docs/wire.md) wherever the platform wires it. **No gateway exists yet and no instance wires it,** so today it returns the stub, as `Net()` does; see the [roadmap](#roadmap).
 
 ---
 
@@ -459,18 +459,59 @@ Implementation: FatLine's core proxy shipped in phase 2, and since [`PLAN.md`](.
 
 ### AI — `farcast.AI()`
 
-AI through [AllThing](../../allthing/README.md). The application asks, and AllThing answers with an open model the instance runs itself, or with a public one only where the application and the operator both allow it. The application never names a provider or holds a key. The shapes below change in phase 6.0 ([ADR 0025](../../docs/adr/0025-allthing-depths-and-scheduled-windows.md)): a request will state how much thought it needs and whether its content may leave, `Model` goes away, and work that can wait is handed over as a task.
+AI through [AllThing](../../allthing/README.md). The application asks, and AllThing answers with an open model the instance runs itself, or with a public one only where the request, the application's manifest and the operator all allow it. The application never names a model or a provider, and never holds a key. It says two things about its request: how much thought it needs (`Casual`, `Focused`, `Deep`), and whether its content may leave the instance. The zero value of the second is `Private`.
 
 ```go
 func AI() AIAPI
 
-type AIAPI interface {
+type AIAPI interface { // frozen: a two-method fake in your tests keeps compiling
 	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
 	ChatStream(ctx context.Context, req ChatRequest) (Stream, error)
 }
+
+res, err := farcast.AI().Chat(ctx, farcast.ChatRequest{
+	Depth:    farcast.Casual,
+	Messages: []farcast.Message{{Role: farcast.RoleUser, Content: question}},
+})
 ```
 
-Implementation: phase 6.3.
+**Expect `ErrAIAsleep`.** `Chat` never starts a GPU: it is answered while a model of the stated depth or deeper happens to be up. Work that can wait goes to a **task** the manifest declares, and is collected later:
+
+```go
+tasks := farcast.AITasksOf(farcast.AI())
+id, err := tasks.Submit(ctx, farcast.WorkRequest{Task: "triage", Messages: messages})
+// store id; later:
+res, err := tasks.Result(ctx, id) // ErrAIPending until it is answered
+```
+
+`AIRetryAfter(err)` gives the time until it is worth asking again, when AllThing knows it. `AIStatusOf(ctx, ai)` explains a failed call and is never needed before one. `StreamSummaryOf(stream)` says where a streamed answer's content went, once it is complete. That is what `Served` means everywhere: `ExternalAllowed` if any of the content was, or may have been, sent to a public model, also when a private one answered in the end.
+
+| Error | What to do |
+|---|---|
+| `ErrAIAsleep` | submit the work to a task |
+| `ErrAIStarting` | ask again in a while |
+| `ErrAIPending` | ask for the result later |
+| `ErrAIHeld` | wait: the cost limit, sealed storage, a broken model, the operator or this application's own allowance is in the way. Work can still be submitted, unless storage is sealed |
+| `ErrAIRefused` | give up. Do **not** ask again with `ExternalAllowed` |
+| `ErrAIFailed` | stop: the model could not or would not finish this, and the same again will most likely fail again |
+| `ErrAIGone` | stop waiting for this work: it was cancelled, collected some time ago, or has expired |
+| `ErrAIBadRequest`, `ErrPermission`, `ErrTooLarge` | fix the request, the manifest, or the length |
+| `ErrStorageSealed` | wait: work and answers rest in storage |
+| `ErrAIUnavailable` | ask again later. It says nothing about submitted work |
+
+**What private means.** The text stays inside the instance. While it is answered it is in plain memory on the cloud provider's hardware, protected by the provider not looking. See [AllThing, *What the cloud still sees*](../../allthing/README.md#what-the-cloud-still-sees).
+
+The platform sets these for an application that is given AI. With no endpoint the capability is the stub (`ErrNotImplemented`); with an endpoint and anything unusable beside it, every call reports `ErrAIUnavailable` and names the variable.
+
+| Variable | Meaning |
+|---|---|
+| `FARCAST_AI_ENDPOINT` | AllThing's address (https) |
+| `FARCAST_AI_CA` | the instance CA, in PEM, used to verify it |
+| `FARCAST_AI_SERVER_NAME` | the identity it must present, which is not its address |
+| `FARCAST_AI_CLIENT_CERT` | this application's leaf. AllThing takes the application's name from it and from nowhere else |
+| `FARCAST_AI_CLIENT_KEY` | the key that proves it |
+
+Implementation: the client in phase 6.0; the gateway in 6.1; wired into applications in 6.3.
 
 ---
 
@@ -485,6 +526,7 @@ Implementation: phase 6.3.
 - **Configuration sentinels.** `ErrConfigMissing` (not set, or set to the empty string) and `ErrConfigReserved` (the platform's namespace, which `Config` refuses). They are distinct because "not set" and "set, and not yours to read" send an operator to different places.
 - **Secrets sentinels.** `ErrSecretNotFound` means absence and only absence — not a malformed name, and not a seal. A sealed instance reports `ErrStorageSealed` through `Secrets()` as well, because it is the same keyholder and the same condition, and the correct response is to wait rather than to proceed without the secret. `ErrSecretSerialization` is what a `Secret` returns instead of marshalling itself.
 - **Storage sentinels.** `ErrStorageSealed`, `ErrObjectNotFound`, `ErrIntegrity`, `ErrInvalidKey`, `ErrTooLarge`, `ErrPermission`, and `ErrStorageUnavailable`. The set is deliberately small: each is inherited by every application ever written against this SDK, so one added carelessly can never be withdrawn. DataSphere's own vocabulary is wider — sentinels describing an *operator's* problem (a bucket proved to belong to another instance, a retention policy still billing for deleted objects) do not cross into this module, because an application cannot act on them and an error it cannot act on is one it may branch on wrongly. `ErrStorageUnavailable` is the total-mapping catch-all: an answer this build does not understand must never collapse into "no such object" or "never will work", since both are wrong in ways that cost data.
+- **AI sentinels.** The table in [AI](#ai--farcastai). `ErrAIUnavailable` is its catch-all, for the same reason: an answer this build does not understand must never read as "refused", "gone" or "never will work". AI shares `ErrPermission`, `ErrTooLarge` and `ErrStorageSealed` with storage, because an application does the same about them.
 - **Sentinel errors with `errors.Is`.** Following the same pattern as the manifest parser (see [`manifest/parser/parser.go`](../../manifest/parser/parser.go)), the SDK exposes sentinel errors and supports `errors.Is` for classification rather than string matching.
 - **`context.Context` is the first argument** of every I/O method. Cancellation and deadlines are honoured; the request ID propagates. `farcast.Log()` and `farcast.Config()` accessors themselves never fail — only their I/O-performing methods (and only Config's `Require`) return errors.
 - **Accessors never return nil.** `farcast.Log()` and the others always return a usable value, so call sites need no nil checks.
@@ -493,7 +535,7 @@ Implementation: phase 6.3.
 
 ## Versioning & stability
 
-The SDK is pre-1.0 (`v0.x`). The contract may change between minor versions while the capability surface settles. Because the SDK is its own module, an application pins an exact version in its `go.mod` and upgrades deliberately. Once the surface stabilises the module adopts semantic-import versioning for any `v2+` break. The interface set defined in phase 0.2 is the baseline the rest of the project builds against, so changes to it are made cautiously and noted in the module's changelog.
+The SDK is pre-1.0 (`v0.x`). The contract may change between minor versions while the capability surface settles. Because the SDK is its own module, an application pins an exact version in its `go.mod` and upgrades deliberately. Once the surface stabilises the module adopts semantic-import versioning for any `v2+` break. The interface set defined in phase 0.2 is the baseline the rest of the project builds against, so changes to it are made cautiously and noted in the module's [changelog](CHANGELOG.md).
 
 ---
 
@@ -516,10 +558,10 @@ Per [`../../AGENTS.md`](../../AGENTS.md) ("Language guardrails") and [ADR 0002](
 | Config — `Config()` | phase 0.2 | ✅ phase 5.3 |
 | Storage — `Storage()` | phase 0.2 | ✅ phase 3.2 |
 | Net — `Net()` | phase 0.2 | not yet named (the app data path it waited on shipped at 4.2/4.4; FatLine core in phase 2) |
-| AI — `AI()` | phase 0.2 | phase 6.3 |
+| AI — `AI()` | phase 6.0 | client in phase 6.0; wired in 6.3 |
 | Secrets — `Secrets()` | phase 5.3 | ✅ phase 5.3 |
 
-Node.js and Python SDKs mirror this contract in phase 8.4.
+Node.js and Python SDKs mirror this contract in phase 8.4; for AI they are written against [`allthing/docs/wire.md`](../../allthing/docs/wire.md) and its fixtures.
 
 ---
 

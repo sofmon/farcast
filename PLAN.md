@@ -393,11 +393,12 @@ Two things it does not do were already stated rather than implied — the deskto
 
 *Sequenced after Phase 7 ([ADR 0021](docs/adr/0021-farsight-native-client.md) decision 9, 2026-11-11). Since 2026-12-22, by the operator's choice, the steps that need nothing from FarSight may be built beside it. Only the chat endpoint on the FarSight server and its tile (7.3) wait for it.*
 
-**Status: nothing is built.**
+**Status: 6.0 is built (2026-12-22), offline. No gateway, no GPU, nothing deployed.**
 
 ### 6.0 The contract
 - An application states a depth (casual, focused, deep), a schedule, and whether content may leave the instance; never a model
 - SDK: tasks (`Submit`, `Result`) beside `Chat`; the wire codes; the older sections of [allthing/README.md](allthing/README.md) rewritten
+- Built 2026-12-22: the SDK's AI surface and client; the [wire contract](allthing/docs/wire.md) with fixtures both ends are tested against; `allthing/gateway`'s reading of a request; `planck/translate`'s `FARCAST_AI_*` variables and egress rule, for applications that are given AI. `farcast run` gives none until 6.3
 
 ### 6.1 The gateway that refuses, and the kernel's half
 - TechnoCore: GPU price, a charge for each start, the `elective` tier, the status document, the projection, the longest window

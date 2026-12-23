@@ -3,8 +3,6 @@ package farcast
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -120,33 +118,14 @@ func newStorageClient(endpoint, status, scope string, caPEM []byte, serverName s
 	if scope == "" {
 		return nil, fmt.Errorf("%w: %s is required", ErrStorageUnavailable, envStorageScope)
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		// Without the instance CA there is no way to tell the keyholder from
-		// anything else that answers on that address, and falling back to the
-		// system roots would accept exactly that. Refuse instead.
-		return nil, fmt.Errorf("%w: %s holds no certificate, so the keyholder cannot be verified", ErrStorageUnavailable, envStorageCA)
-	}
-	// The keyholder admits only callers it can identify. Without a leaf this
-	// client would fail the handshake and report a transport error that
-	// looks like an outage; naming the missing variable here sends an
-	// operator to the workload rather than to the network.
-	if len(clientCertPEM) == 0 || len(clientKeyPEM) == 0 {
-		return nil, fmt.Errorf("%w: %s and %s are required; the keyholder admits only callers it can identify",
-			ErrStorageUnavailable, envStorageClientCert, envStorageClientKey)
-	}
-	leaf, err := tls.X509KeyPair(clientCertPEM, clientKeyPEM)
+	tlsCfg, err := instanceTLS{
+		unavailable: ErrStorageUnavailable, peer: "the keyholder",
+		envCA: envStorageCA, envCert: envStorageClientCert, envKey: envStorageClientKey,
+		caPEM: caPEM, certPEM: clientCertPEM, keyPEM: clientKeyPEM,
+		serverName: serverName,
+	}.config()
 	if err != nil {
-		// The message never includes the material: this function is handed
-		// a private key, and a malformed one must not reach a log.
-		return nil, fmt.Errorf("%w: %s and %s do not form a valid certificate and key",
-			ErrStorageUnavailable, envStorageClientCert, envStorageClientKey)
-	}
-	// An empty override means the endpoint's own host is the identity, which
-	// is right when the two coincide and wrong the moment they do not.
-	tlsCfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{leaf}}
-	if serverName != "" {
-		tlsCfg.ServerName = serverName
+		return nil, err
 	}
 	return &storageClient{
 		endpoint: strings.TrimRight(endpoint, "/"),

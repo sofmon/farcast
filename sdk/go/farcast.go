@@ -16,9 +16,11 @@
 // and the ergonomic call surface takes priority. Logging keeps the
 // idiomatic name Logger.
 //
-// Logging, storage, config and secrets are implemented. The Net and AI
-// accessors return stubs whose methods yield ErrNotImplemented until their
-// phases land, so applications can compile against the full surface early.
+// Logging, storage, config and secrets are implemented. AI has its client and
+// its final shape, and no instance offers it yet. Where a capability is not
+// offered, and for Net everywhere, the accessor returns a stub whose methods
+// yield ErrNotImplemented, so applications can compile against the full
+// surface early.
 //
 // See README.md in this directory for the full specification.
 package farcast

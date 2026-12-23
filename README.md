@@ -8,7 +8,7 @@ FarCast is a cloud-native operating system by [Sofmon](https://sofmon.com). It t
 
 ### Build progress
 
-Phases 0–5 of 8 complete · **21 of 37 sections**
+Phases 0–5 of 8 complete · **22 of 37 sections**
 
 ```
 Phase 0  Foundation                     ████████████████████  3/3 ✅
@@ -17,7 +17,7 @@ Phase 2  Networking & security boundary █████████████�
 Phase 3  Storage                        ████████████████████  3/3 ✅
 Phase 4  Run applications               ████████████████████  4/4 ✅
 Phase 5  Intelligent resources          ████████████████████  4/4 ✅
-Phase 6  AI layer                       ····················  0/6  (may start beside Phase 7)
+Phase 6  AI layer                       ███·················  1/6  (begun: the contract, offline)
 Phase 7  FarSight GUI                   ····················  0/5  (begun; ADR 0021)
 Phase 8  Multi-provider & hardening     ····················  0/5
 ```
@@ -117,13 +117,12 @@ farcast/
 │
 ├── allthing/                       ← Private AI on scheduled GPUs
 │   ├── README.md
-│   ├── docs/
+│   ├── docs/                       ← The wire contract and its fixtures
 │   ├── cmd/
 │   │   └── allthing/
 │   │       └── main.go
-│   └── internal/
-│       ├── providers/              ← Placeholder, replaced in Phase 6
-│       └── chat/                   ← Placeholder, replaced in Phase 6
+│   ├── backend/                    ← Depth, privacy and role words
+│   └── gateway/                    ← Reads a request, names every refusal
 │
 ├── shrike/                         ← Security monitor & policy enforcement
 │   ├── README.md
@@ -284,7 +283,7 @@ Three things do not pass through FatLine ([ADR 0019](docs/adr/0019-what-the-clus
 A FarSight client's traffic is claimed to go through FatLine only per platform, once that platform's packet-capture gate passes ([ADR 0021](docs/adr/0021-farsight-native-client.md)).
 
 ### AllThing
-AllThing gives applications and the operator intelligence the instance runs itself. It is specified and not built yet ([ADR 0012](docs/adr/0012-allthing-private-inference-first.md), [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md)). Open models are to run on a GPU the instance rents only while there is work. A task says how much thought it needs (casual, focused or deep), how often it runs, how late it may start, and whether its content may leave the instance; it never names a model. AllThing groups the waiting tasks, starts one model, runs them and releases the GPU, inside the instance's one cost limit. Work that may leave can go to a public model, Gemini on Google Cloud first, when the operator allows it. Private work is never sent there: if it cannot run, it waits. While a model runs, prompts and answers are in plain text in memory on the provider's hardware, protected only by the provider not looking. The operator is to chat with it from the terminal first and in FarSight later. FarCast's own components come last: Shrike's traffic review and TechnoCore's advice, which never authorise an action.
+AllThing gives applications and the operator intelligence the instance runs itself. Its contract with applications is built, and nothing answers yet ([ADR 0012](docs/adr/0012-allthing-private-inference-first.md), [ADR 0025](docs/adr/0025-allthing-depths-and-scheduled-windows.md)). Open models are to run on a GPU the instance rents only while there is work. A task says how much thought it needs (casual, focused or deep), how often it runs, how late it may start, and whether its content may leave the instance; it never names a model. AllThing groups the waiting tasks, starts one model, runs them and releases the GPU, inside the instance's one cost limit. Work that may leave can go to a public model, Gemini on Google Cloud first, when the operator allows it. Private work is never sent there: if it cannot run, it waits. While a model runs, prompts and answers are in plain text in memory on the provider's hardware, protected only by the provider not looking. The operator is to chat with it from the terminal first and in FarSight later. FarCast's own components come last: Shrike's traffic review and TechnoCore's advice, which never authorise an action.
 
 ### FarCast SDK
 The farcast SDK is a set of language-level libraries that let applications interact with the FarCast environment — analogous to syscalls in a traditional OS. Instead of directly calling cloud APIs or managing infrastructure, applications import the farcast library and get access to storage (DataSphere), networking (FatLine), configuration, secrets, and environment defaults. The SDK abstracts the OS boundary so that applications remain cloud-agnostic and portable across any FarCast instance.
@@ -407,7 +406,7 @@ Each module folder contains its own `README.md` with:
 >
 > Section 5.4 puts the first keeper on the operator's own hardware: a device holding a derived bundle and its own leaf — never the keyring, never the CA key — that hands a restarted keyholder its material back without waking anyone. It refuses a deliberate seal, refuses beyond a budget, and writes every push to a local ledger the cloud can neither reach nor erase. Because that budget is a tripwire a patient adversary stays under, the keyholder now labels each of its processes so `keeper status` can ask the sharper question: not how often we re-seeded, but **how many distinct processes** we re-seeded. Two pushes into one live process is what a solicited handover looks like from outside. It is delivered for the desktop and was **walked on 2026-10-06**. The re-seed, both independent refusals of an operator hold, the budget refusal and the solicitation audit were all confirmed against a real cluster, and the audit was seen reporting both a clean fleet and a flagged one. **On 2026-11-10 it was walked with a second machine** that held the keeper binary and nothing else: the device property itself, a ledger that survives a reboot, and two devices whose budgets read as one total. The in-cluster key-id pin was built on 2026-10-08 and walked on 2026-11-10. After a rotation, a restarted replica refuses a lost device's old bundle with nothing left serving to compare against, and a keeper's leaf can push only the bundle it was issued for. So rotating and rekeying now bind a device that is not honest, as well as an honest one. Two limits are stated rather than implied: a desktop cannot bind the material to hardware, and a scope's name key cannot rotate, so a lost bundle can always compute where objects are stored. The section's planned ADR — [thin-device storage through the keyholder](docs/adr/0018-thin-device-storage.md) — found that a tablet reading storage and two applications being unable to read each other's are the *same* missing thing, identity on the keyholder's data path — and that prerequisite is now built, together with the per-application scopes on top of it: the keyholder admits only callers presenting a leaf from the instance CA and refuses them at the handshake rather than in a handler, and every application has its own key space — so a neighbour cannot compute the stored name of its objects, let alone open one. `farcast run` mints each scope and hands it to a serving keyholder before the workloads exist, and **will not unseal a sealed one**, because pushing a bundle to a sealed keyholder *is* an unseal and a deploy must not perform that as a side effect. The shared application scope is gone. This work sits beyond Phase 5's own sections and is not counted in them. It was **walked on 2026-10-06**, and again on 2026-11-10: an unidentified client is refused at the TLS handshake with no HTTP status at all, and a neighbour's objects — ordinary ones as well as secrets — are refused even when the caller claims the neighbour's own scope name.
 >
-> Phase 7 has begun: its prototype step is built (the app world map, and on macOS the read-only Connected view, whose first live read is not walked), and so are [ADR 0023](docs/adr/0023-one-download-farcast.md)'s M0 to M2, with M1 and M2 walked, M2 without a reader. Phases 6 and 8 are in specification.
+> Phase 7 has begun: its prototype step is built (the app world map, and on macOS the read-only Connected view, whose first live read is not walked), and so are [ADR 0023](docs/adr/0023-one-download-farcast.md)'s M0 to M2, with M1 and M2 walked, M2 without a reader. Phase 6 has begun too: its first step, the contract between applications and AllThing, is built, and nothing answers yet. Phase 8 is in specification.
 
 | Module | Spec | Implementation |
 |---|---|---|
@@ -416,9 +415,9 @@ Each module folder contains its own `README.md` with:
 | FatLine | 🟡 In progress | 🟡 Core proxy: mTLS tunnel, deny-by-default egress, per-application egress policy |
 | DataSphere | 🟡 In progress | 🟡 Encrypting store, blob formats v1+v2, keyring, GCS adapter, in-cluster keyholder with a mutually-authenticated data path, one key space per application, operator-only secrets subtree |
 | Shrike | 🟡 In progress | 🟡 Policy engine, with violations *and* allowed traffic attributed to the application that caused them; deployed as a sidecar beside FatLine |
-| AllThing | 🟡 In progress | 🔲 Not started |
+| AllThing | 🟡 In progress | 🟡 The contract: the wire format, its fixtures, and the reading of a request. No gateway, no model |
 | FarSight | 🟡 In progress | 🟡 CLI: the full `install → connect → run → release` lifecycle, plus `redeploy`, `instances`, `world`, `storage`, `secret`, `keeper`, `kernel`, `toolchain`, `reader`, `git-credential`, `ps`, `logs`, `costs`, `usage`; engine-less image build (`build`); `--plan` and `--confirm` on every command that writes to a cluster (ADR 0023 M2, built; walked 2026-11-24 for `connect` and `redeploy`, without a reader) (GUI, Phase 7: its prototype step built, the app world map and on macOS the read-only Connected view) |
-| SDK | 🟡 In progress | 🟡 Go: logging, storage, config and secrets live — a `Secret` that refuses to print or marshal itself, and a storage client that proves which application it is; AI is Phase 6 |
+| SDK | 🟡 In progress | 🟡 Go: logging, storage, config and secrets live — a `Secret` that refuses to print or marshal itself, and a storage client that proves which application it is; an AI client built to AllThing's contract, which no instance answers yet |
 | Manifest Spec | ✅ Complete | ✅ Parser + tests |
 
 *Legend: ✅ complete · 🟡 in progress · 🔲 draft / not started.*

@@ -58,11 +58,14 @@ var (
 	// bytes, over 30 segments, an empty segment, or a trailing slash.
 	ErrInvalidKey = errors.New("farcast: malformed object key")
 
-	// ErrTooLarge reports that the object exceeds the size limit.
-	ErrTooLarge = errors.New("farcast: object exceeds the size limit")
+	// ErrTooLarge reports that the object exceeds the size limit. AI uses it
+	// too: the request, or the answer it needs, is longer than what may answer
+	// it can take, or than the operator allows. Shorten it, or ask for less.
+	ErrTooLarge = errors.New("farcast: over the size limit")
 
-	// ErrPermission reports that the caller may not touch that key. In
-	// phase 3.2 this means a key outside the application's own scope.
+	// ErrPermission reports that the caller may not touch that key: one
+	// outside the application's own scope. AI uses it too, for a task the
+	// application's manifest does not declare.
 	ErrPermission = errors.New("farcast: not permitted")
 
 	// ErrStorageUnavailable reports that storage could not be reached, or
@@ -102,3 +105,77 @@ var (
 // ErrStorageSealed and the correct response is to wait, not to proceed
 // without the secret.
 var ErrSecretNotFound = errors.New("farcast: no such secret")
+
+// AI error sentinels.
+//
+// AllThing answers with models that are up only while there is work, so most
+// of these are ordinary states of a healthy instance and not failures. They
+// are apart because an application does something different for each one, and
+// that is the only reason any of them exists: like the storage sentinels, one
+// added carelessly can never be withdrawn.
+//
+// ErrStorageSealed, ErrTooLarge and ErrPermission are reused as they are.
+// Some of these answers know when asking again is worthwhile; see
+// AIRetryAfter.
+var (
+	// ErrAIStarting reports that a model that can answer this is starting
+	// now. Ask again in a while. The request did not cause the start, and
+	// asking more often does not hurry it.
+	ErrAIStarting = errors.New("farcast: the model is starting")
+
+	// ErrAIAsleep reports that no model of the stated depth or deeper is up,
+	// and that a request does not start one: a GPU runs for scheduled work.
+	// Submit the work to a task instead (see AITasksAPI), or wait for the
+	// next window.
+	ErrAIAsleep = errors.New("farcast: no model is up for this request")
+
+	// ErrAIPending reports that submitted work has not been answered yet. It
+	// is the usual answer to an early Result, and means only: ask later.
+	ErrAIPending = errors.New("farcast: the work has not been answered yet")
+
+	// ErrAIHeld reports that what could answer is held down: by the cost
+	// limit, by sealed storage, by a model that will not run, by the operator,
+	// or because this application used up what it may ask of a public model.
+	// An application cannot clear it. For the private models AIStatusOf says
+	// which it is. Work can still be submitted to a task meanwhile, unless
+	// storage is sealed.
+	ErrAIHeld = errors.New("farcast: AI is held on this instance")
+
+	// ErrAIRefused reports that nothing on this instance is permitted to
+	// answer this request: no model serves the stated depth, or the only one
+	// that could is outside the instance and this request may not leave.
+	//
+	// It is never a reason to ask again with ExternalAllowed. Whether content
+	// may leave is a decision about the content, and it does not change
+	// because the private answer was not available.
+	ErrAIRefused = errors.New("farcast: nothing on this instance may answer this request")
+
+	// ErrAIFailed reports that there will be no answer: the model could not
+	// finish it, or would not. Submitted work also fails when its input
+	// cannot be read or its task is gone, and is not tried again. Asking for
+	// the same again will most likely fail again.
+	//
+	// It is distinct from ErrAIUnavailable, which says nothing about the
+	// work. An application that polls must be able to tell "stop waiting"
+	// from "ask again".
+	ErrAIFailed = errors.New("farcast: AI could not answer this")
+
+	// ErrAIGone reports that there is no such work: it was cancelled, or its
+	// answer was collected some time ago or expired, or it never was this
+	// application's.
+	ErrAIGone = errors.New("farcast: no such work")
+
+	// ErrAIBadRequest reports a request that is malformed and will be refused
+	// every time: no depth, an unknown word, messages out of order. It is a
+	// fault in the application, so asking again does not help.
+	ErrAIBadRequest = errors.New("farcast: malformed AI request")
+
+	// ErrAIUnavailable reports that AllThing could not be reached, that the
+	// answer broke off, or that it was not understood. No part of an answer
+	// is returned with it as if it were whole.
+	//
+	// It is the catch-all that makes the wire mapping total: an answer this
+	// build does not understand must not read as "never will work", and must
+	// not read as a refusal.
+	ErrAIUnavailable = errors.New("farcast: AI is unavailable")
+)

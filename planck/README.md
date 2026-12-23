@@ -268,7 +268,7 @@ Both halves matter, and the pod half is the one that is easy to miss: a controll
 
 ### Deny-by-default, made real
 
-Each app gets a NetworkPolicy with both `Ingress` and `Egress` types. Ingress is its own deployment only. Egress is DNS, FatLine's forward proxy, and — when storage is wired up — the keyholder, and nothing else.
+Each app gets a NetworkPolicy with both `Ingress` and `Egress` types. Ingress is its own deployment only. Egress is DNS, FatLine's forward proxy, and — when storage is wired up — the keyholder, and nothing else. An application that is given AI also gets AllThing's data port and the five `FARCAST_AI_*` variables that go with it; one that is not gets neither. Nothing gives an application AI before phase 6.3.
 
 That is what turns [ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md)'s boundary from advisory into structural: an application that ignores `FARCAST_FATLINE_PROXY` does not reach the internet by another route, it fails. Services are `ClusterIP` and never `LoadBalancer` for the same reason — an instance has exactly one point of presence, and a translator that published apps directly would hand each one a way around the boundary and a standing bill nobody approved.
 
