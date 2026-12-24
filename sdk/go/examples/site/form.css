@@ -1,0 +1,96 @@
+/* The board's form.
+ *
+ * The site's theme (website/site/theme) has no style for a form, because no
+ * other page has one. This file adds only that, with the theme's own colours
+ * and sizes, and the program sends it with the board's pages alone. It holds
+ * nothing from elsewhere, like the theme.
+ */
+
+.board-form {
+  display: grid;
+  gap: var(--space-5, 1.5rem);
+}
+
+.board-form > * {
+  margin: 0;
+}
+
+.board-form fieldset {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-4, 1rem);
+  border: 1px solid var(--edge-day, #6d736f);
+  border-radius: var(--cut, 6px);
+}
+
+.board-form legend {
+  padding-inline: var(--space-2, 0.5rem);
+  color: var(--sun, #fff5de);
+  font-weight: 600;
+}
+
+.board-field {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  max-width: var(--measure, 38rem);
+}
+
+.board-field label {
+  font-weight: 600;
+}
+
+.board-form :is(input[type="text"], input[type="password"], input[type="date"], textarea) {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  border: 1px solid var(--wall-dim, #a9916f);
+  border-radius: var(--cut, 6px);
+  background: rgb(13 21 25 / 0.6);
+  color: var(--text, #f3eade);
+  font: inherit;
+}
+
+.board-form textarea {
+  min-height: 12rem;
+  resize: vertical;
+}
+
+.board-form :is(input, textarea):hover {
+  border-color: var(--wall, #dcc09a);
+}
+
+.board-form :is(input, textarea)[readonly] {
+  border-style: dashed;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.board-tick {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3, 0.75rem);
+}
+
+.board-tick input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.board-form button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+/* The one place a password stands as text, for whoever keeps such things
+   elsewhere than in a browser. It can be marked and copied in one go. */
+.board-secret {
+  padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+  border: 1px dashed var(--wall-dim, #a9916f);
+  border-radius: var(--cut, 6px);
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+  user-select: all;
+}

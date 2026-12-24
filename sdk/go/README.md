@@ -347,6 +347,8 @@ keys, err := farcast.Storage().List(ctx, own+"notes/") // full names come back
 - **It is a function beside the interface, not a fifth method,** so every fake keeps compiling.
 - **Do not write below `secrets/`.** That subtree is the operator's to fill, with `farcast secret set`, and the keyholder refuses an application's writes there.
 
+The [site example](examples/site) keeps a discussion board below its own prefix.
+
 #### Storage can be sealed, and every application must expect it
 
 DataSphere's keys never rest on cloud infrastructure, so the in-cluster keyholder holds them **in memory only**. Any restart — a node upgrade, an eviction, a rollout — leaves storage *sealed* until an operator unseals it ([ADR 0008](../../docs/adr/0008-in-cluster-key-delivery.md)). This is a normal state of a healthy instance, not a failure, and it can last as long as it takes a human to respond.

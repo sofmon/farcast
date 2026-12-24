@@ -1,0 +1,29 @@
+# farcast.one: the website with its discussion board, as one image.
+#
+# The build context is the repository's root (context: . in website/one/farcast),
+# because the image is made of two things that lie apart: the program, in the
+# SDK's module (sdk/go/examples/site), and the finished pages (website/site).
+# The pages are taken as they are in the repository: the builder that writes
+# them (website/build) does not run here, and its own test keeps them current.
+#
+# Nothing is downloaded but the one base image. The SDK has no dependencies, so
+# with the program inside that module there is nothing to fetch: GOPROXY=off
+# and GOTOOLCHAIN=local turn a surprise download into a loud failure.
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY sdk/go/ .
+ENV CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local
+RUN go build -trimpath -o /out/site ./examples/site
+
+# The program is one static file and needs nothing beside it: no shell, no
+# certificates (it trusts the FarCast's own, which it is handed), no time zones
+# (it shows days in UTC). So the image holds the program and the pages, and
+# nothing else that could be used against it.
+FROM scratch
+COPY --from=build /out/site /bin/site
+COPY website/site/ /site/
+
+# Not root, and no Linux capability: the port is above 1023.
+USER 65534:65534
+EXPOSE 8080
+ENTRYPOINT ["/bin/site", "-site", "/site", "-listen", ":8080"]

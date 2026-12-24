@@ -1,0 +1,22 @@
+# farcast.one: FarCast's own website, with its discussion board.
+#
+# One application under one name: the pages and the board are served by one
+# program (docs/design/discussion-board-design.md, sections 3 and 7). Run it
+# from the repository itself, wherever this file lies in it:
+#
+#   farcast run <instance> github.com/sofmon/farcast --manifest website/one/farcast
+#
+# Every path below is relative to the repository's root, as in every manifest.
+# The build context is that root, because the image takes the program from
+# sdk/go and the finished pages from website/site.
+#
+# It declares no outside service, so the running site can reach none: its
+# conversations lie in the FarCast's own storage, and that is all it talks to.
+#
+# The name is the namespace, so the application is farcast-one/web, and its
+# part of storage is app/farcast-one/web/.
+name: farcast-one
+apps:
+  - name: web
+    containerfile: website/one/Containerfile
+    context: .

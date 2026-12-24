@@ -1,0 +1,166 @@
+# site: the website of farcast.one, with its discussion board
+
+One program for farcast.one and for every copy of it. It is also FarCast's sample application: a real site whose pages are plain files and whose conversations come out of locked storage. It is written in Go with the standard library and the SDK, and nothing else.
+
+**State.** Steps 1 and 2 of [the board's design](../../../../docs/design/discussion-board-design.md) (section 7), *Reading* and *Writing*, are built and tested offline, against a pretended storage and a folder on one Mac. Nothing here has run on a FarCast, and the image has not been built. The form has not met the public door it is written for (ADR 0026, decision 15, which is not on main and not built). No phone, and no browser other than the one in the Claude app, has been asked to save a password from it.
+
+## What it does
+
+| | |
+|---|---|
+| **Serves the finished pages** | The folder that [`website/build`](../../../../website/build) writes, as any web server would. It reads the folder once, when it starts, and answers from memory |
+| **Puts the board into the site's frame** | `/board/` lists the conversations, and `/board/<title>/` shows one. Both stand in the bar and the foot of every other page, with no script |
+| **Reads the board from storage** | Through `farcast.Storage()`. It reads everything once and then looks for changes when somebody visits, at most every five minutes |
+| **Takes what visitors write** | One form, at `/board/write`. A post waits in storage until its owner has read it. Nobody else sees it before that |
+
+It listens on port 8080 on every address and needs no Linux capability. It writes no line to the log for a request, and nothing of a post or a writer ever: no name, no text, no title, no mark, no password and no name of an object. The log gets numbers and conditions.
+
+Beside it is [`helper`](helper), the program its owner reads the waiting posts with, on their own machine.
+
+## Look at it on this machine
+
+From the repository's root:
+
+```bash
+go -C sdk/go run ./examples/site -site ../../website/site -board /tmp/a-board -listen 127.0.0.1:8080
+```
+
+Then open `http://127.0.0.1:8080/board/`. `-board` names a folder that stands in for storage, laid out as the application's own part of storage is. The form writes into it, and the program deletes from it what a board must not keep. [`testdata/board`](testdata/board) is a small board to look at or to copy from. It holds a file named `read-only`, and a folder with that file takes no write and no delete: to try the form, copy the folder without it.
+
+To read what was written, as the owner:
+
+```bash
+go -C sdk/go run ./examples/site/helper -folder /tmp/a-board read
+```
+
+- **To see the board locked,** put a file named `locked` into the folder. A program that is running goes on showing what it has, says since when, and closes the form. One that starts then says that the conversations are locked away.
+- **To see it out of reach,** name a folder that is not there.
+- **To only look,** put a file named `read-only` into the folder. The form then answers that nothing was stored.
+- **Without `-board`,** on a machine that is no FarCast, the pages are served and the board says that it cannot be reached.
+
+A post that the owner lets through appears within five minutes: that is how often the program looks.
+
+## What is in storage
+
+Everything lies in the application's own part of storage, which for farcast.one is `app/farcast-one/web/`. The names and the formats are in [`internal/boardfile`](internal/boardfile), which this program and the helper share.
+
+```
+board/waiting/known/<post>    sent, not yet read, from somebody who has a post on the board
+board/waiting/new/<post>      sent, not yet read, from somebody new
+board/shown/<title>/<post>    read and let through
+board/gone/<post>             taken back, refused or run out: no text
+board/quiet/<mark>/<day>      this writer may not write before that day
+board/writer/<mark>/<time>    the fingerprint of this mark's password, or that it is blocked
+board/closed-to-new           while this exists, only people with a post on the board can write
+agreed/<post>                 what the writer agreed to: no text, no name
+```
+
+`<title>` is the short title the owner gave the conversation, in small letters, digits and dashes. It is also its address: `photos-for-five` is shown as *Photos for five* at `/board/photos-for-five/`. `write` cannot be a title, because the form has that address. `<post>` is the day and the writer's mark, `2027-01-12-k7f2m9`, so a writer has one place a day and nothing is counted. The owner's own posts carry a number as well, `2027-01-13-farcast-1`.
+
+A post is a small text file. Four lines name it, an empty line follows, and then come the words:
+
+```
+name: Ana
+mark: k7f2m9
+time: 2027-01-12T14:05:33Z
+title: photos-for-five
+
+The words, as plain text. An empty line begins a new paragraph.
+```
+
+A post that waits is written the same way. Its title is the conversation it was added to, or empty where it begins one. The others are a few lines each:
+
+```
+board/gone/<post>             day: 2027-01-16
+                              reason: taken-back
+                              title: photos-for-five
+
+agreed/<post>                 day: 2027-01-12
+                              mark: k7f2m9
+                              sentences: 1
+                              text: sha256:9f2c…
+
+board/writer/<mark>/<time>    password: sha256:5b1e…        or        blocked: yes
+```
+
+- **An object is written once and never changed.** So the program fetches each post a single time.
+- **Gone beats shown, and shown beats waiting.** This settles what happens when the program, a second copy of it and the owner's machine act at the same moment, without a lock.
+- **Under `board/writer/<mark>/` the latest counts,** and a block is final.
+- **A note under `gone` names the conversation only where others could already read the post.** That is how one line stays in its place: *Taken back by the writer.* A note that names no conversation leaves no line, whatever lies under `shown`: a writer may take a post back while its owner is still reading it, and the owner's upload then comes after the note. Nothing of such a post becomes public, and its text is deleted.
+
+## Writing
+
+One form, at one address, `/board/write`. It takes four things: a post, the form that lets a browser save a password, taking a post back, and blocking a password.
+
+- **A name, the words and a tick** under three sentences. Nothing else is asked. Somebody who was here before also sends a username and a password, which their phone or browser fills in.
+- **The site makes the password.** 24 characters in four groups, drawn from the system's random source, shown once on the page that answers the first post. Storage gets a fingerprint. The username is the name they began with and their mark, such as `ana-k7f2m9`. A mark is 4 to 16 small letters and digits. The site makes six-character ones, of 32 characters that do not look alike.
+- **One post a day** for each writer, by the calendar in UTC. A post that was refused or taken back uses up its day too.
+- **Somebody new has one try,** and waits in a pile of their own. A writer is *known* once a post of theirs stands on the board.
+- **What a writer agreed to is written first,** under `agreed/`, then the fingerprint of a new password, then the post. If storage fails on the way, what was written is taken back and the text comes back in the page.
+- **The board limits itself,** because nothing else does yet: 4,000 characters a post, 40 a name, 200 posts waiting of which 100 may be from new people, 300 posts a day of which 100 from new people, 10,000 on the board. They are the design's first guesses, in [`index.go`](index.go).
+- **Forms are decided one at a time,** each by what storage says at that moment. One that has waited eight seconds for its turn is turned away, with its text in it: forms that come faster than storage answers must not pile up. What can be refused without reading the whole board is refused first: a username and password that are nobody's, and somebody new from an address that sent too many.
+- **The form can come twice.** A browser sends one again by itself when the connection ends before the answer. A writer with a mark has one place a day, so the second finds the first. Somebody new has no mark yet, so the form carries a number that the program made, and remembers.
+
+**What the program expects of the public door,** which is not built: that a form reaches it only at `/board/write`, as an ordinary web form of at most 64 KiB, from this site's own pages; and the header `Farcast-Too-Many` when the visitors' entrance counted too many forms from one internet address (`limit`) or could not ask (`unknown`). With that header the board takes posts only from people who have one on it. The program checks the kind, the size and the origin itself too, because it also runs where no door stands.
+
+**What it deletes by itself,** at most every six hours and only after it looked: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; the fingerprint of a password once neither a post nor an agreement names its mark; and a wait that has ended.
+
+## The owner's helper
+
+```bash
+go -C sdk/go run ./examples/site/helper -instance one read
+```
+
+`one` stands for the FarCast's own name. The helper fetches what waits and asks about each post: show, refuse, later, and whether the writer must wait. Then it uploads and deletes through `farcast storage cp` and `farcast storage rm`, which ask once each. It never answers them for the operator. There is no administrator login on the internet.
+
+| | |
+|---|---|
+| `read` | Read what waits. People with a post on the board come first, then the new ones, with texts that are alike together |
+| `remove <post>` | Take a post off the board. Its text is deleted and one line stays |
+| `close`, `open` | Close the form to new people, and open it again |
+| `clear-new` | Throw the whole pile of new people's posts away, unread, with what their writers agreed to |
+| `write -title <title> -words <file>` | Put in a post of the owner's own. With `-by-mail <name>`, one that somebody sent by mail: the helper makes a username and a password to give them |
+| `copy` | Only fetch: the weekly copy of the design's section 5 |
+
+- **It shows a post only if the agreement in storage is one to that very text.**
+- **What is shown is what was read:** the helper uploads the text from its own folder, under shown first, and deletes what waited second. If it stops in between, the next run cleans up.
+- **It looks again before it uploads.** A post that its writer took back while the owner read is left out.
+- **It believes nothing it has not read back.** `farcast` answers a no to its own question with *Aborted.* and no failure. So the helper fetches what it sent from storage before it deletes anything, and looks for what it deleted before it says that it is done.
+- **Its folder** holds a copy of the board, by default `farcast-board/<instance>` in the home folder and never in the repository. What is gone is deleted from it at every fetch, so an old copy cannot bring back a post that somebody took back.
+- With `-folder` in place of `-instance` it works on a folder that stands in for storage. That is how it was tried. **It has not run against `farcast` or a FarCast.**
+
+## What a visitor sees when storage does not answer
+
+| What happened | Reading | Writing |
+|---|---|---|
+| All well | Everything | Works |
+| Storage is locked, and the program kept running | Everything it still has in memory, with *as of 14:05 UTC* | The form is closed. A text sent while it locked comes back in the page, with the request to keep a copy |
+| Storage is locked, and the program was started again | *The conversations are locked away. They are not lost. They come back when the storage is unlocked.* | Closed |
+| Storage cannot be reached | The same two rows, without the promise that it is only locked | Closed |
+| A limit is reached | Everything | Closed, with the reason and where to find the email address |
+| Storage answered, and there is nothing in it | *Nobody has written yet* | Works |
+
+A locked or unreachable storage never reads as an empty board, and neither does a post that is there and cannot be read. The pages beside the board are served in every row.
+
+## Where things are
+
+| | |
+|---|---|
+| [`main.go`](main.go) | The flags, the server, and how the program finds its own part of storage |
+| [`pages.go`](pages.go), [`frame.go`](frame.go) | The finished pages, and the frame that is cut out of the first of them |
+| [`board.go`](board.go), [`index.go`](index.go) | Reading the board, and what the names in storage say about who waits, who is known and how full it is |
+| [`write.go`](write.go), [`tidy.go`](tidy.go) | Whether a post is taken and what is written then; and what the board deletes by itself |
+| [`form.go`](form.go), [`stamp.go`](stamp.go), [`form.css`](form.css) | The form's address and its checks, the number in each form, and the form's style |
+| [`render.go`](render.go), [`words.go`](words.go) | The board's pages, and every sentence the program itself says |
+| [`serve.go`](serve.go) | Which address gets which answer, and what every answer tells the browser |
+| [`folder.go`](folder.go) | A folder that stands in for storage |
+| [`internal/boardfile`](internal/boardfile) | How every object is named and written. The three sentences a writer agrees to are there too, under a version number |
+| [`helper`](helper) | The owner's side |
+| [`website/one/`](../../../../website/one) | The `farcast` file and the Containerfile that make farcast.one out of this |
+
+Four things are worth knowing before changing it:
+
+- **The frame comes from the site's first page,** `index.html`, because the builder writes whole pages and no frame. The program cuts that page at its title, its description, its address and its `<main>`, and refuses to start if one of them is not where it expects it. A test cuts the real page, so a change in the builder is noticed there first.
+- **The theme has no style for a form,** because no other page has one. The board's pages load one sheet more, [`form.css`](form.css), which the program sends itself and which uses the theme's own colours and sizes.
+- **The program keeps the board below its own part of storage,** `app/<namespace>/<app>/`, which `farcast.StoragePrefix()` names. An application writes its keys in full.
+- **The number in a form is good only for the copy of the program that made it,** and until that copy is started again. A form that was open across an update comes back to its writer with their text in it, to be sent once more.
