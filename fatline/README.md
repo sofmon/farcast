@@ -33,7 +33,7 @@ Throughout, the framing is strict: 2.1 either **delivers** a thing or **defines 
 fatline/
 ├── README.md                       ← this file
 ├── docs/                           ← deeper protocol/crypto notes
-├── fatline.go (+ types.go)         ← PUBLIC: Server, Config, New, Serve, Status, ReloadAllowlist, ConnStatus, Egress, ErrDenied
+├── fatline.go (+ types.go, limits.go) ← PUBLIC: Server, Config, New, Serve, Status, ReloadAllowlist, ConnStatus, Egress, ErrDenied
 ├── event/                          ← PUBLIC leaf: Event, Kind, Sink, SlogSink, BufferedSink (the Shrike seam)
 ├── tunnel/                         ← PUBLIC: client tunnel library (the 2.3 `connect` import surface)
 │   └── tunnel.go                   ←   Connect(ctx, endpoint, ClientIdentity) → *Conn; Conn; ClientIdentity
@@ -46,7 +46,8 @@ fatline/
 │       └── main.go                 ← thin server entry: load mTLS + allowlist, Serve until SIGINT
 └── internal/
     ├── proxy/                      ← egress forward/CONNECT proxy; hot loop behind the Egress seam
-    ├── router/                     ← session table + connection lifecycle             (race-tested)
+    ├── router/                     ← session table + connection lifecycle, and the gate on
+    │                                 connections that have not authenticated           (race-tested)
     ├── crypto/                     ← mTLS *tls.Config builders + per-instance CA mint/load helpers
     └── allowlist/                  ← concurrency-safe, manifest-fed allowlist          (race-tested)
 ```
@@ -77,6 +78,25 @@ The operator (CLI now, GUI in Phase 7) opens **one** mutually-authenticated TLS 
 Both ends authenticate (see [the mTLS model](#the-mtls-model)). The server is configured with `tls.RequireAndVerifyClientCert` against the per-instance CA, so an unauthenticated peer is dropped at the TLS handshake — **deny-by-default at the front door**, before any stream is routed or any allowlist consulted. This is a non-relaxable invariant: a future carrier may change *how* bytes arrive, never *whether* the client cert is verified.
 
 In **2.1 there is no public carrier.** The server listens on a ClusterIP Service and is exercised loopback / in-process (`net.Pipe`, `httptest`) and optionally in-cluster. *How the operator reaches it across the internet* — the point of presence — is bound at **2.3** ([ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md)): the pre-committed default is a single mTLS-gated L4 passthrough load balancer (TLS terminated in FatLine, so the cloud carries only ciphertext); a control-plane port-forward path is the documented fallback. 2.1 commits to the *tunnel*, not the *carrier*.
+
+#### What a stranger may hold
+
+*(Built 2026-12-23, tested offline, not walked.)* The tunnel's listener sits behind a public load balancer, so anyone can open a connection to it. Until a peer has proved its certificate, this is all it gets. The limits are constants in [`limits.go`](limits.go), not flags: none depends on the deployment, and a flag could only loosen the boundary.
+
+| Limit | Value | What it cuts |
+|---|---|---|
+| TLS handshake | 10 s for the whole handshake | a silent client, a hello sent a byte at a time, a client that never answers the certificate request. Sending a byte does not extend it |
+| Connections that have not authenticated | 64 per replica | the **oldest** waiting connection, when one more arrives |
+| Request headers | 10 s on HTTP/1. On HTTP/2, Go's own 10 s for the client's preface and 2 s for its first frame, then the idle limit | an admitted peer that starts a request and does not finish its headers |
+| Idle connection | 2 min with no request open | an authenticated connection nobody is using. `fatline/tunnel` lets go first, at 90 s, so a client never starts a request on a connection the server is closing. A client in another language must also let go before 2 min, or retry |
+
+- **No limit reaches an open stream.** The listener sets no `ReadTimeout` and no `WriteTimeout`: on HTTP/2 both are deadlines on a stream's whole life, so either would cut a long transfer. HTTP/2 stops the idle clock while any stream is open, however quiet. A peer that vanishes mid-stream is found by TCP itself, by keep-alive or by data it never acknowledges.
+- **At the cap the oldest goes, not the newcomer.** Refusing the newcomer would let 64 silent connections, renewed every 10 s, keep the operator out. A healthy peer authenticates in a few round trips and is among the newest, so pushing it out takes 64 more connections within those round trips.
+- **64 is sized by memory.** Measured with Go 1.27.4 on the dev Mac, a stranger's connection costs about 11 KiB when silent and about 320 KiB when it sends as much of a handshake as Go will buffer: about 20 MiB for 64, in a container that requests 128. That is Go's own memory; the kernel's socket buffers come on top and were not measured.
+- **There is no cap per source address, because FatLine cannot rely on seeing the client's.** The Service sets no `externalTrafficPolicy`, so it is `Cluster`. On GKE's Dataplane V2, which Autopilot uses, a node that forwards a connection to a Pod on another node [replaces the client's address with its own](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer). A cap per address would count the operator together with every stranger who arrived through the same node. `Local` would keep the address, and would also show it to FatLine and its log on every connection; that is a separate decision.
+- **Cuts are logged sparingly:** one line on the first, then at most one a minute with the total since start, and with no address.
+
+What this does not stop is a flood. Each handshake a stranger starts still costs CPU, and each that fails still writes one line to FatLine's log, with the address it came from as FatLine sees it (`net/http`'s own line, as before). A stranger fast enough to open 64 connections within the operator's handshake can still push it out. An admitted peer is not capped.
 
 ### Egress — the deny-by-default forward proxy
 
@@ -278,6 +298,7 @@ Per [AGENTS.md](../AGENTS.md) and [ADR 0002](../docs/adr/0002-backend-language-s
 - **Race tests on the two named paths** — the **allowlist** (concurrent `Allowed()` reads interleaved with `Reload()` atomic swaps, asserting no torn read and deny-by-default *during and after* a swap) and the **session table** (concurrent establish/lookup/teardown under `Serve`), plus race-clean `GetCertificate`/`GetConfigForClient` during cert/SAN-set rotation.
 - **mTLS** over `net.Pipe` with an in-test ephemeral CA: a good client connects; a wrong-CA or no-client-cert peer is rejected at the handshake.
 - **Egress** against `httptest`: a declared host is proxied; an undeclared host and an empty allowlist are denied; table-driven coverage of case-fold / trailing-dot / IP-literal-deny, `CONNECT` vs absolute-URI, the **fragmented-ClientHello SNI buffer/replay**, the `403`/`ErrDenied` deny behavior, and exactly-one-event-per-decision.
+- **Tunnel limits** — with the limits shortened: silent, slow and unfinished handshakes are cut at the limit; the cap holds, with the oldest cut and the operator let in while strangers hold every place; and one open stream survives past every limit, both busy and silent.
 - **Lifecycle** — `ctx`-cancellation drains cleanly (the Go-side analogue of the cancellation-safety tests ADR 0002 mandates for any future Rust data plane).
 - **Secret-safety** — TLS keys never appear in any log or `String()` output (the same guard Planck applies to its registry token).
 - **Integration** — a real-cluster end-to-end test sits behind `//go:build integration` and is **never run by `./check.sh`** (cost pillar), mirroring [Planck](../planck/README.md#testing-strategy).
@@ -324,6 +345,7 @@ These are deliberately accepted-and-documented in 2.1, not oversights:
 - **No CRL/OCSP.** Revocation is short leaf lifetimes + a FatLine-side allowed-SAN/serial set + CA rotation; a leaked operator client cert stays valid until its TTL expires or the operator removes its SAN/serial.
 - **Plain-HTTP egress cannot be made confidential** — the host-only manifest carries no scheme, so cleartext is a deny-by-default exception (`cleartext_not_allowed`), a limitation of the host-only model rather than a feature.
 - **DNS-rebinding split.** FatLine allowlists the *name* but egress dials whatever the resolver returns. The recommended mitigation — FatLine resolves the name it just allowlisted and pins name→IP for the connection — is noted as a design point that interacts with the deferred [ADR 0004](../docs/adr/0004-private-control-plane.md) Cloud-NAT-vs-proxy egress decision.
+- **The egress listener has none of [the tunnel's limits](#what-a-stranger-may-hold) yet.** It needs the same header deadline and cap, less urgently: only Pods inside the cluster can reach it, but one application holding connections open there would exhaust the process that also carries the tunnel.
 - **No public-path proof in 2.1.** The artifact is exercised loopback/in-process and optionally in-cluster; the end-to-end paid point of presence is validated only at 2.3 — the deliberate cost-pillar tradeoff.
 
 ---

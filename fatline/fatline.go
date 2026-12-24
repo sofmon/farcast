@@ -30,7 +30,6 @@ import (
 
 	"github.com/sofmon/farcast/fatline/event"
 	"github.com/sofmon/farcast/fatline/internal/allowlist"
-	fcrypto "github.com/sofmon/farcast/fatline/internal/crypto"
 	"github.com/sofmon/farcast/fatline/internal/proxy"
 	"github.com/sofmon/farcast/fatline/internal/router"
 	"github.com/sofmon/farcast/fatline/policy"
@@ -103,6 +102,7 @@ type Server struct {
 	sessions *router.Table
 	events   *event.BufferedSink
 	policy   atomic.Pointer[policy.Document]
+	limits   tunnelLimits
 
 	mu    sync.Mutex
 	since time.Time
@@ -143,6 +143,7 @@ func New(cfg Config) (*Server, error) {
 		allow:    al,
 		sessions: router.NewTable(),
 		events:   buffered,
+		limits:   defaultTunnelLimits,
 	}
 	s.policy.Store(cfg.Policy)
 	s.egress = proxy.New(proxy.Options{
@@ -178,15 +179,10 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	var tunnelSrv *http.Server
 	if s.cfg.TunnelListen != "" {
-		tunnelSrv = &http.Server{
-			Addr:      s.cfg.TunnelListen,
-			Handler:   s.admit(s.ingressHandler()),
-			TLSConfig: fcrypto.ServerTLSConfig(s.cfg.ServerCert, s.cfg.ClientCA, s.admits),
-			ConnState: s.sessions.ConnState,
-		}
+		gate := router.NewGate(s.limits.waiting, s.reportCut)
+		tunnelSrv = s.tunnelServer(gate)
 		wg.Go(func() {
-			// Certificates live in TLSConfig, so the file arguments are empty.
-			if err := tunnelSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := serveTunnel(tunnelSrv, gate, s.cfg.TunnelListen); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- fmt.Errorf("fatline: tunnel listener: %w", err)
 			}
 		})

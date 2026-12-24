@@ -1,0 +1,143 @@
+package router
+
+import (
+	"container/list"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// gateReportEvery is the least time between two reports of cut connections. A
+// flood cuts one connection for each it opens, and a line for each of those
+// would let a stranger write the log.
+const gateReportEvery = time.Minute
+
+// Gate bounds how many of the tunnel's connections may be unauthenticated at
+// once. The tunnel sits behind a public load balancer, and until a peer has
+// proved its client certificate it is a stranger holding this process's memory.
+//
+// At the bound a new connection is let in and the OLDEST waiting one is cut.
+// Refusing the new one instead would turn the bound into a lockout: a stranger
+// who filled it with silent connections would keep the operator out for as long
+// as they were held. A healthy peer authenticates in a few round trips, so it
+// is among the newest, and pushing it out takes max further connections within
+// those round trips.
+//
+// There is no bound per source address, because the address is not the
+// client's: see the README's "What a stranger may hold".
+type Gate struct {
+	max    int
+	report func(cut int64)
+	now    func() time.Time
+
+	mu       sync.Mutex
+	waiting  *list.List // of *gatedConn, oldest first
+	cut      int64
+	reported time.Time
+}
+
+// NewGate returns a gate that holds at most max unauthenticated connections.
+// report, when not nil, is called with the running total of cut connections, on
+// the first cut and then at most once per gateReportEvery.
+func NewGate(max int, report func(cut int64)) *Gate {
+	return &Gate{max: max, report: report, now: time.Now, waiting: list.New()}
+}
+
+// Guard returns ln with every connection it accepts counted against the gate
+// until the connection authenticates (ConnState) or closes.
+func (g *Gate) Guard(ln net.Listener) net.Listener { return &gatedListener{Listener: ln, gate: g} }
+
+// Waiting returns the number of connections that have not authenticated.
+func (g *Gate) Waiting() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.waiting.Len()
+}
+
+// ConnState is an http.Server.ConnState hook that stops counting a connection
+// once it is authenticated.
+//
+// On a TLS listener net/http reports StateActive only after the handshake has
+// returned, and this listener's handshake returns only for a client certificate
+// it verified and admitted. HTTP/2 reports it once the client's preface is read
+// and HTTP/1 at the first request's first byte; a peer that authenticates and
+// then says nothing stays counted until net/http's own deadline for those.
+func (g *Gate) ConnState(c net.Conn, st http.ConnState) {
+	if st != http.StateActive {
+		return
+	}
+	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
+		c = t.NetConn()
+	}
+	if gc, ok := c.(*gatedConn); ok {
+		g.release(gc)
+	}
+}
+
+// admit counts c, cutting the oldest waiting connection if that is one too many.
+func (g *Gate) admit(c net.Conn) net.Conn {
+	gc := &gatedConn{Conn: c, gate: g}
+
+	g.mu.Lock()
+	gc.place = g.waiting.PushBack(gc)
+	var oldest *gatedConn
+	var total int64
+	if g.waiting.Len() > g.max {
+		oldest = g.waiting.Front().Value.(*gatedConn)
+		g.forget(oldest)
+		g.cut++
+		if now := g.now(); g.report != nil && (g.reported.IsZero() || now.Sub(g.reported) >= gateReportEvery) {
+			g.reported, total = now, g.cut
+		}
+	}
+	g.mu.Unlock()
+
+	// Outside the lock: Close takes it, and report is the caller's code.
+	if oldest != nil {
+		_ = oldest.Close()
+	}
+	if total > 0 {
+		g.report(total)
+	}
+	return gc
+}
+
+func (g *Gate) release(gc *gatedConn) {
+	g.mu.Lock()
+	g.forget(gc)
+	g.mu.Unlock()
+}
+
+// forget takes gc off the waiting list, if it is still on it. g.mu is held.
+func (g *Gate) forget(gc *gatedConn) {
+	if gc.place != nil {
+		g.waiting.Remove(gc.place)
+		gc.place = nil
+	}
+}
+
+type gatedListener struct {
+	net.Listener
+	gate *Gate
+}
+
+func (l *gatedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return l.gate.admit(c), nil
+}
+
+// gatedConn is an accepted connection and its place among those waiting.
+type gatedConn struct {
+	net.Conn
+	gate  *Gate
+	place *list.Element // nil once authenticated, cut or closed; under gate.mu
+}
+
+func (c *gatedConn) Close() error {
+	c.gate.release(c)
+	return c.Conn.Close()
+}
