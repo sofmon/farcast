@@ -105,6 +105,38 @@ func TestTheStateCarriesBetweenInvocations(t *testing.T) {
 	}
 }
 
+// A block may ask for the number of a list's line too, and Run counts that
+// question with the y/N ones: the fake's billing accounts, printed on
+// standard output with every byte of a name as it is, are no question.
+func TestRunCountsAQuestionForANumber(t *testing.T) {
+	const odd = "A [1-3/N] \x1b\u009b% \\"
+	f := New(t, State{World: NewUnmadeWorld(testProject, testNumber, BillingAccount{ID: firstBilling, Name: odd, Open: true})})
+	res := f.Run("sh -s <<'END'\nset -eu\n"+
+		"gcloud billing accounts list --filter=open=true --format='value(name.basename(),displayName)' --quiet </dev/null\n"+
+		"printf 'Which? [1-%s/N] ' 12 >/dev/tty\nread -r A </dev/tty\n"+
+		"printf 'Sure? [y/N] ' >/dev/tty\nread -r B </dev/tty\n"+
+		"echo \"$A $B\"\nEND\n", "7", "y")
+	if res.Code != 0 || res.Prompts != 2 || res.Stdout != firstBilling+"\t"+odd+"\n7 y\n" {
+		t.Errorf("exit %d, %d questions:\n%q\n%q", res.Code, res.Prompts, res.Stdout, res.Stderr)
+	}
+}
+
+// New's check of the wrapper needs a project that answers, and the state it
+// then holds is the test's own: a project that is not made, taken or shut
+// down, with its refusals unused and nothing in its log.
+func TestNewHoldsAProjectThatIsNotMade(t *testing.T) {
+	taken := NewUnmadeWorld(testProject, testNumber)
+	taken.Taken = true
+	down := NewWorld(testProject, testNumber)
+	down.ShutDownProject()
+	for name, w := range map[string]World{"unmade": NewUnmadeWorld(testProject, testNumber), "taken": taken, "shut down": down} {
+		f := New(t, State{World: w, ProjectReads: 1, BillingReads: 1, Refusals: []Refusal{{Verb: "projects describe", Times: 1, Message: Denied}}})
+		if st := f.State(); st.World.Key() != w.Key() || len(st.Log) != 0 || st.Refusals[0].Used != 0 || st.ProjectReads != 1 || st.BillingReads != 1 {
+			t.Errorf("%s: New holds %+v", name, st)
+		}
+	}
+}
+
 // The wrapper started other than by Run's PATH, with no wrapper arguments, is
 // refused rather than answered.
 func TestServeRefusesAnInvocationNotFromItsWrapper(t *testing.T) {

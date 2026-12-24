@@ -1,6 +1,9 @@
 package setupblock
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // SetupLineTag opens the setup line, the one line Setup's, InstancePart's and
 // GoogleMadeKey's blocks print for the installer, and only once nothing in
@@ -18,7 +21,8 @@ const SetupLineTag = "s1"
 // AbsentField stands in the setup line for a value a setup does not have.
 const AbsentField = "-"
 
-// The blocks' questions, each answered y/N on the terminal for the project.
+// The blocks' questions, each answered y/N on the terminal for the project,
+// but for SetupNewProject's own (newproject.go), which may take a number.
 // None names the product or the instance.
 const (
 	setupQuestion            = "Create a workload identity pool, its providers, three service accounts and their roles in this project?"
@@ -55,9 +59,16 @@ var accountOrder = []account{writerAccount, readerAccount, nodeAccount}
 var deleteOrder = []account{readerAccount, writerAccount, nodeAccount}
 
 // instanceHead is the part of InstancePart before the pool: the APIs, the
-// number and the counts. Nothing is created before it ends.
+// number and the counts. Nothing is created before it ends. In a project the
+// block just made it first waits, within retry's bound, until the project
+// and its accounts read, so that a read which comes too early neither stops
+// the block nor asks the counts' question.
 func (s *script) instanceHead(inst Instance) {
 	s.enableAPIs()
+	if s.made {
+		s.line(`retry project_active || :`)
+		s.line(`retry accounts_read || :`)
+	}
 	s.number(inst)
 	s.counts()
 }
@@ -83,6 +94,12 @@ func (s *script) instanceTail(inst Instance) {
 // (SetupLineTag). Any other refusal stops it, naming the policy that refused
 // when the message names one.
 func Setup(inst Instance, dev Device) (Block, error) {
+	return setup(inst, dev, false)
+}
+
+// setup is Setup, and with made SetupNewProject, whose head makes the
+// project and asks the block's question.
+func setup(inst Instance, dev Device, made bool) (Block, error) {
 	if err := checkInstance(inst, needAll); err != nil {
 		return Block{}, err
 	}
@@ -90,8 +107,13 @@ func Setup(inst Instance, dev Device) (Block, error) {
 	if err != nil {
 		return Block{}, err
 	}
-	s := &script{}
-	s.open(inst, tagSetup, setupQuestion, setupTemps...)
+	s := &script{made: made}
+	if made {
+		s.open(inst, tagSetup, "", append(slices.Clone(setupTemps), newProjectTemps...)...)
+		s.newProject()
+	} else {
+		s.open(inst, tagSetup, setupQuestion, setupTemps...)
+	}
 	s.instanceHead(inst)
 	s.createPool()
 	for _, r := range roles {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -44,8 +45,13 @@ type Fake struct {
 	runs  int
 }
 
+// question is the end of a prompt: a y/N's, or, of a list the block numbered,
+// a number's.
+var question = regexp.MustCompile(`\[(?:y|1-[0-9]+)/N\] `)
+
 // Result is one run of a block: what it printed, its exit code, how many
-// y/N questions it asked, and each sleep's argument, in order.
+// questions it asked, y/N or for a number, and each sleep's argument, in
+// order.
 type Result struct {
 	Stdout, Stderr string
 	Code           int
@@ -58,7 +64,8 @@ type Result struct {
 // New makes a fake gcloud holding st, in a directory of t's. It skips t
 // where there is no POSIX sh. The test binary's TestMain must call IfInvoked
 // first; New checks that it does, by asking the wrapper for the project's
-// number, before it holds st.
+// number, before it holds st. A project that is not made yet has no answer to
+// that, so the check asks about its world as if it were.
 func New(t testing.TB, st State) *Fake {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -104,7 +111,9 @@ func New(t testing.TB, st State) *Fake {
 	}
 	// The check runs against the world alone, so that it meets none of st's
 	// refusals and leaves no mark in its log.
-	f.SetState(State{World: st.World})
+	probe := st.World.Clone()
+	probe.Unmade = false
+	f.SetState(State{World: probe})
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "gcloud"), "projects", "describe", st.World.Project, "--format=value(projectNumber)", "--quiet")
@@ -202,7 +211,7 @@ func (f *Fake) Run(block string, answers ...string) Result {
 		res.Code = ee.ExitCode()
 	}
 	res.Stdout, res.Stderr = stdout.String(), stderr.String()
-	res.Prompts = strings.Count(res.Stderr, "[y/N] ")
+	res.Prompts = len(question.FindAllStringIndex(res.Stderr, -1))
 	if raw, err := os.ReadFile(filepath.Join(f.dir, "sleeps")); err == nil && len(raw) > 0 {
 		res.Sleeps = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
 	}

@@ -35,7 +35,10 @@ import (
 func TestBlocksNameNoProductOrInstance(t *testing.T) {
 	tb := newTestBlocks(t)
 	cond := `resource.name.startsWith("projects/_/buckets/` + tb.inst.BucketPrefix + `")`
-	texts := map[string]string{"guide": tb.guide.Block.Text}
+	texts := map[string]string{}
+	for n, g := range tb.guides() {
+		texts[n] = g.Block.Text
+	}
 	for n, b := range tb.blocks {
 		texts[n] = b.Text
 	}
@@ -45,7 +48,7 @@ func TestBlocksNameNoProductOrInstance(t *testing.T) {
 			t.Errorf("%s says farcast %d times, and %d of them in the storage condition", name, got, want)
 		}
 	}
-	for _, name := range []string{"setup", "part", "google-made-key", "guide"} {
+	for _, name := range []string{"setup", "setup-new", "part", "google-made-key", "guide", "guide-new"} {
 		if !strings.Contains(texts[name], cond) {
 			t.Errorf("%s does not carry the storage condition, so the count above proves nothing for it", name)
 		}
@@ -53,11 +56,13 @@ func TestBlocksNameNoProductOrInstance(t *testing.T) {
 	// Another prefix: no text says farcast at all.
 	other := tb.inst
 	other.BucketPrefix = "b7k2q9x4-"
-	blocks, guide, err := renderAll(other, tb.dev, tb.other, tb.renewed, tb.reader)
+	blocks, guides, err := renderAll(other, tb.dev, tb.other, tb.renewed, tb.reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks["guide"] = guide.Block
+	for name, g := range guides {
+		blocks[name] = g.Block
+	}
 	for name, b := range blocks {
 		if strings.Contains(strings.ToLower(b.Text), "farcast") {
 			t.Errorf("%s says farcast with a prefix that does not", name)
@@ -179,19 +184,21 @@ func roleIDsOf(devs ...Device) map[string]string {
 }
 
 // Setup opens with sh -s and then set -eu; asks y/N on the terminal before
-// any gcloud; creates one X509 provider per role from a trust store of its
+// any gcloud, but where it makes its project, whose head asks by a rule of
+// its own (TestEveryBlockAsksFirst); creates one X509 provider per role from a trust store of its
 // own, each condition naming that role's one ID, a refusal stopping it; and
 // ends with the setup line, printed only when nothing was refused.
 func TestSetupBlockShape(t *testing.T) {
 	tb := newTestBlocks(t)
 	ids := roleIDsOf(tb.dev, tb.reader)
-	for name, roles := range map[string][]Anchor{"setup": tb.dev.Roles, "setup-reader": tb.reader.Roles} {
+	for name, roles := range map[string][]Anchor{"setup": tb.dev.Roles, "setup-reader": tb.reader.Roles,
+		"setup-new": tb.dev.Roles, "setup-new-reader": tb.reader.Roles} {
 		p := parse(t, name, tb.blocks[name].Text)
 		if p.tag != tagSetup || p.lines[0] != "set -eu" {
 			t.Errorf("%s must open with sh -s <<'END_OF_SETUP' and then set -eu", name)
 		}
 		ask, first := slices.Index(p.lines, "read -r ANSWER "+TerminalIn), index(p.lines, 0, "gcloud ")
-		if ask < 0 || first < 0 || ask > first {
+		if !slices.Contains(newProjectBlockNames, name) && (ask < 0 || first < 0 || ask > first) {
 			t.Errorf("%s: the y/N (line %d) must come before the first gcloud (line %d)", name, ask, first)
 		}
 		created := createdProviders(t, name, p, ids)
@@ -352,8 +359,8 @@ func TestConditionsSurviveTheShell(t *testing.T) {
 	if want := sortedKeys(ids); !slices.Equal(sortedKeys(seen), want) {
 		t.Errorf("the blocks give conditions for %d providers, want %d", len(seen), len(want))
 	}
-	if conds != 4 { // setup, setup-reader, part, google-made-key
-		t.Errorf("%d storage conditions in the blocks, want 4", conds)
+	if conds != 6 { // setup, setup-reader, setup-new, setup-new-reader, part, google-made-key
+		t.Errorf("%d storage conditions in the blocks, want 6", conds)
 	}
 	if !strings.Contains(storageExpression(testPrefix), `"projects/_/buckets/farcast-"`) {
 		t.Error("the storage expression does not name the prefix")
@@ -404,13 +411,22 @@ func TestGcloudLinesReadNoStdin(t *testing.T) {
 // Every block asks y/N for its project on the terminal and stops unless the
 // answer is y, and that gate is the line after the read and comes before the
 // block's first gcloud or mktemp. A block whose read stayed but whose gate
-// went would change IAM without the Owner's yes.
+// went would change IAM without the Owner's yes. A block that makes its
+// project reads first, to know what to ask: before its gate it makes its
+// temporary files and those reads alone (askProblems), which every other
+// block is held to as well.
 func TestEveryBlockAsksFirst(t *testing.T) {
 	tb := newTestBlocks(t)
 	read := "read -r ANSWER " + TerminalIn
 	const gate = `[ "$ANSWER" = y ] || { echo 'Nothing was changed.' >&2; exit 1; }`
 	for _, name := range shellBlockNames {
 		p := parse(t, name, tb.blocks[name].Text)
+		for _, problem := range askProblems(p, slices.Contains(newProjectBlockNames, name)) {
+			t.Errorf("%s: %s", name, problem)
+		}
+		if slices.Contains(newProjectBlockNames, name) {
+			continue
+		}
 		r, g := slices.Index(p.lines, read), slices.Index(p.lines, gate)
 		act := slices.IndexFunc(p.lines, func(l string) bool { return strings.Contains(l, "gcloud ") || strings.Contains(l, "mktemp") })
 		switch {
@@ -465,6 +481,8 @@ func TestEveryPrincipalIsBoundOnce(t *testing.T) {
 	for name, w := range map[string]map[[2]string]int{
 		"setup":             want(tb.dev.Roles...),
 		"setup-reader":      want(tb.reader.Roles...),
+		"setup-new":         want(tb.dev.Roles...),
+		"setup-new-reader":  want(tb.reader.Roles...),
 		"add-device":        want(tb.other.Roles...),
 		"add-device-reader": want(tb.reader.Roles...),
 		"add-writer":        want(tb.other.Roles[1]),
@@ -539,7 +557,7 @@ func TestTrustStoresInBlocksParse(t *testing.T) {
 			checkTrustStore(t, name, d.body, want)
 		}
 	}
-	if w := map[string]int{"setup": 2, "setup-reader": 1, "add-device": 2, "add-device-reader": 1, "add-writer": 1, "renew": 2}; !reflect.DeepEqual(stores, w) {
+	if w := map[string]int{"setup": 2, "setup-reader": 1, "setup-new": 2, "setup-new-reader": 1, "add-device": 2, "add-device-reader": 1, "add-writer": 1, "renew": 2}; !reflect.DeepEqual(stores, w) {
 		t.Errorf("trust stores by block: %v, want %v", stores, w)
 	}
 }
@@ -752,7 +770,7 @@ func fromRepro(rs []reproAnchor) (Device, error) {
 	return d, nil
 }
 
-// digestsFrom renders every block and the guide from the state at path, and
+// digestsFrom renders every block and guide from the state at path, and
 // gives their digests by name.
 func digestsFrom(path string) (map[string]string, error) {
 	raw, err := os.ReadFile(path)
@@ -769,11 +787,14 @@ func digestsFrom(path string) (map[string]string, error) {
 			return nil, err
 		}
 	}
-	blocks, guide, err := renderAll(st.Instance, devs[0], devs[1], devs[2], devs[3])
+	blocks, guides, err := renderAll(st.Instance, devs[0], devs[1], devs[2], devs[3])
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{"guide": guide.Block.SHA256}
+	out := map[string]string{}
+	for n, g := range guides {
+		out[n] = g.Block.SHA256
+	}
 	for n, b := range blocks {
 		out[n] = b.SHA256
 	}
@@ -815,7 +836,10 @@ func TestBlocksAreReproducibleFromState(t *testing.T) {
 	if err := os.WriteFile(state, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	here := map[string]string{"guide": tb.guide.Block.SHA256}
+	here := map[string]string{}
+	for n, g := range tb.guides() {
+		here[n] = g.Block.SHA256
+	}
 	for n, b := range tb.blocks {
 		here[n] = b.SHA256
 	}
@@ -842,8 +866,8 @@ func TestBlocksAreReproducibleFromState(t *testing.T) {
 		t.Fatal(err)
 	}
 	hexDigest := regexp.MustCompile(`^[0-9a-f]{64}$`)
-	if len(here) != len(shellBlockNames)+1 {
-		t.Fatalf("%d digests, want every block and the guide", len(here))
+	if len(here) != len(shellBlockNames)+2 {
+		t.Fatalf("%d digests, want every block and both guides", len(here))
 	}
 	for name, d := range here {
 		if !hexDigest.MatchString(d) {
@@ -855,10 +879,10 @@ func TestBlocksAreReproducibleFromState(t *testing.T) {
 	}
 }
 
-// Every value a block or the guide names that is an ID comes from its
+// Every value a block or a guide names that is an ID comes from its
 // inputs: once the inputs' values are taken out, no line outside a trust
 // store holds a 32-hex role ID or a run of 29 or more of a-z and 0-9; and
-// every input value is in Setup's block.
+// every input value is in Setup's block, and in SetupNewProject's.
 func TestBlocksNameOnlyTheirInputs(t *testing.T) {
 	tb := newTestBlocks(t)
 	var values []string
@@ -884,21 +908,25 @@ func TestBlocksNameOnlyTheirInputs(t *testing.T) {
 			}
 		}
 	}
-	for _, st := range tb.guide.Steps {
-		for _, v := range st.Values {
-			if v.Label == "Trust anchor" {
-				continue
-			}
-			if m := long.FindString(scrub(v.Value)); m != "" {
-				t.Errorf("the guide's %s names an ID that is not an input's", v.Label)
+	for name, g := range tb.guides() {
+		for _, st := range g.Steps {
+			for _, v := range st.Values {
+				if v.Label == "Trust anchor" {
+					continue
+				}
+				if m := long.FindString(scrub(v.Value)); m != "" {
+					t.Errorf("%s's %s names an ID that is not an input's", name, v.Label)
+				}
 			}
 		}
 	}
-	setup := tb.blocks["setup"].Text
-	for _, v := range []string{tb.inst.Project, tb.inst.Pool, tb.inst.ReaderAccount, tb.inst.WriterAccount, tb.inst.NodeAccount,
-		tb.inst.ConditionTitle, tb.dev.Roles[0].Provider, tb.dev.Roles[1].Provider, tb.dev.Roles[0].RoleID.Hex(), tb.dev.Roles[1].RoleID.Hex()} {
-		if !strings.Contains(setup, v) {
-			t.Errorf("setup does not name an input of %d characters", len(v))
+	for _, name := range []string{"setup", "setup-new"} {
+		setup := tb.blocks[name].Text
+		for _, v := range []string{tb.inst.Project, tb.inst.Pool, tb.inst.ReaderAccount, tb.inst.WriterAccount, tb.inst.NodeAccount,
+			tb.inst.ConditionTitle, tb.dev.Roles[0].Provider, tb.dev.Roles[1].Provider, tb.dev.Roles[0].RoleID.Hex(), tb.dev.Roles[1].RoleID.Hex()} {
+			if !strings.Contains(setup, v) {
+				t.Errorf("%s does not name an input of %d characters", name, len(v))
+			}
 		}
 	}
 }

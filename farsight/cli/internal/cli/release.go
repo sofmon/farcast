@@ -490,10 +490,12 @@ func finishLocal(env *Env, name string, meta *config.InstanceMetadata, teardown 
 // record's identity, its text, which an Owner pastes into Cloud Shell whole,
 // and the full lowercase hex of its SHA-256. pool is whether the record
 // names a workload identity pool, which picks the question's gate line.
+// ownProject is whether the setup made the instance's project (install
+// --new-project), which no block removes and the human result then names.
 type releaseTeardown struct {
-	Block  string `json:"block"`
-	SHA256 string `json:"sha256"`
-	pool   bool
+	Block            string `json:"block"`
+	SHA256           string `json:"sha256"`
+	pool, ownProject bool
 }
 
 // The teardown's texts (ADR 0024 M3b.13). None names an ID, an email or the
@@ -502,7 +504,8 @@ type releaseTeardown struct {
 // msgTeardownGatePool and msgTeardownGateNoPool are the question's gate
 // line, by whether the record names a pool, said before the retype and
 // never under --yes. msgTeardownResult is the human result's line above the
-// block, naming its SHA-256. msgTeardownRefused is a record the block
+// block, naming its SHA-256, and msgTeardownProjectKept the line above that
+// where the setup made the project. msgTeardownRefused is a record the block
 // cannot be rendered from (G3), before the question, kind
 // credential_missing: the instance, what is wrong in the record's own terms
 // (one of the msgTeardown words below), the cluster and the instance again.
@@ -512,8 +515,14 @@ const (
 		"until a paste of the teardown block release prints once the cloud resources are deleted ends \"Teardown complete.\""
 	msgTeardownGateNoPool = "instance %q's three service accounts stay in Google, each holding its roles in the project and any key made for it, " +
 		"the writer's among them, until a paste of the teardown block release prints once the cloud resources are deleted ends \"Teardown complete.\""
-	msgTeardownResult = "  teardown:    paste the block below into Cloud Shell as a project Owner (sha256 %s), and keep it until a paste of it " +
+	// msgTeardownGateProject is added to either where the setup made the
+	// project, as the abandon's question adds msgAbandonQuestionProject.
+	msgTeardownGateProject = ". The project its setup made stays even then: no block removes it"
+	msgTeardownResult      = "  teardown:    paste the block below into Cloud Shell as a project Owner (sha256 %s), and keep it until a paste of it " +
 		"ends \"Teardown complete.\": the instance's record is removed, so farcast cannot print it again"
+	msgTeardownProjectKept = "  project:     this instance's setup made its project, and the block below does not remove it: it stays, with what the provider logged of this instance " +
+		"and linked to billing unless you unlinked it, until you shut it down in the console, after you paste the block (IAM and admin, Settings, Shut down), " +
+		"which deletes it and everything in it after about 30 days"
 	msgTeardownRefused = "instance %q's record does not hold its teardown in a shape release can print (%s); release deleted nothing, " +
 		"and cluster %q was not deleted and may still be running and billing: restore that field as farcast wrote it, then re-run 'farcast release %s'"
 
@@ -526,10 +535,14 @@ const (
 // gateLine is the question's line of what stays in Google until the block
 // is pasted, for instance name.
 func (t *releaseTeardown) gateLine(name string) string {
+	line := msgTeardownGateNoPool
 	if t.pool {
-		return fmt.Sprintf(msgTeardownGatePool, name)
+		line = msgTeardownGatePool
 	}
-	return fmt.Sprintf(msgTeardownGateNoPool, name)
+	if t.ownProject {
+		line += msgTeardownGateProject
+	}
+	return fmt.Sprintf(line, name)
 }
 
 // releaseTeardownOf is meta's teardown block (ADR 0024 M3b.13), or nil when
@@ -559,7 +572,7 @@ func releaseTeardownOf(name string, meta *config.InstanceMetadata) (*releaseTear
 	if err != nil {
 		return nil, refuse(errCredentialMissing, msgTeardownRefused, name, msgTeardownUnrendered, meta.Cluster, name)
 	}
-	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != ""}, nil
+	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != "", ownProject: meta.ProjectOrigin == config.ProjectFromSetup}, nil
 }
 
 // teardownProviders is every provider the record names, sorted (C2): each
@@ -1352,6 +1365,9 @@ func (r releaseResult) human(w io.Writer) {
 	}
 	fprintln(w, "  state:       removed")
 	if t := r.Teardown; t != nil {
+		if t.ownProject {
+			fprintln(w, msgTeardownProjectKept)
+		}
 		fprintf(w, msgTeardownResult+"\n", t.SHA256)
 		_, _ = io.WriteString(w, t.Block)
 	}

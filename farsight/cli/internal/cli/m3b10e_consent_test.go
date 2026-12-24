@@ -1781,8 +1781,8 @@ func TestM3b10eEverySpellingIsOneBinding(t *testing.T) {
 	in := func() (Command, func() string) {
 		c := &installCommand{}
 		return c, func() string {
-			return fmt.Sprintf("yes %t name %q provider %q project %q region %q setup-only %t coordinates %q abandon %t google-made-key %q cost-limit %v",
-				c.assumeYes, c.name, c.provider, c.project, c.region, c.setupOnly, c.coordinates, c.abandon, c.googleMadeKey, c.costLimit)
+			return fmt.Sprintf("yes %t name %q provider %q project %q new-project %t region %q setup-only %t coordinates %q abandon %t google-made-key %q cost-limit %v",
+				c.assumeYes, c.name, c.provider, c.project, c.newProject, c.region, c.setupOnly, c.coordinates, c.abandon, c.googleMadeKey, c.costLimit)
 		}
 	}
 	for _, row := range []spelled{

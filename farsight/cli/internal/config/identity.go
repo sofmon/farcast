@@ -187,6 +187,21 @@ func CheckProjectID(id string) error {
 	return nil
 }
 
+// ProjectOrigin is where an instance's project came from. "" is a project the
+// operator named, 'farcast install --project', which the setup only fills. It
+// is recorded because a teardown removes what the setup made in the project,
+// never the project, and only the mark can tell the operator that this one is
+// left over and is theirs to shut down (2026-12-24).
+type ProjectOrigin string
+
+// ProjectFromSetup is a project the setup itself makes, under an ID farcast
+// drew (devicekey's ProjectID). A pending entry so marked names a project
+// that may not exist yet.
+const ProjectFromSetup ProjectOrigin = "setup"
+
+// valid reports whether o is an origin farcast writes.
+func (o ProjectOrigin) valid() bool { return o == "" || o == ProjectFromSetup }
+
 // CheckProjectNumber refuses n unless it is a project's number, 1 to 20
 // decimal digits and nothing else, the shape CheckedIdentity and the pending
 // store hold a number to. Its refusal never quotes the value. install tells
@@ -237,6 +252,11 @@ func checkShapes(refuse func(string, ...any) error, values []shaped) error {
 //   - each service account's ID and the condition's title, 30 of [a-z0-9],
 //     a letter first.
 //
+// The record's project_origin, which stands beside its project and not in
+// its identity, is checked here too, absent or ProjectFromSetup: a record
+// loads with no check of its values, and this is the check a command makes of
+// one before it uses it.
+//
 // The routes:
 //   - certificate needs the role's provider and its anchor's NotAfter, the
 //     project's number and the pool, which STS's audience names, and the
@@ -259,6 +279,9 @@ func checkShapes(refuse func(string, ...any) error, values []shaped) error {
 func CheckedIdentity(meta *InstanceMetadata) (*Identity, error) {
 	if meta == nil || meta.Identity == nil || len(meta.Identity.Roles) == 0 {
 		return nil, ErrNoIdentity
+	}
+	if !meta.ProjectOrigin.valid() {
+		return nil, identityRefused("project_origin is not one farcast writes")
 	}
 	if err := checkIdentity(meta.Identity); err != nil {
 		return nil, err

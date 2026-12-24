@@ -556,6 +556,8 @@ func TestSetupDocumentIsTheRenderers(t *testing.T) {
 		bad.Project = "Not_A_Project"
 		other := *p
 		other.Route = config.RouteUploadedKey
+		marked := *fb3
+		marked.ProjectOrigin = config.ProjectFromSetup
 		want := "instance \"atlas\"'s setup could not be rendered from its pending install; nothing was shown or sent: " +
 			"'farcast install --name atlas --abandon' removes it"
 		for _, row := range []struct {
@@ -569,6 +571,7 @@ func TestSetupDocumentIsTheRenderers(t *testing.T) {
 			{"a project out of shape", &bad, roles},
 			{"roles on fallback 3", fb3, roles},
 			{"another route", &other, roles},
+			{"a project its setup makes on fallback 3, whose setup makes none", &marked, nil},
 		} {
 			_, err := renderSetup(row.p, row.roles)
 			if err == nil || err.Error() != want {

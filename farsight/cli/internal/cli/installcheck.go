@@ -51,6 +51,7 @@ const (
 // The verdicts on an input.
 const (
 	verdictOK             = "ok"
+	verdictNew            = "new" // a project's: the setup makes it
 	verdictShape          = "shape"
 	verdictReservedPrefix = "reserved_prefix"
 	verdictNotPositive    = "not_positive"
@@ -141,7 +142,9 @@ type namePending struct {
 }
 
 // projectVerdict is a project's: its ID's shape, and whether another
-// instance or pending entry on this machine is in it. It names neither.
+// instance or pending entry on this machine is in it, neither of them named;
+// or verdictNew for --new-project, whose ID is not drawn yet and which
+// nothing is in.
 type projectVerdict struct {
 	Verdict string `json:"verdict"`
 	InUse   bool   `json:"in_use"`
@@ -206,6 +209,9 @@ func (c *installCommand) verdicts(dir config.Dir, cat planck.Regions, floor inst
 			return nil, err
 		}
 		v.Name = &n
+	}
+	if c.newProject {
+		v.Project = &projectVerdict{Verdict: verdictNew}
 	}
 	if c.hasProject() {
 		p, err := judgeProject(dir, c.project, c.name)
@@ -608,6 +614,8 @@ func (v nameVerdict) words(name string) string {
 // words is v: what is known here, which is not whether the project exists.
 func (v projectVerdict) words() string {
 	switch {
+	case v.Verdict == verdictNew:
+		return "a new project, which the setup makes in Google with an ID farcast draws"
 	case v.Verdict != verdictOK:
 		return "does not have the shape of a project's ID: 6 to 30 lowercase letters, digits and hyphens, a letter first and no hyphen last"
 	case v.InUse:

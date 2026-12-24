@@ -98,7 +98,10 @@ func grantLines(t *testing.T, p parsed) []grantLine {
 func TestWriterAllowlist(t *testing.T) {
 	tb := newTestBlocks(t)
 	never := []string{"workloadIdentityPoolAdmin", "serviceAccountAdmin", "projectIamAdmin", "serviceAccountTokenCreator"}
-	texts := map[string]string{"guide": tb.guide.Block.Text}
+	texts := map[string]string{}
+	for n, g := range tb.guides() {
+		texts[n] = g.Block.Text
+	}
 	for n, b := range tb.blocks {
 		texts[n] = b.Text
 	}
@@ -113,7 +116,7 @@ func TestWriterAllowlist(t *testing.T) {
 		}
 	}
 	writer := map[string]string{}
-	for _, name := range []string{"setup", "setup-reader", "part", "google-made-key"} {
+	for _, name := range []string{"setup", "setup-reader", "setup-new", "setup-new-reader", "part", "google-made-key"} {
 		users := 0
 		for _, g := range grantLines(t, parse(t, name, tb.blocks[name].Text)) {
 			if g.role == "roles/iam.serviceAccountUser" {
@@ -144,30 +147,32 @@ func TestWriterAllowlist(t *testing.T) {
 			t.Error("the role table grants serviceAccountUser other than on the node account to the writer")
 		}
 	}
-	// The guide grants serviceAccountUser in one step, on the node account,
+	// Each guide grants serviceAccountUser in one step, on the node account,
 	// to the writer, and in no other step to any principal.
 	node, writerEmail := email(tb.inst.NodeAccount, tb.inst.Project), email(tb.inst.WriterAccount, tb.inst.Project)
-	users := 0
-	for _, st := range tb.guide.Steps {
-		if !slices.ContainsFunc(st.Values, func(v GuideValue) bool { return v.Value == "roles/iam.serviceAccountUser" }) {
-			continue
-		}
-		users++
-		var accounts, principals []string
-		for _, v := range st.Values {
-			switch v.Label {
-			case "Account":
-				accounts = append(accounts, v.Value)
-			case "Principal":
-				principals = append(principals, v.Value)
+	for name, guide := range tb.guides() {
+		users := 0
+		for _, st := range guide.Steps {
+			if !slices.ContainsFunc(st.Values, func(v GuideValue) bool { return v.Value == "roles/iam.serviceAccountUser" }) {
+				continue
+			}
+			users++
+			var accounts, principals []string
+			for _, v := range st.Values {
+				switch v.Label {
+				case "Account":
+					accounts = append(accounts, v.Value)
+				case "Principal":
+					principals = append(principals, v.Value)
+				}
+			}
+			if !slices.Equal(accounts, []string{node}) || !slices.Equal(principals, []string{writerEmail}) {
+				t.Errorf("%s's step %q grants serviceAccountUser on %q to %q, want on the node account to the writer", name, st.Title, accounts, principals)
 			}
 		}
-		if !slices.Equal(accounts, []string{node}) || !slices.Equal(principals, []string{writerEmail}) {
-			t.Errorf("the guide's step %q grants serviceAccountUser on %q to %q, want on the node account to the writer", st.Title, accounts, principals)
+		if users != 1 {
+			t.Errorf("%s grants serviceAccountUser in %d steps, want one", name, users)
 		}
-	}
-	if users != 1 {
-		t.Errorf("the guide grants serviceAccountUser in %d steps, want one", users)
 	}
 }
 
@@ -200,11 +205,13 @@ func TestTwoAnchorsInOneProviderOrTwoIDsInOneConditionAreRefused(t *testing.T) {
 		"no role":                     {},
 	} {
 		renderers := map[string]func() error{
-			"Setup":            func() error { _, err := Setup(inst, dev); return err },
-			"AddDevice":        func() error { _, err := AddDevice(inst, dev); return err },
-			"Renew":            func() error { _, err := Renew(inst, dev); return err },
-			"AbandonDeviceAdd": func() error { _, err := AbandonDeviceAdd(inst, dev); return err },
-			"ConsoleGuide":     func() error { _, err := ConsoleGuide(inst, dev); return err },
+			"Setup":                  func() error { _, err := Setup(inst, dev); return err },
+			"SetupNewProject":        func() error { _, err := SetupNewProject(inst, dev); return err },
+			"AddDevice":              func() error { _, err := AddDevice(inst, dev); return err },
+			"Renew":                  func() error { _, err := Renew(inst, dev); return err },
+			"AbandonDeviceAdd":       func() error { _, err := AbandonDeviceAdd(inst, dev); return err },
+			"ConsoleGuide":           func() error { _, err := ConsoleGuide(inst, dev); return err },
+			"ConsoleGuideNewProject": func() error { _, err := ConsoleGuideNewProject(inst, dev); return err },
 		}
 		if len(dev.Roles) > 0 {
 			renderers["Abandon"] = func() error { _, err := Abandon(inst, dev); return err }
@@ -247,13 +254,15 @@ func TestTwoAnchorsInOneProviderOrTwoIDsInOneConditionAreRefused(t *testing.T) {
 			}
 		}
 	}
-	for _, st := range tb.guide.Steps {
-		for _, v := range st.Values {
-			if v.Label != "Attribute condition" {
-				continue
-			}
-			if _, err := devicekey.RoleIDFromCondition(v.Value); err != nil {
-				t.Errorf("the guide's condition is not D3's one-ID shape: %v", err)
+	for name, g := range tb.guides() {
+		for _, st := range g.Steps {
+			for _, v := range st.Values {
+				if v.Label != "Attribute condition" {
+					continue
+				}
+				if _, err := devicekey.RoleIDFromCondition(v.Value); err != nil {
+					t.Errorf("%s's condition is not D3's one-ID shape: %v", name, err)
+				}
 			}
 		}
 	}
@@ -273,16 +282,20 @@ func TestInputRefusalsNameTheFieldNotTheValue(t *testing.T) {
 		for _, v := range append(hostile, "") {
 			inst := good
 			reflect.ValueOf(&inst).Elem().FieldByName(f).SetString(v)
-			_, err := Setup(inst, dev)
-			if !errors.Is(err, ErrInput) {
-				t.Errorf("Setup took %s = a hostile value: %v", f, err)
-				continue
-			}
-			if !strings.Contains(err.Error(), "Instance."+f) {
-				t.Errorf("the refusal of %s does not name it: %v", f, err)
-			}
-			if v != "" && strings.Contains(err.Error(), v) {
-				t.Errorf("the refusal of %s quotes the value", f)
+			_, setupErr := Setup(inst, dev)
+			_, newErr := SetupNewProject(inst, dev)
+			_, guideErr := ConsoleGuideNewProject(inst, dev)
+			for name, err := range map[string]error{"Setup": setupErr, "SetupNewProject": newErr, "ConsoleGuideNewProject": guideErr} {
+				if !errors.Is(err, ErrInput) {
+					t.Errorf("%s took %s = a hostile value: %v", name, f, err)
+					continue
+				}
+				if !strings.Contains(err.Error(), "Instance."+f) {
+					t.Errorf("%s's refusal of %s does not name it: %v", name, f, err)
+				}
+				if v != "" && strings.Contains(err.Error(), v) {
+					t.Errorf("%s's refusal of %s quotes the value", name, f)
+				}
 			}
 		}
 	}
@@ -329,6 +342,9 @@ func TestInputRefusalsNameTheFieldNotTheValue(t *testing.T) {
 	if _, err := Setup(good, Device{Roles: dev.Roles[1:]}); !errors.Is(err, ErrInput) {
 		t.Errorf("Setup took a writer-only device: %v", err)
 	}
+	if _, err := SetupNewProject(good, Device{Roles: dev.Roles[1:]}); !errors.Is(err, ErrInput) {
+		t.Errorf("SetupNewProject took a writer-only device: %v", err)
+	}
 	if _, err := AddWriterRole(good, dev.Roles[0]); !errors.Is(err, ErrInput) {
 		t.Errorf("AddWriterRole took a reader: %v", err)
 	}
@@ -336,15 +352,17 @@ func TestInputRefusalsNameTheFieldNotTheValue(t *testing.T) {
 	noPool := good
 	noPool.Pool = ""
 	for name, f := range map[string]func() error{
-		"Setup":            func() error { _, err := Setup(noPool, dev); return err },
-		"AddDevice":        func() error { _, err := AddDevice(noPool, dev); return err },
-		"AddWriterRole":    func() error { _, err := AddWriterRole(noPool, dev.Roles[1]); return err },
-		"Renew":            func() error { _, err := Renew(noPool, dev); return err },
-		"DeviceRm":         func() error { _, err := DeviceRm(noPool, providersOf(dev)); return err },
-		"AbandonDeviceAdd": func() error { _, err := AbandonDeviceAdd(noPool, dev); return err },
-		"Abandon":          func() error { _, err := Abandon(noPool, dev); return err },
-		"Release":          func() error { _, err := Release(noPool, providerIDs(dev)); return err },
-		"ConsoleGuide":     func() error { _, err := ConsoleGuide(noPool, dev); return err },
+		"Setup":                  func() error { _, err := Setup(noPool, dev); return err },
+		"SetupNewProject":        func() error { _, err := SetupNewProject(noPool, dev); return err },
+		"AddDevice":              func() error { _, err := AddDevice(noPool, dev); return err },
+		"AddWriterRole":          func() error { _, err := AddWriterRole(noPool, dev.Roles[1]); return err },
+		"Renew":                  func() error { _, err := Renew(noPool, dev); return err },
+		"DeviceRm":               func() error { _, err := DeviceRm(noPool, providersOf(dev)); return err },
+		"AbandonDeviceAdd":       func() error { _, err := AbandonDeviceAdd(noPool, dev); return err },
+		"Abandon":                func() error { _, err := Abandon(noPool, dev); return err },
+		"Release":                func() error { _, err := Release(noPool, providerIDs(dev)); return err },
+		"ConsoleGuide":           func() error { _, err := ConsoleGuide(noPool, dev); return err },
+		"ConsoleGuideNewProject": func() error { _, err := ConsoleGuideNewProject(noPool, dev); return err },
 	} {
 		if err := f(); !errors.Is(err, ErrInput) {
 			t.Errorf("%s without a pool: %v", name, err)
@@ -366,7 +384,9 @@ func TestInputRefusalsNameTheFieldNotTheValue(t *testing.T) {
 // Each block's digest is the full lowercase hex SHA-256 of its text.
 func TestDigestIsTheFullSHA256(t *testing.T) {
 	tb := newTestBlocks(t)
-	tb.blocks["guide"] = tb.guide.Block
+	for name, g := range tb.guides() {
+		tb.blocks[name] = g.Block
+	}
 	for name, b := range tb.blocks {
 		sum := sha256.Sum256([]byte(b.Text))
 		if b.SHA256 != hex.EncodeToString(sum[:]) {
@@ -406,15 +426,26 @@ func TestProductTextNamesTheTerminal(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(tb.guide.Block.Text, "/dev/") {
-		t.Error("the guide names a device")
+	for name, g := range tb.guides() {
+		if strings.Contains(g.Block.Text, "/dev/") {
+			t.Errorf("%s names a device", name)
+		}
 	}
 }
 
-// Each block, and the script inside it, parses as sh (sh -n).
+// Each block, and the script inside it, parses as sh (sh -n), and as dash and
+// as bash in its POSIX mode where they are here: Cloud Shell's sh is the
+// second (the install walk of 2026-12-21), and a Mac's or a Debian's may be
+// either.
 func TestBlocksParseAsShell(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skipf("no /bin/sh here: %v", err)
+	}
+	shells := [][]string{{"/bin/sh", "-n"}}
+	for _, sh := range [][]string{{"dash", "-n"}, {"bash", "--posix", "-n"}} {
+		if path, err := exec.LookPath(sh[0]); err == nil {
+			shells = append(shells, append([]string{path}, sh[1:]...))
+		}
 	}
 	tb := newTestBlocks(t)
 	dir := t.TempDir()
@@ -427,8 +458,10 @@ func TestBlocksParseAsShell(t *testing.T) {
 			if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if out, err := exec.CommandContext(t.Context(), "/bin/sh", "-n", path).CombinedOutput(); err != nil {
-				t.Errorf("sh -n on %s's %s: %v\n%s", name, part, err, out)
+			for _, sh := range shells {
+				if out, err := exec.CommandContext(t.Context(), sh[0], append(slices.Clone(sh[1:]), path)...).CombinedOutput(); err != nil {
+					t.Errorf("%s on %s's %s: %v\n%s", strings.Join(sh, " "), name, part, err, out)
+				}
 			}
 		}
 	}
@@ -504,7 +537,7 @@ func isSubsequence(a, b []string) bool {
 // or a JWT or blob signed as it.
 func TestCountsReadWhatD4Counts(t *testing.T) {
 	tb := newTestBlocks(t)
-	for _, name := range []string{"setup", "setup-reader", "part", "google-made-key"} {
+	for _, name := range []string{"setup", "setup-reader", "setup-new", "setup-new-reader", "part", "google-made-key"} {
 		text := tb.blocks[name].Text
 		for _, s := range []string{
 			`gcloud projects get-iam-policy "$PROJECT" --flatten='bindings[].members' --format='value(bindings.role,bindings.members)'`,
@@ -716,7 +749,8 @@ func TestRenewReplacesEachTrustStore(t *testing.T) {
 // incomplete, and its end says so and exits 1.
 func TestEveryBlockEndsWithItsCompleteCheck(t *testing.T) {
 	tb := newTestBlocks(t)
-	whats := map[string]string{"setup": "Setup", "setup-reader": "Setup", "part": "Setup", "google-made-key": "Setup",
+	whats := map[string]string{"setup": "Setup", "setup-reader": "Setup", "setup-new": "Setup", "setup-new-reader": "Setup",
+		"part": "Setup", "google-made-key": "Setup",
 		"add-device": "Device addition", "add-device-reader": "Device addition", "add-writer": "Device addition", "renew": "Renewal"}
 	for _, name := range shellBlockNames {
 		p := parse(t, name, tb.blocks[name].Text)
@@ -741,6 +775,7 @@ func TestDeviceOrderDoesNotMatter(t *testing.T) {
 	flipped := Device{Roles: []Anchor{dev.Roles[1], dev.Roles[0]}}
 	for name, f := range map[string]func(Device) (Block, error){
 		"Setup":            func(d Device) (Block, error) { return Setup(inst, d) },
+		"SetupNewProject":  func(d Device) (Block, error) { return SetupNewProject(inst, d) },
 		"AddDevice":        func(d Device) (Block, error) { return AddDevice(inst, d) },
 		"Renew":            func(d Device) (Block, error) { return Renew(inst, d) },
 		"AbandonDeviceAdd": func(d Device) (Block, error) { return AbandonDeviceAdd(inst, d) },
@@ -758,13 +793,15 @@ func TestDeviceOrderDoesNotMatter(t *testing.T) {
 			t.Errorf("%s renders a device's roles in the order given", name)
 		}
 	}
-	ga, err := ConsoleGuide(inst, dev)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gb, err := ConsoleGuide(inst, flipped)
-	if err != nil || ga.Block != gb.Block {
-		t.Errorf("ConsoleGuide renders a device's roles in the order given: %v", err)
+	for name, f := range map[string]func(Instance, Device) (Guide, error){"ConsoleGuide": ConsoleGuide, "ConsoleGuideNewProject": ConsoleGuideNewProject} {
+		ga, err := f(inst, dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gb, err := f(inst, flipped)
+		if err != nil || ga.Block != gb.Block {
+			t.Errorf("%s renders a device's roles in the order given: %v", name, err)
+		}
 	}
 	b, err := Setup(inst, flipped)
 	if err != nil {
@@ -780,7 +817,7 @@ func TestDeviceOrderDoesNotMatter(t *testing.T) {
 // absent, and one it cannot read as unread, which marks it incomplete.
 func TestADeletedPoolStopsTheBlocksThatAddToIt(t *testing.T) {
 	tb := newTestBlocks(t)
-	for _, name := range []string{"setup", "add-device", "add-writer"} {
+	for _, name := range []string{"setup", "setup-new", "add-device", "add-writer"} {
 		p := parse(t, name, tb.blocks[name].Text)
 		i := index(p.lines, 0, "gcloud iam workload-identity-pools describe ")
 		if i < 0 || i > index(p.lines, 0, " create-x509 ") {
@@ -816,7 +853,7 @@ func TestFixedTextsAreChecked(t *testing.T) {
 	}
 	for _, q := range []string{setupQuestion, instanceQuestion, googleMadeKeyQuestion, addDeviceQuestion, addWriterQuestion, renewQuestion,
 		deviceRmQuestion, abandonQuestion, abandonDeviceAddQuestion, releaseQuestion, releaseNoPoolQuestion, countsQuestion, countsStop, stopLine,
-		iamOff, iamOffChange, iamOffDevice} {
+		iamOff, iamOffChange, iamOffDevice, newProjectQuestion, newProjectPickQuestion, linkQuestion, linkPickQuestion, nothingChanged, countsStopMade} {
 		s := &script{tag: tagStep}
 		s.fixed(q)
 		if s.err != nil || strings.Contains(strings.ToLower(q), "farcast") {

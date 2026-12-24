@@ -3,15 +3,17 @@ package devicekey
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
 
 // TestObjectIDShapes: each kind's length, a letter first, [a-z0-9] after,
 // never gcp-, and 1,000 draws all distinct; a condition title is drawn as an
-// account ID is.
+// account ID is, and a project ID at 16 characters.
 func TestObjectIDShapes(t *testing.T) {
-	for kind, n := range map[ObjectKind]int{PoolID: 32, ProviderID: 32, ServiceAccountID: 30, ConditionTitle: 30} {
+	for kind, n := range map[ObjectKind]int{PoolID: 32, ProviderID: 32, ServiceAccountID: 30, ConditionTitle: 30, ProjectID: 16} {
 		seen := map[string]bool{}
 		for range 1000 {
 			id, err := NewObjectID(kind, rand.Reader)
@@ -39,7 +41,7 @@ func TestObjectIDShapes(t *testing.T) {
 		}
 	}
 	cr := &countingReader{}
-	for _, kind := range []ObjectKind{0, 5, -1} {
+	for _, kind := range []ObjectKind{0, 6, -1} {
 		if _, err := NewObjectID(kind, cr); err == nil {
 			t.Errorf("NewObjectID(%d) succeeded", kind)
 		}
@@ -64,7 +66,7 @@ func TestObjectIDRejectsBiasedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	biased := []byte{252, 253, 254, 255, 255, 252, 254}
-	for _, kind := range []ObjectKind{PoolID, ProviderID, ServiceAccountID, ConditionTitle} {
+	for _, kind := range []ObjectKind{PoolID, ProviderID, ServiceAccountID, ConditionTitle, ProjectID} {
 		want, err := NewObjectID(kind, bytes.NewReader(valid))
 		if err != nil {
 			t.Fatal(err)
@@ -128,5 +130,119 @@ func TestConditionTitleIsDrawnFromRnd(t *testing.T) {
 	}
 	if _, err := NewObjectID(ConditionTitle, failingReader{}); err == nil {
 		t.Error("a condition title from a failing source")
+	}
+}
+
+// drawBytes are bytes NewObjectID draws id from, one for each character: a
+// letter's place in both alphabets, and a digit's in the second.
+func drawBytes(id string) []byte {
+	out := make([]byte, len(id))
+	for i := range len(id) {
+		out[i] = byte(strings.IndexByte(idRestAlphabet, id[i]))
+	}
+	return out
+}
+
+// repeatReader gives its bytes again and again, and counts what was read. It
+// fails far past any bound, so a draw with none fails its test, not the clock.
+type repeatReader struct {
+	give []byte
+	read int
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.read > 1<<20 {
+		return 0, errors.New("the draw reads for ever")
+	}
+	for i := range p {
+		p[i] = r.give[r.read%len(r.give)]
+		r.read++
+	}
+	return len(p), nil
+}
+
+// TestProjectIDHoldsNoRestrictedWord: a project ID that holds a word Google
+// restricts in one, wherever it stands, is dropped whole and drawn again, as
+// often as that happens; one that only comes near such a word is given as it
+// is drawn; and no other kind's ID is drawn again for one.
+func TestProjectIDHoldsNoRestrictedWord(t *testing.T) {
+	const good = "k7m2q9x4b1n8v3c6"
+	var words [][]byte
+	for _, word := range []string{"google", "ssl", "undefined", "null"} {
+		pad := strings.Repeat("a", 16-len(word))
+		for where, id := range map[string]string{
+			"first": word + pad, "in the middle": pad[:3] + word + pad[3:], "last": pad + word,
+		} {
+			words = append(words, drawBytes(id))
+			src := bytes.NewReader(append(append(drawBytes(id), drawBytes(good)...), 1))
+			if got, err := NewObjectID(ProjectID, src); err != nil || got != good {
+				t.Errorf("%q %s: NewObjectID = %q, %v; want the next draw, %q", word, where, got, err, good)
+			}
+			if src.Len() != 1 {
+				t.Errorf("%q %s: %d bytes left of the source; want the one past the draw that was given", word, where, src.Len())
+			}
+		}
+	}
+
+	// Every one of them before the good draw, and a word whose bytes a
+	// skipped byte parts, which is a word all the same.
+	all := append(bytes.Join(words, nil), drawBytes(good)...)
+	if got, err := NewObjectID(ProjectID, bytes.NewReader(all)); err != nil || got != good {
+		t.Errorf("after %d restricted draws: NewObjectID = %q, %v; want %q", len(words), got, err, good)
+	}
+	parted := append(append(drawBytes("aaaaagoo"), 255), drawBytes("gleaaaaa"+good)...)
+	if got, err := NewObjectID(ProjectID, bytes.NewReader(parted)); err != nil || got != good {
+		t.Errorf("a word parted by a skipped byte: NewObjectID = %q, %v; want %q", got, err, good)
+	}
+
+	for _, near := range []string{"goog1egoglegoole", "aassaslasls5slaa", "undefine0ndefine", "nulnu11unllaaaaa"} {
+		if got, err := NewObjectID(ProjectID, bytes.NewReader(drawBytes(near))); err != nil || got != near {
+			t.Errorf("NewObjectID = %q, %v; want %q as drawn", got, err, near)
+		}
+	}
+	pool := "googlesslundefinednull" + strings.Repeat("a", 10)
+	if got, err := NewObjectID(PoolID, bytes.NewReader(drawBytes(pool))); err != nil || got != pool {
+		t.Errorf("a pool's ID = %q, %v; want %q as drawn", got, err, pool)
+	}
+}
+
+// TestProjectIDRedrawsAreBounded: one bound covers every draw of one call. A
+// source that gives nothing but a restricted word is refused within it, one
+// that parts each such draw with unusable bytes too, and the last draw the
+// bound has room for is still given; a source that fails after a restricted
+// draw gives no ID.
+func TestProjectIDRedrawsAreBounded(t *testing.T) {
+	word := drawBytes("aaaaagoogleaaaaa")
+	for what, give := range map[string][]byte{
+		"a word alone":               word,
+		"a word and unusable bytes":  append(bytes.Repeat([]byte{255}, 9), word...),
+		"a word parted by a skipped": append(append(bytes.Clone(word[:7]), 254), word[7:]...),
+	} {
+		src := &repeatReader{give: give}
+		got, err := NewObjectID(ProjectID, src)
+		if err == nil || got != "" {
+			t.Errorf("%s: NewObjectID = %q, %v; want a refusal", what, got, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "google") {
+			t.Errorf("%s: the refusal quotes the draw: %v", what, err)
+		}
+		if src.read > maxObjectIDBytes || src.read < maxObjectIDBytes-16 {
+			t.Errorf("%s: %d bytes read; want all the bound of %d allows and no more", what, src.read, maxObjectIDBytes)
+		}
+	}
+
+	const good = "k7m2q9x4b1n8v3c6"
+	rounds := maxObjectIDBytes / len(word)
+	last := append(bytes.Repeat(word, rounds-1), drawBytes(good)...)
+	if got, err := NewObjectID(ProjectID, bytes.NewReader(last)); err != nil || got != good {
+		t.Errorf("the last draw within the bound: NewObjectID = %q, %v; want %q", got, err, good)
+	}
+	past := append(bytes.Repeat(word, rounds), drawBytes(good)...)
+	if got, err := NewObjectID(ProjectID, bytes.NewReader(past)); err == nil || got != "" {
+		t.Errorf("the first draw past the bound: NewObjectID = %q, %v; want a refusal", got, err)
+	}
+
+	if got, err := NewObjectID(ProjectID, io.MultiReader(bytes.NewReader(word), failingReader{})); err == nil || got != "" {
+		t.Errorf("a source that fails after a restricted draw: NewObjectID = %q, %v; want a failure", got, err)
 	}
 }

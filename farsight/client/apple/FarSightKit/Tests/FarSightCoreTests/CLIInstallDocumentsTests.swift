@@ -11,6 +11,8 @@ struct CLIInstallDocumentsTests {
     /// What the vectors' check is asked: `check_refused`'s names and project
     /// are not ones the form would send, which changes nothing here.
     static let given = InstallInputs(cloud: .google, name: "atlas", project: .existing("proj-atlas"), region: "us-central1", costLimitCents: 10_000)
+    /// The same form with the project left to the setup.
+    static let givenNew = InstallInputs(cloud: .google, name: "atlas", project: .new, region: "us-central1", costLimitCents: 10_000)
     static let stamp = CLIStamp(version: "v0.0.0-vector", commit: "0e54eb1")
 
     static func vector(_ name: String) throws -> Data { try Vectors.data("install/\(name).json") }
@@ -32,13 +34,13 @@ struct CLIInstallDocumentsTests {
 
     @Test("every install vector is read by its decoder, or is a refusal by its kind")
     func everyVector() throws {
-        let checks = ["check_offer", "check_ok", "check_refused", "check_warned"]
+        let checks = ["check_new_project", "check_offer", "check_ok", "check_refused", "check_warned"]
         let refusals: [String: (kind: InstallFailure.Kind, field: SetupLineField?)] = [
             "error_install_pending": (.installPending, nil), "error_install_state": (.installState, nil),
             "error_line_refused": (.lineRefused, .project), "error_name_taken": (.nameTaken, nil),
             "error_pending_unrecorded": (.pendingUnrecorded, nil), "error_setup_mismatch": (.setupMismatch, nil),
         ]
-        let documents = checks + ["abandon", "abandon_never_shown", "result", "result_priced_elsewhere", "setup"]
+        let documents = checks + ["abandon", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project"]
         // A new one in Go fails here until it gains an expectation.
         #expect(try Vectors.names("install") == (documents + ["abandon_raced"] + refusals.keys).map { "\($0).json" }.sorted())
 
@@ -106,20 +108,30 @@ struct CLIInstallDocumentsTests {
         #expect(!InstallCheck(limit: .notALimit).isAccepted)
     }
 
-    @Test("a check of a new project has no verdict on one")
+    @Test("a project the setup makes: farcast says it is new, and nothing is against it")
     func newProject() throws {
-        var form = Self.given
-        form.project = .new
-        let data = try Self.edited("check_ok", #""project":{"verdict":"ok","in_use":false},"#, "")
-        #expect(try CLIDocuments.check(data, of: form).document == InstallCheck())
-        // Of one the operator has, its absence is no answer.
-        #expect(failure { _ = try CLIDocuments.check(data, of: Self.given) }?.kind == .internal)
+        let check = try CLIDocuments.check(Self.vector("check_new_project"), of: Self.givenNew).document
+        #expect(check == InstallCheck(project: .new))
+        #expect(check.isAccepted && !check.warns)
     }
 
-    @Test("the setup: its own digest, this Mac's two certificates, and the line it waits for")
-    func setup() throws {
-        let setup = try CLIDocuments.setup(Self.vector("setup"), for: "atlas").document
-        #expect(setup.name == "atlas" && setup.project == "proj-atlas" && setup.origin == .given)
+    @Test("a project's verdict answers what was asked: one on the other question is refused, by its word")
+    func projectAsked() throws {
+        func refused(_ vector: String, _ inputs: InstallInputs) -> String? {
+            failure { _ = try CLIDocuments.check(Self.vector(vector), of: inputs) }?.message
+        }
+        #expect(refused("check_new_project", Self.given) == "farcast's check of the project says 'new', which this FarCast does not know")
+        for (vector, word) in [("check_ok", "ok"), ("check_refused", "shape")] {
+            #expect(refused(vector, Self.givenNew) == "farcast's check of a new project says '\(word)', which this FarCast does not know")
+        }
+    }
+
+    @Test("the setup, in a project given and in one it makes: its own digest, this Mac's two certificates, and the line it waits for", arguments: [
+        ("setup", "proj-atlas", ProjectOrigin.given), ("setup_new_project", "t4k9w2m7q1x8b5n3", .setup),
+    ])
+    func setup(vector: String, project: String, origin: ProjectOrigin) throws {
+        let setup = try CLIDocuments.setup(Self.vector(vector), for: "atlas").document
+        #expect(setup.name == "atlas" && setup.project == project && setup.origin == origin)
         #expect(setup.region == "us-central1" && setup.costLimitCents == 10_000)
         #expect(InstallFixtures.sha256(setup.block) == setup.blockSHA256)
         #expect(setup.readerCertificate != setup.writerCertificate)
@@ -130,14 +142,14 @@ struct CLIInstallDocumentsTests {
         // The line its block would print is this install's, and another
         // install's is not.
         let want = setup.expect
-        func line(_ pool: String) -> String {
-            ["s1", want.project, "123456789012", pool, want.readerProvider, want.writerProvider,
+        func line(_ project: String, _ pool: String) -> String {
+            ["s1", project, "123456789012", pool, want.readerProvider, want.writerProvider,
              want.readerAccount, want.writerAccount, want.nodeAccount].joined(separator: " ")
         }
-        #expect(want.number.isEmpty)
-        #expect(PastedLine.read(line(want.pool), want: want) == .whole(line(want.pool)))
-        #expect(PastedLine.read(line(String(want.pool.reversed())), want: want).line == nil)
-        #expect(try CLIDocuments.setup(Self.edited("setup", #""project_origin":"given""#, #""project_origin":"setup""#), for: "atlas").document.origin == .setup)
+        #expect(want.project == project && want.number.isEmpty)
+        #expect(PastedLine.read(line(project, want.pool), want: want) == .whole(line(project, want.pool)))
+        #expect(PastedLine.read(line(project, String(want.pool.reversed())), want: want).line == nil)
+        #expect(PastedLine.read(line("proj-other", want.pool), want: want).line == nil)
     }
 
     @Test("the result: the instance's status, and the prices' region where it is another")
@@ -240,6 +252,7 @@ struct CLIInstallDocumentsTests {
         (#""project":{"verdict":"ok""#, #""project":{"verdict":"fine""#),
         (#""cost_limit":{"verdict":"ok""#, #""cost_limit":{"verdict":"fine""#),
         (#""name":{"verdict":"ok","state":"free"},"#, ""),
+        (#""project":{"verdict":"ok","in_use":false},"#, ""),
         (#""region":{"warnings":[],"priced_elsewhere":false},"#, ""),
         (#","cost_limit":{"verdict":"ok","below_floor":false}"#, ""),
     ])
@@ -247,6 +260,14 @@ struct CLIInstallDocumentsTests {
         #expect(failure { _ = try CLIDocuments.check(Self.edited("check_ok", from, to), of: Self.given) }?.kind == .internal)
         // An offer has none, and no check is made of it.
         #expect(failure { _ = try CLIDocuments.check(Self.vector("check_offer"), of: Self.given) }?.kind == .internal)
+    }
+
+    @Test("nor is a new project taken for one farcast said nothing of, or something new of", arguments: [
+        (#""project":{"verdict":"new","in_use":false},"#, ""),
+        (#""project":{"verdict":"new""#, #""project":{"verdict":"made""#),
+    ])
+    func newProjectRefused(from: String, to: String) throws {
+        #expect(failure { _ = try CLIDocuments.check(Self.edited("check_new_project", from, to), of: Self.givenNew) }?.kind == .internal)
     }
 
     @Test("every word a name can be is the wizard's: free alone goes on, and a refusal quotes the word that is new")

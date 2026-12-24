@@ -37,6 +37,27 @@ type State struct {
 	// words it uses for an API not enabled [inf], which name no NOT_FOUND.
 	// gcloud with --quiet does not offer to enable it.
 	IAMNeedsItsAPI bool `json:"iamNeedsItsAPI,omitempty"`
+	// ProjectReads is how many reads of the project, its policy or its
+	// billing are refused after its create, as if it were not there [inf: how
+	// soon Google answers them is not known]. ProjectReadsLeft is how many
+	// still are; a create sets it.
+	ProjectReads     int `json:"projectReads,omitempty"`
+	ProjectReadsLeft int `json:"projectReadsLeft,omitempty"`
+	// BillingReads is how many reads of the project's billing name the
+	// billing account and say that billing is not enabled, after a link that
+	// changed the account; a number no block reaches is billing that never is.
+	// Until then an API that needs billing is refused. BillingReadsLeft is how
+	// many still do; a link sets it, and a test may, for a project whose link
+	// is not settled when the block starts.
+	BillingReads     int `json:"billingReads,omitempty"`
+	BillingReadsLeft int `json:"billingReadsLeft,omitempty"`
+	// ProjectMade is that the fake made the project: its billing is then
+	// modelled even in a world with no billing account.
+	ProjectMade bool `json:"projectMade,omitempty"`
+	// DefaultAccounts has the enabling of compute.googleapis.com, or of
+	// container.googleapis.com, which is believed to bring it, make the
+	// accounts Google makes with it (addDefaultAccounts).
+	DefaultAccounts bool `json:"defaultAccounts,omitempty"`
 	// Snapshots has every invocation that changes the world append the
 	// world after it to History.
 	Snapshots bool    `json:"snapshots,omitempty"`
@@ -79,18 +100,31 @@ const (
 // Refusal refuses invocations of Verb (as Call.Verb names it, such as
 // "projects add-iam-policy-binding"): those with an argument holding Arg
 // when Arg is not "", the first Times of them when Times is not 0. A refused
-// invocation changes nothing, and its error line holds Message.
+// invocation changes nothing, and its error line holds Message, whose further
+// lines are the error's detail lines.
+//
+// With Applied the invocation is carried out, and only then reported as
+// failed, with Message: a create or a link that worked and said it did not,
+// as gcloud reports one whose wait ends, or whose answer is lost. One that
+// cannot be carried out gives its own answer.
 type Refusal struct {
 	Verb    string `json:"verb"`
 	Arg     string `json:"arg,omitempty"`
 	Times   int    `json:"times,omitempty"`
 	Message string `json:"message"`
+	Applied bool   `json:"applied,omitempty"`
 	Used    int    `json:"used,omitempty"`
+}
+
+// line is r's error, as gcloud prints it for verb.
+func (r *Refusal) line(verb string) string {
+	ls := strings.Split(r.Message, "\n")
+	return errorLine(verb, &apiError{text: ls[0], detail: ls[1:]})
 }
 
 // Call is one invocation: its verb ("" when none was recognised), its
 // arguments, its exit code, and whether it was refused by a Refusal or
-// changed the world.
+// changed the world; one refused by a Refusal that is Applied may be both.
 type Call struct {
 	Verb    string   `json:"verb,omitempty"`
 	Args    []string `json:"args"`
@@ -126,31 +160,23 @@ func (st *State) Exec(args []string, readFile func(string) ([]byte, error)) (std
 	if err != nil {
 		return st.notModelled(call, err.Error())
 	}
-	if r := st.refusal(c); r != nil {
+	r := st.refusal(c)
+	if r != nil && !r.Applied {
 		call.Code, call.Refused = 1, true
 		st.Log = append(st.Log, call)
-		return "", errorLine(c.verb, &apiError{text: r.Message}), 1
+		return "", r.line(c.verb), 1
+	}
+	if err := st.checkMade(c); err != nil {
+		return st.failed(call, err)
 	}
 	if st.IAMNeedsItsAPI && st.needsIAMAPI(c) && !slices.Contains(st.World.APIs, iamAPI) {
-		call.Code = 1
-		st.Log = append(st.Log, call)
-		return "", errorLine(c.verb, errAPIOff(st.World.Number)), 1
+		return st.failed(call, errAPIOff(st.World.Number))
 	}
 	st.World.normalize()
 	before := st.World.marshal()
 	out, err := st.run(c, readFile)
-	var nm notModelledError
-	switch {
-	case errors.As(err, &nm):
-		return st.notModelled(call, string(nm))
-	case err != nil:
-		var ae *apiError
-		if !errors.As(err, &ae) {
-			ae = &apiError{text: err.Error()}
-		}
-		call.Code = 1
-		st.Log = append(st.Log, call)
-		return "", errorLine(c.verb, ae), 1
+	if err != nil {
+		return st.failed(call, err)
 	}
 	st.World.normalize()
 	if st.World.marshal() != before {
@@ -160,8 +186,33 @@ func (st *State) Exec(args []string, readFile func(string) ([]byte, error)) (std
 		}
 		stderr = "Done. " + Marker + "\n"
 	}
+	if r != nil {
+		call.Code, call.Refused = 1, true
+		st.Log = append(st.Log, call)
+		return "", r.line(c.verb), 1
+	}
+	if c.verb == "billing accounts list" && !st.World.seesBilling() {
+		stderr = filterWarning
+	}
 	st.Log = append(st.Log, call)
 	return out, stderr, 0
+}
+
+// failed is call's answer when err is what came of it: exit 1 and gcloud's
+// error line, or, for an invocation the fake has no answer for, what
+// notModelled gives.
+func (st *State) failed(call Call, err error) (string, string, int) {
+	var nm notModelledError
+	if errors.As(err, &nm) {
+		return st.notModelled(call, string(nm))
+	}
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		ae = &apiError{text: err.Error()}
+	}
+	call.Code = 1
+	st.Log = append(st.Log, call)
+	return "", errorLine(call.Verb, ae), 1
 }
 
 // notModelled records an invocation the fake does not model.
@@ -204,13 +255,17 @@ type notModelledError string
 func (e notModelledError) Error() string { return string(e) }
 
 // errorLine is gcloud's error line for verb, then e's detail lines, each
-// ending with Marker.
+// ending with Marker. A crash's line names no verb.
 func errorLine(verb string, e *apiError) string {
 	msg := e.text
 	if e.status != "" {
 		msg = e.status + ": " + msg
 	}
-	out := "ERROR: (gcloud." + strings.ReplaceAll(verb, " ", ".") + ") " + msg + " " + Marker + "\n"
+	name := "(gcloud." + strings.ReplaceAll(verb, " ", ".") + ") "
+	if strings.HasPrefix(msg, crashed) {
+		name = ""
+	}
+	out := "ERROR: " + name + msg + " " + Marker + "\n"
 	for _, d := range e.detail {
 		out += d + " " + Marker + "\n"
 	}
@@ -319,11 +374,11 @@ const (
 	mayBare                      // --name, or absent
 )
 
-// flagSpec is one flag a verb takes: how, and, when fixed is not "", the one
-// value it may have.
+// flagSpec is one flag a verb takes: how, and, when fixed is not empty, the
+// values it may have.
 type flagSpec struct {
 	kind  flagKind
-	fixed string
+	fixed []string
 }
 
 // spec is one verb's invocation: its positional arguments, which come right
@@ -336,14 +391,20 @@ type spec struct {
 
 func req() flagSpec              { return flagSpec{kind: need} }
 func opt() flagSpec              { return flagSpec{kind: may} }
-func fixed(v string) flagSpec    { return flagSpec{kind: need, fixed: v} }
-func optFixed(v string) flagSpec { return flagSpec{kind: may, fixed: v} }
+func fixed(v ...string) flagSpec { return flagSpec{kind: need, fixed: v} }
+func optFixed(v string) flagSpec { return flagSpec{kind: may, fixed: []string{v}} }
 
 // The fixed formats the blocks read.
 const (
 	flattenPolicy = "bindings[].members"
 	formatPolicy  = "value(bindings.role,bindings.members)"
 	formatState   = "value(state)"
+
+	formatNumber    = "value(projectNumber)"
+	formatLifecycle = "value(lifecycleState)"
+	formatBilling   = "value(billingEnabled,billingAccountName)"
+	formatAccounts  = "value(name.basename(),displayName)"
+	filterOpen      = "open=true"
 )
 
 // specs are every verb the blocks call, each with exactly the flags they
@@ -352,7 +413,12 @@ var specs = map[string]spec{
 	"services list":   {flags: map[string]flagSpec{"--enabled": {kind: needBare}, "--project": req(), "--format": fixed("value(config.name)")}},
 	"services enable": {pos: 1, flags: map[string]flagSpec{"--project": req()}},
 
-	"projects describe":       {pos: 1, flags: map[string]flagSpec{"--format": fixed("value(projectNumber)")}},
+	"billing accounts list":     {flags: map[string]flagSpec{"--filter": fixed(filterOpen), "--format": fixed(formatAccounts)}},
+	"billing projects describe": {pos: 1, flags: map[string]flagSpec{"--format": fixed(formatBilling)}},
+	"billing projects link":     {pos: 1, flags: map[string]flagSpec{"--billing-account": req()}},
+
+	"projects create":         {pos: 1, flags: map[string]flagSpec{"--no-enable-cloud-apis": {kind: needBare}}},
+	"projects describe":       {pos: 1, flags: map[string]flagSpec{"--format": fixed(formatNumber, formatLifecycle)}},
 	"projects get-iam-policy": {pos: 1, flags: map[string]flagSpec{"--flatten": fixed(flattenPolicy), "--format": fixed(formatPolicy)}},
 	"projects add-iam-policy-binding": {pos: 1, flags: map[string]flagSpec{"--member": req(), "--role": req(),
 		"--condition": optFixed("None"), "--condition-from-file": opt()}, oneOf: []string{"--condition", "--condition-from-file"}},
@@ -447,7 +513,7 @@ func parse(args []string) (command, error) {
 			return command{}, errors.New(verb + "'s " + name + " is not given as " + name + "=value")
 		case (fs.kind == needBare || fs.kind == mayBare) && hasValue:
 			return command{}, errors.New(verb + "'s " + name + " is given a value")
-		case fs.fixed != "" && value != fs.fixed:
+		case len(fs.fixed) > 0 && !slices.Contains(fs.fixed, value):
 			return command{}, errors.New(verb + "'s " + name + " is not the value the blocks give it")
 		}
 		c.flags[name] = value
@@ -480,11 +546,12 @@ func hasDuplicate(flags map[string]string, name string) bool {
 }
 
 // checkProject refuses an invocation that names another project than the
-// world's: a projects verb's positional, every other verb's --project but
-// roles describe's, whose --project is a custom role's.
+// world's: the positional of a projects or a billing projects verb, every
+// other verb's --project but roles describe's, whose --project is a custom
+// role's.
 func (st *State) checkProject(c command) error {
 	switch {
-	case strings.HasPrefix(c.verb, "projects "):
+	case projectVerb(c.verb):
 		if c.pos[0] != st.World.Project {
 			return errors.New(c.verb + " names another project")
 		}
@@ -510,10 +577,27 @@ func (st *State) run(c command, readFile func(string) ([]byte, error)) (string, 
 			return "", errInvalid("Invalid service name.")
 		}
 		if !slices.Contains(w.APIs, c.pos[0]) {
+			if err := st.checkBilling(c.pos[0]); err != nil {
+				return "", err
+			}
 			w.APIs = append(w.APIs, c.pos[0])
+			if st.DefaultAccounts && (c.pos[0] == "compute.googleapis.com" || c.pos[0] == "container.googleapis.com") {
+				w.addDefaultAccounts()
+			}
 		}
 		return "", nil
+	case "billing accounts list":
+		return w.listBilling(), nil
+	case "billing projects describe":
+		return st.describeBilling()
+	case "billing projects link":
+		return st.linkBilling(c)
+	case "projects create":
+		return "", st.createProject(c)
 	case "projects describe":
+		if c.flags["--format"] == formatLifecycle {
+			return w.lifecycle() + "\n", nil
+		}
 		return w.Number + "\n", nil
 	case "projects get-iam-policy":
 		return flatten(w.Policy), nil

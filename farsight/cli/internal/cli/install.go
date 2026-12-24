@@ -39,6 +39,11 @@ import (
 // with --coordinates, shown again with --setup-only and removed with
 // --abandon.
 //
+// With --new-project (2026-12-24) the project is one of the drawn IDs, and
+// the setup makes it. The pending entry and then the record keep the mark
+// (config's ProjectFromSetup), so no later run needs the flag, and an abandon
+// or a release can say that the project is left over.
+//
 // This file imports devicekey and names three of its watched functions,
 // each at the one site the custody scan lists (devicekey/custody_scan_test.go's
 // custodyCallers): Enrol, through the package-level seam enrolDevice, which
@@ -74,6 +79,9 @@ type installCommand struct {
 	provider string
 	project  string
 	region   string
+	// newProject has the setup make the instance's project, under an ID drawn
+	// with the others, in place of --project (2026-12-24).
+	newProject bool
 	// given says which of --name, --provider, --project, --region and
 	// --cost-limit were on the command line, whatever their value: a
 	// resume keeps the values its install began with, so --cost-limit 0 or
@@ -117,11 +125,13 @@ func (*installCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast install [flags]
 
-Install a new FarCast instance from a setup a project Owner pastes:
+Install a new FarCast instance from a setup you make in the cloud:
 
   1. install draws the instance's IDs and makes this machine's keys, then
      shows the setup: a block to paste into Cloud Shell as a project Owner,
-     the same setup as console steps, and the keys' public certificates;
+     or with --new-project as an account that may make projects and use a
+     billing account; the same setup as console steps; and the keys' public
+     certificates;
   2. the block prints a line, which install takes back at its prompt or
      with --coordinates (on the console route, the project's number the
      console steps end with);
@@ -140,9 +150,10 @@ Modes:
   --check                Say what an install can be given, and make nothing:
                          the regions farcast knows, what an instance costs
                          standing still, cost limits and a name to choose,
-                         and what it finds wrong with the --name, --project,
-                         --region or --cost-limit beside it. It reads this
-                         machine's files alone and sends nothing.
+                         and what it makes of the --name, --project or
+                         --new-project, --region or --cost-limit beside it.
+                         It reads this machine's files alone and sends
+                         nothing.
   --setup-only           Show the setup and stop: with no terminal, or with
                          --output json. On a pending install it shows the
                          same setup again, and makes nothing.
@@ -150,14 +161,18 @@ Modes:
                          printed, quoted as one argument, or on the console
                          route the bare project number.
   --abandon              Remove a pending install: print the block that
-                         tears down what its setup made, then erase this
-                         machine's keys for it and remove it.
+                         tears down what its setup made, but never a
+                         project, then erase this machine's keys for it and
+                         remove it.
 
 Flags:
   --name <name>             Instance name (DNS label, not beginning with farcast-); basis for
                             the cluster name farcast-<name>
   --provider <id>           Cloud provider (default: gke)
-  --project <id>            Cloud project (GCP project ID; required)
+  --project <id>            Cloud project (GCP project ID); this or --new-project is
+                            required without a terminal
+  --new-project             Have the setup make a new project for this instance, with a
+                            drawn ID, and link it to a billing account you pick there
   --region <region>         Cloud region (default: us-central1)
   --cost-limit <amount>     Monthly spend ceiling in USD (REQUIRED, > 0; no default, no "unlimited")
   --google-made-key <file>  Fallback 3: the writer account's key, which Google made and which
@@ -166,15 +181,18 @@ Flags:
   -y, --yes                 The writer's consent: skip the cost question, as a script does;
                             never taken with --google-made-key
 
-A resume keeps the values its install began with: --project, --region,
---provider and --cost-limit, whatever their value, are refused with
---coordinates, --abandon and a second --setup-only.
+A resume keeps the values its install began with: --new-project, and
+--project, --region, --provider and --cost-limit whatever their value, are
+refused with --coordinates, --abandon and a second --setup-only.
 
 The keys are made in pending/<name>/identity under the config directory and
 move to instances/<name>/identity with the record. They are kept private by
 their mode bits, which farcast checks; an ACL is not checked, so
 'ls -led' there should show no "+".`)
 }
+
+// installNewProjectUsage is install's --new-project, as its Usage says it.
+const installNewProjectUsage = "have the setup make a new project for this instance, with a drawn ID, and link it to a billing account you pick there"
 
 // installYesUsage is install's --yes (ADR 0024 M3b.14, C23): the writer's
 // consent, which never chooses fallback 3.
@@ -192,6 +210,7 @@ func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	text("name", "instance `name`", &c.name, &c.given.name)
 	text("provider", "cloud provider's `id` (default gke)", &c.provider, &c.given.provider)
 	text("project", "cloud project / GCP project `ID`", &c.project, &c.given.project)
+	fs.BoolVar(&c.newProject, "new-project", false, installNewProjectUsage)
 	text("region", "cloud `region` (default us-central1)", &c.region, &c.given.region)
 	fs.Func("cost-limit", "monthly spend ceiling in `USD` (required, > 0)", func(v string) error {
 		n, err := parseAmount(v)
@@ -373,8 +392,10 @@ const (
 
 // flagConflicts is §3.1's step 0b: --abandon goes only with --name and
 // --yes; --coordinates goes with neither --setup-only nor --abandon;
-// --setup-only with neither --yes nor --google-made-key; and --check, which
-// makes nothing, with no mode, no key and no consent.
+// --setup-only with neither --yes nor --google-made-key; --check, which
+// makes nothing, with no mode, no key and no consent; and --new-project not
+// with --project, whose place it takes, nor with --google-made-key, whose
+// setup makes no project, nor with the two modes that never begin an install.
 func (c *installCommand) flagConflicts() error {
 	for _, r := range []struct {
 		conflict bool
@@ -391,6 +412,10 @@ func (c *installCommand) flagConflicts() error {
 		{c.check && c.abandon, "check", "abandon"},
 		{c.check && c.hasKey(), "check", "google-made-key"},
 		{c.check && c.assumeYes, "check", "yes"},
+		{c.newProject && c.hasProject(), "new-project", "project"},
+		{c.newProject && c.hasKey(), "new-project", "google-made-key"},
+		{c.newProject && c.hasCoordinates(), "new-project", "coordinates"},
+		{c.newProject && c.abandon, "new-project", "abandon"},
 	} {
 		if r.conflict {
 			return usagef(msgFlagsConflict, r.a, r.b)
@@ -401,13 +426,15 @@ func (c *installCommand) flagConflicts() error {
 
 // keptValues refuses, with mode's name, a value a pending install keeps
 // from its beginning (C5), given at all, whatever it is: --project,
-// --region, --provider and --cost-limit.
+// --region, --provider and --cost-limit; and --new-project, which its entry
+// keeps too.
 func (c *installCommand) keptValues(mode string) error {
 	for _, f := range []struct {
 		name  string
 		given bool
 	}{
 		{"project", c.hasProject()},
+		{"new-project", c.newProject},
 		{"region", c.hasRegion()},
 		{"provider", c.hasProvider()},
 		{"cost-limit", c.hasCostLimit()},
@@ -644,10 +671,11 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 }
 
 // resolveInputs is §3.2's step F1: the provider, which must be registered;
-// the project, prompted at a terminal and checked at once (C3); the region,
-// prompted at a terminal; and the cost limit, mandatory, never defaulted,
-// and a finite amount: "NaN" and "Inf" parse as numbers, and a limit that is
-// neither is one spending never reaches.
+// the project, prompted at a terminal and checked at once (C3), but under
+// --new-project, whose project is drawn once every input is good; the
+// region, prompted at a terminal; and the cost limit, mandatory, never
+// defaulted, and a finite amount: "NaN" and "Inf" parse as numbers, and a
+// limit that is neither is one spending never reaches.
 func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	if c.provider == "" {
 		c.provider = defaultProviderName()
@@ -655,18 +683,10 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	if !slices.Contains(planck.Providers(), c.provider) {
 		return usagef(msgUnknownProvider, c.provider)
 	}
-	if c.project == "" {
-		if !interactive {
-			return usagef("--project is required for the %q provider", c.provider)
-		}
-		v, err := p.line("GCP project ID")
-		if err != nil {
+	if !c.newProject {
+		if err := c.resolveProject(interactive, p); err != nil {
 			return err
 		}
-		c.project = strings.TrimSpace(v)
-	}
-	if err := config.CheckProjectID(c.project); err != nil {
-		return usagef("--project %v", err)
 	}
 	if c.region == "" && interactive {
 		v, err := p.lineDefault("Region", defaultRegion)
@@ -693,6 +713,25 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	return nil
 }
 
+// resolveProject is resolveInputs' project: --project, or its prompt at a
+// terminal, in the shape of a project's ID.
+func (c *installCommand) resolveProject(interactive bool, p *prompter) error {
+	if c.project == "" {
+		if !interactive {
+			return usagef("--project or --new-project is required for the %q provider", c.provider)
+		}
+		v, err := p.line("GCP project ID")
+		if err != nil {
+			return err
+		}
+		c.project = strings.TrimSpace(v)
+	}
+	if err := config.CheckProjectID(c.project); err != nil {
+		return usagef("--project %v", err)
+	}
+	return nil
+}
+
 // finite reports whether v is an amount: neither infinite nor NaN.
 func finite(v float64) bool { return !math.IsInf(v, 0) && !math.IsNaN(v) }
 
@@ -708,9 +747,10 @@ func warnFloor(w io.Writer, amount float64) {
 }
 
 // fresh is a fresh install on route (§3.2, and §3.5's G1 to G4 on
-// fallback 3): its inputs, the floor and the region's warnings; the draw and the pending
-// entry; on the certificate route this machine's keys; the setup shown;
-// and, unless --setup-only, the line at the prompt.
+// fallback 3): its inputs, the floor and the region's warnings; the draw,
+// under --new-project the project's ID too, and the pending entry, which
+// keeps whose the project is; on the certificate route this machine's keys;
+// the setup shown; and, unless --setup-only, the line at the prompt.
 func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, prompt *prompter, route config.Route) error {
 	dir, name := env.ConfigDir, c.name
 	// F1, F2.
@@ -724,8 +764,15 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err != nil {
 		return err
 	}
+	project, origin := c.project, config.ProjectOrigin("")
+	if c.newProject {
+		if project, err = drawProject(rand.Reader); err != nil {
+			return err
+		}
+		origin = config.ProjectFromSetup
+	}
 	now := time.Now().UTC()
-	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: c.provider, Project: c.project, Region: c.region,
+	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: c.provider, Project: project, ProjectOrigin: origin, Region: c.region,
 		CostLimit: config.CostLimit{Amount: c.costLimit, Currency: costCurrency, Period: costPeriod},
 		CreatedAt: now, State: config.PendingKeysMade, Draw: draw, Route: route}
 	if err := dir.CreatePending(name, p); err != nil {
@@ -967,19 +1014,20 @@ func pendingAnchorEnds(name string, store *devicekey.Store) (map[string]time.Tim
 // installSummary is what the cost question's summary names.
 type installSummary struct {
 	name, provider, project, region, cluster string
+	origin                                   config.ProjectOrigin // project's
 	costLimit                                float64
 	route                                    config.Route // the writer's
 }
 
 // summaryOfPending is p's summary.
 func summaryOfPending(p *config.Pending) installSummary {
-	return installSummary{name: p.Name, provider: p.Provider, project: p.Project, region: p.Region,
+	return installSummary{name: p.Name, provider: p.Provider, project: p.Project, origin: p.ProjectOrigin, region: p.Region,
 		cluster: clusterPrefix + p.Name, costLimit: p.CostLimit.Amount, route: p.Route}
 }
 
 // summaryOfRecord is meta's summary, a stopped hand-off's.
 func summaryOfRecord(meta *config.InstanceMetadata) installSummary {
-	return installSummary{name: meta.Name, provider: meta.Provider, project: meta.Project, region: meta.Region,
+	return installSummary{name: meta.Name, provider: meta.Provider, project: meta.Project, origin: meta.ProjectOrigin, region: meta.Region,
 		cluster: meta.Cluster, costLimit: meta.CostLimit.Amount, route: routeOf(meta, config.RoleWriter)}
 }
 
@@ -1011,7 +1059,11 @@ func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 	fprintln(w, "About to install a FarCast instance:")
 	fprintf(w, "  name:        %s\n", s.name)
 	fprintf(w, "  provider:    %s\n", s.provider)
-	fprintf(w, "  project:     %s\n", s.project)
+	if s.origin == config.ProjectFromSetup {
+		fprintf(w, "  project:     %s (made by its setup)\n", s.project)
+	} else {
+		fprintf(w, "  project:     %s\n", s.project)
+	}
 	fprintf(w, "  region:      %s\n", s.region)
 	if pricedElsewhere(s.region) {
 		// Beside the limit it bears on, and before the yes: the floor and
@@ -1029,16 +1081,17 @@ func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 }
 
 // handOffMeta is the record the hand-off writes (§3.6): today's fields from
-// p and now, at provisioning, and the identity p drew with its number. On
+// p and now, at provisioning, the mark of a project its setup made among
+// them, and the identity p drew with its number. On
 // the certificate route both roles are on it, each with its provider and
 // its anchor's NotAfter (ends), the reader recorded under its account's
 // email and not yet granted (C11), and EnrolledAt now; on fallback 3 the
 // writer is on google_made_key and the reader on none (N14), with all five
 // of H8's values. config.CheckedIdentity passes it; AdoptPending holds every
-// drawn value and the number to the entry's.
+// drawn value, the project with its mark and the number to the entry's.
 func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*config.InstanceMetadata, error) {
 	meta := &config.InstanceMetadata{
-		Name: p.Name, Provider: p.Provider, Project: p.Project, Region: p.Region, Cluster: clusterPrefix + p.Name,
+		Name: p.Name, Provider: p.Provider, Project: p.Project, ProjectOrigin: p.ProjectOrigin, Region: p.Region, Cluster: clusterPrefix + p.Name,
 		Status: config.InstanceProvisioning, CostLimit: p.CostLimit, Version: buildinfo.Get().Version,
 		CreatedAt: now, UpdatedAt: now,
 	}

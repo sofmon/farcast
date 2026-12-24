@@ -76,6 +76,112 @@ func identityRecord(t *testing.T, d Dir, name string, id *Identity) {
 	}
 }
 
+// hostileOrigins are values that are no origin of a project farcast writes:
+// the documents' word for a project the operator named, which a record holds
+// as no mark at all, among them.
+var hostileOrigins = []string{"given", "Setup", "SETUP", " setup", "setup\n", "setup\x00", "setups", "new", "operator"}
+
+// The mark of a project the setup makes round-trips through metadata.yaml,
+// right after the project it marks, and is read by CheckedIdentity; a record
+// with none writes no key. Any other value loads, as every value of a record
+// does, and is refused as ErrIdentityRecord naming the field and never the
+// value.
+func TestCheckedIdentityChecksTheProjectsOrigin(t *testing.T) {
+	d := testDir(t)
+	save := func(name string, origin ProjectOrigin) *InstanceMetadata {
+		t.Helper()
+		if err := d.CreateInstance(name); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SaveInstanceMetadata(name, &InstanceMetadata{Name: name, Provider: "gke", Project: "proj-test1",
+			ProjectOrigin: origin, Region: "us-central1", Identity: validIdentity()}); err != nil {
+			t.Fatal(err)
+		}
+		m, err := d.LoadInstanceMetadata(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for name, tc := range map[string]struct {
+		origin ProjectOrigin
+		text   string
+	}{
+		"made":  {ProjectFromSetup, "\nproject: proj-test1\nproject_origin: setup\nregion:"},
+		"named": {"", "\nproject: proj-test1\nregion:"},
+	} {
+		m := save(name, tc.origin)
+		if m.ProjectOrigin != tc.origin {
+			t.Errorf("%s: project_origin round-tripped to %q, want %q", name, m.ProjectOrigin, tc.origin)
+		}
+		if id, err := CheckedIdentity(m); err != nil || id != m.Identity {
+			t.Errorf("%s: CheckedIdentity = %v, %v; want the record's own identity", name, id, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(d.InstancePath(name), metadataFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte(tc.text)) {
+			t.Errorf("%s: the record does not hold %q:\n%s", name, tc.text, raw)
+		}
+	}
+	for i, v := range hostileOrigins {
+		m := save(fmt.Sprintf("hostile%d", i), ProjectOrigin(v))
+		id, err := CheckedIdentity(m)
+		if id != nil || !errors.Is(err, ErrIdentityRecord) || !strings.Contains(err.Error(), "project_origin") {
+			t.Errorf("project_origin %q: CheckedIdentity = %v, %v; want ErrIdentityRecord naming the field", v, id, err)
+			continue
+		}
+		if strings.Contains(err.Error(), v) {
+			t.Errorf("project_origin %q: the refusal quotes the value: %q", v, err)
+		}
+	}
+}
+
+// A record's mark that the setup made its project survives a command that
+// held the record while another wrote it, on either side: one that read the
+// mark and changed something else, and one that read the record before the
+// mark was there. Nothing else in a record says the project is left over at
+// release.
+func TestTheProjectsOriginSurvivesAConcurrentWrite(t *testing.T) {
+	for name, seed := range map[string]ProjectOrigin{"held with the mark": ProjectFromSetup, "held before it": ""} {
+		t.Run(name, func(t *testing.T) {
+			d := testDir(t)
+			if err := d.CreateInstance("atlas"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SaveInstanceMetadata("atlas", &InstanceMetadata{Name: "atlas", Provider: "gke", Project: "proj-test1",
+				ProjectOrigin: seed, Identity: validIdentity()}); err != nil {
+				t.Fatal(err)
+			}
+			held, err := d.LoadInstanceMetadata("atlas")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.UpdateInstanceMetadata("atlas", func(m *InstanceMetadata) error {
+				m.ProjectOrigin, m.Endpoint = ProjectFromSetup, "endpoint.example"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			held.Status = InstanceRunning
+			if err := d.SaveInstanceMetadata("atlas", held); err != nil {
+				t.Fatalf("save beside the other writer's change: %v", err)
+			}
+			got, err := d.LoadInstanceMetadata("atlas")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ProjectOrigin != ProjectFromSetup {
+				t.Errorf("project_origin = %q after both writes; want %q", got.ProjectOrigin, ProjectFromSetup)
+			}
+			if got.Endpoint != "endpoint.example" || got.Status != InstanceRunning {
+				t.Errorf("a write was lost: endpoint %q, status %q", got.Endpoint, got.Status)
+			}
+		})
+	}
+}
+
 // ADR 0024 M3b.2: the identity round-trips through metadata.yaml whole, under
 // its own key, and passes CheckedIdentity; a record that names none loads a
 // nil Identity, writes no identity key, and is ErrNoIdentity.
@@ -865,11 +971,15 @@ func TestEveryDrawPassesConfigsShapes(t *testing.T) {
 				ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount,
 				ConditionTitle: id.ConditionTitle,
 			}
+			p.Project, p.ProjectOrigin = draw(devicekey.ProjectID), ProjectFromSetup
 			if err := checkPending(p); err != nil {
 				t.Fatalf("%s, draw %d: a drawn pending record was refused: %v", src.name, i, err)
 			}
+			if err := CheckProjectID(p.Project); err != nil {
+				t.Fatalf("%s, draw %d: a drawn project ID %v", src.name, i, err)
+			}
 			for _, sa := range []string{id.ReaderAccount, id.WriterAccount, id.NodeAccount} {
-				if _, err := ServiceAccountEmail(sa, "proj-test1"); err != nil {
+				if _, err := ServiceAccountEmail(sa, p.Project); err != nil {
 					t.Fatalf("%s, draw %d: a drawn account has no email: %v", src.name, i, err)
 				}
 			}

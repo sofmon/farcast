@@ -93,15 +93,19 @@ type PendingDraw struct {
 // beside it, and fallback 3's Google-made key in credentials.yaml beside it,
 // from PendingVerified (SavePendingCredentials, ADR 0024 M3b.14).
 type Pending struct {
-	Kind      PendingKind  `yaml:"kind"`
-	Name      string       `yaml:"name"`
-	Provider  string       `yaml:"provider"`
-	Project   string       `yaml:"project,omitempty"`
-	Region    string       `yaml:"region,omitempty"`
-	CostLimit CostLimit    `yaml:"cost_limit"`
-	CreatedAt time.Time    `yaml:"created_at"`
-	State     PendingState `yaml:"state"`
-	Draw      PendingDraw  `yaml:"draw"`
+	Kind     PendingKind `yaml:"kind"`
+	Name     string      `yaml:"name"`
+	Provider string      `yaml:"provider"`
+	Project  string      `yaml:"project,omitempty"`
+	// ProjectOrigin is where Project came from: ProjectFromSetup, whose ID
+	// was drawn with Draw's, or "" for one the operator named. Only an
+	// install on the certificate route has a project its setup makes.
+	ProjectOrigin ProjectOrigin `yaml:"project_origin,omitempty"`
+	Region        string        `yaml:"region,omitempty"`
+	CostLimit     CostLimit     `yaml:"cost_limit"`
+	CreatedAt     time.Time     `yaml:"created_at"`
+	State         PendingState  `yaml:"state"`
+	Draw          PendingDraw   `yaml:"draw"`
 	// Route is the route the entry enrols on: the certificate route, or a
 	// fallback; never none.
 	Route Route `yaml:"route"`
@@ -261,8 +265,11 @@ func (d Dir) pendingPresent(name string, private bool) (bool, error) {
 // state or a route farcast does not write (none is not a pending route), a
 // name 'farcast install' would refuse, and a project, a project number or a
 // drawn ID out of its shape, each checked where it is present, as
-// CheckedIdentity checks the record's; and two roles or two accounts sharing
-// a drawn ID. The error names the field, never the value.
+// CheckedIdentity checks the record's; two roles or two accounts sharing a
+// drawn ID; and a project's origin farcast does not write, or a project the
+// setup makes on anything but an install on the certificate route: a device
+// add joins an instance whose project is there, and no other route has a
+// setup that makes one. The error names the field, never the value.
 func checkPending(p *Pending) error {
 	if p == nil {
 		return pendingRefused("no record")
@@ -282,6 +289,14 @@ func checkPending(p *Pending) error {
 	}
 	if !p.Route.valid() || p.Route == RouteNone {
 		return pendingRefused("route is not a route a pending entry enrols on")
+	}
+	switch {
+	case !p.ProjectOrigin.valid():
+		return pendingRefused("project_origin is not one farcast writes")
+	case p.ProjectOrigin == ProjectFromSetup && p.Kind != PendingInstall:
+		return pendingRefused("project_origin says the setup makes the project, which only a pending %s's does", PendingInstall)
+	case p.ProjectOrigin == ProjectFromSetup && p.Route != RouteCertificate:
+		return pendingRefused("project_origin says the setup makes the project, which only the %s route's does", RouteCertificate)
 	}
 	if err := checkShapes(pendingRefused, []shaped{
 		{"project", p.Project, projectIDShape, shapeProject},
@@ -1033,9 +1048,9 @@ func stopAt(step string) error {
 }
 
 // ErrAdoptionMismatch is a record that is not the hand-off of the pending
-// entry by its name: it names another project, or an identity other than
-// the one the entry drew. The error that carries it names the field, never
-// the value.
+// entry by its name: it names another project, or another origin of it, or
+// an identity other than the one the entry drew. The error that carries it
+// names the field, never the value.
 var ErrAdoptionMismatch = errors.New("the instance record is not the hand-off of its pending entry")
 
 // AdoptPending hands name's pending entry over to an instance record, in
@@ -1410,10 +1425,12 @@ func (d Dir) moveIdentity(name, src, dst string) error {
 }
 
 // adoptionMatches refuses a record that is not the hand-off of p: one that
-// names another instance or project, that holds no Identity, or whose
-// Identity differs from any ID p drew, or from p's project number, where p
-// has one. Without it, a pending entry's keys could move into another
-// install's record of the same name.
+// names another instance or project, that says the project came from
+// elsewhere (ProjectOrigin), that holds no Identity, or whose Identity
+// differs from any ID p drew, or from p's project number, where p has one.
+// Without it, a pending entry's keys could move into another install's
+// record of the same name, and a record could lose the mark that its
+// project is left over once it is released.
 func adoptionMatches(p *Pending, meta *InstanceMetadata) error {
 	mismatch := func(field string) error {
 		return fmt.Errorf("instance %q: %w: %s differs", p.Name, ErrAdoptionMismatch, field)
@@ -1423,6 +1440,9 @@ func adoptionMatches(p *Pending, meta *InstanceMetadata) error {
 	}
 	if meta.Project != p.Project {
 		return mismatch("project")
+	}
+	if meta.ProjectOrigin != p.ProjectOrigin {
+		return mismatch("project_origin")
 	}
 	id := meta.Identity
 	if id == nil {

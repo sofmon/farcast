@@ -376,17 +376,21 @@ type Deployment struct {
 
 // InstanceMetadata is the non-secret record for an installed instance.
 type InstanceMetadata struct {
-	Name      string    `yaml:"name"`
-	Provider  string    `yaml:"provider"`
-	Project   string    `yaml:"project,omitempty"`
-	Region    string    `yaml:"region"`
-	Cluster   string    `yaml:"cluster"`
-	Endpoint  string    `yaml:"endpoint,omitempty"`
-	Status    string    `yaml:"status"`
-	CostLimit CostLimit `yaml:"cost_limit"`
-	Version   string    `yaml:"farcast_version,omitempty"`
-	CreatedAt time.Time `yaml:"created_at"`
-	UpdatedAt time.Time `yaml:"updated_at"`
+	Name     string `yaml:"name"`
+	Provider string `yaml:"provider"`
+	Project  string `yaml:"project,omitempty"`
+	// ProjectOrigin is where Project came from: ProjectFromSetup, or "" for
+	// one the operator named. The hand-off carries it from the pending entry
+	// (AdoptPending), and CheckedIdentity checks it.
+	ProjectOrigin ProjectOrigin `yaml:"project_origin,omitempty"`
+	Region        string        `yaml:"region"`
+	Cluster       string        `yaml:"cluster"`
+	Endpoint      string        `yaml:"endpoint,omitempty"`
+	Status        string        `yaml:"status"`
+	CostLimit     CostLimit     `yaml:"cost_limit"`
+	Version       string        `yaml:"farcast_version,omitempty"`
+	CreatedAt     time.Time     `yaml:"created_at"`
+	UpdatedAt     time.Time     `yaml:"updated_at"`
 
 	// CloudDeleted is release's mark that a run of it deleted the instance's
 	// cloud resources and stopped before it finished on this machine (ADR

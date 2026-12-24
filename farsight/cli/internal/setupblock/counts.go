@@ -34,6 +34,8 @@ package setupblock
 const (
 	countsQuestion = "A Workload Identity count is not 0, or was not read in full. Go on?"
 	countsStop     = "Stopped before creating anything; the APIs above stay enabled."
+	// countsStopMade is countsStop in a project the block made.
+	countsStopMade = "Stopped before creating anything in the project; it stays, with the APIs above enabled."
 )
 
 // rightsPermissions are the permissions that change a pool's providers, the
@@ -153,7 +155,11 @@ func (s *script) counts() {
 	s.line(`if [ "$N1" = 0 ] && [ "$N2" = 0 ] && [ "$U1" = 0 ] && [ "$U2" = 0 ] && [ "$UNREAD" = 0 ]; then`)
 	s.line(`  echo 'Workload Identity counts: both 0'`)
 	s.line(`else`)
-	s.ask("  ", countsQuestion, countsStop)
+	stop := countsStop
+	if s.made {
+		stop = countsStopMade
+	}
+	s.ask("  ", countsQuestion, stop)
 	s.line(`fi`)
 }
 

@@ -32,8 +32,8 @@ import (
 // installVectorFiles are the vectors under testdata/install, each written by
 // one of this file's tests (TestEveryVectorFileIsProduced).
 var installVectorFiles = []string{
-	"check_offer", "check_ok", "check_warned", "check_refused", // TestInstallCheckVectors
-	"setup",                             // TestInstallSetupVector
+	"check_offer", "check_ok", "check_new_project", "check_warned", "check_refused", // TestInstallCheckVectors
+	"setup", "setup_new_project", // TestInstallSetupVector
 	"result", "result_priced_elsewhere", // TestInstallResultVectors
 	"abandon", "abandon_never_shown", "abandon_raced", // TestInstallAbandonVectors
 	"error_line_refused", "error_setup_mismatch", "error_name_taken", // TestInstallErrorVectors
@@ -88,6 +88,10 @@ func vectorDraws(seed byte) io.Reader {
 	s[0] = seed
 	return mathrand.NewChaCha8(s)
 }
+
+// vectorNewProject is the project of the vectors' install whose setup makes
+// one: test data in the shape farcast draws such an ID in.
+const vectorNewProject = "t4k9w2m7q1x8b5n3"
 
 // vectorPending is the vectors' pending install of atlas, on the certificate
 // route at state.
@@ -171,6 +175,7 @@ func TestInstallCheckVectors(t *testing.T) {
 	}{
 		{name: "check_offer"},
 		{name: "check_ok", cmd: installCommand{name: "atlas", project: "proj-atlas", region: "us-central1", costLimit: 100}},
+		{name: "check_new_project", cmd: installCommand{name: "atlas", newProject: true, region: "us-central1", costLimit: 100}},
 		{name: "check_warned", make: func(t *testing.T, dir config.Dir) {
 			// atlas is a pending install, and beacon an instance in the
 			// project given.
@@ -193,40 +198,50 @@ func TestInstallCheckVectors(t *testing.T) {
 	}
 }
 
-// The setup of a certificate-route install. Its certificates are fixed, so
+// The setup of a certificate-route install, in a project the operator named
+// and in one the setup makes. Its certificates are fixed, so
 // it is rendered as show renders it, from an entry at keys_made; and the
 // same entry shown by 'install --setup-only' is the same document but for
 // what this machine's own keys change: the anchors, the two texts and their
 // digests.
 func TestInstallSetupVector(t *testing.T) {
 	useVectorInstallStamp(t)
-	doc, err := renderSetup(vectorPending(config.PendingKeysMade), vectorRoles(t))
-	if err != nil {
-		stepFailed(t, "renderSetup", err)
-	}
-	got := vectorBytes(t, doc)
-	checkVector(t, "install", "setup", got)
-
-	dir := vectorConfigDir(t)
-	makeVectorPending(t, dir, vectorPending(config.PendingKeysMade), true)
-	shown, code := runRouter(t, "--config", dir.Path(), "-o", "json", "install", "--name", "atlas", "--setup-only")
-	if code != 0 {
-		t.Fatalf("install --setup-only: exit %d", code)
-	}
-	vector, printed := setupFields(t, got), setupFields(t, shown)
-	for _, d := range []map[string]json.RawMessage{vector, printed} {
-		for _, k := range []string{"anchors", "block", "sha256", "guide"} {
-			if len(d[k]) == 0 {
-				t.Errorf("a setup document has no %s", k)
+	for _, v := range []struct {
+		name, project string
+		origin        config.ProjectOrigin
+	}{{"setup", "proj-atlas", ""}, {"setup_new_project", vectorNewProject, config.ProjectFromSetup}} {
+		t.Run(v.name, func(t *testing.T) {
+			pending := vectorPending(config.PendingKeysMade)
+			pending.Project, pending.ProjectOrigin = v.project, v.origin
+			doc, err := renderSetup(pending, vectorRoles(t))
+			if err != nil {
+				stepFailed(t, "renderSetup", err)
 			}
-			delete(d, k)
-		}
-	}
-	if !maps.EqualFunc(vector, printed, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
-		t.Error("'install --setup-only' prints another document than the vector's, its keys' own fields left out")
-	}
-	if p, err := dir.LoadPending("atlas"); err != nil || p.State != config.PendingSetupShown {
-		t.Error("the entry is not at the state the document gave")
+			got := vectorBytes(t, doc)
+			checkVector(t, "install", v.name, got)
+
+			dir := vectorConfigDir(t)
+			makeVectorPending(t, dir, pending, true)
+			shown, code := runRouter(t, "--config", dir.Path(), "-o", "json", "install", "--name", "atlas", "--setup-only")
+			if code != 0 {
+				t.Fatalf("install --setup-only: exit %d", code)
+			}
+			vector, printed := setupFields(t, got), setupFields(t, shown)
+			for _, d := range []map[string]json.RawMessage{vector, printed} {
+				for _, k := range []string{"anchors", "block", "sha256", "guide"} {
+					if len(d[k]) == 0 {
+						t.Errorf("a setup document has no %s", k)
+					}
+					delete(d, k)
+				}
+			}
+			if !maps.EqualFunc(vector, printed, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Error("'install --setup-only' prints another document than the vector's, its keys' own fields left out")
+			}
+			if p, err := dir.LoadPending("atlas"); err != nil || p.State != config.PendingSetupShown {
+				t.Error("the entry is not at the state the document gave")
+			}
+		})
 	}
 }
 

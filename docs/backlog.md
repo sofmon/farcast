@@ -896,10 +896,10 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Why it waited.** A gap in what the fixtures show. The flow's tests cover the states.
 - **Fix.** Add a course where the install stops once at the load balancer or at TechnoCore, one where a removal's or a release's confirm fails once, and to the unfinished installs a `provisioning` record beside a verified entry of its name and a `keys_made` entry with no setup.
 
-### B171. No advice for a project ID that is already taken
-- **What.** The design's S4 has a row for it, and `BlockTrouble` has none: `.projectRefused` sends the operator to a project of their own.
-- **Why it waited.** The ID is drawn at random, and the words the block would print do not exist before W2b.
-- **Fix.** With W2b, a case of its own with the remedy to start over, possible only where the setup makes the project: the ID is taken, nothing was made, and starting again draws a new one.
+### B171. The app's advice does not follow what the block says of a refused project
+- **What.** Since W2b (2026-12-24) the block names why a project's create or its billing link was refused, and what to do. For a refused create `BlockTrouble` has one case, `.projectRefused`, which sends the operator to a project of their own. For a taken ID, terms not accepted and a create that may still be running, the block says to paste again first. `.usedID`'s words, "the ID may be a deleted one", are the block's for a pool or a provider, and it says others of a project's ID.
+- **Why it waited.** The app runs no `farcast` before W10 and so shows no real block, and the words did not exist before W2b.
+- **Fix.** In W10, a case for each cause, found by the line's beginning, with the block's own remedy, and the app's quotes held to `setup_new_project.json`.
 
 ### B174. A changed plan does not say what changed
 - **What.** When farcast answers `plan_changed`, the new plan is shown under one sentence, and nothing marks the lines that differ.
@@ -1051,3 +1051,25 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** Each line is rounded to cents by itself: the five add up to USD 77.43 beside a total of 77.42, and the metered ones to 40.43 beside 40.42. The prototype's fixture hides it with a line a cent lower.
 - **Why it waited.** Both are farcast's own figures, and nothing sums them. The app shows farcast's total.
 - **Fix.** Before W10 shows the real offer, round the lines so that they add up to the total, in the CLI's document.
+
+## From the install wizard's W2b (build and review, 2026-12-24)
+
+### B217. A block pasted twice can go on with no yes
+- **What.** Every block but `--new-project`'s asks its question on lines of their own. Where the block is pasted a second time while the first paste waits at its question, the second paste's first line is taken for the answer and the first run stops. The shell then runs the rest of the second paste line by line, its `read` takes the line that checks the answer, and the block goes on: the setup makes its objects, and a teardown removes them. Shown with bash 3.2 on a terminal; that Cloud Shell's bash does the same is inferred.
+- **Why it waited.** It is a gap that predates W2b and lies outside it: W2b left every other block's bytes as they were. It takes the same block pasted twice, spends nothing and loses no data.
+- **Fix.** Put each question, its `read` and its check in one `{ …; }`, which the shell reads whole, as `--new-project`'s question stands inside one `if`. The blocks' bytes change, so their vectors and SHA-256s move, and those that were walked need a walk again. W8 as designed walks only the abandon's teardown of them.
+
+### B218. Nothing checks that a new project has a network
+- **What.** The cluster is created on the network `default`. An organization's policy can keep a new project from getting one (`compute.skipDefaultNetworkCreation`), and the create would then fail after the cost question's yes.
+- **Why it waited.** Whether a project the block makes has that network by the time of the create is not known before W8's walk. A project the operator names has the same gap.
+- **Fix.** Measure it in W8. Then the block, which runs as the project's Owner, reads the network once the APIs are on and stops where there is none. Install's plan (W4) cannot read it: it reads as the reader, which holds no role that shows networks. Where the create itself fails for want of one, a kind of its own for the app.
+
+### B219. A second device cannot say who made the project
+- **What.** config refuses `project_origin` on a device add's entry, so a record made by a device add would not hold it, and `release` from that device would not say that the project stays.
+- **Why it waited.** No command adds a device yet.
+- **Fix.** With the device add: carry the mark in what the first device hands over, or have `release` say it does not know.
+
+### B220. A custom policy is not named in a refusal
+- **What.** The blocks name the policy behind a refusal by its `constraints/` name. An organization's own constraint begins `customConstraints/`, and is reported as a refusal whose message names no policy.
+- **Why it waited.** It predates W2b, and the refusal itself is reported.
+- **Fix.** Add the second beginning to `refused()`, with a row in the fake's messages. The blocks' bytes change, so do it with B217.

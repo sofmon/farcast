@@ -110,6 +110,8 @@ struct WireVerdicts: Decodable {
         let state: String?
     }
 
+    /// `projectVerdict`: on a project the setup makes too, whose ID is not
+    /// drawn yet, so its `in_use` is false.
     struct Project: Decodable {
         let verdict: String
         let inUse: Bool

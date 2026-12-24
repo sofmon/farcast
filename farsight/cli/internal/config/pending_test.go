@@ -141,6 +141,35 @@ func TestPendingRoundTrip(t *testing.T) {
 		}
 	}
 
+	// A project the setup makes is marked right after its ID, in every state
+	// the entry is saved at, and one the operator named (atlas's) carries no
+	// mark. An abandon, whose block leaves that project, reads the mark too.
+	made := validPending("made")
+	made.Project, made.ProjectOrigin = "k7m2q9x4b1n8v3c6", ProjectFromSetup
+	if err := d.CreatePending("made", made); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []PendingState{PendingKeysMade, PendingSetupShown, PendingCoordinatesReceived, PendingVerified} {
+		made.State = state
+		if err := d.SavePending("made", made); err != nil {
+			t.Fatalf("a project the setup makes: save %s: %v", state, err)
+		}
+		for what, load := range map[string]func(string) (*Pending, error){"LoadPending": d.LoadPending, "LoadPendingToRemove": d.LoadPendingToRemove} {
+			if got, err := load("made"); err != nil || !samePending(got, made) {
+				t.Errorf("a project the setup makes: state %s, %s = %+v, %v", state, what, got, err)
+			}
+		}
+	}
+	for name, want := range map[string]string{"made": "\nproject: k7m2q9x4b1n8v3c6\nproject_origin: setup\n", "atlas": "\nproject: proj-test1\nregion:"} {
+		raw, err := os.ReadFile(filepath.Join(d.PendingDir(), name, pendingFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Errorf("%s: pending.yaml does not hold %q:\n%s", name, want, raw)
+		}
+	}
+
 	// Strict: a field this build does not know, and a key given twice.
 	path := filepath.Join(d.PendingDir(), "atlas", pendingFile)
 	good, err := os.ReadFile(path)
@@ -344,10 +373,18 @@ func TestPendingRefusesEveryHostileShape(t *testing.T) {
 		row{"the route none", "route", "", func(p *Pending) { p.Route = RouteNone }},
 		row{"an unknown route", "route", "", func(p *Pending) { p.Route = "certificates" }},
 		row{"an empty route", "route", "", func(p *Pending) { p.Route = "" }},
+		// "setup" is an install's on the certificate route alone.
+		row{"a device add whose project the setup makes", "project_origin", "", func(p *Pending) { p.Kind, p.ProjectOrigin = PendingDeviceAdd, ProjectFromSetup }},
 		row{"one provider for both roles", "one provider for both roles", "", func(p *Pending) { p.Draw.WriterProvider = p.Draw.ReaderProvider }},
 		row{"the reader's account as the writer's", "the reader's account", "", func(p *Pending) { p.Draw.WriterAccount = p.Draw.ReaderAccount }},
 		row{"the writer's account as the nodes'", "the writer's account", "", func(p *Pending) { p.Draw.NodeAccount = p.Draw.WriterAccount }},
 	)
+	for _, v := range hostileOrigins {
+		rows = append(rows, row{"project_origin " + v, "project_origin", v, func(p *Pending) { p.ProjectOrigin = ProjectOrigin(v) }})
+	}
+	for _, r := range []Route{RoutePublicKey, RouteUploadedKey, RouteGoogleMadeKey} {
+		rows = append(rows, row{"a project the setup makes on " + string(r), "project_origin", "", func(p *Pending) { p.Route, p.ProjectOrigin = r, ProjectFromSetup }})
+	}
 	for _, r := range rows {
 		d := pendingDir(t)
 		p := validPending("atlas")

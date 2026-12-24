@@ -81,6 +81,7 @@ func TestInstallCheckDoesNothingButRead(t *testing.T) {
 		nil,
 		{"--name", "atlas", "--project", "proj-atlas", "--region", "us-central1", "--cost-limit", "100"},
 		{"--name", "farcast-atlas", "--project", "Proj_Atlas", "--region", "us-central1-a", "--cost-limit", "NaN"},
+		{"--name", "cirrus", "--new-project", "--region", "us-central1", "--cost-limit", "100"},
 		{"--name", "", "--project", "", "--region", "", "--cost-limit", "0", "--provider", "gke"},
 	} {
 		for _, interactive := range []bool{false, true} {

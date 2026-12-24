@@ -56,6 +56,9 @@ const (
 	// because pending.yaml is gone and keys were there.
 	msgAbandonQuestion = "Abandon pending install %q: this erases this machine's keys for it and removes it. What its setup made in Google stays, " +
 		"the service accounts holding their roles and any key made for them, until a paste of the block printed after this ends \"Teardown complete.\""
+	// msgAbandonQuestionProject is added to msgAbandonQuestion where the
+	// setup makes the project: that stays after the paste too.
+	msgAbandonQuestionProject = " The project the setup makes stays even then: no block removes it."
 	msgAbandonQuestionNoBlock = "Abandon pending install %q: this erases this machine's keys for it and removes it. " +
 		"Its setup was never shown, so nothing of it is in Google."
 	msgAbandonQuestionNoYaml = "Abandon pending install %q: this erases this machine's keys for it and removes it. " +
@@ -65,11 +68,21 @@ const (
 	// The human result's lines.
 	msgAbandonTeardown = "  teardown:    paste the block below into Cloud Shell as a project Owner (sha256 %s), and keep it until a paste of it " +
 		"ends \"Teardown complete.\": the pending install is removed, so farcast cannot print it again"
+	// msgAbandonProject is right above msgAbandonTeardown where the setup
+	// makes the project (2026-12-24). A paste of it may have stopped before the
+	// project, or before its billing, so it claims neither. The shutdown is
+	// said to come after the block, which can read nothing in a project that is
+	// shut down and so never ends complete there.
+	msgAbandonProject = "  project:     the setup makes its own project, and the block below does not remove it: it stays, linked to billing if the setup linked it, " +
+		"until you shut it down in the console, after you paste the block (IAM and admin, Settings, Shut down), which deletes it and everything in it after about 30 days. " +
+		"If the setup never made it, or stopped before it enabled anything there, the block, pasted as the account that pasted the setup, " +
+		"stops before it removes anything, because it has nothing to remove; a project that was made still stays until you shut it down"
 	msgAbandonPartial = "  keys:        this machine's keys for it were not whole, so the block below may keep its pool and some of its providers " +
 		"in Google; if an earlier abandon of it printed a block, paste that one instead"
 	msgAbandonNoBlock    = "  teardown:    none: its setup was never shown, so nothing of it is in Google"
 	msgAbandonNoYamlKeys = "  teardown:    none: its pending.yaml was gone, and with it the IDs a block needs; this machine's keys for it were erased, " +
-		"and whatever its setup made in Google is removed in the console"
+		"and whatever its setup made in Google is removed in the console; if it was begun with --new-project, that may include a project of its own, " +
+		"with a random ID and perhaps linked to billing, which you shut down there"
 	msgAbandonKeyFile = "  key file:    if you made the writer account's key, delete the file you downloaded; the block deletes the account, and its keys with it"
 )
 
@@ -108,6 +121,9 @@ func (r installAbandonResult) Human(w io.Writer) error {
 		}
 		if r.keyFile {
 			fprintln(b, msgAbandonKeyFile)
+		}
+		if r.Teardown.ownProject {
+			fprintln(b, msgAbandonProject)
 		}
 		fprintf(b, msgAbandonTeardown+"\n", r.Teardown.SHA256)
 		b.WriteString(r.Teardown.Block)
@@ -195,6 +211,9 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 		res.Partial = len(roles) < 2
 		if res.Teardown, err = renderAbandon(p, roles); err != nil {
 			return err
+		}
+		if res.Teardown.ownProject {
+			question += msgAbandonQuestionProject
 		}
 	default:
 		res.keyFile = p.Route == config.RouteGoogleMadeKey

@@ -144,6 +144,7 @@ type script struct {
 	err   error
 	tag   string // the block's own here-document tag
 	fresh bool   // a grant or binding may name an account this block just created
+	made  bool   // the block makes its project (SetupNewProject): see here and patient
 }
 
 func (s *script) line(parts ...string) {
@@ -157,6 +158,24 @@ func (s *script) fail(err error) {
 	if s.err == nil {
 		s.err = err
 	}
+}
+
+// here ends a line that says nothing was created: where the block makes its
+// project, nothing was created in it.
+func (s *script) here() string {
+	if s.made {
+		return " in the project"
+	}
+	return ""
+}
+
+// patient is the retry of a call that a project just made, or just linked to
+// billing, may refuse for a while: retry_slow there, retry elsewhere.
+func (s *script) patient() string {
+	if s.made {
+		return "retry_slow"
+	}
+	return "retry"
 }
 
 // q quotes v for the shell, or records why it cannot.
@@ -198,13 +217,16 @@ func (s *script) block() (Block, error) {
 // open is every block's head: the here-document, set -eu, the y/N for the
 // project, the temporary files (OUT always) and their removal, retry,
 // retry_slow and refused, and the names the block uses: POOL when inst names
-// one, and each account's email that inst names.
+// one, and each account's email that inst names. With no question it asks
+// none: the block's own head does, before it changes anything (newProject).
 func (s *script) open(inst Instance, tag, question string, temps ...string) {
 	s.tag = tag
 	s.line("sh -s <<'", tag, "'")
 	s.line("set -eu")
 	s.line("PROJECT=", s.q(inst.Project))
-	s.ask("", question, "Nothing was changed.")
+	if question != "" {
+		s.ask("", question, nothingChanged)
+	}
 	rm := ""
 	for _, v := range append([]string{"OUT"}, temps...) {
 		s.line(v, `="$(mktemp)"`)
@@ -239,7 +261,7 @@ func (s *script) ask(indent, question, stop string) {
 func (s *script) number(inst Instance) {
 	s.line(`NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)' --quiet </dev/null 2>"$OUT")" || NUMBER=''`)
 	s.line(`case "$NUMBER" in`)
-	s.line(`  ''|*[!0-9]*) echo 'project number: not read. Stopped before creating or removing anything.'; exit 1 ;;`)
+	s.line(`  ''|*[!0-9]*) echo 'project number: not read. Stopped before creating or removing anything`, s.here(), `.'; exit 1 ;;`)
 	s.line(`esac`)
 	s.line(`echo 'project number: read'`)
 	if inst.Pool != "" {
@@ -283,18 +305,29 @@ func (s *script) complete(what string, then ...string) {
 // ---- Creating ----
 
 // enableAPIs enables setupAPIs, each that the project's enabled list does not
-// name. A refusal stops the block: nothing has been created yet.
+// name, after defaultAPIs in a project the block makes. A refusal stops the
+// block: nothing has been created yet, but for that project.
 func (s *script) enableAPIs() {
+	apis := setupAPIs
+	if s.made {
+		apis = append([]string{defaultAPIs}, setupAPIs...)
+		s.line(`echo 'APIs: each that is not on yet is being enabled, which takes some minutes in a new project'`)
+	}
 	s.line(`gcloud services list --enabled --project="$PROJECT" --format='value(config.name)' --quiet </dev/null >"$APIS" 2>/dev/null || : >"$APIS"`)
-	for _, api := range setupAPIs {
+	for _, api := range apis {
 		label := s.fixed("API " + api)
 		s.line(`if grep -qxF -e `, s.q(api), ` "$APIS"; then`)
 		s.line(`  echo '`, label, `: already enabled'`)
-		s.line(`elif retry gcloud services enable `, s.q(api), ` --project="$PROJECT" --quiet </dev/null >"$OUT" 2>&1; then`)
+		s.line(`elif `, s.patient(), ` gcloud services enable `, s.q(api), ` --project="$PROJECT" --quiet </dev/null >"$OUT" 2>&1; then`)
 		s.line(`  echo '`, label, `: enabled'`)
 		s.line(`else`)
 		s.line(`  refused '`, label, `'`)
-		s.line(`  echo 'Stopped before creating anything.'`)
+		if s.made {
+			s.line(`  if grep -qiE -e '`, termsRefusal.pattern, `' "$OUT"; then`)
+			s.line(`    echo '`, label, `: `, s.fixed(termsRefusal.says), `'`)
+			s.line(`  fi`)
+		}
+		s.line(`  echo 'Stopped before creating anything`, s.here(), `.'`)
 		s.line(`  exit 1`)
 		s.line(`fi`)
 	}
@@ -306,15 +339,15 @@ func (s *script) enableAPIs() {
 func (s *script) createPool() {
 	s.line(`if gcloud iam workload-identity-pools describe "$POOL" --location=global --project="$PROJECT" --format='value(state)' --quiet </dev/null >"$OUT" 2>/dev/null; then`)
 	s.line(`  if grep -qxF -e DELETED "$OUT"; then`)
-	s.line(`    echo 'pool: DELETED. Google keeps a deleted pool for about 30 days, and this setup cannot use it. Stopped: nothing was created.'`)
+	s.line(`    echo 'pool: DELETED. Google keeps a deleted pool for about 30 days, and this setup cannot use it. Stopped: nothing was created`, s.here(), `.'`)
 	s.line(`    exit 1`)
 	s.line(`  fi`)
 	s.line(`  echo 'pool: exists'`)
-	s.line(`elif retry gcloud iam workload-identity-pools create "$POOL" --location=global --project="$PROJECT" --quiet </dev/null >"$OUT" 2>&1; then`)
+	s.line(`elif `, s.patient(), ` gcloud iam workload-identity-pools create "$POOL" --location=global --project="$PROJECT" --quiet </dev/null >"$OUT" 2>&1; then`)
 	s.line(`  echo 'pool: created'`)
 	s.line(`else`)
 	s.line(`  refused 'pool'`)
-	s.line(`  echo 'Stopped: nothing was created.'`)
+	s.line(`  echo 'Stopped: nothing was created`, s.here(), `.'`)
 	s.line(`  exit 1`)
 	s.line(`fi`)
 }

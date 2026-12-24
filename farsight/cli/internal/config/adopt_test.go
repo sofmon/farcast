@@ -566,6 +566,71 @@ func TestResumeAdoptionIsResumable(t *testing.T) {
 	}
 }
 
+// A hand-off of an entry whose project the setup makes leaves a record that
+// says so, whichever step it stops before and is finished after; and
+// ResumeAdoption refuses a record of the name that lost the mark, moving
+// nothing.
+func TestAdoptionCarriesTheProjectsOrigin(t *testing.T) {
+	marked := func(t *testing.T) (Dir, [][]byte, *InstanceMetadata) {
+		t.Helper()
+		d := pendingDir(t)
+		anchors := verifiedEntry(t, d, "atlas")
+		editPending(func(p *Pending) { p.ProjectOrigin = ProjectFromSetup })(t, d)
+		meta := adoptMeta("atlas")
+		meta.ProjectOrigin = ProjectFromSetup
+		return d, anchors, meta
+	}
+	carried := func(t *testing.T, d Dir, anchors [][]byte) {
+		t.Helper()
+		handedOver(t, d, "atlas", anchors)
+		m, err := d.LoadInstanceMetadata("atlas")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.ProjectOrigin != ProjectFromSetup {
+			t.Errorf("the record's project_origin = %q; want %q", m.ProjectOrigin, ProjectFromSetup)
+		}
+	}
+	t.Run("whole", func(t *testing.T) {
+		d, anchors, meta := marked(t)
+		if err := d.AdoptPending("atlas", meta); err != nil {
+			t.Fatal(err)
+		}
+		carried(t, d, anchors)
+	})
+	for _, step := range []string{adoptIdentity, adoptRemove} {
+		t.Run("stopped before "+step, func(t *testing.T) {
+			d, anchors, meta := marked(t)
+			clear := stopBefore(t, step)
+			if err := d.AdoptPending("atlas", meta); !errors.Is(err, errInjected) {
+				t.Fatal(err)
+			}
+			clear()
+
+			// The mark lost from the record, then put back.
+			setOrigin := func(o ProjectOrigin) {
+				t.Helper()
+				if _, err := d.UpdateInstanceMetadata("atlas", func(m *InstanceMetadata) error { m.ProjectOrigin = o; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setOrigin("")
+			before := tree(t, string(d))
+			if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrAdoptionMismatch) || !strings.Contains(err.Error(), "project_origin differs") {
+				t.Errorf("ResumeAdoption into a record without the mark = %v; want ErrAdoptionMismatch", err)
+			}
+			if after := tree(t, string(d)); !mapsEqual(before, after) {
+				t.Error("the refusal moved something")
+			}
+			setOrigin(ProjectFromSetup)
+			if err := d.ResumeAdoption("atlas"); err != nil {
+				t.Fatal(err)
+			}
+			carried(t, d, anchors)
+		})
+	}
+}
+
 // ADR 0024 M3b.2: AdoptPending refuses, before its first step and with
 // nothing changed, a hand-off that is not this entry's or that would put
 // keys where keys or a record already are; ResumeAdoption refuses a record
@@ -601,6 +666,19 @@ func TestAdoptPendingRefusals(t *testing.T) {
 			m.Project = "proj-test2"
 			return m
 		}, ErrAdoptionMismatch, "project differs"},
+		{"a record without its entry's mark that the setup makes the project",
+			editPending(func(p *Pending) { p.ProjectOrigin = ProjectFromSetup }),
+			func() *InstanceMetadata { return adoptMeta("atlas") }, ErrAdoptionMismatch, "project_origin differs"},
+		{"a record with a mark its entry has not", nil, func() *InstanceMetadata {
+			m := adoptMeta("atlas")
+			m.ProjectOrigin = ProjectFromSetup
+			return m
+		}, ErrAdoptionMismatch, "project_origin differs"},
+		{"a mark farcast does not write", nil, func() *InstanceMetadata {
+			m := adoptMeta("atlas")
+			m.ProjectOrigin = "given"
+			return m
+		}, ErrIdentityRecord, "project_origin is not one farcast writes"},
 		{"another pool", nil, func() *InstanceMetadata {
 			m := adoptMeta("atlas")
 			m.Identity.Pool = longID('9')

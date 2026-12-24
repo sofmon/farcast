@@ -117,6 +117,13 @@ type testBlocks struct {
 	reader  Device // a reader-only device
 	blocks  map[string]Block
 	guide   Guide
+	// guideNew is ConsoleGuideNewProject's, for the same instance and device.
+	guideNew Guide
+}
+
+// guides are the console guides by name, as renderAll names them.
+func (tb *testBlocks) guides() map[string]Guide {
+	return map[string]Guide{"guide": tb.guide, "guide-new": tb.guideNew}
 }
 
 // renewedOf is dev with a new anchor per role, under the same role ID and
@@ -150,14 +157,22 @@ func providerIDs(dev Device) []string {
 	return out
 }
 
-// shellBlockNames are every shell block allBlocks renders.
+// newProjectBlockNames are the blocks that make their project
+// (SetupNewProject), of a writer-capable device and of a reader-only one.
+// They ask after they read, so their first question is not their first
+// lines, as every other block's is (asksFirst's rule).
+var newProjectBlockNames = []string{"setup-new", "setup-new-reader"}
+
+// shellBlockNames are every shell block renderAll renders.
 var shellBlockNames = []string{
-	"setup", "setup-reader", "part", "google-made-key", "add-device", "add-device-reader", "add-writer",
+	"setup", "setup-reader", "setup-new", "setup-new-reader", "part", "google-made-key", "add-device", "add-device-reader", "add-writer",
 	"renew", "device-rm", "abandon", "abandon-no-pool", "abandon-device-add", "release", "release-no-pool",
 }
 
-// renderAll renders every block from tb's inputs.
-func renderAll(inst Instance, dev, other, renewed, reader Device) (map[string]Block, Guide, error) {
+// renderAll renders every block and every console guide from tb's inputs.
+// setup-new and guide-new are rendered from the instance setup and guide are:
+// a project the setup makes is an ID in the same field.
+func renderAll(inst Instance, dev, other, renewed, reader Device) (map[string]Block, map[string]Guide, error) {
 	noPool := inst
 	noPool.Pool = ""
 	out := map[string]Block{}
@@ -175,6 +190,8 @@ func renderAll(inst Instance, dev, other, renewed, reader Device) (map[string]Bl
 	}
 	add("setup", func() (Block, error) { return Setup(inst, dev) })
 	add("setup-reader", func() (Block, error) { return Setup(inst, reader) })
+	add("setup-new", func() (Block, error) { return SetupNewProject(inst, dev) })
+	add("setup-new-reader", func() (Block, error) { return SetupNewProject(inst, reader) })
 	add("part", func() (Block, error) { return InstancePart(inst) })
 	add("google-made-key", func() (Block, error) { return GoogleMadeKey(noPool) })
 	add("add-device", func() (Block, error) { return AddDevice(inst, other) })
@@ -188,10 +205,17 @@ func renderAll(inst Instance, dev, other, renewed, reader Device) (map[string]Bl
 	add("release", func() (Block, error) { return Release(inst, append(providerIDs(dev), providerIDs(other)...)) })
 	add("release-no-pool", func() (Block, error) { return Release(noPool, nil) })
 	if err != nil {
-		return nil, Guide{}, err
+		return nil, nil, err
 	}
 	g, err := ConsoleGuide(inst, dev)
-	return out, g, err
+	if err != nil {
+		return nil, nil, errors.Join(errors.New("guide"), err)
+	}
+	gn, err := ConsoleGuideNewProject(inst, dev)
+	if err != nil {
+		return nil, nil, errors.Join(errors.New("guide-new"), err)
+	}
+	return out, map[string]Guide{"guide": g, "guide-new": gn}, nil
 }
 
 // newTestBlocks renders every block from fresh inputs.
@@ -200,10 +224,11 @@ func newTestBlocks(t *testing.T) *testBlocks {
 	tb := &testBlocks{inst: testInstance(t), dev: testDevice(t), other: testDevice(t)}
 	tb.renewed = renewedOf(t, tb.dev)
 	tb.reader = Device{Roles: []Anchor{testAnchor(t, devicekey.Reader)}}
-	var err error
-	if tb.blocks, tb.guide, err = renderAll(tb.inst, tb.dev, tb.other, tb.renewed, tb.reader); err != nil {
+	blocks, guides, err := renderAll(tb.inst, tb.dev, tb.other, tb.renewed, tb.reader)
+	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
+	tb.blocks, tb.guide, tb.guideNew = blocks, guides["guide"], guides["guide-new"]
 	if len(tb.blocks) != len(shellBlockNames) {
 		t.Fatalf("%d blocks rendered, want %d", len(tb.blocks), len(shellBlockNames))
 	}

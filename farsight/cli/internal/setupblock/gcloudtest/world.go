@@ -23,6 +23,24 @@ const reservedDays = 30
 type World struct {
 	Project string `json:"project"`
 	Number  string `json:"number"`
+	// Unmade is a project the caller finds nowhere: every invocation that
+	// names it is refused, but its create, which makes it with Number and
+	// holding nothing, whatever the fields below held (CreateProject).
+	Unmade bool `json:"unmade,omitempty"`
+	// Taken, of an Unmade project, is an ID its create is refused too: a
+	// project of someone else's has it, or a deleted one had it.
+	Taken bool `json:"taken,omitempty"`
+	// Lifecycle is the state a describe answers, "" for Active: a project
+	// shut down is DeleteRequested, since ShutDownDay (ShutDownProject).
+	Lifecycle   string `json:"lifecycle,omitempty"`
+	ShutDownDay int    `json:"shutDownDay,omitempty"`
+	// BillingAccounts are the billing accounts there are, in a list's order.
+	// A world with none models no billing: its APIs enable without
+	// (checkBilling).
+	BillingAccounts []BillingAccount `json:"billingAccounts,omitempty"`
+	// Billing is the ID of the billing account the project is linked to, one
+	// of BillingAccounts, or "" for none.
+	Billing string `json:"billing,omitempty"`
 	// Day is the model's clock, in days; only Advance moves it.
 	Day int `json:"day"`
 	// APIs are the enabled services, sorted.
@@ -166,14 +184,16 @@ func (w World) marshal() string {
 }
 
 // Advance moves the clock days forward, and forgets every pool and provider
-// whose ID's reservation has ended.
+// whose ID's reservation has ended, and a project shut down as long ago.
 func (w *World) Advance(days int) {
 	w.Day += days
 	w.purge()
 }
 
-// purge forgets every pool and provider deleted reservedDays or more ago.
+// purge forgets every pool and provider deleted reservedDays or more ago,
+// and a project shut down then.
 func (w *World) purge() {
+	w.purgeProject()
 	for id, p := range w.Pools {
 		if p.State == Deleted && w.Day-p.DeletedDay >= reservedDays {
 			delete(w.Pools, id)
@@ -187,8 +207,12 @@ func (w *World) purge() {
 	}
 }
 
-// normalize sorts every list the key holds, and drops empty bindings.
+// normalize sorts every list the key holds but the billing accounts, whose
+// order is the list's own and no call changes, and drops empty bindings.
 func (w *World) normalize() {
+	if w.Lifecycle == Active {
+		w.Lifecycle = ""
+	}
 	slices.Sort(w.APIs)
 	w.Policy = normalizePolicy(w.Policy)
 	for e, a := range w.Accounts {

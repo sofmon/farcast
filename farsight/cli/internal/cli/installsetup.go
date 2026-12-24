@@ -68,6 +68,15 @@ func drawInstall(rnd io.Reader, route config.Route) (config.PendingDraw, error) 
 	return d, nil
 }
 
+// drawProject draws from rnd the ID of the project an install's setup makes
+// (--new-project, 2026-12-24), once and before its entry is written, so every
+// show of the setup and every paste of its block names the same project. Its
+// length is no other drawn ID's, so it is never one of drawInstall's. A
+// draw's error is returned as it is.
+func drawProject(rnd io.Reader) (string, error) {
+	return devicekey.NewObjectID(devicekey.ProjectID, rnd)
+}
+
 // setupInstance is p's coordinates as setupblock renders them: the project,
 // the pool on the certificate route alone, the three accounts, the
 // condition's title, and the prefix every bucket FarCast mints begins with
@@ -218,11 +227,20 @@ func openStoreAt(idDir string, open func(string) (*devicekey.Store, error)) (*de
 }
 
 // The setup document's texts (ADR 0024 M3b.14). The header names the
-// instance, the project and the block's SHA-256, never an ID; every ID is in
-// the block, the guide and the anchors, which go to stdout alone.
+// instance, the project and the block's SHA-256, and no other ID; every ID is
+// in the block, the guide and the anchors, which go to stdout alone.
+//
+// msgSetupHeaderNew is msgSetupHeader where the setup makes the project
+// (2026-12-24). It holds for a setup shown again too, whose project an earlier
+// paste or the console steps may have made: the block then keeps it.
 const (
 	msgSetupHeader = "Set up instance %q in project %s: paste the block below into Cloud Shell as a project Owner (sha256 %s), " +
 		"or make the same setup by hand with the console steps after it. Then give this install the line the block prints, " +
+		"or the project number the console steps end with."
+	msgSetupHeaderNew = "Set up instance %q in project %s, which this setup makes: paste the block below into Cloud Shell as an account " +
+		"that may make projects and use a billing account (sha256 %s), or make the same setup by hand with the console steps after it. " +
+		"The block makes the project and links it to billing where that is not done yet. Its first question takes y, or, where it lists " +
+		"several billing accounts, the number of one; any other answer changes nothing. Then give this install the line the block prints, " +
 		"or the project number the console steps end with."
 	msgSetupHeaderKey = "Set up instance %q in project %s: paste the block below into Cloud Shell as a project Owner (sha256 %s). " +
 		"It prints a line to give this install, then the console steps that make the writer account's key."
@@ -253,8 +271,8 @@ type installSetup struct {
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	Project  string `json:"project"`
-	// ProjectOrigin is where the project came from: always given, by the
-	// operator, until an install can have the setup's block make one.
+	// ProjectOrigin is where the project came from: projectGiven, or
+	// projectFromSetup for one this setup makes, which may not be there yet.
 	ProjectOrigin string         `json:"project_origin"`
 	Region        string         `json:"region"`
 	CostLimit     costLimitEntry `json:"cost_limit"`
@@ -272,9 +290,20 @@ type installSetup struct {
 	setupOnly bool
 }
 
-// projectGiven is the setup's project_origin for a project the operator
-// named.
-const projectGiven = "given"
+// The setup's project_origin: a project the operator named, and one the
+// setup makes under an ID farcast drew.
+const (
+	projectGiven     = "given"
+	projectFromSetup = "setup"
+)
+
+// projectOriginOf is p's project_origin.
+func projectOriginOf(p *config.Pending) string {
+	if p.ProjectOrigin == config.ProjectFromSetup {
+		return projectFromSetup
+	}
+	return projectGiven
+}
 
 // setupExpect is what the answer to a setup is held to (wantOfPending): the
 // line's values, and whether the project's bare number is taken in its
@@ -350,8 +379,11 @@ type setupGuideValue struct {
 func (s installSetup) Human(w io.Writer) error {
 	b := &strings.Builder{}
 	header := msgSetupHeader
-	if s.Route != config.RouteCertificate {
+	switch {
+	case s.Route != config.RouteCertificate:
 		header = msgSetupHeaderKey
+	case s.ProjectOrigin == projectFromSetup:
+		header = msgSetupHeaderNew
 	}
 	fprintf(b, header+"\n", s.Name, s.Project, s.SHA256)
 	fprintln(b)
@@ -378,16 +410,18 @@ func (s installSetup) Human(w io.Writer) error {
 }
 
 // renderSetup is p's setup document from its roles (§2.4): on the
-// certificate route setupblock's Setup and ConsoleGuide, for the reader's
+// certificate route setupblock's Setup and ConsoleGuide, or for a project the
+// setup makes SetupNewProject and ConsoleGuideNewProject, for the reader's
 // and the writer's anchors, each with the provider p drew for it; on
-// google_made_key setupblock's GoogleMadeKey, with no role. Any other route,
-// a certificate route without both roles, and a renderer's refusal are
-// errSetupUnrendered, which quotes none of setupblock's words. It is pure.
+// google_made_key setupblock's GoogleMadeKey, with no role, whose project is
+// always there. Any other route, a certificate route without both roles, and
+// a renderer's refusal are errSetupUnrendered, which quotes none of
+// setupblock's words. It is pure.
 func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
 	unrendered := fmt.Errorf(errSetupUnrendered, p.Name, p.Name)
 	doc := installSetup{
 		installDocument: installDocumentOf(installSetupKind),
-		Name:            p.Name, Provider: p.Provider, Project: p.Project, ProjectOrigin: projectGiven, Region: p.Region,
+		Name:            p.Name, Provider: p.Provider, Project: p.Project, ProjectOrigin: projectOriginOf(p), Region: p.Region,
 		CostLimit: costLimitEntry{Cents: cents(p.CostLimit.Amount), Currency: p.CostLimit.Currency, Period: p.CostLimit.Period},
 		Route:     p.Route, State: stateOnceShown(p), Expect: expectOfPending(p), Anchors: []setupAnchor{},
 	}
@@ -398,11 +432,15 @@ func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
 			return installSetup{}, unrendered
 		}
 		dev := setupDevice(p, roles)
-		block, err := setupblock.Setup(inst, dev)
+		renderBlock, renderGuide := setupblock.Setup, setupblock.ConsoleGuide
+		if p.ProjectOrigin == config.ProjectFromSetup {
+			renderBlock, renderGuide = setupblock.SetupNewProject, setupblock.ConsoleGuideNewProject
+		}
+		block, err := renderBlock(inst, dev)
 		if err != nil {
 			return installSetup{}, unrendered
 		}
-		guide, err := setupblock.ConsoleGuide(inst, dev)
+		guide, err := renderGuide(inst, dev)
 		if err != nil {
 			return installSetup{}, unrendered
 		}
@@ -420,7 +458,7 @@ func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
 				PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.anchorDER}))})
 		}
 	case config.RouteGoogleMadeKey:
-		if len(roles) != 0 {
+		if len(roles) != 0 || p.ProjectOrigin != "" {
 			return installSetup{}, unrendered
 		}
 		block, err := setupblock.GoogleMadeKey(inst)
@@ -439,8 +477,10 @@ func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
 // with the pool and the roles whose anchors read on the certificate route
 // (removalRoles), each with the provider p drew for it. With no role there
 // it removes the grants and the three accounts and keeps the pool and its
-// providers; on every other route the block names no pool. A refusal is
-// msgAbandonUnrendered, in fixed words.
+// providers; on every other route the block names no pool. A project the
+// setup made is named as any other, and stays: the block is the same, and the
+// result says so (ownProject). A refusal is msgAbandonUnrendered, in fixed
+// words.
 func renderAbandon(p *config.Pending, roles []setupRole) (*releaseTeardown, error) {
 	inst := setupblock.Instance{Project: p.Project, ReaderAccount: p.Draw.ReaderAccount,
 		WriterAccount: p.Draw.WriterAccount, NodeAccount: p.Draw.NodeAccount}
@@ -453,7 +493,7 @@ func renderAbandon(p *config.Pending, roles []setupRole) (*releaseTeardown, erro
 	if err != nil {
 		return nil, fmt.Errorf(msgAbandonUnrendered, p.Name)
 	}
-	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != ""}, nil
+	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != "", ownProject: p.ProjectOrigin == config.ProjectFromSetup}, nil
 }
 
 // setupWant is what an answer at install's prompt, or in --coordinates, is

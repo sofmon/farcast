@@ -37,7 +37,9 @@ extension CLIDocuments {
     /// against it goes on.
     public static func check(_ stdout: Data, of inputs: InstallInputs) throws(ReadFailure) -> CLIStamped<InstallCheck> {
         let wire = try installCheck(stdout)
-        guard let check = wire.check, let name = check.name, let region = check.region, let limit = check.costLimit else {
+        guard let check = wire.check, let name = check.name, let project = check.project,
+              let region = check.region, let limit = check.costLimit
+        else {
             throw refusal("farcast's check says nothing of something it was asked about")
         }
         guard let nameState = nameState(name.verdict, name.state) else {
@@ -48,8 +50,8 @@ extension CLIDocuments {
             throw refusal("farcast's check of the cost limit says '\(limit.verdict)', which this FarCast does not know")
         }
         return CLIStamped(stamp: CLIStamp(wire.farcast), document: InstallCheck(
-            name: nameState, project: try projectState(check.project, for: inputs.project), limit: limitState,
-            projectInUse: check.project?.inUse ?? false, belowFloor: limit.belowFloor, pricedElsewhere: region.pricedElsewhere
+            name: nameState, project: try projectState(project.verdict, for: inputs.project), limit: limitState,
+            projectInUse: project.inUse, belowFloor: limit.belowFloor, pricedElsewhere: region.pricedElsewhere
         ))
     }
 
@@ -230,17 +232,19 @@ extension CLIDocuments {
         return (reader.pem, writer.pem)
     }
 
-    /// The project's verdict, for what was asked: a new project is none
-    /// farcast could have an opinion of.
+    /// The project's verdict, for what was asked: `new` is farcast's one word
+    /// on a project the setup makes, and never one on a project the operator
+    /// has. A word for the other question fails the read as an unknown one
+    /// does: the form would go on with an answer to what it did not ask.
     private static func projectState(
-        _ wire: WireVerdicts.Project?, for project: InstallProject
+        _ verdict: String, for asked: InstallProject
     ) throws(ReadFailure) -> InstallCheck.ProjectState {
-        guard case .existing = project else { return .new }
-        guard let wire else { throw refusal("farcast's check says nothing of something it was asked about") }
-        switch wire.verdict {
-        case "ok": return .fine
-        case "shape": return .notAProject
-        default: throw refusal("farcast's check of the project says '\(wire.verdict)', which this FarCast does not know")
+        switch (asked, verdict) {
+        case (.new, "new"): return .new
+        case (.existing, "ok"): return .fine
+        case (.existing, "shape"): return .notAProject
+        case (.new, _): throw refusal("farcast's check of a new project says '\(verdict)', which this FarCast does not know")
+        case (.existing, _): throw refusal("farcast's check of the project says '\(verdict)', which this FarCast does not know")
         }
     }
 
@@ -297,8 +301,9 @@ extension CLIDocuments {
     }
 
     /// Strict: nil fails the read. What the operator is told the setup does,
-    /// and what a teardown leaves behind, rests on it. farcast writes only
-    /// `given` yet; `setup` comes with a project the setup makes (§5.13).
+    /// and what a teardown leaves behind, rests on it. farcast writes both
+    /// since 2026-12-24: `given` is a project the operator named, `setup` one
+    /// the setup itself makes (§5.13).
     static func projectOrigin(_ wire: String) -> ProjectOrigin? {
         switch wire {
         case "given": .given

@@ -244,11 +244,18 @@ func TestInstallResumesInANewProcess(t *testing.T) {
 
 // m3b14cStoppedHandOff is a hand-off that stopped with a record and its
 // pending entry (§3.4), built with config's API: a verified certificate
-// entry, its paste told to fed, and the record its hand-off writes, saved
-// in a new instance directory, identity/ left in the entry.
+// entry, its paste told to fed, and the record its hand-off writes
+// (m3b14cStopHandOff).
 func m3b14cStoppedHandOff(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (m3b14cEntry, *config.InstanceMetadata) {
 	t.Helper()
 	e := pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
+	return e, m3b14cStopHandOff(t, dir, e)
+}
+
+// m3b14cStopHandOff saves the record e's hand-off writes in a new instance
+// directory, identity/ left in the entry, and returns it.
+func m3b14cStopHandOff(t *testing.T, dir config.Dir, e m3b14cEntry) *config.InstanceMetadata {
+	t.Helper()
 	idDir, err := dir.PendingIdentityDir("atlas")
 	if err != nil {
 		stepFailed(t, "dir.PendingIdentityDir", err)
@@ -271,7 +278,7 @@ func m3b14cStoppedHandOff(t *testing.T, dir config.Dir, prov string, fed *kubete
 	if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
 		stepFailed(t, "dir.SaveInstanceMetadata", err)
 	}
-	return e, meta
+	return meta
 }
 
 // T-C10, TestInstallAnsweredNo: "no" at the cost question of a fresh

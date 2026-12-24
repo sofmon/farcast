@@ -335,13 +335,16 @@ func TestTheHarnessReplacesTheTerminalInItsCopyOnly(t *testing.T) {
 }
 
 // Every verb the fake models is one a block calls: run in turn, the blocks
-// call each, and none other (the fake refuses any other as not modelled).
+// call each, and none other (the fake refuses any other as not modelled). The
+// setup that makes its project runs first, on a project that is not made yet;
+// the others go on from what it leaves.
 func TestEveryModelledVerbIsOneABlockCalls(t *testing.T) {
 	t.Parallel()
 	tb := newTestBlocks(t)
-	f := gcloudtest.New(t, deletedModes[0].state(baseWorld(t, tb.inst.Project)))
+	f := gcloudtest.New(t, deletedModes[0].state(gcloudtest.NewUnmadeWorld(tb.inst.Project, testNumber,
+		gcloudtest.BillingAccount{ID: "01ABCD-2EF345-6789AB", Name: "One", Open: true})))
 	called := map[string]bool{}
-	for _, name := range []string{"setup", "add-device", "renew", "device-rm", "release"} {
+	for _, name := range []string{"setup-new", "setup", "add-device", "renew", "device-rm", "release"} {
 		if res := f.Run(tb.blocks[name].Text, "y"); res.Code != 0 {
 			t.Fatalf("%s: exit %d\n%s", name, res.Code, res.Stdout)
 		}

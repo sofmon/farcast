@@ -11,6 +11,8 @@
 // a block's gcloud lines run one at a time, so nothing else locks it.
 //
 // What it models (World): the project's ID and number and its enabled APIs;
+// a project not made yet, one shut down, and an ID that is taken; the billing
+// accounts there are and the one the project is linked to (project.go);
 // workload identity pools and their X.509 providers, ACTIVE or DELETED, a
 // DELETED one keeping its ID for 30 days of World.Day; service accounts; the
 // project's IAM policy and each account's, with conditional bindings; and
@@ -29,6 +31,16 @@
 // [inf]; and every invocation is logged, with a snapshot of the world after
 // each one that changed it when Snapshots is set.
 //
+// A project not made yet (NewUnmadeWorld) refuses every verb that names it
+// but its create, in the words gcloud has for one that is not there and for
+// one of someone else's alike. A create or a link may be carried out and
+// reported as failed (Refusal.Applied), may be followed by reads that do not
+// see it yet (State.ProjectReads, State.BillingReads), and a link exits 0
+// whether or not billing is then enabled, as gcloud's does. A world that
+// names billing accounts refuses to enable an API that needs billing until
+// the project's is enabled; one that names none enables every API, unless the
+// fake made its project.
+//
 // It accepts only the invocations the blocks make, each verb with exactly its
 // flags, every value as --name=value, --quiet always, and standard input
 // /dev/null. Anything else is not modelled: it exits 2, and is recorded in
@@ -39,7 +51,9 @@
 // What it is not: Google. The permission lists of Catalog are abbreviated to
 // the permissions the blocks' counts look for and a few others [inf], and the
 // answers' formats (the flattened policy rows, the soft-deleted states, the
-// error words) are the fake's reading of gcloud's [inf]. It is a test-support
-// package, imported only by _test files (scan_test.go); farcast never links
-// it.
+// error words) are the fake's reading of gcloud's [inf]. A project it makes
+// has no parent and no API, and an API enabled turns on no other [inf]. What
+// a project being deleted answers is modelled for its describe, its billing's
+// describe and a create alone. It is a test-support package, imported only by
+// _test files (scan_test.go); farcast never links it.
 package gcloudtest

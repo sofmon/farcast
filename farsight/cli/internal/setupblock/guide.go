@@ -53,7 +53,8 @@ type Guide struct {
 const ProjectNumberPlaceholder = "PROJECT_NUMBER"
 
 // numberStep is the console guide's step that has the human note the
-// project's number, which later steps name.
+// project's number, which later steps name. In ConsoleGuideNewProject it
+// comes after the steps that make the project (newProjectSteps).
 const numberStep = 3
 
 // guidePrincipal is a role's principal with ProjectNumberPlaceholder for the
@@ -78,6 +79,43 @@ func roleValue(role, shownAs string) GuideValue {
 // ProjectNumberPlaceholder; its last step has the human give the installer
 // the project's number in place of the setup line.
 func ConsoleGuide(inst Instance, dev Device) (Guide, error) {
+	return consoleGuide(inst, dev, false)
+}
+
+// ConsoleGuideNewProject is ConsoleGuide for a project the human makes with
+// the ID farcast drew, beside SetupNewProject's block: two steps first, that
+// make the project and link it to billing, then ConsoleGuide's own.
+func ConsoleGuideNewProject(inst Instance, dev Device) (Guide, error) {
+	return consoleGuide(inst, dev, true)
+}
+
+// newProjectSteps make the project and link it to billing, in the words of
+// Google's own pages (Resource Manager's of 2026-12-10, Workspace's guide to a
+// new project, Billing's of 2026-12-17). No one has followed them in the
+// console yet, and those pages name some fields differently, so each step says
+// what must be true at its end. The project's name is its ID, as gcloud makes it.
+func newProjectSteps(inst Instance) []GuideStep {
+	return []GuideStep{
+		{
+			Title: "Make the project",
+			Prose: "Sign in to Google Cloud's console with an account that may make projects and may use a billing account. " +
+				"In IAM and admin, Create a project, type the project name below. The console then suggests a project ID: choose Edit beside it, " +
+				"and set the project ID below, exactly. If the page asks for a billing account, choose the one that is to pay. " +
+				"Leave every other field as the console sets it, and choose Create. " +
+				"The project ID can never be changed afterwards: if the project was made with another one, this setup does not fit it.",
+			Values: []GuideValue{{Label: "Project name", Value: inst.Project}, {Label: "Project ID", Value: inst.Project}},
+		},
+		{
+			Title: "Link it to billing",
+			Prose: "In Billing, My projects, find the project below; if the page asks for an organization, choose the project's. If its row names the billing account that is to pay, it is linked already. " +
+				"If it says that billing is disabled, or names another account, open the row's Actions, choose Change billing, choose the billing account, then Set account. " +
+				"Google may ask you to sign in again.",
+			Values: []GuideValue{{Label: "Project ID", Value: inst.Project}},
+		},
+	}
+}
+
+func consoleGuide(inst Instance, dev Device, made bool) (Guide, error) {
 	if err := checkInstance(inst, needAll); err != nil {
 		return Guide{}, err
 	}
@@ -85,15 +123,24 @@ func ConsoleGuide(inst Instance, dev Device) (Guide, error) {
 	if err != nil {
 		return Guide{}, err
 	}
-	n := strconv.Itoa(numberStep)
-	steps := []GuideStep{
+	var steps []GuideStep
+	if made {
+		steps = newProjectSteps(inst)
+	}
+	n := strconv.Itoa(len(steps) + numberStep)
+	// The block that makes the project has made it before it counts.
+	inProject := ""
+	if made {
+		inProject = " in the project"
+	}
+	steps = append(steps, []GuideStep{
 		{
 			Title: "Open the project",
 			Prose: "Sign in to Google Cloud's console as an Owner of the project below, and choose it in the project picker. " +
 				"Everything in these steps is public material: none of it is a secret. Copy only what your own installer shows. " +
-				"This route makes no Workload Identity check. The Cloud Shell block counts, before it creates anything, the bindings that would let " +
+				"This route makes no Workload Identity check. The Cloud Shell block counts, before it creates anything" + inProject + ", the bindings that would let " +
 				"a Kubernetes workload of this project change providers or IAM policies, and asks before it goes on if any is found; these steps do not. " +
-				"The block enables the APIs before it counts, so a no at its question creates nothing, but leaves the APIs enabled.",
+				"The block enables the APIs before it counts, so a no at its question creates nothing" + inProject + ", but leaves the APIs enabled.",
 			Values: []GuideValue{{Label: "Project ID", Value: inst.Project}},
 		},
 		{
@@ -111,7 +158,7 @@ func ConsoleGuide(inst Instance, dev Device) (Guide, error) {
 			Prose:  "In IAM and admin, Workload Identity Federation, create a pool. Set its pool ID to the value below. " + noNameProse,
 			Values: []GuideValue{{Label: "Pool ID", Value: inst.Pool}},
 		},
-	}
+	}...)
 	google, expression, _ := strings.Cut(attributeMapping, "=")
 	for _, r := range roles {
 		cond, err := r.condition()
