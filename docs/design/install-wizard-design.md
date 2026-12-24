@@ -958,14 +958,14 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 
 *(2026-12-24, W2b built and reviewed, offline, `./check.sh` passed. Where it departs from §5.13, and what it leaves to later steps:)*
 - **Nothing was run against Google.** The block ran in `sh` and `dash` against setupblock's fake `gcloud`, which gained projects and billing accounts. What the real `gcloud` does was read from its source, version 581.0.0, and from Google's pages. Cloud Shell's awk, mawk, is not on the Mac and was not tried.
-- **The question stays inside one `if`,** which a shell reads whole before it runs any of it. So this block pasted twice, the second time while the first waits for its answer, changes nothing. Every other block's question has no such cover (B217).
+- **The question stays inside one `if`,** which a shell reads whole before it runs any of it. So this block pasted twice, the second time while the first waits for its answer, changes nothing. Every other block's question has no such cover (B217). *(2026-12-24: it has now. Every other block's question, its read and its check stand in one `{ …; }`, and a test pastes the rest of each block into bash as a second paste would.)*
 - **A failure is not believed at once.** `gcloud projects create` can exit non-zero with the project made, and a link can exit 0 with billing not enabled. So the block reads the state after both.
 - **The billing link comes only after a read that answered,** or in a project this very paste made.
 - **Google's default API,** `cloudapis.googleapis.com`, is left out of the create and enabled with the others, each retried.
 - **The app's words are unchanged.** W10 and W11 need: the causes above split out of `.projectRefused` (B171); "Answer y" beside a number; and one line that some runs take several minutes.
 - **W4 and W7:** the abandon's plan and release's plan are to name the project that stays and say who made it. Both commands' words say now that a project the setup made stays, without naming it, and neither command's JSON says anything of it.
 - **W8 gains checks,** beside those it had: whether a new project has the network `default` and the Compute API on, which the cluster's create needs (B218); whether Google brings its own two accounts, each an Editor; whether Cloud Shell's authorization dialog comes only after the paste; and the block under Cloud Shell's own `sh` and `awk`.
-- **Left to later steps:** B171 and B217 to B220 in the backlog.
+- **Left to later steps:** B171 and B217 to B220 in the backlog. *(2026-12-24: B217 and B220 are fixed, offline: a block pasted twice stops with nothing changed, and a refusal names an organization's own policy too, `customConstraints/`. Both change the bytes of every block, those the walks of 2026-12-21 pasted among them, so W8's walk gains the setup, the abandon's teardown and release's as they are now.)*
 
 **W3, the line on stdin and `--verify-only` (CLI).**
 - Builds: §5.4 and §5.5, and B151's bound refusal at the prompt. `--verify-only` opens the keys through `openPendingEnrolment`, and devicekey's comment on its callers names it (farsight/cli/internal/devicekey/custody.go:452-458).

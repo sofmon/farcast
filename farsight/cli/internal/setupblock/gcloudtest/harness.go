@@ -24,10 +24,13 @@ const (
 	TTYIn  = "</dev/tty"
 )
 
-// The harness's replacements for the terminal, in its copy.
+// The harness's replacements for the terminal, in its copy. copyRest is
+// RunRest's, where the shell reads its commands and the answers from one
+// input.
 const (
-	copyOut = ">&2"
-	copyIn  = "<&3"
+	copyOut  = ">&2"
+	copyIn   = "<&3"
+	copyRest = "<&0"
 )
 
 // runTimeout bounds one run of a block.
@@ -164,6 +167,32 @@ func (f *Fake) Update(change func(*State)) {
 // files.
 func (f *Fake) Run(block string, answers ...string) Result {
 	f.t.Helper()
+	return f.run(strings.ReplaceAll(strings.ReplaceAll(block, TTYOut, copyOut), TTYIn, copyIn), false, answers)
+}
+
+// RunRest runs block as the shell it is pasted into runs a second paste of
+// it, made while the first waits at its question: the first line is gone,
+// taken for that question's answer, and the shell reads the rest line by line
+// from the terminal, which each question's answer is read from too. The shell
+// is bash, as Cloud Shell's is, and it skips the test where there is none. It
+// fails the test as Run does.
+func (f *Fake) RunRest(block string) Result {
+	f.t.Helper()
+	_, rest, _ := strings.Cut(block, "\n")
+	return f.run(strings.ReplaceAll(strings.ReplaceAll(rest, TTYOut, copyOut), TTYIn, copyRest), true, nil)
+}
+
+// run runs text, a copy whose terminal is replaced: a script /bin/sh is
+// given, or, with rest, what bash reads as its own input.
+func (f *Fake) run(text string, rest bool, answers []string) Result {
+	f.t.Helper()
+	shell := "/bin/sh"
+	if rest {
+		shell = "/bin/bash"
+		if _, err := os.Stat(shell); err != nil {
+			f.t.Skipf("no bash here: %v", err)
+		}
+	}
 	f.runs++
 	run := filepath.Join(f.dir, "run-"+strconv.Itoa(f.runs))
 	tmp, home := filepath.Join(run, "tmp"), filepath.Join(run, "home")
@@ -172,7 +201,6 @@ func (f *Fake) Run(block string, answers ...string) Result {
 			f.t.Fatal(err)
 		}
 	}
-	text := strings.ReplaceAll(strings.ReplaceAll(block, TTYOut, copyOut), TTYIn, copyIn)
 	if strings.Contains(text, "/dev/tty") {
 		f.t.Fatal("the block names /dev/tty other than as a question's prompt or its answer")
 	}
@@ -196,7 +224,16 @@ func (f *Fake) Run(block string, answers ...string) Result {
 	defer func() { _ = in.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", script)
+	cmd := exec.CommandContext(ctx, shell, script)
+	if rest {
+		typed, err := os.Open(script)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		defer func() { _ = typed.Close() }()
+		cmd = exec.CommandContext(ctx, shell)
+		cmd.Stdin = typed
+	}
 	cmd.Dir = run
 	cmd.Env = []string{"PATH=" + f.bin + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + tmp, "LC_ALL=C", "LANG=C"}
 	cmd.ExtraFiles = []*os.File{in}

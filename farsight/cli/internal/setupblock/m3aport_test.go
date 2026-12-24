@@ -197,7 +197,7 @@ func TestSetupBlockShape(t *testing.T) {
 		if p.tag != tagSetup || p.lines[0] != "set -eu" {
 			t.Errorf("%s must open with sh -s <<'END_OF_SETUP' and then set -eu", name)
 		}
-		ask, first := slices.Index(p.lines, "read -r ANSWER "+TerminalIn), index(p.lines, 0, "gcloud ")
+		ask, first := slices.Index(p.lines, "  read -r ANSWER "+TerminalIn), index(p.lines, 0, "gcloud ")
 		if !slices.Contains(newProjectBlockNames, name) && (ask < 0 || first < 0 || ask > first) {
 			t.Errorf("%s: the y/N (line %d) must come before the first gcloud (line %d)", name, ask, first)
 		}
@@ -411,14 +411,16 @@ func TestGcloudLinesReadNoStdin(t *testing.T) {
 // Every block asks y/N for its project on the terminal and stops unless the
 // answer is y, and that gate is the line after the read and comes before the
 // block's first gcloud or mktemp. A block whose read stayed but whose gate
-// went would change IAM without the Owner's yes. A block that makes its
+// went would change IAM without the Owner's yes. The question, the read and
+// the gate are the whole of one { …; }, without which a second paste of the
+// block goes on with no yes (TestABlockPastedTwiceChangesNothing). A block that makes its
 // project reads first, to know what to ask: before its gate it makes its
 // temporary files and those reads alone (askProblems), which every other
 // block is held to as well.
 func TestEveryBlockAsksFirst(t *testing.T) {
 	tb := newTestBlocks(t)
-	read := "read -r ANSWER " + TerminalIn
-	const gate = `[ "$ANSWER" = y ] || { echo 'Nothing was changed.' >&2; exit 1; }`
+	read := "  read -r ANSWER " + TerminalIn
+	const gate = `  [ "$ANSWER" = y ] || { echo 'Nothing was changed.' >&2; exit 1; }`
 	for _, name := range shellBlockNames {
 		p := parse(t, name, tb.blocks[name].Text)
 		for _, problem := range askProblems(p, slices.Contains(newProjectBlockNames, name)) {
@@ -430,13 +432,15 @@ func TestEveryBlockAsksFirst(t *testing.T) {
 		r, g := slices.Index(p.lines, read), slices.Index(p.lines, gate)
 		act := slices.IndexFunc(p.lines, func(l string) bool { return strings.Contains(l, "gcloud ") || strings.Contains(l, "mktemp") })
 		switch {
-		case r < 1 || g < 0:
+		case r < 2 || g < 0:
 			t.Errorf("%s does not ask y/N and stop unless the answer is y", name)
 		case g != r+1:
 			t.Errorf("%s: the gate is not the line after the read", name)
 		case act < 0 || act < g:
 			t.Errorf("%s acts before its y/N gate", name)
-		case !strings.HasPrefix(p.lines[r-1], "printf '") || !strings.HasSuffix(p.lines[r-1], `(project %s) [y/N] ' "$PROJECT" `+TerminalOut):
+		case p.lines[r-2] != "{" || g+1 >= len(p.lines) || p.lines[g+1] != "}":
+			t.Errorf("%s: the question, its read and its gate are not one { …; }", name)
+		case !strings.HasPrefix(p.lines[r-1], "  printf '") || !strings.HasSuffix(p.lines[r-1], `(project %s) [y/N] ' "$PROJECT" `+TerminalOut):
 			t.Errorf("%s does not ask its question, naming the project, on the terminal", name)
 		}
 	}

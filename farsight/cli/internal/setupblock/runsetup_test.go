@@ -192,6 +192,10 @@ func TestSetupRefusalsNameThePolicy(t *testing.T) {
 			secret: "Operation denied",
 			line:   "reader binding: refused by policy: iam.allowedPolicyMemberDomains iam.managed.allowedPolicyMembers", last: incomplete,
 			sleeps: slow + " " + slow}, // the reader's binding and the writer's
+		{name: "an-organizations-own-constraint", verb: "projects add-iam-policy-binding", arg: "--role=roles/container.admin",
+			msg:    "FAILED_PRECONDITION: Operation denied by custom org policies: [\"customConstraints/custom.noOutsiders\": \"No outsiders in this company.\"]",
+			secret: "outsiders in this",
+			line:   "writer grant roles/container.admin: refused by policy: custom.noOutsiders", last: incomplete, sleeps: slow},
 		{name: "no-policy-named", verb: "projects add-iam-policy-binding", arg: "--role=roles/container.admin",
 			msg: "PERMISSION_DENIED: Policy update access denied.", secret: "access denied",
 			line: "writer grant roles/container.admin: refused; the message names no policy", last: incomplete, sleeps: slow},

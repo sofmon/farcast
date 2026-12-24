@@ -1054,11 +1054,6 @@ The build that folds the Connections legend and the minimap, by the operator's t
 
 ## From the install wizard's W2b (build and review, 2026-12-24)
 
-### B217. A block pasted twice can go on with no yes
-- **What.** Every block but `--new-project`'s asks its question on lines of their own. Where the block is pasted a second time while the first paste waits at its question, the second paste's first line is taken for the answer and the first run stops. The shell then runs the rest of the second paste line by line, its `read` takes the line that checks the answer, and the block goes on: the setup makes its objects, and a teardown removes them. Shown with bash 3.2 on a terminal; that Cloud Shell's bash does the same is inferred.
-- **Why it waited.** It is a gap that predates W2b and lies outside it: W2b left every other block's bytes as they were. It takes the same block pasted twice, spends nothing and loses no data.
-- **Fix.** Put each question, its `read` and its check in one `{ …; }`, which the shell reads whole, as `--new-project`'s question stands inside one `if`. The blocks' bytes change, so their vectors and SHA-256s move, and those that were walked need a walk again. W8 as designed walks only the abandon's teardown of them.
-
 ### B218. Nothing checks that a new project has a network
 - **What.** The cluster is created on the network `default`. An organization's policy can keep a new project from getting one (`compute.skipDefaultNetworkCreation`), and the create would then fail after the cost question's yes.
 - **Why it waited.** Whether a project the block makes has that network by the time of the create is not known before W8's walk. A project the operator names has the same gap.
@@ -1068,11 +1063,6 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** config refuses `project_origin` on a device add's entry, so a record made by a device add would not hold it, and `release` from that device would not say that the project stays.
 - **Why it waited.** No command adds a device yet.
 - **Fix.** With the device add: carry the mark in what the first device hands over, or have `release` say it does not know.
-
-### B220. A custom policy is not named in a refusal
-- **What.** The blocks name the policy behind a refusal by its `constraints/` name. An organization's own constraint begins `customConstraints/`, and is reported as a refusal whose message names no policy.
-- **Why it waited.** It predates W2b, and the refusal itself is reported.
-- **Fix.** Add the second beginning to `refused()`, with a row in the fake's messages. The blocks' bytes change, so do it with B217.
 
 ## From the install wizard's W3 (build and review, 2026-12-24)
 

@@ -95,7 +95,8 @@ retry_slow() {
 }`
 
 // refusedFunc is a refusal's line: the label, then the policy the message
-// names, each constraints/<name> it holds, and Domain Restricted Sharing's
+// names, each constraints/<name> it holds, and each customConstraints/<name>,
+// as an organization's own constraint is named, and Domain Restricted Sharing's
 // words for iam.allowedPolicyMemberDomains [inf: the words gcloud prints for
 // it], or that it names none (D7's fallback 4); then whether it names
 // billing, a limit, or a validity or lifetime (M3a's updateTrust's words, for
@@ -104,7 +105,7 @@ retry_slow() {
 // marks the block incomplete. It prints policy names and fixed words only,
 // never the message.
 const refusedFunc = `refused() {
-  P="$(awk '{ while (match($0, /constraints\/[A-Za-z0-9_.]+/)) { print substr($0, RSTART + 12, RLENGTH - 12); $0 = substr($0, RSTART + RLENGTH) } }' "$OUT" | sort -u | awk 'NR > 1 { printf " " } { printf "%s", $0 }')"
+  P="$(awk '{ while (match($0, /[cC]onstraints\/[A-Za-z0-9_.]+/)) { print substr($0, RSTART + 12, RLENGTH - 12); $0 = substr($0, RSTART + RLENGTH) } }' "$OUT" | sort -u | awk 'NR > 1 { printf " " } { printf "%s", $0 }')"
   if grep -qi -e 'permitted customer' "$OUT"; then
     P="${P:+$P }iam.allowedPolicyMemberDomains"
   fi
@@ -219,13 +220,22 @@ func (s *script) block() (Block, error) {
 // retry_slow and refused, and the names the block uses: POOL when inst names
 // one, and each account's email that inst names. With no question it asks
 // none: the block's own head does, before it changes anything (newProject).
+//
+// The question, its read and its check are one { …; }, which a shell reads
+// whole before it runs any of it. A block pasted a second time while the
+// first paste waits at its question gives that question its first line for an
+// answer, and the shell it was pasted into runs the rest line by line: were
+// the check a line of its own, the read would take it for the answer and the
+// block would go on with no yes.
 func (s *script) open(inst Instance, tag, question string, temps ...string) {
 	s.tag = tag
 	s.line("sh -s <<'", tag, "'")
 	s.line("set -eu")
 	s.line("PROJECT=", s.q(inst.Project))
 	if question != "" {
-		s.ask("", question, nothingChanged)
+		s.line("{")
+		s.ask("  ", question, nothingChanged)
+		s.line("}")
 	}
 	rm := ""
 	for _, v := range append([]string{"OUT"}, temps...) {
@@ -249,7 +259,8 @@ func (s *script) open(inst Instance, tag, question string, temps ...string) {
 
 // ask is a y/N for the project, printed and read on the terminal; any answer
 // but y prints stop on standard error and exits 1. Each line starts with
-// indent.
+// indent. It stands inside a { …; } or an if, so that the check is read
+// before the answer is (open).
 func (s *script) ask(indent, question, stop string) {
 	s.line(indent, "printf '", s.fixed(question), " (project %s) [y/N] ' \"$PROJECT\" ", TerminalOut)
 	s.line(indent, "read -r ANSWER ", TerminalIn)

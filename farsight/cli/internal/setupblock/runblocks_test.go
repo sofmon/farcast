@@ -7,6 +7,7 @@ package setupblock
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -355,5 +356,48 @@ func TestEveryModelledVerbIsOneABlockCalls(t *testing.T) {
 	got := sortedKeys(called)
 	if want := gcloudtest.Verbs(); !slices.Equal(got, want) {
 		t.Errorf("the blocks call %v\nthe fake models %v", got, want)
+	}
+}
+
+// A block pasted a second time while the first paste waits at its question
+// changes nothing: the first line answers that question, and the shell runs
+// the rest line by line, whose own question then takes the line after it for
+// its answer. The shell stops there, whichever block it is, on the project a
+// setup starts from and on the one a setup left.
+func TestABlockPastedTwiceChangesNothing(t *testing.T) {
+	t.Parallel()
+	tb := newTestBlocks(t)
+	home := gcloudtest.BillingAccount{ID: "01ABCD-2EF345-6789AB", Name: "One", Open: true}
+	for _, name := range shellBlockNames {
+		for _, on := range []string{"unmade", "made", "set-up"} {
+			if on == "unmade" && !strings.HasPrefix(name, "setup-new") {
+				continue
+			}
+			t.Run(name+"/"+on, func(t *testing.T) {
+				t.Parallel()
+				world := gcloudtest.NewUnmadeWorld(tb.inst.Project, testNumber, home)
+				if on != "unmade" {
+					world = baseWorld(t, tb.inst.Project)
+					world.BillingAccounts = []gcloudtest.BillingAccount{home}
+					if !world.LinkBilling(home.ID) {
+						t.Fatal("the project's billing was not linked")
+					}
+				}
+				f := gcloudtest.New(t, deletedModes[0].state(world))
+				if on == "set-up" {
+					if res := f.Run(tb.blocks["setup"].Text, "y"); res.Code != 0 {
+						t.Fatalf("the setup: exit %d\n%s", res.Code, res.Stdout)
+					}
+				}
+				before := f.State().World
+				res := f.RunRest(tb.blocks[name].Text)
+				if res.Code != 1 || res.Prompts != 1 {
+					t.Errorf("exit %d after %d questions, want 1 after 1:\n%s%s", res.Code, res.Prompts, res.Stdout, res.Stderr)
+				}
+				if after := f.State().World; !reflect.DeepEqual(after, before) {
+					t.Errorf("the second paste changed the project:\n%s", res.Stdout)
+				}
+			})
+		}
 	}
 }
