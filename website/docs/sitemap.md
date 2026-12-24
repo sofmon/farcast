@@ -169,24 +169,24 @@ The foot of every page lists all of them.
 > The FarCast app shows everything you run as places on one large map. You do not switch between windows. You move to the place where an app is, and use it there. Lines show which services each app contacts.
 
 - **On the page:** What you see; How you get around; It does not guess; On Mac, iPad and iPhone
-- **Rests on:** farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md, docs/adr/0022-app-to-app-through-fatline.md, PLAN.md (Phase 7)
+- **Rests on:** farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md, docs/adr/0022-app-to-app-through-fatline.md, docs/adr/0026-publishing-an-application.md, PLAN.md (Phase 7)
 
 ## How it works `/how-it-works/`
 
 **What are the parts, and what does each one do?**
 
-> FarCast is made of a few parts, each with one job: a door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.
+> FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.
 
 - **On the page:** Who does what; The way of a file; The way of an app; Rules that every part keeps
-- **Rests on:** README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md
+- **Rests on:** README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md, docs/adr/0026-publishing-an-application.md
 
 ## What gets in and out `/how-it-works/in-and-out/`
 
 **How are my apps kept to what I agreed, and how do I get in?**
 
-> Your apps have one way out, a guarded door called FatLine, and it refuses every place that is not on that app’s list. You come in through the same door with a certificate. Visitors of your websites have an entrance of their own, and it is not there until you open it.
+> Your FarCast has two doors: a private one for your apps and for you, and a public one for visitors of your websites. The public one is not there until you open it.
 
-- **On the page:** How an app gets out; How you get in; How visitors get in; Who keeps an eye on it; What does not pass the door
+- **On the page:** One is private, one is public; How an app gets out; How you get in; How visitors get in; Who keeps an eye on it; What goes through neither door
 - **Rests on:** fatline/README.md, shrike/README.md, planck/README.md, docs/adr/0005-fatline-data-plane-ingress.md, docs/adr/0013-per-application-egress-identity.md, docs/adr/0022-app-to-app-through-fatline.md, docs/adr/0026-publishing-an-application.md
 
 ## How your files are locked `/how-it-works/files-and-keys/`
@@ -203,7 +203,7 @@ The foot of every page lists all of them.
 
 **How does FarCast know what I spend, and what does it switch off?**
 
-> A small program called TechnoCore runs inside your FarCast and works out your spending every 30 seconds. When its estimate reaches your limit it switches off your apps, the most expensive first, and leaves your way in and your storage running.
+> A small program called TechnoCore runs inside your FarCast and works out your spending every 30 seconds. When its estimate reaches your limit it switches off your apps, the most expensive first. Your storage stays on, and so does the private door, through which you come in.
 
 - **On the page:** How it knows what you spend; What it switches off; A budget for your websites; What it cannot count
 - **Only if they want more:** Why does it not read my bill by itself? Can I see what one app costs? Which month does it use? Can it make my apps smaller to save money? Why does it never add copies of a busy app?

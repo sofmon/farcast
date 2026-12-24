@@ -31,7 +31,7 @@ apps:
 <p>A program that needs an outside service names it, with a reason a person can read. Those are the only services the running program can contact.</p></card>
 </cards>
 <div class="pane halves"><h3>Questions about the file</h3><div>
-<ask q="Does my program need to change?"><p>Perhaps a little. It has to send its web requests through the address FarCast gives it, in a setting named <code>FARCAST_FATLINE_PROXY</code>. A program that ignores it does not slip past. It reaches nothing. And it has to keep its files in FarCast’s storage, because whatever it saves on its own disk is gone when it restarts.</p></ask>
+<ask q="Does my program need to change?"><p>Perhaps a little. It gets out only through FatLine, FarCast’s private door. So it has to send its web requests to the address in a setting named <code>FARCAST_FATLINE_PROXY</code>. A program that ignores it does not slip past. It reaches nothing. And it has to keep its files in FarCast’s storage, because whatever it saves on its own disk is gone when it restarts.</p></ask>
 <ask q="Can one repository hold several programs?"><p>Yes. They start together from one file. Each has its own list of services, its own storage and its own passwords.</p></ask>
 <ask q="Can I use a private repository?"><p>Yes, with an access token that can only read. The cloud company could read that token for as long as it is stored, so give it no other rights.</p></ask>
 </div></div>

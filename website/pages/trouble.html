@@ -41,7 +41,7 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 <card t="Without a copy"><p>The stored files cannot be read any more. Delete the project on the cloud company’s site, so that it stops costing you money, and start again.</p></card>
 <card t="If it was stolen"><p>Cut it off at once. From any browser, sign in to Google Cloud and open “IAM &amp; Admin”, then “Workload Identity Federation”. Delete both entries of this Mac there, the one for looking and the one for changing. In our test new sign-ins stopped within two seconds.</p></card>
 </cards>
-<beside t="What cannot be undone" limit><p>Someone who gets into your Mac’s user account has all your keys. A pass that Google already gave out can go on working for up to about two hours, or about one if you also remove its permission. New keys do not take back what was already copied. And FarCast’s own door goes on trusting the stolen ones, so after a theft, installing a new FarCast is the only clean way.</p>
+<beside t="What cannot be undone" limit><p>Someone who gets into your Mac’s user account has all your keys. A pass that Google already gave out can go on working for up to about two hours, or about one if you also remove its permission. New keys do not take back what was already copied. And the private door, through which you come into your FarCast, goes on trusting the stolen ones, so after a theft, installing a new FarCast is the only clean way.</p>
 <ask q="What if a keeper is stolen?"><p>Change the keys, lock your files again with the new ones, and add your other keepers again. It is not enough to mark it as lost, because that does not stop it.</p></ask>
 <ask q="What if I lose an iPhone or iPad?"><p>It holds no keys to your cloud account, so nobody can change or delete the installation with it. But whoever can unlock it can open your apps. Lock or erase it at once with Apple’s Find My. Taking it off your list in FarCast is not enough, because its certificate works until it runs out, after 90 days at the most.</p></ask></beside>
 </section>
@@ -52,10 +52,10 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 </open>
 <cards n="3">
 <card t="Too many visits"><p>The site closes when its budget is used, so that it does not ruin you. Your other apps go on. It stays closed until you open it again. If only a tenth went, but in one day, it opens by itself after midnight.</p></card>
-<card t="A flood of data"><p>What strangers send is not covered by the budget, and could cost about 80 US dollars a day or more, even while the site is closed. It ends when you take down your last public site, because the entrance goes too.</p></card>
+<card t="A flood of data"><p>What strangers send is not covered by the budget, and could cost about 80 US dollars a day or more, even while the site is closed. It ends when you take down your last public site, because the public door, which is only for visitors, goes too.</p></card>
 <card t="A flaw in the app"><p>An attacker could get what that app can reach: its files, its passwords and its approved services. Not what your other apps have.</p></card>
 </cards>
-<close to="/apps/publishing/" say="Opening an app to the internet">If you never open an app to the internet, strangers find only your own entrance. It lets none of them in, but it can be flooded too.</close>
+<close to="/apps/publishing/" say="Opening an app to the internet">If you never open an app to the internet, strangers find only your private door. It lets none of them in, but it can be flooded too.</close>
 </section>
 
 <section id="quiet">

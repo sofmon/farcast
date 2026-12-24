@@ -1,43 +1,53 @@
-desc: Apps leave through one guarded door and only to approved places, you come in with a certificate, and visitors have an entrance of their own that you open.
+desc: A FarCast has two doors. The private one, FatLine, is for your apps and for you. The public one, Concourse, is for visitors, and is not there until you open it.
 rests: fatline/README.md, shrike/README.md, planck/README.md, docs/adr/0005-fatline-data-plane-ingress.md, docs/adr/0013-per-application-egress-identity.md, docs/adr/0022-app-to-app-through-fatline.md, docs/adr/0026-publishing-an-application.md
 ---
 <section>
 <open label="How it works" title="What gets in and out">
-<p>Your apps have one way out, a guarded door called FatLine, and it refuses every place that is not on that app’s list. You come in through the same door with a certificate. Visitors of your websites have an entrance of their own, and it is not there until you open it.</p>
+<p>Your FarCast has two doors: a private one for your apps and for you, and a public one for visitors of your websites. The public one is not there until you open it.</p>
 </open>
 <contents/>
 </section>
 
+<section id="doors">
+<open label="Two doors" title="One is private, one is public">
+<p>They are two separate programs, each with an address of its own. If the public one is crowded or closed, the private one still works.</p>
+</open>
+<cards n="2" parts="3">
+<card t="The private door"><p class="quiet">FatLine</p><ul><li>Your apps go out through it, only to places you approved</li><li>You come in through it, with a certificate</li><li>Everyone else is turned away</li><li>It stays on, even when your apps are stopped at your spending limit</li></ul></card>
+<card t="The public door"><p class="quiet">Concourse</p><ul><li>Visitors of your websites come in through it, only to the apps you opened</li><li>They need no certificate and no password</li><li>Nobody gets in once your budget for visitors is used up</li><li>It is not there until you open the first app, and is gone when you close the last</li></ul></card>
+</cards>
+</section>
+
 <section id="out">
 <open label="Out" title="How an app gets out">
-<p>An app that needs a service on the internet has to name it beforehand, with a reason. You approve the list, or not.</p>
+<p>An app that needs a service on the internet has to name it beforehand, with a reason. You approve the list, or not. The private door refuses every place that is not on the list.</p>
 </open>
 <cards n="3" parts="3">
-<card t="One list for each app"><p>What one app may reach, another may not. An app with no list reaches nothing.</p><limit>The door knows an app by a secret it holds. An app that stole another’s secret could use that one’s list.</limit></card>
-<card t="There is no way around"><p>The network itself leads only to the door. A program that ignores it gets nowhere.</p><limit>Name lookups do not pass the door, and neither do building an app or fetching its parts.</limit></card>
-<card t="The door does not listen in"><p>It sees where an app connects, when and how much. What is said stays locked between the two.</p><limit>So nobody notices if an app sends the wrong things to a service you approved.</limit></card>
+<card t="One list for each app"><p>What one app may reach, another may not. An app with no list reaches nothing.</p><limit>The private door knows an app by a secret it holds. An app that stole another’s secret could use that one’s list.</limit></card>
+<card t="There is no way around"><p>The network itself leads only to the private door. A program that ignores it gets nowhere.</p><limit>Name lookups do not go through that door, and neither does building an app or fetching its parts.</limit></card>
+<card t="The private door does not listen in"><p>It sees where an app connects, when and how much. What is said stays locked between the two.</p><limit>So nobody notices if an app sends the wrong things to a service you approved.</limit></card>
 </cards>
 <close to="/how-it-works/running-an-app/#outside" say="See such a list">Unlocked web addresses, the ones with http, are refused even if they are on the list.</close>
 </section>
 
 <section id="you">
 <open label="In" title="How you get in">
-<p>There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer.</p>
+<p>You come in through the private door. There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer.</p>
 </open>
 <cards n="3">
 <card t="Made on your Mac"><p>The key that can issue certificates never leaves it. Nobody else can make one that fits.</p></card>
-<card t="The address is public, the door is shut"><p>Anyone can knock. Without a certificate the connection ends before a single word is exchanged.</p></card>
+<card t="The address is public, the door is private"><p>Anyone can knock. Without a certificate the connection ends before a single word is exchanged.</p></card>
 <card t="Good for 90 days"><p>Certificates run out quickly, so a stolen one does not work forever. Until then it does, even if you take the device off your list.</p></card>
 </cards>
 </section>
 
 <section id="visitors">
 <open label="In, for everyone" title="How visitors get in">
-<p>They do not use your door. A second entrance leads only to the apps you opened, and closes when you close the last of them.</p>
+<p>They come in through Concourse, the public door, and never through the private one. The public door leads only to the apps you opened, and is gone when you close the last of them.</p>
 </open>
 <cards n="3">
 <card t="Only you can open it"><p>An app cannot ask for visitors, and nothing in its code can make it public. You open it with a command of your own.</p></card>
-<card t="It passes pages on unopened"><p>A page is locked and unlocked in the app’s own corner. The entrance and the cloud’s network only carry it. The cloud company still runs the machine where that corner is.</p></card>
+<card t="It passes pages on unopened"><p>The public door and the cloud’s network only carry a page. Another small part of Concourse stands in the app’s own corner of your FarCast, and only there is the page locked and unlocked. The cloud company still runs the machine where that corner is.</p></card>
 <card t="It counts, and forgets"><p>How many came and how many were refused. Not who.</p></card>
 </cards>
 <close to="/apps/publishing/" say="Opening an app to the internet">Different code that is started under the same name gets no visitors.</close>
@@ -45,18 +55,18 @@ rests: fatline/README.md, shrike/README.md, planck/README.md, docs/adr/0005-fatl
 
 <section id="watcher">
 <open label="The watcher" title="Who keeps an eye on it">
-<p>A part called Shrike reads what the door writes down. When the door refuses an app, Shrike raises an alert that names it, and you see it on the map.</p>
+<p>A part called Shrike reads what the private door writes down. When that door refuses an app, Shrike raises an alert that names it, and you see it on the map.</p>
 </open>
-<beside t="It watches, it does not block" limit><p>The refusing is done by the door, before anything gets out. Shrike tells you that it happened. It does not see visitors of your websites, because they do not pass this door.</p></beside>
+<beside t="It watches, it does not block" limit><p>The refusing is done by the private door, before anything gets out. Shrike tells you that it happened. It does not see visitors of your websites, because they come in through the public door.</p></beside>
 </section>
 
 <section id="around">
-<open label="To be exact" title="What does not pass the door">
-<p>“Everything goes through one door” would sound better. It would not be true.</p>
+<open label="To be exact" title="What goes through neither door">
+<p>“Everything goes through one of the two doors” would sound better. It would not be true.</p>
 </open>
 <cards n="2">
-<card t="It goes another way"><ul><li>Looking up internet names</li><li>Reading and building an app’s code</li><li>Fetching the parts an app is made of</li><li>Most of your own commands, which go to the cloud company’s control panel</li><li>What the machines tell the cloud company about your apps, such as their names and how busy they are</li><li>Visitors of your websites</li></ul></card>
-<card t="Good to know"><ul><li>Inside the cloud, an app’s request to the door begins unlocked. The cloud company can read there which service it asks for.</li><li>Your apps cannot talk to each other yet. That is planned, through the same door and with the same yes from you.</li></ul></card>
+<card t="It goes another way"><ul><li>Looking up internet names</li><li>Reading and building an app’s code</li><li>Fetching the parts an app is made of</li><li>Your files, already locked, on their way to the cloud’s storage and back</li><li>Most of your own commands, which go to the cloud company’s control panel</li><li>What the machines tell the cloud company about your apps, such as their names and how busy they are</li></ul></card>
+<card t="Good to know"><ul><li>Inside the cloud, an app’s request to the private door begins unlocked. The cloud company can read there which service it asks for.</li><li>Your apps cannot talk to each other yet. That is planned, through the private door and with the same yes from you.</li></ul></card>
 </cards>
-<close to="/privacy/what-the-cloud-sees/" say="See what the cloud company sees">The door guards your apps. It cannot guard the cloud company’s own machines.</close>
+<close to="/privacy/what-the-cloud-sees/" say="See what the cloud company sees">Each door guards only what goes through it. Neither can guard the cloud company’s own machines.</close>
 </section>

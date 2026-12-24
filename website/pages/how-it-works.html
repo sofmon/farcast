@@ -1,20 +1,21 @@
-desc: FarCast is made of seven parts, each with one job. What they do, how a file and an app travel through them, and the rules they all keep.
-rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md
+desc: FarCast is made of eight parts, each with one job. What they do, how a file and an app travel through them, and the rules they all keep.
+rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md, docs/adr/0026-publishing-an-application.md
 ---
 <section>
 <open label="How it works" title="How it works">
-<p>FarCast is made of a few parts, each with one job: a door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.</p>
+<p>FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.</p>
 </open>
 <contents/>
 </section>
 
 <section id="parts">
-<open label="Seven parts" title="Who does what">
+<open label="Eight parts" title="Who does what">
 <p>The names come from the Hyperion novels. You never need them to use FarCast, but you will meet them on some screens.</p>
 </open>
-<cards n="4" parts="3">
-<card to="/how-it-works/in-and-out/" t="FatLine"><p class="quiet">The door</p><p>Your apps leave through it, only to places you approved. You come in through it, with your certificate.</p></card>
-<card to="/how-it-works/in-and-out/#watcher" t="Shrike"><p class="quiet">The watcher</p><p>Looks at what the door refuses and tells you which app it was. It watches, and does not block.</p></card>
+<cards n="3" parts="3">
+<card to="/how-it-works/in-and-out/" t="FatLine"><p class="quiet">The private door</p><p>Your apps go out through it, only to places you approved. You come in through it, with your certificate.</p></card>
+<card to="/how-it-works/in-and-out/#visitors" t="Concourse"><p class="quiet">The public door</p><p>Visitors of your websites come in through it, only to the apps you opened. It is not there until you open the first one.</p></card>
+<card to="/how-it-works/in-and-out/#watcher" t="Shrike"><p class="quiet">The watcher</p><p>Looks at what the private door refuses and tells you which app it was. It watches, and does not block.</p></card>
 <card to="/how-it-works/files-and-keys/" t="DataSphere"><p class="quiet">The store</p><p>Locks every file and its name with your keys before the cloud keeps it.</p></card>
 <card to="/how-it-works/spending/" t="TechnoCore"><p class="quiet">The spending guard</p><p>Estimates what you spend, though not every charge, and stops your apps at your limit.</p></card>
 <card to="/how-it-works/running-an-app/" t="Planck"><p class="quiet">The builder</p><p>Turns an app’s code into something the cloud can run. It is one of the few parts that know which cloud they stand on.</p></card>

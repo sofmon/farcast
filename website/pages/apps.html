@@ -22,12 +22,12 @@ rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/00
 
 <section id="gets">
 <open label="Inside" title="What every app gets">
-<p>It does not have to be written for FarCast. But it may need a change, to go out through the door and to keep its files in the locked storage. So far only programs written in Go have a library for that.</p>
+<p>It does not have to be written for FarCast. But it may need a change, to go out through FarCast’s private door and to keep its files in the locked storage. So far only programs written in Go have a library for that.</p>
 </open>
 <cards n="4">
 <card t="A place of its own"><p>Separate from all others. An app cannot look into its neighbour.</p></card>
 <card t="Locked storage"><p>Files, and the passwords you gave it, locked under keys that only this app uses. What it saves anywhere else is gone when it restarts.</p></card>
-<card t="A list of services"><p>It reaches what is on its list, through a guarded door, and nothing else outside.</p></card>
+<card t="A list of services"><p>It reaches what is on its list, and nothing else outside. <a href="/how-it-works/in-and-out/">The private door</a> refuses the rest.</p></card>
 <card t="A place on your map"><p>You open it there, see what it contacts, and see what it costs.</p></card>
 </cards>
 <close to="/map/" say="Everything on one map">A small app costs about $4 a month for being there, whether you use it or not.</close>

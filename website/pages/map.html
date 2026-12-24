@@ -1,5 +1,5 @@
 desc: The FarCast app shows everything you run as places on one large map, with a line to each service an app contacts. What you see, how you move, and on which devices.
-rests: farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md, docs/adr/0022-app-to-app-through-fatline.md, PLAN.md (Phase 7)
+rests: farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md, docs/adr/0022-app-to-app-through-fatline.md, docs/adr/0026-publishing-an-application.md, PLAN.md (Phase 7)
 ---
 <section>
 <open label="Apps and AI" title="Everything on one map">
@@ -31,8 +31,8 @@ rests: farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md,
 <cards n="4">
 <card t="Places"><p>Each app has one. Apps that came from the same code stand together, under its name.</p></card>
 <card t="Lines"><p>From an app to each service it may contact. You can tell a connection that was used from one that was only allowed.</p></card>
-<card t="The wall"><p>With one gate in, for you, and one gate out. If a connection was refused, its line ends at the wall with a cross.</p></card>
-<card t="One button for the rest"><p>Behind it are the parts of FarCast itself: spending, storage, the door and the watcher.</p></card>
+<card t="The wall"><p>With one gate in, for you, and one gate out, for your apps. Together they are the private door. If a connection was refused, its line ends at the wall with a cross.</p></card>
+<card t="One button for the rest"><p>Behind it are the parts of FarCast itself: spending, storage, the watcher, the private door, and the public door for visitors of your websites.</p></card>
 </cards>
 </section>
 

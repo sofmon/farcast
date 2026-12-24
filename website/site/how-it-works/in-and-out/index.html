@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>What gets in and out · FarCast</title>
-<meta name="description" content="Apps leave through one guarded door and only to approved places, you come in with a certificate, and visitors have an entrance of their own that you open.">
+<meta name="description" content="A FarCast has two doors. The private one, FatLine, is for your apps and for you. The public one, Concourse, is for visitors, and is not there until you open it.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1519">
 <link rel="canonical" href="https://farcast.one/how-it-works/in-and-out/">
@@ -64,10 +64,24 @@
 <hgroup><p class="label"><a href="/how-it-works/">How it works</a></p>
 <h1>What gets in and out</h1></hgroup>
 <div>
-<p>Your apps have one way out, a guarded door called FatLine, and it refuses every place that is not on that app’s list. You come in through the same door with a certificate. Visitors of your websites have an entrance of their own, and it is not there until you open it.</p>
+<p>Your FarCast has two doors: a private one for your apps and for you, and a public one for visitors of your websites. The public one is not there until you open it.</p>
 </div>
 </div>
-<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#out">How an app gets out</a></li><li><a href="#you">How you get in</a></li><li><a href="#visitors">How visitors get in</a></li><li><a href="#watcher">Who keeps an eye on it</a></li><li><a href="#around">What does not pass the door</a></li></ul></nav>
+<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#doors">One is private, one is public</a></li><li><a href="#out">How an app gets out</a></li><li><a href="#you">How you get in</a></li><li><a href="#visitors">How visitors get in</a></li><li><a href="#watcher">Who keeps an eye on it</a></li><li><a href="#around">What goes through neither door</a></li></ul></nav>
+</div>
+</section>
+
+<section class="section" id="doors">
+<div class="pane opening">
+<hgroup><p class="label">Two doors</p>
+<h2>One is private, one is public</h2></hgroup>
+<div>
+<p>They are two separate programs, each with an address of its own. If the public one is crowded or closed, the private one still works.</p>
+</div>
+</div>
+<div class="cards" data-across="2" data-parts="3">
+<div class="pane"><h3>The private door</h3><p class="quiet">FatLine</p><ul><li>Your apps go out through it, only to places you approved</li><li>You come in through it, with a certificate</li><li>Everyone else is turned away</li><li>It stays on, even when your apps are stopped at your spending limit</li></ul></div>
+<div class="pane"><h3>The public door</h3><p class="quiet">Concourse</p><ul><li>Visitors of your websites come in through it, only to the apps you opened</li><li>They need no certificate and no password</li><li>Nobody gets in once your budget for visitors is used up</li><li>It is not there until you open the first app, and is gone when you close the last</li></ul></div>
 </div>
 </section>
 
@@ -76,13 +90,13 @@
 <hgroup><p class="label">Out</p>
 <h2>How an app gets out</h2></hgroup>
 <div>
-<p>An app that needs a service on the internet has to name it beforehand, with a reason. You approve the list, or not.</p>
+<p>An app that needs a service on the internet has to name it beforehand, with a reason. You approve the list, or not. The private door refuses every place that is not on the list.</p>
 </div>
 </div>
 <div class="cards" data-across="3" data-parts="3">
-<div class="pane"><h3>One list for each app</h3><p>What one app may reach, another may not. An app with no list reaches nothing.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> The door knows an app by a secret it holds. An app that stole another’s secret could use that one’s list.</p></div>
-<div class="pane"><h3>There is no way around</h3><p>The network itself leads only to the door. A program that ignores it gets nowhere.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> Name lookups do not pass the door, and neither do building an app or fetching its parts.</p></div>
-<div class="pane"><h3>The door does not listen in</h3><p>It sees where an app connects, when and how much. What is said stays locked between the two.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> So nobody notices if an app sends the wrong things to a service you approved.</p></div>
+<div class="pane"><h3>One list for each app</h3><p>What one app may reach, another may not. An app with no list reaches nothing.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> The private door knows an app by a secret it holds. An app that stole another’s secret could use that one’s list.</p></div>
+<div class="pane"><h3>There is no way around</h3><p>The network itself leads only to the private door. A program that ignores it gets nowhere.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> Name lookups do not go through that door, and neither does building an app or fetching its parts.</p></div>
+<div class="pane"><h3>The private door does not listen in</h3><p>It sees where an app connects, when and how much. What is said stays locked between the two.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> So nobody notices if an app sends the wrong things to a service you approved.</p></div>
 </div>
 <div class="pane closing"><p>Unlocked web addresses, the ones with http, are refused even if they are on the list.</p><a class="button" data-kind="quiet" href="/how-it-works/running-an-app/#outside">See such a list</a></div>
 </section>
@@ -92,12 +106,12 @@
 <hgroup><p class="label">In</p>
 <h2>How you get in</h2></hgroup>
 <div>
-<p>There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer.</p>
+<p>You come in through the private door. There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3>Made on your Mac</h3><p>The key that can issue certificates never leaves it. Nobody else can make one that fits.</p></div>
-<div class="pane"><h3>The address is public, the door is shut</h3><p>Anyone can knock. Without a certificate the connection ends before a single word is exchanged.</p></div>
+<div class="pane"><h3>The address is public, the door is private</h3><p>Anyone can knock. Without a certificate the connection ends before a single word is exchanged.</p></div>
 <div class="pane"><h3>Good for 90 days</h3><p>Certificates run out quickly, so a stolen one does not work forever. Until then it does, even if you take the device off your list.</p></div>
 </div>
 </section>
@@ -107,12 +121,12 @@
 <hgroup><p class="label">In, for everyone</p>
 <h2>How visitors get in</h2></hgroup>
 <div>
-<p>They do not use your door. A second entrance leads only to the apps you opened, and closes when you close the last of them.</p>
+<p>They come in through Concourse, the public door, and never through the private one. The public door leads only to the apps you opened, and is gone when you close the last of them.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3>Only you can open it</h3><p>An app cannot ask for visitors, and nothing in its code can make it public. You open it with a command of your own.</p></div>
-<div class="pane"><h3>It passes pages on unopened</h3><p>A page is locked and unlocked in the app’s own corner. The entrance and the cloud’s network only carry it. The cloud company still runs the machine where that corner is.</p></div>
+<div class="pane"><h3>It passes pages on unopened</h3><p>The public door and the cloud’s network only carry a page. Another small part of Concourse stands in the app’s own corner of your FarCast, and only there is the page locked and unlocked. The cloud company still runs the machine where that corner is.</p></div>
 <div class="pane"><h3>It counts, and forgets</h3><p>How many came and how many were refused. Not who.</p></div>
 </div>
 <div class="pane closing"><p>Different code that is started under the same name gets no visitors.</p><a class="button" data-kind="quiet" href="/apps/publishing/">Opening an app to the internet</a></div>
@@ -123,25 +137,25 @@
 <hgroup><p class="label">The watcher</p>
 <h2>Who keeps an eye on it</h2></hgroup>
 <div>
-<p>A part called Shrike reads what the door writes down. When the door refuses an app, Shrike raises an alert that names it, and you see it on the map.</p>
+<p>A part called Shrike reads what the private door writes down. When that door refuses an app, Shrike raises an alert that names it, and you see it on the map.</p>
 </div>
 </div>
-<div class="pane halves"><div class="flow"><h3>It watches, it does not block</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The refusing is done by the door, before anything gets out. Shrike tells you that it happened. It does not see visitors of your websites, because they do not pass this door.</p></div></div>
+<div class="pane halves"><div class="flow"><h3>It watches, it does not block</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The refusing is done by the private door, before anything gets out. Shrike tells you that it happened. It does not see visitors of your websites, because they come in through the public door.</p></div></div>
 </section>
 
 <section class="section" id="around">
 <div class="pane opening">
 <hgroup><p class="label">To be exact</p>
-<h2>What does not pass the door</h2></hgroup>
+<h2>What goes through neither door</h2></hgroup>
 <div>
-<p>“Everything goes through one door” would sound better. It would not be true.</p>
+<p>“Everything goes through one of the two doors” would sound better. It would not be true.</p>
 </div>
 </div>
 <div class="cards" data-across="2">
-<div class="pane"><h3>It goes another way</h3><ul><li>Looking up internet names</li><li>Reading and building an app’s code</li><li>Fetching the parts an app is made of</li><li>Most of your own commands, which go to the cloud company’s control panel</li><li>What the machines tell the cloud company about your apps, such as their names and how busy they are</li><li>Visitors of your websites</li></ul></div>
-<div class="pane"><h3>Good to know</h3><ul><li>Inside the cloud, an app’s request to the door begins unlocked. The cloud company can read there which service it asks for.</li><li>Your apps cannot talk to each other yet. That is planned, through the same door and with the same yes from you.</li></ul></div>
+<div class="pane"><h3>It goes another way</h3><ul><li>Looking up internet names</li><li>Reading and building an app’s code</li><li>Fetching the parts an app is made of</li><li>Your files, already locked, on their way to the cloud’s storage and back</li><li>Most of your own commands, which go to the cloud company’s control panel</li><li>What the machines tell the cloud company about your apps, such as their names and how busy they are</li></ul></div>
+<div class="pane"><h3>Good to know</h3><ul><li>Inside the cloud, an app’s request to the private door begins unlocked. The cloud company can read there which service it asks for.</li><li>Your apps cannot talk to each other yet. That is planned, through the private door and with the same yes from you.</li></ul></div>
 </div>
-<div class="pane closing"><p>The door guards your apps. It cannot guard the cloud company’s own machines.</p><a class="button" data-kind="quiet" href="/privacy/what-the-cloud-sees/">See what the cloud company sees</a></div>
+<div class="pane closing"><p>Each door guards only what goes through it. Neither can guard the cloud company’s own machines.</p><a class="button" data-kind="quiet" href="/privacy/what-the-cloud-sees/">See what the cloud company sees</a></div>
 </section>
 </main>
 <footer class="section site-foot">

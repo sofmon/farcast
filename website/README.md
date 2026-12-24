@@ -122,6 +122,7 @@ Keep the ray long: with a shorter one the logo looks like an aeroplane from abov
 - **A limit stands beside the promise it changes**, and is never folded away.
 - **A state is a word, a shape and a colour**, never a colour alone. *Works* means that it was tried on a real cloud account.
 - **A closed line is named by the question it answers**, never "Read more", and holds no closed line of its own.
+- **There are two doors, and a page says which.** FatLine is the private door: your apps go out through it, and you come in. Concourse is the public door: visitors come in through it, and it is there only while an app is open to the internet. "The door" alone is for a sentence in which only one of them can be meant, and a page that names a door says in a few words what it is for. Neither is called an entrance. The two gates on the map are the private door's.
 - **Plain words first.** "Locked" for encrypted, "your FarCast" for an instance. The names of the parts appear on the pages for whoever wants detail.
 
 Some things the site must not say, because they are not true:
@@ -131,7 +132,7 @@ Some things the site must not say, because they are not true:
 | The cloud company sees nothing, or cannot see visitors or questions to the AI | It sees sizes, times and addresses, and runs the machines on which everything is unlocked |
 | End-to-end encrypted, zero knowledge | The same |
 | The bill is capped, or never passes the limit | The limit stops apps. Some costs are not counted, and FarCast's own parts run on |
-| All traffic goes through FatLine | Name lookups, builds, image downloads, commands and a site's visitors do not |
+| All traffic goes through FatLine, or through one of the two doors | Name lookups, builds, image downloads, stored files and most commands go through neither. A site's visitors go through Concourse, not FatLine |
 | Shrike blocks | It watches. FatLine refuses |
 | Works on any cloud | It is made for any cloud, and works on Google Cloud |
 | Always online, protected from attacks | A site has one copy, and a flood costs money |

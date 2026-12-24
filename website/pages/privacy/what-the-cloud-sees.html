@@ -28,17 +28,17 @@ rests: docs/adr/0019-what-the-cluster-tells-its-provider.md, datasphere/README.m
 <cards n="3">
 <card t="What they are"><p>Their names, the address of their code and its exact version. The built app is stored unlocked, so its code can be read.</p></card>
 <card t="What they do"><p>When each one starts, stops or crashes, and how much it computes and sends, measured every 30 seconds.</p></card>
-<card t="What they contact"><p>The names of the services they reach. An app’s request to FarCast’s own door starts unlocked inside the company’s network, and what follows is locked.</p></card>
+<card t="What they contact"><p>The names of the services they reach. Apps go out through FarCast’s private door, and a request to it starts unlocked inside the company’s network. What follows is locked.</p></card>
 </cards>
 <beside t="In memory" limit><p>Whatever an app is working on, and the keys it needs for that, are open in the memory of the company’s machines. Messages your apps write lie readable on those machines until the app’s copy there is removed.</p></beside>
 </section>
 
 <section id="you">
 <open label="People" title="About you and your visitors">
-<p>Your own way in and your visitors’ entrance are separate, and tell different things.</p>
+<p>You come in through the private door and your visitors through the public one. The company learns different things about you and about them.</p>
 </open>
 <cards n="3">
-<card t="You"><p>When you gave a command, from which internet address, and which of your devices it was, by a number. How many devices you have, and since when.</p></card>
+<card t="You"><p>When you connect or give a command, and from which internet address. With a command, also which of your devices it was, by a number. How many devices you have, and since when.</p></card>
 <card t="Visitors of your websites"><p>Each one’s internet address, the name of the site, the time and the size of what they got. From the size it can probably tell which page it was.</p></card>
 <card t="Your AI"><p>When a model ran, for how long, on which processor and which model it was. The records do not say what you asked it.</p></card>
 </cards>
