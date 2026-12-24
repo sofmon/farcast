@@ -325,6 +325,28 @@ type StorageAPI interface {
 
 **These four methods are frozen.** Applications implement `StorageAPI` to fake storage in their own tests, so a fifth method would break every one of them. Capabilities that are not universal arrive as *separate optional interfaces* discovered with a type assertion — which is why the streaming variants once sketched here are not folded into this interface, and why `Status` is not either.
 
+#### Where your own keys begin
+
+A key is always written in full, and an application owns one part of storage: `app/<namespace>/<name>/` on an instance. Everything it stores lies inside that part, its secrets included, and its identity opens nothing outside it. `StoragePrefix` says where that part begins, so that no application has to work it out:
+
+```go
+func StoragePrefix() (string, error)
+```
+
+```go
+own, err := farcast.StoragePrefix()
+if err != nil {
+    return err // off-instance: errors.Is(err, farcast.ErrNotImplemented)
+}
+err = farcast.Storage().Write(ctx, own+"notes/today", data)
+keys, err := farcast.Storage().List(ctx, own+"notes/") // full names come back
+```
+
+- **It is not guessed from names.** The platform states where this application's secrets are (`FARCAST_SECRETS_PREFIX`), and that subtree lies directly inside the application's own part. The prefix is that statement without its last segment. A statement of any other shape is refused with `ErrStorageUnavailable`, never repaired: a prefix that is one segment off would address somebody else's subtree, where the keyholder refuses every call.
+- **Off-instance it reports `ErrNotImplemented`,** as the methods of `Storage()` do there. A fake `StorageAPI` in a test can be given any prefix.
+- **It is a function beside the interface, not a fifth method,** so every fake keeps compiling.
+- **Do not write below `secrets/`.** That subtree is the operator's to fill, with `farcast secret set`, and the keyholder refuses an application's writes there.
+
 #### Storage can be sealed, and every application must expect it
 
 DataSphere's keys never rest on cloud infrastructure, so the in-cluster keyholder holds them **in memory only**. Any restart — a node upgrade, an eviction, a rollout — leaves storage *sealed* until an operator unseals it ([ADR 0008](../../docs/adr/0008-in-cluster-key-delivery.md)). This is a normal state of a healthy instance, not a failure, and it can last as long as it takes a human to respond.

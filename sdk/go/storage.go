@@ -2,6 +2,9 @@ package farcast
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -118,6 +121,53 @@ var (
 	storageOnce       sync.Once
 	storageCapability StorageAPI
 )
+
+// StoragePrefix returns the part of storage this application owns, ending in
+// "/". On an instance that is app/<namespace>/<name>/. Everything the
+// application stores lies inside it, its secrets included, and its identity
+// opens nothing outside it.
+//
+// A key is always written in full, so an application begins its keys here:
+//
+//	own, err := farcast.StoragePrefix()
+//	if err != nil {
+//		return err
+//	}
+//	err = farcast.Storage().Write(ctx, own+"notes/today", data)
+//
+// The call exists so that no application has to work the prefix out, or to be
+// told its namespace and its name a second time and compose them. A prefix
+// that is one segment off addresses somebody else's subtree, and the
+// keyholder refuses every call there.
+//
+// It is not guessed from names. The platform states where this application's
+// secrets are, and that subtree lies directly inside the application's own
+// part of storage, so the prefix is that statement without its last segment.
+// A statement of any other shape is refused, never repaired.
+//
+// Outside an instance, and in a build the platform has not wired storage
+// into, it reports ErrNotImplemented, as the methods of Storage do there. A
+// statement that is there and cannot be used reports ErrStorageUnavailable.
+// The prefix does not change while the process runs.
+func StoragePrefix() (string, error) {
+	secrets := strings.TrimSpace(os.Getenv(envSecretsPrefix))
+	if secrets == "" {
+		return "", fmt.Errorf("%w: this application was given no storage of its own", ErrNotImplemented)
+	}
+	if err := validSecretsPrefix(secrets); err != nil {
+		return "", err
+	}
+	own, ok := strings.CutSuffix(secrets, SecretsSegment+"/")
+	whole := ok && own != "" && !strings.HasPrefix(own, "/") && strings.HasSuffix(own, "/")
+	// The reserved segment a second time: nobody can say which of the two
+	// ends the application's own part.
+	twice := strings.HasPrefix(own, SecretsSegment+"/") || strings.Contains(own, "/"+SecretsSegment+"/")
+	if !whole || twice {
+		return "", fmt.Errorf("%w: %s does not name the %q subtree directly inside an application's own part of storage",
+			ErrStorageUnavailable, envSecretsPrefix, SecretsSegment)
+	}
+	return own, nil
+}
 
 var _ StorageAPI = storageStub{}
 
