@@ -68,7 +68,67 @@ func realSite(t *testing.T) string {
 	if _, err := os.Stat(filepath.Join(dir, "index.html")); err != nil {
 		t.Skip("the site is not here: these tests run in FarCast's own repository")
 	}
+	// The builder writes the board's frame beside the pages. That it is
+	// there is held by the test of farcast.one's Containerfile, which
+	// copies it (website/one); here a tree without it has nothing to test.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), frameName)); err != nil {
+		t.Skip("the site's builder has not written the board's frame in this tree")
+	}
 	return dir
+}
+
+// The board's pages stand in the frame the builder writes for them. If the
+// builder changes what that file looks like, this fails before the program
+// does.
+func TestTheRealFrameFileIsAFrame(t *testing.T) {
+	dir := realSite(t)
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(dir), frameName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	f, err := cutFrame(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := cutFrame(string(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.origin != "https://farcast.one" || f.origin != plain.origin {
+		t.Errorf("the site's own address is read as %q in the frame and %q on the first page", f.origin, plain.origin)
+	}
+	// It is a page with nothing in it, at the board's own address.
+	if !strings.Contains(page, bodyOpen+bodyClose) || !strings.Contains(page, `<link rel="canonical" href="https://farcast.one/board/">`) {
+		t.Error("the frame is not an empty page at the board's address")
+	}
+	// The bar marks the board as the part a reader is in, for every address
+	// of the board, and names it as the program does: whoever changes the
+	// title in the builder changes it in words.go, and the other way round.
+	link := regexp.MustCompile(`<a href="/board/" aria-current="true">(?:<[^>]*>)*([^<]*)<`).FindStringSubmatch(f.beforeBody)
+	if link == nil || link[1] != boardTitle {
+		t.Errorf("the bar does not mark the board, as %q, as the part a reader is in: %q", boardTitle, link)
+	}
+	if strings.Contains(page, `aria-current="page"`) {
+		t.Error("the frame marks one page as the one a reader is on, and stands around many")
+	}
+	if strings.Contains(plain.beforeBody, "aria-current") {
+		t.Error("the first page marks a part of the bar, and stands around pages that are in none")
+	}
+	// The frame and the first page differ in nothing but the page itself and
+	// the mark in the bar: same style, same foot.
+	if f.afterBody != plain.afterBody {
+		t.Error("the frame's foot is not the first page's")
+	}
+	for _, same := range []string{`<link rel="stylesheet" href="/theme/golden-hour.css">`, `<header class="site-bar">`} {
+		if !strings.Contains(f.beforeBody, same) || !strings.Contains(plain.beforeBody, same) {
+			t.Errorf("the frame or the first page lacks %s", same)
+		}
+	}
 }
 
 // The program takes its frame from the builder's first page. If the builder
@@ -201,6 +261,13 @@ func TestTheRealSiteWithABoard(t *testing.T) {
 			t.Errorf("the form's sheet holds %s: nothing comes from elsewhere", no)
 		}
 	}
+
+	// The board stands in its own frame, and a page elsewhere that is not
+	// there in the first page's.
+	for _, at := range []string{"/board/", "/board/photos-for-five/", "/board/never-was/", writeAt} {
+		has(t, at, w.get(at).body, `<a href="/board/" aria-current="true">`)
+	}
+	hasNot(t, "a page that is not there", w.get("/nothing/").body, "aria-current")
 
 	// And with the storage locked, the real pages are served as before.
 	w.store.fail(farcast.ErrStorageSealed)

@@ -48,8 +48,8 @@ func TestTheContainerfileTakesWhatIsThere(t *testing.T) {
 
 	// Everything it copies out of the build context is in the repository.
 	copies := regexp.MustCompile(`(?m)^COPY\s+(\S+)\s+\S+$`).FindAllStringSubmatch(file, -1)
-	if len(copies) != 2 {
-		t.Fatalf("the Containerfile copies %d things out of the repository, want the SDK's module and the finished pages", len(copies))
+	if len(copies) != 3 {
+		t.Fatalf("the Containerfile copies %d things out of the repository, want the SDK's module, the finished pages and the board's frame", len(copies))
 	}
 	for _, c := range copies {
 		if _, err := os.Stat(filepath.Join(root, c[1])); err != nil {
@@ -57,7 +57,7 @@ func TestTheContainerfileTakesWhatIsThere(t *testing.T) {
 		}
 	}
 	// The program it builds, and the first page it serves.
-	for _, name := range []string{"sdk/go/examples/site/main.go", "sdk/go/go.mod", "website/site/index.html", "website/site/theme/golden-hour.css"} {
+	for _, name := range []string{"sdk/go/examples/site/main.go", "sdk/go/go.mod", "website/site/index.html", "website/site/theme/golden-hour.css", "website/frame.html"} {
 		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
 			t.Errorf("%s is not there: %v", name, err)
 		}
@@ -81,11 +81,17 @@ func TestTheContainerfileTakesWhatIsThere(t *testing.T) {
 			t.Errorf("the Containerfile lacks %s", want)
 		}
 	}
-	// The image gets the finished pages, and not what they are made from, nor
-	// the whole repository.
+	// The image gets the finished pages and the board's frame, and not what
+	// they are made from, nor the whole repository.
+	takes := map[string]bool{"sdk/go/": true, "website/site/": true, "website/frame.html": true}
 	for _, c := range copies {
-		if c[1] != "sdk/go/" && c[1] != "website/site/" {
+		if !takes[c[1]] {
 			t.Errorf("the Containerfile takes %s", c[1])
 		}
+	}
+	// The frame lies beside the pages in the image, where the program looks
+	// for it, and not among them, where it would be served as a page.
+	if !strings.Contains(file, "COPY website/frame.html /frame.html\n") || !strings.Contains(file, "COPY website/site/ /site/\n") {
+		t.Error("the Containerfile does not put the board's frame beside the pages")
 	}
 }

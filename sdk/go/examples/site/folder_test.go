@@ -147,7 +147,7 @@ func TestAFolderCanBeLockedOrAway(t *testing.T) {
 func TestTheBoardOverAFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "board/shown/photos-for-five/2027-01-12-k7f2m9"), postText("photos-for-five", "2027-01-12-k7f2m9", "Ana", "We are five."))
-	site, err := newSite(smallSite(t), folder{dir: dir}, "", farcast.Log())
+	site, err := newSite(smallSite(t), "", folder{dir: dir}, "", farcast.Log())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestTheBoardOverAFolder(t *testing.T) {
 // The sample board beside the program is what README.md tells a reader to
 // look at. It shows every kind of thing this step reads, and all of it reads.
 func TestTheSampleBoardReads(t *testing.T) {
-	site, err := newSite(smallSite(t), folder{dir: filepath.Join("testdata", "board")}, "", farcast.Log())
+	site, err := newSite(smallSite(t), "", folder{dir: filepath.Join("testdata", "board")}, "", farcast.Log())
 	if err != nil {
 		t.Fatal(err)
 	}

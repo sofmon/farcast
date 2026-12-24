@@ -28,9 +28,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -52,6 +54,7 @@ func run(ctx context.Context, args []string) error {
 	// above 1023, so the program needs no Linux capability to take it.
 	listen := flags.String("listen", ":8080", "the address to listen on")
 	dir := flags.String("site", "/site", "the folder of finished pages")
+	frameFile := flags.String("frame", "", "the file the board's pages take their frame from (default: frame.html beside the folder of finished pages)")
 	pretend := flags.String("board", "", "a folder that stands in for the FarCast's storage: the board is read from it and written to it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -59,7 +62,7 @@ func run(ctx context.Context, args []string) error {
 	log := farcast.Log()
 
 	store, prefix := boardStorage(ctx, *pretend, log)
-	site, err := newSite(*dir, store, prefix, log)
+	site, err := newSite(*dir, *frameFile, store, prefix, log)
 	if err != nil {
 		return err
 	}
@@ -95,16 +98,39 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
-// newSite reads the finished pages, cuts the frame out of the first of them,
-// and puts the board beside them.
-func newSite(dir string, store farcast.StorageAPI, prefix string, log farcast.Logger) (*server, error) {
+// frameName is the file the site's builder writes for the board: what it puts
+// around a page of the site, with the board marked in the bar as the part a
+// reader is in, and with nothing between <main> and </main>. It lies beside
+// the folder of finished pages and not in it, so it is not served as a page.
+const frameName = "frame.html"
+
+// newSite reads the finished pages and the board's frame, and puts the board
+// beside the pages. With no frame file named, it is the one beside the folder
+// of pages.
+func newSite(dir, frameFile string, store farcast.StorageAPI, prefix string, log farcast.Logger) (*server, error) {
 	p, err := readPages(dir)
 	if err != nil {
 		return nil, err
 	}
-	f, err := cutFrame(string(p.files["/index.html"].body))
+	// A page that is not there, anywhere else than on the board, stands in
+	// the frame of the first page: that one marks no part of the bar.
+	plain, err := cutFrame(string(p.files["/index.html"].body))
 	if err != nil {
 		return nil, err
+	}
+	if frameFile == "" {
+		frameFile = filepath.Join(filepath.Dir(filepath.Clean(dir)), frameName)
+	}
+	raw, err := os.ReadFile(frameFile)
+	if err != nil {
+		return nil, fmt.Errorf("the board's frame cannot be read; the site's builder writes it as %s beside the folder of finished pages: %w", frameName, err)
+	}
+	f, err := cutFrame(string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", frameFile, err)
+	}
+	if f.origin != plain.origin {
+		return nil, fmt.Errorf("the board's frame gives %s as the site's address, and the first page %s", f.origin, plain.origin)
 	}
 	// The board's pages load one style more than the others: the form's.
 	f.sheet = sheetAt
@@ -114,7 +140,7 @@ func newSite(dir string, store farcast.StorageAPI, prefix string, log farcast.Lo
 	}
 	sum := sha256.Sum256(sheet)
 	s := &server{
-		pages: p, frame: f, board: newBoard(store, prefix, log), clock: time.Now,
+		pages: p, frame: f, plain: plain, board: newBoard(store, prefix, log), clock: time.Now,
 		random: rand.Reader, stamps: stamps, turn: make(chan struct{}, 1), queue: formQueue,
 		sheet: file{body: sheet, kind: kinds[".css"], tag: `"` + hex.EncodeToString(sum[:8]) + `"`},
 	}

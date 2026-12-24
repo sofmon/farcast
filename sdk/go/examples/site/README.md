@@ -9,7 +9,7 @@ One program for farcast.one and for every copy of it. It is also FarCast's sampl
 | | |
 |---|---|
 | **Serves the finished pages** | The folder that [`website/build`](../../../../website/build) writes, as any web server would. It reads the folder once, when it starts, and answers from memory |
-| **Puts the board into the site's frame** | `/board/` lists the conversations, and `/board/<title>/` shows one. Both stand in the bar and the foot of every other page, with no script |
+| **Puts the board into the site's frame** | `/board/` lists the conversations, and `/board/<title>/` shows one. Both stand in the bar and the foot of every other page, with no script. The frame is a file the site's builder writes for the board |
 | **Reads the board from storage** | Through `farcast.Storage()`. It reads everything once and then looks for changes when somebody visits, at most every five minutes |
 | **Takes what visitors write** | One form, at `/board/write`. A post waits in storage until its owner has read it. Nobody else sees it before that |
 
@@ -147,7 +147,7 @@ A locked or unreachable storage never reads as an empty board, and neither does 
 | | |
 |---|---|
 | [`main.go`](main.go) | The flags, the server, and how the program finds its own part of storage |
-| [`pages.go`](pages.go), [`frame.go`](frame.go) | The finished pages, and the frame that is cut out of the first of them |
+| [`pages.go`](pages.go), [`frame.go`](frame.go) | The finished pages, and the frame that is cut out of the builder's file for the board |
 | [`board.go`](board.go), [`index.go`](index.go) | Reading the board, and what the names in storage say about who waits, who is known and how full it is |
 | [`write.go`](write.go), [`tidy.go`](tidy.go) | Whether a post is taken and what is written then; and what the board deletes by itself |
 | [`form.go`](form.go), [`stamp.go`](stamp.go), [`form.css`](form.css) | The form's address and its checks, the number in each form, and the form's style |
@@ -160,7 +160,7 @@ A locked or unreachable storage never reads as an empty board, and neither does 
 
 Four things are worth knowing before changing it:
 
-- **The frame comes from the site's first page,** `index.html`, because the builder writes whole pages and no frame. The program cuts that page at its title, its description, its address and its `<main>`, and refuses to start if one of them is not where it expects it. A test cuts the real page, so a change in the builder is noticed there first.
+- **The board's frame comes from the site's builder,** which writes it as `website/frame.html`, beside the folder of finished pages and not in it: a page with nothing in it, whose bar marks the board as the part a reader is in. The program looks for it beside the folder that `-site` names, or where `-frame` says. It cuts the file at its title, its description, its address and its `<main>`, and refuses to start if the file or one of those is not where it expects it. A page elsewhere that is not there gets the frame of the first page, `index.html`, cut the same way. A test cuts the real files, so a change in the builder is noticed there first. The board's title stands in the builder and in [`words.go`](words.go), and that test fails when the two differ.
 - **The theme has no style for a form,** because no other page has one. The board's pages load one sheet more, [`form.css`](form.css), which the program sends itself and which uses the theme's own colours and sizes.
 - **The program keeps the board below its own part of storage,** `app/<namespace>/<app>/`, which `farcast.StoragePrefix()` names. An application writes its keys in full.
 - **The number in a form is good only for the copy of the program that made it,** and until that copy is started again. A form that was open across an update comes back to its writer with their text in it, to be sent once more.

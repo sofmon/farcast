@@ -236,7 +236,7 @@ func TestHostileTextComesOutAsText(t *testing.T) {
 		}
 		// The frame around the body is whole, and as the builder wrote it.
 		before, after, _ := strings.Cut(page, bodyOpen+inner+bodyClose)
-		if !strings.HasSuffix(firstPage, after) || !strings.HasSuffix(before, `<header class="site-bar"><a class="brand" href="/">FarCast</a></header>`+"\n") {
+		if !strings.HasSuffix(firstPage, after) || !strings.HasSuffix(before, boardBar+"\n") {
 			t.Errorf("%s: the frame around the body is not the site's", at)
 		}
 		if strings.Count(page, "<main") != 1 || strings.Count(page, "</main>") != 1 || strings.Count(page, "</html>") != 1 {
@@ -549,12 +549,24 @@ func TestItRefusesToStartWithoutItsPages(t *testing.T) {
 	empty := t.TempDir()
 	noFrame := t.TempDir()
 	write(t, filepath.Join(noFrame, "index.html"), "<html><body>no frame</body></html>")
+	// The pages without the board's frame beside them, and with one that is
+	// no frame, or one of another site.
+	alone := filepath.Join(t.TempDir(), "site")
+	write(t, filepath.Join(alone, "index.html"), firstPage)
+	notOne := filepath.Join(t.TempDir(), frameName)
+	write(t, notOne, "<html><body>no frame</body></html>")
+	another := filepath.Join(t.TempDir(), frameName)
+	write(t, another, strings.Replace(boardFrame(), "https://farcast.one/board/", "https://example.org/board/", 1))
 	for name, args := range map[string][]string{
-		"no folder":        {"-site", filepath.Join(empty, "nowhere"), "-listen", "127.0.0.1:0"},
-		"an empty folder":  {"-site", empty, "-listen", "127.0.0.1:0"},
-		"no frame":         {"-site", noFrame, "-listen", "127.0.0.1:0"},
-		"an unknown flag":  {"-nothing"},
-		"an address taken": {"-site", smallSite(t), "-listen", "256.0.0.1:99999"},
+		"no folder":               {"-site", filepath.Join(empty, "nowhere"), "-listen", "127.0.0.1:0"},
+		"an empty folder":         {"-site", empty, "-listen", "127.0.0.1:0"},
+		"no frame":                {"-site", noFrame, "-listen", "127.0.0.1:0"},
+		"no frame for the board":  {"-site", alone, "-listen", "127.0.0.1:0"},
+		"a frame file not there":  {"-site", smallSite(t), "-frame", filepath.Join(empty, "nowhere.html"), "-listen", "127.0.0.1:0"},
+		"a frame file that is no": {"-site", smallSite(t), "-frame", notOne, "-listen", "127.0.0.1:0"},
+		"a frame of another site": {"-site", smallSite(t), "-frame", another, "-listen", "127.0.0.1:0"},
+		"an unknown flag":         {"-nothing"},
+		"an address taken":        {"-site", smallSite(t), "-listen", "256.0.0.1:99999"},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := run(ctx, args); err == nil {
@@ -615,7 +627,7 @@ func TestWhereTheBoardIsKept(t *testing.T) {
 // Where the program does not know its own part of storage, the board is out
 // of reach, and the pages are served all the same.
 func TestWithoutItsOwnPartOfStorageTheBoardIsOutOfReach(t *testing.T) {
-	site, err := newSite(smallSite(t), noStorage{}, "", farcast.Log())
+	site, err := newSite(smallSite(t), "", noStorage{}, "", farcast.Log())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,3 +650,68 @@ func newRecorder() *recorder { return &recorder{header: http.Header{}, status: h
 func (r *recorder) Header() http.Header         { return r.header }
 func (r *recorder) WriteHeader(status int)      { r.status = status }
 func (r *recorder) Write(p []byte) (int, error) { return r.body.Write(p) }
+
+// The board's pages stand in the frame the builder writes for the board,
+// whose bar marks the board as the part a reader is in. A page elsewhere that
+// is not there stands in the first page's frame, which marks nothing. The
+// finished pages are sent as they are.
+func TestTheBoardStandsInItsOwnFrame(t *testing.T) {
+	w := newWorld(t)
+	w.fill()
+	who := w.begin("Ana", "A post.", "")
+	for name, a := range map[string]answer{
+		"the list":                w.get("/board/"),
+		"a conversation":          w.get("/board/photos-for-five/"),
+		"no such conversation":    w.get("/board/never-was/"),
+		"the form":                w.get(writeAt),
+		"taking back":             w.get(writeAt + "?do=back"),
+		"the answer to a form":    w.send(sending{name: "Bo", words: "A post."}),
+		"a form that came back":   w.send(sending{name: "", words: ""}),
+		"the answer to a save":    w.send(sending{do: doKeep, username: who.username, password: who.password}),
+		"the list while locked":   lockedList(t),
+		"a conversation, unknown": w.get("/board/Not-A-Title/"),
+	} {
+		if !strings.Contains(a.body, boardBar) || strings.Contains(a.body, plainBar) {
+			t.Errorf("%s does not stand in the board's frame", name)
+		}
+		if n := strings.Count(a.body, `<link rel="stylesheet" href="`+sheetAt+`">`); n != 1 {
+			t.Errorf("%s loads the form's style %d times", name, n)
+		}
+		if strings.Count(a.body, "<title>") != 1 || strings.Contains(a.body, "<title>Conversations · FarCast</title>") && name != "the list" && name != "the list while locked" {
+			t.Errorf("%s has not one title of its own", name)
+		}
+		hasNot(t, name, a.body, "What people say.", `href="https://farcast.one/">`)
+	}
+	missing := w.get("/nothing/")
+	if !strings.Contains(missing.body, plainBar) || strings.Contains(missing.body, "aria-current") || strings.Contains(missing.body, sheetAt) {
+		t.Error("a page that is not there does not stand in the first page's frame")
+	}
+	if got := w.page("/", http.StatusOK); got != firstPage {
+		t.Error("the first page is not sent as the builder wrote it")
+	}
+	// The frame file itself is no page of the site.
+	for _, at := range []string{"/" + frameName, "/../" + frameName, "/board/" + frameName} {
+		if a := w.get(at); a.status == http.StatusOK && strings.Contains(a.body, "What people say.") {
+			t.Errorf("%s serves the frame file", at)
+		}
+	}
+	// A frame file can be named, wherever it lies.
+	other := filepath.Join(t.TempDir(), "another-name.html")
+	write(t, other, strings.Replace(boardFrame(), "Conversations</a>", "Talk</a>", 1))
+	site, err := newSite(smallSite(t), other, newPretended(), own, farcast.Log())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(site.frame.beforeBody, "Talk</a>") {
+		t.Error("the named frame file was not taken")
+	}
+}
+
+// lockedList is the list of conversations of a site whose storage is locked
+// when it starts.
+func lockedList(t *testing.T) answer {
+	t.Helper()
+	w := newWorld(t)
+	w.store.fail(farcast.ErrStorageSealed)
+	return w.get("/board/")
+}

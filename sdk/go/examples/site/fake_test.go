@@ -330,9 +330,36 @@ const firstPage = `<!doctype html>
 </html>
 `
 
+// The bar as the builder writes it around the board: the same, with the
+// board marked as the part a reader is in.
+const (
+	plainBar = `<header class="site-bar"><a class="brand" href="/">FarCast</a></header>`
+	boardBar = `<header class="site-bar"><a class="brand" href="/">FarCast</a><a href="/board/" aria-current="true">Conversations</a></header>`
+)
+
+// boardFrame is the file the builder writes for the board: the frame of a
+// page, with the board marked in the bar and nothing in the page.
+func boardFrame() string {
+	head, _, _ := strings.Cut(firstPage, bodyOpen)
+	_, foot, _ := strings.Cut(firstPage, bodyClose)
+	page := head + bodyOpen + bodyClose + foot
+	for old, new := range map[string]string{
+		"<title>FarCast: a small site</title>": "<title>Conversations · FarCast</title>",
+		`content="A site for the tests."`:      `content="What people say."`,
+		`href="https://farcast.one/">`:         `href="https://farcast.one/board/">`,
+		plainBar:                               boardBar,
+	} {
+		page = strings.Replace(page, old, new, 1)
+	}
+	return page
+}
+
+// smallSite makes the folder of finished pages, with the board's frame
+// beside it, and returns the folder.
 func smallSite(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	root := t.TempDir()
+	dir := filepath.Join(root, "site")
 	for name, text := range map[string]string{
 		"index.html":            firstPage,
 		"ideas/index.html":      strings.Replace(firstPage, "A small site", "Bring an idea", 2),
@@ -341,6 +368,7 @@ func smallSite(t *testing.T) string {
 	} {
 		write(t, filepath.Join(dir, name), text)
 	}
+	write(t, filepath.Join(root, frameName), boardFrame())
 	return dir
 }
 
@@ -373,7 +401,7 @@ func newWorld(t *testing.T) *world {
 func newWorldOver(t *testing.T, dir string) *world {
 	t.Helper()
 	w := &world{t: t, store: newPretended(), clock: &clock{t: start}}
-	site, err := newSite(dir, w.store, own, farcast.Log())
+	site, err := newSite(dir, "", w.store, own, farcast.Log())
 	if err != nil {
 		t.Fatal(err)
 	}

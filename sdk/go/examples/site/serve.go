@@ -16,7 +16,8 @@ import (
 // theirs to know, and a log leaves the FarCast it was written in.
 type server struct {
 	pages *pages
-	frame frame
+	frame frame // around the board's own pages: the bar marks the board
+	plain frame // around a page elsewhere that is not there: the bar marks nothing
 	board *board
 	clock func() time.Time
 
@@ -72,12 +73,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.sendFile(w, r, s.sheet)
 		return
 	}
-	if at == "/board" || strings.HasPrefix(at, "/board/") {
+	if onTheBoard(at) {
 		s.serveBoard(w, r, strings.TrimPrefix(at, "/board"))
 		return
 	}
 	s.servePage(w, r)
 }
+
+// onTheBoard reports whether an address belongs to the board.
+func onTheBoard(at string) bool { return at == "/board" || strings.HasPrefix(at, "/board/") }
 
 // servePage sends a finished page or one of the files beside them.
 func (s *server) servePage(w http.ResponseWriter, r *http.Request) {
@@ -184,5 +188,9 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, status int, title,
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write([]byte(s.frame.page(title+" · "+siteName, desc, path, body)))
+	f := s.plain
+	if onTheBoard(r.URL.Path) {
+		f = s.frame
+	}
+	_, _ = w.Write([]byte(f.page(title+" · "+siteName, desc, path, body)))
 }

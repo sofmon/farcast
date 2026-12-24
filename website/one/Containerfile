@@ -22,6 +22,9 @@ RUN go build -trimpath -o /out/site ./examples/site
 FROM scratch
 COPY --from=build /out/site /bin/site
 COPY website/site/ /site/
+# The frame of the board's pages, which the site's builder writes beside the
+# pages and not among them. The program looks for it beside /site.
+COPY website/frame.html /frame.html
 
 # Not root, and no Linux capability: the port is above 1023.
 USER 65534:65534
