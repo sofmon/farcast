@@ -9,8 +9,8 @@
  *
  * One idea carries the layout: a frame of light over an open picture. Two fine
  * lines run down the whole page, and one crosses them halfway between two
- * sections, or where the head of a page ends. Everything stands inside, a gap
- * away from the lines, on one grid.
+ * sections, under the head of a page, and over its foot. Everything between
+ * head and foot stands inside, a gap away from the lines, on one grid.
  *
  *   section     one subject. Its parts stand one gap apart, and the sky before
  *               the next section is many times that, so it is seen as one sheet
@@ -25,6 +25,9 @@
  *   masthead    the head of every page but the home page. Its glass is the
  *               bar's, and comes down between the two lines, with the title at
  *               the left and the way through the page at the right
+ *   foot        the end of every page: the same glass between the same two
+ *               lines, from the last line across down to the end, with every
+ *               page of the site on it
  *
  * Rules the stylesheet keeps:
  * - A page opens in full daylight, and the light goes down as a reader starts
@@ -281,8 +284,15 @@
      and under the glass. A line of light would be lost in the bright sky, so
      it has a thin shade at each side. */
   body {
-    display: flow-root;
+    display: flex;
+    flex-direction: column;
     position: relative;
+  }
+
+  /* In a window higher than the page, the page takes what is left, and its foot
+     still stands at the very end. */
+  main {
+    flex: 1 0 auto;
   }
 
   body::after {
@@ -719,15 +729,27 @@
     margin-block-start: var(--space-5);
   }
 
-  /* The head of every other page. The bar's glass comes down between the two
-     lines, square, with the title. At its right a line of light leaves the bar,
-     passes a stop for every part of the page, and lands on the line where the
-     page begins. Nothing here floats: the page below does. */
+  /* The two ends of a page, its head and its foot: the bar's glass, square, from
+     one line to the other. Only what lies between them floats. */
+  .masthead,
+  .site-foot {
+    padding-inline: calc(var(--side) - var(--gap));
+  }
+
+  :is(.masthead, .site-foot) > .pane:first-child {
+    border: solid var(--light);
+    border-width: 0 1px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* The head of every page but the home page. The glass comes down from the bar
+     with the title. At its right a line of light leaves the bar, passes a stop
+     for every part of the page, and lands on the line where the page begins. */
   main > .masthead:first-child {
     z-index: 1;
     display: block;
     margin-block-start: 0;
-    padding-inline: calc(var(--side) - var(--gap));
   }
 
   /* The next section's line is the head's lower edge, and the lights where it
@@ -747,10 +769,6 @@
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-6);
     padding: var(--lid) calc(var(--gap) + var(--inset)) var(--foot);
-    border: solid var(--light);
-    border-width: 0 1px;
-    border-radius: 0;
-    box-shadow: none;
   }
 
   .words {
@@ -980,8 +998,8 @@
     width: calc(min(100% - 2 * var(--edge), var(--frame)) + 2 * var(--gap));
     min-height: var(--bar-height);
     margin-inline: auto;
-    padding-inline: calc(var(--gap) + var(--inset))
-      calc(var(--gap) + var(--inset) - var(--space-4));
+    padding-inline: calc(var(--gap) + var(--inset) + 1px)
+      calc(var(--gap) + var(--inset) + 1px - var(--space-4));
   }
 
   /* Its glass is a layer of its own: glass inside glass would see only the
@@ -2043,9 +2061,14 @@
     text-decoration-color: currentColor;
   }
 
-  /* The end of the page: an index in one pane. */
+  /* The foot: every page of the site, from the last line across down to the end
+     of the page. */
   .site-foot {
-    padding-block-end: var(--sky);
+    padding-block: 1px 0;
+  }
+
+  .site-foot > .pane:first-child {
+    padding: clamp(2rem, 5svh, 3.5rem) calc(var(--gap) + var(--inset));
   }
 
   .index,
@@ -2054,8 +2077,16 @@
     gap: var(--space-6) var(--space-5);
   }
 
+  /* Its four lists stand two by two, never three and one, and in a wider window
+     side by side. */
   .index > nav {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(8.5rem, 34%)), 1fr));
+  }
+
+  @media (width >= 48rem) {
+    .index > nav {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
 
   @media (width >= 64rem) {
@@ -2064,8 +2095,20 @@
     }
 
     .index > nav {
-      grid-template-columns: 1fr 1.3fr 1.3fr 0.85fr;
+      grid-template-columns: repeat(4, auto);
+      justify-content: space-between;
     }
+  }
+
+  /* The logo is higher than its line of words. The name stands on one line with
+     the headings beside it, and the words under it with the first links. */
+  .index .brand {
+    line-height: 1.45;
+    vertical-align: top;
+  }
+
+  .index .brand::before {
+    margin-block: -0.25rem;
   }
 
   .index h2 {
@@ -2145,9 +2188,10 @@
       animation: none;
     }
 
-    /* The masthead is the bar's glass, so it turns with the light as the bar. */
+    /* The two ends of a page are the bar's glass, so they turn with the light as
+       the bar does. */
     .site-bar::before,
-    :where(.masthead) > .pane {
+    :where(.masthead, .site-foot) > .pane {
       animation-name: barlight;
     }
 
@@ -2480,6 +2524,10 @@
     .section::before,
     .section::after {
       content: none;
+    }
+
+    body {
+      display: block;
     }
 
     .section:not(.site-foot) {
