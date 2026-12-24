@@ -71,7 +71,7 @@ Throughout:
    ls -led "$WALK" "$WALK/m3a" | cut -c1-11
    ```
    *Expect* exactly two lines, each `drwx------` with no `+` after it. A `+`, or any further line, is an access control list, which can let another account read a 0600 key: `devicekey` and the probe check mode bits only (`devicekey.Store`'s comment). Then stop, remove the directory, and make it again where no ACL is inherited.
-3. **The probe, built once** at a fixed path. No `FARCAST_*` variable is set, and the agent's shell does not move:
+3. **The probe, built once** at a fixed path. No `FARCAST_*` variable is set, and the agent's shell does not move. *(2026-12-23: go.mod's `toolchain` line is now `go1.27.5`. The 2026-11-23 walk built with go1.27.4; a later run writes `GOTOOLCHAIN=go1.27.5`.)*
    ```bash
    env GOWORK=off GOTOOLCHAIN=go1.27.4 GOPROXY=off GOFLAGS=-mod=vendor \
      go test -C "$REPO" -tags walk -c -o "$WALK/walkprobe.test" ./farsight/cli/internal/cli/

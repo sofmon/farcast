@@ -14,7 +14,7 @@
 //
 // It is built once, to a fixed path, and never by an ordinary test run:
 //
-//	env GOWORK=off GOTOOLCHAIN=go1.27.4 GOPROXY=off GOFLAGS=-mod=vendor \
+//	env GOWORK=off GOTOOLCHAIN=go1.27.5 GOPROXY=off GOFLAGS=-mod=vendor \
 //	  go test -tags walk -c -o <scratch>/walkprobe.test ./farsight/cli/internal/cli/
 //
 // and run one step per process, from the runbook's walk shell:

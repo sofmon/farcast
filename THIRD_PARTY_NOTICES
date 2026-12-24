@@ -23,7 +23,7 @@ The vendored modules, by licence: Apache-2.0 18, BSD-3-Clause 10, MIT 3.
 Each block below names a module, its version and its licence, followed by every
 licence-like file in its vendor/ directory, verbatim.
 
-Go go1.27.4 (BSD-3-Clause)
+Go go1.27.5 (BSD-3-Clause)
 --- LICENSE
 Copyright 2009 The Go Authors.
 

@@ -45,7 +45,7 @@ Throughout:
   VM='<account>@<host>'                # the keeper VM's ssh destination: O2's existing account; never recorded
   RUN=$(mktemp -d); chmod 700 "$RUN"   # every file of this run on the Mac
   ```
-  Every go command runs with `GOWORK=off GOTOOLCHAIN=go1.27.4 GOPROXY=off GOFLAGS=-mod=vendor`.
+  Every go command runs with `GOWORK=off GOTOOLCHAIN=go1.27.4 GOPROXY=off GOFLAGS=-mod=vendor`. *(2026-12-23: go.mod's `toolchain` line is now `go1.27.5`. The runs below used go1.27.4; a later run writes `GOTOOLCHAIN=go1.27.5` in every command here that names go1.27.4.)*
   - `echo "$RUN"` once, on the terminal only: a shell that does not keep variables needs it again.
   - An agent's tool shells keep no variable from one command to the next. So each Mac code block below begins with `: "${VM:?}" "${RUN:?}"`, which stops it when either is unset. In a new shell, set both again by value, `RUN=<the directory echoed above>`, never by a second `mktemp`: that would make a new, empty directory, which R9 would then delete in place of the run's. R6's `FARCAST_REALAPI_*` variables are set again the same way, as R7 does.
 - On the VM, each step is one fresh shell, run as one command, with the run's date written out in place of `<YYYYMMDD>`. The step's lines go where `…` is:

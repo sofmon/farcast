@@ -36,19 +36,19 @@ The release must be byte-identical on two host operating systems ([ADR 0023](../
    git tag --merged HEAD | sort
    ```
    Both hosts must print the same revision and the same tag list (empty, today) before anything is compared.
-2. **The pinned Go, once per host.** go.mod's `toolchain` line names it (`go1.27.4`). Any installed Go that understands `GOTOOLCHAIN` bootstraps the fetch, which is checked against sum.golang.org whatever the host's go env file says:
+2. **The pinned Go, once per host.** go.mod's `toolchain` line names it (`go1.27.5`). Any installed Go that understands `GOTOOLCHAIN` bootstraps the fetch, which is checked against sum.golang.org whatever the host's go env file says:
    ```bash
    env GOENV=off GOMODCACHE="$(GOTOOLCHAIN=local go env GOMODCACHE)" GOFLAGS= GOPROXY=https://proxy.golang.org \
-     GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE= GOTOOLCHAIN=go1.27.4 go version
+     GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE= GOTOOLCHAIN=go1.27.5 go version
    ```
    About 74 MB from proxy.golang.org. On the dev Mac it is already in the module cache.
 3. **Three builds on each host**, run from the checkout's root with the output outside it, the first with the host's build cache and the other two each with a new, empty one:
    ```bash
    cd <the checkout>
    R=$(mktemp -d)
-   GOTOOLCHAIN=go1.27.4 go run ./farsight/cli/cmd/farcast-release build -out "$R/a"
-   GOCACHE="$R/cache-b" GOTOOLCHAIN=go1.27.4 go run ./farsight/cli/cmd/farcast-release build -out "$R/b"
-   GOCACHE="$R/cache-c" GOTOOLCHAIN=go1.27.4 go run ./farsight/cli/cmd/farcast-release build -out "$R/c"
+   GOTOOLCHAIN=go1.27.5 go run ./farsight/cli/cmd/farcast-release build -out "$R/a"
+   GOCACHE="$R/cache-b" GOTOOLCHAIN=go1.27.5 go run ./farsight/cli/cmd/farcast-release build -out "$R/b"
+   GOCACHE="$R/cache-c" GOTOOLCHAIN=go1.27.5 go run ./farsight/cli/cmd/farcast-release build -out "$R/c"
    diff "$R/a/SHA256SUMS" "$R/b/SHA256SUMS" && diff "$R/a/SHA256SUMS" "$R/c/SHA256SUMS" && echo "same on this host"
    shasum -a 256 "$R/a/SHA256SUMS"        # on Linux: sha256sum
    ```

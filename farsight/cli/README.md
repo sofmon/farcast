@@ -51,7 +51,7 @@ It carries no components. With no `--source`, and no operator or development bui
 **A release** is built with the release tool, `farcast-release` ([ADR 0023](../../docs/adr/0023-one-download-farcast.md) decision 4, M1), from a clean commit and with exactly the Go that go.mod's `toolchain` line names:
 
 ```bash
-GOTOOLCHAIN=go1.27.4 go run ./farsight/cli/cmd/farcast-release build -out <new empty dir outside the checkout>
+GOTOOLCHAIN=go1.27.5 go run ./farsight/cli/cmd/farcast-release build -out <new empty dir outside the checkout>
 ```
 
 It compiles the four components (fatline, shrike, technocore, datasphered) for linux/amd64 with one recipe (`-trimpath -mod=vendor -buildvcs=false "-ldflags=-s -w"`, an environment built from an allowlist), packs each into a deterministic gzip layer, assembles each image on the digest-pinned distroless base's three documents, committed under `internal/image/base/` (fetched 2026-11-13 anonymously from gcr.io and checked against `BaseImage`'s digest chain; a base bump is `farcast-release base -write`, reviewed and committed), and writes the layers and a digest table. It then builds `farcast` for `darwin/arm64`, `darwin/amd64`, `linux/amd64` and `linux/arm64` (`-targets` chooses; `windows/amd64` is allowed and untested), with the layers and the table embedded through `go build -overlay` under the build tag `farcast_embedded`, stamped by Go itself (`-buildvcs=true`, no `-X`). It refuses another Go, a tree with uncommitted changes (`-allow-dirty` builds one whose components refuse to push) and an output directory inside the checkout. The output:
@@ -67,7 +67,7 @@ It compiles the four components (fatline, shrike, technocore, datasphered) for l
 
 **Verifying a release without trusting it.** `shasum -a 256 -c SHA256SUMS`; `tar -xzf layers/fatline.tar.gz` gives `fatline` (mode 0755, mtime 0), whose sha256 is the table's `binary_sha256`; rebuild at the same commit with the command above, from a full clone with the release's tags, and `diff` the two `SHA256SUMS` files (the `farcast-*` lines depend on the tags, because Go stamps farcast's version from them; the components and layers do not); and `go version -m farcast-…` shows `-tags=farcast_embedded`, `vcs.revision` and `vcs.modified=false` without running it. `farcast version` prints each component's Go and digests, but a binary's own output proves nothing about itself. `./check.sh` step 3b rebuilds the components, layers and the Linux farcast three times and requires identical bytes; a second host OS is an operator step ([runbook](../../docs/runbooks/adr-0023-m1-walk.md), R0), not yet run.
 
-**Go.** go.mod's `toolchain` line (`go1.27.4`) is the exact Go FarCast's components and release executables are built with, and the minimum Go for a source build; its `go 1.26` line is unchanged. `./check.sh` runs under exactly that release, `gofmt` included, and when it is not in the module cache it stops and prints the one command that fetches it, checked against sum.golang.org. `--source` and a source build's fallback use the Go on `PATH` — a plain install, Homebrew, or a version manager's shim, which is asked where its `GOROOT` is — never download a toolchain, and refuse a Go older than the checkout's `toolchain` line. A release farcast needs no Go at all.
+**Go.** go.mod's `toolchain` line (`go1.27.5`) is the exact Go FarCast's components and release executables are built with, and the minimum Go for a source build; its `go 1.26` line is unchanged. `./check.sh` runs under exactly that release, `gofmt` included, and when it is not in the module cache it stops and prints the one command that fetches it, checked against sum.golang.org. `--source` and a source build's fallback use the Go on `PATH` — a plain install, Homebrew, or a version manager's shim, which is asked where its `GOROOT` is — never download a toolchain, and refuse a Go older than the checkout's `toolchain` line. A release farcast needs no Go at all.
 
 
 ### Releases and Go security releases
@@ -173,13 +173,13 @@ Human:
 farcast v0.0.0-20261113155828-006e479afcf0
   commit:   006e479
   built:    2026-11-13T15:58:28Z
-  go:       go1.27.4
+  go:       go1.27.5
   os/arch:  darwin/arm64
   components (linux/amd64, on gcr.io/distroless/static:nonroot@sha256:1c2c046b…):
-    datasphered  go1.27.4  sha256:<manifest digest, all 64 hex>
-    fatline      go1.27.4  sha256:…
-    shrike       go1.27.4  sha256:…
-    technocore   go1.27.4  sha256:…
+    datasphered  go1.27.5  sha256:<manifest digest, all 64 hex>
+    fatline      go1.27.5  sha256:…
+    shrike       go1.27.5  sha256:…
+    technocore   go1.27.5  sha256:…
 ```
 
 A farcast built from source carries none, and says so in one line: `  components: none carried (a source build: a missing image is compiled from a farcast checkout)`.
@@ -187,9 +187,9 @@ A farcast built from source carries none, and says so in one line: `  components
 JSON (`--output json`):
 
 ```json
-{"version":"v0.0.0-20261113155828-006e479afcf0","commit":"006e479","built":"2026-11-13T15:58:28Z","go":"go1.27.4","os":"darwin","arch":"arm64",
+{"version":"v0.0.0-20261113155828-006e479afcf0","commit":"006e479","built":"2026-11-13T15:58:28Z","go":"go1.27.5","os":"darwin","arch":"arm64",
  "embedded":true,"base":"gcr.io/distroless/static:nonroot@sha256:1c2c046b…",
- "components":[{"name":"datasphered","go":"go1.27.4","manifest":"sha256:…","config":"sha256:…","layer":"sha256:…","diff_id":"sha256:…","binary_sha256":"…"}, …]}
+ "components":[{"name":"datasphered","go":"go1.27.5","manifest":"sha256:…","config":"sha256:…","layer":"sha256:…","diff_id":"sha256:…","binary_sha256":"…"}, …]}
 ```
 
 With none carried it is `"embedded":false,"base":"","components":[]`. The Go of each component is the one frozen into it at release: FarCast never phones home, so this and `world`'s `go` field are how an operator sees which Go an instance's components run ([Releases and Go security releases](#releases-and-go-security-releases)). The FarCast app reads only `version` and `commit`.
