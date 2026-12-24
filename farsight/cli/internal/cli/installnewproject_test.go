@@ -111,7 +111,7 @@ func TestNewProjectUsage(t *testing.T) {
 		"this or --new-project is required without a terminal",
 		"or with --new-project as an account that may make projects and use a billing account",
 		"the --name, --project or --new-project, --region or --cost-limit beside it",
-		"--new-project, and --project, --region, --provider and --cost-limit whatever their value, are refused with --coordinates, --abandon and a second --setup-only",
+		"--new-project, and --project, --region, --provider and --cost-limit whatever their value, are refused with --coordinates, --verify-only, --abandon and a second --setup-only",
 	} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("the Usage lacks %q", want)

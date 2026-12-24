@@ -7,7 +7,7 @@ public struct CLIStamped<Document: Sendable & Equatable>: Sendable, Equatable {
     public var document: Document
 }
 
-/// `farcast install`'s four documents, into the wizard's model. They share
+/// `farcast install`'s five documents, into the wizard's model. They share
 /// one schema and are told apart by their kind. Nothing runs these commands
 /// yet (docs/design/install-wizard-design.md §11, W10).
 ///
@@ -80,6 +80,19 @@ extension CLIDocuments {
             block: wire.block, blockSHA256: wire.sha256,
             readerCertificate: certificates.reader, writerCertificate: certificates.writer, expect: line
         ))
+    }
+
+    /// `farcast install --verify-only -o json`, of a run that exited 0: that
+    /// the setup is verified, whether by this run or an earlier one, and by
+    /// which farcast. Refuses one about any other install, or that says
+    /// anything else of it: the wizard goes on to what it costs on this.
+    public static func verified(_ stdout: Data, of name: String) throws(ReadFailure) -> CLIStamp {
+        let wire = try installDocument(WireInstallVerified.self, stdout, "verification", kind: "install_verified")
+        try hold(wire.name, to: name)
+        guard wire.state == "verified" else {
+            throw refusal("farcast's verification says '\(wire.state)', which this FarCast does not know")
+        }
+        return CLIStamp(wire.farcast)
     }
 
     /// `farcast install -o json`, once the instance is recorded. Refuses one

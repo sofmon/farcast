@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -317,14 +316,8 @@ func sameAbandonEntry(dir config.Dir, name string, before *config.Pending, noYam
 		if !pendingUnrecorded(err) {
 			return false
 		}
-	case err != nil || !now.CreatedAt.Equal(before.CreatedAt):
+	case err != nil || !sameEntry(now, before):
 		return false
-	default:
-		a, b := *now, *before
-		a.CreatedAt = b.CreatedAt
-		if !reflect.DeepEqual(a, b) {
-			return false
-		}
 	}
 	return heldEntryHere(dir, name, entry)
 }

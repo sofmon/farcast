@@ -178,10 +178,13 @@ var allowedProductImporters = []string{
 // walk of 2026-12-21);
 // the cli test that holds the setup document of a project the setup makes to
 // the generators' (install --new-project, 2026-12-24);
+// the cli test that writes the vectors of a line on stdin, broken and whole
+// (install --coordinates -, 2026-12-24);
 // and cli's TestMain, which answers as gcloudtest's gcloud when those
 // tests' blocks start the cli test binary as gcloud (M3b.6).
 var allowedTestImporters = []string{
 	"farsight/cli/internal/cli/installnewproject_test.go",
+	"farsight/cli/internal/cli/installverify_test.go",
 	"farsight/cli/internal/cli/m3b13b_release_test.go",
 	"farsight/cli/internal/cli/m3b13c_teardown_test.go",
 	"farsight/cli/internal/cli/m3b14b_abandon_test.go",

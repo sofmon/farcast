@@ -1,6 +1,6 @@
 # The macOS install wizard: design
 
-Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, and W2b, the block that makes the project, 2026-12-24, offline; W3 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
+Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, and W3, the line on stdin and `--verify-only`, 2026-12-24, offline; W4 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
 On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
 
@@ -971,6 +971,16 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 - Builds: §5.4 and §5.5, and B151's bound refusal at the prompt. `--verify-only` opens the keys through `openPendingEnrolment`, and devicekey's comment on its callers names it (farsight/cli/internal/devicekey/custody.go:452-458).
 - Tests: the join on stdin against the shared vectors, five pieces taken and more than 4 KiB refused among them; a verify from each state against the federation fakes; the custody scan with no new site.
 - For the operator: a line can be given without argv, and verification can stop at `verified`.
+
+*(2026-12-24, W3 built and reviewed, offline. Where it departs from §5.4 and §5.5, and what it leaves to later steps:)*
+- **Nothing was run against Google.** `--verify-only` ran against the federation fakes, as the resume's own verification does.
+- **The flag's own value is joined too,** by the rule of stdin, and not only stdin's (§5.4). The prompt's bound sends the operator to `--coordinates` with the whole copy, which must then take it as it was copied.
+- **`--coordinates -` at a terminal is refused.** It would wait there with no word, and the cost question could not be asked after it. On a pipe the resume needs `--yes`, as with no terminal today; `--verify-only` needs neither.
+- **The order of the states.** On an entry verified before, `--verify-only` sends nothing, holds an answer to the verified number, and says that it was verified before. An entry at `keys_made` whose keys are whole is taken with a line, as the resume takes it. A stopped hand-off, and an entry on fallback 3, are `install_state`.
+- **A run that waited looks again before it saves.** A run can wait minutes for its line or for Google, and another can verify the entry meanwhile, or abandon it and begin the name again. The run that waited then stops, `install_state`, and saves nothing. Before, it would have put its old copy over the entry, which strands a verified setup and loses a new one's IDs. It is a look and not a lock (B79).
+- **A line of no more words than the setup line has is not joined,** outside the prompt, since that could move a digit from the project's ID to its number. A break never makes such a line.
+- **An interrupted read ends at once,** and takes no line that came by then.
+- **For the app (W10):** it writes the line to farcast's stdin and must take a closed pipe, since farcast can refuse a run before it reads anything. `verified()` decodes the document, and `coordinates/joined.json` holds the join's cases for B152.
 
 **W4, install's and the abandon's plans (CLI).**
 - Builds: §5.6 and §5.7, the create's bound and the region read among them, and the new facts `setup`, with `project_origin`, and `region`. The cost fact gains no field, so no existing plan vector moves (§5.6, fact 1). B103 is fixed, and its entry deleted.

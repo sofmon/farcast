@@ -149,9 +149,8 @@ func TestAskLineJoinsALineBrokenInTwo(t *testing.T) {
 // The line broken in three at every pair of positions after its tag is
 // taken at the first prompt; with CRLF endings and trailing spaces too, at
 // every pair a stride apart. Broken in four it is taken; broken in five it
-// is refused at the bound, in checkAnswer's words for the four pieces read,
-// the fifth is read as the next answer and refused, and the whole line after
-// them is taken.
+// is refused at the bound, in words of its own (B151), the fifth is read as
+// the next answer and refused, and the whole line after them is taken.
 func TestAskLineJoinsALineBrokenInThreeOrFour(t *testing.T) {
 	p := walkLinePending(t, config.RouteCertificate)
 	line := m3b14cLine(t, p, testProjectNumber)
@@ -173,23 +172,15 @@ func TestAskLineJoinsALineBrokenInThreeOrFour(t *testing.T) {
 
 	four := []string{line[:40], line[40:90], line[90:140], line[140:182]}
 	fifth := line[182:]
-	want := func() error {
-		var trimmed []string
-		for _, s := range four {
-			trimmed = append(trimmed, strings.TrimSpace(s))
-		}
-		_, err := checkAnswer(strings.Join(trimmed, " "), wantOfPending(p))
-		return err
-	}()
 	_, fifthErr := checkAnswer(fifth, wantOfPending(p))
-	if want == nil || fifthErr == nil {
-		t.Fatal("checkAnswer takes the four pieces or the fifth; the test shows nothing")
+	if fifthErr == nil {
+		t.Fatal("checkAnswer takes the fifth piece; the test shows nothing")
 	}
 	a := askOn(p, pieces("\n", "", append(append(four, fifth), line)...))
 	if a.err != nil || a.number != testProjectNumber {
 		t.Fatalf("after five pieces: %s; want the whole line's number", m3b9dSaid(a.err))
 	}
-	if exp := labelOf(p) + refusedOf(p, want) + labelOf(p) + refusedOf(p, fifthErr) + labelOf(p); a.said != exp {
+	if exp := labelOf(p) + refusedOf(p, errLineManyPieces) + labelOf(p) + refusedOf(p, fifthErr) + labelOf(p); a.said != exp {
 		t.Errorf("five pieces: stderr\n got %q\nwant %q", printable(a.said), printable(exp))
 	}
 	quotesNoneOf(t, "stderr", a.said, walkLineValues(p, append(four, fifth)...))
@@ -352,9 +343,8 @@ func TestAskLineJoinsOnlyALineThatBeginsWithTheTag(t *testing.T) {
 		}
 	}
 
-	_, tagErr := checkAnswer(setupblock.SetupLineTag, w)
 	a = askOn(p, pieces("\n", "", setupblock.SetupLineTag, "", " ", "\t", line))
-	if exp := labelOf(p) + refusedOf(p, tagErr) + labelOf(p); a.err != nil || a.number != testProjectNumber || a.said != exp {
+	if exp := labelOf(p) + refusedOf(p, errLineManyPieces) + labelOf(p); a.err != nil || a.number != testProjectNumber || a.said != exp {
 		t.Errorf("the tag and three blank lines: %s, stderr\n got %q\nwant %q", m3b9dSaid(a.err), printable(a.said), printable(exp))
 	}
 }

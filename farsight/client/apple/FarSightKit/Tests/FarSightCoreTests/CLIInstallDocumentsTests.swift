@@ -3,7 +3,7 @@ import Testing
 @testable import FarSightCore
 @testable import FarSightFixtures
 
-/// `farcast install`'s four documents, and its refusals, against the
+/// `farcast install`'s five documents, and its refusals, against the
 /// vectors Go writes of them; and what the wizard does with a word, a figure
 /// or a shape the vectors do not have.
 @Suite("The CLI's install documents")
@@ -26,6 +26,7 @@ struct CLIInstallDocumentsTests {
         ("check_offer", { try CLIDocuments.offer($0).stamp }),
         ("check_ok", { try CLIDocuments.check($0, of: given).stamp }),
         ("setup", { try CLIDocuments.setup($0, for: "atlas").stamp }),
+        ("verified", { try CLIDocuments.verified($0, of: "atlas") }),
         ("result", { try CLIDocuments.result($0, of: "atlas").stamp }),
         ("abandon", { try CLIDocuments.abandon($0, of: "atlas").stamp }),
     ]
@@ -40,7 +41,7 @@ struct CLIInstallDocumentsTests {
             "error_line_refused": (.lineRefused, .project), "error_name_taken": (.nameTaken, nil),
             "error_pending_unrecorded": (.pendingUnrecorded, nil), "error_setup_mismatch": (.setupMismatch, nil),
         ]
-        let documents = checks + ["abandon", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project"]
+        let documents = checks + ["abandon", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project", "verified", "verified_before"]
         // A new one in Go fails here until it gains an expectation.
         #expect(try Vectors.names("install") == (documents + ["abandon_raced"] + refusals.keys).map { "\($0).json" }.sorted())
 
@@ -152,6 +153,15 @@ struct CLIInstallDocumentsTests {
         #expect(PastedLine.read(line("proj-other", want.pool), want: want).line == nil)
     }
 
+    @Test("the verification: by this run or an earlier one alike, and any other state is refused")
+    func verified() throws {
+        for name in ["verified", "verified_before"] {
+            #expect(try CLIDocuments.verified(Self.vector(name), of: "atlas") == Self.stamp, "\(name)")
+            let other = failure { _ = try CLIDocuments.verified(Self.edited(name, #""state":"verified""#, #""state":"coordinates_received""#), of: "atlas") }
+            #expect(other == ReadFailure(kind: .internal, message: "farcast's verification says 'coordinates_received', which this FarCast does not know"), "\(name)")
+        }
+    }
+
     @Test("the result: the instance's status, and the prices' region where it is another")
     func result() throws {
         #expect(try CLIDocuments.result(Self.vector("result"), of: "atlas").document
@@ -194,7 +204,7 @@ struct CLIInstallDocumentsTests {
         }
         // One of install's own documents in place of another's.
         for (vector, read) in Self.decoders {
-            for other in ["check_ok", "setup", "result", "abandon"] where other.prefix(5) != vector.prefix(5) {
+            for other in ["check_ok", "setup", "verified", "result", "abandon"] where other.prefix(5) != vector.prefix(5) {
                 #expect(failure { _ = try read(Self.vector(other)) }?.kind == .internal, "\(vector) \(other)")
             }
         }
@@ -206,6 +216,7 @@ struct CLIInstallDocumentsTests {
     func anotherName() throws {
         for read in [
             { _ = try CLIDocuments.setup(Self.vector("setup"), for: "beacon") },
+            { _ = try CLIDocuments.verified(Self.vector("verified"), of: "beacon") },
             { _ = try CLIDocuments.result(Self.vector("result"), of: "beacon") },
             { _ = try CLIDocuments.abandon(Self.vector("abandon"), of: "beacon") },
         ] {

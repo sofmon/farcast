@@ -40,6 +40,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		"world/error_not_found.json":   true, // TestWorldErrorVectors
 		"plan/error_plan_changed.json": true, // TestPlanErrorVectors
 		"coordinates/lines.json":       true, // TestM3b6LineVectors
+		"coordinates/joined.json":      true, // TestStdinAnswerVectors
 	}
 	for _, name := range installVectorFiles { // TestInstall…Vectors, installvectors_test.go
 		produced["install/"+name+".json"] = true

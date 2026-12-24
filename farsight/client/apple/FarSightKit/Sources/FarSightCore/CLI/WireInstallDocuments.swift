@@ -1,8 +1,9 @@
 import Foundation
 
-// `farcast install`'s four JSON documents as the wire carries them, schema
+// `farcast install`'s five JSON documents as the wire carries them, schema
 // 2: mirrors of the Go types in farsight/cli/internal/cli (installcheck.go,
-// installsetup.go, install.go, installabandon.go), by the rules of
+// installsetup.go, installverify.go, install.go, installabandon.go), by the
+// rules of
 // WireDocuments.swift. Here an array that may be absent or null is an
 // optional, which the mapping reads as none.
 //
@@ -208,6 +209,16 @@ struct WireSetupLine: Decodable {
         case writerAccount = "writer_account"
         case nodeAccount = "node_account"
     }
+}
+
+// MARK: - farcast install --verify-only
+
+/// `installVerified`. Its `settled` is not decoded: the wizard shows how
+/// long a step has run, by its own clock.
+struct WireInstallVerified: Decodable {
+    let farcast: WireStamp
+    let name: String
+    let state: String
 }
 
 // MARK: - farcast install, and --abandon

@@ -797,7 +797,7 @@ ADR 0024's M3b install walk of 2026-12-21, at 4edf229 ([the runbook](runbooks/ad
 - **Fix.** In planck, export the prefix, or add a planck test that pins how a name beginning with it maps through `repositoryName` and `instanceFromRepository`; then hold cli's `reservedName` to it.
 
 ### B151. A copy broken into too many pieces, or a whole line pasted after a first piece, is refused without saying why
-- **What.** Two cases of 9d45b75's line join (review R2-4; the F3 and F4 build's open points 3 and 4):
+- **What.** Two cases of 9d45b75's line join (review R2-4; the F3 and F4 build's open points 3 and 4). *(2026-12-24, the wizard's W3, built: the first is fixed in the words and in what is taken. The fourth piece is refused as a line still not whole, naming the wider window and `--coordinates`, which now joins any number of pieces. What stays open of it is that the guide does not say how wide the window must be. The second stands.)*
   - A copy broken into more than four lines (`maxLinePieces`): the first four are refused in `checkAnswer`'s words for the pieces joined by spaces, usually that the line does not hold exactly 9 fields, and the fifth is then refused on its own (`join`, `cli/installsetup.go:618-627`). Nothing says the copy came in too many pieces, or to copy it from a wider window or pass it with `--coordinates`. A line is 196 bytes plus its project's ID and number (228 for a 20-character ID and a 12-digit number), so a Cloud Shell window narrower than about 57 columns gives five pieces, and every paste from it is refused the same way. Any failed join is checked as its pieces joined by spaces, so a break inside a field also gives the 9 fields words.
   - A first answer that is a proper prefix of this install's line waits, with no prompt, for up to three more lines. An operator who then pastes the whole line again has that paste taken into the join and refused, and must paste once more.
 - **Why it waited.** Wording: nothing is quoted, no other install's IDs are taken, and a line copied whole, or passed with `--coordinates`, is taken.
@@ -806,7 +806,7 @@ ADR 0024's M3b install walk of 2026-12-21, at 4edf229 ([the runbook](runbooks/ad
 ### B152. The app's parser does not join a setup line a terminal broke
 - **What.** Since 9d45b75 (J3) `farcast install`'s prompt joins a setup line that Cloud Shell's copy broke into up to four lines. The app's port of the pasted lines' parser, `SetupLines` (`farsight/client/apple/FarSightKit/Sources/FarSightCore/Setup/SetupLines.swift`), does not: each piece alone is refused, and so are the pieces given together, whose line end inside is a byte its `split` refuses. In the walk and in the re-walk Cloud Shell's copy broke the line in two, inside a field.
 - **Why it waited.** The app takes no pasted line yet; the macOS install wizard, next by the operator's decision of 2026-12-19, will. J3 left the Swift parser unchanged.
-- **Fix.** With the wizard, the same join in `SetupLines`: pieces that begin with the tag, joined while their text without white space is a proper prefix of this install's line, up to four, then the rebuilt line checked; and `cli/m3b14walk_line_test.go`'s cases ported to `SetupLinesTests`, as M3b.12 ported the parser's.
+- **Fix.** With the wizard, the same join in `SetupLines`: pieces that begin with the tag, joined while their text without white space is a proper prefix of this install's line, up to four, then the rebuilt line checked; and `cli/m3b14walk_line_test.go`'s cases ported to `SetupLinesTests`, as M3b.12 ported the parser's. *(2026-12-24, the wizard's W3: the join's cases are now data too, `cli/testdata/coordinates/joined.json`, copied to the app's vectors. They are the rule of an answer that comes whole, on stdin or as the flag's value, which joins any number of pieces.)*
 
 ### B153. Code comments still mark as inferred what the walk answered
 - **What.** A search of the Go and Swift sources for comments that leave something to a walk ("until a walk", "walk settles", `[inf]`, `[unverified]`) found these, which the walk or the re-walk of 2026-12-21 answered against Google; no Swift comment is among them:
@@ -1073,3 +1073,20 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** The blocks name the policy behind a refusal by its `constraints/` name. An organization's own constraint begins `customConstraints/`, and is reported as a refusal whose message names no policy.
 - **Why it waited.** It predates W2b, and the refusal itself is reported.
 - **Fix.** Add the second beginning to `refused()`, with a row in the fake's messages. The blocks' bytes change, so do it with B217.
+
+## From the install wizard's W3 (build and review, 2026-12-24)
+
+### B221. Ctrl-C does not leave a prompt
+- **What.** The router turns an interrupt into a cancelled context, and a prompt's read watches none. At `install`'s line prompt two Ctrl-C and a SIGTERM leave the run waiting; Ctrl-D ends it, and the entry is kept. `farsight/cli/README.md` says that Ctrl-C interrupts an install. Since W3 the prompt sends an operator whose line came in too many pieces to `--coordinates`, for which they must leave it.
+- **Why it waited.** It predates W3, holds for every prompt of `farcast`, and loses nothing. The read of a line on stdin, which W3 added, does end.
+- **Fix.** End a prompt's read when the context is done, as `checkCoordinates` does, in `prompter` itself. Try it at a real terminal, whose driver keeps what was typed for the next program.
+
+### B222. At the prompt, the end of a line in five pieces or more can be taken for the project's number
+- **What.** After four pieces the prompt refuses the line as still not whole, and reads the next line as a new answer. On the certificate route a last piece of digits alone is then a bare project number, taken and saved, and the verification runs against that number for up to 10 minutes and fails. About one such paste in fifty.
+- **Why it waited.** It predates W3. Nothing is made, the refusal before it says what to do, and the line given again puts the right number in its place.
+- **Fix.** After the bound, read what the paste still holds without asking, as far as this install's line goes, and only then ask again; or take no bare number until a line of another shape was read.
+
+### B223. Words and test gaps of the line on stdin and `--verify-only`
+- **What.** In words: a run of `--coordinates -` with neither `--yes` nor `--verify-only` is refused with "pass --yes" alone, though `--verify-only` or the line at a terminal is what keeps the cost question; and a verification that fails under `--verify-only` names `--coordinates <line>` as the way on, though `--verify-only` alone tries again. In tests, each for behaviour that is right today: the codes of a bare number under `--verify-only`; that a stopped hand-off and a verified fallback-3 entry read no stdin before the consent rule; the bound on the read itself, and the kind and exact words of a failed read; a fourth piece that breaks the line at the prompt; what a resume says on stderr while it verifies; `--verify-only` on the uploaded-key route; a broken line in the flag on fallback 3 before it is verified; the rounding of the settle times and their places in the human form.
+- **Why it waited.** Wording and missing tests for right behaviour.
+- **Fix.** The two texts, and a row for each.

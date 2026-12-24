@@ -22,7 +22,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// The vectors of install's four documents and of its error kinds
+// The vectors of install's documents and of its error kinds
 // (2026-12-23), which the FarSight app decodes. Each is made by running the
 // command, but for the setup's, whose certificates are fixed and so rendered
 // as the command renders them (TestInstallSetupVector). Nothing in them
@@ -34,6 +34,7 @@ import (
 var installVectorFiles = []string{
 	"check_offer", "check_ok", "check_new_project", "check_warned", "check_refused", // TestInstallCheckVectors
 	"setup", "setup_new_project", // TestInstallSetupVector
+	"verified", "verified_before", // TestInstallVerifiedVectors, installverify_test.go
 	"result", "result_priced_elsewhere", // TestInstallResultVectors
 	"abandon", "abandon_never_shown", "abandon_raced", // TestInstallAbandonVectors
 	"error_line_refused", "error_setup_mismatch", "error_name_taken", // TestInstallErrorVectors
@@ -463,7 +464,7 @@ func m3b14cPasteAt(fed *kubetest.Federation, e m3b14cEntry, number string) {
 // that wrote it, in that order, and an error envelope is not one of them:
 // what a reader tells them apart by.
 func TestInstallVectorsBeginAlike(t *testing.T) {
-	kinds := map[string]string{"check": installCheckKind, "setup": installSetupKind, "result": installResultKind, "abandon": installAbandonKind}
+	kinds := map[string]string{"check": installCheckKind, "setup": installSetupKind, "verified": installVerifiedKind, "result": installResultKind, "abandon": installAbandonKind}
 	for _, name := range installVectorFiles {
 		raw, err := os.ReadFile(filepath.Join("testdata", "install", name+".json"))
 		if err != nil {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -505,6 +506,16 @@ type setupWant struct {
 	line       setupblock.SetupLine
 	number     string
 	bareNumber bool
+	// noBare is why a bare number is not taken, errBareNumberNeedsLine where
+	// it is nil.
+	noBare error
+}
+
+// lineOnly is w with no bare number taken, at any state: --verify-only's
+// (docs/design/install-wizard-design.md §5.5).
+func (w setupWant) lineOnly() setupWant {
+	w.bareNumber, w.noBare = false, errBareNumberVerifyOnly
+	return w
 }
 
 // wantOfPending is p's setupWant: the project, the pool and both providers
@@ -546,6 +557,14 @@ func wantOfRecord(meta *config.InstanceMetadata, id *config.Identity) setupWant 
 var (
 	errBareNumberNeedsLine = errors.New("a project number alone is taken on the console route; this setup's block prints a line once it completed, so paste that line")
 	errNumberNotVerified   = errors.New("the answer gives another project number than the one this setup was verified with; paste the line this setup's block printed")
+	// errBareNumberVerifyOnly is --verify-only's: it never takes the number
+	// alone, which would verify a setup nobody saw complete.
+	errBareNumberVerifyOnly = errors.New("--verify-only takes the line this setup's block printed, not a project number alone, which --coordinates takes without --verify-only")
+	// errAnswerTooLong is stdin's answer past maxStdinAnswer.
+	errAnswerTooLong = errors.New("stdin holds far more than a setup line; give it the line alone")
+	// errLineManyPieces is a line the terminal broke into more pieces than
+	// the prompt joins (B151).
+	errLineManyPieces = errors.New("the line is still not whole after four lines of it; copy it from a wider window, or give the whole copy to --coordinates")
 )
 
 // lineRefusedError is a refusal of the operator's line, or of the number
@@ -565,18 +584,21 @@ func (e *lineRefusedError) LineRefusal() output.LineRefusal { return e.refusal }
 // lineRefused is err, the refusal an operator reads, as line_refused for
 // cause: checkAnswer's. A bare number where a whole line is needed is a
 // line without its fields; a number that is not the verified one, or not
-// the project's own, is another value than the one expected. Any other
-// cause is no refusal of the line but of the values it was to be held to,
-// farcast's own (setupblock's ErrInput), so err is returned as it is: a
-// second paste would not answer it.
+// the project's own, is another value than the one expected; more on stdin
+// than a line could be is not one line. Any other cause is no refusal of the
+// line but of the values it was to be held to, farcast's own (setupblock's
+// ErrInput), so err is returned as it is: a second paste would not answer
+// it.
 func lineRefused(err, cause error) error {
 	field, reason := "", ""
 	var le *setupblock.LineError
 	switch {
 	case errors.As(cause, &le):
 		field, reason = le.Field, le.Reason
-	case errors.Is(cause, errBareNumberNeedsLine):
+	case errors.Is(cause, errBareNumberNeedsLine), errors.Is(cause, errBareNumberVerifyOnly):
 		field, reason = setupblock.FieldFields, setupblock.ReasonCount
+	case errors.Is(cause, errAnswerTooLong):
+		field, reason = setupblock.FieldLine, setupblock.ReasonShape
 	case errors.Is(cause, errNumberNotVerified):
 		field, reason = setupblock.FieldNumber, setupblock.ReasonMismatch
 	default:
@@ -589,6 +611,76 @@ func lineRefused(err, cause error) error {
 // checkAnswer's.
 func answerRefused(name string, cause error) error {
 	return lineRefused(fmt.Errorf(msgAnswerRefused, name, cause), cause)
+}
+
+// stdinAnswer is the --coordinates that reads its answer from stdin, so the
+// line never sits in an argv.
+const stdinAnswer = "-"
+
+// maxStdinAnswer is the most of stdin that is read for an answer: a setup
+// line is under 300 bytes, and a copy of one broken into pieces and
+// indented is far under this.
+const maxStdinAnswer = 4 << 10
+
+// checkCoordinates is --coordinates' answer held to w (checkWholeAnswer):
+// the flag's own value, or all of stdin, read here and not before, so a run
+// refused earlier reads nothing. A run stopped while it reads takes no
+// answer, whatever stdin held by then. A refusal is answerRefused's. Nothing
+// returned quotes the answer.
+func (c *installCommand) checkCoordinates(ctx context.Context, env *Env, w setupWant) (number string, err error) {
+	answer := c.coordinates
+	if c.readsStdin() {
+		read, err := readUnlessStopped(ctx, io.LimitReader(env.In, maxStdinAnswer+1))
+		if ctx.Err() != nil {
+			return "", fmt.Errorf(msgStdinStopped, c.name, ctx.Err())
+		}
+		if err != nil {
+			return "", fmt.Errorf(msgStdinUnread, c.name)
+		}
+		if len(read) > maxStdinAnswer {
+			return "", answerRefused(c.name, errAnswerTooLong)
+		}
+		answer = string(read)
+	}
+	if number, err = checkWholeAnswer(answer, w); err != nil {
+		return "", answerRefused(c.name, err)
+	}
+	return number, nil
+}
+
+// readUnlessStopped is io.ReadAll of in, given up when ctx is done, as an
+// interrupt makes it: a pipe whose writer never closes it would otherwise
+// keep the run waiting. The read goes on in its goroutine, and its answer is
+// dropped.
+func readUnlessStopped(ctx context.Context, in io.Reader) ([]byte, error) {
+	type answer struct {
+		raw []byte
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		raw, err := io.ReadAll(in)
+		got <- answer{raw: raw, err: err}
+	}()
+	select {
+	case r := <-got:
+		return r.raw, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// checkWholeAnswer is checkAnswer of an answer that arrived whole, the
+// flag's or all of stdin: one it refuses that begins with the setup line's
+// tag is joined as the prompt joins its pieces, with no bound on how many,
+// since none is waited for. A line and anything else, before it or after, is
+// refused.
+func checkWholeAnswer(answer string, w setupWant) (number string, err error) {
+	number, err = checkAnswer(answer, w)
+	if b := brokenLineOf(w); err != nil && b.starts(answer) {
+		number, err = b.whole(answer, w)
+	}
+	return number, err
 }
 
 // regionShaped reports whether region has the shape of a region's name:
@@ -608,6 +700,9 @@ func checkAnswer(answer string, w setupWant) (number string, err error) {
 	a := strings.TrimSpace(answer)
 	if config.CheckProjectNumber(a) == nil {
 		if !w.bareNumber {
+			if w.noBare != nil {
+				return "", w.noBare
+			}
 			return "", errBareNumberNeedsLine
 		}
 		number = a
@@ -755,12 +850,14 @@ func (b brokenLine) line(number string) string {
 // the text of the lines read is a proper prefix of a line the install takes,
 // up to maxLinePieces lines in all. Once it is a whole one, the canonical
 // line is checked as an answer is (checkAnswer), so its number is returned
-// or refused as a pasted line's would be. Once a line read makes it neither,
-// or at the bound, the lines read are checked as one, each without its
-// surrounding white space and joined by single spaces, and checkAnswer
-// refuses them in its own words: their text is no whole line, and so no line
-// checkAnswer takes. No line after that one is read. closed is the input
-// closing before either.
+// or refused as a pasted line's would be. At the bound a text that is still
+// a proper prefix is errLineManyPieces: the rest of the line is what the
+// prompt reads next, and refuses, unless a piece of it is digits alone, which
+// is a bare project number (B222). Once a line read makes it neither, the
+// lines read are checked as one, each without its surrounding white space
+// and joined by single spaces, and checkAnswer refuses them in its own words:
+// their text is no whole line, and so no line checkAnswer takes. No line
+// after that one is read. closed is the input closing before either.
 func (b brokenLine) join(prompt *prompter, first string, w setupWant) (number string, closed bool, err error) {
 	pieces := []string{first}
 	for {
@@ -769,7 +866,9 @@ func (b brokenLine) join(prompt *prompter, first string, w setupWant) (number st
 		case state == lineWhole:
 			number, err = checkAnswer(b.line(n), w)
 			return number, false, err
-		case state == lineBroken || len(pieces) == maxLinePieces:
+		case state == linePrefix && len(pieces) == maxLinePieces:
+			return "", false, errLineManyPieces
+		case state == lineBroken:
 			var read []string
 			for _, p := range pieces {
 				if p = strings.TrimSpace(p); p != "" {
@@ -785,6 +884,22 @@ func (b brokenLine) join(prompt *prompter, first string, w setupWant) (number st
 		}
 		pieces = append(pieces, next)
 	}
+}
+
+// whole is answer, a text starts holds and checkAnswer refused, as one setup
+// line a terminal broke anywhere: its text after the tag, every white space
+// removed, must be exactly a line the install takes, which is then rebuilt
+// and checked as join does. Any other is refused in checkAnswer's words for
+// its words joined by single spaces. A break only adds white space, so a line
+// of this install's has more words than fields, or is whole once its words are
+// joined: one of as many words or fewer is not joined, since that could move a
+// digit from one field to the next and make another project's line this one's.
+func (b brokenLine) whole(answer string, w setupWant) (number string, err error) {
+	words := strings.Fields(answer)
+	if state, n := b.match(b.text([]string{answer})); state == lineWhole && len(words) > len(b.fields) {
+		return checkAnswer(b.line(n), w)
+	}
+	return checkAnswer(strings.Join(words, " "), w)
 }
 
 // pendingStoreWords is a pending store's refusal in fixed words, for

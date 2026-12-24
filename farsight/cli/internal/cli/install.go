@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,11 +96,14 @@ type installCommand struct {
 	// install's again (H4).
 	setupOnly bool
 	// coordinates is the line the setup's block printed, or the bare
-	// project number on the console route; coordinatesGiven says the flag
-	// was given at all, so --coordinates '' is an answer that is refused,
-	// not a fresh install.
+	// project number on the console route, or stdinAnswer, which reads
+	// either from stdin; coordinatesGiven says the flag was given at all, so
+	// --coordinates '' is an answer that is refused, not a fresh install.
 	coordinates      string
 	coordinatesGiven bool
+	// verifyOnly verifies a pending install's setup and stops:
+	// installverify.go.
+	verifyOnly bool
 	// abandon removes a pending install, printing its setup's teardown.
 	abandon bool
 	// googleMadeKey is fallback 3's key file, a key Google made for the
@@ -159,7 +163,16 @@ Modes:
                          same setup again, and makes nothing.
   --coordinates <line>   Resume a pending install with the line its block
                          printed, quoted as one argument, or on the console
-                         route the bare project number.
+                         route the bare project number. A line that a narrow
+                         window broke into pieces is joined. With - for <line>
+                         it is read from a pipe or a file on stdin, and never
+                         sits in the process list; nothing can be asked then,
+                         so it goes with --verify-only or --yes.
+  --verify-only          With --coordinates, take the line, verify the setup
+                         and stop: nothing is created, and there is no cost
+                         question. Alone, verify it from the line that came
+                         back before; one verified before is only said to be.
+                         It takes the block's line, not a bare project number.
   --abandon              Remove a pending install: print the block that
                          tears down what its setup made, but never a
                          project, then erase this machine's keys for it and
@@ -183,7 +196,8 @@ Flags:
 
 A resume keeps the values its install began with: --new-project, and
 --project, --region, --provider and --cost-limit whatever their value, are
-refused with --coordinates, --abandon and a second --setup-only.
+refused with --coordinates, --verify-only, --abandon and a second
+--setup-only.
 
 The keys are made in pending/<name>/identity under the config directory and
 move to instances/<name>/identity with the record. They are kept private by
@@ -223,10 +237,11 @@ func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.check, "check", false, "say what an install can be given and what is wrong with the inputs beside it; makes and sends nothing")
 	fs.BoolVar(&c.setupOnly, "setup-only", false, "show the setup to paste, and stop")
 	c.coordinates, c.coordinatesGiven = "", false
-	fs.Func("coordinates", "the line the setup's block printed, or on the console route the project number: resume a pending install", func(v string) error {
+	fs.Func("coordinates", "the line the setup's block printed, or on the console route the project number, or - to read it from stdin: resume a pending install", func(v string) error {
 		c.coordinates, c.coordinatesGiven = v, true
 		return nil
 	})
+	fs.BoolVar(&c.verifyOnly, "verify-only", false, "verify a pending install's setup, with --coordinates or once its line came back, and stop; creates nothing")
 	fs.BoolVar(&c.abandon, "abandon", false, "remove a pending install, printing the block that tears down its setup")
 	c.googleMadeKey, c.googleMadeKeyGiven = "", false
 	fs.Func("google-made-key", "fallback 3: the writer account's key file, a key Google made; asked at a terminal, never under --yes", func(v string) error {
@@ -261,6 +276,9 @@ func (c *installCommand) hasCostLimit() bool { return c.given.costLimit || c.cos
 
 // hasCoordinates reports whether --coordinates was given.
 func (c *installCommand) hasCoordinates() bool { return c.coordinatesGiven || c.coordinates != "" }
+
+// readsStdin reports whether --coordinates reads its answer from stdin.
+func (c *installCommand) readsStdin() bool { return c.coordinates == stdinAnswer }
 
 // hasKey reports whether --google-made-key was given.
 func (c *installCommand) hasKey() bool { return c.googleMadeKeyGiven || c.googleMadeKey != "" }
@@ -324,6 +342,14 @@ const (
 	msgLineRefused    = "Refused: %v. Paste the line the block printed, or the project number (1 to 20 digits)."
 	msgLineRefusedKey = "Refused: %v. Paste the line the block printed."
 	msgAnswerRefused  = "instance %q's --coordinates is refused: %v; nothing was sent"
+	msgStdinTerminal  = "--coordinates - reads the line from a pipe or a file on stdin, and stdin is neither here: " +
+		"pipe the line to it, or give it as --coordinates '<the line>'"
+	msgStdinUnread  = "instance %q's --coordinates could not be read from stdin; nothing was sent"
+	msgStdinStopped = "instance %q's --coordinates was not taken: the run was stopped while it read stdin; nothing was sent: %w"
+	// msgPendingChanged is an entry another farcast went on with, removed or
+	// began again while this run waited, for its line or for Google.
+	msgPendingChanged = "instance %q's pending install changed on this machine while this run waited, so this run saved nothing and created nothing: " +
+		"'farcast instances' shows what is there now"
 
 	errPendingDraw = "instance %q's pending install's drawn IDs are refused; nothing was sent: 'farcast install --name %s --abandon' removes it"
 	msgNeverShown  = "instance %q's pending install holds no whole keys, so its setup was never shown; nothing was sent: " +
@@ -393,7 +419,9 @@ const (
 // flagConflicts is §3.1's step 0b: --abandon goes only with --name and
 // --yes; --coordinates goes with neither --setup-only nor --abandon;
 // --setup-only with neither --yes nor --google-made-key; --check, which
-// makes nothing, with no mode, no key and no consent; and --new-project not
+// makes nothing, with no mode, no key and no consent; --verify-only, which
+// creates nothing, with no mode but --coordinates, no key (fallback 3 has no
+// certificate to verify) and no consent; and --new-project not
 // with --project, whose place it takes, nor with --google-made-key, whose
 // setup makes no project, nor with the two modes that never begin an install.
 func (c *installCommand) flagConflicts() error {
@@ -412,6 +440,12 @@ func (c *installCommand) flagConflicts() error {
 		{c.check && c.abandon, "check", "abandon"},
 		{c.check && c.hasKey(), "check", "google-made-key"},
 		{c.check && c.assumeYes, "check", "yes"},
+		{c.verifyOnly && c.check, "verify-only", "check"},
+		{c.verifyOnly && c.setupOnly, "verify-only", "setup-only"},
+		{c.verifyOnly && c.abandon, "verify-only", "abandon"},
+		{c.verifyOnly && c.hasKey(), "verify-only", "google-made-key"},
+		{c.verifyOnly && c.assumeYes, "verify-only", "yes"},
+		{c.verifyOnly && c.newProject, "verify-only", "new-project"},
 		{c.newProject && c.hasProject(), "new-project", "project"},
 		{c.newProject && c.hasKey(), "new-project", "google-made-key"},
 		{c.newProject && c.hasCoordinates(), "new-project", "coordinates"},
@@ -447,10 +481,13 @@ func (c *installCommand) keptValues(mode string) error {
 }
 
 // resumeMode is the flag a run that keeps a pending install's values was
-// given: --coordinates or --abandon.
+// given: --abandon, --verify-only or --coordinates.
 func (c *installCommand) resumeMode() string {
-	if c.abandon {
+	switch {
+	case c.abandon:
 		return "abandon"
+	case c.verifyOnly:
+		return "verify-only"
 	}
 	return "coordinates"
 }
@@ -469,6 +506,11 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 	if c.check {
 		return c.runCheck(env)
 	}
+	// A line on stdin is a pipe's or a file's: at a terminal it would be
+	// waited for with no word, and nothing could be asked there after it.
+	if c.readsStdin() && isTerminal(env.In) {
+		return usagef("%s", msgStdinTerminal)
+	}
 	// 0c: fallback 3 is chosen at a terminal alone (Q24).
 	interactive := isInteractive(env)
 	if c.hasKey() {
@@ -480,12 +522,12 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 		}
 	}
 	// 0d: no silent pending install (C2).
-	if !c.abandon && !c.setupOnly && !c.hasCoordinates() && !interactive {
+	if !c.abandon && !c.setupOnly && !c.verifyOnly && !c.hasCoordinates() && !interactive {
 		return usagef("%s", msgInstallNeedsTerminal)
 	}
-	// 0e: a resume and an abandon keep the pending install's values (C5); a
-	// re-show is known only once the name's state is read.
-	if c.abandon || c.hasCoordinates() {
+	// 0e: a resume, a verification and an abandon keep the pending install's
+	// values (C5); a re-show is known only once the name's state is read.
+	if c.abandon || c.verifyOnly || c.hasCoordinates() {
 		if err := c.keptValues(c.resumeMode()); err != nil {
 			return err
 		}
@@ -636,7 +678,8 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 	name := c.name
 	switch st.state() {
 	case stateHandOffUnfinished:
-		if c.hasCoordinates() {
+		// Past its verification: --verify-only has nothing left to do.
+		if c.hasCoordinates() && !c.verifyOnly {
 			return c.resumeHandOff(ctx, env, interactive, prompt)
 		}
 		return withKind(kindInstallState, fmt.Errorf(msgInstallHandOffUnfinished, name, name))
@@ -650,6 +693,8 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 		return withKind(kindNameTaken, fmt.Errorf(msgInstallPendingDeviceAdd, name, name))
 	case statePending:
 		switch {
+		case c.verifyOnly:
+			return c.verifySetup(ctx, env, st.p)
 		case c.hasCoordinates():
 			return c.resume(ctx, env, interactive, prompt, st.p)
 		case c.setupOnly:
@@ -660,7 +705,7 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 		}
 		return withKind(kindInstallPending, fmt.Errorf(msgInstallPending, name, name, name, name))
 	}
-	if c.hasCoordinates() {
+	if c.verifyOnly || c.hasCoordinates() {
 		return withKind(kindNotFound, fmt.Errorf(msgNoPendingInstall, name, name))
 	}
 	route := config.RouteCertificate
@@ -808,6 +853,9 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err != nil {
 		return err
 	}
+	if err := stillPending(dir, p); err != nil {
+		return err
+	}
 	p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
 	if err := dir.SavePending(name, p); err != nil {
 		return pendingNotSaved(name, "its line came back", err)
@@ -855,6 +903,31 @@ func pendingNotSaved(name, what string, err error) error {
 	return fmt.Errorf(msgPendingNotSaved, name, what, localWords(err), name, name)
 }
 
+// stillPending is msgPendingChanged where p's entry on this machine is no
+// longer the one this run read or last saved: looked at after each wait,
+// for a line or for Google, and before the entry is saved. Without it a run
+// that waited would put its old copy over an entry another farcast had since
+// verified, whose enrolment is closed, or over a new install's of the same
+// name, whose IDs this machine alone holds. It is a look, not a lock (B79).
+func stillPending(dir config.Dir, p *config.Pending) error {
+	now, err := dir.LoadPending(p.Name)
+	if err != nil || !sameEntry(now, p) {
+		return withKind(kindInstallState, fmt.Errorf(msgPendingChanged, p.Name))
+	}
+	return nil
+}
+
+// sameEntry reports whether a and b are one pending entry in one state:
+// every field alike, the creation time by its instant.
+func sameEntry(a, b *config.Pending) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return false
+	}
+	x := *a
+	x.CreatedAt = b.CreatedAt
+	return reflect.DeepEqual(x, *b)
+}
+
 // askLine is F10: the prompt, on stderr, until an answer checkAnswer takes
 // (C8), or the input closes (msgLineNotGiven). A refusal says why in fixed
 // words and never quotes the answer.
@@ -868,9 +941,10 @@ func pendingNotSaved(name, what string, err error) error {
 // prefix of a line this install takes, up to maxLinePieces lines in all
 // (brokenLine.join): wantOfPending's values as the line renders them, and
 // any digits for the number. A whole such line is rebuilt with single spaces
-// and checked as an answer is. A line that makes the text neither, or the
-// bound, ends the join with checkAnswer's refusal of the lines read, and the
-// prompt asks again; no line after it is read. The input closing mid-join is
+// and checked as an answer is. A line that makes the text neither ends the
+// join with checkAnswer's refusal of the lines read, and the bound ends it
+// with errLineManyPieces; the prompt then asks again, and no line after it is
+// read. The input closing mid-join is
 // msgLineNotGiven. A bare number is checked as before, and --coordinates
 // never comes here.
 func askLine(env *Env, prompt *prompter, p *config.Pending) (string, error) {
@@ -921,10 +995,14 @@ func verifyPending(ctx context.Context, env *Env, interactive bool, p *config.Pe
 	return v, nil
 }
 
-// markVerified is F13 and F14: verified recorded first, then each role's
-// enrolment window closed, then msgVerified at a terminal or with -v. A
-// resume that finds verified closes the windows again.
+// markVerified is F13 and F14: verified recorded first, if the entry is
+// still this run's (stillPending), then each role's enrolment window closed,
+// then msgVerified at a terminal or with -v. A resume that finds verified
+// closes the windows again.
 func markVerified(env *Env, interactive bool, p *config.Pending, store *devicekey.Store, v enrolmentVerified) error {
+	if err := stillPending(env.ConfigDir, p); err != nil {
+		return err
+	}
 	p.State = config.PendingVerified
 	if err := env.ConfigDir.SavePending(p.Name, p); err != nil {
 		return pendingNotSaved(p.Name, "it was verified", err)
@@ -1301,39 +1379,16 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		return usagef("%s", msgProvisionNeedsYes)
 	}
 	// R3.
-	number, err := checkAnswer(c.coordinates, wantOfPending(p))
+	number, err := c.checkCoordinates(ctx, env, wantOfPending(p))
 	if err != nil {
-		return answerRefused(name, err)
+		return err
 	}
 	var reader kube.Credential
 	var store *devicekey.Store
 	if p.State != config.PendingVerified {
-		// R4: a whole store at keys_made goes on as setup_shown.
-		if p.State == config.PendingKeysMade {
-			if _, err := wholeRoles(dir, name); err != nil {
-				return err
-			}
-		}
-		// R5.
-		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
-		if err := dir.SavePending(name, p); err != nil {
-			return pendingNotSaved(name, "its line came back", err)
-		}
-		if store, err = openStoreOf(dir, name); err != nil {
-			return err
-		}
-		ids, err := openPendingEnrolment(store, p, time.Now())
-		if errors.Is(err, devicekey.ErrNotEnrolling) {
-			return withKind(kindInstallState, fmt.Errorf(msgEnrolmentClosed, name, name))
-		}
-		if err != nil {
-			return fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
-		}
-		v, err := verifyPending(ctx, env, interactive, p, ids)
-		if err != nil {
-			return err
-		}
-		if err := markVerified(env, interactive, p, store, v); err != nil {
+		// R4, R5.
+		var v enrolmentVerified
+		if store, v, err = verifyAnswered(ctx, env, interactive, interactive, p, number); err != nil {
 			return err
 		}
 		reader = v.reader
@@ -1351,6 +1406,47 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 	}
 	// R7.
 	return c.finishCertificate(ctx, env, interactive, prompt, p, store, reader, true)
+}
+
+// verifyAnswered is §3.3's R4 and R5, from an entry that is not verified
+// yet and the number its answer gave: at keys_made a whole store goes on as
+// setup_shown; the number saved first, so a run that ends here is verified
+// again from it; then the enrolling keys opened, the setup verified at
+// Google, and verified recorded. says is whether msgVerifying is said, and
+// done whether msgVerified is, each also with -v.
+func verifyAnswered(ctx context.Context, env *Env, says, done bool, p *config.Pending, number string) (*devicekey.Store, enrolmentVerified, error) {
+	dir, name := env.ConfigDir, p.Name
+	if p.State == config.PendingKeysMade {
+		if _, err := wholeRoles(dir, name); err != nil {
+			return nil, enrolmentVerified{}, err
+		}
+	}
+	if err := stillPending(dir, p); err != nil {
+		return nil, enrolmentVerified{}, err
+	}
+	p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
+	if err := dir.SavePending(name, p); err != nil {
+		return nil, enrolmentVerified{}, pendingNotSaved(name, "its line came back", err)
+	}
+	store, err := openStoreOf(dir, name)
+	if err != nil {
+		return nil, enrolmentVerified{}, err
+	}
+	ids, err := openPendingEnrolment(store, p, time.Now())
+	if errors.Is(err, devicekey.ErrNotEnrolling) {
+		return nil, enrolmentVerified{}, withKind(kindInstallState, fmt.Errorf(msgEnrolmentClosed, name, name))
+	}
+	if err != nil {
+		return nil, enrolmentVerified{}, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
+	}
+	v, err := verifyPending(ctx, env, says, p, ids)
+	if err != nil {
+		return nil, enrolmentVerified{}, err
+	}
+	if err := markVerified(env, done, p, store, v); err != nil {
+		return nil, enrolmentVerified{}, err
+	}
+	return store, v, nil
 }
 
 // openStoreOf is name's pending store, opened by a stat (openPendingStore),
@@ -1444,8 +1540,8 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 	if !interactive && !c.assumeYes {
 		return usagef("%s", msgProvisionNeedsYes)
 	}
-	if _, err := checkAnswer(c.coordinates, wantOfRecord(meta, meta.Identity)); err != nil {
-		return answerRefused(name, err)
+	if _, err := c.checkCoordinates(ctx, env, wantOfRecord(meta, meta.Identity)); err != nil {
+		return err
 	}
 	// H4.
 	if err := dir.ResumeAdoption(name); err != nil {
@@ -1489,9 +1585,12 @@ func (c *installCommand) resumeGoogleMadeKey(ctx context.Context, env *Env, inte
 		if !c.hasKey() {
 			return usagef(msgGoogleMadeKeyFlagNeeded, name)
 		}
-		number, err := checkAnswer(c.coordinates, wantOfPending(p))
+		number, err := c.checkCoordinates(ctx, env, wantOfPending(p))
 		if err != nil {
-			return answerRefused(name, err)
+			return err
+		}
+		if err := stillPending(dir, p); err != nil {
+			return err
 		}
 		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
 		if err := dir.SavePending(name, p); err != nil {
@@ -1505,8 +1604,8 @@ func (c *installCommand) resumeGoogleMadeKey(ctx context.Context, env *Env, inte
 	if !interactive && !c.assumeYes {
 		return usagef("%s", msgProvisionNeedsYes)
 	}
-	if _, err := checkAnswer(c.coordinates, wantOfPending(p)); err != nil {
-		return answerRefused(name, err)
+	if _, err := c.checkCoordinates(ctx, env, wantOfPending(p)); err != nil {
+		return err
 	}
 	warnFloor(env.Err, p.CostLimit.Amount)
 	return c.handOffGoogleMadeKey(ctx, env, interactive, prompt, p)
@@ -1559,6 +1658,9 @@ func (c *installCommand) googleMadeKeyFromLine(ctx context.Context, env *Env, in
 		return fmt.Errorf(msgWriterNotValidated, name, err, name, name)
 	}
 	// G8.
+	if err := stillPending(dir, p); err != nil {
+		return err
+	}
 	if err := stageGoogleMadeKey(dir, name, p.Provider, key); err != nil {
 		return pendingNotSaved(name, "it was verified", err)
 	}
@@ -1754,17 +1856,18 @@ type installResult struct {
 	Pricing *pricingBasis `json:"pricing,omitempty"`
 }
 
-// installSchema is the schema of install's four JSON documents: the check,
-// the setup, the result and the abandon's. It is 2 because they carried no
-// schema until 2026-12-23, which a reader takes for 1.
+// installSchema is the schema of install's JSON documents: the check, the
+// setup, the verification, the result and the abandon's. It is 2 because
+// they carried no schema until 2026-12-23, which a reader takes for 1.
 const installSchema = 2
 
 // The kinds of install's documents, by which a reader tells them apart.
 const (
-	installCheckKind   = "install_check"
-	installSetupKind   = "install_setup"
-	installResultKind  = "install_result"
-	installAbandonKind = "install_abandon"
+	installCheckKind    = "install_check"
+	installSetupKind    = "install_setup"
+	installVerifiedKind = "install_verified"
+	installResultKind   = "install_result"
+	installAbandonKind  = "install_abandon"
 )
 
 // installDocument is what each of install's documents begins with: its

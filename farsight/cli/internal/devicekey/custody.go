@@ -449,9 +449,11 @@ func (s *Store) OpenForWrite(c Consent, rnd io.Reader, now time.Time) (Identity,
 // writer's keys open only after a consent (OpenForWrite), and enrolling the
 // writer again is a new AddRole, which refuses a writer already there.
 //
-// Only a resumed `install --coordinates` (cli's openPendingEnrolment, since
-// ADR 0024 M3b.14; a fresh install verifies with the identities Enrol
-// returned) and `device add`, from M3b.16, may call it.
+// Only a resumed `install --coordinates` and `install --verify-only`, with
+// or without a line (both through cli's openPendingEnrolment, the first
+// since ADR 0024 M3b.14, the second since 2026-12-24; a fresh install
+// verifies with the identities Enrol returned), and `device add`, from
+// M3b.16, may call it.
 // TestCustodyCallSitesAreReviewed watches each site, keyed by its role: a
 // site whose role the scan cannot read as devicekey.Reader is the writer's.
 // OpenForEnrolment(Reader) never opens a file under writer/ or reader.next/;
