@@ -790,11 +790,24 @@
   }
 
   .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
     margin-inline-end: auto;
     color: var(--text);
     font-weight: 600;
     letter-spacing: -0.01em;
     text-decoration: none;
+  }
+
+  /* The logo, before the name: a star that stands on a long ray, with a second,
+     shorter line under it. The name says it all to a screen reader. */
+  .brand::before {
+    content: "";
+    flex: none;
+    width: 1.875rem;
+    height: 1.875rem;
+    background: url("logo.svg") center / contain no-repeat;
   }
 
   /* The menu. Every title opens the pages behind it, on a sheet of the same

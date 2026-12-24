@@ -57,6 +57,7 @@ var (
 	href    = regexp.MustCompile(`href="([^"]*)"`)
 	ids     = regexp.MustCompile(` id="([^"]+)"`)
 	heading = regexp.MustCompile(`<h([1-6])[ >]`)
+	picture = regexp.MustCompile(`url\("([^"]*)"\)`)
 )
 
 // The one address outside the site that a page may lead to.
@@ -85,6 +86,26 @@ func TestLinks(t *testing.T) {
 			if !places[to] && !strings.HasPrefix(to, "https://farcast.one/") && to != sourceCode && !strings.HasPrefix(to, "mailto:") {
 				t.Errorf("%s links to %s, which is not there", p.path, m[1])
 			}
+		}
+	}
+}
+
+// The pictures the theme and the pages name are files of the site.
+func TestPicturesAreThere(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join(root, "site", "theme", "golden-hour.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"favicon.svg"}
+	for _, m := range picture.FindAllStringSubmatch(string(css), -1) {
+		want = append(want, "theme/"+m[1])
+	}
+	if !strings.Contains(strings.Join(want, " "), "theme/logo.svg") {
+		t.Error("the theme does not show the logo")
+	}
+	for _, name := range want {
+		if _, err := os.Stat(filepath.Join(root, "site", filepath.FromSlash(name))); err != nil {
+			t.Error(err)
 		}
 	}
 }

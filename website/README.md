@@ -13,7 +13,9 @@ The first thing most people will read about FarCast. It says in plain words what
 | [`site/`](site) | The finished site, written by the program. Any web server can serve this folder as it is |
 | [`site/theme/golden-hour.css`](site/theme/golden-hour.css) | The whole theme, in one file |
 | `site/theme/golden-hour-4k.avif`, `golden-hour.avif`, `.jpg` | The sky behind every page: 3840 × 2560 for a large or high-resolution screen, 2560 × 1707 for the rest, and a JPEG for browsers without AVIF |
+| [`site/theme/logo.svg`](site/theme/logo.svg), [`site/favicon.svg`](site/favicon.svg) | The logo before the name, and the icon in the browser's tab |
 | `art/golden-hour-master.heic` | The same picture at 3840 × 2560 and high quality, to make others from. It is not part of the site |
+| [`art/logo.svg`](art/logo.svg) | The logo for large sizes. It is not part of the site either |
 | [`docs/sitemap.md`](docs/sitemap.md) | What each page answers, says and rests on. Written by the program |
 | [`docs/launch.md`](docs/launch.md) | What must be true before the site goes live |
 
@@ -97,6 +99,18 @@ Keep a card to a title and two or three lines. If a section needs two kinds of b
 The picture is the app's wallpaper, `default.heic` in the same folder as `Palette.swift`, enlarged from 1536 × 1024 on 2026-12-23. macOS's own super resolution model (`VTSuperResolutionScaler`) enlarged it four times from a slightly cleaner JPEG of the same picture; it was then reduced to 3840 × 2560, with its broad colours held to the original's. That sharpens what is there and redraws nothing.
 
 On the same day SeedVR2 (3B, an open model under Apache 2.0, run on the Mac with mflux 0.25.0, seed 42) redrew the finer detail from the same JPEG. The picture here takes its drawing for the towers, the icons and the lines, about half of it in the clouds and less near the sun, and keeps the original's colours everywhere. The operator chose this version over one that was only sharpened. The app still uses the smaller original.
+
+### The logo
+
+A star that stands on a long ray, with a second, shorter line under it, in the gold of the theme. The operator chose it on 2026-12-24. There are three cuts of the one drawing, because a shape that is fine when large is too thin when small:
+
+| Cut | For |
+|---|---|
+| `art/logo.svg` | Large sizes, with the slimmest lines |
+| `site/theme/logo.svg` | The bar and the foot, 30 pixels high. Its ends are a little thicker |
+| `site/favicon.svg` | The browser's tab, on a dark tile. Both lines lie on whole pixels at 16 and at 32 |
+
+Keep the ray long: with a shorter one the logo looks like an aeroplane from above. The theme draws it before the name (`.brand::before`), so no page has to name it.
 
 ## Rules for the words
 

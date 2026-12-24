@@ -19,6 +19,8 @@ Check it again from the top on the day. A page that promises something this list
 
 Two sentences there need the operator's yes, because they speak for them: *Written by AI, decided by people* on How we test it, and the closing line about the novels on Words and names.
 
+Nobody has checked yet whether the logo and the name are free to use as trade marks. That comes before the App Stores.
+
 ## Records that still say something else
 
 - **The licence.** The repository has no `LICENSE` file, and it is already public. Until the MIT text is there, nobody has the rights these pages promise.
@@ -55,7 +57,7 @@ Two sentences there need the operator's yes, because they speak for them: *Writt
 All of them come from price lists for one US region. None was compared with a bill. The estimates are in [`pricing.go`](../../technocore/pricing/pricing.go), ADR 0026 and AllThing's README.
 
 - $77 for an empty FarCast, $4 for a small app, $5 for the first open app and $1 for each further one, $7 for AI that is ready and $8 for a short session a day.
-- 240,000 first visits for $10, counted on 23 December 2026 with the home page, its style and the large picture, about 412 KB. Count again when the home page changes.
+- 240,000 first visits for $10, counted on 24 December 2026 with the home page, its style, the logo and the large picture, about 415 KB. Count again when the home page changes.
 - One real bill before launch would let the site drop its weakest sentence, "not yet checked against a real bill".
 
 ## Not said on purpose
