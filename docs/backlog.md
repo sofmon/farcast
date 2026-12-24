@@ -1080,3 +1080,57 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** In words: a run of `--coordinates -` with neither `--yes` nor `--verify-only` is refused with "pass --yes" alone, though `--verify-only` or the line at a terminal is what keeps the cost question; and a verification that fails under `--verify-only` names `--coordinates <line>` as the way on, though `--verify-only` alone tries again. In tests, each for behaviour that is right today: the codes of a bare number under `--verify-only`; that a stopped hand-off and a verified fallback-3 entry read no stdin before the consent rule; the bound on the read itself, and the kind and exact words of a failed read; a fourth piece that breaks the line at the prompt; what a resume says on stderr while it verifies; `--verify-only` on the uploaded-key route; a broken line in the flag on fallback 3 before it is verified; the rounding of the settle times and their places in the human form.
 - **Why it waited.** Wording and missing tests for right behaviour.
 - **Fix.** The two texts, and a row for each.
+
+## From the site's program, steps 1 and 2 (2026-12-24)
+
+The program behind farcast.one and its discussion board, [`sdk/go/examples/site`](../sdk/go/examples/site/README.md), built offline. None of these could be settled offline, or belonged to the step.
+
+### B250. The SDK cuts an application's own prefix out of the secrets' prefix
+- **What.** `farcast.StoragePrefix()` reads `FARCAST_SECRETS_PREFIX` and takes its last segment off. The platform knows the prefix exactly and does not state it by itself.
+- **Why it waited.** The two cannot differ today: `datasphere.AppSecretsPrefix` is the scope's prefix and the reserved segment. Stating the prefix needs a line in Planck's template, which another track was changing that night.
+- **Fix.** Planck renders a variable of its own for the scope's prefix. The SDK reads that first and cuts only where it is missing. A test in the root module pins that the two agree.
+
+### B251. The owner's helper needs Go on the operator's machine
+- **What.** `sdk/go/examples/site/helper` is started with `go run`. A Mac that has only the `farcast` app cannot read what waits on its board.
+- **Why it waited.** The design puts the same list into the map, once the map can open an application's page. Until then the helper is how a board is read, and the dev Mac has Go.
+- **Fix.** The list in the map (the design's section 4). If the site opens before that, a built helper beside `farcast`.
+
+### B252. The helper has never run against `farcast`
+- **What.** Its four commands, `storage cp -r --skip-existing` in both directions, `storage rm` and `storage rm -r`, were written from the command line's README and code, and tested with a stand-in. Not known: how farcast's questions read in the middle of the helper's own; whether a download needs `--yes` where no reader may read the bucket; how long thousands of small objects take. The helper reads back from storage what it sent and what it deleted, so one reading of what waits is some eight downloads, two uploads and one delete, each a start of `farcast`.
+- **Why it waited.** It needs an instance with storage.
+- **Fix.** In the walk that has storage and the board: run each of the helper's commands once, write down what farcast asked, and mend the flow.
+
+### B253. A form that is open across an update must be sent twice
+- **What.** The number in a form is signed with a key that one copy of the program draws when it starts. After an update, or while two copies run, a form comes back to its writer with their text in it, to be sent again. If a new writer's form reaches the other copy a second time, that copy does not know it was taken.
+- **Why it waited.** Nothing is lost, and a writer with a mark has one place a day whichever copy answers. An update is rare and short.
+- **Fix.** Decide whether the copies share the key, as an object in storage that is written once, and what the form does then while storage is locked.
+
+### B254. Every form lists the whole board
+- **What.** A form makes the program list everything under `board/`, unless it can be refused before: a username and password that are nobody's, or somebody new from an address that sent too many. At 10,000 posts that is some 25,000 names [inf]. The public door's one form a second bounds how often. A form waits at most eight seconds for its turn and is turned away after that.
+- **Why it waited.** A form must be decided by what storage says at that moment. How long such a listing takes was not measured on a FarCast.
+- **Fix.** Measure it in the walk. If it is slow, list `board/waiting/` and the one writer's names, and take what is shown from memory while the last look is young.
+
+### B255. Whether a browser saves a password from read-only fields is not known
+- **What.** The page that shows a new writer their username and password has both fields read-only, so that nobody changes them before saving. The browser in the Claude app sent that form. Whether Safari on an iPhone, Safari and Chrome on a Mac, and Firefox offer to save from such fields was not tried.
+- **Why it waited.** It needs real devices: the design's walk.
+- **Fix.** Try each. Where one does not offer, drop `readonly`, and make sure that a changed field cannot lose the password: the page shows both as text too.
+
+### B256. The board's design is behind what was built
+- **What.** [`docs/design/discussion-board-design.md`](design/discussion-board-design.md) says that nothing is built. It names 16 KiB for a form and one value of `Farcast-Too-Many`, where ADR 0026 has 64 KiB and two. It does not have the places where the program departs from it: the helper's home, the form's address, taking a post back by its day, who counts as known, how new people are counted, what the board deletes by itself and when.
+- **Why it waited.** The departures are in the example's README. The design holds the operator's decisions and was not rewritten at night.
+- **Fix.** Bring sections 4, 5, 7 and 9 up to date, with the operator's answers of 2026-12-24 on the SDK's call, the note's `title:` line and the shape of a mark.
+
+### B257. A name that only looks like the owner's passes
+- **What.** The form refuses the owner's name, "FarCast", however it is spaced or written large and small. A name with a letter of another script that looks the same, such as a Cyrillic "а", passes. The mark beside it is not the owner's.
+- **Why it waited.** The standard library cannot fold look-alikes, and the SDK's module takes no dependency. Every post is read before it is shown, so the owner sees such a name first.
+- **Fix.** Show the owner's own posts differently from everybody's, with a word beside the name, or refuse a name that mixes scripts.
+
+### B258. Two gaps of a few minutes around a post that goes
+- **What.** The copy of the program that takes a post back stops showing it at once. Another copy, which runs for a moment at every update, goes on showing what it read until its next look, at most five minutes later. The same holds for a post that its owner removes with the helper. And the program runs a post out after 30 days unread: if its owner lets that very post through in those minutes, the helper finds it gone and leaves it out, and the writer is not told.
+- **Why it waited.** The first is the price of looking at storage only when somebody visits, which the design chose for its cost, and two copies run only while one replaces the other. The second needs a post that is exactly 31 days old during a reading. Nothing becomes public by either.
+- **Fix.** If the first matters: a look at `board/gone/` alone, every minute while somebody reads. For the second: the helper says which posts run out within a day, and shows them first.
+
+### B259. The time a form takes can tell a blocked password from one that is nobody's
+- **What.** A mark whose password is blocked costs the program two reads of storage, any other one. Both answers read the same, and somebody who measures many forms might still tell them apart [inf]. What they would learn is that a writer blocked a password.
+- **Why it waited.** Nothing can be done with that knowledge, and the difference was not measured.
+- **Fix.** Read the same number of notes in both cases.

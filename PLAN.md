@@ -167,6 +167,8 @@ Wire the `farcast.Storage()` interface to DataSphere.
 
 **Unblocked by [ADR 0008](docs/adr/0008-in-cluster-key-delivery.md) (accepted 2026-08-28):** an in-cluster keyholder that holds only *derived per-scope* material, in memory, pushed by the operator over the FatLine tunnel — sealed by default after any restart. The master KEK and the unrotatable name key never enter the cluster. The ADR proves that autonomous recovery is impossible under the invariant, states the availability cost plainly rather than engineering around it, and fixes the one irreversible piece now: the SDK's `ErrStorageSealed` contract, which every application ever written inherits. 3.2 ships the keyholder with two replicas and a PodDisruptionBudget, so the common restarts — a single OOM, one node's auto-repair, a rollout — do not seal storage at all.
 
+**Added on 2026-12-24: `farcast.StoragePrefix()`.** An application writes its keys in full, and until then had to work out for itself where its own part of storage begins. The call returns it, `app/<namespace>/<name>/`. It reads what the platform already states about the application's secrets (`FARCAST_SECRETS_PREFIX`), which lie directly inside that part, and refuses a statement of any other shape. So no instance changes for it, and `StorageAPI` keeps its four methods. Tested offline. Its first user is the site of farcast.one, [`sdk/go/examples/site`](sdk/go/examples/site/README.md), which keeps a discussion board there: built offline the same day, and not yet run on a FarCast.
+
 ### 3.3 FarSight CLI — storage commands
 Operator tools for managing storage.
 

@@ -90,6 +90,13 @@ Full reasoning: [ADR 0023](docs/adr/0023-one-download-farcast.md).
 **Domain strategy:**
 - `sofmon.com` — the company hub. Developer docs, SDK references, marketplace, source code. FarCast lives at `sofmon.com/farcast`, not at the root. Leave room for other Sofmon projects. **Not published yet:** the README links the company root, `www.sofmon.com`, because the `/farcast` subpath does not exist — that is a not-yet, not a change of strategy, and the link moves to the subpath when it is live.
 - `farcast.one` — the first living FarCast instance. Not a marketing page — it's an actual FarCast instance running on itself. Proof that the OS works. **Pending:** no instance is deployed there yet, and the README marks its link pending rather than presenting it as live.
+  - **Its site is one application, and FarCast's sample application** ([design](docs/design/discussion-board-design.md), proposed 2026-12-24 with the operator's answers of that day). One Go program, [`sdk/go/examples/site`](sdk/go/examples/site/README.md), serves the finished pages of `website/site` and keeps a discussion board below the application's own part of storage. It uses the standard library and the SDK, and nothing else. `website/one/` holds its `farcast` file and its Containerfile.
+  - **Built offline on 2026-12-24: reading the board, and writing on it** (the design's steps 1 and 2). Tested against a pretended storage, and tried in one browser over a folder on the dev Mac. Its image was never built. Nothing of it has run on a FarCast. The owner's helper has not run against a real `farcast`. The form has not met the public door it is written for (ADR 0026's kind `form`, which is not built), and no phone has been asked to save a password from it. The copy that anybody can run (step 3) is not begun.
+  - **What holds in it:**
+    - nobody sees a post before the site's owner has read it, on their own machine, with the helper beside the program, which carries through `farcast storage cp` and `rm`. So there is no administrator login on the internet;
+    - a locked or unreachable storage never reads as an empty board;
+    - the site makes a writer's password and storage keeps its fingerprint. No cookie, no account, no script and no email address;
+    - the log gets numbers and conditions, never a name, a text, a mark or the name of an object.
 
 **Go module paths** use `github.com/sofmon/farcast/...` to reflect the company ownership.
 
