@@ -42,7 +42,7 @@ Written by `+"`go run ./website/build`"+` from the pages themselves. Do not edit
 	for _, f := range bar {
 		fmt.Fprintf(&b, "| **%s** | %s | %s | %s |\n", f.name, byPath[f.first].title, names(f.pages), names(f.also))
 	}
-	b.WriteString("\nThe foot of every page lists all of them.\n")
+	fmt.Fprintf(&b, "\nThe foot of every page lists all of them.\n\n**%s**, `%s`, is not one of the %d. The program that will serve the site writes it, from what people post. It answers: *%s*\n", board.title, board.path, len(all), board.question)
 	for _, s := range all {
 		fmt.Fprintf(&b, "\n## %s `%s`\n\n**%s**\n", s.title, s.path, s.question)
 		var sections []string

@@ -2,9 +2,11 @@
 //
 // It reads the pages in website/pages, puts the bar, the foot and the HTML <head>
 // they share around each, and writes plain HTML into website/site. That folder is
-// the whole site: any web server can serve it, and nothing in it runs.
+// the whole site but its board: any web server can serve it, and nothing in it
+// runs. The board comes from the program that will serve farcast.one. It is to cut
+// website/frame.html in two and send each page of the board between the halves.
 //
-//	go run ./website/build          write the site and docs/sitemap.md
+//	go run ./website/build          write the site, frame.html and docs/sitemap.md
 //	go run ./website/build -ready   the same, and fail while a blank is left
 //
 // A page's source is HTML with a few short tags of its own, listed in
@@ -86,6 +88,7 @@ func build(root string) (map[string]string, []string, error) {
 		}
 		out[filepath.Join("site", p.path, "index.html")] = shell(s, body)
 	}
+	out["frame.html"] = shell(board, "")
 	out[filepath.Join("docs", "sitemap.md")] = sitemap(all)
 	return out, blanks, nil
 }
@@ -344,7 +347,12 @@ func shell(s source, body string) string {
 `
 }
 
+// here marks the link to the page a reader is on. The board's address stands
+// for all its pages, so there the link is marked as the part they are in.
 func here(p, at string) string {
+	if p == at && p == board.path {
+		return ` aria-current="true"`
+	}
 	if p == at {
 		return ` aria-current="page"`
 	}

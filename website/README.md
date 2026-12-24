@@ -10,7 +10,8 @@ The first thing most people will read about FarCast. It says in plain words what
 |---|---|
 | [`pages/`](pages) | The words: one file for each page |
 | [`build/`](build) | A small Go program that puts the bar, the foot and the HTML `<head>` around each page. [`site.go`](build/site.go) holds the list of pages, the bar and the foot |
-| [`site/`](site) | The finished site, written by the program. Any web server can serve this folder as it is |
+| [`site/`](site) | The finished site, written by the program. Any web server can serve this folder as it is, all but the board |
+| [`frame.html`](frame.html) | What every page shares, with an empty middle, written by the program too. It is made for the program that will serve farcast.one, for the pages of the board. It is not a page, so it lies outside `site/` |
 | [`site/theme/golden-hour.css`](site/theme/golden-hour.css) | The whole theme, in one file |
 | `site/theme/golden-hour-4k.avif`, `golden-hour.avif`, `.jpg` | The sky behind every page: 3840 × 2560 for a large or high-resolution screen, 2560 × 1707 for the rest, and a JPEG for browsers without AVIF |
 | [`site/theme/logo.svg`](site/theme/logo.svg), [`site/favicon.svg`](site/favicon.svg) | The logo before the name, and the icon in the browser's tab |
@@ -35,7 +36,7 @@ To look at it:
 python3 -m http.server 8791 --bind 127.0.0.1 --directory website/site
 ```
 
-Then open `http://127.0.0.1:8791/`. Before publishing, `go run ./website/build -ready` must succeed: it fails while a page still has a blank.
+Then open `http://127.0.0.1:8791/`. *Conversations*, in the menu and in the foot, leads nowhere there: the pages at `/board/` will come from the program that serves farcast.one. Before publishing, `go run ./website/build -ready` must succeed: it fails while a page still has a blank.
 
 ### Writing a page
 
@@ -55,6 +56,11 @@ A file in `pages/` begins with two lines, `desc:` for search engines and `rests:
 | `<blank>` | Something only the operator can fill in |
 
 A new page needs its file, a line in `site.go`, and a place in the bar and in the foot. The tests say so if one is missing.
+
+The board has its line there too, `board`, and no file. The program that will serve farcast.one writes its pages, and gets its place in `sdk/go/examples/site`. What surrounds them it cuts out of a finished page, at the title, the description, the address and `<main id="main">`, so a change to one of those is a change for that program as well. A test here holds the marks in place. There are two pages to cut:
+
+- `frame.html` marks *Conversations* in the menu. It is for the addresses under `/board/`, and for nothing else.
+- The first page of the site marks nothing. It is for a page that belongs to no part of the site, such as *No such page*.
 
 ## The theme
 
@@ -140,5 +146,5 @@ Some things the site must not say, because they are not true:
 
 ## Rules for the pages
 
-- **No script, and nothing loaded from anywhere else.** No trackers, no forms, no web fonts, no style inside a page. A FarCast serves a site so that it can load from its own address only.
+- **No script, and nothing loaded from anywhere else.** No trackers, no forms but the board's own, no web fonts, no style inside a page. A FarCast serves a site so that it can load from its own address only.
 - **Clouds are named, never shown by their logos.**

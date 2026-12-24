@@ -57,8 +57,18 @@ var pages = []page{
 	{"/today/how-we-test/", "How we test it", "Why should I believe any of this?"},
 }
 
+// The board is the one part of the site that is not written here. The program
+// that will serve the site writes its pages from what people post, and sends
+// each inside a copy of frame.html. It puts its own title, description and
+// address in place of these, so nobody reads desc. Whoever changes the title
+// changes boardTitle in that program's words.go too.
+var board = source{
+	page: page{"/board/", "Conversations", "What do others say, and where can I write?"},
+	desc: "What people say about FarCast: ideas, questions and doubts. Read along, or write something yourself.",
+}
+
 var byPath = func() map[string]page {
-	m := map[string]page{}
+	m := map[string]page{board.path: board.page}
 	for _, p := range pages {
 		m[p.path] = p
 	}
@@ -84,7 +94,7 @@ func (f family) holds(at string) bool {
 }
 
 var bar = []family{
-	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/ideas/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
+	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/ideas/", "/board/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
 	{"Privacy", "/privacy/", []string{"/privacy/what-the-cloud-sees/", "/trouble/"}, []string{"/how-it-works/files-and-keys/", "/how-it-works/in-and-out/"}},
 	{"Cost", "/cost/", []string{"/leaving/"}, []string{"/open-source/", "/how-it-works/spending/", "/your-own/"}},
 	{"Apps and AI", "/apps/", []string{"/apps/publishing/", "/ai/", "/map/"}, []string{"/how-it-works/running-an-app/", "/how-it-works/in-and-out/"}},
@@ -92,7 +102,7 @@ var bar = []family{
 	{"Get started", "/your-own/", []string{"/today/", "/today/how-we-test/"}, []string{"/open-source/", "/what-it-is/clouds/", "/how-it-works/cloud-access/"}},
 }
 
-// The foot of every page lists every page.
+// The foot of every page lists every page, the board among them.
 var footer = []struct {
 	name  string
 	pages []string
@@ -100,7 +110,7 @@ var footer = []struct {
 	{"First questions", []string{"/what-it-is/", "/privacy/", "/cost/", "/apps/", "/how-it-works/", "/your-own/"}},
 	{"Living with it", []string{"/map/", "/ai/", "/apps/publishing/", "/what-it-is/clouds/", "/trouble/", "/leaving/"}},
 	{"In detail", []string{"/privacy/what-the-cloud-sees/", "/how-it-works/in-and-out/", "/how-it-works/files-and-keys/", "/how-it-works/spending/", "/how-it-works/running-an-app/", "/how-it-works/cloud-access/", "/how-it-works/why/"}},
-	{"About", []string{"/open-source/", "/ideas/", "/today/", "/today/how-we-test/", "/names/", "/about/"}},
+	{"About", []string{"/open-source/", "/ideas/", "/board/", "/today/", "/today/how-we-test/", "/names/", "/about/"}},
 }
 
 const footnote = `Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.`

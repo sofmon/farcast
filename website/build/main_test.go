@@ -29,7 +29,8 @@ func TestSiteIsBuilt(t *testing.T) {
 	}
 }
 
-// Every page but the first stands behind one title of the bar, and in the foot.
+// Every page but the first stands behind one title of the bar, and in the foot,
+// and so does the board, which is not written here.
 func TestEveryPageIsListedOnce(t *testing.T) {
 	behind, listed := map[string]int{}, map[string]int{}
 	for _, f := range bar {
@@ -43,13 +44,66 @@ func TestEveryPageIsListedOnce(t *testing.T) {
 			listed[p]++
 		}
 	}
-	for _, p := range pages[1:] {
+	want := append([]page{board.page}, pages[1:]...)
+	for _, p := range want {
 		if behind[p.path] != 1 || listed[p.path] != 1 {
 			t.Errorf("%s: %d times in the bar and %d in the foot, want once in each", p.path, behind[p.path], listed[p.path])
 		}
 	}
-	if len(behind) != len(pages)-1 || len(listed) != len(pages)-1 {
-		t.Errorf("the bar has %d pages and the foot %d, want %d", len(behind), len(listed), len(pages)-1)
+	if len(behind) != len(want) || len(listed) != len(want) {
+		t.Errorf("the bar has %d pages and the foot %d, want %d", len(behind), len(listed), len(want))
+	}
+}
+
+// The program that will serve the site cuts frame.html and the first page at
+// these marks, and puts pages of its own between them. Each mark is there
+// once, in this order, and the description and the address end where the
+// program looks for their end.
+func TestFrame(t *testing.T) {
+	files := built(t)
+	for _, name := range []string{"frame.html", filepath.Join("site", "index.html")} {
+		rest := files[name]
+		head, _, _ := strings.Cut(rest, "</head>")
+		for _, mark := range []string{"<title>", "</title>", `<meta name="description" content="`, `<link rel="canonical" href="https://farcast.one/`, "</head>", "<main id=\"main\">\n", "\n</main>"} {
+			in := files[name]
+			if strings.HasSuffix(mark, `title>`) { // a drawing may have a title too
+				in = head
+			}
+			if n := strings.Count(in, mark); n != 1 {
+				t.Errorf("%s has %q %d times, want once", name, mark, n)
+			}
+			_, after, ok := strings.Cut(rest, mark)
+			if !ok {
+				t.Errorf("%s: %q is missing, or stands before a mark it should follow", name, mark)
+				break
+			}
+			rest = after
+			if strings.HasPrefix(mark, "<meta") || strings.HasPrefix(mark, "<link") {
+				if value, _, ok := strings.Cut(rest, "\">\n"); !ok || strings.Contains(value, `"`) {
+					t.Errorf("%s: what follows %q does not end in a quote, a bracket and a new line", name, mark)
+				}
+			}
+		}
+	}
+	frame := files["frame.html"]
+	if !strings.Contains(frame, "<main id=\"main\">\n\n</main>") {
+		t.Error("the frame is not empty")
+	}
+	// The bar marks the board, wherever it stands there, and the title it
+	// stands behind, and no other page.
+	if strings.Contains(frame, `aria-current="page"`) {
+		t.Error("the frame marks a page as the one a reader is on, and it serves many")
+	}
+	links := strings.Count(frame, ` href="/board/" aria-current="true"`)
+	titles := len(regexp.MustCompile(`<button[^>]* aria-current="true"`).FindAllString(frame, -1))
+	if all := strings.Count(frame, "aria-current"); links < 1 || titles != 1 || all != links+titles {
+		t.Errorf("the frame has %d marks, %d on the board's links and %d on titles of the bar", all, links, titles)
+	}
+	// It lies beside the site and not in it, or it would be served as a page.
+	for _, p := range []string{"frame.html", "board"} {
+		if _, err := os.Stat(filepath.Join(root, "site", p)); err == nil {
+			t.Errorf("site/%s is there: the board's address belongs to the program", p)
+		}
 	}
 }
 
@@ -63,10 +117,11 @@ var (
 // The one address outside the site that a page may lead to.
 const sourceCode = "https://github.com/sofmon/farcast"
 
-// Every link leads to a page, a place on a page, a file of the site or the code.
+// Every link leads to a page, the board, a place on a page, a file of the site
+// or the code.
 func TestLinks(t *testing.T) {
 	files := built(t)
-	places := map[string]bool{"/favicon.svg": true, "/theme/golden-hour.css": true, "/theme/golden-hour.avif": true, "/theme/golden-hour-4k.avif": true}
+	places := map[string]bool{board.path: true, "/favicon.svg": true, "/theme/golden-hour.css": true, "/theme/golden-hour.avif": true, "/theme/golden-hour-4k.avif": true}
 	for _, p := range pages {
 		text := files[filepath.Join("site", p.path, "index.html")]
 		places[p.path] = true
@@ -128,7 +183,7 @@ func TestNothingFromElsewhere(t *testing.T) {
 // Headings go down one step at a time, and a page has one title.
 func TestHeadings(t *testing.T) {
 	for name, text := range built(t) {
-		if !strings.HasSuffix(name, ".html") {
+		if !strings.HasSuffix(name, ".html") || name == "frame.html" {
 			continue
 		}
 		text = text[strings.Index(text, `<main`):strings.Index(text, `</main>`)]
