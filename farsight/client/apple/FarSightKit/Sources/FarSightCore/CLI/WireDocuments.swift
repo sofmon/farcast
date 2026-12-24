@@ -509,12 +509,22 @@ struct WireSectionStatus: Decodable {
 // MARK: - The error envelope
 
 /// `{"error":{"message","code","kind"}}`: what every command prints on
-/// stdout in JSON mode when it fails, exit code 1.
+/// stdout in JSON mode when it fails, exit code 1. `line` is on the refusal
+/// of a pasted line alone.
 struct WireEnvelope: Decodable {
     struct Body: Decodable {
         let message: String
         let code: Int
         let kind: String?
+        let line: Line?
+    }
+
+    /// `output.LineRefusal`: what of the line was refused, in Go's codes and
+    /// never a value of it. Its `reason` is not read: farcast's message says
+    /// it, and the app's own check of a line gives the same.
+    struct Line: Decodable {
+        let line: String
+        let field: String
     }
 
     let error: Body

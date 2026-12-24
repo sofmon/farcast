@@ -117,7 +117,7 @@ func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T)
 		{"removed", m3b14fix2Gone,
 			`no instance named "atlas" on this machine; 'farcast instances' lists them`, kindNotFound, "gone"},
 		{"provisioned by another farcast", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceRunning) },
-			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindInternal, config.InstanceRunning},
+			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, config.InstanceRunning},
 		{"untouched", func(*testing.T, config.Dir) {}, "", "", config.InstanceRunning},
 	} {
 		t.Run(row.name, func(t *testing.T) {

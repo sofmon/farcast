@@ -25,14 +25,14 @@ enum InstallReplies {
         ].joined(separator: " ")
     }
 
-    static let regions = RegionCatalogue(asOf: "2026-12-22", defaultID: "north-one1", regions: [
+    static let regions = RegionCatalogue(asOf: "2026-12-23", defaultID: "north-one1", regions: [
         Region(id: "north-one1", place: "Northtown", country: "Norland", continent: .europe, latitude: 60, longitude: 10),
         Region(id: "north-two1", place: "Eastport", country: "Norland", continent: .europe, latitude: 61, longitude: 20, timeZones: ["Test/East"]),
         Region(id: "south-one1", place: "Invoice Bay", country: "Southland", continent: .middleEast, latitude: 20, longitude: 50, access: .invoicedBillingOnly),
         Region(id: "south-two1", place: "Reseller Bay", country: "Southland", continent: .middleEast, latitude: 21, longitude: 51, access: .invoicedBillingOnly),
     ])
 
-    static func offer(_ name: String = "amber-birch") -> InstallOffer {
+    static func offer(_ name: String? = "amber-birch") -> InstallOffer {
         InstallOffer(
             catalogue: regions,
             floor: InstallFloor(
@@ -410,11 +410,11 @@ struct InstallFlowTests {
         Stop("the line came back", nil, R.pending("birch", .coordinatesReceived), to: .checking, .verify(name: "birch", line: nil)),
         Stop("verified, or Not now", nil, R.pending("birch", .verified), to: .cost, .plan(.install, name: "birch")),
         Stop("verified and stale", nil, R.pending("birch", .verified, ageDays: 9), to: .cost, .plan(.install, name: "birch")),
-        Stop("no pending.yaml", nil, R.unread("birch", .notFound), to: .abandon, .plan(.abandon, name: "birch")),
+        Stop("no pending.yaml", nil, R.unread("birch", .pendingUnrecorded), to: .abandon, .plan(.abandon, name: "birch")),
         Stop("pending.yaml unreadable", nil, R.unread("birch", .recordUnreadable), to: .explain(.unreadable), nil),
         Stop("a device add", nil, R.pending("birch", .setupShown, kind: .deviceAdd), to: .explain(.deviceAdd), nil),
         Stop("a hand-off unfinished", R.instance("birch", .provisioning), R.pending("birch", .verified), to: .cost, .plan(.install, name: "birch")),
-        Stop("a hand-off that left no pending.yaml", R.instance("birch", .provisioning), R.unread("birch", .notFound), to: .cost, .plan(.install, name: "birch")),
+        Stop("a hand-off that left no pending.yaml", R.instance("birch", .provisioning), R.unread("birch", .pendingUnrecorded), to: .cost, .plan(.install, name: "birch")),
         Stop("a device add beside its instance", R.instance("birch", .running), R.pending("birch", .setupShown, kind: .deviceAdd), to: .cost, .plan(.install, name: "birch")),
         Stop("a create that failed", R.instance("birch", .error), to: .cost, .plan(.install, name: "birch")),
         Stop("a create not waited for", R.instance("birch", .provisioning), to: .cost, .plan(.install, name: "birch")),
@@ -463,6 +463,17 @@ struct InstallFlowTests {
         #expect(flow.reply(.failed(R.failure(.installState))) == .plan(.abandon, name: "birch"))
         flow.reply(.plan(R.plan(.abandon, "birch", teardown: .neverShown(reason: "never shown"))))
         #expect(flow.screen == .abandon && flow.failure?.kind == .installState && flow.canConfirm)
+    }
+
+    @Test("an entry that turned out to name no install leaves only its removal, whichever run found it so")
+    func unrecorded() {
+        for state in [PendingState.setupShown, .coordinatesReceived] {
+            var flow = InstallFlow.listing(pending: [R.pending("birch", state)])
+            _ = flow.handle(.goOn("birch"))
+            #expect(flow.reply(.failed(R.failure(.pendingUnrecorded))) == .plan(.abandon, name: "birch"), "\(state)")
+            flow.reply(.plan(R.plan(.abandon, "birch", teardown: .idsGone(reason: "gone"))))
+            #expect(flow.screen == .abandon && flow.failure?.kind == .pendingUnrecorded && flow.canConfirm, "\(state)")
+        }
     }
 
     @Test("a refused line goes back to its box, naming the field, with the setup shown again after a resume")
@@ -741,9 +752,16 @@ struct InstallFlowTests {
         #expect(flow.screen == .basics && !flow.canGoAhead)
         flow.draft.name = "cedar"
         #expect(flow.canGoAhead)
+
+        flow = .basics()
+        _ = flow.handle(.goAhead)
+        flow.reply(.checked(InstallCheck(limit: .notALimit)))
+        #expect(flow.screen == .basics && !flow.canGoAhead)
+        flow.draft.cost = .amount(10_000)
+        #expect(flow.canGoAhead)
     }
 
-    @Test("a name taken since farcast looked goes back to the form", arguments: [InstallFailure.Kind.nameTaken, .installPending])
+    @Test("a name taken since farcast looked goes back to the form", arguments: [InstallFailure.Kind.nameTaken, .installPending, .pendingUnrecorded])
     func nameTaken(_ kind: InstallFailure.Kind) {
         var flow = InstallFlow.basics()
         flow.answer(flow.handle(.goAhead))
@@ -754,6 +772,19 @@ struct InstallFlowTests {
         renamed.draft.name = "cedar"
         #expect(renamed.failure == nil, "it was the other name's")
         guard case .check = flow.handle(.goAhead) else { Issue.record("the old verdict was believed"); return }
+    }
+
+    @Test("an offer with no name leaves the name to the operator, and one typed as it is")
+    func noNameToSuggest() {
+        var flow = InstallFlow.listing()
+        _ = flow.handle(.startNew)
+        flow.reply(.offer(R.offer(nil)))
+        _ = flow.handle(.goAhead)
+        #expect(flow.draft.name.isEmpty && flow.draft.nameProblem == .empty)
+        flow.draft.name = "cedar"
+        _ = flow.handle(.anotherName)
+        flow.reply(.offer(R.offer(nil)))
+        #expect(flow.draft.name == "cedar" && flow.failure == nil)
     }
 
     @Test("another try on the form asks what went unanswered: the check, or another name")

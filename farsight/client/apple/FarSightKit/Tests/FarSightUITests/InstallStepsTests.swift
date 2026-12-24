@@ -115,6 +115,19 @@ extension InstallSeat {
         }
     }
 
+    /// farcast as the fixtures play it, but for a limit it does not take.
+    struct RefusingLimit: InstallRunner {
+        let cents: Int
+        private let inner = InstallFixtureRunner(pace: 0)
+
+        init(cents: Int) { self.cents = cents }
+
+        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+            if case .check(let inputs) = command, inputs.costLimitCents == cents { return .checked(InstallCheck(limit: .notALimit)) }
+            return await inner.run(command, progress: progress)
+        }
+    }
+
     // MARK: - What is here already
 
     @Test("every install this device holds is one line with one next step, what may bill first, and what cannot be removed is not offered to be")
@@ -851,6 +864,23 @@ extension InstallStepsTests {
         #expect(journey.step == .name && seen.says(taken))
         seen = try await hosted.press(seen.button("Another"))
         #expect(try !seen.says(taken) && seen.button("Next").isEnabled)
+        #endif
+    }
+
+    @Test(
+        "a limit farcast does not take is said on the step its check ran from, until another is chosen",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac)
+    )
+    func limitRefused() async throws {
+        #if os(macOS)
+        let flow = InstallFixtures.flow(farcastConfirmed: true, timeZone: "Europe/Amsterdam")
+        let hosted = try await InstallHosted(InstallModel(flow: flow, runner: RefusingLimit(cents: 20_000), open: { _ in }, copy: { _ in }))
+        var seen = try await hosted.skip(to: .name)
+        #expect(try !seen.says(ChoiceWords.notALimit) && seen.button("Next").isEnabled)
+        seen = try await hosted.after { hosted.journey.next() }
+        #expect(try hosted.journey.step == .name && seen.says(ChoiceWords.notALimit) && !seen.button("Next").isEnabled)
+        seen = try await hosted.edit { $0.draft.cost = .amount(40_000) }
+        #expect(try !seen.says(ChoiceWords.notALimit) && seen.button("Next").isEnabled)
         #endif
     }
 

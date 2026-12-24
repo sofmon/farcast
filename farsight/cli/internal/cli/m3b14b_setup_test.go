@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,6 +426,23 @@ func TestSetupDocumentIsTheRenderers(t *testing.T) {
 			stepFailed(t, "json.Marshal", err)
 		}
 		var back struct {
+			Schema        int         `json:"schema"`
+			Kind          string      `json:"kind"`
+			FarCast       *buildStamp `json:"farcast"`
+			Provider      string      `json:"provider"`
+			Project       string      `json:"project"`
+			ProjectOrigin string      `json:"project_origin"`
+			Region        string      `json:"region"`
+			CostLimit     *struct {
+				Cents            int64
+				Currency, Period string
+			} `json:"cost_limit"`
+			Route  string `json:"route"`
+			State  string `json:"state"`
+			Expect *struct {
+				Line       map[string]string `json:"line"`
+				BareNumber bool              `json:"bare_number"`
+			} `json:"expect"`
 			Name    string `json:"name"`
 			Anchors []struct {
 				Role, PEM string
@@ -446,17 +464,35 @@ func TestSetupDocumentIsTheRenderers(t *testing.T) {
 			back.Anchors[0].PEM != doc.Anchors[0].PEM {
 			t.Error("the JSON document is not the human one's block, guide and anchors")
 		}
+		if back.Schema != 2 || back.Kind != "install_setup" || back.FarCast == nil || *back.FarCast != currentStamp() {
+			t.Error("the JSON document does not begin with schema 2, its kind and this farcast")
+		}
+		if back.Provider != p.Provider || back.Project != p.Project || back.ProjectOrigin != "given" || back.Region != p.Region ||
+			back.CostLimit == nil || back.CostLimit.Cents != cents(p.CostLimit.Amount) || back.CostLimit.Currency != p.CostLimit.Currency ||
+			back.CostLimit.Period != p.CostLimit.Period || back.Route != "certificate" {
+			t.Error("the JSON document does not say what the install was begun with")
+		}
+		// The entry was at keys_made, and is at setup_shown once this is out.
+		if back.State != "setup_shown" {
+			t.Errorf("the JSON document's state is %q; want setup_shown", back.State)
+		}
+		if back.Expect == nil || !back.Expect.BareNumber || !maps.Equal(back.Expect.Line, map[string]string{
+			"project": p.Project, "number": "", "pool": p.Draw.Pool, "reader_provider": p.Draw.ReaderProvider, "writer_provider": p.Draw.WriterProvider,
+			"reader_account": p.Draw.ReaderAccount, "writer_account": p.Draw.WriterAccount, "node_account": p.Draw.NodeAccount}) {
+			t.Error("the JSON document does not say what the answer is held to, the number left out")
+		}
 		var keys map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &keys); err != nil {
 			stepFailed(t, "json.Unmarshal", err)
 		}
-		for _, k := range []string{"name", "anchors", "block", "sha256", "guide"} {
+		for _, k := range []string{"schema", "kind", "farcast", "name", "provider", "project", "project_origin", "region", "cost_limit",
+			"route", "state", "expect", "anchors", "block", "sha256", "guide"} {
 			if _, ok := keys[k]; !ok {
 				t.Errorf("the JSON document has no %s", k)
 			}
 		}
-		if len(keys) != 5 {
-			t.Errorf("the JSON document has %d fields; want 5", len(keys))
+		if len(keys) != 16 {
+			t.Errorf("the JSON document has %d fields; want 16", len(keys))
 		}
 	})
 	t.Run("fallback 3", func(t *testing.T) {
@@ -493,6 +529,22 @@ func TestSetupDocumentIsTheRenderers(t *testing.T) {
 		}
 		if _, ok := keys["guide"]; ok || string(keys["anchors"]) != "[]" {
 			t.Errorf("fallback 3's JSON names a guide %t, anchors %s; want no guide and no anchor", ok, keys["anchors"])
+		}
+		// Its line names no pool and no provider, and a number alone is not
+		// taken for it. Once the line came back the entry holds the number,
+		// which the document leaves to the line all the same.
+		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, testProjectNumber
+		again, err := renderSetup(p, nil)
+		if err != nil {
+			stepFailed(t, "renderSetup", err)
+		}
+		want := setupExpect{Line: setupExpectLine{Project: p.Project, ReaderAccount: p.Draw.ReaderAccount,
+			WriterAccount: p.Draw.WriterAccount, NodeAccount: p.Draw.NodeAccount}}
+		if doc.Route != config.RouteGoogleMadeKey || doc.Expect != want || again.Expect != want {
+			t.Error("fallback 3's document does not say what its line is held to, or says the number")
+		}
+		if doc.State != config.PendingSetupShown || again.State != config.PendingCoordinatesReceived {
+			t.Errorf("the documents' states are %s and %s; want the entry's once each is shown", doc.State, again.State)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {

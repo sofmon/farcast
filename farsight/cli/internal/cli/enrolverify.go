@@ -72,7 +72,10 @@ const (
 // devicekey's or the settle rule's fixed words and never a body, a token, an
 // email, an ID or a number; the settle rule's words say when the step was
 // still refused at the settle bound. It unwraps to err, so classified finds
-// kube's sentinel through it.
+// kube's sentinel through it, and a read-back that answered and does not
+// match the kind setup_mismatch, which no other step carries: what is there
+// is not this machine's, so waiting or pasting the line again changes
+// nothing.
 type enrolmentError struct {
 	role devicekey.Role
 	step string
@@ -207,7 +210,7 @@ func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, 
 			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBackRead, err: err}
 		}
 		if err := devicekey.CheckNamedProvider(answer, coords.number, coords.pool, s.provider, s.identity.AnchorDER(), s.identity.ID()); err != nil {
-			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBack, err: err}
+			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBack, err: withKind(kindSetupMismatch, err)}
 		}
 	}
 	return enrolmentVerified{reader: readerCred, tokens: tokensAt.Sub(since), readBack: clock.now().Sub(since)}, nil

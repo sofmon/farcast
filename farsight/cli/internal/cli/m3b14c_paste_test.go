@@ -533,6 +533,10 @@ func TestInstallRefusesAForeignLine(t *testing.T) {
 				if err == nil || err.Error() != want || exitCodeOf(err) != 1 {
 					t.Errorf("%s (exit %d); want %q", m3b9dSaid(err), exitCodeOf(err), want)
 				}
+				if r, ok := errors.AsType[output.LineRefused](err); !ok || kindOf(classified(err)) != kindLineRefused ||
+					r.LineRefusal() != (output.LineRefusal{Line: setupblock.LineSetup, Field: ed.field, Reason: setupblock.ReasonMismatch}) {
+					t.Errorf("its kind is %s, or it does not say which field was refused; want %s, %s", kindOf(classified(err)), kindLineRefused, ed.field)
+				}
 				if err != nil {
 					quotesNoneOf(t, "the refusal", err.Error()+out.String()+errb.String(), append(m3b14cValues(e), line))
 				}

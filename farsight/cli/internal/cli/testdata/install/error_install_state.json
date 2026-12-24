@@ -1,0 +1,1 @@
+{"error":{"message":"instance \"atlas\"'s install stopped while it handed off to its record: 'farcast install --name atlas --coordinates <line>' finishes it; nothing was made","code":1,"kind":"install_state"}}

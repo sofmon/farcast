@@ -52,7 +52,7 @@ public enum InstallResume: Sendable, Equatable {
 
     public init(_ pending: PendingInstall) {
         if let problem = pending.problem {
-            self = problem.kind == .notFound ? .removeOnly : .explain(.unreadable)
+            self = problem.kind == .pendingUnrecorded ? .removeOnly : .explain(.unreadable)
             return
         }
         switch pending.kind {

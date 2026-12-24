@@ -217,6 +217,11 @@ var (
 // maxRegion is the longest region name a line takes, in bytes [inf].
 const maxRegion = 40
 
+// IsRegionName reports whether s has the shape of a region's name, as the
+// device-coordinates line takes one: a zone's name has not. It says nothing
+// of whether the region is there. install --check warns by it.
+func IsRegionName(s string) bool { return len(s) <= maxRegion && regionShape.MatchString(s) }
+
 // The added shapes, as a refusal names them.
 const (
 	shapeNumber  = "1 to 20 digits"

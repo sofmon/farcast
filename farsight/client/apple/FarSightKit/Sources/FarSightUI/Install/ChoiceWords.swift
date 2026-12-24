@@ -20,6 +20,9 @@ enum ChoiceWords {
         }
     }
 
+    /// farcast's refusal of a limit, which the form had taken for an amount.
+    static let notALimit = "FarCast does not take that monthly limit. Go back and choose another."
+
     /// Nil while nothing is pasted: that is no mistake yet.
     static func problem(_ problem: InstallDraft.ProjectProblem) -> String? {
         switch problem {

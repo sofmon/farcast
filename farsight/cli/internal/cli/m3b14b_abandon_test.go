@@ -154,8 +154,11 @@ func m3b14bConsented(t *testing.T, dir config.Dir, c struct {
 
 // m3b14bResult is install --abandon's JSON result.
 type m3b14bResult struct {
-	Name      string `json:"name"`
-	Abandoned bool   `json:"abandoned"`
+	Schema    int         `json:"schema"`
+	Kind      string      `json:"kind"`
+	FarCast   *buildStamp `json:"farcast"`
+	Name      string      `json:"name"`
+	Abandoned bool        `json:"abandoned"`
 	Teardown  *struct {
 		Block  string `json:"block"`
 		SHA256 string `json:"sha256"`
@@ -193,7 +196,10 @@ func m3b14bPrinted(t *testing.T, mode output.Mode, out string, want *setupblock.
 	if json.Unmarshal([]byte(out), &res) != nil || json.Unmarshal([]byte(out), &keys) != nil {
 		t.Fatalf("the abandon printed no JSON result (%d bytes)", len(out))
 	}
-	fields := 2
+	fields := 5
+	if res.Schema != 2 || res.Kind != "install_abandon" || res.FarCast == nil || *res.FarCast != currentStamp() {
+		t.Error("the JSON result does not begin with schema 2, its kind and this farcast")
+	}
 	if res.Name != "atlas" || !res.Abandoned {
 		t.Error("the JSON result does not name atlas abandoned")
 	}
@@ -425,32 +431,33 @@ func TestInstallAbandonRefusals(t *testing.T) {
 		terminal string // a terminal's answer, "" for --yes
 		mode     output.Mode
 		noYes    bool
+		kind     string // "" for a usage error's, or a no's
 	}{
-		{"no entry", func(*testing.T, config.Dir) {}, fmt.Sprintf(msgAbandonNoPending, "atlas"), false, "", output.ModeHuman, false},
+		{"no entry", func(*testing.T, config.Dir) {}, fmt.Sprintf(msgAbandonNoPending, "atlas"), false, "", output.ModeHuman, false, kindNotFound},
 		{"a record", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingVerified, true)
 			m3b14bRecord(t, dir)
-		}, fmt.Sprintf(msgAbandonRecorded, "atlas", "atlas", "atlas"), false, "", output.ModeHuman, false},
+		}, fmt.Sprintf(msgAbandonRecorded, "atlas", "atlas", "atlas"), false, "", output.ModeHuman, false, kindInstallState},
 		{"a device add", func(t *testing.T, dir config.Dir) {
 			p := m3b14bPending(t, "atlas", config.RouteCertificate, config.PendingSetupShown)
 			p.Kind = config.PendingDeviceAdd
 			if err := dir.CreatePending("atlas", p); err != nil {
 				stepFailed(t, "dir.CreatePending", err)
 			}
-		}, fmt.Sprintf(msgAbandonDeviceAdd, "atlas", "atlas"), false, "", output.ModeHuman, false},
+		}, fmt.Sprintf(msgAbandonDeviceAdd, "atlas", "atlas"), false, "", output.ModeHuman, false, kindInstallState},
 		{"a pending.yaml that does not parse", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingSetupShown, true)
 			if err := os.WriteFile(filepath.Join(dir.PendingDir(), "atlas", "pending.yaml"), []byte("kind: [install\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, "instance \"atlas\"'s pending install cannot be read (pending/atlas/pending.yaml could not be parsed", false, "", output.ModeHuman, false},
+		}, "instance \"atlas\"'s pending install cannot be read (pending/atlas/pending.yaml could not be parsed", false, "", output.ModeHuman, false, kindRecordUnreadable},
 		{"a FIFO in place of pending.yaml", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingSetupShown, true)
 			p := filepath.Join(dir.PendingDir(), "atlas", "pending.yaml")
 			if err := os.Remove(p); err != nil || syscall.Mkfifo(p, 0o600) != nil {
 				t.Fatal("the FIFO could not be made")
 			}
-		}, "instance \"atlas\"'s pending install cannot be read (pending/atlas/pending.yaml is a symbolic link or not a file of its own", false, "", output.ModeHuman, false},
+		}, "instance \"atlas\"'s pending install cannot be read (pending/atlas/pending.yaml is a symbolic link or not a file of its own", false, "", output.ModeHuman, false, kindRecordUnreadable},
 		{"a link in place of identity", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingSetupShown, true)
 			idDir := filepath.Join(dir.PendingDir(), "atlas", "identity")
@@ -458,16 +465,16 @@ func TestInstallAbandonRefusals(t *testing.T) {
 			if err := os.Rename(idDir, moved); err != nil || os.Symlink(moved, idDir) != nil {
 				t.Fatal("the link could not be made")
 			}
-		}, fmt.Sprintf(msgAbandonUnsafe, "atlas", "a directory on its path is a symbolic link or not a directory"), false, "", output.ModeHuman, false},
+		}, fmt.Sprintf(msgAbandonUnsafe, "atlas", "a directory on its path is a symbolic link or not a directory"), false, "", output.ModeHuman, false, kindRecordUnreadable},
 		{"a no", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingSetupShown, true)
-		}, "", false, "n\n", output.ModeHuman, false},
+		}, "", false, "n\n", output.ModeHuman, false, ""},
 		{"no terminal and no yes", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingSetupShown, true)
-		}, msgAbandonNeedsYes, true, "", output.ModeHuman, true},
+		}, msgAbandonNeedsYes, true, "", output.ModeHuman, true, ""},
 		{"json and no yes", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteGoogleMadeKey, config.PendingVerified, true)
-		}, msgAbandonNeedsYes, true, "", output.ModeJSON, true},
+		}, msgAbandonNeedsYes, true, "", output.ModeJSON, true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := m3b14bDir(t)
@@ -499,8 +506,8 @@ func TestInstallAbandonRefusals(t *testing.T) {
 				t.Errorf("refused in other words:\n got %q\nwant %q", printable(run.err.Error()), row.words)
 			case (exitCodeOf(run.err) == 2) != row.usage:
 				t.Errorf("refused with exit %d; want usage %t", exitCodeOf(run.err), row.usage)
-			case !row.usage && kindOf(classified(run.err)) != kindInternal:
-				t.Errorf("refused with kind %s; want internal", kindOf(classified(run.err)))
+			case !row.usage && kindOf(classified(run.err)) != row.kind:
+				t.Errorf("refused with kind %s; want %s", kindOf(classified(run.err)), row.kind)
 			}
 			if run.out.String() != "" {
 				t.Error("a refused abandon printed on stdout")
@@ -966,7 +973,7 @@ func (a *m3b14bActing) Read(p []byte) (int, error) {
 // beside the entry, the entry's state changed, and the entry removed, each
 // by another farcast, are msgAbandonRaced, with nothing printed or removed.
 // A record saved between the print and the erase, and an entry gone before
-// its removal, are msgAbandonRacedAfter: an error, exit 1, kind internal,
+// its removal, are msgAbandonRacedAfter: an error, exit 1, install_state,
 // after the block on stdout.
 func TestInstallAbandonRechecksTheEntry(t *testing.T) {
 	for _, row := range []struct {
@@ -1003,6 +1010,9 @@ func TestInstallAbandonRechecksTheEntry(t *testing.T) {
 			if run.err == nil || run.err.Error() != fmt.Sprintf(msgAbandonRaced, "atlas", "atlas") {
 				t.Fatalf("an abandon raced at its question = %s; want msgAbandonRaced", printable(errString(run.err)))
 			}
+			if k := kindOf(classified(run.err)); k != kindInstallState {
+				t.Errorf("the race at the question is kind %s; want %s", k, kindInstallState)
+			}
 			if run.out.String() != "" {
 				t.Error("a raced abandon printed on stdout")
 			}
@@ -1030,8 +1040,8 @@ func TestInstallAbandonRechecksTheEntry(t *testing.T) {
 			if run.err == nil || run.err.Error() != fmt.Sprintf(msgAbandonRacedAfter, "atlas", "atlas") {
 				t.Fatalf("an abandon raced after its print = %s; want msgAbandonRacedAfter", printable(errString(run.err)))
 			}
-			if exitCodeOf(run.err) != 1 || kindOf(classified(run.err)) != kindInternal {
-				t.Errorf("the race after the print exits %d, kind %s; want 1, internal", exitCodeOf(run.err), kindOf(classified(run.err)))
+			if exitCodeOf(run.err) != 1 || kindOf(classified(run.err)) != kindInstallState {
+				t.Errorf("the race after the print exits %d, kind %s; want 1, %s", exitCodeOf(run.err), kindOf(classified(run.err)), kindInstallState)
 			}
 			want := m3b14bWant(t, e, e.ids)
 			m3b14bPrinted(t, output.ModeHuman, run.out.String(), &want, false, false, "")

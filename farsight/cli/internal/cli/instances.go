@@ -248,15 +248,31 @@ func pendingStale(created, now time.Time) bool {
 // state, config's words, when it began, to the second, and whether it is
 // stale at now. It never says the entry's project, region, cost limit,
 // drawn IDs, route or project number, and never looks under its identity/.
+// An entry with no pending.yaml is pending_unrecorded, not
+// record_unreadable: there is nothing to restore. Alone it is an install
+// that stopped as it began, which an abandon removes; beside a record it is
+// what a hand-off left, which 'install --coordinates' finishes and an
+// abandon refuses.
 func pendingEntryOf(dir config.Dir, name string, now time.Time) pendingEntry {
 	p, err := dir.LoadPending(name)
 	if err != nil {
-		return pendingEntry{Name: name, Error: &sectionProblem{Kind: kindRecordUnreadable, Message: pendingError(name, err).Error()}}
+		kind := kindRecordUnreadable
+		if pendingUnrecorded(err) {
+			kind = kindPendingUnrecorded
+		}
+		return pendingEntry{Name: name, Error: &sectionProblem{Kind: kind, Message: pendingError(name, err).Error()}}
 	}
 	return pendingEntry{
 		Name: name, Kind: string(p.Kind), State: string(p.State),
 		Since: wireTime(p.CreatedAt.UTC().Truncate(time.Second)), Stale: pendingStale(p.CreatedAt, now),
 	}
+}
+
+// pendingUnrecorded reports whether err, LoadPending's, is an entry that is
+// there with no pending.yaml in it, which an install that stopped as it
+// began leaves. An entry that is not there (ErrNoPending) is not one.
+func pendingUnrecorded(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) && !errors.Is(err, config.ErrNoPending)
 }
 
 // pendingError is why a pending entry's pending.yaml could not be read,

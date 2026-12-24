@@ -1,0 +1,1 @@
+{"error":{"message":"instance \"atlas\" has a pending entry on this machine with no pending.yaml, which an install that stopped as it began leaves; nothing was made: 'farcast install --name atlas --abandon' removes it","code":1,"kind":"pending_unrecorded"}}

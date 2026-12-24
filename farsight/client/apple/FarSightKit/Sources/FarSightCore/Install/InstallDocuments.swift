@@ -1,10 +1,11 @@
 import Foundation
 
 /// What farcast tells the install wizard, as values in the shape
-/// docs/design/install-wizard-design.md §5 proposes. farcast writes none of
-/// them yet, so nothing here decodes: each document's decoder comes with the
-/// Go vector that settles its wire form (§11, W2, W5 and W10). Until then a
-/// fixture makes them.
+/// docs/design/install-wizard-design.md §5 proposes. Four of its documents
+/// are written and decoded, by `CLIDocuments` (CLIInstallDocuments.swift):
+/// the check, the setup, the result and the abandon's. A plan's decoder
+/// comes with the Go vector that settles its wire form (§11, W5). The wizard
+/// runs farcast at W10: until then a fixture makes every one of them.
 
 /// The prices farcast's figures are modelled on: one region's, on one day.
 public struct PricingBasis: Sendable, Equatable {
@@ -24,9 +25,10 @@ public struct InstallOffer: Sendable, Equatable {
     public var floor: InstallFloor
     /// Three amounts. None is a default: the limit has none.
     public var costChoicesCents: [Int]
-    public var suggestedName: String
+    /// A name free on this Mac; nil where farcast found none.
+    public var suggestedName: String?
 
-    public init(catalogue: RegionCatalogue, floor: InstallFloor, costChoicesCents: [Int], suggestedName: String) {
+    public init(catalogue: RegionCatalogue, floor: InstallFloor, costChoicesCents: [Int], suggestedName: String?) {
         self.catalogue = catalogue
         self.floor = floor
         self.costChoicesCents = costChoicesCents
@@ -97,7 +99,8 @@ public struct InstallCheck: Sendable, Equatable {
         case free
         case reservedPrefix
         case notAName
-        /// An instance's record, a pending install or a device add holds it.
+        /// An instance's record, a pending install or a device add holds it,
+        /// or what is left of one.
         case taken
     }
 
@@ -107,8 +110,15 @@ public struct InstallCheck: Sendable, Equatable {
         case notAProject
     }
 
+    public enum LimitState: Sendable, Equatable {
+        case fine
+        /// No amount, or none above zero.
+        case notALimit
+    }
+
     public var name: NameState
     public var project: ProjectState
+    public var limit: LimitState
     /// The project already holds an instance or a pending install on this
     /// Mac. A warning.
     public var projectInUse: Bool
@@ -118,11 +128,12 @@ public struct InstallCheck: Sendable, Equatable {
     public var pricedElsewhere: Bool
 
     public init(
-        name: NameState = .free, project: ProjectState = .new, projectInUse: Bool = false,
+        name: NameState = .free, project: ProjectState = .new, limit: LimitState = .fine, projectInUse: Bool = false,
         belowFloor: Bool = false, pricedElsewhere: Bool = false
     ) {
         self.name = name
         self.project = project
+        self.limit = limit
         self.projectInUse = projectInUse
         self.belowFloor = belowFloor
         self.pricedElsewhere = pricedElsewhere
@@ -130,7 +141,7 @@ public struct InstallCheck: Sendable, Equatable {
 
     /// Nothing refused: a warning is no refusal.
     public var isAccepted: Bool {
-        name == .free && project != .notAProject
+        name == .free && project != .notAProject && limit == .fine
     }
 
     /// What the operator is told once before going on.
@@ -172,6 +183,57 @@ public struct SetupDocument: Sendable, Equatable {
         self.readerCertificate = readerCertificate
         self.writerCertificate = writerCertificate
         self.expect = expect
+    }
+}
+
+/// `install`'s own result: the instance as its record begins. What the
+/// wizard says of an instance after that comes from the listing.
+public struct ResultDocument: Sendable, Equatable {
+    public var name: String
+    public var region: String
+    /// `running`: a cluster that was made and did not answer comes back as
+    /// a `clusterUnreachable` failure, and never as a result.
+    public var status: Instance.Status
+    /// The prices farcast's figures are for, where they are not the
+    /// instance's own region's; nil where they are.
+    public var pricing: PricingBasis?
+
+    public init(name: String, region: String, status: Instance.Status, pricing: PricingBasis? = nil) {
+        self.name = name
+        self.region = region
+        self.status = status
+        self.pricing = pricing
+    }
+}
+
+/// `install --abandon`'s own result, printed before the pending install is
+/// removed from this Mac, so that its teardown is never lost: whether it all
+/// went is the listing's to say.
+public struct AbandonDocument: Sendable, Equatable {
+    public struct Block: Sendable, Equatable {
+        public var text: String
+        public var sha256: String
+
+        public init(text: String, sha256: String) {
+            self.text = text
+            self.sha256 = sha256
+        }
+    }
+
+    public var name: String
+    /// What removes the setup from the provider; nil where there is none.
+    /// farcast does not say here why there is none, so this is no
+    /// `Teardown`: the setup may never have been shown, or this Mac may no
+    /// longer have known what it was.
+    public var teardown: Block?
+    /// This Mac's keys were not whole, so the block may leave the pool and
+    /// some of its providers at the provider.
+    public var mayLeaveThePool: Bool
+
+    public init(name: String, teardown: Block?, mayLeaveThePool: Bool = false) {
+        self.name = name
+        self.teardown = teardown
+        self.mayLeaveThePool = mayLeaveThePool
     }
 }
 
@@ -323,6 +385,9 @@ public struct InstallFailure: Error, Sendable, Equatable {
         case installPending
         /// The entry is not at the state the run needs.
         case installState
+        /// What is left of a pending install names none: only its removal is
+        /// left.
+        case pendingUnrecorded
         /// The plan's facts moved between its review and its confirm.
         case planChanged
         /// farcast stopped waiting for the cluster, which may still come.
@@ -349,7 +414,7 @@ public struct InstallFailure: Error, Sendable, Equatable {
     }
 
     /// The name was taken since farcast's check of the form.
-    public var isOfTheName: Bool { kind == .nameTaken || kind == .installPending }
+    public var isOfTheName: Bool { [.nameTaken, .installPending, .pendingUnrecorded].contains(kind) }
 }
 
 /// `farcast instances`, as the wizard's first screen lists it: from this

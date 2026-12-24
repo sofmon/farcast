@@ -106,8 +106,9 @@ func (p *prompter) yesNo(label string) (bool, error) {
 	return s == "y" || s == "yes", nil
 }
 
-// positiveFloat asks for a number > 0, repeating until one is given (the
-// mandatory cost limit has no default and no "unlimited").
+// positiveFloat asks for a finite number > 0, repeating until one is given
+// (the mandatory cost limit has no default and no "unlimited", which "Inf"
+// would be).
 func (p *prompter) positiveFloat(label string) (float64, error) {
 	for {
 		fprintf(p.out, "%s: ", label)
@@ -115,7 +116,7 @@ func (p *prompter) positiveFloat(label string) (float64, error) {
 		if err != nil {
 			return 0, err
 		}
-		if v, perr := strconv.ParseFloat(strings.TrimSpace(s), 64); perr == nil && v > 0 {
+		if v, perr := strconv.ParseFloat(strings.TrimSpace(s), 64); perr == nil && v > 0 && finite(v) {
 			return v, nil
 		}
 		fprintln(p.out, "Please enter a positive number.")

@@ -255,3 +255,38 @@ func TestPrintErrorHumanPrintsNoKind(t *testing.T) {
 		t.Errorf("err = %q", errb.String())
 	}
 }
+
+type refusedLine struct{ kinded }
+
+func (*refusedLine) LineRefusal() LineRefusal {
+	return LineRefusal{Line: "setup", Field: "pool", Reason: "mismatch"}
+}
+
+// The refusal of a pasted line adds which field and why, wherever in the
+// chain it is, after the three fields; and no other error's envelope changes
+// by a byte.
+func TestPrintErrorJSONCarriesALineRefusal(t *testing.T) {
+	refused := &refusedLine{kinded{kind: "line_refused", msg: "the line is refused"}}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{refused, `{"error":{"message":"the line is refused","code":1,"kind":"line_refused",` +
+			`"line":{"line":"setup","field":"pool","reason":"mismatch"}}}` + "\n"},
+		{fmt.Errorf("wrapped: %w", refused), `{"error":{"message":"wrapped: the line is refused","code":1,"kind":"line_refused",` +
+			`"line":{"line":"setup","field":"pool","reason":"mismatch"}}}` + "\n"},
+		{&kinded{kind: "line_refused", msg: "no field to name"}, `{"error":{"message":"no field to name","code":1,"kind":"line_refused"}}` + "\n"},
+		{errors.New("plain"), `{"error":{"message":"plain","code":1,"kind":"internal"}}` + "\n"},
+	} {
+		var out bytes.Buffer
+		(&Printer{Mode: ModeJSON, Out: &out, Err: &out}).PrintError(tc.err, 1)
+		if out.String() != tc.want {
+			t.Errorf("PrintError(%v) = %s, want %s", tc.err, out.String(), tc.want)
+		}
+	}
+	var out, errb bytes.Buffer
+	(&Printer{Mode: ModeHuman, Out: &out, Err: &errb}).PrintError(refused, 1)
+	if errb.String() != "farcast: the line is refused\n" || out.Len() != 0 {
+		t.Errorf("human: %q, %q", out.String(), errb.String())
+	}
+}

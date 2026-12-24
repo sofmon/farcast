@@ -4,7 +4,7 @@
 /// takes no typed region: a region newer than the catalogue is a terminal's.
 public struct RegionCatalogue: Sendable, Equatable {
     /// The day the list was checked against the provider's pages,
-    /// "2026-12-22".
+    /// "2026-12-23".
     public var asOf: String
     /// farcast's default region, selected when the time zone gives none.
     public var defaultID: String

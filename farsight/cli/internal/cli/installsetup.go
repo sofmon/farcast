@@ -16,6 +16,7 @@ import (
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
+	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/setupblock"
 )
 
@@ -242,18 +243,78 @@ const (
 // text with its SHA-256 and as steps. On fallback 3 the guide is omitted
 // and the anchors are empty: its block prints the key's console steps after
 // its line. It goes to stdout alone (§2.10).
+//
+// Since 2026-12-23 its JSON form also says what the install was begun with,
+// the state the entry is at once the document is printed, and what the
+// answer is held to (Expect), so the FarSight app can go on with a pending
+// install from this document alone. The human form is as it was.
 type installSetup struct {
-	Name    string        `json:"name"`
-	Anchors []setupAnchor `json:"anchors"`
-	Block   string        `json:"block"`
-	SHA256  string        `json:"sha256"`
-	Guide   *setupGuide   `json:"guide,omitempty"`
-	// project and route pick the header; setupOnly adds the line that says
-	// what to run next (§3.2 F9), which a run that waits at its prompt does
-	// not print.
-	project   string
-	route     config.Route
+	installDocument
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Project  string `json:"project"`
+	// ProjectOrigin is where the project came from: always given, by the
+	// operator, until an install can have the setup's block make one.
+	ProjectOrigin string         `json:"project_origin"`
+	Region        string         `json:"region"`
+	CostLimit     costLimitEntry `json:"cost_limit"`
+	Route         config.Route   `json:"route"`
+	// State is the pending entry's once this document is out: show records
+	// setup_shown right after it is printed.
+	State   config.PendingState `json:"state"`
+	Expect  setupExpect         `json:"expect"`
+	Anchors []setupAnchor       `json:"anchors"`
+	Block   string              `json:"block"`
+	SHA256  string              `json:"sha256"`
+	Guide   *setupGuide         `json:"guide,omitempty"`
+	// setupOnly adds the line that says what to run next (§3.2 F9), which a
+	// run that waits at its prompt does not print.
 	setupOnly bool
+}
+
+// projectGiven is the setup's project_origin for a project the operator
+// named.
+const projectGiven = "given"
+
+// setupExpect is what the answer to a setup is held to (wantOfPending): the
+// line's values, and whether the project's bare number is taken in its
+// place. A reader tells a wrong paste from a right one before it hands
+// either to farcast, which holds the answer to the same values itself.
+type setupExpect struct {
+	Line       setupExpectLine `json:"line"`
+	BareNumber bool            `json:"bare_number"`
+}
+
+// setupExpectLine is the setup line's fields by setupblock's keys, "" for
+// one this setup's line does not have. Number is always "": it is what the
+// line brings back, and an entry that holds it already does not say it.
+type setupExpectLine struct {
+	Project        string `json:"project"`
+	Number         string `json:"number"`
+	Pool           string `json:"pool"`
+	ReaderProvider string `json:"reader_provider"`
+	WriterProvider string `json:"writer_provider"`
+	ReaderAccount  string `json:"reader_account"`
+	WriterAccount  string `json:"writer_account"`
+	NodeAccount    string `json:"node_account"`
+}
+
+// expectOfPending is p's setupExpect.
+func expectOfPending(p *config.Pending) setupExpect {
+	w := wantOfPending(p)
+	return setupExpect{BareNumber: w.bareNumber, Line: setupExpectLine{
+		Project: w.line.Project, Pool: w.line.Pool,
+		ReaderProvider: w.line.ReaderProvider, WriterProvider: w.line.WriterProvider,
+		ReaderAccount: w.line.ReaderAccount, WriterAccount: w.line.WriterAccount, NodeAccount: w.line.NodeAccount,
+	}}
+}
+
+// stateOnceShown is the state p is at once its setup is printed (show).
+func stateOnceShown(p *config.Pending) config.PendingState {
+	if p.State == config.PendingKeysMade {
+		return config.PendingSetupShown
+	}
+	return p.State
 }
 
 // setupAnchor is one role's anchor certificate, as PEM.
@@ -289,10 +350,10 @@ type setupGuideValue struct {
 func (s installSetup) Human(w io.Writer) error {
 	b := &strings.Builder{}
 	header := msgSetupHeader
-	if s.route != config.RouteCertificate {
+	if s.Route != config.RouteCertificate {
 		header = msgSetupHeaderKey
 	}
-	fprintf(b, header+"\n", s.Name, s.project, s.SHA256)
+	fprintf(b, header+"\n", s.Name, s.Project, s.SHA256)
 	fprintln(b)
 	b.WriteString(s.Block)
 	if s.Guide != nil {
@@ -307,7 +368,7 @@ func (s installSetup) Human(w io.Writer) error {
 	}
 	if s.setupOnly {
 		then := msgSetupThen
-		if s.route != config.RouteCertificate {
+		if s.Route != config.RouteCertificate {
 			then = msgSetupThenKey
 		}
 		fprintf(b, then+"\n", s.Name)
@@ -324,7 +385,12 @@ func (s installSetup) Human(w io.Writer) error {
 // errSetupUnrendered, which quotes none of setupblock's words. It is pure.
 func renderSetup(p *config.Pending, roles []setupRole) (installSetup, error) {
 	unrendered := fmt.Errorf(errSetupUnrendered, p.Name, p.Name)
-	doc := installSetup{Name: p.Name, Anchors: []setupAnchor{}, project: p.Project, route: p.Route}
+	doc := installSetup{
+		installDocument: installDocumentOf(installSetupKind),
+		Name:            p.Name, Provider: p.Provider, Project: p.Project, ProjectOrigin: projectGiven, Region: p.Region,
+		CostLimit: costLimitEntry{Cents: cents(p.CostLimit.Amount), Currency: p.CostLimit.Currency, Period: p.CostLimit.Period},
+		Route:     p.Route, State: stateOnceShown(p), Expect: expectOfPending(p), Anchors: []setupAnchor{},
+	}
 	inst := setupInstance(p)
 	switch p.Route {
 	case config.RouteCertificate:
@@ -441,6 +507,54 @@ var (
 	errBareNumberNeedsLine = errors.New("a project number alone is taken on the console route; this setup's block prints a line once it completed, so paste that line")
 	errNumberNotVerified   = errors.New("the answer gives another project number than the one this setup was verified with; paste the line this setup's block printed")
 )
+
+// lineRefusedError is a refusal of the operator's line, or of the number
+// alone: its text as it is, the kind line_refused, and in setupblock's own
+// words which field was refused and why, for a JSON envelope. None of the
+// three quotes the answer.
+type lineRefusedError struct {
+	err     error
+	refusal output.LineRefusal
+}
+
+func (e *lineRefusedError) Error() string                   { return e.err.Error() }
+func (e *lineRefusedError) Unwrap() error                   { return e.err }
+func (e *lineRefusedError) ErrorKind() string               { return kindLineRefused }
+func (e *lineRefusedError) LineRefusal() output.LineRefusal { return e.refusal }
+
+// lineRefused is err, the refusal an operator reads, as line_refused for
+// cause: checkAnswer's. A bare number where a whole line is needed is a
+// line without its fields; a number that is not the verified one, or not
+// the project's own, is another value than the one expected. Any other
+// cause is no refusal of the line but of the values it was to be held to,
+// farcast's own (setupblock's ErrInput), so err is returned as it is: a
+// second paste would not answer it.
+func lineRefused(err, cause error) error {
+	field, reason := "", ""
+	var le *setupblock.LineError
+	switch {
+	case errors.As(cause, &le):
+		field, reason = le.Field, le.Reason
+	case errors.Is(cause, errBareNumberNeedsLine):
+		field, reason = setupblock.FieldFields, setupblock.ReasonCount
+	case errors.Is(cause, errNumberNotVerified):
+		field, reason = setupblock.FieldNumber, setupblock.ReasonMismatch
+	default:
+		return err
+	}
+	return &lineRefusedError{err: err, refusal: output.LineRefusal{Line: setupblock.LineSetup, Field: field, Reason: reason}}
+}
+
+// answerRefused is msgAnswerRefused for --coordinates' answer, cause being
+// checkAnswer's.
+func answerRefused(name string, cause error) error {
+	return lineRefused(fmt.Errorf(msgAnswerRefused, name, cause), cause)
+}
+
+// regionShaped reports whether region has the shape of a region's name:
+// setupblock's rule, asked here because this file is the one that imports
+// it for install.
+func regionShaped(region string) bool { return setupblock.IsRegionName(region) }
 
 // checkAnswer checks answer, the human's line or bare number, against w
 // and returns the project's number it gives. Surrounding white space is

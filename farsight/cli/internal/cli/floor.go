@@ -116,6 +116,11 @@ func (f *instanceFloor) addUnmetered(name string, usd float64, why string) {
 	f.Total += usd
 }
 
+// belowFloor reports whether amount is a limit, and below what f comes to:
+// the one comparison the warning and install --check's below_floor share.
+// No limit at all is not below it: that is another refusal's to say.
+func belowFloor(amount float64, f instanceFloor) bool { return amount > 0 && amount < f.Total }
+
 // warnIfBelowFloor tells the operator when a limit cannot be met, and says by
 // how much and out of what.
 //
@@ -127,10 +132,10 @@ func (f *instanceFloor) addUnmetered(name string, usd float64, why string) {
 // low limit is deliberate: an operator who intends to tear the instance down
 // within the month.
 //
-// It reports whether the limit is below the floor, so a caller can decide
-// whether to gate on it.
+// It reports whether the limit is below the floor (belowFloor), so a caller
+// can decide whether to gate on it.
 func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what string) bool {
-	if limit.Amount <= 0 || limit.Amount >= f.Total {
+	if !belowFloor(limit.Amount, f) {
 		return false
 	}
 	fprintf(w, "\nThe cost limit is below what %s costs standing still.\n", what)

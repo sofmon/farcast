@@ -227,7 +227,7 @@ public actor InstallFixtureRunner: InstallRunner {
     private func facts(_ command: PlanCommand, _ name: String) throws(InstallFailure) -> PlanDocument {
         switch command {
         case .abandon:
-            guard let entry = pending[name], entry.listing.kind == .install || entry.listing.problem?.kind == .notFound else {
+            guard let entry = pending[name], entry.listing.kind == .install || entry.listing.problem?.kind == .pendingUnrecorded else {
                 throw InstallFailure(kind: .installState, message: "No pending install named \(name) can be removed.")
             }
             guard let setup = entry.setup else { return InstallFixtures.abandonWithoutIDs(name) }
@@ -456,7 +456,7 @@ public actor InstallFixtureRunner: InstallRunner {
             install("tidy-compass", 104, .verified, days: 3),
             install("wooden-spoon", 105, .setupShown, days: 9, stale: true),
             broken("hollow-pine", .recordUnreadable, "its pending.yaml could not be read"),
-            broken("lost-button", .notFound, "it has no pending.yaml"),
+            broken("lost-button", .pendingUnrecorded, "it has no pending.yaml"),
             Pending(listing: PendingInstall(
                 name: "second-window", kind: .deviceAdd, state: .setupShown, since: now.addingTimeInterval(-86_400 * 2), ageDays: 2
             )),

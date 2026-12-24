@@ -79,16 +79,16 @@ struct CLIReaderTests {
     @Test("a pending name is never read, and nor is a name in both lists, by readWorld or terminalCommand; nothing runs")
     func refusesPendingNames() async throws {
         // Every listed instance answers, so only the listing's rule refuses.
-        let worlds: [String: Step] = Dictionary(uniqueKeysWithValues: ["atlas", "beacon", "comet", "delta", "ember"].map {
+        let worlds: [String: Step] = Dictionary(uniqueKeysWithValues: ["atlas", "beacon", "comet", "delta", "ember", "finch"].map {
             ($0, Step.result(Fixture.exited(0, (try? Vectors.data("world/healthy.json")) ?? Data())))
         })
         let executor = try Fixture.executor(instances: "instances/pending.json", worlds: worlds)
         let reader = Fixture.reader(executor)
         let listing = try await reader.listing()
-        #expect(listing.pending.map(\.name) == ["beacon", "comet", "delta", "ember"])
+        #expect(listing.pending.map(\.name) == ["beacon", "comet", "delta", "ember", "finch"])
         #expect(listing.readableNames == ["atlas"])
         let before = executor.invocations.count
-        for name in ["beacon", "comet", "delta", "ember"] {
+        for name in ["beacon", "comet", "delta", "ember", "finch"] {
             #expect(await awaitFailure { _ = try await reader.readWorld(name) }?.kind == .notFound, "\(name)")
             #expect(await awaitFailure { _ = try await reader.terminalCommand(for: name) }?.kind == .notFound, "\(name)")
         }

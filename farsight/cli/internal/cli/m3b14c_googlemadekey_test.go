@@ -312,14 +312,15 @@ func TestGoogleMadeKeyFromThePaste(t *testing.T) {
 		name string
 		fp   func(t *testing.T) *fakeProvider
 		want func() string
+		kind string
 	}{
 		{"a wrong number", func(*testing.T) *fakeProvider { return &fakeProvider{projectNumber: 99} },
-			func() string { return fmt.Sprintf(msgNumberNotProjects, "atlas", m3b14cProject, "atlas", "atlas") }},
+			func() string { return fmt.Sprintf(msgNumberNotProjects, "atlas", m3b14cProject, "atlas", "atlas") }, kindLineRefused},
 		{"Validate refused", func(t *testing.T) *fakeProvider {
 			return &fakeProvider{projectNumber: testProjectNumberInt(t), validateErr: errors.New("permission denied")}
 		}, func() string {
 			return fmt.Errorf(msgWriterNotValidated, "atlas", errors.New("permission denied"), "atlas", "atlas").Error()
-		}},
+		}, kindInternal},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			setInteractive(t, true)
@@ -333,6 +334,13 @@ func TestGoogleMadeKeyFromThePaste(t *testing.T) {
 			err := cmd.Run(t.Context(), env, nil)
 			if err == nil || err.Error() != row.want() {
 				t.Errorf("%s; want %q", m3b9dSaid(err), row.want())
+			}
+			if k := kindOf(classified(err)); k != row.kind {
+				t.Errorf("its kind is %s; want %s", k, row.kind)
+			}
+			if r, ok := errors.AsType[output.LineRefused](err); ok != (row.kind == kindLineRefused) ||
+				ok && r.LineRefusal() != (output.LineRefusal{Line: "setup", Field: "number", Reason: "mismatch"}) {
+				t.Error("the refusal does not say that the number is what was refused, or says a line was")
 			}
 			if staged, _ := dir.PendingCredentialsExist("atlas"); staged {
 				t.Error("a key was staged")

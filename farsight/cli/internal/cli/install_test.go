@@ -550,6 +550,9 @@ func TestInstallUnreachableRecordsStatus(t *testing.T) {
 	if r.err == nil || r.err.Error() != want || strings.Contains(r.err.Error(), r.dir.Path()) {
 		t.Fatalf("err = %s, want %q", m3b9dSaid(r.err), want)
 	}
+	if k := kindOf(classified(r.err)); k != kindClusterUnreachable {
+		t.Errorf("its kind is %s; want %s", k, kindClusterUnreachable)
+	}
 	meta, _ := r.dir.LoadInstanceMetadata("sick")
 	if meta == nil || meta.Status != config.InstanceUnreachable {
 		t.Errorf("status = %v, want unreachable", meta)
@@ -796,6 +799,15 @@ func TestInstallFlagRules(t *testing.T) {
 		{name: "coordinates and provider", cmd: installCommand{name: "x", coordinates: "1", provider: "gke"}, want: keeps("provider", "coordinates")},
 		{name: "coordinates and cost-limit", cmd: installCommand{name: "x", coordinates: "1", costLimit: 10}, want: keeps("cost-limit", "coordinates")},
 		{name: "abandon and cost-limit", cmd: installCommand{name: "x", abandon: true, assumeYes: true, costLimit: 10}, want: keeps("cost-limit", "abandon")},
+		{name: "coordinates and an empty project", cmd: installCommand{name: "x", coordinates: "1", given: installGiven{project: true}},
+			want: keeps("project", "coordinates")},
+		{name: "check and setup-only", cmd: installCommand{name: "x", check: true, setupOnly: true}, want: conflict("check", "setup-only")},
+		{name: "check and coordinates", cmd: installCommand{name: "x", check: true, coordinates: "1"}, want: conflict("check", "coordinates")},
+		{name: "check and an empty coordinates", cmd: installCommand{name: "x", check: true, coordinatesGiven: true}, want: conflict("check", "coordinates")},
+		{name: "check and abandon", cmd: installCommand{name: "x", check: true, abandon: true}, want: conflict("check", "abandon")},
+		{name: "check and google-made-key", cmd: installCommand{name: "x", check: true, googleMadeKey: "k"}, interactive: true, want: conflict("check", "google-made-key")},
+		{name: "check and yes", cmd: installCommand{name: "x", check: true, assumeYes: true}, want: conflict("check", "yes")},
+		{name: "check of an unknown provider", cmd: installCommand{check: true, provider: "nowhere"}, want: fmt.Sprintf(msgUnknownProvider, "nowhere")},
 		{name: "a re-show and project", cmd: installCommand{name: "x", setupOnly: true, project: m3b14cProject},
 			pending: config.RouteCertificate, state: config.PendingSetupShown, want: keeps("project", "setup-only")},
 		{name: "an unknown provider", cmd: installCommand{name: "x", setupOnly: true, provider: "nowhere", project: m3b14cProject, costLimit: 10},
@@ -840,6 +852,28 @@ func TestInstallFlagRules(t *testing.T) {
 			}
 			sameTree(t, "a refused install", before, treeOf(t, dir.Path()))
 		})
+	}
+	// A value given is refused whatever it is, the one a flag not given would
+	// leave included, before the entry is read.
+	for _, mode := range []string{"--coordinates=1", "--abandon", "--setup-only"} {
+		for _, given := range [][]string{{"--cost-limit", "0"}, {"--project", ""}, {"--region", ""}, {"--provider", ""}} {
+			t.Run(strings.TrimSpace(mode+" "+strings.Join(given, " ")), func(t *testing.T) {
+				made := countEnrols(t)
+				dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+				if err := dir.Ensure(); err != nil {
+					stepFailed(t, "dir.Ensure", err)
+				}
+				m3b14cPending(t, dir, "x", "gke", config.RouteCertificate, config.PendingSetupShown, nil)
+				before := treeOf(t, dir.Path())
+				out, errOut, code := farcastIn(t, dir, append([]string{"install", "--name", "x", mode}, given...)...)
+				flag, _, _ := strings.Cut(strings.TrimPrefix(mode, "--"), "=")
+				want := "farcast install: " + keeps(strings.TrimPrefix(given[0], "--"), flag)
+				if code != 2 || !strings.Contains(errOut, want) || out != "" || made() != 0 {
+					t.Errorf("exit %d, stderr %q; want %q, exit 2, and nothing made", code, printable(errOut), want)
+				}
+				sameTree(t, "a refused install", before, treeOf(t, dir.Path()))
+			})
+		}
 	}
 	t.Run("credentials is an unknown flag", func(t *testing.T) {
 		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))

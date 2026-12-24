@@ -34,6 +34,27 @@ func pricedElsewhere(region string) bool {
 	return region != "" && region != pricing.Region
 }
 
+// pricingBasis is the region and the month FarCast's prices are for, as
+// install's documents carry them.
+type pricingBasis struct {
+	Region string `json:"region"`
+	AsOf   string `json:"as_of"`
+}
+
+// currentPricing is the rate card's pricingBasis.
+func currentPricing() pricingBasis {
+	return pricingBasis{Region: pricing.Region, AsOf: pricing.AsOf}
+}
+
+// pricingElsewhere is the rate card's pricingBasis for an instance whose
+// region it does not cover, and nil for one it does.
+func pricingElsewhere(region string) *pricingBasis {
+	if !pricedElsewhere(region) {
+		return nil
+	}
+	return ptr(currentPricing())
+}
+
 // writeRegionCaveat says that every cost figure for this instance is modelled
 // on another region's prices.
 func writeRegionCaveat(w io.Writer, region string) {

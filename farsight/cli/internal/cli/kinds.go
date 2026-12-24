@@ -42,6 +42,12 @@ const (
 	kindDocumentUnreadable = "document_unreadable"
 	kindRolloutStalled     = "rollout_stalled"
 	kindPlanChanged        = "plan_changed"
+	kindLineRefused        = "line_refused"
+	kindSetupMismatch      = "setup_mismatch"
+	kindNameTaken          = "name_taken"
+	kindInstallPending     = "install_pending"
+	kindInstallState       = "install_state"
+	kindPendingUnrecorded  = "pending_unrecorded"
 	kindTimeout            = "timeout"
 	kindInternal           = output.KindInternal
 )
@@ -54,6 +60,10 @@ var errorKinds = []string{
 	kindCredentialMissing, kindCredentialRefused, kindCredentialExpired, kindUnsafeEnvironment, kindEndpointRefused,
 	kindClusterUnreachable, kindUnauthorized, kindForbidden, kindClusterRejected,
 	kindDocumentUnreadable, kindRolloutStalled, kindPlanChanged,
+	// install's own (2026-12-23), so the FarSight app tells a line to paste
+	// again from a setup that can never verify, and a taken name from an
+	// install to go on with, without reading prose.
+	kindLineRefused, kindSetupMismatch, kindNameTaken, kindInstallPending, kindInstallState, kindPendingUnrecorded,
 	kindTimeout, kindInternal,
 }
 

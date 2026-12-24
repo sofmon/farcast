@@ -75,6 +75,9 @@ struct NameChoices: View {
                     }
                 }
             }
+            // farcast's check runs on the way out of this step, so what it
+            // says of the limit is said here too.
+            if journey.flow.currentCheck?.limit == .notALimit { InstallNotice(.problem, ChoiceWords.notALimit) }
         }
     }
 

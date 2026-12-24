@@ -101,9 +101,10 @@ func TestInstancesVectors(t *testing.T) {
 		checkVector(t, "instances", "unreadable", got)
 	})
 	// ADR 0024 M3b.12, V1: one instance, then the pending installs and
-	// device adds, a fresh one, a stale one, a device add and one whose
-	// pending.yaml does not parse, by name. No pending entry's project or
-	// drawn ID is carried.
+	// device adds, a fresh one, a stale one, a device add, one whose
+	// pending.yaml does not parse and one with no pending.yaml, by name, the
+	// last two of different kinds. No pending entry's project or drawn ID is
+	// carried.
 	t.Run("pending", func(t *testing.T) {
 		dir := instancesPendingVectorDir(t)
 		got := runInstancesJSON(t, dir)

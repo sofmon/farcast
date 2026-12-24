@@ -24,6 +24,7 @@ public enum ProblemText {
             switch kind {
             case .recordUnreadable: "the record on this Mac is unreadable"
             case .notFound: "no record of it on this Mac"
+            case .pendingUnrecorded: "an install on this Mac left no record of itself"
             default: "the record on this Mac could not be drawn whole"
             }
         case .unknown:
@@ -39,7 +40,7 @@ public enum ProblemText {
     /// Why, in a few words; nil where `what` already says it.
     public static func why(_ section: SectionProblem.Section, _ kind: SectionProblem.Kind) -> String? {
         switch (section, kind) {
-        case (.read, .timeout), (.record, .recordUnreadable), (.record, .notFound), (.record, .internal):
+        case (.read, .timeout), (.record, .recordUnreadable), (.record, .notFound), (.record, .internal), (.record, .pendingUnrecorded):
             nil
         case (.figures, _):
             // Outside the range the map draws a sum of money in.
@@ -128,6 +129,10 @@ public enum ProblemText {
         // refuses, and in a terminal the CLI's message says what to unset.
         case .unsafeEnvironment, .endpointRefused, .clusterRejected, .documentUnreadable,
              .rolloutStalled, .planChanged: nil
+        case .pendingUnrecorded: "farcast install --name <instance> --abandon removes it, or --coordinates finishes it where the instance is listed too"
+        // An install's own: its message says what to do, and nothing the map
+        // reads meets one.
+        case .lineRefused, .setupMismatch, .nameTaken, .installPending, .installState: nil
         // Said by the routed remedy above, on every route.
         case .credentialExpired: nil
         case .recordUnreadable, .notFound, .tunnelUnreachable, .timeout, .internal, .unknown: nil

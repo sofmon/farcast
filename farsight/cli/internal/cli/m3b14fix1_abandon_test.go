@@ -20,7 +20,7 @@ import (
 // stay whole, the real entry's keys are erased through the handle, and
 // RemovePending refuses the link, a warning naming the entry left. D-2: an
 // erase that failed meets step 8's look first: a record on disk, or the
-// entry gone, is msgAbandonRacedAfter, exit 1, kind internal, with nothing
+// entry gone, is msgAbandonRacedAfter, exit 1, install_state, with nothing
 // more removed; otherwise msgAbandonLeft, exit 0, pending.yaml kept.
 // Failures name paths and counts, never a key or a drawn ID.
 
@@ -106,7 +106,7 @@ func TestInstallAbandonFollowsNoSwappedEntry(t *testing.T) {
 
 // D-2: the erase made to fail after the print (identity/ at 0000). With a
 // record saved, or with the entry moved out of pending/, it is
-// msgAbandonRacedAfter, exit 1, kind internal, stderr empty, pending.yaml
+// msgAbandonRacedAfter, exit 1, kind install_state, stderr empty, pending.yaml
 // and every key kept; with neither, msgAbandonLeft, exit 0, the same kept.
 func TestInstallAbandonEraseFailureMeetsTheRecordCheck(t *testing.T) {
 	for _, row := range []struct {
@@ -153,8 +153,8 @@ func TestInstallAbandonEraseFailureMeetsTheRecordCheck(t *testing.T) {
 				if run.err == nil || run.err.Error() != fmt.Sprintf(msgAbandonRacedAfter, "atlas", "atlas") {
 					t.Fatalf("a failed erase after another farcast's work = %s; want msgAbandonRacedAfter", printable(errString(run.err)))
 				}
-				if exitCodeOf(run.err) != 1 || kindOf(classified(run.err)) != kindInternal {
-					t.Errorf("it exits %d, kind %s; want 1, internal", exitCodeOf(run.err), kindOf(classified(run.err)))
+				if exitCodeOf(run.err) != 1 || kindOf(classified(run.err)) != kindInstallState {
+					t.Errorf("it exits %d, kind %s; want 1, %s", exitCodeOf(run.err), kindOf(classified(run.err)), kindInstallState)
 				}
 				if run.errb.String() != "" {
 					t.Errorf("stderr holds more than the error:\n%s", printable(run.errb.String()))

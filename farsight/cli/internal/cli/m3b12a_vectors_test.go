@@ -190,8 +190,8 @@ func writePendingVector(t *testing.T, dir config.Dir, e pendingVectorEntry) {
 }
 
 // instancesPendingVectorDir is V1's config directory: atlas, granted on the
-// fallback routes, then four pending entries: a fresh install, a stale one,
-// a device add and one whose pending.yaml does not parse.
+// fallback routes, then five pending entries: a fresh install, a stale one,
+// a device add, one whose pending.yaml does not parse and one with none.
 func instancesPendingVectorDir(t *testing.T) config.Dir {
 	t.Helper()
 	dir := vectorConfigDir(t)
@@ -213,6 +213,10 @@ func instancesPendingVectorDir(t *testing.T) config.Dir {
 		writePendingVector(t, dir, e)
 	}
 	if err := os.WriteFile(filepath.Join(dir.PendingDir(), "ember", "pending.yaml"), []byte("kind: [broken\nproject: "+vecPendingProject+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An install that stopped as it began: its entry, and nothing in it.
+	if err := os.Mkdir(filepath.Join(dir.PendingDir(), "finch"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir

@@ -275,6 +275,23 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         case documentUnreadable
         case rolloutStalled
         case planChanged
+        /// A line pasted for an install, or the project's number, is not one
+        /// the install takes. The six from here on are `farcast install`'s:
+        /// no read of the map meets one, but `pendingUnrecorded`, which the
+        /// listing gives a pending entry too.
+        case lineRefused
+        /// The provider holds another setup than this install's.
+        case setupMismatch
+        /// An instance, or a device add, on this Mac has the name.
+        case nameTaken
+        /// A pending install on this Mac has the name.
+        case installPending
+        /// The install is at a step that cannot do what was asked.
+        case installState
+        /// A pending entry with no `pending.yaml`: nothing says what it was.
+        /// Only its removal is left, unless an instance has the name too,
+        /// whose hand-off left it.
+        case pendingUnrecorded
         case timeout
         case `internal`
         case unknown
@@ -300,6 +317,12 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .documentUnreadable: "document unreadable"
             case .rolloutStalled: "rollout stalled"
             case .planChanged: "plan changed"
+            case .lineRefused: "line refused"
+            case .setupMismatch: "setup mismatch"
+            case .nameTaken: "name taken"
+            case .installPending: "install pending"
+            case .installState: "install at another step"
+            case .pendingUnrecorded: "no record of the install"
             case .timeout: "timed out"
             case .internal: "internal error"
             case .unknown: "unknown error"

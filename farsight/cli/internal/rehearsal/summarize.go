@@ -204,14 +204,16 @@ func Summarize(r io.Reader, w io.Writer) error {
 // The closed sets, as farsight/cli/README.md fixes them.
 var (
 	sectionNames = []string{"spend", "apps", "policy", "network", "seal", "identity"}
-	// errorKinds are the 21 since ADR 0024 M3b.12, in the README's order.
+	// errorKinds are the 27 since the install wizard's W2, in the README's order.
 	// The six retired (M2.4's five, which the gcloud identity's kubectl reads
 	// had, and M2.9a's not_migrated) read as "other".
 	errorKinds = []string{
 		"record_unreadable", "not_found", "not_connected", "tunnel_unreachable", "kernel_absent", "not_checkpointed",
 		"version_skew", "credential_missing", "credential_refused", "credential_expired", "unsafe_environment", "endpoint_refused",
 		"cluster_unreachable", "unauthorized", "forbidden", "cluster_rejected", "document_unreadable",
-		"rollout_stalled", "plan_changed", "timeout", "internal",
+		"rollout_stalled", "plan_changed",
+		"line_refused", "setup_mismatch", "name_taken", "install_pending", "install_state", "pending_unrecorded",
+		"timeout", "internal",
 	}
 	statuses      = []string{"provisioning", "running", "unreachable", "deleting", "error"}
 	cloudLoggings = []string{"system_only", "unverified", "unknown"}

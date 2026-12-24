@@ -370,7 +370,8 @@ func TestVerifyEnrolmentPasses(t *testing.T) {
 // TestVerifyEnrolmentNamesTheFailure: each way Google may hold other than
 // what the device made fails, naming the role and the step, with kube's
 // sentinel and so its kind where kube refused, and devicekey's field where
-// the read-back did not match; a refusal is tried again to the settle bound
+// the read-back did not match, whose kind is setup_mismatch and no other
+// step's; a refusal is tried again to the settle bound
 // (13 tries) and says so, and neither a read-back that answered nor the
 // writer's read-back read that IAM answered unusably, after the reader's
 // passed, is tried again. No error quotes a value.
@@ -437,10 +438,10 @@ func TestVerifyEnrolmentNamesTheFailure(t *testing.T) {
 			func(f *enrolFixture) int { return f.reads(1) }, 1},
 		{"reader's trust store holds a second anchor", varied(0, func(t *testing.T, _ *enrolFixture, p *kubetest.ProviderSpec) {
 			p.Anchors = append(p.Anchors, stranger(t))
-		}), reader, enrolStepReadBack, nil, kindInternal, "trust store", func(f *enrolFixture) int { return f.reads(0) }, 1},
+		}), reader, enrolStepReadBack, nil, kindSetupMismatch, "trust store", func(f *enrolFixture) int { return f.reads(0) }, 1},
 		{"writer's trust store holds a second anchor", varied(1, func(t *testing.T, _ *enrolFixture, p *kubetest.ProviderSpec) {
 			p.Anchors = append(p.Anchors, stranger(t))
-		}), writer, enrolStepReadBack, nil, kindInternal, "trust store", func(f *enrolFixture) int { return f.reads(1) }, 1},
+		}), writer, enrolStepReadBack, nil, kindSetupMismatch, "trust store", func(f *enrolFixture) int { return f.reads(1) }, 1},
 		{"a condition that names more than its ID, holding for it", varied(0, func(t *testing.T, f *enrolFixture, p *kubetest.ProviderSpec) {
 			other, err := devicekey.NewRoleID(rand.Reader)
 			if err != nil {
@@ -448,19 +449,19 @@ func TestVerifyEnrolmentNamesTheFailure(t *testing.T) {
 			}
 			p.Condition += " || assertion.subject.dn.cn == '" + other.Hex() + "'"
 			p.HoldsFor = f.hex(0)
-		}), reader, enrolStepReadBack, nil, kindInternal, "attribute condition", func(f *enrolFixture) int { return f.reads(0) }, 1},
+		}), reader, enrolStepReadBack, nil, kindSetupMismatch, "attribute condition", func(f *enrolFixture) int { return f.reads(0) }, 1},
 		{"another mapping", varied(1, func(_ *testing.T, _ *enrolFixture, p *kubetest.ProviderSpec) {
 			p.Mapping = map[string]string{"google.subject": "assertion.subject.dn.cn"}
-		}), writer, enrolStepReadBack, nil, kindInternal, "attribute mapping", func(f *enrolFixture) int { return f.reads(1) }, 1},
+		}), writer, enrolStepReadBack, nil, kindSetupMismatch, "attribute mapping", func(f *enrolFixture) int { return f.reads(1) }, 1},
 		{"a display name", varied(0, func(_ *testing.T, f *enrolFixture, p *kubetest.ProviderSpec) {
 			p.DisplayName = f.providers[0]
-		}), reader, enrolStepReadBack, nil, kindInternal, "display name", func(f *enrolFixture) int { return f.reads(0) }, 1},
+		}), reader, enrolStepReadBack, nil, kindSetupMismatch, "display name", func(f *enrolFixture) int { return f.reads(0) }, 1},
 		{"a description", varied(1, func(_ *testing.T, _ *enrolFixture, p *kubetest.ProviderSpec) {
 			p.Description = "x"
-		}), writer, enrolStepReadBack, nil, kindInternal, "description", func(f *enrolFixture) int { return f.reads(1) }, 1},
+		}), writer, enrolStepReadBack, nil, kindSetupMismatch, "description", func(f *enrolFixture) int { return f.reads(1) }, 1},
 		{"an intermediate", varied(0, func(t *testing.T, _ *enrolFixture, p *kubetest.ProviderSpec) {
 			p.Intermediates = [][]byte{stranger(t)}
-		}), reader, enrolStepReadBack, nil, kindInternal, "intermediate certificates", func(f *enrolFixture) int { return f.reads(0) }, 1},
+		}), reader, enrolStepReadBack, nil, kindSetupMismatch, "intermediate certificates", func(f *enrolFixture) int { return f.reads(0) }, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newEnrolFixture(t, enrolSetup{writer: true})

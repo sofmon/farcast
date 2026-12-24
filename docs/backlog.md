@@ -452,11 +452,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** A missing test for behaviour that is already right.
 - **Fix.** Two rows. First, a stopped hand-off run with no terminal, no `--yes` and the right line: expect usage, `msgProvisionNeedsYes`, exit 2, the configuration tree unchanged, the keys still in the entry and nothing created. Second, a fallback-3 entry at `verified` under `--yes`, run once with a wrong number and once with a line drawn for another entry: expect `msgAnswerRefused`, nothing created, no STS or Google request and the entry unchanged. Both mutants must then die.
 
-### B86. `--cost-limit 0` and empty kept values pass on a resume, a re-show and an abandon
-- **What.** A pending install keeps the values it began with, so C5 refuses `--project`, `--region`, `--provider` and `--cost-limit` with `--coordinates`, with a re-show and with `--abandon`. `keptValues` counts a flag as given only when its value is not zero or empty (`c.costLimit != 0`, `c.project != ""`). The four are plain `StringVar` and `Float64Var` flags, so an explicit zero cannot be told from an absent flag (builder departure C-19). An explicit `--cost-limit 0`, `--project ''`, `--region ''` or `--provider ''` therefore passes without a word. A resume with `--cost-limit 0 --yes` creates the cluster with the entry's limit, and `--abandon --cost-limit 0 --yes` abandons. Any other value is refused with `msgResumeKeepsValues`.
-- **Why it waited.** Usage strictness, not safety. The limit that governs is the one chosen at setup, and the floor warning and the summary show it. `--yes` or the terminal's cost question is still the consent, and a fresh install still refuses 0.
-- **Fix.** Record whether each of the four flags was given, with given fields set by `fs.Func` (as `--coordinates` and `--google-made-key` have, parsing the amount inside the func). Have `keptValues` refuse any flag that was given, whatever its value. Add rows for `--cost-limit 0` and for an explicit empty `--project`, each with `--coordinates`, with `--abandon` and with a re-show.
-
 ### B87. The no-block texts say a setup was never shown on an entry an interrupted abandon left
 - **What.** `RemovePending`, whose body the abandon's `RemovePendingIn` shares, removes the entry's `identity/`, `credentials.yaml` and `pending.yaml`, and only then the entry itself. Suppose an abandon prints its block and then stops between those last two removals, because it was killed or because the entry holds an item it cannot remove. On either route, it leaves an entry with no `pending.yaml`, no keys and no key file, with anything the removal could not remove still in it; a kill leaves whatever else it held, such as an atomic write's temporary file, and an empty entry only if it held nothing else. A rerun of `install --abandon` on that entry asks `msgAbandonQuestionNoBlock` and prints `msgAbandonNoBlock` ("its setup was never shown, so nothing of it is in Google"). `install` itself refuses the name with `msgInstallPendingEmpty`, which blames an install that stopped as it began. The same texts meet a certificate entry at `keys_made` whose first abandon printed a block and then stopped after its erase and before the removal. (`show` prints before it saves `setup_shown`, so an entry at `keys_made` can have had its setup shown.) One variant of the first state: a crash inside `SavePendingCredentials`' atomic write can leave a temporary key file in the entry, and `PendingCredentialsExist` counts `credentials.yaml` alone, not that file. The crash alone does not reach these texts: fallback 3 stages its key while `pending.yaml` is on disk, so an abandon of that entry prints fallback 3's block. But an entry an interrupted abandon left holding such a file, its `pending.yaml` gone too, reads as never shown (`msgAbandonQuestionNoBlock`, `msgAbandonNoBlock`) rather than as keys erased with no block (`msgAbandonQuestionNoYaml`, `msgAbandonNoYamlKeys`), although the rerun removes the file with the entry. `TestInstallAbandonAfterItsPrint`'s row "the removal stops" builds the first state on the certificate route, but does not check what the rerun says.
 - **Why it waited.** Wording in a rare state, which needs a stop inside the removal. The first run had already printed the block and said to paste it. The keys and the staged key are erased. Nothing that stays in Google bills: the pool, its providers, the accounts and their roles, and on fallback 3 any key the human made for the writer account.
@@ -1017,3 +1012,42 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** `farsight/cli/internal/cli` runs its tests one after another, and under `-race` they took 1618 to 2932 seconds on the dev Mac on 2026-12-23, the longest beside other heavy work. Most of `./check.sh`'s time is spent there. The timeout was 30 minutes, was met once that day, and is 60 minutes since.
 - **Why it waited.** They pass, and the longer limit still ends a hung test.
 - **Fix.** Measure where the time goes first. Many fixtures make a new RSA key each, which a few keys made once for the whole run could replace; then see which tests can run side by side, or split the package.
+
+## From the install wizard's W2 (build and review round 1, 2026-12-24)
+
+[The wizard's design](design/install-wizard-design.md), §5 and §11. The numbers go on from B209, which another branch holds.
+
+### B210. A cost limit no document can carry is taken
+- **What.** Any finite amount above 0 is a limit. One under half a cent is written as 0 cents in the setup document, and one past the 64-bit range as a wrong number. The app reads neither, nor a limit above a billion dollars, and so shows no setup for that install. A pending entry an older farcast began, or one edited by hand, can also hold `inf` or a negative amount, which a resume does not judge again.
+- **Why it waited.** It takes an absurd amount typed at a terminal. The app cannot send one, and a terminal can still go on or abandon.
+- **Fix.** One rule for a limit, at least a cent and at most what the app draws, at the flag, the prompt, `--check` and wherever a kept limit is used again. Not in the entry's own reading: an abandon must still open it.
+
+### B211. A limit equal to the total shown is called below it
+- **What.** The floor's total is USD 77.42375 and is shown as 77.42, so `--cost-limit 77.42` is said to be below it, by the install's warning and by `--check`.
+- **Why it waited.** It is a warning at one amount, over less than half a cent, and the comparison predates W2.
+- **Fix.** Compare both rounded to cents, in `belowFloor`.
+
+### B212. A listing that is refused has two kinds
+- **What.** Where `pending/` or `instances/` cannot be listed, `install --check --project` says `record_unreadable` and `instances` says `internal`.
+- **Why it waited.** Both refuse, in the same words.
+- **Fix.** Give `instances`' two listing errors `record_unreadable`, with its comment, its test and the README's row.
+
+### B213. An abandon's document says little of how it went
+- **What.** It is printed before anything is erased, so `abandoned` is true even where the keys or the entry stayed, which only a warning on stderr says. Nor does it say why there is no teardown: the setup was never shown, or `pending.yaml` was gone and its IDs with it (B103 too). No vector holds `partial`.
+- **Why it waited.** The order is right, since the block must not be lost, and the listing shows an entry that stayed.
+- **Fix.** With W4 and W5: the reason in the abandon's plan, a warning code for files left behind, and a vector of a partial teardown. Until then W10 must read `instances` after an abandon before the app says that the install is gone; `InstallFlow` says it at once today.
+
+### B214. A setup run that finds the name taken by a pending install is a usage error
+- **What.** The form's check says the name is free, a terminal begins an install by that name, and then the wizard's `--setup-only` with its values is refused as a usage error, exit 2 with no envelope, since a pending install keeps its own values. The app cannot tell it from its own mistake, and Try again repeats it.
+- **Why it waited.** It is safe, nothing being made or overwritten, and the app runs nothing before W10.
+- **Fix.** In W10: after an exit 2 from the setup run, ask `install --check` for the name and go back to the Name step where it is held.
+
+### B215. The list of install's vectors is kept by hand
+- **What.** `TestEveryVectorFileIsProduced` compares the directory with a list in the test, so a vector whose test row was deleted stays, and the app's decoder is held to a document nothing prints.
+- **Why it waited.** Every vector in the list is written by a test today.
+- **Fix.** Build the list from the tests' own tables, as `worldVectors` does.
+
+### B216. The floor's lines add up to a cent more than its total
+- **What.** Each line is rounded to cents by itself: the five add up to USD 77.43 beside a total of 77.42, and the metered ones to 40.43 beside 40.42. The prototype's fixture hides it with a line a cent lower.
+- **Why it waited.** Both are farcast's own figures, and nothing sums them. The app shows farcast's total.
+- **Fix.** Before W10 shows the real offer, round the lines so that they add up to the total, in the CLI's document.

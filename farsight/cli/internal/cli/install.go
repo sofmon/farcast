@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,6 +74,15 @@ type installCommand struct {
 	provider string
 	project  string
 	region   string
+	// given says which of --name, --provider, --project, --region and
+	// --cost-limit were on the command line, whatever their value: a
+	// resume keeps the values its install began with, so --cost-limit 0 or
+	// --project '' beside one is refused as any other value is, not taken
+	// for a flag left out; and --check judges the inputs it was given.
+	given installGiven
+	// check says what an install could be given on this machine, and what
+	// it makes of the inputs beside it: installcheck.go.
+	check bool
 	// setupOnly shows the setup and stops: a fresh install's, or a pending
 	// install's again (H4).
 	setupOnly bool
@@ -90,6 +100,14 @@ type installCommand struct {
 	googleMadeKeyGiven bool
 	costLimit          float64
 	assumeYes          bool
+	// nameRand is what --check draws its suggested name from: crypto/rand's
+	// reader when nil, and a test's.
+	nameRand io.Reader
+}
+
+// installGiven is the value flags a command line held.
+type installGiven struct {
+	name, provider, project, region, costLimit bool
 }
 
 func (*installCommand) Name() string     { return "install" }
@@ -119,6 +137,12 @@ Nothing billable is made before the cost question.
 Modes:
   (none)                 A fresh install, at a terminal: it shows the setup,
                          then waits for the line its block prints.
+  --check                Say what an install can be given, and make nothing:
+                         the regions farcast knows, what an instance costs
+                         standing still, cost limits and a name to choose,
+                         and what it finds wrong with the --name, --project,
+                         --region or --cost-limit beside it. It reads this
+                         machine's files alone and sends nothing.
   --setup-only           Show the setup and stop: with no terminal, or with
                          --output json. On a pending install it shows the
                          same setup again, and makes nothing.
@@ -143,8 +167,8 @@ Flags:
                             never taken with --google-made-key
 
 A resume keeps the values its install began with: --project, --region,
---provider and --cost-limit are refused with --coordinates, --abandon and a
-second --setup-only.
+--provider and --cost-limit, whatever their value, are refused with
+--coordinates, --abandon and a second --setup-only.
 
 The keys are made in pending/<name>/identity under the config directory and
 move to instances/<name>/identity with the record. They are kept private by
@@ -157,11 +181,27 @@ their mode bits, which farcast checks; an ACL is not checked, so
 const installYesUsage = "the writer's consent: skip the cost question, as a script does; never taken with --google-made-key"
 
 func (c *installCommand) SetFlags(fs *flag.FlagSet) {
-	fs.StringVar(&c.name, "name", "", "instance name")
-	fs.StringVar(&c.provider, "provider", "", "cloud provider")
-	fs.StringVar(&c.project, "project", "", "cloud project / GCP project ID")
-	fs.StringVar(&c.region, "region", "", "cloud region")
-	fs.Float64Var(&c.costLimit, "cost-limit", 0, "monthly spend ceiling in USD (required, > 0)")
+	c.name, c.provider, c.project, c.region, c.costLimit = "", "", "", "", 0
+	c.given = installGiven{}
+	text := func(name, usage string, to *string, given *bool) {
+		fs.Func(name, usage, func(v string) error {
+			*to, *given = v, true
+			return nil
+		})
+	}
+	text("name", "instance `name`", &c.name, &c.given.name)
+	text("provider", "cloud provider's `id` (default gke)", &c.provider, &c.given.provider)
+	text("project", "cloud project / GCP project `ID`", &c.project, &c.given.project)
+	text("region", "cloud `region` (default us-central1)", &c.region, &c.given.region)
+	fs.Func("cost-limit", "monthly spend ceiling in `USD` (required, > 0)", func(v string) error {
+		n, err := parseAmount(v)
+		if err != nil {
+			return err
+		}
+		c.costLimit, c.given.costLimit = n, true
+		return nil
+	})
+	fs.BoolVar(&c.check, "check", false, "say what an install can be given and what is wrong with the inputs beside it; makes and sends nothing")
 	fs.BoolVar(&c.setupOnly, "setup-only", false, "show the setup to paste, and stop")
 	c.coordinates, c.coordinatesGiven = "", false
 	fs.Func("coordinates", "the line the setup's block printed, or on the console route the project number: resume a pending install", func(v string) error {
@@ -178,14 +218,37 @@ func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.assumeYes, "y", false, installYesUsage)
 }
 
+// parseAmount reads a flag's amount in the flag package's words for a
+// number it cannot read, as its own float flag gives them: flag.Func passes
+// its error on as it is.
+func parseAmount(v string) (float64, error) {
+	n, err := strconv.ParseFloat(v, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange):
+		return 0, errors.New("value out of range")
+	case err != nil:
+		return 0, errors.New("parse error")
+	}
+	return n, nil
+}
+
+// The value flags given: on the command line, whatever their value, or set
+// in the struct.
+func (c *installCommand) hasName() bool      { return c.given.name || c.name != "" }
+func (c *installCommand) hasProvider() bool  { return c.given.provider || c.provider != "" }
+func (c *installCommand) hasProject() bool   { return c.given.project || c.project != "" }
+func (c *installCommand) hasRegion() bool    { return c.given.region || c.region != "" }
+func (c *installCommand) hasCostLimit() bool { return c.given.costLimit || c.costLimit != 0 }
+
 // hasCoordinates reports whether --coordinates was given.
 func (c *installCommand) hasCoordinates() bool { return c.coordinatesGiven || c.coordinates != "" }
 
 // hasKey reports whether --google-made-key was given.
 func (c *installCommand) hasKey() bool { return c.googleMadeKeyGiven || c.googleMadeKey != "" }
 
-// install's texts (ADR 0024 M3b.14, §2.8). Kind internal, exit 1, unless a
-// usage error. None names an email, a project number, a pool, a provider, an
+// install's texts (ADR 0024 M3b.14, §2.8), exit 1 unless a usage error. The
+// kind is the error's own where it is given one (kinds.go), else a wrapped
+// cause's, else internal. None names an email, a project number, a pool, a provider, an
 // account or role ID, a principal, a key ID, a token or an absolute path:
 // those are in the setup alone, which goes to stdout.
 const (
@@ -198,6 +261,7 @@ const (
 	msgGoogleMadeKeyNeverYes      = "--google-made-key is never taken under --yes: Google made that key, it does not expire, and only a yes at a terminal chooses it"
 	msgGoogleMadeKeyNeedsTerminal = "--google-made-key asks its question at a terminal, never with --output json or --setup-only"
 	msgProvisionNeedsYes          = "refusing to provision without confirmation; pass --yes"
+	msgCostLimitNotFinite         = `--cost-limit must be a finite amount in USD, > 0 (no default, no "unlimited")`
 
 	msgInstallRecorded = "instance %q already exists; choose another name or run 'farcast release %s' first"
 	msgInstallPending  = "instance %q has a pending install on this machine: 'farcast install --name %s --coordinates <line>' resumes it, " +
@@ -308,8 +372,9 @@ const (
 )
 
 // flagConflicts is §3.1's step 0b: --abandon goes only with --name and
-// --yes; --coordinates goes with neither --setup-only nor --abandon; and
-// --setup-only with neither --yes nor --google-made-key.
+// --yes; --coordinates goes with neither --setup-only nor --abandon;
+// --setup-only with neither --yes nor --google-made-key; and --check, which
+// makes nothing, with no mode, no key and no consent.
 func (c *installCommand) flagConflicts() error {
 	for _, r := range []struct {
 		conflict bool
@@ -321,6 +386,11 @@ func (c *installCommand) flagConflicts() error {
 		{c.hasCoordinates() && c.setupOnly, "coordinates", "setup-only"},
 		{c.setupOnly && c.assumeYes, "setup-only", "yes"},
 		{c.setupOnly && c.hasKey(), "setup-only", "google-made-key"},
+		{c.check && c.setupOnly, "check", "setup-only"},
+		{c.check && c.hasCoordinates(), "check", "coordinates"},
+		{c.check && c.abandon, "check", "abandon"},
+		{c.check && c.hasKey(), "check", "google-made-key"},
+		{c.check && c.assumeYes, "check", "yes"},
 	} {
 		if r.conflict {
 			return usagef(msgFlagsConflict, r.a, r.b)
@@ -330,17 +400,17 @@ func (c *installCommand) flagConflicts() error {
 }
 
 // keptValues refuses, with mode's name, a value a pending install keeps
-// from its beginning (C5): --project, --region, --provider and
-// --cost-limit.
+// from its beginning (C5), given at all, whatever it is: --project,
+// --region, --provider and --cost-limit.
 func (c *installCommand) keptValues(mode string) error {
 	for _, f := range []struct {
 		name  string
 		given bool
 	}{
-		{"project", c.project != ""},
-		{"region", c.region != ""},
-		{"provider", c.provider != ""},
-		{"cost-limit", c.costLimit != 0},
+		{"project", c.hasProject()},
+		{"region", c.hasRegion()},
+		{"provider", c.hasProvider()},
+		{"cost-limit", c.hasCostLimit()},
 	} {
 		if f.given {
 			return usagef(msgResumeKeepsValues, f.name, mode)
@@ -366,6 +436,11 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 	// 0b.
 	if err := c.flagConflicts(); err != nil {
 		return err
+	}
+	// --check asks nothing and makes nothing, so it needs no terminal, no
+	// prompt and none of the steps below.
+	if c.check {
+		return c.runCheck(env)
 	}
 	// 0c: fallback 3 is chosen at a terminal alone (Q24).
 	interactive := isInteractive(env)
@@ -444,6 +519,44 @@ type nameState struct {
 	loadErr           error
 }
 
+// installState is what a name is on this machine, in one of a closed set
+// of words, which --check's document carries (check.name.state).
+type installState string
+
+const (
+	stateFree              installState = "free"                // nothing here: an install can begin
+	statePending           installState = "pending"             // a pending install, which --coordinates goes on with
+	stateRecorded          installState = "recorded"            // an instance, or its directory
+	stateHandOffUnfinished installState = "hand_off_unfinished" // a record beside its pending entry, which --coordinates finishes
+	stateNoPendingYaml     installState = "no_pending_yaml"     // a pending entry with no pending.yaml, which --abandon removes
+	statePendingUnreadable installState = "pending_unreadable"  // a pending entry whose pending.yaml is refused
+	stateDeviceAdd         installState = "device_add"          // a pending device add
+)
+
+// state is what st comes to: the one place it is decided, so an install's
+// dispatch and --check's answer cannot differ. A pending.yaml that is
+// refused comes first, because it may hold the only copy of its setup's
+// IDs, record beside it or not; then a record beside an install's entry,
+// or beside one with no pending.yaml, which is a hand-off that stopped;
+// then any instance directory.
+func (st nameState) state() installState {
+	switch {
+	case st.entry == entryRefused:
+		return statePendingUnreadable
+	case st.recorded && (st.entry == entryInstall || st.entry == entryNoYaml):
+		return stateHandOffUnfinished
+	case st.dirHere && (st.entry == entryNone || st.entry == entryDeviceAdd):
+		return stateRecorded
+	case st.entry == entryNoYaml:
+		return stateNoPendingYaml
+	case st.entry == entryDeviceAdd:
+		return stateDeviceAdd
+	case st.entry == entryInstall:
+		return statePending
+	}
+	return stateFree
+}
+
 // readNameState reads name's state: its instance directory (a stat), its
 // record (metadata.yaml, a plain file, present), and its pending entry
 // (PendingExists, which refuses a widened or linked path, then LoadPending).
@@ -452,23 +565,23 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 	var st nameState
 	var err error
 	if st.dirHere, err = dir.InstanceExists(name); err != nil {
-		return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+		return st, withKind(kindRecordUnreadable, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err)))
 	}
 	if st.dirHere {
 		if err := dir.CheckInstanceRecordFile(name); err != nil {
-			return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+			return st, withKind(kindRecordUnreadable, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err)))
 		}
 		_, err := os.Lstat(filepath.Join(dir.InstancePath(name), "metadata.yaml"))
 		switch {
 		case err == nil:
 			st.recorded = true
 		case !errors.Is(err, fs.ErrNotExist):
-			return st, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err))
+			return st, withKind(kindRecordUnreadable, fmt.Errorf(msgInstallDirUnsafe, name, localWords(err)))
 		}
 	}
 	exists, err := dir.PendingExists(name)
 	if err != nil {
-		return st, fmt.Errorf(msgInstallPendingUnsafe, name, pendingStoreWords(name, err))
+		return st, withKind(kindRecordUnreadable, fmt.Errorf(msgInstallPendingUnsafe, name, pendingStoreWords(name, err)))
 	}
 	if !exists {
 		return st, nil
@@ -482,7 +595,7 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 		}
 	case errors.Is(err, config.ErrNoPending):
 		// Gone since the stat: no entry.
-	case errors.Is(err, fs.ErrNotExist):
+	case pendingUnrecorded(err):
 		st.entry = entryNoYaml
 	default:
 		st.entry, st.loadErr = entryRefused, err
@@ -490,27 +603,25 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 	return st, nil
 }
 
-// dispatch is §3.1's step 3, the first row that matches. Nothing is drawn,
-// made or written before it passes.
+// dispatch is §3.1's step 3, by the name's state (nameState.state). Nothing
+// is drawn, made or written before it passes.
 func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
 	name := c.name
-	switch {
-	case st.recorded && (st.entry == entryInstall || st.entry == entryNoYaml):
+	switch st.state() {
+	case stateHandOffUnfinished:
 		if c.hasCoordinates() {
 			return c.resumeHandOff(ctx, env, interactive, prompt)
 		}
-		return fmt.Errorf(msgInstallHandOffUnfinished, name, name)
-	case st.recorded && st.entry == entryRefused:
-		return fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name)
-	case st.dirHere && (st.entry == entryNone || st.entry == entryDeviceAdd):
-		return fmt.Errorf(msgInstallRecorded, name, name)
-	case st.entry == entryNoYaml:
-		return fmt.Errorf(msgInstallPendingEmpty, name, name)
-	case st.entry == entryRefused:
-		return fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name)
-	case st.entry == entryDeviceAdd:
-		return fmt.Errorf(msgInstallPendingDeviceAdd, name, name)
-	case st.entry == entryInstall:
+		return withKind(kindInstallState, fmt.Errorf(msgInstallHandOffUnfinished, name, name))
+	case stateRecorded:
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
+	case stateNoPendingYaml:
+		return withKind(kindPendingUnrecorded, fmt.Errorf(msgInstallPendingEmpty, name, name))
+	case statePendingUnreadable:
+		return withKind(kindRecordUnreadable, fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name))
+	case stateDeviceAdd:
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallPendingDeviceAdd, name, name))
+	case statePending:
 		switch {
 		case c.hasCoordinates():
 			return c.resume(ctx, env, interactive, prompt, st.p)
@@ -520,10 +631,10 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 			}
 			return c.reshow(env, st.p)
 		}
-		return fmt.Errorf(msgInstallPending, name, name, name, name)
+		return withKind(kindInstallPending, fmt.Errorf(msgInstallPending, name, name, name, name))
 	}
 	if c.hasCoordinates() {
-		return fmt.Errorf(msgNoPendingInstall, name, name)
+		return withKind(kindNotFound, fmt.Errorf(msgNoPendingInstall, name, name))
 	}
 	route := config.RouteCertificate
 	if c.hasKey() {
@@ -534,8 +645,9 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 
 // resolveInputs is §3.2's step F1: the provider, which must be registered;
 // the project, prompted at a terminal and checked at once (C3); the region,
-// prompted at a terminal; and the cost limit, mandatory and never
-// defaulted.
+// prompted at a terminal; and the cost limit, mandatory, never defaulted,
+// and a finite amount: "NaN" and "Inf" parse as numbers, and a limit that is
+// neither is one spending never reaches.
 func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	if c.provider == "" {
 		c.provider = defaultProviderName()
@@ -566,10 +678,12 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	if c.region == "" {
 		c.region = defaultRegion
 	}
-	if c.costLimit <= 0 {
-		if !interactive {
-			return usagef(`--cost-limit is required and must be > 0 (no default, no "unlimited")`)
-		}
+	switch {
+	case c.costLimit <= 0 && !interactive:
+		return usagef(`--cost-limit is required and must be > 0 (no default, no "unlimited")`)
+	case !finite(c.costLimit):
+		return usagef("%s", msgCostLimitNotFinite)
+	case c.costLimit <= 0:
 		v, err := p.positiveFloat("Monthly cost limit in USD (required, > 0)")
 		if err != nil {
 			return err
@@ -578,6 +692,9 @@ func (c *installCommand) resolveInputs(interactive bool, p *prompter) error {
 	}
 	return nil
 }
+
+// finite reports whether v is an amount: neither infinite nor NaN.
+func finite(v float64) bool { return !math.IsInf(v, 0) && !math.IsNaN(v) }
 
 // warnFloor is install's floor check (C4): on stderr, on every path, before
 // the confirmation gate and whatever --yes says. It lived inside
@@ -591,7 +708,7 @@ func warnFloor(w io.Writer, amount float64) {
 }
 
 // fresh is a fresh install on route (§3.2, and §3.5's G1 to G4 on
-// fallback 3): its inputs and the floor warning; the draw and the pending
+// fallback 3): its inputs, the floor and the region's warnings; the draw and the pending
 // entry; on the certificate route this machine's keys; the setup shown;
 // and, unless --setup-only, the line at the prompt.
 func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, prompt *prompter, route config.Route) error {
@@ -601,6 +718,7 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 		return err
 	}
 	warnFloor(env.Err, c.costLimit)
+	warnRegion(env.Err, c.name, c.provider, c.region)
 	// F3, F4.
 	draw, err := drawInstall(rand.Reader, route)
 	if err != nil {
@@ -613,9 +731,9 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err := dir.CreatePending(name, p); err != nil {
 		switch {
 		case errors.Is(err, config.ErrPendingExists):
-			return fmt.Errorf(msgInstallRaced, name)
+			return withKind(kindInstallPending, fmt.Errorf(msgInstallRaced, name))
 		case errors.Is(err, config.ErrInstanceRecorded):
-			return fmt.Errorf(msgInstallRecorded, name, name)
+			return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
 		}
 		return fmt.Errorf(msgPendingNotBegun, name, localWords(err))
 	}
@@ -895,6 +1013,11 @@ func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 	fprintf(w, "  provider:    %s\n", s.provider)
 	fprintf(w, "  project:     %s\n", s.project)
 	fprintf(w, "  region:      %s\n", s.region)
+	if pricedElsewhere(s.region) {
+		// Beside the limit it bears on, and before the yes: the floor and
+		// the limit's check are figures of another region.
+		fprintf(w, "  prices:      %s\n", regionCaveat(s.region))
+	}
 	fprintf(w, "  cluster:     %s\n", s.cluster)
 	fprintf(w, "  cost limit:  %s %.2f / %s\n", costCurrency, s.costLimit, costPeriod)
 	if s.route == config.RouteGoogleMadeKey {
@@ -939,7 +1062,7 @@ func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*
 			{Role: config.RoleReader, Route: config.RouteNone},
 		}
 	default:
-		return nil, fmt.Errorf(msgPendingRouteNotResumed, p.Name, p.Route, p.Name)
+		return nil, withKind(kindInstallState, fmt.Errorf(msgPendingRouteNotResumed, p.Name, p.Route, p.Name))
 	}
 	meta.Identity = id
 	return meta, nil
@@ -1048,10 +1171,12 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 	if !healthy {
 		// The cluster is kept (it is billable and the failure may be
 		// transient); recorded as unreachable, surfaced as an error.
-		return fmt.Errorf(msgInstallUnreachable, name, name)
+		return withKind(kindClusterUnreachable, fmt.Errorf(msgInstallUnreachable, name, name))
 	}
 	// P7.
 	return env.Printer.Print(installResult{
+		installDocument: installDocumentOf(installResultKind),
+
 		Name:          meta.Name,
 		Provider:      meta.Provider,
 		Region:        meta.Region,
@@ -1064,6 +1189,7 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 		IdentityRoute: string(routeOf(meta, config.RoleWriter)),
 		Roles:         routesOf(meta),
 		ConfigPath:    dir.InstancePath(name),
+		Pricing:       pricingElsewhere(meta.Region),
 	})
 }
 
@@ -1094,11 +1220,11 @@ func wholeRoles(dir config.Dir, name string) ([]setupRole, error) {
 		return nil, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
 	}
 	if !present {
-		return nil, fmt.Errorf(msgNeverShown, name, name)
+		return nil, withKind(kindInstallState, fmt.Errorf(msgNeverShown, name, name))
 	}
 	roles, err := pendingRoles(store)
 	if err != nil || len(roles) != 2 {
-		return nil, fmt.Errorf(msgNeverShown, name, name)
+		return nil, withKind(kindInstallState, fmt.Errorf(msgNeverShown, name, name))
 	}
 	return roles, nil
 }
@@ -1112,7 +1238,7 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		return c.resumeGoogleMadeKey(ctx, env, interactive, prompt, p)
 	case config.RouteCertificate:
 	default:
-		return fmt.Errorf(msgPendingRouteNotResumed, name, p.Route, name)
+		return withKind(kindInstallState, fmt.Errorf(msgPendingRouteNotResumed, name, p.Route, name))
 	}
 	// R1, R2.
 	if c.hasKey() {
@@ -1124,7 +1250,7 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 	// R3.
 	number, err := checkAnswer(c.coordinates, wantOfPending(p))
 	if err != nil {
-		return fmt.Errorf(msgAnswerRefused, name, err)
+		return answerRefused(name, err)
 	}
 	var reader kube.Credential
 	var store *devicekey.Store
@@ -1145,7 +1271,7 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		}
 		ids, err := openPendingEnrolment(store, p, time.Now())
 		if errors.Is(err, devicekey.ErrNotEnrolling) {
-			return fmt.Errorf(msgEnrolmentClosed, name, name)
+			return withKind(kindInstallState, fmt.Errorf(msgEnrolmentClosed, name, name))
 		}
 		if err != nil {
 			return fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
@@ -1253,7 +1379,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		return err
 	}
 	if meta.Status != config.InstanceProvisioning {
-		return fmt.Errorf(msgInstallRecorded, name, name)
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
 	}
 	if c.hasKey() {
 		if routeOf(meta, config.RoleWriter) == config.RouteGoogleMadeKey {
@@ -1266,7 +1392,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		return usagef("%s", msgProvisionNeedsYes)
 	}
 	if _, err := checkAnswer(c.coordinates, wantOfRecord(meta, meta.Identity)); err != nil {
-		return fmt.Errorf(msgAnswerRefused, name, err)
+		return answerRefused(name, err)
 	}
 	// H4.
 	if err := dir.ResumeAdoption(name); err != nil {
@@ -1294,7 +1420,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		return err
 	}
 	if meta.Status != config.InstanceProvisioning {
-		return fmt.Errorf(msgInstallRecorded, name, name)
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
 	}
 	return provision(ctx, env, interactive, meta, consent)
 }
@@ -1312,7 +1438,7 @@ func (c *installCommand) resumeGoogleMadeKey(ctx context.Context, env *Env, inte
 		}
 		number, err := checkAnswer(c.coordinates, wantOfPending(p))
 		if err != nil {
-			return fmt.Errorf(msgAnswerRefused, name, err)
+			return answerRefused(name, err)
 		}
 		p.State, p.ProjectNumber = config.PendingCoordinatesReceived, number
 		if err := dir.SavePending(name, p); err != nil {
@@ -1327,7 +1453,7 @@ func (c *installCommand) resumeGoogleMadeKey(ctx context.Context, env *Env, inte
 		return usagef("%s", msgProvisionNeedsYes)
 	}
 	if _, err := checkAnswer(c.coordinates, wantOfPending(p)); err != nil {
-		return fmt.Errorf(msgAnswerRefused, name, err)
+		return answerRefused(name, err)
 	}
 	warnFloor(env.Err, p.CostLimit.Amount)
 	return c.handOffGoogleMadeKey(ctx, env, interactive, prompt, p)
@@ -1374,7 +1500,7 @@ func (c *installCommand) googleMadeKeyFromLine(ctx context.Context, env *Env, in
 		return fmt.Errorf(msgNumberUnread, name, err, name, name)
 	}
 	if strconv.FormatInt(num, 10) != p.ProjectNumber {
-		return fmt.Errorf(msgNumberNotProjects, name, p.Project, name, name)
+		return lineRefused(fmt.Errorf(msgNumberNotProjects, name, p.Project, name, name), errNumberNotVerified)
 	}
 	if err := prov.Validate(ctx); err != nil {
 		return fmt.Errorf(msgWriterNotValidated, name, err, name, name)
@@ -1500,6 +1626,20 @@ func defaultProviderName() string {
 // also refuses a name that begins with clusterPrefix (reservedName): FarCast
 // puts that prefix on the instance's cluster and image registry names itself.
 func validateInstanceName(name string) error {
+	if err := instanceNameShape(name); err != nil {
+		return err
+	}
+	if reservedName(name) {
+		return fmt.Errorf("instance name %q must not begin with %q: FarCast puts that prefix on the instance's cluster and image registry names itself",
+			name, clusterPrefix)
+	}
+	return nil
+}
+
+// instanceNameShape is validateInstanceName's rule but for the reserved
+// prefix, which --check tells apart: the first is a name to write another
+// way, the second one to change.
+func instanceNameShape(name string) error {
 	if name == "" {
 		return errors.New("instance name is required")
 	}
@@ -1520,10 +1660,6 @@ func validateInstanceName(name string) error {
 			return fmt.Errorf("instance name %q has an invalid character %q (use lowercase letters, digits, hyphens)", name, string(ch))
 		}
 	}
-	if reservedName(name) {
-		return fmt.Errorf("instance name %q must not begin with %q: FarCast puts that prefix on the instance's cluster and image registry names itself",
-			name, clusterPrefix)
-	}
 	return nil
 }
 
@@ -1540,6 +1676,7 @@ func reservedName(name string) bool {
 }
 
 type installResult struct {
+	installDocument
 	Name      string          `json:"name"`
 	Provider  string          `json:"provider"`
 	Region    string          `json:"region"`
@@ -1558,6 +1695,40 @@ type installResult struct {
 	IdentityRoute string         `json:"identity_route"`
 	Roles         identityRoutes `json:"roles"`
 	ConfigPath    string         `json:"config_path"`
+	// Pricing is the region and the day FarCast's prices are for, said only
+	// where the instance is in another region (pricedElsewhere), as the
+	// human form's caveat is.
+	Pricing *pricingBasis `json:"pricing,omitempty"`
+}
+
+// installSchema is the schema of install's four JSON documents: the check,
+// the setup, the result and the abandon's. It is 2 because they carried no
+// schema until 2026-12-23, which a reader takes for 1.
+const installSchema = 2
+
+// The kinds of install's documents, by which a reader tells them apart.
+const (
+	installCheckKind   = "install_check"
+	installSetupKind   = "install_setup"
+	installResultKind  = "install_result"
+	installAbandonKind = "install_abandon"
+)
+
+// installDocument is what each of install's documents begins with: its
+// schema, its kind, and the farcast that wrote it.
+type installDocument struct {
+	Schema  int        `json:"schema"`
+	Kind    string     `json:"kind"`
+	FarCast buildStamp `json:"farcast"`
+}
+
+// installStamp is the farcast install's documents name. It is a variable so
+// a vector does not change with the build that checks it, as planStamp is.
+var installStamp = currentStamp
+
+// installDocumentOf is kind's beginning.
+func installDocumentOf(kind string) installDocument {
+	return installDocument{Schema: installSchema, Kind: kind, FarCast: installStamp()}
 }
 
 // cloudLoggingResult reports an instance's recorded CloudLogging, naming the

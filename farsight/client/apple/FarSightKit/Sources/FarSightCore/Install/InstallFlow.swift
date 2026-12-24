@@ -435,8 +435,9 @@ public struct InstallFlow: Sendable, Equatable {
         case (.offer, .offer(let offer)):
             let first = self.offer == nil
             self.offer = offer
-            // Another draw changes the name and nothing the operator chose.
-            draft.name = offer.suggestedName
+            // Another draw changes the name and nothing the operator chose;
+            // one that found none leaves the name as it is.
+            if let name = offer.suggestedName { draft.name = name }
             if first { draft.suggest(offer.catalogue.suggestion(timeZone: timeZone)) }
         case (.check(let inputs), .checked(let check)):
             self.check = check
@@ -500,9 +501,10 @@ public struct InstallFlow: Sendable, Equatable {
             checkedInputs = nil
             screen = .basics
             return nil
-        case (.show, .installState):
-            // Its setup was never shown, and cannot be: only its removal is
-            // left, with farcast's reason over it.
+        case (.show, .installState), (.show, .pendingUnrecorded), (.verify, .pendingUnrecorded):
+            // Its setup was never shown, and cannot be, or nothing on this
+            // Mac says what it was: only its removal is left, with farcast's
+            // reason over it.
             let removal = show(.abandon, plan: .abandon)
             self.failure = failure
             return removal

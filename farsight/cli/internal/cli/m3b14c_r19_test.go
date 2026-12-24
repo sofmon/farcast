@@ -31,14 +31,19 @@ import (
 // directory with no record, install with no mode flag (at a terminal in
 // human output, and in JSON) and with --setup-only (but on a pending
 // install, which --setup-only shows again, H4) makes no key, prints
-// nothing on stdout, and leaves pending/ and instances/ as they were.
+// nothing on stdout, and leaves pending/ and instances/ as they were. Each
+// refusal has its kind, and --check, which decides the name's state by the
+// same function, gives it as an answer, naming no other value of the entry.
 func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 	type name struct {
 		name string
 		make func(t *testing.T, dir config.Dir, prov string)
 		// want is the refusal of a run past step 0d: its whole text, or
-		// with a trailing "…" its beginning.
-		want string
+		// with a trailing "…" its beginning; kind is that refusal's, and
+		// state what --check says of the name.
+		want  string
+		kind  string
+		state installState
 	}
 	record := func(t *testing.T, dir config.Dir) {
 		t.Helper()
@@ -67,33 +72,39 @@ func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 	}
 	names := []name{
 		{"a recorded name", func(t *testing.T, dir config.Dir, _ string) { record(t, dir) },
-			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")},
+			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, stateRecorded},
 		{"a record and an entry", func(t *testing.T, dir config.Dir, prov string) {
 			m3b14cStoppedHandOff(t, dir, prov, nil)
-		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas")},
+		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas"), kindInstallState, stateHandOffUnfinished},
 		{"a record and an entry with no pending.yaml", func(t *testing.T, dir config.Dir, _ string) {
 			record(t, dir)
 			entry(t, dir, "")
-		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas")},
+		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas"), kindInstallState, stateHandOffUnfinished},
 		{"a pending install", func(t *testing.T, dir config.Dir, prov string) {
 			m3b14cPending(t, dir, "atlas", prov, config.RouteCertificate, config.PendingSetupShown, nil)
-		}, fmt.Sprintf(msgInstallPending, "atlas", "atlas", "atlas", "atlas")},
+		}, fmt.Sprintf(msgInstallPending, "atlas", "atlas", "atlas", "atlas"), kindInstallPending, statePending},
 		{"a pending device add", func(t *testing.T, dir config.Dir, prov string) {
 			e := m3b14cPending(t, dir, "atlas", prov, config.RouteCertificate, config.PendingSetupShown, nil)
 			e.p.Kind = config.PendingDeviceAdd
 			if err := dir.SavePending("atlas", e.p); err != nil {
 				stepFailed(t, "dir.SavePending", err)
 			}
-		}, fmt.Sprintf(msgInstallPendingDeviceAdd, "atlas", "atlas")},
+		}, fmt.Sprintf(msgInstallPendingDeviceAdd, "atlas", "atlas"), kindNameTaken, stateDeviceAdd},
 		{"an unreadable entry", func(t *testing.T, dir config.Dir, _ string) { entry(t, dir, "kind: [not yaml\n") },
-			`instance "atlas" has a pending entry on this machine whose pending.yaml cannot be read (pending/atlas/pending.yaml could not be parsed…`},
+			`instance "atlas" has a pending entry on this machine whose pending.yaml cannot be read (pending/atlas/pending.yaml could not be parsed…`,
+			kindRecordUnreadable, statePendingUnreadable},
+		{"a record and an unreadable entry", func(t *testing.T, dir config.Dir, _ string) {
+			record(t, dir)
+			entry(t, dir, "kind: [not yaml\n")
+		}, `instance "atlas" has a pending entry on this machine whose pending.yaml cannot be read (pending/atlas/pending.yaml could not be parsed…`,
+			kindRecordUnreadable, statePendingUnreadable},
 		{"an empty entry", func(t *testing.T, dir config.Dir, _ string) { entry(t, dir, "") },
-			fmt.Sprintf(msgInstallPendingEmpty, "atlas", "atlas")},
+			fmt.Sprintf(msgInstallPendingEmpty, "atlas", "atlas"), kindPendingUnrecorded, stateNoPendingYaml},
 		{"a directory with no record", func(t *testing.T, dir config.Dir, _ string) {
 			if err := dir.CreateInstance("atlas"); err != nil {
 				stepFailed(t, "dir.CreateInstance", err)
 			}
-		}, fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")},
+		}, fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, stateRecorded},
 	}
 	for _, n := range names {
 		for _, run := range []struct {
@@ -133,12 +144,36 @@ func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 					!ok && (err == nil || err.Error() != want) {
 					t.Errorf("install: %s; want %q", said, want)
 				}
+				if want != msgInstallNeedsTerminal && kindOf(classified(err)) != n.kind {
+					t.Errorf("refused with kind %s; want %s", kindOf(classified(err)), n.kind)
+				}
 				if made() != 0 || out.Len() != 0 || fp.created != nil {
 					t.Errorf("made %d keys, printed %d bytes on stdout, created %t; want nothing", made(), out.Len(), fp.created != nil)
 				}
 				sameTree(t, "a refused install", before, treeOf(t, dir.Path()))
 			})
 		}
+		t.Run(n.name+" check", func(t *testing.T) {
+			made := countEnrols(t)
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			if err := dir.Ensure(); err != nil {
+				stepFailed(t, "dir.Ensure", err)
+			}
+			n.make(t, dir, registerFake(t, &fakeProvider{}))
+			before := treeOf(t, dir.Path())
+			v := checkOf(t, dir, installCommand{name: "atlas"}).Check.Name
+			if v == nil || v.Verdict != verdictOK || v.State != n.state {
+				t.Fatalf("the check says %+v; want ok, %s", v, n.state)
+			}
+			if pending := v.Pending != nil; pending != (n.state == statePending) ||
+				pending && *v.Pending != (namePending{State: config.PendingSetupShown, Route: config.RouteCertificate}) {
+				t.Errorf("the check says of its pending install %+v", v.Pending)
+			}
+			if made() != 0 {
+				t.Errorf("made %d keys; want none", made())
+			}
+			sameTree(t, "a check", before, treeOf(t, dir.Path()))
+		})
 	}
 }
 

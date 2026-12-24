@@ -415,7 +415,7 @@ vector_copy() {  # <go testdata> <kit Vectors> "<subdirs>"
   done
   ok "FarSightKit decodes Go's own vectors from $go ($dirs), byte for byte"
 }
-vector_copy farsight/cli/internal/cli/testdata "$KIT/Tests/FarSightCoreTests/Vectors" "app coordinates instances kinds version world"
+vector_copy farsight/cli/internal/cli/testdata "$KIT/Tests/FarSightCoreTests/Vectors" "app coordinates install instances kinds version world"
 vector_copy fatline/internal/crypto/testdata   "$KIT/Tests/FarSightTLSTests/Vectors"  "pki"
 
 # Strict memory safety flags unsafe constructs but not every way around it:

@@ -84,6 +84,7 @@ var abandonAfterPrint func()
 // what the roles that did not read made). The block goes last in the human
 // form, at column 0.
 type installAbandonResult struct {
+	installDocument
 	Name      string           `json:"name"`
 	Abandoned bool             `json:"abandoned"`
 	Teardown  *releaseTeardown `json:"teardown,omitempty"`
@@ -157,28 +158,28 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	switch {
 	case err == nil:
 		if p.Kind != config.PendingInstall {
-			return fmt.Errorf(msgAbandonDeviceAdd, name, name)
+			return withKind(kindInstallState, fmt.Errorf(msgAbandonDeviceAdd, name, name))
 		}
 	case errors.Is(err, config.ErrNoPending):
-		return fmt.Errorf(msgAbandonNoPending, name)
-	case errors.Is(err, fs.ErrNotExist):
+		return withKind(kindNotFound, fmt.Errorf(msgAbandonNoPending, name))
+	case pendingUnrecorded(err):
 		noYaml = true
 	default:
-		return fmt.Errorf(msgAbandonUnreadable, name, pendingError(name, err), name)
+		return withKind(kindRecordUnreadable, fmt.Errorf(msgAbandonUnreadable, name, pendingError(name, err), name))
 	}
 	store, present, err := openPendingStoreToRemove(dir, name, entry)
 	if err != nil {
-		return fmt.Errorf(msgAbandonUnsafe, name, localWords(err))
+		return withKind(kindRecordUnreadable, fmt.Errorf(msgAbandonUnsafe, name, localWords(err)))
 	}
 	keyFile, err := dir.PendingCredentialsExist(name)
 	if err != nil {
-		return fmt.Errorf(msgAbandonUnsafe, name, localWords(err))
+		return withKind(kindRecordUnreadable, fmt.Errorf(msgAbandonUnsafe, name, localWords(err)))
 	}
 
 	// 3. The block (C19, H7): always on fallback 3, and on the certificate
 	// route unless the entry is at keys_made with no store, whose setup was
 	// never printed.
-	res := installAbandonResult{Name: name, Abandoned: true}
+	res := installAbandonResult{installDocument: installDocumentOf(installAbandonKind), Name: name, Abandoned: true}
 	question := msgAbandonQuestion
 	switch {
 	case noYaml:
@@ -223,7 +224,7 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	// nothing is printed or removed; and so is a pending/<name> that is no
 	// longer the directory the abandon holds, another put in its place.
 	if !sameAbandonEntry(dir, name, p, noYaml, entry) {
-		return fmt.Errorf(msgAbandonRaced, name, name)
+		return withKind(kindInstallState, fmt.Errorf(msgAbandonRaced, name, name))
 	}
 
 	// 6. The print, before anything is removed, so a rerun prints the same.
@@ -245,7 +246,7 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	if present {
 		if err := store.Erase(); err != nil {
 			if handedOffAfterPrint(dir, name) {
-				return fmt.Errorf(msgAbandonRacedAfter, name, name)
+				return withKind(kindInstallState, fmt.Errorf(msgAbandonRacedAfter, name, name))
 			}
 			fprintf(env.Err, msgAbandonLeft+"\n", name, localWords(err), name)
 			return nil
@@ -256,7 +257,7 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	// 8. A record now, or an entry already gone, is another farcast's
 	// hand-off, whose instance the printed block would tear down.
 	if errors.Is(rmErr, config.ErrNoPending) || recordOnDisk(dir, name) {
-		return fmt.Errorf(msgAbandonRacedAfter, name, name)
+		return withKind(kindInstallState, fmt.Errorf(msgAbandonRacedAfter, name, name))
 	}
 	if rmErr != nil {
 		fprintf(env.Err, msgAbandonLeft+"\n", name, localWords(rmErr), name)
@@ -267,15 +268,16 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 // abandonCheckRefused is PendingOnly's refusal of name as the abandon says
 // it: no pending install, a record (release's, or a hand-off's that
 // --coordinates finishes), or a pending path that is a symbolic link or not
-// a directory, in fixed words (localWords).
+// a directory, in fixed words (localWords). A caller reads which by its
+// kind: not_found, install_state or record_unreadable.
 func abandonCheckRefused(name string, err error) error {
 	switch {
 	case errors.Is(err, config.ErrNoPending):
-		return fmt.Errorf(msgAbandonNoPending, name)
+		return withKind(kindNotFound, fmt.Errorf(msgAbandonNoPending, name))
 	case errors.Is(err, config.ErrInstanceRecorded):
-		return fmt.Errorf(msgAbandonRecorded, name, name, name)
+		return withKind(kindInstallState, fmt.Errorf(msgAbandonRecorded, name, name, name))
 	}
-	return fmt.Errorf(msgAbandonUnsafe, name, localWords(err))
+	return withKind(kindRecordUnreadable, fmt.Errorf(msgAbandonUnsafe, name, localWords(err)))
 }
 
 // sameAbandonEntry reports whether name's pending entry is still the one
@@ -293,7 +295,7 @@ func sameAbandonEntry(dir config.Dir, name string, before *config.Pending, noYam
 	now, err := dir.LoadPendingToRemove(name)
 	switch {
 	case noYaml:
-		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, config.ErrNoPending) {
+		if !pendingUnrecorded(err) {
 			return false
 		}
 	case err != nil || !now.CreatedAt.Equal(before.CreatedAt):

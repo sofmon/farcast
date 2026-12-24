@@ -1,10 +1,11 @@
 import FarSightCore
 
 extension InstallFixtures {
-    /// The provider's public regions, as its own pages list them, for the
-    /// prototype's map and list. farcast's own table takes its place once
-    /// `farcast install --check` prints one (the design's §5.12).
-    public static let catalogue = RegionCatalogue(asOf: "2026-12-22", defaultID: "us-central1", regions: [
+    /// The provider's public regions, for the prototype's map and list:
+    /// farcast's own table, region for region and in its order. A test holds
+    /// it equal to the one `farcast install --check` prints (the design's
+    /// §5.12), which takes its place when the wizard runs farcast.
+    public static let catalogue = RegionCatalogue(asOf: "2026-12-23", defaultID: "us-central1", regions: [
         region("africa-south1", "Johannesburg", "South Africa", .africa, -26, 28),
         region("asia-east1", "Changhua County", "Taiwan", .asiaPacific, 24, 121),
         region("asia-east2", "Hong Kong", "Hong Kong", .asiaPacific, 22, 114),
@@ -23,14 +24,14 @@ extension InstallFixtures {
         region("europe-north2", "Stockholm", "Sweden", .europe, 59, 18),
         region("europe-southwest1", "Madrid", "Spain", .europe, 40, -4),
         region("europe-west1", "St. Ghislain", "Belgium", .europe, 50, 4),
+        region("europe-west10", "Berlin", "Germany", .europe, 53, 13),
+        region("europe-west12", "Turin", "Italy", .europe, 45, 8),
         region("europe-west2", "London", "England", .europe, 52, 0),
         region("europe-west3", "Frankfurt", "Germany", .europe, 50, 9),
         region("europe-west4", "Eemshaven", "Netherlands", .europe, 53, 7),
         region("europe-west6", "Zurich", "Switzerland", .europe, 47, 9),
         region("europe-west8", "Milan", "Italy", .europe, 45, 9),
         region("europe-west9", "Paris", "France", .europe, 49, 2),
-        region("europe-west10", "Berlin", "Germany", .europe, 53, 13),
-        region("europe-west12", "Turin", "Italy", .europe, 45, 8),
         region("me-central1", "Doha", "Qatar", .middleEast, 25, 52),
         region("me-central2", "Dammam", "Saudi Arabia", .middleEast, 26, 50, .invoicedBillingOnly),
         region("me-west1", "Tel Aviv", "Israel", .middleEast, 32, 35),

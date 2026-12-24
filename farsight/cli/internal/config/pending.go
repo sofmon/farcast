@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -464,25 +465,44 @@ func (d Dir) loadPending(name string, private bool) (*Pending, error) {
 // whatever it points at is not where farcast keeps keys. No pending/ is no
 // entries.
 func (d Dir) ListPending() ([]string, error) {
+	names, link, err := d.pendingNames()
+	if err == nil && link != "" {
+		return nil, fmt.Errorf("%s is a symbolic link: %w", d.rel(filepath.Join(d.PendingDir(), link)), ErrUnsafePath)
+	}
+	return names, err
+}
+
+// ListPendingPastLinks is ListPending for a caller that asks of the other
+// entries and passes over what it cannot read: a symbolic link among them is
+// passed over, not refused. pending/ itself is held to what ListPending
+// holds it to.
+func (d Dir) ListPendingPastLinks() ([]string, error) {
+	names, _, err := d.pendingNames()
+	return names, err
+}
+
+// pendingNames is the entries of pending/ that install's names could be,
+// sorted, and the first symbolic link among them, "" with none.
+func (d Dir) pendingNames() (names []string, link string, err error) {
 	present, err := d.checkDir(d.PendingDir(), true)
 	if err != nil || !present {
-		return nil, err
+		return nil, "", err
 	}
 	entries, err := os.ReadDir(d.PendingDir())
 	if err != nil {
-		return nil, d.relPath(err)
+		return nil, "", d.relPath(err)
 	}
-	var names []string
 	for _, e := range entries {
 		if e.Type()&fs.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s is a symbolic link: %w", d.rel(filepath.Join(d.PendingDir(), e.Name())), ErrUnsafePath)
+			link = cmp.Or(link, e.Name())
+			continue
 		}
 		if e.IsDir() && ValidateInstanceName(e.Name()) == nil {
 			names = append(names, e.Name())
 		}
 	}
 	sort.Strings(names)
-	return names, nil
+	return names, link, nil
 }
 
 // PendingExists reports whether name has a pending entry. It refuses a name

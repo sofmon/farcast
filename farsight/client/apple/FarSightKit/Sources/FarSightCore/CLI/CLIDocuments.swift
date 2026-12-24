@@ -52,14 +52,17 @@ public struct CLIWorld: Sendable, Equatable {
 /// tolerant enum — a state, a level, a health, a status, a kind of problem
 /// or alert — reads as unknown. A figure the map cannot draw becomes a
 /// problem with that figure, never a refusal of the instance.
+///
+/// `farcast install`'s documents are the install wizard's, and are read in
+/// an extension (CLIInstallDocuments.swift).
 public enum CLIDocuments {
-    /// The one schema this build reads (Go: `worldSchema`). Schema 3 is ADR
-    /// 0024 M3b.12's: the instances document carries each record's
-    /// `identity` (its routes, the roles this Mac holds keys for, its
-    /// anchor's grade) and the `pending` installs and device adds; a world
-    /// carries the instance's `identity` and a sixth section, `identity`,
-    /// the pool's providers; and an error's kind may be `credential_expired`.
-    /// A key this build does not decode is ignored.
+    /// The one schema this build reads of `instances` and `world` (Go:
+    /// `worldSchema`). Schema 3 is ADR 0024 M3b.12's: the instances document
+    /// carries each record's `identity` (its routes, the roles this Mac holds
+    /// keys for, its anchor's grade) and the `pending` installs and device
+    /// adds; a world carries the instance's `identity` and a sixth section,
+    /// `identity`, the pool's providers; and an error's kind may be
+    /// `credential_expired`. A key this build does not decode is ignored.
     public static let schema = 3
 
     /// `farcast version -o json`: only `version` and `commit` are read; every
@@ -124,6 +127,12 @@ public enum CLIDocuments {
         case "document_unreadable": .documentUnreadable
         case "rollout_stalled": .rolloutStalled
         case "plan_changed": .planChanged
+        case "line_refused": .lineRefused
+        case "setup_mismatch": .setupMismatch
+        case "name_taken": .nameTaken
+        case "install_pending": .installPending
+        case "install_state": .installState
+        case "pending_unrecorded": .pendingUnrecorded
         case "timeout": .timeout
         case "internal": .internal
         default: .unknown
@@ -133,17 +142,20 @@ public enum CLIDocuments {
     // MARK: - Reading a document
 
     /// What is read of a document before the rest: whether it is an error
-    /// envelope, and its schema number, nil when absent or not an integer.
+    /// envelope, its schema number, nil when absent or not an integer, and
+    /// its kind, which `farcast install`'s documents alone have.
     private struct Head: Decodable {
         let hasError: Bool
         let schema: Int?
+        let kind: String?
 
-        private enum Key: String, CodingKey { case error, schema }
+        private enum Key: String, CodingKey { case error, schema, kind }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
             hasError = container.contains(.error)
             schema = try? container.decode(Int.self, forKey: .schema)
+            kind = try? container.decode(String.self, forKey: .kind)
         }
     }
 
@@ -155,12 +167,14 @@ public enum CLIDocuments {
         }
     }
 
-    /// A schema-3 document, checked in this order: a JSON object; not an
-    /// error envelope; a schema number; schema 3, before the rest is
-    /// decoded, so a document of any other schema, of whatever shape, reads
-    /// as skew rather than as a document that could not be read; then the
-    /// whole of it.
-    private static func document<T: Decodable>(_ type: T.Type, _ data: Data, _ what: String) throws(ReadFailure) -> T {
+    /// A document of schema `schema`, checked in this order: a JSON object;
+    /// not an error envelope; a schema number; that schema, before the rest
+    /// is decoded, so a document of any other schema, of whatever shape,
+    /// reads as skew rather than as a document that could not be read; the
+    /// kind, where the document has one; then the whole of it.
+    static func document<T: Decodable>(
+        _ type: T.Type, _ data: Data, _ what: String, schema: Int = schema, kind: String? = nil
+    ) throws(ReadFailure) -> T {
         let top = try head(data, what)
         if top.hasError { throw envelope(data, what) }
         guard let number = top.schema else {
@@ -171,6 +185,9 @@ public enum CLIDocuments {
                 kind: .versionSkew,
                 message: "farcast wrote schema \(number) and this FarCast reads schema \(schema); build both from the same commit"
             )
+        }
+        guard kind == nil || top.kind == kind else {
+            throw refusal("farcast's \(what) output is of another kind, so it does not answer what was asked")
         }
         return try decode(type, data, what)
     }

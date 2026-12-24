@@ -555,7 +555,7 @@ struct VectorTests {
     func everyErrorKindMaps() throws {
         struct Kinds: Decodable { let kinds: [String] }
         let wire = try JSONDecoder().decode(Kinds.self, from: try Vectors.data("kinds/kinds.json")).kinds
-        #expect(wire.count == 21)
+        #expect(wire.count == 27)
         #expect(wire.contains("credential_expired"))
         #expect(!wire.contains { ["kubectl_missing", "kubectl_failed", "gcloud_mismatch", "gcloud_signed_out", "auth_tool_missing", "not_migrated"].contains($0) })
         let mapped = wire.map(CLIDocuments.kind)
@@ -687,20 +687,20 @@ struct VectorTests {
         }
     }
 
-    @Test("instances/pending.json: each pending entry its kind, state and age by the listing's own time; stale passed through; the errored one a name and a problem")
+    @Test("instances/pending.json: each pending entry its kind, state and age by the listing's own time; stale passed through; the errored ones a name and a problem")
     func pendingVector() throws {
         let listing = try CLIDocuments.instances(try Vectors.data("instances/pending.json"))
         #expect(listing.instances.map(\.name) == ["atlas"])
         #expect(listing.instances[0].identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader, .writer], anchor: .noAnchor))
         let pending = listing.pending
-        #expect(pending.map(\.name) == ["beacon", "comet", "delta", "ember"])
-        #expect(pending.map(\.kind) == [.install, .install, .deviceAdd, .unknown])
-        #expect(pending.map(\.state) == [.keysMade, .setupShown, .coordinatesReceived, .unknown])
-        #expect(pending.map(\.ageDays) == [1, 8, 2, nil])
-        #expect(pending.map(\.stale) == [false, true, false, false])
+        #expect(pending.map(\.name) == ["beacon", "comet", "delta", "ember", "finch"])
+        #expect(pending.map(\.kind) == [.install, .install, .deviceAdd, .unknown, .unknown])
+        #expect(pending.map(\.state) == [.keysMade, .setupShown, .coordinatesReceived, .unknown, .unknown])
+        #expect(pending.map(\.ageDays) == [1, 8, 2, nil, nil])
+        #expect(pending.map(\.stale) == [false, true, false, false, false])
         #expect(pending.map(\.since) == [
             Date(timeIntervalSince1970: 1_794_391_200), Date(timeIntervalSince1970: 1_793_786_400),
-            Date(timeIntervalSince1970: 1_794_304_800), nil,
+            Date(timeIntervalSince1970: 1_794_304_800), nil, nil,
         ])
         for entry in pending.prefix(3) {
             #expect(entry.problem == nil, "\(entry.name)")
@@ -709,11 +709,18 @@ struct VectorTests {
         #expect(ember.problem?.section == .record && ember.problem?.kind == .recordUnreadable)
         #expect(ember.problem?.message.hasPrefix("pending/ember/pending.yaml") == true)
         #expect(ember.problem?.readerRoute == nil)
+        // An entry whose pending.yaml is gone is no unreadable one: only its
+        // removal is left, and the wizard offers that.
+        let finch = pending[4]
+        #expect(finch.problem?.section == .record && finch.problem?.kind == .pendingUnrecorded)
+        #expect(pending.map { InstallResume($0) } == [
+            .showSetup, .showSetup, .explain(.deviceAdd), .explain(.unreadable), .removeOnly,
+        ])
         #expect(pending.map(\.note) == [
             "pending install · keys made · 1 day",
             "pending install · setup shown · 8 days · stale",
             "pending device add · coordinates received · 2 days",
-            nil,
+            nil, nil,
         ])
         // Pending names are never read.
         #expect(listing.readableNames == ["atlas"])
@@ -721,7 +728,7 @@ struct VectorTests {
         // every other entry with its five keys.
         #expect(try Self.keys("instances/pending.json", "pending").map { $0[""] ?? [] } == [
             ["kind", "name", "since", "stale", "state"], ["kind", "name", "since", "stale", "state"],
-            ["kind", "name", "since", "stale", "state"], ["error", "name"],
+            ["kind", "name", "since", "stale", "state"], ["error", "name"], ["error", "name"],
         ])
     }
 

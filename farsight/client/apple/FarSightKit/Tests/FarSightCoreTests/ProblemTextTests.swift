@@ -43,6 +43,12 @@ struct ProblemTextTests {
         .documentUnreadable: "network not read · document unreadable",
         .rolloutStalled: "network not read · rollout stalled",
         .planChanged: "network not read · plan changed",
+        .lineRefused: "network not read · line refused",
+        .setupMismatch: "network not read · setup mismatch",
+        .nameTaken: "network not read · name taken",
+        .installPending: "network not read · install pending",
+        .installState: "network not read · install at another step",
+        .pendingUnrecorded: "network not read · no record of the install — farcast install --name <instance> --abandon removes it, or --coordinates finishes it where the instance is listed too",
         .timeout: "network not read · timed out",
         .internal: "network not read · internal error",
         .unknown: "network not read · no reason given",
@@ -51,7 +57,7 @@ struct ProblemTextTests {
     @Test("every kind, in a section, says what was not read, why, and the remedy where there is one")
     func everyKindInASection() {
         #expect(Set(Self.sectionSentences.keys) == Set(SectionProblem.Kind.allCases))
-        #expect(SectionProblem.Kind.allCases.count == 22)
+        #expect(SectionProblem.Kind.allCases.count == 28)
         for kind in SectionProblem.Kind.allCases {
             #expect(ProblemText.sentence(.network, kind) == Self.sectionSentences[kind], "\(kind)")
         }
@@ -91,6 +97,8 @@ struct ProblemTextTests {
         #expect(ProblemText.sentence(.record, .recordUnreadable) == "the record on this Mac is unreadable")
         #expect(ProblemText.sentence(.record, .notFound) == "no record of it on this Mac")
         #expect(ProblemText.sentence(.record, .internal) == "the record on this Mac could not be drawn whole")
+        #expect(ProblemText.sentence(.record, .pendingUnrecorded)
+            == "an install on this Mac left no record of itself — farcast install --name <instance> --abandon removes it, or --coordinates finishes it where the instance is listed too")
     }
 
     @Test("every section by its name, and each sentence is one line of plain words")

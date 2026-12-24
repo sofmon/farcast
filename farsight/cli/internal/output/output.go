@@ -79,11 +79,40 @@ func KindOf(err error) string {
 	return KindInternal
 }
 
+// LineRefusal says what was refused of a line an operator pasted: which kind
+// of line was asked for, the field refused and why, each a word of a closed
+// set the error's owner keeps. It holds no value of the line's.
+type LineRefusal struct {
+	Line   string `json:"line"`
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
+// LineRefused is an error that refuses a pasted line and can say which part
+// of it. The envelope then carries it, so a reader points at the field
+// without parsing prose.
+type LineRefused interface {
+	error
+	LineRefusal() LineRefusal
+}
+
+// lineRefusalOf is the refusal err carries anywhere in its chain, or nil.
+func lineRefusalOf(err error) *LineRefusal {
+	var l LineRefused
+	if !errors.As(err, &l) {
+		return nil
+	}
+	r := l.LineRefusal()
+	return &r
+}
+
 // PrintError reports an error. In JSON mode it writes a structured envelope
 // to Out (carrying the intended exit code and the error's kind) with the
 // message exactly as it is; in human mode it writes a "farcast: …" line to
 // Err, through errorText. The kind is additive: a reader that knew only the
-// message and the code reads the same two fields it always did.
+// message and the code reads the same two fields it always did. An error
+// that refuses a pasted line adds what of it (LineRefusal); every other
+// envelope holds the three fields alone.
 func (p *Printer) PrintError(err error, code int) {
 	msg := ""
 	if err != nil {
@@ -92,7 +121,7 @@ func (p *Printer) PrintError(err error, code int) {
 	if p.Mode == ModeJSON {
 		enc := json.NewEncoder(p.Out)
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(errorEnvelope{Error: errorBody{Message: msg, Code: code, Kind: KindOf(err)}})
+		_ = enc.Encode(errorEnvelope{Error: errorBody{Message: msg, Code: code, Kind: KindOf(err), Line: lineRefusalOf(err)}})
 		return
 	}
 	// Best-effort: a failed write to the user's stderr is not recoverable.
@@ -164,6 +193,8 @@ type errorBody struct {
 	Message string `json:"message"`
 	Code    int    `json:"code"`
 	Kind    string `json:"kind"`
+	// Line is a refused line's part, on that refusal alone.
+	Line *LineRefusal `json:"line,omitempty"`
 }
 
 // ErrorText is errorText for a caller outside this package: an error message
