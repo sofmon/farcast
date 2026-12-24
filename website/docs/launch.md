@@ -16,14 +16,24 @@ Check it again from the top on the day. A page that promises something this list
 | What works today | The dates of the first real tests of the guided installation, publishing, private AI and the map |
 | Closing it down, What works today, How we test it | The date `farcast release` was tried again on Google Cloud, after the fix of 21 December 2026 |
 | How we test it | How long farcast.one has been running |
+| Bring an idea, not the code | Nothing on the page itself. But until the board opens, the contact address on *About this website* is the only way to write to us, so the page is no use without it |
 
-Two sentences there need the operator's yes, because they speak for them: *Written by AI, decided by people* on How we test it, and the closing line about the novels on Words and names.
+Some words need the operator's yes, because they speak for them:
+
+- *Written by AI, decided by people* on How we test it, and the closing line about the novels on Words and names.
+- **What *Bring an idea, not the code* says of code from others:** a pull request is closed with thanks. If its idea is taken, AI writes the code anew, because to keep the sender's somebody would have to read every line. That reason is ours, not yet the operator's. One person decides, with no vote, and not every idea gets an answer. A sender gets no share of what the app earns.
+
+The letter on *Bring an idea, not the code* has that yes: the operator approved it on 2026-12-24 as it stands, signed "The person who started FarCast". It is written in their first person, so do not change a word of it without asking them.
+
+It has no name under it on purpose. The operator's principle, of the same day, has a chapter of its own on that page, *Here, an idea belongs to nobody*: an idea is separated from the person who had it, FarCast does not write down whose idea a feature was, and no page names the person who started it. Keep names out of new pages for the same reason. The principle ends where it would endanger FarCast: because ideas are free, FarCast is not bound by anybody's claim to one.
+
+**A lawyer should read that chapter before the site goes live.** It says how FarCast answers a claim, not how a court would. "We make none ourselves" also means that Sofmon patents no idea in FarCast. Whether a sentence on a page binds somebody who sends an email is another matter, and so are patents, and the rights to the words of a post. The discussion board needs terms that a writer agrees to before the first post.
 
 Nobody has checked yet whether the logo and the name are free to use as trade marks. That comes before the App Stores.
 
 ## Records that still say something else
 
-- **The licence.** The repository has no `LICENSE` file, and it is already public. Until the MIT text is there, nobody has the rights these pages promise.
+- **The licence.** The repository has no `LICENSE` file, and it is already public. Until the MIT text is there, nobody has the rights these pages promise. Its copyright line has to name somebody. A person's name there would undo the unsigned letter and the chapter on attribution, so it should be the company's, if the operator agrees.
 - **The Mac App Store.** [ADR 0021](../../docs/adr/0021-farsight-native-client.md) (decision 6) and [ADR 0023](../../docs/adr/0023-one-download-farcast.md) (decision 7) say that the Mac app is not sandboxed and is downloaded outside the Mac App Store, which requires the sandbox. The reason they give is that the app and a terminal `farcast` share one folder. Since `kubectl`, the plugin and `gcloud` went, `farcast` starts no other program but Go, and that only with `--source`, so the sandbox looks possible. What it needs:
   - the `farcast` command inside the app (ADR 0023's M5), instead of the app starting the operator's own copy;
   - its folder in the app's own container, which a terminal `farcast` and an app built from the code then do not share. The pages promise both: unlocking storage by a command (When something goes wrong), and going on without the subscription (Open to everyone, for good). So the keys need a way across;
@@ -31,6 +41,7 @@ Nobody has checked yet whether the logo and the name are free to use as trade ma
   - a trial of all of it in the sandbox, M5's probe of keys in the Secure Enclave among them. Nothing has been tried.
 - **The installer's own words.** Its first step says "you pay FarCast nothing". With a subscription in the App Store that needs new words.
 - **[AGENTS.md](../../AGENTS.md)** calls farcast.one "not a marketing page". It also says that Android and Windows are decided when they start, and PLAN.md parks Linux and Windows. The pages say all three come soon after the Apple apps.
+- **Taking part.** On 24 December 2026 the repository has Issues switched on and Discussions switched off, and no `CONTRIBUTING.md`, the file GitHub shows to people who are about to send code. GitHub can limit pull requests to collaborators (Settings, General, Features). Then none can come from outside, and the page must say so instead of "if one comes anyway". The operator decided the same day that people write by email only for now, so nothing on the site leads to GitHub but the link to the code.
 - **The other clouds.** The installer calls Amazon’s and Microsoft’s "In development". The pages say they come later, and no work on either has begun.
 
 ## What has to work
@@ -62,6 +73,17 @@ The operator decided on 2026-12-24 that a path, such as `/docs`, can lead to ano
 - *What works today*: the list of what comes next.
 
 Do not say that apps under different paths are kept apart, and do not say "end to end" of either way.
+
+## When the discussion board opens
+
+The operator said on 2026-12-24 that they would probably add a discussion board to farcast.one that keeps its conversations in DataSphere, so that this site is the sample app for anyone who wants to try FarCast. Later that day they decided that the site opens only when people can write on it. The design is `docs/design/discussion-board-design.md`, written in a session of its own and not yet on `main`. Its section 12 lists the sentences on these pages that change, with their new words. Until the board works, *Bring an idea, not the code* asks for emails, marks board and sample app as planned, and says that nothing has begun. What it takes:
+
+- **To read here:** a small server program for this site, a `farcast` file and a Containerfile, which `website/` does not have, and storage that is deployed and unlocked. After some restarts it is locked until the operator unlocks it, and an app's access to it ends 90 days after its last deployment.
+- **To write here:** a small kind of route for ADR 0026, `form`, which lets one short form in and nothing else. The operator agreed to it, and that ADR does not have it yet. Writers get a name of their choice and a code, and can post once a day. The operator reads every post before others see it.
+- **Before it opens:** nine legal questions answered by somebody who knows the law, two devices that unlock the storage after a restart, and the country the posts are kept in.
+- **To be the sample app:** the `LICENSE` file, a copy that does not name Sofmon as its maker, and one trial on a fresh FarCast.
+
+If the site opens with the board, every page is to be written as if it were there from the first day. Then these change: on *Bring an idea, not the code* the card *Not to whoever brings it* (it calls the board planned), *Where to write* (its opening, the first two cards and the limit) and the first step of *From a conversation to a working thing*, *About this website* (plain files, no form, what the program learns of a visitor), and the pages that say an open site has no logins and no forms: *Home*, *Opening an app to the internet*, *From code to a running app*, *What you can run*, *What works today* and *What is FarCast?*
 
 ## Figures to check again
 

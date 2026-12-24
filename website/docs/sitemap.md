@@ -2,13 +2,13 @@
 
 Written by `go run ./website/build` from the pages themselves. Do not edit it here.
 
-25 pages. Each answers one question, opens with the whole answer, and keeps the detail one step further away.
+26 pages. Each answers one question, opens with the whole answer, and keeps the detail one step further away.
 
 ## The bar at the top
 
 | Title | First page | In this part | See also |
 |---|---|---|---|
-| **What it is** | What is FarCast? | The clouds it runs on, Open to everyone, for good, Words and names, About this website | Everything on one map, Why it is built this way |
+| **What it is** | What is FarCast? | The clouds it runs on, Open to everyone, for good, Bring an idea, not the code, Words and names, About this website | Everything on one map, Why it is built this way |
 | **Privacy** | What stays private | What the cloud company still sees, When something goes wrong | How your files are locked, What gets in and out |
 | **Cost** | What it costs | Closing it down | Open to everyone, for good, The spending guard, Get your own FarCast |
 | **Apps and AI** | What you can run | Opening an app to the internet, Private AI, Everything on one map | From code to a running app, What gets in and out |
@@ -54,6 +54,16 @@ The foot of every page lists all of them.
 - **On the page:** You should know what your private space runs on; Three ways to the same FarCast; What your €2.50 does; How to check what you run; What MIT means, in plain words
 - **Only if they want more:** Do you learn who I am when I subscribe? Is one subscription enough for all my devices? And on Android, Windows and Linux? Can I put my own build on my iPhone?
 - **Rests on:** the operator’s decisions of 2026-12-23, docs/adr/0021-farsight-native-client.md, docs/adr/0023-one-download-farcast.md, Apple’s help pages on personal teams and subscriber reports
+
+## Bring an idea, not the code `/ideas/`
+
+**How can I take part?**
+
+> Open source usually asks for your code. We ask for your ideas, your questions, and your best reasons why we are wrong. AI writes the code.
+
+- **On the page:** I cannot believe I am saying this; Here, an idea belongs to nobody; Bring us your Tuesday; Four questions you can answer tonight; From a conversation to a working thing; And if you have already built it?; Where to write, today and later
+- **Only if they want more:** What if I only found a small mistake? Is that still open source? Who earns something from my idea?
+- **Rests on:** the operator’s words of 2026-12-24, AGENTS.md, docs/adr/0002-backend-language-strategy.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, docs/runbooks/adr-0024-m3b-install-walk.md, website/docs/launch.md
 
 ## Words and names `/names/`
 

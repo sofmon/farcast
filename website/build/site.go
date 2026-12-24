@@ -28,6 +28,7 @@ var pages = []page{
 	{"/what-it-is/", "What is FarCast?", "What is it, in ordinary words?"},
 	{"/what-it-is/clouds/", "The clouds it runs on", "Which cloud company do I need, and can I choose?"},
 	{"/open-source/", "Open to everyone, for good", "What does FarCast itself cost, and can I see the code?"},
+	{"/ideas/", "Bring an idea, not the code", "How can I take part?"},
 	{"/names/", "Words and names", "What does this word mean?"},
 	{"/about/", "About this website", "Who makes this, and does the site run on FarCast?"},
 
@@ -83,7 +84,7 @@ func (f family) holds(at string) bool {
 }
 
 var bar = []family{
-	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
+	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/ideas/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
 	{"Privacy", "/privacy/", []string{"/privacy/what-the-cloud-sees/", "/trouble/"}, []string{"/how-it-works/files-and-keys/", "/how-it-works/in-and-out/"}},
 	{"Cost", "/cost/", []string{"/leaving/"}, []string{"/open-source/", "/how-it-works/spending/", "/your-own/"}},
 	{"Apps and AI", "/apps/", []string{"/apps/publishing/", "/ai/", "/map/"}, []string{"/how-it-works/running-an-app/", "/how-it-works/in-and-out/"}},
@@ -99,7 +100,7 @@ var footer = []struct {
 	{"First questions", []string{"/what-it-is/", "/privacy/", "/cost/", "/apps/", "/how-it-works/", "/your-own/"}},
 	{"Living with it", []string{"/map/", "/ai/", "/apps/publishing/", "/what-it-is/clouds/", "/trouble/", "/leaving/"}},
 	{"In detail", []string{"/privacy/what-the-cloud-sees/", "/how-it-works/in-and-out/", "/how-it-works/files-and-keys/", "/how-it-works/spending/", "/how-it-works/running-an-app/", "/how-it-works/cloud-access/", "/how-it-works/why/"}},
-	{"About", []string{"/open-source/", "/today/", "/today/how-we-test/", "/names/", "/about/"}},
+	{"About", []string{"/open-source/", "/ideas/", "/today/", "/today/how-we-test/", "/names/", "/about/"}},
 }
 
 const footnote = `Made by Sofmon, open source, and served by a FarCast. No script, no trackers, nothing loaded from anywhere else.`
