@@ -58,8 +58,9 @@
 </header>
 <nav class="pane kin" aria-label="What you can run"><ul><li><a href="/apps/">Overview</a></li><li><a href="/apps/publishing/" aria-current="page">Opening an app to the internet</a></li></ul></nav>
 <main id="main">
-<section class="section">
-<div class="pane opening">
+<section class="section masthead">
+<div class="pane">
+<div class="words">
 <hgroup><p class="label"><a href="/apps/">Apps and AI</a></p>
 <h1>Opening an app to the internet</h1></hgroup>
 <div>
@@ -67,7 +68,8 @@
 <p class="small quiet">The page you are reading is served this way.</p>
 </div>
 </div>
-<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#how">How a website gets its address</a></li><li><a href="#visitors">What they can reach, and what is known about them</a></li><li><a href="#budget">Visitors have a budget of their own</a></li><li><a href="#good-for">Good for reading, not yet for logging in</a></li><li><a href="#closing">Closing it again</a></li></ul></nav>
+<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#how">How a website gets its address</a></li><li><a href="#visitors">What they can reach, and what is known about them</a></li><li><a href="#budget">Visitors have a budget of their own</a></li><li><a href="#good-for">Good for reading, not yet for logging in</a></li><li><a href="#closing">Closing it again</a></li></ul></nav>
+</div>
 </section>
 
 <section class="section" id="how">
@@ -88,6 +90,7 @@
 <details class="more"><summary>What are the three lines?</summary><div class="flow"><p>They are entries in the public address book of the internet, called DNS. One says where your FarCast is. The other two say who may issue a certificate for this address: one authority, and only when your own FarCast asks. That is what keeps others from getting one.</p></div></details>
 <details class="more"><summary>Who issues the certificate?</summary><div class="flow"><p>On Google Cloud it is Google’s public authority, and you accept its terms the first time. The key that belongs to it is made inside your FarCast. FarCast asks for the certificate in an open, standard way, so that another cloud can bring its own authority.</p></div></details>
 <details class="more"><summary>Can one app have two addresses?</summary><div class="flow"><p>Yes. The one with www in front counts as an address of its own, so open it as well, or a visitor who types it gets an error.</p></div></details>
+<details class="more"><summary>Can two apps share one address?</summary><div class="flow"><p>Not yet. Give the second one an address of its own, such as docs.example.com. Later, www.example.com/docs may lead to another app. That will be for apps you trust together, because in a visitor’s browser they can change each other’s pages.</p></div></details>
 </div></div>
 <div class="pane closing"><p>You type this command. The FarCast app shows which apps are open, but does not open them for you yet.</p><a class="button" data-kind="quiet" href="/how-it-works/running-an-app/#publishing">See the command</a></div>
 </section>
@@ -135,9 +138,9 @@
 </div>
 <div class="cards" data-across="2">
 <div class="pane"><h3 class="mark" data-state="works">Works today</h3><ul><li>Pages, pictures and downloads</li><li>A search box, and pages chosen by a link</li><li>Your own address, with a certificate browsers trust</li><li>A new version of the site: run the app again</li></ul></div>
-<div class="pane"><h3 class="mark" data-state="planned">Comes later</h3><ul><li>Logins, and forms that send something in</li><li>Uploads and live connections</li><li>Other kinds of connection than web pages</li></ul></div>
+<div class="pane"><h3 class="mark" data-state="planned">Comes later</h3><ul><li>Logins, and forms that send something in</li><li>Uploads and live connections</li><li>Several apps at one web address</li><li>Other kinds of connection than web pages</li></ul></div>
 </div>
-<div class="pane halves"><div class="flow"><h3>What it is not made for</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Crowds. A site runs as one copy, in one place, and sends at a steady speed that you set. It can handle a few new visitors each second. When the cloud company updates its machines, perhaps every week, the site is away until it has started again.</p><p>Fonts, videos and scripts from other sites are blocked on purpose, because they could follow your visitors. Put them into your app instead.</p>
+<div class="pane halves"><div class="flow"><h3>What it is not made for</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Crowds. A site runs as one copy, in one place, and sends at a steady speed that you set. It can handle a few new visitors each second. When the cloud company updates its machines, perhaps every week, the site is away until it has started again.</p><p>Fonts, videos and scripts from other sites are blocked on purpose, because they could follow your visitors. So are services that count visitors or collect error reports. Put what you need into your app instead: scripts, styles and small pictures inside your own pages work.</p>
 <details class="more"><summary>What happens when I change the code?</summary><div class="flow"><p>The next time you run the app, the new version is public at once, if it comes from the same repository. So whoever can change that repository can change what visitors see. If different code is started under the same name, it gets no visitors.</p></div></details></div></div>
 </section>
 

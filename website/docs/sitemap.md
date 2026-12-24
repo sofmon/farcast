@@ -139,7 +139,7 @@ The foot of every page lists all of them.
 > Every app on your FarCast is closed to the world until you open it. You choose the app, its web address and what its visitors may cost a month. Then anyone can read it in an ordinary browser.
 
 - **On the page:** How a website gets its address; What they can reach, and what is known about them; Visitors have a budget of their own; Good for reading, not yet for logging in; Closing it again
-- **Only if they want more:** What are the three lines? Who issues the certificate? Can one app have two addresses? What happens when I change the code?
+- **Only if they want more:** What are the three lines? Who issues the certificate? Can one app have two addresses? Can two apps share one address? What happens when I change the code?
 - **Rests on:** docs/adr/0026-publishing-an-application.md
 
 ## Private AI `/ai/`

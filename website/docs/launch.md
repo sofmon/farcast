@@ -38,7 +38,7 @@ Nobody has checked yet whether the logo and the name are free to use as trade ma
 | What the site says | Where | True once |
 |---|---|---|
 | This site is served by a FarCast | Foot of every page, About, Opening an app to the internet | [ADR 0026](../../docs/adr/) is accepted, built and tried, and farcast.one may be an instance that stays |
-| Anyone can open an app to the internet with one command, one paste and three address entries | Opening an app to the internet, From code to a running app | The same. Compare every step, price and limit with what was built: the ADR's choices 1, 3, 6, 7 and 8 may change them |
+| Anyone can open an app to the internet with one command, one paste and three address entries | Opening an app to the internet, From code to a running app | The same. Compare every step, price and limit with what was built: the ADR's choices 3 to 8 and 10 may change them. What a page may hold (its own scripts, styles and small pictures, nothing from another site) is decision 5, and still a proposal |
 | FarCast renews a site's certificate by itself, and its own certificates do not lock anyone out | Opening an app to the internet, What gets in and out | The renewal of FarCast's own 90-day certificates is built. It is not designed to the end yet |
 | An app on the Mac installs FarCast in eight steps with one yes | Home, Get your own FarCast | The guided installation is built and tried from start to end. Time it, and put the real minutes in |
 | The app offers a copy of the storage keys | Get your own FarCast, When something goes wrong | Built |
@@ -52,12 +52,23 @@ Nobody has checked yet whether the logo and the name are free to use as trade ma
 | The app is in the App Stores for €2.50 a month | Home, Open to everyone, What it costs, Get your own FarCast | It is |
 | Parts in the cloud can be rebuilt and compared | Open to everyone, for good | True on one Mac, and the page says so. Change it after a second machine |
 
+## When several apps can share one address
+
+The operator decided on 2026-12-24 that a path, such as `/docs`, can lead to another app. It is step P6 of ADR 0026, after the first site is open, so the pages call it planned. farcast.one stays one app, and what the pages say about it stays true. On the day paths work, these change:
+
+- *Opening an app to the internet*: the question whether two apps can share one address, the list of what comes later, the price (about $2 a month more, while an address has paths), and *Pages travel locked*.
+- *What gets in and out*: *It passes pages on unopened* is then true only of an address with one app. With paths, FarCast opens a page once on the way, in a part of its own inside the instance, and encrypts it again.
+- *How your files are locked*: where the key of such a site is.
+- *What works today*: the list of what comes next.
+
+Do not say that apps under different paths are kept apart, and do not say "end to end" of either way.
+
 ## Figures to check again
 
 All of them come from price lists for one US region. None was compared with a bill. The estimates are in [`pricing.go`](../../technocore/pricing/pricing.go), ADR 0026 and AllThing's README.
 
-- $77 for an empty FarCast, $4 for a small app, $5 for the first open app and $1 for each further one, $7 for AI that is ready and $8 for a short session a day.
-- 240,000 first visits for $10, counted on 24 December 2026 with the home page, its style, the logo and the large picture, about 415 KB. Count again when the home page changes.
+- $77 for an empty FarCast, $4 for a small app, $5 for the first open app and $1 for each further one, $7 for AI that is ready and $8 for a short session a day. The sizes behind the $5 and the $1 are first guesses. ADR 0026 measures them in its step P4, and they may rise by about a dollar a month or more.
+- 240,000 first visits for $10, counted on 24 December 2026 with the home page, its style, the logo and the large picture, about 420 KB. Count again when the home page changes.
 - One real bill before launch would let the site drop its weakest sentence, "not yet checked against a real bill".
 
 ## Not said on purpose

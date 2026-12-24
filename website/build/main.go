@@ -1,8 +1,8 @@
 // Command build writes the website of farcast.one.
 //
-// It reads the pages in website/pages, puts the bar, the foot and the head they
-// share around each, and writes plain HTML into website/site. That folder is the
-// whole site: any web server can serve it, and nothing in it runs.
+// It reads the pages in website/pages, puts the bar, the foot and the HTML <head>
+// they share around each, and writes plain HTML into website/site. That folder is
+// the whole site: any web server can serve it, and nothing in it runs.
 //
 //	go run ./website/build          write the site and docs/sitemap.md
 //	go run ./website/build -ready   the same, and fail while a blank is left
@@ -161,23 +161,29 @@ func expand(s source) (string, error) {
 		}
 		switch name {
 		case "section":
-			end(name, "</section>")
+			// The first section of a page is its head, unless the page brings a
+			// title of its own.
+			if first {
+				end("section", "</div>\n</section>")
+				return `<section class="section masthead"` + id(a) + ">\n" + `<div class="pane">`
+			}
 			class := "section"
 			if a["kind"] != "" {
 				class += " " + a["kind"]
 			}
+			end(name, "</section>")
 			return `<section class="` + class + `"` + id(a) + `>`
 		case "open":
 			need("label", "title")
-			h, label := "h2", a["label"]
+			h, label, class := "h2", a["label"], "pane opening"
 			if first {
-				h, first = "h1", false
+				h, class, first = "h1", "words", false
 				if up := s.parent(); up != "" {
 					label = `<a href="` + up + `">` + label + `</a>`
 				}
 			}
 			end(name, "</div>\n</div>")
-			return `<div class="pane opening">` + "\n" + `<hgroup><p class="label">` + label + "</p>\n<" + h + ">" + a["title"] + "</" + h + "></hgroup>\n<div>"
+			return `<div class="` + class + `">` + "\n" + `<hgroup><p class="label">` + label + "</p>\n<" + h + ">" + a["title"] + "</" + h + "></hgroup>\n<div>"
 		case "close":
 			button := ""
 			if a["to"] != "" {
@@ -276,10 +282,11 @@ func id(a map[string]string) string {
 	return ` id="` + a["id"] + `"`
 }
 
-// contents lists the sections of a page that have a name to link to.
+// contents lists the sections of a page that have a name to link to, as stops
+// on the way down.
 func contents(body string) string {
 	var b strings.Builder
-	b.WriteString(`<nav class="pane closing contents" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul>`)
+	b.WriteString(`<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul>`)
 	for _, m := range open.FindAllStringSubmatch(body, -1) {
 		b.WriteString(`<li><a href="#` + m[1] + `">` + m[2] + `</a></li>`)
 	}

@@ -146,6 +146,43 @@ func TestHeadings(t *testing.T) {
 	}
 }
 
+// Every page but the first has one head, before anything else, with a stop for
+// each section that has a name. The theme times the dusk by it.
+func TestHeads(t *testing.T) {
+	stop := regexp.MustCompile(`<li><a href="#([^"]+)">`)
+	named := regexp.MustCompile(`<section class="section[^"]*" id="([^"]+)">`)
+	files := built(t)
+	for i, p := range pages {
+		text := files[filepath.Join("site", p.path, "index.html")]
+		want := 1
+		if i == 0 {
+			want = 0
+		}
+		if n := strings.Count(text, "masthead"); n != want {
+			t.Errorf("%s has %d heads, want %d", p.path, n, want)
+			continue
+		}
+		if want == 0 {
+			continue
+		}
+		_, main, _ := strings.Cut(text, `<main id="main">`)
+		head, rest, _ := strings.Cut(main, "</section>")
+		if !strings.HasPrefix(strings.TrimSpace(head), `<section class="section masthead">`) {
+			t.Errorf("%s does not begin with its head", p.path)
+		}
+		var stops, sections []string
+		for _, m := range stop.FindAllStringSubmatch(head, -1) {
+			stops = append(stops, m[1])
+		}
+		for _, m := range named.FindAllStringSubmatch(rest, -1) {
+			sections = append(sections, m[1])
+		}
+		if len(stops) == 0 || strings.Join(stops, " ") != strings.Join(sections, " ") {
+			t.Errorf("%s: the stops are %v and the sections %v", p.path, stops, sections)
+		}
+	}
+}
+
 var (
 	row     = regexp.MustCompile(`<(div|ol) class="cards[^"]*" data-across="\d" data-parts="(\d)"[^>]*>`)
 	element = regexp.MustCompile(`<(/?)([a-z][a-z0-9]*)[^>]*?(/?)>`)

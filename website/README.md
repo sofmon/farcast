@@ -9,7 +9,7 @@ The first thing most people will read about FarCast. It says in plain words what
 | | |
 |---|---|
 | [`pages/`](pages) | The words: one file for each page |
-| [`build/`](build) | A small Go program that puts the bar, the foot and the head around each page. [`site.go`](build/site.go) holds the list of pages, the bar and the foot |
+| [`build/`](build) | A small Go program that puts the bar, the foot and the HTML `<head>` around each page. [`site.go`](build/site.go) holds the list of pages, the bar and the foot |
 | [`site/`](site) | The finished site, written by the program. Any web server can serve this folder as it is |
 | [`site/theme/golden-hour.css`](site/theme/golden-hour.css) | The whole theme, in one file |
 | `site/theme/golden-hour-4k.avif`, `golden-hour.avif`, `.jpg` | The sky behind every page: 3840 × 2560 for a large or high-resolution screen, 2560 × 1707 for the rest, and a JPEG for browsers without AVIF |
@@ -44,14 +44,14 @@ A file in `pages/` begins with two lines, `desc:` for search engines and `rests:
 | Tag | Makes |
 |---|---|
 | `<section id="…">` | A section. With an `id` it is listed under *On this page* |
-| `<open label="…" title="…">` | Its opening. The first one on a page holds the page's title |
+| `<open label="…" title="…">` | Its opening. The first one on a page holds the page's title, and its section becomes the head of the page |
 | `<cards n="3">`, `<card t="…">` | Cards. `n` is how many stand side by side, `parts` how many parts of them line up. A card may have `icon`, `to`, `amount`, `state` or `id` |
 | `<steps n="4" label="…">`, `<step t="…">` | Numbered cards |
 | `<beside t="…">` | A title at the left, words at the right. With `limit` it carries that mark |
 | `<limit>` | The limit of a card's promise |
 | `<ask q="…?">` | A folded question |
 | `<close to="…" say="…">` | The last line of a section, with a button |
-| `<contents/>` | *On this page* |
+| `<contents/>` | *On this page*: the way through the page, in its head |
 | `<blank>` | Something only the operator can fill in |
 
 A new page needs its file, a line in `site.go`, and a place in the bar and in the foot. The tests say so if one is missing.
@@ -60,7 +60,7 @@ A new page needs its file, a line in `site.go`, and a place in the bar and in th
 
 Golden hour is the look of the FarCast app, and the site takes it from there: the colours come from [`Palette.swift`](../farsight/client/apple/FarSightKit/Sources/FarSightUI/Wallpaper/Palette.swift), and the sky is the app's own wallpaper. A page is glass lying over that picture, as in the app. The colours of the lines, the labels and the marks are a step lighter than the app's, because the panels here are lighter at night.
 
-- **A page opens in full daylight, and dusk falls as a reader starts to scroll.** Over the first screen a dark sheet comes over the picture, up to 82% (`--night`; 86% on a phone), and stays. It is warm where the sun stands, or the sun would turn grey.
+- **A page opens in full daylight, and dusk falls as a reader starts to scroll.** A dark sheet comes over the picture, up to 82% (`--night`; 86% on a phone), and stays. It is warm where the sun stands, or the sun would turn grey. On the home page it falls over the first screen (`--dusk`). On every other page it falls while the head leaves, however high that head is, so it is night when the first section arrives (`--landing`, the place where a link to it lands). A browser that cannot follow the head uses the first screen there too.
 - **The panels light up as the sky goes dark.** By day they are dark glass on a bright sky, and at night lit glass on a dark sky, so they stand out in both. In between, panel and sky are equally bright for a moment. That moment is kept short, and a gold edge holds the panels through it. If you change one side, change the other: with 60 to 75% dusk, or with panels only a little lighter, the two blend together.
 - **Where a reader has asked for less transparency or more contrast**, and on paper, the panels are plain and do not change.
 - **The words are readable on the panels alone**, at every moment of the change: 4.5 to 1 or better, even with a white picture behind them.
@@ -70,7 +70,7 @@ Golden hour is the look of the FarCast app, and the site takes it from there: th
 
 ### Laying out a page
 
-Two fine lines run down the whole page. A third crosses them halfway between two sections, with a point of light at each crossing and the same sky above it and below (`--sky`). Everything stands inside that frame, on one grid, with one gap between panels (`--gap`).
+Two fine lines run down the whole page. A third crosses them halfway between two sections, with a point of light at each crossing and the same sky above it and below (`--sky`). The first of them on an inner page is the lower edge of the head, with sky only below it. Everything stands inside that frame, on one grid, with one gap between panels (`--gap`).
 
 A page is a list of `<section class="section">`, and a section has up to three parts, in this order:
 
@@ -78,7 +78,7 @@ A page is a list of `<section class="section">`, and a section has up to three p
 |---|---|---|
 | Opening | `pane opening`, with an `hgroup` and a `div` | A small label and the heading in the left half, one short paragraph at the foot of the right |
 | Body | one of those below | The thing itself |
-| Closing | `pane closing` | One short line at the left, one button at the right. A page's first section may list its contents here (`contents`) |
+| Closing | `pane closing` | One short line at the left, one button at the right |
 
 | Body | Class | For |
 |---|---|---|
@@ -92,7 +92,8 @@ A page is a list of `<section class="section">`, and a section has up to three p
 - `data-wide` on a card gives it two places in a row of three.
 - The bar has the glass of the panels. Each of its titles opens a sheet that comes out of the bar, with the first page of that part at the left, the pages behind it, and a few from other parts (`family`, with `head`, `pages` and `also`). It opens under the mouse, on a click, a tap or Enter, and closes on Escape or on a click beside it. In a window under 832 pixels everything waits behind one word, *Menu*, as one list. There is no script in it: a sheet is a popover, and an older browser shows plain links.
 - The pages of one family, such as *How it works*, have a second line under the bar (`pane kin`) that names them all.
-- A home page begins with `section hero`, one panel low in the right half, opposite the sun, so that the picture has the first screen almost to itself.
+- Every page but the home page begins with `section masthead`. It has the glass of the bar and hangs from it, square, between the two fine lines. The title and the first words stand at the left (`words`). At the right a line of light leaves the bar, passes one stop for each section that has an `id`, and lands where the page begins (`way`). It stands on the left edge of the third of three cards. In a window under 704 pixels it runs under the words.
+- The home page begins with `section hero`, one panel low in the right half, opposite the sun, so that the picture has the first screen almost to itself.
 
 Keep a card to a title and two or three lines. If a section needs two kinds of body, it is usually two sections.
 

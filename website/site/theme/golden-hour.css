@@ -9,7 +9,8 @@
  *
  * One idea carries the layout: a frame of light over an open picture. Two fine
  * lines run down the whole page, and one crosses them halfway between two
- * sections. Everything stands inside, a gap away from the lines, on one grid.
+ * sections, or where the head of a page ends. Everything stands inside, a gap
+ * away from the lines, on one grid.
  *
  *   section     one subject. Its parts stand one gap apart, and the sky before
  *               the next section is many times that, so it is seen as one sheet
@@ -21,10 +22,15 @@
  *
  * The opening and the closing never change. Only the body does.
  *
+ *   masthead    the head of every page but the home page. Its glass is the
+ *               bar's, and comes down between the two lines, with the title at
+ *               the left and the way through the page at the right
+ *
  * Rules the stylesheet keeps:
  * - A page opens in full daylight, and the light goes down as a reader starts
- *   to scroll. As the sky goes dark the panes light up, so they stand out from
- *   it by day and by night.
+ *   to scroll. It is night when the first section after the head arrives. As
+ *   the sky goes dark the panes light up, so they stand out from it by day and
+ *   by night.
  * - Words never stand on the picture. A pane alone holds 4.5:1 for --text,
  *   --text-2, --wall and every colour a mark uses, all the way through the
  *   change, even if the picture were white.
@@ -126,9 +132,13 @@
 
     --bar-height: 3.75rem;
 
-    /* Dusk. It falls over the first screen of scrolling, and the glass turns
-       with it: dark panes on a bright sky by day, lit panes on a dark sky by
-       night. On the way a pane and the sky are once equally bright. So the sky
+    /* Where a link to a place on the same page lands, under the bar. */
+    --landing: 6rem;
+
+    /* Dusk. It falls while the head of a page leaves (see the media layer), or
+       over the first screen of scrolling (--dusk), and the glass turns with it:
+       dark panes on a bright sky by day, lit panes on a dark sky by night. On
+       the way a pane and the sky are once equally bright. So the sky
        darkens slowly at first (--night-turn, at 55% of the way) and the rest is
        quick, and a gold edge (--edge-turn) holds the panes at that moment.
 
@@ -186,7 +196,7 @@
     font: 400 100%/1.55 var(--font);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    scroll-padding-top: 6rem;
+    scroll-padding-top: var(--landing);
     accent-color: var(--glow);
   }
 
@@ -250,15 +260,18 @@
     }
   }
 
-  /* The night. A page opens in full light, and it falls over the first screen
-     of scrolling (see the media layer). It is warm where the sun stands, or
-     the sun would turn grey. A browser that cannot tie it to the scrolling
-     shows a little of it from the start, and the panes stay as by day. */
+  /* The night. A page opens in full light, and it falls as the reader starts to
+     scroll (see the media layer). It is warm where the sun stands, or the sun
+     would turn grey. A browser that cannot tie it to the scrolling shows a
+     little of it from the start, and the panes stay as by day. */
   body::before {
     content: "";
     position: fixed;
     z-index: -1;
-    inset: -3%;
+    /* Larger than the picture and a layer of its own, or Safari on an iPhone
+       cuts it off above the toolbar and leaves a strip of day there. */
+    inset: -5%;
+    transform: translateZ(0);
     pointer-events: none;
     background: radial-gradient(circle at 22% 27%, #3a2a12, var(--ground) 48vmax);
     opacity: 0.21;
@@ -455,7 +468,6 @@
 
   /* The first section of a page starts under the bar, with no line. */
   main > .section:first-child {
-    margin-block-start: clamp(4rem, 14svh, 9rem);
     padding-block-start: 0;
   }
 
@@ -690,7 +702,6 @@
   main > .hero:first-child {
     align-content: end;
     min-height: calc(100svh - var(--bar-height) - 2 * var(--sky) - 1rem);
-    margin-block-start: var(--sky);
   }
 
   .hero > .pane {
@@ -706,6 +717,201 @@
 
   .hero .row {
     margin-block-start: var(--space-5);
+  }
+
+  /* The head of every other page. The bar's glass comes down between the two
+     lines, square, with the title. At its right a line of light leaves the bar,
+     passes a stop for every part of the page, and lands on the line where the
+     page begins. Nothing here floats: the page below does. */
+  main > .masthead:first-child {
+    z-index: 1;
+    display: block;
+    margin-block-start: 0;
+    padding-inline: calc(var(--side) - var(--gap));
+  }
+
+  /* The next section's line is the head's lower edge, and the lights where it
+     crosses the frame lie over the glass. */
+  .masthead + .section {
+    margin-block-start: 0;
+  }
+
+  .masthead + .section::after {
+    z-index: 2;
+  }
+
+  .masthead > .pane:first-child {
+    --lid: clamp(2.5rem, 7svh, 4.75rem);
+    --foot: clamp(2rem, 5svh, 3.5rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-6);
+    padding: var(--lid) calc(var(--gap) + var(--inset)) var(--foot);
+    border: solid var(--light);
+    border-width: 0 1px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .words {
+    display: grid;
+    gap: var(--space-5);
+    align-content: start;
+  }
+
+  .words > * {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .words h1 {
+    font-size: min(clamp(2.5rem, 1.1rem + 3.7vw, 4.75rem), 12vw);
+    line-height: 1.01;
+    letter-spacing: -0.035em;
+  }
+
+  .words p:not(.label, .small) {
+    font-size: var(--size-lead);
+    line-height: 1.5;
+  }
+
+  .words .small {
+    text-wrap: balance;
+  }
+
+  /* The way up, as high as a thumb needs. */
+  .words .label a {
+    position: relative;
+  }
+
+  .words .label a::after {
+    content: "";
+    position: absolute;
+    inset: -0.8rem -0.75rem;
+  }
+
+  /* The way. Its line is a pixel wide, --step before the words, and runs on
+     through the foot of the pane to the section's line. */
+  .way {
+    --step: calc(var(--inset) + 1px);
+    position: relative;
+    padding-inline-start: var(--step);
+  }
+
+  .way::before,
+  .way::after,
+  .way li::before,
+  .way a::before {
+    content: "";
+    position: absolute;
+  }
+
+  .way::before {
+    inset-block: 0.4rem calc(-1 * var(--foot));
+    inset-inline-start: 0;
+    width: 1px;
+    background: linear-gradient(transparent, var(--sun) 2.5rem);
+    box-shadow: 0 0 8px rgb(255 226 168 / 0.55);
+  }
+
+  .way::after,
+  .way li::before {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--sun);
+  }
+
+  .way::after {
+    inset-block-end: calc(-1 * var(--foot) - 5px);
+    inset-inline-start: -4px;
+    box-shadow: 0 0 12px 4px rgb(255 226 168 / 0.65);
+  }
+
+  .way h2 {
+    line-height: 1.55;
+    letter-spacing: 0;
+  }
+
+  .way ul {
+    display: grid;
+    margin-block-start: var(--space-2);
+    padding: 0;
+    list-style: none;
+  }
+
+  .way li {
+    position: relative;
+    max-width: none;
+  }
+
+  .way li::before {
+    inset-block-start: calc(50% - 4.5px);
+    inset-inline-start: calc(-1 * var(--step) - 4px);
+    box-shadow:
+      0 0 0 4px var(--group),
+      0 0 14px 5px rgb(255 226 168 / 0.4);
+    transition: box-shadow 0.15s;
+  }
+
+  .way li:has(a:is(:hover, :focus-visible))::before {
+    box-shadow:
+      0 0 0 4px var(--group),
+      0 0 18px 9px rgb(255 226 168 / 0.8);
+  }
+
+  .way a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-block: 0.45rem;
+    color: var(--text);
+    font-size: 1.0625rem;
+    line-height: 1.3;
+    text-decoration: none;
+    text-wrap: balance;
+  }
+
+  .way a:hover {
+    color: var(--sun);
+    text-decoration: underline 1px;
+  }
+
+  /* A stop belongs to its link: the link reaches over it. */
+  .way a::before {
+    inset-block: 0;
+    inset-inline: calc(-1 * var(--step) - 9px) 100%;
+  }
+
+  /* Beside the title, the line stands where the third of three cards has its
+     edge, and its words where that card has its words. A title keeps clear of
+     it. On a phone the first paragraph is longer than a browser will balance. */
+  @media (width >= 44rem) {
+    .masthead > .pane:first-child {
+      column-gap: calc(var(--gap) + var(--inset));
+      grid-template-columns:
+        minmax(0, 1fr)
+        calc((100% + 2 * var(--inset) + 2px - 2 * var(--gap)) / 3 - var(--inset) - 1px);
+    }
+
+    .words h1 {
+      padding-inline-end: calc(var(--gap) + var(--inset));
+    }
+
+    .words p {
+      text-wrap: balance;
+    }
+
+    .way::before {
+      inset-block-start: calc(-1 * var(--lid));
+      background: var(--sun);
+    }
+  }
+
+  @media (44rem <= width < 60rem) {
+    .words h1 {
+      font-size: clamp(2.25rem, 0.9rem + 3.4vw, 3.25rem);
+    }
   }
 
   .lead {
@@ -1162,8 +1368,7 @@
     }
   }
 
-  .kin ul,
-  .contents ul {
+  .kin ul {
     display: flex;
     flex-wrap: wrap;
     margin: 0;
@@ -1188,21 +1393,6 @@
   .kin a[aria-current] {
     box-shadow: inset 0 -2px var(--glow);
     color: var(--sun);
-  }
-
-  /* What is on this page, in the place where a section has its closing. */
-  .contents {
-    justify-content: flex-start;
-  }
-
-  .contents ul {
-    column-gap: var(--space-5);
-  }
-
-  .contents a {
-    display: inline-block;
-    padding-block: 0.3rem;
-    font-size: var(--size-card);
   }
 
   /* Where a link led. */
@@ -1894,18 +2084,41 @@
 /* -------------------------------------------------------------- media --- */
 
 @layer media {
-  /* The sun goes down over the first screen of scrolling, and stays there. The
+  /* The sun goes down as a reader starts to scroll, and stays there. The
      picture moves all the way, slower than the page over it. A change of light
      is not movement, so only the second stops under Reduce Motion. */
   @supports (animation-timeline: scroll()) {
+    :root {
+      --sundial: scroll(root);
+      --sunset: 0 var(--dusk);
+    }
+
+    /* Heads are not equally high, so a page with one has a sundial of its own:
+       the head, as it leaves. It is day while the page is at rest, and night
+       when the head's lower edge is where a link to the first section lands.
+       A browser that cannot share the head's progress with the whole page has
+       the first screen of scrolling instead, as the home page does. */
+    @supports (timeline-scope: --head) {
+      :root:has(.masthead) {
+        --sundial: --head;
+        --sunset: exit-crossing calc(var(--landing) - var(--bar-height)) exit-crossing 100%;
+        timeline-scope: --head;
+      }
+
+      .masthead {
+        view-timeline: --head block;
+        view-timeline-inset: var(--landing) 0;
+      }
+    }
+
     body::before,
     .pane,
     .site-bar::before,
     :is(.site-menu:popover-open, .site-menu:not(:popover-open) .family),
     .drawing :is(.company, .inside, .place, .casing) {
       animation: nightfall linear both;
-      animation-timeline: scroll(root);
-      animation-range: 0 var(--dusk);
+      animation-timeline: var(--sundial);
+      animation-range: var(--sunset);
     }
 
     /* A page too short to scroll stays in full daylight. */
@@ -1931,7 +2144,9 @@
       animation: none;
     }
 
-    .site-bar::before {
+    /* The masthead is the bar's glass, so it turns with the light as the bar. */
+    .site-bar::before,
+    :where(.masthead) > .pane {
       animation-name: barlight;
     }
 
@@ -2166,6 +2381,12 @@
       outline: 2px solid Highlight;
     }
 
+    .way::before,
+    .way::after,
+    .way li::before {
+      background: CanvasText;
+    }
+
     /* The map's lines: one drawn, one dotted. */
     .service::before {
       width: 0;
@@ -2278,6 +2499,26 @@
       border: 0;
       background: none;
       box-shadow: none;
+    }
+
+    /* The way keeps its line and its stops, and needs no room for the light. */
+    .masthead > .pane {
+      --lid: 0rem;
+      --foot: 0rem;
+    }
+
+    .way {
+      margin-inline-start: 4px;
+    }
+
+    .way::after {
+      content: none;
+    }
+
+    .way::before,
+    .way li::before {
+      box-shadow: none;
+      print-color-adjust: exact;
     }
 
     .mark,
