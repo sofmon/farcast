@@ -239,7 +239,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 			return &installCommand{name: "atlas", coordinates: testProjectNumber}, yes()
 		}, atQuestion: func(t *testing.T, dir config.Dir) {
 			env, _, _ := installEnvAt(dir, output.ModeJSON, nil)
-			if err := runAbandon(context.Background(), env, "atlas", true); err != nil {
+			if err := runAbandon(context.Background(), env, "atlas", consentYes, ""); err != nil {
 				t.Errorf("the abandon: %s", m3b9dSaid(err))
 			}
 		}, refused: `instance "atlas"'s hand-off to its record stopped (instance "atlas": no pending install or device add by that name on this machine); ` +

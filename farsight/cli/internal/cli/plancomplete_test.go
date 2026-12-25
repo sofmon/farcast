@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 )
 
 // ADR 0023 M2.6d (A23-16, A23-28, design §28's step 9b): the completeness
@@ -53,6 +54,76 @@ func consentCommands(t *testing.T) map[string]Command {
 		t.Fatal("farcast's router reaches no command that registers --plan")
 	}
 	return found
+}
+
+// clusterlessPlan is one plan of a command that has plans and writes to no
+// cluster: its line and what builds it, as writeCommand has them; the
+// options it binds; and a machine it plans on.
+type clusterlessPlan struct {
+	writeCommand
+	shape   string
+	options []plan.Option
+	rig     func(t *testing.T) *planRig
+}
+
+func (p clusterlessPlan) String() string { return p.name + "/" + p.shape }
+
+// clusterlessPlans is every one of them. install is the one such command
+// (the install wizard's W4): what it plans is the cluster itself, asked for
+// at the provider, or an abandon, which touches this machine alone, so it
+// has no cluster of an instance to write to, and writeCommands and
+// planCommands, whose fixture is an instance's cluster, cannot hold it. The
+// consent tests run over these beside wiredCommands, and
+// TestClusterlessPlansKeepEveryPlansRules holds them to what the tests over
+// everyPlanShape hold the others to.
+func clusterlessPlans() []clusterlessPlan {
+	install := func(shape string, abandon bool, rig func(t *testing.T) *planRig) clusterlessPlan {
+		flags := []string{"--name", "atlas"}
+		if abandon {
+			flags = append(flags, "--abandon")
+		}
+		return clusterlessPlan{writeCommand{name: "install", flags: flags, cmd: func() Command { return &installCommand{} }}, shape,
+			[]plan.Option{{Flag: "abandon", Value: strconv.FormatBool(abandon)}}, rig}
+	}
+	return []clusterlessPlan{
+		install("a verified pending install", false, newPlanRig),
+		install("a hand-off that stopped", false, func(t *testing.T) *planRig {
+			r := newPlanRig(t)
+			r.stop(t, "moved")
+			return r
+		}),
+		install("an abandon", true, newPlanRig),
+	}
+}
+
+// clusterlessCommands is the commands of clusterlessPlans, by name. It fails
+// the test for one that is not what the list says: a command with plans that
+// farcast's router reaches, of the type it builds, that holds no seam that
+// writes to a cluster (productionWriters) and has no writeCommands row. So a
+// command that writes to a cluster never leaves the tables of those that do
+// by being listed here.
+func clusterlessCommands(t *testing.T) map[string]bool {
+	t.Helper()
+	planned, writers := consentCommands(t), productionWriters(t)
+	names := map[string]bool{}
+	for _, p := range clusterlessPlans() {
+		names[p.name] = true
+		switch real, ok := planned[p.name]; {
+		case !ok:
+			t.Errorf("clusterlessPlans' %s is no command with a plan that farcast's router reaches", p.name)
+		case reflect.TypeOf(p.cmd()) != reflect.TypeOf(real):
+			t.Errorf("clusterlessPlans' %s runs a %T; farcast's router runs a %T", p.name, p.cmd(), real)
+		}
+		if seam, ok := writers[p.name]; ok {
+			t.Errorf("clusterlessPlans' %s writes to a cluster through %s: give it a writeCommands and a planCommands row", p.name, seam)
+		}
+	}
+	for _, wc := range writeCommands() {
+		if names[wc.name] {
+			t.Errorf("%s is in both writeCommands and clusterlessPlans", wc.name)
+		}
+	}
+	return names
 }
 
 // commandFlags is c's flag set as the router builds it for a command line:
@@ -97,8 +168,8 @@ func behaviourFlags(c Command) []string {
 // planCommands row, a shape --plan prints, then each runDeployRows row,
 // run's deploy plans, which --confirm with a fetch plan's digest prints
 // (A28-11). It fails the test unless every writeCommands command, and every
-// command with a plan that farcast's router reaches, has a planCommands
-// row; unless every planCommands row is a writeCommands command's; and
+// command with a plan that farcast's router reaches but clusterlessPlans'
+// (clusterlessCommands), has a planCommands row; unless every planCommands row is a writeCommands command's; and
 // unless a command whose plans have a fetch stage has rows of its deploy
 // stage too. A command left out of planCommands, or run's deploy plans left
 // out, fails every test that runs over this.
@@ -124,8 +195,9 @@ func everyPlanShape(t *testing.T) []planCommand {
 			t.Errorf("%s writes to the cluster and has no planCommands row, so no plan test runs its plan", wc.name)
 		}
 	}
+	clusterless := clusterlessCommands(t)
 	for name := range consentCommands(t) {
-		if !planned[name] {
+		if !planned[name] && !clusterless[name] {
 			t.Errorf("%s has a plan and no planCommands row, so no plan test runs it", name)
 		}
 	}
@@ -295,7 +367,9 @@ func TestEveryProductionWriterIsAWriteCommand(t *testing.T) {
 // kernel_settings fact's. And one pinned exemption (ADR 0023 M2.8, design
 // §33, A33-32, row 111a): git-credential set binds neither --username nor
 // --token-file, which supply the Secret's data, rendered in a plan from
-// placeholders, and no option of any plan names either.
+// placeholders, and no option of any plan names either. The commands of
+// clusterlessPlans bind theirs another way
+// (TestInstallPlanBindsOrRefusesEveryFlag).
 func TestEveryBehaviourFlagIsBound(t *testing.T) {
 	resolved := map[string][]string{"kernel confirm": {"amount", "from", "to"}}
 	emptyUnlessGiven := map[string][]string{"kernel deploy": {"adapt", "adapt-cooldown", "interval"}}

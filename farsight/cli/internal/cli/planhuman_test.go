@@ -87,6 +87,8 @@ func renderRows() []renderRow {
 	unread.ClusterIdentity, unread.Target.SystemNamespaceUID = "none", ""
 	absent := sampleBound()
 	absent.Target.SystemNamespaceUID = ""
+	nameOnly := sampleBound()
+	nameOnly.Target, nameOnly.ClusterIdentity = plan.Target{}, "none"
 
 	return []renderRow{
 		{name: "bound", typ: reflect.TypeOf(plan.Bound{}), bound: bound, exempt: []string{"facts[]"}, want: map[string][]string{
@@ -118,6 +120,13 @@ func renderRows() []renderRow {
 		}},
 		{name: "bound, before farcast-system exists", typ: reflect.TypeOf(plan.Bound{}), bound: absent, want: map[string][]string{
 			"target.system_namespace_uid": {"; farcast-system absent\n"},
+		}},
+		// An abandon's plan of an entry whose pending.yaml is gone knows the
+		// name alone, and an install's has no endpoint yet.
+		{name: "bound, a target of a name alone", typ: reflect.TypeOf(plan.Bound{}), bound: nameOnly, want: map[string][]string{
+			"instance":          {"instance h-instance: provider -, project -, region -, cluster -, endpoint - (recorded -); farcast-system not read\n"},
+			"target.endpoint":   {", endpoint - (recorded"},
+			"target.created_at": {"(recorded -); farcast-system"},
 		}},
 
 		factRow("cost", plan.CostFact{Type: plan.TypeCost, Currency: "f-cur", Period: "f-period", LimitCents: 1234501,
@@ -473,6 +482,74 @@ func renderRows() []renderRow {
 				"target":   {" on f-rgtarget (the "},
 				"resource": {"(the f-rgresource), the reader's read; never under --yes\n"},
 			}),
+		// The install's setup and region, and its abandon's teardown and erase
+		// (the install wizard's design, §5.6 and §5.7): each word the facts
+		// have, one they have not, which still shows, and what is bound where
+		// pending.yaml is gone. A teardown's block shows as its number of
+		// lines alone (TestTheTeardownBlockIsCountedNotPrinted).
+		factRow("setup", plan.SetupFact{Type: plan.TypeSetup, SHA256: "f-ssha", LineHMAC: "f-shmac", ProjectOrigin: "f-sorigin"},
+			map[string][]string{
+				"type":           {"setup: its block's sha256"},
+				"sha256":         {"sha256 is f-ssha, as 'farcast install --setup-only' prints the block\n"},
+				"line_hmac":      {"\n  the line it was verified with, as a keyed hash whose key stays on this machine: f-shmac\n"},
+				"project_origin": {"f-shmac\n  project: f-sorigin\n"},
+			}),
+		factRow("setup, a project given", plan.SetupFact{Type: plan.TypeSetup, SHA256: "f-ssha2", LineHMAC: "f-shmac2", ProjectOrigin: "given"},
+			map[string][]string{"project_origin": {"\n  project: given (the setup does not make it)\n"}}),
+		factRow("setup, its own project, pending.yaml gone", plan.SetupFact{Type: plan.TypeSetup, SHA256: "f-ssha3", ProjectOrigin: "setup"},
+			map[string][]string{
+				"line_hmac":      {"\n  no line is bound: the pending install's pending.yaml is gone\n"},
+				"project_origin": {"\n  project: setup (the setup makes it)\n"},
+			}),
+		factRow("region", plan.RegionFact{Type: plan.TypeRegion, Region: "f-rregion", InCatalogue: true},
+			map[string][]string{
+				"type":         {"region f-rregion: "},
+				"region":       {"\nregion f-rregion: "},
+				"in_catalogue": {"region f-rregion: in this farcast's list of the provider's regions\n"},
+			}),
+		factRow("region, not in the catalogue", plan.RegionFact{Type: plan.TypeRegion, Region: "f-rregion2"},
+			map[string][]string{"in_catalogue": {"region f-rregion2: not in this farcast's list of the provider's regions\n"}}),
+		factRow("teardown", plan.TeardownFact{Type: plan.TypeTeardown, SHA256: "f-tsha", Block: "f-tb1\nf-tb2\nf-tb3\n",
+			Partial: true, ProjectOrigin: "f-torigin"},
+			map[string][]string{
+				"type":   {"teardown: a block"},
+				"sha256": {", sha256 f-tsha, not shown here; --confirm prints it before anything is erased\n"},
+				"block":  {"teardown: a block of 3 line(s), "},
+				"partial": {"\n  partial: this machine's keys for it are not whole, " +
+					"so the block may keep its pool and some of its providers in Google\n"},
+				"project_origin": {"\n  project: f-torigin\n"},
+			}),
+		factRow("teardown, whole", plan.TeardownFact{Type: plan.TypeTeardown, SHA256: "f-tsha2", Block: "f-tb4\n", ProjectOrigin: "setup"},
+			map[string][]string{
+				"partial":        {"\n  not partial: it keeps nothing back for want of this machine's keys\n"},
+				"project_origin": {"\n  project: setup (the setup makes it)\n"},
+			}),
+		factRow("teardown, never shown", plan.TeardownFact{Type: plan.TypeTeardown, None: plan.TeardownNeverShown, ProjectOrigin: "given"},
+			map[string][]string{"none": {"\nteardown: none (never_shown): its setup was never shown, so nothing of it is in Google\n" +
+				"  project: given (the setup does not make it)\n\n"}}),
+		factRow("teardown, the IDs gone", plan.TeardownFact{Type: plan.TypeTeardown, None: plan.TeardownIDsGone},
+			map[string][]string{"none": {"\nteardown: none (ids_gone): its pending.yaml is gone, and with it the IDs a block needs; " +
+				"whatever its setup made in Google is removed in the console\n" +
+				"  project: not known, because the pending install's pending.yaml is gone\n\n"}}),
+		factRow("teardown, another reason, with a hash none binds", plan.TeardownFact{Type: plan.TypeTeardown, SHA256: "f-tsha3", None: "f-tnone"},
+			map[string][]string{
+				"none":   {"\nteardown: none (f-tnone)\n"},
+				"sha256": {"teardown: a block of 0 line(s), sha256 f-tsha3, "},
+			}),
+		factRow("erase", plan.EraseFact{Type: plan.TypeErase, State: "f-estate",
+			Items: []string{plan.EraseReaderKeys, plan.EraseWriterKeys, plan.EraseGoogleMadeKey, plan.ErasePendingInstall, "f-eitem"}},
+			map[string][]string{
+				"type":  {"erase, on this machine: "},
+				"state": {"\n  the pending install is at f-estate\n"},
+				"items[]": {"erase, on this machine: the reader's keys and certificates (reader_keys), " +
+					"the writer's keys and certificates (writer_keys), farcast's copy of the key Google made (google_made_key), " +
+					"the pending install (pending_install), f-eitem\n"},
+			}),
+		factRow("erase, nothing, pending.yaml gone", plan.EraseFact{Type: plan.TypeErase},
+			map[string][]string{
+				"state":   {"\n  the pending install's state is not known, because its pending.yaml is gone\n"},
+				"items[]": {"erase, on this machine: nothing\n"},
+			}),
 		factRow("grant, with no project number", plan.GrantFact{Type: plan.TypeGrant, Name: plan.GrantPush, Target: "f-gtarget5",
 			ServiceAccount: "f-gsa5", Roles: []string{"f-grole5"}, State: plan.GrantUnknown, Shared: plan.GrantUnknown},
 			map[string][]string{
@@ -567,7 +644,8 @@ func factTypeNames(t *testing.T) []string {
 // fact type, and every field of the plan outside its facts (design §9.6,
 // A23-27). Cents print exactly, booleans as words both ways, and an empty
 // stage as -. The digests a write binds are exempt from the table, not from
-// the rendering; a placeholder key id renders as the key it stands for.
+// the rendering; a placeholder key id renders as the key it stands for. One
+// string is exempt from the rendering: a teardown's block (shownFact).
 func TestEveryBoundFactIsRendered(t *testing.T) {
 	rows := renderRows()
 
@@ -580,12 +658,19 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 21 {
-		t.Errorf("the plan package has %d fact types, %v; ADR 0024 M3b.11 has 21", len(names), names)
+	if len(names) != 25 {
+		t.Errorf("the plan package has %d fact types, %v; the install wizard's W4 has 25", len(names), names)
 	}
 	for _, n := range names {
-		if _, ok := planTypes[n]; !ok {
+		typ, ok := planTypes[n]
+		if !ok {
 			t.Errorf("the fact type %s has no row", n)
+			continue
+		}
+		// And decodedBound, by which the commands' plans below are read
+		// back, knows the type by its word.
+		if word := reflect.Zero(typ).Interface().(plan.Fact).FactType(); factTypes[word] != typ {
+			t.Errorf("factTypes decodes the word %q as %v, not %s", word, factTypes[word], n)
 		}
 	}
 
@@ -652,7 +737,7 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 				// key it stands for (A23-32).
 				labels, _ := placeholderKeyLabels(b.Facts)
 				for i, f := range b.Facts {
-					for _, want := range renderedValues(reflect.ValueOf(f), "") {
+					for _, want := range renderedValues(reflect.ValueOf(shownFact(f)), "") {
 						if label, ok := labels[want]; ok {
 							want = label
 						}
@@ -669,6 +754,59 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 			})
 		}
 	})
+}
+
+// shownFact is f without the one string a plan's rendering leaves out: a
+// teardown's block (the install wizard's design, §5.7). It is hundreds of
+// lines to paste into Cloud Shell, and would no longer paste indented or
+// Go-quoted, as the rendering shows a fact's text. So the rendering says how
+// many lines it has, its SHA-256, and that --confirm prints it before
+// anything is erased; the JSON document holds it whole.
+func shownFact(f plan.Fact) plan.Fact {
+	if td, ok := f.(plan.TeardownFact); ok {
+		td.Block = ""
+		return td
+	}
+	return f
+}
+
+// TestTheTeardownBlockIsCountedNotPrinted: of a teardown's block the
+// rendering shows the number of its lines, the last with a newline or
+// without, and none of the lines; the hash and everything else the fact
+// binds show, and the JSON document holds the block whole (shownFact).
+func TestTheTeardownBlockIsCountedNotPrinted(t *testing.T) {
+	const block = "sh <<'TEARDOWN' && true\n\tdelete-one 'pool-a' >&2\n\ndelete-two\nTEARDOWN\n"
+	for name, tc := range map[string]struct{ block, want string }{
+		"ending in a newline":      {block, "teardown: a block of 5 line(s), sha256 "},
+		"ending without a newline": {strings.TrimSuffix(block, "\n"), "teardown: a block of 5 line(s), sha256 "},
+		"one line":                 {"delete-one", "teardown: a block of 1 line(s), sha256 "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sum := strings.Repeat("0123456789abcdef", 4)
+			b := sampleBound(plan.TeardownFact{Type: plan.TypeTeardown, SHA256: sum, Block: tc.block, ProjectOrigin: "given"})
+			text := renderPlan(t, b)
+			if !strings.Contains(text, tc.want+sum) {
+				t.Errorf("the rendering should hold %q:\n%s", tc.want+sum, text)
+			}
+			for line := range strings.Lines(tc.block) {
+				if line = strings.TrimSpace(line); line != "" && strings.Contains(text, line) {
+					t.Errorf("the rendering prints the block's line %q:\n%s", line, text)
+				}
+			}
+			for _, want := range renderedValues(reflect.ValueOf(shownFact(b.Facts[0])), "") {
+				if !strings.Contains(text, want) {
+					t.Errorf("the fact binds %q, which its rendering does not show:\n%s", want, text)
+				}
+			}
+			r, err := newPlanResult(&Env{}, b, planNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := decodedBound(t, r.Document).Facts; !reflect.DeepEqual(got, b.Facts) {
+				t.Errorf("the document's facts are %+v, want %+v", got, b.Facts)
+			}
+		})
+	}
 }
 
 // renderedValues is the text a plan's rendering must hold for each value v

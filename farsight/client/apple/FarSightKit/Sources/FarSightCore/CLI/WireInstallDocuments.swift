@@ -245,4 +245,14 @@ struct WireInstallAbandon: Decodable {
     let abandoned: Bool
     let teardown: Block?
     let partial: Bool?
+    /// Why there is no `teardown`, absent beside one: a word mapped by
+    /// `CLIDocuments.teardown`.
+    let noTeardown: String?
+    let googleMadeKey: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case farcast, name, abandoned, teardown, partial
+        case noTeardown = "no_teardown"
+        case googleMadeKey = "google_made_key"
+    }
 }

@@ -911,6 +911,15 @@ func (d Dir) LoadInstanceMetadata(name string) (*InstanceMetadata, error) {
 	return &m, nil
 }
 
+// QuotesRecord reports whether err carries the YAML library's own error,
+// whose text quotes the lines around the fault: a record's hold the
+// project's number and the accounts, so whoever prints err says ParseFault's
+// words in its place. What LoadPending returns never carries it.
+func QuotesRecord(err error) bool {
+	var ye yaml.Error
+	return errors.As(err, &ye)
+}
+
 // ParseFault says why a record did not parse — the kind of fault and where it
 // is — without a word of the record itself. ok is false when err is not a
 // parse failure of a record.
@@ -920,8 +929,13 @@ func (d Dir) LoadInstanceMetadata(name string) (*InstanceMetadata, error) {
 // parser's own text quotes the lines around the fault, and some of its
 // messages quote a value; a record holds the project, the endpoints and the
 // reader's account. The error LoadInstanceMetadata returns still reads
-// as it always has: the operator at a terminal gets the whole of it.
+// as it always has: the operator at a terminal gets the whole of it. The one
+// LoadPending returns holds the fault alone (pendingParseError).
 func ParseFault(err error) (fault string, ok bool) {
+	var pending *pendingParseError
+	if errors.As(err, &pending) {
+		return pending.fault, pending.fault != ""
+	}
 	var ye yaml.Error
 	if !errors.As(err, &ye) {
 		return "", false

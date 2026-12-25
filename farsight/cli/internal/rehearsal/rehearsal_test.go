@@ -1718,7 +1718,7 @@ func TestSummarizeSaysNoNames(t *testing.T) {
 }
 
 // TestSummarizeKnowsEveryKind (A18-18, mutation O45): summarize's closed set
-// of error kinds is the CLI's 27, from the kinds vector the CLI's own test
+// of error kinds is the CLI's 29, from the kinds vector the CLI's own test
 // pins: each prints as itself, and each kind ADR 0023 M2 or M2.9a retired as
 // "other".
 // A kind missing from summarize's hand copy would print as "other" with
@@ -1731,7 +1731,7 @@ func TestSummarizeKnowsEveryKind(t *testing.T) {
 	var v struct {
 		Kinds []string `json:"kinds"`
 	}
-	if err := json.Unmarshal(data, &v); err != nil || len(v.Kinds) != 27 {
+	if err := json.Unmarshal(data, &v); err != nil || len(v.Kinds) != 29 {
 		t.Fatalf("the kinds vector: %v, %d kinds", err, len(v.Kinds))
 	}
 	// The kinds cli's retiredKinds names (ADR 0023 M2; not_migrated at

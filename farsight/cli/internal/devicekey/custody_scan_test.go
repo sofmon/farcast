@@ -133,6 +133,7 @@ var custodyUnwatched = map[string]string{
 	"CurrentCertificates": "reads certificates, never a key",
 	"StagedCertificates":  "reads certificates, never a key",
 	"AnchorToRemove":      "reads certificates, never a key",
+	"HeldToRemove":        "lists the store's names only; it opens no file",
 	"RemoveRole":          "opens no file; it removes keys",
 	"Erase":               "opens no file; it removes keys",
 	"DiscardStaged":       "opens no file; it removes staged keys Google does not trust",

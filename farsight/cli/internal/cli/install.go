@@ -38,7 +38,8 @@ import (
 // key Google made for the drawn writer account in place of the keys, asked
 // for at a terminal and never under --yes. A pending install is resumed
 // with --coordinates, shown again with --setup-only and removed with
-// --abandon.
+// --abandon. A verified one is planned with --plan and gone on with, in the
+// same hand-off and create, with --confirm (installplan.go).
 //
 // With --new-project (2026-12-24) the project is one of the drawn IDs, and
 // the setup makes it. The pending entry and then the record keep the mark
@@ -112,6 +113,9 @@ type installCommand struct {
 	googleMadeKeyGiven bool
 	costLimit          float64
 	assumeYes          bool
+	// consent is --plan and --confirm (the wizard's W4): install's own plan
+	// of a verified pending install, and, with --abandon, the abandon's.
+	consent consentFlags
 	// nameRand is what --check draws its suggested name from: crypto/rand's
 	// reader when nil, and a test's.
 	nameRand io.Reader
@@ -128,6 +132,7 @@ func (*installCommand) Synopsis() string { return "Provision a new instance on a
 func (*installCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast install [flags]
+       farcast install --name <name> [--abandon] [--plan | --confirm <digest>]
 
 Install a new FarCast instance from a setup you make in the cloud:
 
@@ -173,10 +178,23 @@ Modes:
                          question. Alone, verify it from the line that came
                          back before; one verified before is only said to be.
                          It takes the block's line, not a bare project number.
+  --plan                 Say what is left to do for a verified pending
+                         install, or for one that stopped while it was handed
+                         off to its record, and change nothing: the cost, the
+                         setup it was verified with, what it makes in the
+                         cloud, and the digest --confirm takes. Whether a
+                         cluster of its name is there already is read as the
+                         instance's reader. It needs --name, no line and no
+                         terminal.
+  --confirm <digest>     Do exactly what the plan with this digest said, and
+                         nothing where it has changed: record the instance
+                         and create its cluster, as the instance's writer.
+                         It asks nothing. It stops waiting for the cluster
+                         after 30 minutes, which undoes nothing.
   --abandon              Remove a pending install: print the block that
                          tears down what its setup made, but never a
                          project, then erase this machine's keys for it and
-                         remove it.
+                         remove it. --plan and --confirm go with it too.
 
 Flags:
   --name <name>             Instance name (DNS label, not beginning with farcast-); basis for
@@ -196,8 +214,8 @@ Flags:
 
 A resume keeps the values its install began with: --new-project, and
 --project, --region, --provider and --cost-limit whatever their value, are
-refused with --coordinates, --verify-only, --abandon and a second
---setup-only.
+refused with --coordinates, --verify-only, --plan, --confirm, --abandon and
+a second --setup-only.
 
 The keys are made in pending/<name>/identity under the config directory and
 move to instances/<name>/identity with the record. They are kept private by
@@ -250,6 +268,7 @@ func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	})
 	fs.BoolVar(&c.assumeYes, "yes", false, installYesUsage)
 	fs.BoolVar(&c.assumeYes, "y", false, installYesUsage)
+	c.consent.register(fs)
 }
 
 // parseAmount reads a flag's amount in the flag package's words for a
@@ -297,6 +316,7 @@ const (
 	msgUnknownProvider            = "--provider %q is not a provider this farcast has"
 	msgGoogleMadeKeyNeverYes      = "--google-made-key is never taken under --yes: Google made that key, it does not expire, and only a yes at a terminal chooses it"
 	msgGoogleMadeKeyNeedsTerminal = "--google-made-key asks its question at a terminal, never with --output json or --setup-only"
+	msgPlanNeedsName              = "--%s needs --name: a plan is of one pending install, and is confirmed by the command it prints"
 	msgProvisionNeedsYes          = "refusing to provision without confirmation; pass --yes"
 	msgCostLimitNotFinite         = `--cost-limit must be a finite amount in USD, > 0 (no default, no "unlimited")`
 
@@ -376,6 +396,13 @@ const (
 		"'farcast install --name %s --coordinates <line>' finishes it"
 	msgProvisionUnopened  = "%w; no cluster was created: 'farcast release %s' releases the instance and prints the block that removes its setup"
 	msgProvisioningFailed = "provisioning failed: %w; run 'farcast release %s', which deletes what was created and prints the block that removes the instance's setup"
+	// msgCreateUnfinished is --confirm's bound on its wait for the cluster
+	// (confirmCreateWait): the wait, and what is left. The create is not
+	// undone, so it claims neither a failure nor a cluster.
+	msgCreateUnfinished = "instance %q's cluster was not ready %s after this run asked for it, so it stopped waiting: " +
+		"Google may still finish the cluster, which bills once it runs. The instance stays recorded as provisioning. " +
+		"'farcast release %s' deletes what was created and prints the block that removes the instance's setup; " +
+		"going on with this one comes with a later farcast"
 	msgInstallUnreachable = "instance %q provisioned but its control plane is not reachable (recorded 'unreachable' at instances/%s/)"
 
 	// Fallback 3's texts (--google-made-key).
@@ -424,7 +451,9 @@ const (
 // certificate to verify) and no consent; and --new-project not
 // with --project, whose place it takes, nor with --google-made-key, whose
 // setup makes no project, nor with the two modes that never begin an install.
-func (c *installCommand) flagConflicts() error {
+// --plan and --confirm, m where one was given, go with --abandon alone.
+func (c *installCommand) flagConflicts(m consentMode) error {
+	planned, answer := planAnswer(m), planAnswerFlag(m)
 	for _, r := range []struct {
 		conflict bool
 		a, b     string
@@ -450,6 +479,12 @@ func (c *installCommand) flagConflicts() error {
 		{c.newProject && c.hasKey(), "new-project", "google-made-key"},
 		{c.newProject && c.hasCoordinates(), "new-project", "coordinates"},
 		{c.newProject && c.abandon, "new-project", "abandon"},
+		{planned && c.check, answer, "check"},
+		{planned && c.setupOnly, answer, "setup-only"},
+		{planned && c.verifyOnly, answer, "verify-only"},
+		{planned && c.hasCoordinates(), answer, "coordinates"},
+		{planned && c.hasKey(), answer, "google-made-key"},
+		{planned && c.newProject, answer, "new-project"},
 	} {
 		if r.conflict {
 			return usagef(msgFlagsConflict, r.a, r.b)
@@ -481,11 +516,13 @@ func (c *installCommand) keptValues(mode string) error {
 }
 
 // resumeMode is the flag a run that keeps a pending install's values was
-// given: --abandon, --verify-only or --coordinates.
-func (c *installCommand) resumeMode() string {
+// given: --abandon, --plan or --confirm (m), --verify-only or --coordinates.
+func (c *installCommand) resumeMode(m consentMode) string {
 	switch {
 	case c.abandon:
 		return "abandon"
+	case planAnswer(m):
+		return planAnswerFlag(m)
 	case c.verifyOnly:
 		return "verify-only"
 	}
@@ -497,9 +534,19 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 	if len(args) > 0 {
 		return usagef("install takes no positional arguments; got %q", args[0])
 	}
-	// 0b.
-	if err := c.flagConflicts(); err != nil {
+	mode, digest, err := c.consent.mode(c.assumeYes)
+	if err != nil {
 		return err
+	}
+	// 0b.
+	if err := c.flagConflicts(mode); err != nil {
+		return err
+	}
+	// A plan and its confirm never ask, and the command the plan names to
+	// confirm it is run as it is printed, so the name is on the command line:
+	// --name '' is none, which resolveName would ask for at a terminal.
+	if planAnswer(mode) && c.name == "" {
+		return usagef(msgPlanNeedsName, planAnswerFlag(mode))
 	}
 	// --check asks nothing and makes nothing, so it needs no terminal, no
 	// prompt and none of the steps below.
@@ -522,13 +569,14 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 		}
 	}
 	// 0d: no silent pending install (C2).
-	if !c.abandon && !c.setupOnly && !c.verifyOnly && !c.hasCoordinates() && !interactive {
+	if !c.abandon && !c.setupOnly && !c.verifyOnly && !c.hasCoordinates() && !planAnswer(mode) && !interactive {
 		return usagef("%s", msgInstallNeedsTerminal)
 	}
-	// 0e: a resume, a verification and an abandon keep the pending install's
-	// values (C5); a re-show is known only once the name's state is read.
-	if c.abandon || c.verifyOnly || c.hasCoordinates() {
-		if err := c.keptValues(c.resumeMode()); err != nil {
+	// 0e: a resume, a verification, a plan and an abandon keep the pending
+	// install's values (C5); a re-show is known only once the name's state is
+	// read.
+	if c.abandon || c.verifyOnly || c.hasCoordinates() || planAnswer(mode) {
+		if err := c.keptValues(c.resumeMode(mode)); err != nil {
 			return err
 		}
 	}
@@ -539,12 +587,15 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 	}
 	// 3, its first row: abandon reads its entry whatever its mode (H7).
 	if c.abandon {
-		return runAbandon(ctx, env, c.name, c.assumeYes)
+		return runAbandon(ctx, env, c.name, mode, digest)
 	}
 	// 2: the name's state.
 	st, err := readNameState(env.ConfigDir, c.name)
 	if err != nil {
 		return err
+	}
+	if planAnswer(mode) {
+		return c.planned(ctx, env, mode, digest, st)
 	}
 	return c.dispatch(ctx, env, interactive, prompt, st)
 }
@@ -676,6 +727,9 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 // is drawn, made or written before it passes.
 func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
 	name := c.name
+	if err := nameRefused(name, st); err != nil {
+		return err
+	}
 	switch st.state() {
 	case stateHandOffUnfinished:
 		// Past its verification: --verify-only has nothing left to do.
@@ -683,14 +737,6 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 			return c.resumeHandOff(ctx, env, interactive, prompt)
 		}
 		return withKind(kindInstallState, fmt.Errorf(msgInstallHandOffUnfinished, name, name))
-	case stateRecorded:
-		return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
-	case stateNoPendingYaml:
-		return withKind(kindPendingUnrecorded, fmt.Errorf(msgInstallPendingEmpty, name, name))
-	case statePendingUnreadable:
-		return withKind(kindRecordUnreadable, fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name))
-	case stateDeviceAdd:
-		return withKind(kindNameTaken, fmt.Errorf(msgInstallPendingDeviceAdd, name, name))
 	case statePending:
 		switch {
 		case c.verifyOnly:
@@ -706,13 +752,36 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 		return withKind(kindInstallPending, fmt.Errorf(msgInstallPending, name, name, name, name))
 	}
 	if c.verifyOnly || c.hasCoordinates() {
-		return withKind(kindNotFound, fmt.Errorf(msgNoPendingInstall, name, name))
+		return noPendingInstall(name)
 	}
 	route := config.RouteCertificate
 	if c.hasKey() {
 		route = config.RouteGoogleMadeKey
 	}
 	return c.fresh(ctx, env, interactive, prompt, route)
+}
+
+// nameRefused is install's refusal of a name in a state no run of it goes
+// on from: an instance, a pending entry that cannot be read or has no
+// pending.yaml, or a device add. It is nil for any other.
+func nameRefused(name string, st nameState) error {
+	switch st.state() {
+	case stateRecorded:
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
+	case stateNoPendingYaml:
+		return withKind(kindPendingUnrecorded, fmt.Errorf(msgInstallPendingEmpty, name, name))
+	case statePendingUnreadable:
+		return withKind(kindRecordUnreadable, fmt.Errorf(msgInstallPendingUnreadable, name, pendingError(name, st.loadErr), name))
+	case stateDeviceAdd:
+		return withKind(kindNameTaken, fmt.Errorf(msgInstallPendingDeviceAdd, name, name))
+	}
+	return nil
+}
+
+// noPendingInstall refuses a run that goes on with a pending install of
+// name, where there is none.
+func noPendingInstall(name string) error {
+	return withKind(kindNotFound, fmt.Errorf(msgNoPendingInstall, name, name))
 }
 
 // resolveInputs is §3.2's step F1: the provider, which must be registered;
@@ -793,9 +862,10 @@ func warnFloor(w io.Writer, amount float64) {
 
 // fresh is a fresh install on route (§3.2, and §3.5's G1 to G4 on
 // fallback 3): its inputs, the floor and the region's warnings; the draw,
-// under --new-project the project's ID too, and the pending entry, which
-// keeps whose the project is; on the certificate route this machine's keys;
-// the setup shown; and, unless --setup-only, the line at the prompt.
+// under --new-project the project's ID too, and the entry's plan key; the
+// pending entry, which keeps whose the project is; on the certificate route
+// this machine's keys; the setup shown; and, unless --setup-only, the line
+// at the prompt.
 func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, prompt *prompter, route config.Route) error {
 	dir, name := env.ConfigDir, c.name
 	// F1, F2.
@@ -816,10 +886,14 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 		}
 		origin = config.ProjectFromSetup
 	}
+	planKey, err := config.NewPlanKey(rand.Reader)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: c.provider, Project: project, ProjectOrigin: origin, Region: c.region,
 		CostLimit: config.CostLimit{Amount: c.costLimit, Currency: costCurrency, Period: costPeriod},
-		CreatedAt: now, State: config.PendingKeysMade, Draw: draw, Route: route}
+		CreatedAt: now, State: config.PendingKeysMade, Draw: draw, Route: route, PlanKey: planKey}
 	if err := dir.CreatePending(name, p); err != nil {
 		switch {
 		case errors.Is(err, config.ErrPendingExists):
@@ -1035,11 +1109,7 @@ func (c *installCommand) finishCertificate(ctx context.Context, env *Env, intera
 	p *config.Pending, store *devicekey.Store, reader kube.Credential, resume bool) error {
 	name := p.Name
 	// F15.
-	tokens, err := kube.TokenSourceFor(reader, kube.ScopesRegistry)
-	if err != nil {
-		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
-	}
-	prov, err := planck.Open(p.Provider, planck.Config{Project: p.Project, Location: p.Region, Tokens: tokens})
+	prov, _, err := providerAs(reader, p.Provider, p.Project, p.Region)
 	if err != nil {
 		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
 	}
@@ -1063,16 +1133,51 @@ func (c *installCommand) finishCertificate(ctx context.Context, env *Env, intera
 		}
 		return err
 	}
+	return handOff(ctx, env, interactive, p, ends, consent)
+}
+
+// providerAs is a provider opened as reader, the instance's reader, for
+// project and region, with the token source it reads with.
+func providerAs(reader kube.Credential, provider, project, region string) (planck.Provider, *kube.RoleTokens, error) {
+	tokens, err := kube.TokenSourceFor(reader, kube.ScopesRegistry)
+	if err != nil {
+		return nil, nil, err
+	}
+	prov, err := planck.Open(provider, planck.Config{Project: project, Location: region, Tokens: tokens})
+	if err != nil {
+		return nil, nil, err
+	}
+	return prov, tokens, nil
+}
+
+// handOff is what follows the consent on a verified entry, whichever of its
+// ways gave it, a terminal's yes, --yes or --confirm: F17, the entry handed
+// off to the instance's record with its keys (ends is their anchors' ends,
+// nil on fallback 3), and F18, the cluster.
+func handOff(ctx context.Context, env *Env, interactive bool, p *config.Pending, ends map[string]time.Time, consent roleConsent) error {
 	// F17.
 	meta, err := handOffMeta(p, ends, time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	if err := env.ConfigDir.AdoptPending(name, meta); err != nil {
-		return fmt.Errorf(msgHandOffStopped, name, err, name)
+	if err := env.ConfigDir.AdoptPending(p.Name, meta); err != nil {
+		return handOffStopped(p.Name, err)
 	}
 	// F18.
 	return provision(ctx, env, interactive, meta, consent)
+}
+
+// handOffStopped is msgHandOffStopped for err, config's refusal of a
+// hand-off. A metadata.yaml that does not parse is told in recordError's
+// words: config's error is then the YAML library's, whose text quotes the
+// lines around the fault, and those hold the project's number and the
+// accounts. A pending.yaml that does not parse is in config's own words
+// already, which quote nothing.
+func handOffStopped(name string, err error) error {
+	if config.QuotesRecord(err) {
+		err = recordError(name, err)
+	}
+	return fmt.Errorf(msgHandOffStopped, name, err, name)
 }
 
 // pendingAnchorEnds is each role's anchor's NotAfter, from the pending
@@ -1218,16 +1323,16 @@ func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*
 // released. These refusals are returned as they are: no cluster was
 // created, and release is already what they name, or there is no record
 // to release.
+//
+// --confirm's consent bounds the wait for the cluster (confirmCreateWait),
+// since nobody may be at that run to stop it; a terminal's yes and --yes
+// leave it unbounded.
 func provision(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent) error {
 	dir, name := env.ConfigDir, meta.Name
 	// P1.
-	id, err := config.CheckedIdentity(meta)
+	spec, err := clusterSpec(meta)
 	if err != nil {
-		return fmt.Errorf(msgProvisionUnopened, identityRecordRefused(name, err), name)
-	}
-	nodeEmail, err := config.ServiceAccountEmail(id.NodeAccount, meta.Project)
-	if err != nil {
-		return fmt.Errorf(msgProvisionUnopened, identityRecordRefused(name, err), name)
+		return fmt.Errorf(msgProvisionUnopened, err, name)
 	}
 	if err := releasingRefused(name, meta); err != nil {
 		return err
@@ -1251,12 +1356,16 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 	if interactive || env.Verbose {
 		fprintf(env.Err, "Provisioning %s in %s — this can take several minutes…\n", meta.Cluster, meta.Region)
 	}
-	cluster, err := p.CreateCluster(ctx, planck.ClusterSpec{
-		Name:               meta.Cluster,
-		Location:           meta.Region,
-		Labels:             instanceLabels(name),
-		NodeServiceAccount: nodeEmail,
-	})
+	wait := time.Duration(0)
+	if consent.Confirmed() {
+		wait = confirmCreateWait
+	}
+	cluster, err := createWithin(ctx, p, spec, wait)
+	if errors.Is(err, errCreateWait) {
+		// The record stays at provisioning, as it is on disk: the create
+		// may still finish.
+		return withKind(kindCreateUnfinished, fmt.Errorf(msgCreateUnfinished, name, waitWords(wait), name))
+	}
 	if err != nil {
 		meta.Status = config.InstanceError
 		meta.UpdatedAt = time.Now().UTC()
@@ -1322,6 +1431,65 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 		ConfigPath:    dir.InstancePath(name),
 		Pricing:       pricingElsewhere(meta.Region),
 	})
+}
+
+// clusterSpec is the cluster of the instance meta records, as a create asks
+// for it and as a plan asks what a create of it would meet.
+func clusterSpec(meta *config.InstanceMetadata) (planck.ClusterSpec, error) {
+	id, err := config.CheckedIdentity(meta)
+	if err != nil {
+		return planck.ClusterSpec{}, identityRecordRefused(meta.Name, err)
+	}
+	nodeEmail, err := config.ServiceAccountEmail(id.NodeAccount, meta.Project)
+	if err != nil {
+		return planck.ClusterSpec{}, identityRecordRefused(meta.Name, err)
+	}
+	return planck.ClusterSpec{
+		Name:               meta.Cluster,
+		Location:           meta.Region,
+		Labels:             instanceLabels(meta.Name),
+		NodeServiceAccount: nodeEmail,
+	}, nil
+}
+
+// confirmCreateWait is how long --confirm waits for the cluster it asked
+// for (docs/design/install-wizard-design.md §5.6). It is a variable for the
+// package's tests.
+var confirmCreateWait = 30 * time.Minute
+
+// errCreateWait is a create that its bound ended: the cause its context was
+// cancelled with, and the error createWithin gives back for it.
+var errCreateWait = errors.New("cli: the wait for the cluster reached its bound")
+
+// createWithin is p's CreateCluster of spec, ended with errCreateWait once
+// wait has passed; 0 is no bound. A timer cancels the call's own context,
+// rather than a deadline on it, which the client would take for the bound of
+// each of its calls. A failure once the timer has fired is errCreateWait
+// whatever it says: a client reports a cancelled call in more words than one,
+// and to read one as a failed create would be to record a cluster as lost
+// that may still finish. ctx's own end stays the caller's.
+func createWithin(ctx context.Context, p planck.Provider, spec planck.ClusterSpec, wait time.Duration) (*planck.Cluster, error) {
+	if wait <= 0 {
+		return p.CreateCluster(ctx, spec)
+	}
+	bounded, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(wait, func() { cancel(errCreateWait) })
+	defer timer.Stop()
+	cluster, err := p.CreateCluster(bounded, spec)
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(bounded), errCreateWait) {
+		return nil, errCreateWait
+	}
+	return cluster, err
+}
+
+// waitWords is d in words: "30 minutes", or, where it is not whole minutes,
+// as Go prints it.
+func waitWords(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
 }
 
 // reshow is R (H4): a pending install's own setup again, from pending.yaml
@@ -1394,10 +1562,7 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		reader = v.reader
 	} else {
 		// R6.
-		if store, err = openStoreOf(dir, name); err != nil {
-			return err
-		}
-		if err := closeEnrolment(name, store); err != nil {
+		if store, err = verifiedStore(dir, name); err != nil {
 			return err
 		}
 		if reader, err = pendingReaderCredential(dir, p); err != nil {
@@ -1462,6 +1627,20 @@ func openStoreOf(dir config.Dir, name string) (*devicekey.Store, error) {
 	return store, nil
 }
 
+// verifiedStore is openStoreOf for an entry at verified, with its roles'
+// enrolment windows closed again, in case the run that verified it ended
+// before it closed them.
+func verifiedStore(dir config.Dir, name string) (*devicekey.Store, error) {
+	store, err := openStoreOf(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := closeEnrolment(name, store); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
 // openPendingEnrolment opens both roles' enrolling keys of a pending store,
 // for a verification resumed in a later process (§3.3 R5): the one
 // OpenForEnrolment site, the reader's and the writer's, which devicekey
@@ -1509,6 +1688,124 @@ func pendingReaderCredential(dir config.Dir, p *config.Pending) (kube.Credential
 	if err != nil {
 		return kube.Credential{}, fmt.Errorf(msgPendingKeys, name, pendingStoreWords(name, err))
 	}
+	return federatedReader(fed, aud, ident, email)
+}
+
+// installKeys are the keys of an install that --plan reads, and opens none of
+// but the reader's: in the pending entry's store or, where a hand-off stopped
+// after it moved them, in the instance's. refused is a refusal of role's keys
+// in the words of the store they are in, with the kind a plan's block names.
+type installKeys struct {
+	store   *devicekey.Store
+	refused func(role, step string, err error) error
+}
+
+// openInstallKeys finds name's keys by stats: its pending entry's while the
+// entry holds them, as a hand-off moves both roles' in one rename; or, with a
+// record, the instance's.
+func openInstallKeys(dir config.Dir, name string, recorded bool) (installKeys, error) {
+	pending := func(role, _ string, err error) error { return pendingKeysRefused(name, role, err) }
+	store, present, err := openPendingStore(dir, name)
+	switch {
+	case err != nil:
+		return installKeys{}, pending(config.RoleReader, stepStoreOpen, err)
+	case present:
+		return installKeys{store: store, refused: pending}, nil
+	case !recorded:
+		return installKeys{}, pending(config.RoleReader, stepStoreOpen, devicekey.ErrNoRole)
+	}
+	instance := func(role, step string, err error) error { return identityStoreRefused(name, role, step, err) }
+	idDir, err := dir.InstanceIdentityDir(name)
+	if err != nil {
+		return installKeys{}, instance(config.RoleReader, stepIdentityDir, err)
+	}
+	store, present, err = openStoreAt(idDir, devicekey.Open)
+	if err == nil && !present {
+		err = devicekey.ErrNoRole
+	}
+	if err != nil {
+		return installKeys{}, instance(config.RoleReader, stepStoreOpen, err)
+	}
+	return installKeys{store: store, refused: instance}, nil
+}
+
+// pendingKeysRefused is err, a refusal of role's keys in name's pending
+// store, in msgPendingKeys' words and with the kind identityStoreRefused
+// gives the same refusal of an instance's store.
+func pendingKeysRefused(name, role string, err error) error {
+	why := ""
+	switch {
+	case errors.Is(err, devicekey.ErrNoRole):
+		why = "this machine holds no " + role + " keys for it"
+	case errors.Is(err, devicekey.ErrInconsistent):
+		why = "its " + role + "'s keys and certificates do not belong together"
+	default:
+		why = pendingStoreWords(name, err)
+	}
+	text := fmt.Sprintf(msgPendingKeys, name, why)
+	for _, sentinel := range []error{errCredentialExpired, errCredentialMissing} {
+		if errors.Is(identityStoreRefused(name, role, stepKeysOpen, err), sentinel) {
+			return refuse(sentinel, "%s", text)
+		}
+	}
+	return errors.New(text)
+}
+
+// anchorEnds is each role's anchor's NotAfter, read from the certificates,
+// which opens no key; a role whose keys are not here, or whose anchor has
+// ended by now, is refused, the writer first: its keys open only after a
+// consent, and a consent to a plan it could not carry out is worth nothing.
+func (k installKeys) anchorEnds(now time.Time) (map[string]time.Time, error) {
+	ends := map[string]time.Time{}
+	for _, r := range []struct {
+		role devicekey.Role
+		name string
+	}{{devicekey.Writer, config.RoleWriter}, {devicekey.Reader, config.RoleReader}} {
+		certs, err := k.store.CurrentCertificates(r.role)
+		if err == nil && devicekey.AnchorExpiredAt(certs.AnchorNotAfter(), now) {
+			err = devicekey.ErrAnchorExpired
+		}
+		if err != nil {
+			return nil, k.refused(r.name, stepKeysOpen, err)
+		}
+		ends[r.name] = certs.AnchorNotAfter().UTC()
+	}
+	return ends, nil
+}
+
+// reader is the reader of the instance meta records, its keys opened for a
+// read (OpenForRead, unwatched), which may renew its leaf and changes nothing
+// else. It is what openRole refuses to give before 'reader grant': an install
+// has nothing to be granted yet, and its setup lets the reader list the
+// project's clusters. A drawn ID its email or its audience refuses is the
+// error of a record that is not whole.
+func (k installKeys) reader(meta *config.InstanceMetadata) (kube.Credential, error) {
+	id, err := config.CheckedIdentity(meta)
+	if err != nil {
+		return kube.Credential{}, identityRecordRefused(meta.Name, err)
+	}
+	email, err := config.ServiceAccountEmail(id.ReaderAccount, meta.Project)
+	if err != nil {
+		return kube.Credential{}, identityRecordRefused(meta.Name, err)
+	}
+	aud, err := kube.Audience(id.ProjectNumber, id.Pool, roleProvider(id, config.RoleReader))
+	if err != nil {
+		return kube.Credential{}, identityRecordRefused(meta.Name, err)
+	}
+	fed, err := newFederation()
+	if err != nil {
+		return kube.Credential{}, err
+	}
+	ident, err := k.store.OpenForRead(rand.Reader, time.Now())
+	if err != nil {
+		return kube.Credential{}, k.refused(config.RoleReader, stepKeysOpen, err)
+	}
+	return federatedReader(fed, aud, ident, email)
+}
+
+// federatedReader is a reader's credential from its opened keys, exchanged
+// at STS through fed.
+func federatedReader(fed *kube.Federation, aud string, ident devicekey.Identity, email string) (kube.Credential, error) {
 	return kube.NewFederatedCredential(fed, aud, kube.NewClientIdentity([][]byte{ident.LeafDER()}, ident.Signer()), email, kube.Reader)
 }
 
@@ -1545,7 +1842,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 	}
 	// H4.
 	if err := dir.ResumeAdoption(name); err != nil {
-		return fmt.Errorf(msgHandOffStopped, name, err, name)
+		return handOffStopped(name, err)
 	}
 	// H5.
 	warnFloor(env.Err, meta.CostLimit.Amount)
@@ -1556,13 +1853,20 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		}
 		return err
 	}
-	// H6: the record reloaded. ResumeAdoption removed the entry that keeps
-	// release off, so a release may have marked it while the question
-	// waited: that is refused in releasingRefused's words, and any other
-	// status but provisioning as H1 refuses it, as the record is no longer
-	// this hand-off's (ADR 0024 M3b.14, fix round 2). provision holds the
-	// record on disk to the same once more, before the writer opens.
-	if meta, err = loadRecord(dir, name); err != nil {
+	return provisionRecorded(ctx, env, interactive, name, consent)
+}
+
+// provisionRecorded is §3.4's H6, what follows the consent on a finished
+// hand-off, whichever of its ways gave it: the record reloaded, and its
+// cluster. ResumeAdoption removed the entry that keeps release off, so a
+// release may have marked the record while a question waited: that is
+// refused in releasingRefused's words, and any other status but
+// provisioning as H1 refuses it, as the record is no longer this hand-off's
+// (ADR 0024 M3b.14, fix round 2). provision holds the record on disk to the
+// same once more, before the writer opens.
+func provisionRecorded(ctx context.Context, env *Env, interactive bool, name string, consent roleConsent) error {
+	meta, err := loadRecord(env.ConfigDir, name)
+	if err != nil {
 		return err
 	}
 	if err := releasingRefused(name, meta); err != nil {
@@ -1687,16 +1991,8 @@ func (c *installCommand) handOffGoogleMadeKey(ctx context.Context, env *Env, int
 		}
 		return err
 	}
-	// G10.
-	meta, err := handOffMeta(p, nil, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	if err := env.ConfigDir.AdoptPending(name, meta); err != nil {
-		return fmt.Errorf(msgHandOffStopped, name, err, name)
-	}
-	// G11.
-	return provision(ctx, env, interactive, meta, consent)
+	// G10, G11.
+	return handOff(ctx, env, interactive, p, nil, consent)
 }
 
 // readGoogleMadeKey is §3.5's G6: the file --google-made-key names, read

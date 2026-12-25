@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 )
 
 // install --abandon (ADR 0024 M3b.14; D7; R18c, R16): a pending install's
@@ -19,12 +20,13 @@ import (
 // erases is opened, and the block rendered, by installsetup.go.
 //
 // The order (C19): the checks; the block, rendered from pending.yaml and
-// the anchors that read, whatever the mode (H7); the question, a terminal's
-// yes or --yes; the entry read again, so an abandon that waited at its
-// question while another farcast handed the install off prints nothing
-// (H5); the print, its error checked; the erase; the entry's removal; and a
-// last look for a record, which another farcast's hand-off would have made
-// while this one ran.
+// the anchors that read, whatever the mode (H7); the answer, a terminal's
+// yes, --yes, or --confirm once the plan is still the one confirmed
+// (installabandonplan.go), --plan ending here; the entry read again, so an
+// abandon that waited at its question while another farcast handed the
+// install off prints nothing (H5); the print, its error checked; the erase;
+// the entry's removal; and a last look for a record, which another
+// farcast's hand-off would have made while this one ran.
 
 // The abandon's texts (§2.8). None names an ID, an email, a number, the
 // project or an absolute path: the block alone names the setup's objects,
@@ -39,9 +41,12 @@ const (
 		"restore its pending.yaml, or remove pending/%s/ under the config directory by hand, and what its setup made in Google in the console"
 	msgAbandonUnsafe     = "instance %q's pending install is not safe to read (%s); nothing was removed"
 	msgAbandonUnrendered = "instance %q's teardown block could not be rendered from its pending install; nothing was removed"
-	msgAbandonNeedsYes   = "refusing to abandon without confirmation; pass --yes"
+	msgAbandonNeedsYes   = "refusing to abandon without confirmation; pass --yes" + consentSuffix
 	msgAbandonRaced      = "instance %q's pending install changed while the question waited, in another farcast; nothing was printed or removed: " +
 		"'farcast instances' shows what it is now, and 'farcast install --name %s --abandon' asks again"
+	// msgAbandonMoved is msgAbandonRaced under --confirm, which asks nothing.
+	msgAbandonMoved = "instance %q's pending install changed after its plan was compared, in another farcast; nothing was printed or removed: " +
+		"'farcast instances' shows what it is now, and 'farcast install --name %s --abandon --plan' plans it again"
 	msgAbandonNotPrinted = "instance %q's teardown block could not be written to standard output; nothing was removed: " +
 		"run 'farcast install --name %s --abandon' again"
 	msgAbandonRacedAfter = "instance %q's install was handed off to its record by another farcast while this abandon ran: " +
@@ -52,7 +57,7 @@ const (
 
 	// The question, on stderr, then abandonPrompt: by whether a block is
 	// printed after it, none because the setup was never shown, or none
-	// because pending.yaml is gone and keys were there.
+	// because pending.yaml is gone.
 	msgAbandonQuestion = "Abandon pending install %q: this erases this machine's keys for it and removes it. What its setup made in Google stays, " +
 		"the service accounts holding their roles and any key made for them, until a paste of the block printed after this ends \"Teardown complete.\""
 	// msgAbandonQuestionProject is added to msgAbandonQuestion where the
@@ -82,29 +87,41 @@ const (
 	msgAbandonNoYamlKeys = "  teardown:    none: its pending.yaml was gone, and with it the IDs a block needs; this machine's keys for it were erased, " +
 		"and whatever its setup made in Google is removed in the console; if it was begun with --new-project, that may include a project of its own, " +
 		"with a random ID and perhaps linked to billing, which you shut down there"
+	// msgAbandonNoYaml is an entry with no pending.yaml and nothing else to
+	// erase: an install that stopped as it began leaves one, and so does an
+	// abandon that stopped after it printed its block (B87).
+	msgAbandonNoYaml = "  teardown:    none: its pending.yaml was gone, and with it the IDs a block needs; if an earlier abandon of it printed a block, " +
+		"paste that one, and otherwise remove in the console whatever its setup made in Google"
 	msgAbandonKeyFile = "  key file:    if you made the writer account's key, delete the file you downloaded; the block deletes the account, and its keys with it"
 )
 
 // abandonAfterPrint is nil outside the package's tests, which set it to act
 // between the abandon's print and its erase: another farcast's hand-off
-// landing there (H5's post-removal check).
-var abandonAfterPrint func()
+// landing there (H5's post-removal check). abandonAfterCompare is as nil,
+// and acts between --confirm's comparison and the entry's re-read.
+var abandonAfterPrint, abandonAfterCompare func()
 
 // installAbandonResult is install --abandon's result: the instance, that it
 // was abandoned, the teardown block where one could have been shown, and
 // whether this machine's keys for it were whole (Partial: the block keeps
 // what the roles that did not read made). The block goes last in the human
-// form, at column 0.
+// form, at column 0. Where there is none, NoTeardown says why in the plan's
+// words (plan.TeardownNeverShown, plan.TeardownIDsGone), so a reader of the
+// JSON tells "nothing is in Google" from "remove it in the console" (B103).
 type installAbandonResult struct {
 	installDocument
 	Name      string           `json:"name"`
 	Abandoned bool             `json:"abandoned"`
 	Teardown  *releaseTeardown `json:"teardown,omitempty"`
 	Partial   bool             `json:"partial,omitempty"`
-	// keyFile is fallback 3's: the writer account's key may have been
-	// downloaded. noYamlKeys is an entry whose pending.yaml was gone beside
-	// keys or a Google-made key, which were erased with no block.
-	keyFile, noYamlKeys bool
+	// NoTeardown is "" with a teardown.
+	NoTeardown string `json:"no_teardown,omitempty"`
+	// GoogleMadeKey is fallback 3's: the writer account's key may have been
+	// downloaded, and that file is the human's to delete.
+	GoogleMadeKey bool `json:"google_made_key,omitempty"`
+	// noYamlKeys is an entry whose pending.yaml was gone beside keys or a
+	// Google-made key, which were erased with no block.
+	noYamlKeys bool
 }
 
 // Human writes the result into a buffer and then to w at once, and returns
@@ -118,7 +135,7 @@ func (r installAbandonResult) Human(w io.Writer) error {
 		if r.Partial {
 			fprintln(b, msgAbandonPartial)
 		}
-		if r.keyFile {
+		if r.GoogleMadeKey {
 			fprintln(b, msgAbandonKeyFile)
 		}
 		if r.Teardown.ownProject {
@@ -128,6 +145,8 @@ func (r installAbandonResult) Human(w io.Writer) error {
 		b.WriteString(r.Teardown.Block)
 	case r.noYamlKeys:
 		fprintln(b, msgAbandonNoYamlKeys)
+	case r.NoTeardown == plan.TeardownIDsGone:
+		fprintln(b, msgAbandonNoYaml)
 	default:
 		fprintln(b, msgAbandonNoBlock)
 	}
@@ -136,9 +155,13 @@ func (r installAbandonResult) Human(w io.Writer) error {
 }
 
 // runAbandon abandons instance name's pending install (§2.5): install's
-// dispatch calls it for --abandon, with yes for --yes. It acts on a pending
-// install alone, never on a record (release's) or a device add (device
-// add's), and asks first: a terminal's yes, or --yes; -o json needs --yes.
+// Run calls it for --abandon, with the run's answer m and, under --confirm,
+// its digest. It acts on a pending install alone, never on a record
+// (release's) or a device add (device add's), and asks first: a terminal's
+// yes, or --yes. --plan prints what it would do and changes nothing, and
+// --confirm does it, asking nothing, only if the plan computed again from
+// the entry it holds has that digest (installabandonplan.go); neither needs
+// a terminal. -o json needs one of the three.
 // It prints the setup's teardown, the exact block of what its setup made,
 // read whatever the mode (H7), before it erases this machine's keys for the
 // install and removes its entry, and prints none where the setup was never
@@ -152,7 +175,7 @@ func (r installAbandonResult) Human(w io.Writer) error {
 // link put at pending/<name> after them, and the entry's removal is handed
 // that root (RemovePendingIn), so it removes that entry or nothing, never
 // another directory renamed to pending/<name> after them.
-func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
+func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest string) error {
 	dir := env.ConfigDir
 	// 1. The checks.
 	if err := dir.PendingOnly(name); err != nil {
@@ -198,12 +221,10 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	question := msgAbandonQuestion
 	switch {
 	case noYaml:
-		res.noYamlKeys = present || keyFile
-		question = msgAbandonQuestionNoBlock
-		if res.noYamlKeys {
-			question = msgAbandonQuestionNoYaml
-		}
+		res.NoTeardown, res.noYamlKeys = plan.TeardownIDsGone, present || keyFile
+		question = msgAbandonQuestionNoYaml
 	case p.Route == config.RouteCertificate && !present && p.State == config.PendingKeysMade:
+		res.NoTeardown = plan.TeardownNeverShown
 		question = msgAbandonQuestionNoBlock
 	case p.Route == config.RouteCertificate:
 		roles := removalRoles(store)
@@ -215,14 +236,28 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 			question += msgAbandonQuestionProject
 		}
 	default:
-		res.keyFile = p.Route == config.RouteGoogleMadeKey
+		res.GoogleMadeKey = p.Route == config.RouteGoogleMadeKey
 		if res.Teardown, err = renderAbandon(p, nil); err != nil {
 			return err
 		}
 	}
 
-	// 4. The question.
-	if !yes {
+	// 4. The answer: the plan, printed or compared with the one confirmed;
+	// or --yes; or the question.
+	switch m {
+	case consentPlan, consentConfirm:
+		b := abandonPlan(name, p, res, abandonErases(store, keyFile))
+		if m == consentPlan {
+			return printPlan(env, b, abandonNow())
+		}
+		if err := confirmPlan(b, digest); err != nil {
+			return err
+		}
+		if abandonAfterCompare != nil {
+			abandonAfterCompare()
+		}
+	case consentYes:
+	default:
 		if !isInteractive(env) {
 			return usagef(msgAbandonNeedsYes)
 		}
@@ -242,7 +277,11 @@ func runAbandon(_ context.Context, env *Env, name string, yes bool) error {
 	// nothing is printed or removed; and so is a pending/<name> that is no
 	// longer the directory the abandon holds, another put in its place.
 	if !sameAbandonEntry(dir, name, p, noYaml, entry) {
-		return withKind(kindInstallState, fmt.Errorf(msgAbandonRaced, name, name))
+		raced := msgAbandonRaced
+		if m == consentConfirm {
+			raced = msgAbandonMoved
+		}
+		return withKind(kindInstallState, fmt.Errorf(raced, name, name))
 	}
 
 	// 6. The print, before anything is removed, so a rerun prints the same.
@@ -299,7 +338,7 @@ func abandonCheckRefused(name string, err error) error {
 }
 
 // sameAbandonEntry reports whether name's pending entry is still the one
-// the abandon read before its question (H5): no record beside it,
+// the abandon read before its answer (H5): no record beside it,
 // pending.yaml as it was, field for field, or still gone where it was gone,
 // and, looked at last, pending/<name> still the directory entry, the
 // abandon's root, is on (heldEntryHere; ADR 0024 M3b.14, fix round 2). On a

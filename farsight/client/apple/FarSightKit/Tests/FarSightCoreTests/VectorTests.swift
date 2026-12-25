@@ -555,7 +555,7 @@ struct VectorTests {
     func everyErrorKindMaps() throws {
         struct Kinds: Decodable { let kinds: [String] }
         let wire = try JSONDecoder().decode(Kinds.self, from: try Vectors.data("kinds/kinds.json")).kinds
-        #expect(wire.count == 27)
+        #expect(wire.count == 29)
         #expect(wire.contains("credential_expired"))
         #expect(!wire.contains { ["kubectl_missing", "kubectl_failed", "gcloud_mismatch", "gcloud_signed_out", "auth_tool_missing", "not_migrated"].contains($0) })
         let mapped = wire.map(CLIDocuments.kind)

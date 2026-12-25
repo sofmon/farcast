@@ -103,7 +103,7 @@ func TestNewProjectUsage(t *testing.T) {
 	// What it goes with: a fresh --setup-only, a fresh install under --yes,
 	// and --check.
 	for _, c := range []*installCommand{{newProject: true, setupOnly: true}, {newProject: true, assumeYes: true}, {newProject: true, check: true}} {
-		if err := c.flagConflicts(); err != nil {
+		if err := c.flagConflicts(consentAsk); err != nil {
 			t.Errorf("setup-only %t, yes %t, check %t: %s", c.setupOnly, c.assumeYes, c.check, printable(err.Error()))
 		}
 	}
@@ -111,7 +111,7 @@ func TestNewProjectUsage(t *testing.T) {
 		"this or --new-project is required without a terminal",
 		"or with --new-project as an account that may make projects and use a billing account",
 		"the --name, --project or --new-project, --region or --cost-limit beside it",
-		"--new-project, and --project, --region, --provider and --cost-limit whatever their value, are refused with --coordinates, --verify-only, --abandon and a second --setup-only",
+		"--new-project, and --project, --region, --provider and --cost-limit whatever their value, are refused with --coordinates, --verify-only, --plan, --confirm, --abandon and a second --setup-only",
 	} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("the Usage lacks %q", want)

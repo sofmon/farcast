@@ -468,7 +468,9 @@ func TestNoticesPrintOnceInTheCommandsWords(t *testing.T) {
 // farcast's router reaches (consentCommands), so a row that registers no
 // --plan or no --confirm, a row whose command is not the router's, and a
 // command with a plan that has no row each fail the test that asked (design
-// §28's step 9b).
+// §28's step 9b). The commands with plans that write to no cluster have rows
+// of their own, clusterlessPlans, which each test here runs over too
+// (clusterlessCommands).
 func wiredCommands(t *testing.T) []writeCommand {
 	t.Helper()
 	planned := consentCommands(t)
@@ -491,8 +493,11 @@ func wiredCommands(t *testing.T) []writeCommand {
 		delete(planned, wc.name)
 		wired = append(wired, wc)
 	}
+	clusterless := clusterlessCommands(t)
 	for name := range planned {
-		t.Errorf("%s has a plan and no writeCommands row, so no consent test runs it", name)
+		if !clusterless[name] {
+			t.Errorf("%s has a plan and no writeCommands row, so no consent test runs it", name)
+		}
 	}
 	return wired
 }
@@ -540,6 +545,21 @@ func runDirect(t *testing.T, dir config.Dir, wc writeCommand, extra ...string) (
 	return o.Bytes(), e.Bytes(), err
 }
 
+// severalAnswers are the lines' ends that give two answers or three, --yes
+// written as yes.
+func severalAnswers(yes string) [][]string {
+	return [][]string{
+		{"--plan", "--confirm", sampleDigest},
+		{"--plan", yes},
+		{yes, "--plan"},
+		{"--confirm", sampleDigest, yes},
+		{"--confirm=" + sampleDigest, yes},
+		{"--plan", "--confirm", sampleDigest, yes},
+		{"--yes", "-y", "--plan"},
+		{"--confirm=", yes},
+	}
+}
+
 // consentAnswersOnTheCommands is TestConsentAnswersAreExclusive's rows for
 // the commands that have plans, through the router (A23-16): every pair and the triple of --plan,
 // --confirm <d> and --yes (or -y) is design §9.2's usage error, exit 2,
@@ -566,16 +586,7 @@ func consentAnswersOnTheCommands(t *testing.T) {
 			}
 			before := treeFiles(t, string(dir))
 			for _, yes := range []string{"--yes", "-y"} {
-				for _, answers := range [][]string{
-					{"--plan", "--confirm", sampleDigest},
-					{"--plan", yes},
-					{yes, "--plan"},
-					{"--confirm", sampleDigest, yes},
-					{"--confirm=" + sampleDigest, yes},
-					{"--plan", "--confirm", sampleDigest, yes},
-					{"--yes", "-y", "--plan"},
-					{"--confirm=", yes},
-				} {
+				for _, answers := range severalAnswers(yes) {
 					stdout, stderr, code := runLine(commandLine(dir, wc, append([]string{"-o", "json"}, answers...)...))
 					if code != 2 || !strings.Contains(stderr, msgConsentExclusive) || stdout != "" {
 						t.Errorf("%s %q: exit %d, stdout %q, stderr %q; want exit 2 and %q", wc.name, answers, code, stdout, stderr, msgConsentExclusive)
@@ -601,6 +612,29 @@ func consentAnswersOnTheCommands(t *testing.T) {
 			}
 		})
 	}
+	for _, p := range clusterlessPlans() {
+		t.Run(p.String(), func(t *testing.T) {
+			r := p.rig(t)
+			before := treeOf(t, r.dir.Path())
+			for _, yes := range []string{"--yes", "-y"} {
+				for _, answers := range severalAnswers(yes) {
+					stdout, stderr, code := runLine(commandLine(r.dir, p.writeCommand, append([]string{"-o", "json"}, answers...)...))
+					if code != 2 || !strings.Contains(stderr, msgConsentExclusive) || stdout != "" {
+						t.Errorf("%s %q: exit %d, stdout %q, stderr %q; want exit 2 and %q", p, answers, code, stdout, stderr, msgConsentExclusive)
+					}
+				}
+			}
+			stdout, stderr, code := runLine(commandLine(r.dir, p.writeCommand, "-o", "json", "--yes=false", "--plan"))
+			if code != 0 || printedDocument(t, []byte(stdout)).Kind != plan.Kind {
+				t.Errorf("%s --yes=false --plan: exit %d, %q %q; want a plan", p, code, stdout, stderr)
+			}
+			r.writerIdle(t, p.String()+" given two answers, or --plan")
+			sameTree(t, p.String()+" given two answers, or --plan", before, treeOf(t, r.dir.Path()))
+			if _, stderr, _ := runLine(commandLine(r.dir, p.writeCommand, "--yes", "-y")); strings.Contains(stderr, msgConsentExclusive) {
+				t.Errorf("%s --yes -y is two answers: %q", p, stderr)
+			}
+		})
+	}
 }
 
 // malformedDigestOnTheCommands is TestConfirmRefusesAMalformedDigest's rows
@@ -608,7 +642,11 @@ func consentAnswersOnTheCommands(t *testing.T) {
 // command reads anything, and an empty --confirm beside --yes is two answers.
 func malformedDigestOnTheCommands(t *testing.T) {
 	hex := strings.TrimPrefix(sampleDigest, "sha256:")
-	for _, wc := range wiredCommands(t) {
+	rows := wiredCommands(t)
+	for _, p := range clusterlessPlans() {
+		rows = append(rows, p.writeCommand)
+	}
+	for _, wc := range rows {
 		t.Run(wc.name, func(t *testing.T) {
 			s := kubetest.New(t)
 			dir, _ := writeInstance(t, s, true)
@@ -641,7 +679,11 @@ func malformedDigestOnTheCommands(t *testing.T) {
 // before the command reads its record, so consent.mode runs first; and its
 // help shows both flags on its usage line.
 func TestAPlanFlagIsNeverIgnored(t *testing.T) {
-	for _, wc := range wiredCommands(t) {
+	rows := wiredCommands(t)
+	for _, p := range clusterlessPlans() {
+		rows = append(rows, p.writeCommand)
+	}
+	for _, wc := range rows {
 		t.Run(wc.name, func(t *testing.T) {
 			if usage := wc.cmd().Usage(); !strings.Contains(strings.SplitN(usage, "\n\n", 2)[0], "[--plan | --confirm <digest>]") {
 				t.Errorf("%s's usage line does not show --plan and --confirm:\n%s", wc.name, usage)
@@ -868,6 +910,7 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		{"git-credential rm", []string{msgGitCredentialTerminal}, gitCredentialRefusalNamesThePlan("git-credential rm")},
 		{"kernel meter", []string{msgKernelMeterYes}, m3b8cKernelMeterRefusalNamesThePlan},
 		{"kernel confirm", []string{msgKernelConfirmYes}, m3b8cKernelConfirmRefusalNamesThePlan},
+		{"install", []string{msgAbandonNeedsYes}, installRefusalsNameThePlan},
 	}
 	planned := consentCommands(t)
 	gated := map[string]bool{}
@@ -903,6 +946,42 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		if !gated[wc.name] {
 			t.Errorf("%s has a plan and no gate here: every command with a plan asks before its writer opens (ADR 0024 M3b.8)", wc.name)
 		}
+	}
+	for name := range clusterlessCommands(t) {
+		if !gated[name] {
+			t.Errorf("%s has a plan and no gate here", name)
+		}
+	}
+}
+
+// installRefusalsNameThePlan is TestNonInteractiveRefusalsNameThePlan's rows
+// for install, with no terminal and no answer. An abandon's refusal names the
+// plan's route. A resume's does not (msgProvisionNeedsYes): it is a run with
+// --coordinates, whose line --plan does not go with, and what a plan takes in
+// its place is an install verified before, which --verify-only's words lead
+// to.
+func installRefusalsNameThePlan(t *testing.T) {
+	r := newPlanRig(t)
+	before := treeOf(t, r.dir.Path())
+	for _, row := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"--abandon"}, msgAbandonNeedsYes},
+		{[]string{"--coordinates", testProjectNumber}, msgProvisionNeedsYes},
+	} {
+		stdout, stderr, code := farcastIn(t, r.dir, append([]string{"install", "--name", "atlas"}, row.flags...)...)
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "farcast install: "+row.want+"\n") {
+			t.Errorf("install %s without a terminal: exit %d, %q %q; want %q", row.flags[0], code, stdout, stderr, row.want)
+		}
+	}
+	if n := len(r.fed.Requests()); n != 0 {
+		t.Errorf("install without a terminal sent %d requests", n)
+	}
+	sameTree(t, "install without a terminal", before, treeOf(t, r.dir.Path()))
+	if _, stderr, code := farcastIn(t, r.dir, "install", "--name", "atlas", "--coordinates", testProjectNumber, "--plan"); code != 2 ||
+		!strings.Contains(stderr, fmt.Sprintf(msgFlagsConflict, "plan", "coordinates")) {
+		t.Errorf("install --coordinates --plan: exit %d, %q; want the two flags refused together", code, stderr)
 	}
 }
 

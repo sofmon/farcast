@@ -9,7 +9,9 @@ package plan
 //
 // M2.7 added MigrateFact (A30-12), which M2.9a removed; M2.8 added GrantFact
 // (design §33, A33-11) and GitCredentialFact (A33-29); ADR 0024 M3b.8 added
-// IdentityRouteFact, and M3b.11 ReaderGrantFact.
+// IdentityRouteFact, and M3b.11 ReaderGrantFact; the install wizard's step W4
+// (its design, §5.6 and §5.7) added SetupFact and RegionFact, for install's
+// plan, and TeardownFact and EraseFact, for install --abandon's.
 
 // The type words, one per fact type.
 const (
@@ -34,6 +36,10 @@ const (
 	TypeGitCredential    = "git_credential"
 	TypeIdentityRoute    = "identity_route"
 	TypeReaderGrant      = "reader_grant"
+	TypeSetup            = "setup"
+	TypeRegion           = "region"
+	TypeTeardown         = "teardown"
+	TypeErase            = "erase"
 )
 
 // ------------------------------------------------------------------ cost
@@ -230,6 +236,8 @@ type CloudFact struct {
 	Service string `json:"service"`
 	// Action is one of the Cloud* action constants.
 	Action string `json:"action"`
+	// Target is what the action is on; CloudContainer's is the cluster's
+	// name.
 	Target string `json:"target"`
 }
 
@@ -237,6 +245,7 @@ type CloudFact struct {
 const (
 	CloudArtifactRegistry = "artifactregistry"
 	CloudStorage          = "storage"
+	CloudContainer        = "container"
 )
 
 // The cloud actions.
@@ -250,6 +259,12 @@ const (
 	// M3b.11), which only 'farcast reader grant' sets.
 	CloudSetReaderRepositoryGrant = "set_reader_repository_grant"
 	CloudSetReaderBucketGrant     = "set_reader_bucket_grant"
+	// The instance's cluster, which only 'farcast install' makes: created,
+	// or, where one of its name that install can take is already there or
+	// still being created, adopted. The fact does not say how the cluster
+	// was found: a notice does.
+	CloudCreateCluster = "create_cluster"
+	CloudAdoptCluster  = "adopt_cluster"
 )
 
 func (CloudFact) FactType() string { return TypeCloud }
@@ -608,4 +623,90 @@ func (ReaderGrantFact) FactType() string { return TypeReaderGrant }
 const (
 	ReaderGrantRepository = "repository"
 	ReaderGrantBucket     = "bucket"
+)
+
+// ------------------------------------------------------------------ setup
+
+// SetupFact is the setup an install was verified with (the install wizard's
+// design, §5.6), so that a plan's consent holds for that setup alone.
+type SetupFact struct {
+	Type string `json:"type"`
+	// SHA256 is the setup block's, as 'install --setup-only' prints it.
+	SHA256 string `json:"sha256"`
+	// LineHMAC is the lowercase hex HMAC-SHA-256 of the line the setup
+	// printed, under a key that never leaves the pending install; "" where
+	// the pending install's pending.yaml is gone, and the key with it. The
+	// line holds the project's number. A plain hash of it could be reversed
+	// by trying each number, since the block prints all the rest; the key
+	// lets a plan bind the number and show nothing it can be found from.
+	LineHMAC string `json:"line_hmac"`
+	// ProjectOrigin is the setup document's word for where the project
+	// comes from: "given", or "setup" for one the setup makes.
+	ProjectOrigin string `json:"project_origin"`
+}
+
+func (SetupFact) FactType() string { return TypeSetup }
+
+// ------------------------------------------------------------------ region
+
+// RegionFact is the region an install creates its cluster in, and whether it
+// is in this farcast's catalogue of the provider's regions. One outside it is
+// never a block: the provider may have added it since this farcast was built.
+type RegionFact struct {
+	Type        string `json:"type"`
+	Region      string `json:"region"`
+	InCatalogue bool   `json:"in_catalogue"`
+}
+
+func (RegionFact) FactType() string { return TypeRegion }
+
+// ------------------------------------------------------------------ teardown
+
+// TeardownFact is what 'install --abandon' prints for a project Owner to
+// paste (the install wizard's design, §5.7): the block that removes what the
+// setup made, or why there is none.
+type TeardownFact struct {
+	Type string `json:"type"`
+	// SHA256 is Block's, and Block the block, byte for byte as the abandon
+	// prints it; both "" where None says there is none.
+	SHA256 string `json:"sha256"`
+	Block  string `json:"block"`
+	// Partial is true when a role's keys on this machine were not whole, so
+	// the block may leave the pool and some of its providers in the cloud.
+	Partial bool `json:"partial"`
+	// None is "" with a block, and otherwise one of the Teardown* constants.
+	None string `json:"none"`
+	// ProjectOrigin is SetupFact's, or "" where pending.yaml is gone.
+	ProjectOrigin string `json:"project_origin"`
+}
+
+func (TeardownFact) FactType() string { return TypeTeardown }
+
+// Why an abandon has no teardown block.
+const (
+	TeardownNeverShown = "never_shown" // the setup was never shown
+	TeardownIDsGone    = "ids_gone"    // pending.yaml is gone, and the IDs a block needs with it
+)
+
+// ------------------------------------------------------------------ erase
+
+// EraseFact is what 'install --abandon' erases from this machine.
+type EraseFact struct {
+	Type string `json:"type"`
+	// State is the pending install's, or "" where pending.yaml is gone. It
+	// is bound so that an install that moved on since its plan is not
+	// abandoned by it.
+	State string `json:"state"`
+	// Items are the Erase* constants of what is there, in their order below.
+	Items []string `json:"items"`
+}
+
+func (EraseFact) FactType() string { return TypeErase }
+
+// What an abandon erases.
+const (
+	EraseReaderKeys     = "reader_keys"
+	EraseWriterKeys     = "writer_keys"
+	EraseGoogleMadeKey  = "google_made_key" // farcast's copy of it, never the file it was read from
+	ErasePendingInstall = "pending_install"
 )

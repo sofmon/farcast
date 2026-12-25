@@ -39,6 +39,8 @@ const (
 	kindUnauthorized       = "unauthorized"
 	kindForbidden          = "forbidden"
 	kindClusterRejected    = "cluster_rejected"
+	kindCreateUnfinished   = "create_unfinished"
+	kindClusterFailed      = "cluster_failed"
 	kindDocumentUnreadable = "document_unreadable"
 	kindRolloutStalled     = "rollout_stalled"
 	kindPlanChanged        = "plan_changed"
@@ -59,6 +61,11 @@ var errorKinds = []string{
 	kindKernelAbsent, kindNotCheckpointed, kindVersionSkew,
 	kindCredentialMissing, kindCredentialRefused, kindCredentialExpired, kindUnsafeEnvironment, kindEndpointRefused,
 	kindClusterUnreachable, kindUnauthorized, kindForbidden, kindClusterRejected,
+	// install's, of the instance's cluster at Google (2026-12-24), so the
+	// FarSight app tells a create that may still finish from one that timed
+	// out or failed, and a cluster install cannot finish from one to look at
+	// again, without reading prose.
+	kindCreateUnfinished, kindClusterFailed,
 	kindDocumentUnreadable, kindRolloutStalled, kindPlanChanged,
 	// install's own (2026-12-23), so the FarSight app tells a line to paste
 	// again from a setup that can never verify, and a taken name from an

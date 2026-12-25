@@ -272,6 +272,13 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         /// The API server, or IAM's API, refused the reader this read.
         case forbidden
         case clusterRejected
+        /// `farcast install` stopped waiting for the cluster's create, which
+        /// may still finish. This and the next are `farcast install`'s: no
+        /// read of the map meets either.
+        case createUnfinished
+        /// A cluster of the install's name is there that install cannot
+        /// finish: in an error state, or not as install makes one.
+        case clusterFailed
         case documentUnreadable
         case rolloutStalled
         case planChanged
@@ -314,6 +321,8 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .unauthorized: "unauthorized"
             case .forbidden: "forbidden"
             case .clusterRejected: "cluster rejected"
+            case .createUnfinished: "create unfinished"
+            case .clusterFailed: "cluster failed"
             case .documentUnreadable: "document unreadable"
             case .rolloutStalled: "rollout stalled"
             case .planChanged: "plan changed"

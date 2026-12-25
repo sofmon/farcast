@@ -36,7 +36,7 @@ var installVectorFiles = []string{
 	"setup", "setup_new_project", // TestInstallSetupVector
 	"verified", "verified_before", // TestInstallVerifiedVectors, installverify_test.go
 	"result", "result_priced_elsewhere", // TestInstallResultVectors
-	"abandon", "abandon_never_shown", "abandon_raced", // TestInstallAbandonVectors
+	"abandon", "abandon_never_shown", "abandon_ids_gone", "abandon_google_made_key", "abandon_raced", // TestInstallAbandonVectors
 	"error_line_refused", "error_setup_mismatch", "error_name_taken", // TestInstallErrorVectors
 	"error_install_pending", "error_install_state", "error_pending_unrecorded",
 }
@@ -106,6 +106,25 @@ func vectorPending(state config.PendingState) *config.Pending {
 		p.ProjectNumber = vecCertNumber
 	}
 	return p
+}
+
+// vectorPendingGoogleMade is vectorPending's entry on fallback 3, which
+// draws no pool and no provider.
+func vectorPendingGoogleMade(state config.PendingState) *config.Pending {
+	p := vectorPending(state)
+	p.Route = config.RouteGoogleMadeKey
+	p.Draw.Pool, p.Draw.ReaderProvider, p.Draw.WriterProvider = "", "", ""
+	return p
+}
+
+// makeVectorPendingUnrecorded makes the vectors' pending install, shown, its
+// keys made and its pending.yaml since gone.
+func makeVectorPendingUnrecorded(t *testing.T, dir config.Dir) {
+	t.Helper()
+	makeVectorPending(t, dir, vectorPending(config.PendingSetupShown), true)
+	if err := os.Remove(filepath.Join(dir.PendingDir(), "atlas", "pending.yaml")); err != nil {
+		stepFailed(t, "os.Remove", err)
+	}
 }
 
 // makeVectorPending saves p in dir and, with keys, enrols this machine's
@@ -291,18 +310,30 @@ func TestInstallResultVectors(t *testing.T) {
 	}
 }
 
-// An abandon with the teardown of a setup that was shown, and one of an
-// install that stopped before it made its keys, whose setup never was.
+// An abandon with the teardown of a setup that was shown; one of an install
+// that stopped before it made its keys, whose setup never was; one of an
+// entry whose pending.yaml is gone; and one on fallback 3, whose writer's
+// key the operator may have downloaded.
 func TestInstallAbandonVectors(t *testing.T) {
 	useVectorInstallStamp(t)
 	for _, v := range []struct {
-		name  string
-		state config.PendingState
-		keys  bool
-	}{{"abandon", config.PendingSetupShown, true}, {"abandon_never_shown", config.PendingKeysMade, false}} {
+		name string
+		make func(t *testing.T, dir config.Dir)
+	}{
+		{"abandon", func(t *testing.T, dir config.Dir) {
+			makeVectorPending(t, dir, vectorPending(config.PendingSetupShown), true)
+		}},
+		{"abandon_never_shown", func(t *testing.T, dir config.Dir) {
+			makeVectorPending(t, dir, vectorPending(config.PendingKeysMade), false)
+		}},
+		{"abandon_ids_gone", makeVectorPendingUnrecorded},
+		{"abandon_google_made_key", func(t *testing.T, dir config.Dir) {
+			makeVectorPending(t, dir, vectorPendingGoogleMade(config.PendingSetupShown), false)
+		}},
+	} {
 		t.Run(v.name, func(t *testing.T) {
 			dir := vectorConfigDir(t)
-			makeVectorPending(t, dir, vectorPending(v.state), v.keys)
+			v.make(t, dir)
 			got, code := runRouter(t, "--config", dir.Path(), "-o", "json", "install", "--name", "atlas", "--abandon", "--yes")
 			if code != 0 {
 				t.Fatalf("install --abandon: exit %d:\n%s", code, printable(string(got)))
@@ -335,6 +366,70 @@ func TestInstallAbandonVectors(t *testing.T) {
 		}
 		checkVector(t, "install", "abandon_raced", got)
 	})
+}
+
+// abandonPlanVectorFiles are the plan vectors of install --abandon, under
+// testdata/plan (TestInstallAbandonPlanVectors). They are not among
+// planVectors, whose plans are made from an instance's record: an abandon's
+// is made from a pending install.
+var abandonPlanVectorFiles = []string{
+	"install_abandon", "install_abandon_new_project", "install_abandon_never_shown", "install_abandon_ids_gone", "install_abandon_google_made_key",
+}
+
+// useAbandonPlanVectorSeams binds the vectors' farcast and clock in an
+// abandon's plan for the rest of the test.
+func useAbandonPlanVectorSeams(t *testing.T) {
+	t.Helper()
+	usePlanVectorStamp(t)
+	saved := abandonNow
+	abandonNow = vectorClock
+	t.Cleanup(func() { abandonNow = saved })
+}
+
+// The plan of an abandon: with a teardown block, of a project the operator
+// named and of one the setup makes, with the notice that it stays; of a
+// setup never shown; of an entry whose pending.yaml is gone, which names no
+// target; and on fallback 3, its Google-made key staged. Each names this
+// machine's project, and the instance's IDs, inside its block alone.
+func TestInstallAbandonPlanVectors(t *testing.T) {
+	useAbandonPlanVectorSeams(t)
+	made := map[string]func(t *testing.T, dir config.Dir){
+		"install_abandon": func(t *testing.T, dir config.Dir) {
+			makeVectorPending(t, dir, vectorPending(config.PendingVerified), true)
+		},
+		"install_abandon_new_project": func(t *testing.T, dir config.Dir) {
+			p := vectorPending(config.PendingSetupShown)
+			p.Project, p.ProjectOrigin = vectorNewProject, config.ProjectFromSetup
+			makeVectorPending(t, dir, p, true)
+		},
+		"install_abandon_never_shown": func(t *testing.T, dir config.Dir) {
+			makeVectorPending(t, dir, vectorPending(config.PendingKeysMade), false)
+		},
+		"install_abandon_ids_gone": makeVectorPendingUnrecorded,
+		"install_abandon_google_made_key": func(t *testing.T, dir config.Dir) {
+			p := vectorPendingGoogleMade(config.PendingVerified)
+			makeVectorPending(t, dir, p, false)
+			email, err := config.ServiceAccountEmail(p.Draw.WriterAccount, p.Project)
+			if err != nil {
+				stepFailed(t, "config.ServiceAccountEmail", err)
+			}
+			if err := dir.SavePendingCredentials("atlas", &config.InstanceCredentials{Provider: "gke", ServiceAccountKey: string(serviceAccountKeyJSON(t, email))}); err != nil {
+				stepFailed(t, "dir.SavePendingCredentials", err)
+			}
+		},
+	}
+	for _, name := range abandonPlanVectorFiles {
+		t.Run(name, func(t *testing.T) {
+			dir := vectorConfigDir(t)
+			made[name](t, dir)
+			got, code := runRouter(t, "--config", dir.Path(), "-o", "json", "install", "--name", "atlas", "--abandon", "--plan")
+			if code != 0 {
+				t.Fatalf("install --abandon --plan: exit %d:\n%s", code, printable(string(got)))
+			}
+			quotesNoneOf(t, "the plan", string(got), []string{vecCertNumber, vecCertCondition, dir.Path()})
+			checkVector(t, "plan", name, got)
+		})
+	}
 }
 
 // onWrite is a stderr that runs then, once, when it is first written text

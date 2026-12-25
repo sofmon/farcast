@@ -98,6 +98,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		ReaderFact{Type: TypeReader},
 		GrantFact{Type: TypeGrant},
 		ReaderGrantFact{Type: TypeReaderGrant},
+		EraseFact{Type: TypeErase},
 	}}
 	withEmpties := Bound{Protocol: Protocol, Options: []Option{}, Blocked: []Block{}, Facts: []Fact{
 		CostFact{Type: TypeCost, Standing: []StandingCost{}, OneOff: []OneOffCost{}},
@@ -114,6 +115,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		ReaderFact{Type: TypeReader, Namespaces: []string{}, Resources: []string{}, ConfigMaps: []string{}, ServiceAccounts: []string{}},
 		GrantFact{Type: TypeGrant, Roles: []string{}},
 		ReaderGrantFact{Type: TypeReaderGrant, Roles: []string{}},
+		EraseFact{Type: TypeErase, Items: []string{}},
 	}}
 
 	got, err := Canonical(withNils)
@@ -247,6 +249,10 @@ func factSamples() map[string]Fact {
 		"GitCredentialFact":    GitCredentialFact{},
 		"IdentityRouteFact":    IdentityRouteFact{},
 		"ReaderGrantFact":      ReaderGrantFact{},
+		"SetupFact":            SetupFact{},
+		"RegionFact":           RegionFact{},
+		"TeardownFact":         TeardownFact{},
+		"EraseFact":            EraseFact{},
 	}
 }
 
@@ -335,8 +341,8 @@ func TestFactTypesAreCanonical(t *testing.T) {
 	if declared := factTypesDeclared(t); !reflect.DeepEqual(declared, sampled) {
 		t.Fatalf("the fact types declared are\n  %v\nbut the samples are\n  %v", declared, sampled)
 	}
-	if len(sampled) != 21 {
-		t.Errorf("ADR 0024 M3b.11 has 21 fact types, not %d", len(sampled))
+	if len(sampled) != 25 {
+		t.Errorf("the install wizard's W4 has 25 fact types, not %d", len(sampled))
 	}
 
 	seen := map[reflect.Type]bool{}
@@ -390,8 +396,8 @@ func jsonPaths(typ reflect.Type, prefix string) []string {
 func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
-	// M3b.8's identity_route fact, M3b.11's reader_grant fact, and §9.3's Bound and Document. A30-12's
-	// migrate fact went at ADR 0023 M2.9a.
+	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 facts (its design,
+	// §5.6 and §5.7), and §9.3's Bound and Document. A30-12's migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
 		TypeCost: "type currency period limit_cents " +
 			"standing standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
@@ -422,6 +428,10 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeGitCredential: "type action namespace name",
 		TypeIdentityRoute: "type writer",
 		TypeReaderGrant:   "type resource target member roles",
+		TypeSetup:         "type sha256 line_hmac project_origin",
+		TypeRegion:        "type region in_catalogue",
+		TypeTeardown:      "type sha256 block partial none project_origin",
+		TypeErase:         "type state items",
 	}
 	samples := factSamples()
 	if len(samples) != len(want) {
@@ -451,6 +461,39 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	}
 	if Protocol != "farcast-plan-1" || Schema != 1 || Kind != "plan" {
 		t.Errorf("Protocol, Schema, Kind = %q, %d, %q", Protocol, Schema, Kind)
+	}
+}
+
+// TestInstallFactsEncodeAsTheirWords pins the bytes of the facts install's
+// plan and its abandon's bind (the install wizard's design, §5.6 and §5.7):
+// the type words, the cloud service and its two actions, why there is no
+// block and what is erased, as their constants spell them. A teardown's block
+// keeps its <, > and & as they are, and its line breaks as \n.
+func TestInstallFactsEncodeAsTheirWords(t *testing.T) {
+	got, err := Canonical(atlasBound(
+		CloudFact{Type: TypeCloud, Service: CloudContainer, Action: CloudCreateCluster, Target: "farcast-atlas"},
+		CloudFact{Type: TypeCloud, Service: CloudContainer, Action: CloudAdoptCluster, Target: "farcast-atlas"},
+		SetupFact{Type: TypeSetup, SHA256: "aa", LineHMAC: "bb", ProjectOrigin: "given"},
+		RegionFact{Type: TypeRegion, Region: "europe-west4", InCatalogue: true},
+		TeardownFact{Type: TypeTeardown, SHA256: "cc", Block: "sh <<'EOF' && true\necho >&2\nEOF\n", Partial: true, ProjectOrigin: "setup"},
+		TeardownFact{Type: TypeTeardown, None: TeardownNeverShown, ProjectOrigin: "given"},
+		TeardownFact{Type: TypeTeardown, None: TeardownIDsGone},
+		EraseFact{Type: TypeErase, State: "verified",
+			Items: []string{EraseReaderKeys, EraseWriterKeys, EraseGoogleMadeKey, ErasePendingInstall}},
+	))
+	if err != nil {
+		t.Fatalf("Canonical: %v", err)
+	}
+	want := `"facts":[{"type":"cloud","service":"container","action":"create_cluster","target":"farcast-atlas"},` +
+		`{"type":"cloud","service":"container","action":"adopt_cluster","target":"farcast-atlas"},` +
+		`{"type":"setup","sha256":"aa","line_hmac":"bb","project_origin":"given"},` +
+		`{"type":"region","region":"europe-west4","in_catalogue":true},` +
+		`{"type":"teardown","sha256":"cc","block":"sh <<'EOF' && true\necho >&2\nEOF\n","partial":true,"none":"","project_origin":"setup"},` +
+		`{"type":"teardown","sha256":"","block":"","partial":false,"none":"never_shown","project_origin":"given"},` +
+		`{"type":"teardown","sha256":"","block":"","partial":false,"none":"ids_gone","project_origin":""},` +
+		`{"type":"erase","state":"verified","items":["reader_keys","writer_keys","google_made_key","pending_install"]}]`
+	if !strings.Contains(string(got), want) {
+		t.Errorf("Canonical:\n got %s\nwant it to hold %s", got, want)
 	}
 }
 

@@ -1,1 +1,1 @@
-{"schema":2,"kind":"install_abandon","farcast":{"version":"v0.0.0-vector","commit":"0e54eb1"},"name":"atlas","abandoned":true}
+{"schema":2,"kind":"install_abandon","farcast":{"version":"v0.0.0-vector","commit":"0e54eb1"},"name":"atlas","abandoned":true,"no_teardown":"never_shown"}

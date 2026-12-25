@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -70,9 +71,17 @@ func (r planResult) Human(w io.Writer) error {
 
 // planHeader is the four lines naming everything the plan binds outside its
 // facts and blocks: which instance and cluster, which command and options,
-// and which farcast and protocol.
+// and which farcast and protocol. A target's field that is empty is -, as an
+// empty stage is: an install's plan has no endpoint yet, and the abandon of
+// an entry whose pending.yaml is gone knows only the name. Its time is when
+// the instance was recorded, but in install's plans, which may be of an
+// install no record exists of yet, when what they are of was created.
 func planHeader(b plan.Bound) []string {
 	t := b.Target
+	timed := "recorded"
+	if b.Command == installPlanCommand {
+		timed = "created"
+	}
 	uid := terminalText(t.SystemNamespaceUID)
 	switch {
 	case b.ClusterIdentity == "none":
@@ -80,10 +89,7 @@ func planHeader(b plan.Bound) []string {
 	case t.SystemNamespaceUID == "":
 		uid = "absent"
 	}
-	stage := b.Stage
-	if stage == "" {
-		stage = "-"
-	}
+	orDash := func(s string) string { return terminalText(cmp.Or(s, "-")) }
 	opts := "none"
 	if len(b.Options) > 0 {
 		parts := make([]string, 0, len(b.Options))
@@ -97,11 +103,11 @@ func planHeader(b plan.Bound) []string {
 		opts = strings.Join(parts, ", ")
 	}
 	return []string{
-		fmt.Sprintf("instance %s: provider %s, project %s, region %s, cluster %s, endpoint %s (recorded %s); farcast-system %s",
-			terminalText(b.Instance), terminalText(t.Provider), terminalText(t.Project), terminalText(t.Region),
-			terminalText(t.Cluster), terminalText(t.Endpoint), terminalText(t.CreatedAt), uid),
+		fmt.Sprintf("instance %s: provider %s, project %s, region %s, cluster %s, endpoint %s (%s %s); farcast-system %s",
+			terminalText(b.Instance), orDash(t.Provider), orDash(t.Project), orDash(t.Region),
+			orDash(t.Cluster), orDash(t.Endpoint), timed, orDash(t.CreatedAt), uid),
 		fmt.Sprintf("farcast %s %s, stage %s, reading the cluster as %s",
-			terminalText(b.Command), terminalText(b.Instance), terminalText(stage), terminalText(b.ClusterIdentity)),
+			terminalText(b.Command), terminalText(b.Instance), orDash(b.Stage), terminalText(b.ClusterIdentity)),
 		"options: " + opts,
 		fmt.Sprintf("farcast %s (commit %s), plan protocol %s",
 			terminalText(b.FarCast.Version), terminalText(b.FarCast.Commit), terminalText(b.Protocol)),
@@ -174,8 +180,128 @@ func factLines(f plan.Fact, keys map[string]string, minted, instance string) []s
 		return []string{identityRouteLine(f, instance)}
 	case plan.ReaderGrantFact:
 		return []string{readerGrantLine(f)}
+	case plan.SetupFact:
+		return setupLines(f)
+	case plan.RegionFact:
+		return []string{regionLine(f)}
+	case plan.TeardownFact:
+		return teardownLines(f)
+	case plan.EraseFact:
+		return eraseLines(f)
 	}
 	return fallbackLines(f)
+}
+
+// setupLines is the setup fact (the install wizard's design, §5.6): the
+// block's hash, the keyed hash of the line it was verified with, and where
+// its project comes from. The line itself, which holds the project's number,
+// is not in the plan.
+func setupLines(f plan.SetupFact) []string {
+	line := "  no line is bound: the pending install's pending.yaml is gone"
+	if f.LineHMAC != "" {
+		line = "  the line it was verified with, as a keyed hash whose key stays on this machine: " + terminalText(f.LineHMAC)
+	}
+	return []string{
+		fmt.Sprintf("setup: its block's sha256 is %s, as 'farcast install --setup-only' prints the block", terminalText(f.SHA256)),
+		line,
+		projectOriginLine(f.ProjectOrigin),
+	}
+}
+
+// projectOriginLine is a fact's project_origin, by its word: the project the
+// install was given, the one its setup makes, or not known, where the
+// pending.yaml that said it is gone.
+func projectOriginLine(origin string) string {
+	switch origin {
+	case "":
+		return "  project: not known, because the pending install's pending.yaml is gone"
+	case projectGiven:
+		return "  project: given (the setup does not make it)"
+	case projectFromSetup:
+		return "  project: setup (the setup makes it)"
+	}
+	return "  project: " + terminalText(origin)
+}
+
+// regionLine is the region fact: the region, and whether this farcast's list
+// of the provider's regions has it.
+func regionLine(f plan.RegionFact) string {
+	in := "not in"
+	if f.InCatalogue {
+		in = "in"
+	}
+	return fmt.Sprintf("region %s: %s this farcast's list of the provider's regions", terminalText(f.Region), in)
+}
+
+// teardownLines is the teardown fact (the install wizard's design, §5.7):
+// the block by its length and its hash, and whether it is partial, or why
+// there is none; then where the project comes from. The block is not printed
+// here: indented or quoted it would no longer paste, and --confirm prints it
+// as it is, before anything is erased. A hash or a block beside a reason for
+// none, which no plan binds, would still show.
+func teardownLines(f plan.TeardownFact) []string {
+	var lines []string
+	switch f.None {
+	case "":
+	case plan.TeardownNeverShown:
+		lines = append(lines, "teardown: none (never_shown): its setup was never shown, so nothing of it is in Google")
+	case plan.TeardownIDsGone:
+		lines = append(lines, "teardown: none (ids_gone): its pending.yaml is gone, and with it the IDs a block needs; "+
+			"whatever its setup made in Google is removed in the console")
+	default:
+		lines = append(lines, fmt.Sprintf("teardown: none (%s)", terminalText(f.None)))
+	}
+	if f.None == "" || f.SHA256 != "" || f.Block != "" || f.Partial {
+		partial := "  not partial: it keeps nothing back for want of this machine's keys"
+		if f.Partial {
+			partial = "  partial: this machine's keys for it are not whole, so the block may keep its pool and some of its providers in Google"
+		}
+		lines = append(lines,
+			fmt.Sprintf("teardown: a block of %d line(s), sha256 %s, not shown here; --confirm prints it before anything is erased",
+				lineCount(f.Block), terminalText(f.SHA256)),
+			partial)
+	}
+	return append(lines, projectOriginLine(f.ProjectOrigin))
+}
+
+// lineCount is how many lines s has: a last line with no newline counts.
+func lineCount(s string) int {
+	n := strings.Count(s, "\n")
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		n++
+	}
+	return n
+}
+
+// eraseLines is the erase fact (the install wizard's design, §5.7): each
+// thing the abandon erases from this machine, by what it is and its word,
+// and the state the pending install is at.
+func eraseLines(f plan.EraseFact) []string {
+	items := make([]string, len(f.Items))
+	for i, item := range f.Items {
+		word := terminalText(item)
+		switch item {
+		case plan.EraseReaderKeys:
+			items[i] = "the reader's keys and certificates (" + word + ")"
+		case plan.EraseWriterKeys:
+			items[i] = "the writer's keys and certificates (" + word + ")"
+		case plan.EraseGoogleMadeKey:
+			items[i] = "farcast's copy of the key Google made (" + word + ")"
+		case plan.ErasePendingInstall:
+			items[i] = "the pending install (" + word + ")"
+		default:
+			items[i] = word
+		}
+	}
+	erased := "nothing"
+	if len(items) > 0 {
+		erased = strings.Join(items, ", ")
+	}
+	state := "  the pending install's state is not known, because its pending.yaml is gone"
+	if f.State != "" {
+		state = "  the pending install is at " + terminalText(f.State)
+	}
+	return []string{"erase, on this machine: " + erased, state}
 }
 
 // readerGrantLine is the reader_grant fact (ADR 0024 M3b.11, E3): the

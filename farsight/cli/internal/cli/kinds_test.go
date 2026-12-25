@@ -103,6 +103,25 @@ func TestKindsAreFoundThroughWrapping(t *testing.T) {
 	if kindOf(classified(named)) != kindRecordUnreadable {
 		t.Error("the router overrode a kind a command named")
 	}
+	// Nor is either kind of install's cluster: a create stopped at its bound
+	// is create_unfinished though the call the bound cut short ends as a
+	// deadline does, which alone is a timeout; and a cluster install cannot
+	// finish is cluster_failed though what found it is a rejection.
+	for _, row := range []struct {
+		kind, alone string
+		cause       error
+	}{
+		{kindCreateUnfinished, kindTimeout, context.DeadlineExceeded},
+		{kindClusterFailed, kindClusterRejected, &kube.APIError{Method: "GET", Path: "/x", Status: kube.Status{Status: tkube.Status{Code: http.StatusConflict}}}},
+	} {
+		cause := fmt.Errorf("x: %w", row.cause)
+		if got := kindOf(classified(cause)); got != row.alone {
+			t.Errorf("%v alone is %q, want %q; the row proves nothing", cause, got, row.alone)
+		}
+		if got := kindOf(classified(withKind(row.kind, cause))); got != row.kind {
+			t.Errorf("the router made %q of an error named %q", got, row.kind)
+		}
+	}
 }
 
 // ADR 0024 M3b.2 and M3b.7: the refusals of the installer's key that a
@@ -179,8 +198,8 @@ func TestRetiredKindsAreNeverReused(t *testing.T) {
 			t.Errorf("errorKinds holds the retired kind %q", k)
 		}
 	}
-	if len(errorKinds) != 27 {
-		t.Errorf("errorKinds holds %d kinds, want the 27 since install's six of 2026-12-23", len(errorKinds))
+	if len(errorKinds) != 29 {
+		t.Errorf("errorKinds holds %d kinds, want the 29 since install's two of 2026-12-24", len(errorKinds))
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "kinds.go", nil, 0)
 	if err != nil {

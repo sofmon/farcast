@@ -123,7 +123,11 @@ func m3b14bAbandon(dir config.Dir, mode output.Mode, yes bool, in io.Reader, out
 	errb := &bytes.Buffer{}
 	env := &Env{Out: out, Err: errb, In: in, Printer: &output.Printer{Mode: mode, Out: out, Err: errb},
 		ConfigDir: dir, Verbose: true, Log: slog.New(slog.NewTextHandler(errb, nil))}
-	return m3b14bRun{out: out, errb: errb, err: runAbandon(context.Background(), env, "atlas", yes)}
+	m := consentAsk
+	if yes {
+		m = consentYes
+	}
+	return m3b14bRun{out: out, errb: errb, err: runAbandon(context.Background(), env, "atlas", m, "")}
 }
 
 // m3b14bConsents are the ways a row consents: --yes in human and in JSON
@@ -163,13 +167,16 @@ type m3b14bResult struct {
 		Block  string `json:"block"`
 		SHA256 string `json:"sha256"`
 	} `json:"teardown"`
-	Partial bool `json:"partial"`
+	Partial       bool   `json:"partial"`
+	NoTeardown    string `json:"no_teardown"`
+	GoogleMadeKey bool   `json:"google_made_key"`
 }
 
 // m3b14bPrinted checks the result run printed in mode: the block want (nil
 // for none), at the end of human output, its teardown line naming its
 // digest, the partial and key-file lines where asked; none, the line
-// that says why there is none; and in JSON the same fields and no other.
+// that says why there is none; and in JSON the same fields and no other,
+// none's reason as no_teardown (B103).
 func m3b14bPrinted(t *testing.T, mode output.Mode, out string, want *setupblock.Block, partial, keyFile bool, none string) {
 	t.Helper()
 	if mode == output.ModeHuman {
@@ -215,6 +222,20 @@ func m3b14bPrinted(t *testing.T, mode output.Mode, out string, want *setupblock.
 		t.Errorf("the JSON result's partial is %t; want %t", res.Partial, partial)
 	}
 	if partial {
+		fields++
+	}
+	reason := ""
+	if want == nil {
+		reason = map[string]string{msgAbandonNoBlock: "never_shown", msgAbandonNoYamlKeys: "ids_gone", msgAbandonNoYaml: "ids_gone"}[none]
+		fields++
+	}
+	if res.NoTeardown != reason {
+		t.Errorf("the JSON result's no_teardown is %q; want %q", res.NoTeardown, reason)
+	}
+	if res.GoogleMadeKey != keyFile {
+		t.Errorf("the JSON result's google_made_key is %t; want %t", res.GoogleMadeKey, keyFile)
+	}
+	if keyFile {
 		fields++
 	}
 	if len(keys) != fields {
@@ -337,9 +358,10 @@ func m3b14bQuestion(t *testing.T, terminal bool, stderr, question string, e m3b1
 // reader's, past keys_made gives the block of the roles that read (the
 // pool and no device where the reader is gone, as a writer is held only
 // beside a reader), says so, and marks it partial; an entry with no
-// pending.yaml and nothing else is removed with no block; one with no
-// pending.yaml beside keys or a staged key is erased and removed, and says
-// that no block could be printed.
+// pending.yaml is removed with no block and says why, whether it holds keys
+// or a staged key, which it erases, or nothing else (B87: an abandon that
+// stopped after it printed its block leaves that, so it is never said to be
+// a setup that was not shown).
 func TestInstallAbandonReadsWhateverTheMode(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o755, 0o777} {
 		for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
@@ -393,7 +415,7 @@ func TestInstallAbandonReadsWhateverTheMode(t *testing.T) {
 		none  string
 		q     string
 	}{
-		{"no pending.yaml and nothing else", func(*testing.T, config.Dir) {}, config.RouteCertificate, msgAbandonNoBlock, msgAbandonQuestionNoBlock},
+		{"no pending.yaml and nothing else", func(*testing.T, config.Dir) {}, config.RouteCertificate, msgAbandonNoYaml, msgAbandonQuestionNoYaml},
 		{"no pending.yaml beside keys", nil, config.RouteCertificate, msgAbandonNoYamlKeys, msgAbandonQuestionNoYaml},
 		{"no pending.yaml beside a staged key", nil, config.RouteGoogleMadeKey, msgAbandonNoYamlKeys, msgAbandonQuestionNoYaml},
 	} {

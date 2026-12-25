@@ -600,6 +600,7 @@ func TestShapesAcceptExactlyTheirAlphabets(t *testing.T) {
 	lower := func(b byte) bool { return b >= 'a' && b <= 'z' }
 	digit := func(b byte) bool { return b >= '0' && b <= '9' }
 	alnum := func(b byte) bool { return lower(b) || digit(b) }
+	hexDigit := func(b byte) bool { return digit(b) || b >= 'a' && b <= 'f' }
 	inIdentity := func(set func(*Identity, string)) func(string) error {
 		return func(v string) error {
 			id := validIdentity()
@@ -631,6 +632,7 @@ func TestShapesAcceptExactlyTheirAlphabets(t *testing.T) {
 		{"a drawn account", shortID('3'), inPending(func(p *Pending, v string) { p.Draw.NodeAccount = v }), lower, alnum, alnum},
 		{"a pending project", "proj-test1", inPending(func(p *Pending, v string) { p.Project = v }), lower, func(b byte) bool { return alnum(b) || b == '-' }, alnum},
 		{"a pending project number", "123456789012", inPending(func(p *Pending, v string) { p.ProjectNumber = v }), digit, digit, digit},
+		{"a pending plan key", testPlanKey, inPending(func(p *Pending, v string) { p.PlanKey = PlanKey(v) }), hexDigit, hexDigit, hexDigit},
 		{"an account's ID in its email", shortID('1'), func(v string) error { _, err := ServiceAccountEmail(v, "proj-test1"); return err }, lower, alnum, alnum},
 		{"a project in an email", "proj-test1", func(v string) error { _, err := ServiceAccountEmail(shortID('1'), v); return err },
 			lower, func(b byte) bool { return alnum(b) || b == '-' }, alnum},

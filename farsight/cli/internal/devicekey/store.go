@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -181,7 +182,8 @@ func Open(dir string) (*Store, error) {
 // Only Erase and RemoveRole are meant for the Store it returns; they open no
 // file and check the directory again as they remove; and AnchorToRemove,
 // for install --abandon (ADR 0024 M3b.14), which reads a role's anchor
-// certificate whatever the mode and never a key. Every other method
+// certificate whatever the mode and never a key, and HeldToRemove, for its
+// plan, which opens no file. Every other method
 // re-checks every mode through openRoot, so a widened store opens no key
 // through it.
 func OpenForRemoval(dir string) (*Store, error) {
@@ -209,13 +211,13 @@ func OpenForRemoval(dir string) (*Store, error) {
 // symbolic link or a non-directory is ErrUnsafeMode; no parent, or a name
 // that is not one path element, is refused.
 //
-// The Store keeps parent and name. Its Erase, RemoveRole and AnchorToRemove
-// Lstat and open name through parent, and Erase removes it through parent,
-// so none of them resolves a path outside the handle: a symbolic link put
-// in place of the directory parent was opened on, after its caller opened
-// it, redirects nothing. Every other method re-checks every mode, as on
-// OpenForRemoval's Store. parent stays its caller's: it must stay open while
-// the Store is used, and the caller closes it.
+// The Store keeps parent and name. Its Erase, RemoveRole, AnchorToRemove and
+// HeldToRemove Lstat and open name through parent, and Erase removes it
+// through parent, so none of them resolves a path outside the handle: a
+// symbolic link put in place of the directory parent was opened on, after
+// its caller opened it, redirects nothing. Every other method re-checks
+// every mode, as on OpenForRemoval's Store. parent stays its caller's: it
+// must stay open while the Store is used, and the caller closes it.
 func OpenForRemovalIn(parent *os.Root, name string) (*Store, error) {
 	if parent == nil || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return nil, errors.New("devicekey: no key directory")
@@ -579,6 +581,31 @@ func (s *Store) AnchorToRemove(r Role) (anchorDER []byte, id RoleID, err error) 
 		return nil, RoleID{}, inconsistent(rel)
 	}
 	return bytes.Clone(cert.Raw), id, nil
+}
+
+// HeldToRemove reports whether the store holds anything of role r for a
+// removal to erase: the role's directory, its staged one or its old one,
+// whole or not, or one of them still being written when its command stopped.
+// install --abandon's plan names by it what the erase takes (the install
+// wizard's design, §5.7). It lists the store's own names through a root
+// opened as Erase's is, whatever the mode, and opens no file: a name is
+// enough, since Erase removes each whatever it is.
+func (s *Store) HeldToRemove(r Role) (bool, error) {
+	if !r.valid() {
+		return false, errNoSuchRole(r)
+	}
+	root, err := s.openRemovalRoot()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	names, err := readDirNames(root)
+	if err != nil {
+		return false, fmt.Errorf("devicekey: %w", err)
+	}
+	return slices.ContainsFunc(names, func(n string) bool {
+		return n == roleDirName(r) || n == stagedDirName(r) || n == oldDirName(r) || strings.HasPrefix(n, tmpPrefix+roleDirName(r))
+	}), nil
 }
 
 // readRemovalFile reads rel through root as readFileDefault does, but for a

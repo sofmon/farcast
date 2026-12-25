@@ -41,7 +41,7 @@ struct CLIInstallDocumentsTests {
             "error_line_refused": (.lineRefused, .project), "error_name_taken": (.nameTaken, nil),
             "error_pending_unrecorded": (.pendingUnrecorded, nil), "error_setup_mismatch": (.setupMismatch, nil),
         ]
-        let documents = checks + ["abandon", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project", "verified", "verified_before"]
+        let documents = checks + ["abandon", "abandon_google_made_key", "abandon_ids_gone", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project", "verified", "verified_before"]
         // A new one in Go fails here until it gains an expectation.
         #expect(try Vectors.names("install") == (documents + ["abandon_raced"] + refusals.keys).map { "\($0).json" }.sorted())
 
@@ -172,16 +172,41 @@ struct CLIInstallDocumentsTests {
         #expect(try CLIDocuments.result(Self.edited("result", #""status":"running""#, #""status":"resting""#), of: "atlas").document.status == .unknown)
     }
 
-    @Test("the abandon: the teardown by its digest, none where there is none, and one that may leave the pool said so")
+    @Test("the abandon: the teardown by its digest, or why there is none; one that may leave the pool, and one with a key to delete, said so")
     func abandon() throws {
         let abandoned = try CLIDocuments.abandon(Self.vector("abandon"), of: "atlas").document
-        let teardown = try #require(abandoned.teardown)
-        #expect(InstallFixtures.sha256(teardown.text) == teardown.sha256)
-        #expect(!abandoned.mayLeaveThePool)
-        #expect(try CLIDocuments.abandon(Self.vector("abandon_never_shown"), of: "atlas").document == AbandonDocument(name: "atlas", teardown: nil))
+        guard case .block(let text, let sha256) = abandoned.teardown else {
+            Issue.record("the abandon has no teardown")
+            return
+        }
+        #expect(InstallFixtures.sha256(text) == sha256)
+        #expect(!abandoned.mayLeaveThePool && !abandoned.mayLeaveAKeyFile)
+
+        let neverShown = try CLIDocuments.abandon(Self.vector("abandon_never_shown"), of: "atlas").document
+        #expect(neverShown == AbandonDocument(name: "atlas", teardown: .neverShown(reason: "The setup was never shown, so nothing of it is in Google.")))
+        let idsGone = try CLIDocuments.abandon(Self.vector("abandon_ids_gone"), of: "atlas").document
+        #expect(idsGone == AbandonDocument(
+            name: "atlas", teardown: .idsGone(reason: "The pending install's IDs are gone from this Mac, so no teardown can be written.")
+        ))
+        let googleMade = try CLIDocuments.abandon(Self.vector("abandon_google_made_key"), of: "atlas").document
+        #expect(googleMade.mayLeaveAKeyFile && !googleMade.mayLeaveThePool && googleMade.teardown.reason == nil)
+
         let partial = try Self.edited("abandon", #""abandoned":true,"#, #""abandoned":true,"partial":true,"#)
         #expect(try CLIDocuments.abandon(partial, of: "atlas").document.mayLeaveThePool)
         #expect(failure { _ = try CLIDocuments.abandon(Self.edited("abandon", #""abandoned":true"#, #""abandoned":false"#), of: "atlas") }?.kind == .internal)
+    }
+
+    @Test("an abandon with no teardown that does not say why, in a word this build knows, is refused; so is one with both")
+    func abandonTeardownUnsaid() throws {
+        for (vector, from, to, message) in [
+            ("abandon_never_shown", #","no_teardown":"never_shown""#, "", "farcast's abandon has no teardown and does not say why"),
+            ("abandon_ids_gone", #""ids_gone""#, #""mislaid""#, "farcast's abandon has no teardown, for 'mislaid', which this FarCast does not know"),
+            ("abandon", #""abandoned":true,"#, #""abandoned":true,"no_teardown":"never_shown","#,
+             "farcast's abandon has a teardown and says that there is none"),
+        ] {
+            #expect(failure { _ = try CLIDocuments.abandon(Self.edited(vector, from, to), of: "atlas") }
+                == ReadFailure(kind: .internal, message: message), "\(vector)")
+        }
     }
 
     // MARK: - Schema, kind, name
@@ -350,7 +375,8 @@ struct CLIInstallDocumentsTests {
         let ruled: [String: InstallFailure.Kind] = [
             "line_refused": .lineRefused, "setup_mismatch": .setupMismatch, "name_taken": .nameTaken,
             "install_pending": .installPending, "install_state": .installState, "pending_unrecorded": .pendingUnrecorded,
-            "plan_changed": .planChanged, "cluster_unreachable": .clusterUnreachable,
+            "plan_changed": .planChanged, "create_unfinished": .createUnfinished, "cluster_failed": .clusterFailed,
+            "cluster_unreachable": .clusterUnreachable,
             "credential_refused": .credentialRefused, "unauthorized": .credentialRefused,
             "credential_missing": .credentialMissing, "forbidden": .forbidden, "timeout": .timeout,
         ]

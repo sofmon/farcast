@@ -124,6 +124,8 @@ public enum CLIDocuments {
         case "unauthorized": .unauthorized
         case "forbidden": .forbidden
         case "cluster_rejected": .clusterRejected
+        case "create_unfinished": .createUnfinished
+        case "cluster_failed": .clusterFailed
         case "document_unreadable": .documentUnreadable
         case "rollout_stalled": .rolloutStalled
         case "plan_changed": .planChanged

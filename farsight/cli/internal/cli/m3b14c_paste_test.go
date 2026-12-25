@@ -196,16 +196,20 @@ func (r *m3b14cTerminal) end(t *testing.T) error {
 	return nil
 }
 
-// mintingProvider is a fakeProvider opened with cfg, whose Validate and
-// CreateCluster each mint a token from cfg's source and note, by the
-// federation fake's count of the registry-scoped tokens it issued, whose
-// account it was minted for.
+// mintingProvider is a fakeProvider opened with cfg, whose Validate,
+// ReadCluster and CreateCluster each mint a token from cfg's source and note,
+// by the federation fake's count of the registry-scoped tokens it issued,
+// whose account it was minted for. With since, which the providers of one
+// test share, that is the account a token was minted for since the call
+// before it, so a caller that asks its source for the token first is seen
+// too.
 type mintingProvider struct {
 	*fakeProvider
-	cfg  planck.Config
-	fed  *kubetest.Federation
-	mu   *sync.Mutex
-	seen *[]string
+	cfg   planck.Config
+	fed   *kubetest.Federation
+	mu    *sync.Mutex
+	seen  *[]string
+	since *map[string]int
 }
 
 // registryTokens is how many registry-scoped tokens fed issued, per email.
@@ -222,6 +226,9 @@ func registryTokens(fed *kubetest.Federation) map[string]int {
 
 func (p *mintingProvider) mint(ctx context.Context, call string) {
 	before := registryTokens(p.fed)
+	if p.since != nil {
+		before = *p.since
+	}
 	who := "no token"
 	if p.cfg.Tokens != nil {
 		if _, _, err := p.cfg.Tokens.Token(ctx); err != nil {
@@ -234,6 +241,9 @@ func (p *mintingProvider) mint(ctx context.Context, call string) {
 		}
 	}
 	p.mu.Lock()
+	if p.since != nil {
+		*p.since = registryTokens(p.fed)
+	}
 	*p.seen = append(*p.seen, call+" "+who)
 	p.mu.Unlock()
 }
@@ -241,6 +251,11 @@ func (p *mintingProvider) mint(ctx context.Context, call string) {
 func (p *mintingProvider) Validate(ctx context.Context) error {
 	p.mint(ctx, "Validate")
 	return p.fakeProvider.Validate(ctx)
+}
+
+func (p *mintingProvider) ReadCluster(ctx context.Context, spec planck.ClusterSpec) (planck.ClusterFinding, error) {
+	p.mint(ctx, "ReadCluster")
+	return p.fakeProvider.ReadCluster(ctx, spec)
 }
 
 func (p *mintingProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
@@ -339,6 +354,20 @@ func TestInstallFromThePaste(t *testing.T) {
 	for _, role := range []string{"reader", "writer"} {
 		if _, err := os.Lstat(filepath.Join(dir.InstancePath("atlas"), "identity", role, "enrolling")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the %s's enrolment window is still open in the instance", role)
+		}
+	}
+	// The entry's plan key went with it (the wizard's W4): neither stream
+	// printed it, and no file under the config directory holds it.
+	if key := string(p.PlanKey); key == "" {
+		t.Error("the pending install had no plan key")
+	} else {
+		if strings.Contains(run.out.String(), key) || strings.Contains(run.err.String(), key) {
+			t.Error("the install printed its plan key")
+		}
+		for path, content := range treeOf(t, dir.Path()) {
+			if strings.Contains(content, key) {
+				t.Errorf("%s holds the plan key after the hand-off", path)
+			}
 		}
 	}
 }

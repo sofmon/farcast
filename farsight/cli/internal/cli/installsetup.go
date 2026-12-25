@@ -18,6 +18,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/farsight/cli/internal/setupblock"
 )
 
@@ -29,7 +30,8 @@ import (
 // watched devicekey function (devicekey/custody_scan_test.go): it draws IDs
 // (NewObjectID), opens a pending store by a stat (Open) or for a removal
 // (OpenForRemovalIn), and reads anchors' certificates alone
-// (CurrentCertificates; AnchorToRemove for an abandon). Rendering is pure:
+// (CurrentCertificates; AnchorToRemove for an abandon), or for an abandon's
+// plan the names of what a store holds (HeldToRemove). Rendering is pure:
 // what it renders from pending.yaml and the store's certificates is the same
 // bytes every time, so a re-show is the setup first shown (H4).
 
@@ -151,6 +153,31 @@ func removalRoles(store *devicekey.Store) []setupRole {
 		out = append(out, setupRole{role: r, id: id, anchorDER: der})
 	}
 	return out
+}
+
+// abandonErases is what an abandon erases from this machine, as its plan
+// names it (plan.EraseFact): the keys of each role store holds anything of,
+// whole or not; the staged Google-made key where keyFile says one is there;
+// and the pending install, which is always there. store is nil where the
+// entry holds no identity/. It opens no file. A store whose names cannot be
+// listed is said to hold both roles' keys, since the erase tries it all.
+func abandonErases(store *devicekey.Store, keyFile bool) []string {
+	var items []string
+	for _, r := range []struct {
+		role devicekey.Role
+		item string
+	}{{devicekey.Reader, plan.EraseReaderKeys}, {devicekey.Writer, plan.EraseWriterKeys}} {
+		if store == nil {
+			break
+		}
+		if held, err := store.HeldToRemove(r.role); held || err != nil {
+			items = append(items, r.item)
+		}
+	}
+	if keyFile {
+		items = append(items, plan.EraseGoogleMadeKey)
+	}
+	return append(items, plan.ErasePendingInstall)
 }
 
 // setupDevice is roles as setupblock's Device, each with the provider p

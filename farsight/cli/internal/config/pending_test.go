@@ -20,7 +20,7 @@ import (
 )
 
 // validPending is a pending install of name on the certificate route, its
-// IDs drawn as validIdentity's are.
+// IDs drawn as validIdentity's are, and a plan key with them (testPlanKey).
 func validPending(name string) *Pending {
 	return &Pending{
 		Kind:      PendingInstall,
@@ -36,7 +36,8 @@ func validPending(name string) *Pending {
 			ReaderAccount: shortID('1'), WriterAccount: shortID('2'), NodeAccount: shortID('3'),
 			ConditionTitle: shortID('4'),
 		},
-		Route: RouteCertificate,
+		Route:   RouteCertificate,
+		PlanKey: testPlanKey,
 	}
 }
 
@@ -359,6 +360,9 @@ func TestPendingRefusesEveryHostileShape(t *testing.T) {
 	for _, v := range []string{"Proj-test1", "proj_test1", "proj/test1", "../proj", "proj-test1-", "1proj-test",
 		"proj-test1\x00", "proj-test1\n", "abcde", strings.Repeat("a", 31)} {
 		rows = append(rows, row{"project " + v, "project", v, func(p *Pending) { p.Project = v }})
+	}
+	for what, v := range hostilePlanKeys {
+		rows = append(rows, row{"plan_key " + what, "plan_key", v, func(p *Pending) { p.PlanKey = PlanKey(v) }})
 	}
 	// A record naming an instance 'farcast install' would refuse is refused
 	// as that, not only as naming another instance than its directory.

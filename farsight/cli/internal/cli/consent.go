@@ -42,7 +42,8 @@ const (
 // 0024 M3b.9: a record that names no registry, whose plan M3b.8 refused, is
 // planned with a registry to be created, so the route works there too, and
 // the refusals that named --yes or the terminal alone on such a record are
-// gone.
+// gone. install --coordinates' refusal does not carry it
+// (msgProvisionNeedsYes): --plan takes no line.
 const consentSuffix = ", or --plan and then --confirm <digest>"
 
 // The help of the two flags.
@@ -117,6 +118,18 @@ const (
 // compared, never asked.
 func planAnswer(m consentMode) bool {
 	return m == consentPlan || m == consentConfirm
+}
+
+// planAnswerFlag is the flag that gave m, one of the plan's own answers:
+// "plan" or "confirm", and "" for any other.
+func planAnswerFlag(m consentMode) string {
+	switch m {
+	case consentPlan:
+		return "plan"
+	case consentConfirm:
+		return "confirm"
+	}
+	return ""
 }
 
 // mode is the answer the parsed flags give, with --confirm's digest. yes is

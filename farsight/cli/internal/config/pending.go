@@ -89,9 +89,11 @@ type PendingDraw struct {
 
 // Pending is one pending install's or device add's record, pending.yaml.
 //
-// Nothing secret is in pending.yaml. The device's keys are in identity/
-// beside it, and fallback 3's Google-made key in credentials.yaml beside it,
-// from PendingVerified (SavePendingCredentials, ADR 0024 M3b.14).
+// One secret is in pending.yaml, PlanKey, and it protects one value, the
+// project's number, in a plan's digest; it opens nothing. The device's keys
+// are in identity/ beside it, and fallback 3's Google-made key in
+// credentials.yaml beside it, from PendingVerified (SavePendingCredentials,
+// ADR 0024 M3b.14).
 type Pending struct {
 	Kind     PendingKind `yaml:"kind"`
 	Name     string      `yaml:"name"`
@@ -112,6 +114,9 @@ type Pending struct {
 	// ProjectNumber is the project's number, from the human's line; "" until
 	// it came back.
 	ProjectNumber string `yaml:"project_number,omitempty"`
+	// PlanKey keys the HMAC a plan of this install states its setup line by;
+	// "" on an entry begun without one. It never leaves this file.
+	PlanKey PlanKey `yaml:"plan_key,omitempty" json:"-"`
 }
 
 // The pending store's sentinels.
@@ -263,9 +268,9 @@ func (d Dir) pendingPresent(name string, private bool) (bool, error) {
 
 // checkPending refuses a Pending that is not one farcast writes: a kind, a
 // state or a route farcast does not write (none is not a pending route), a
-// name 'farcast install' would refuse, and a project, a project number or a
-// drawn ID out of its shape, each checked where it is present, as
-// CheckedIdentity checks the record's; two roles or two accounts sharing a
+// name 'farcast install' would refuse, and a project, a project number, a
+// drawn ID or a plan key out of its shape, each checked where it is present,
+// as CheckedIdentity checks the record's; two roles or two accounts sharing a
 // drawn ID; and a project's origin farcast does not write, or a project the
 // setup makes on anything but an install on the certificate route: a device
 // add joins an instance whose project is there, and no other route has a
@@ -308,6 +313,7 @@ func checkPending(p *Pending) error {
 		{"draw.writer_account", p.Draw.WriterAccount, shortIDShape, shapeShortID},
 		{"draw.node_account", p.Draw.NodeAccount, shortIDShape, shapeShortID},
 		{"draw.condition_title", p.Draw.ConditionTitle, shortIDShape, shapeShortID},
+		{"plan_key", string(p.PlanKey), planKeyShape, shapePlanKey},
 	}); err != nil {
 		return err
 	}
@@ -415,7 +421,8 @@ func (d Dir) SavePending(name string, p *Pending) error {
 // unsafe pending/, pending/<name>/ or pending.yaml (ErrUnsafePath), a
 // record that is not one farcast writes (ErrPendingRecord), and a record that
 // names another instance than its directory: a copied or renamed entry is
-// not the entry it claims to be.
+// not the entry it claims to be. No refusal quotes the file, which holds the
+// plan key and the project's number (pendingParseError).
 //
 // An entry whose pending.yaml is missing is the read's fs.ErrNotExist, not
 // ErrNoPending: the entry is there. Two stops leave one: a CreatePending
@@ -428,14 +435,16 @@ func (d Dir) SavePending(name string, p *Pending) error {
 func (d Dir) LoadPending(name string) (*Pending, error) { return d.loadPending(name, true) }
 
 // LoadPendingToRemove is LoadPending for an abandon (ADR 0024 M3b.14, H7):
-// it reads pending.yaml, which holds nothing secret, whatever the mode of
-// pending/ and pending/<name>/, as PendingOnly and RemovePending accept a
-// widened mode, so an abandon prints the exact teardown of an entry whose
-// directories other accounts can reach before it removes them. It refuses
-// all else LoadPending refuses: a symbolic link or anything but a real
-// directory in place of pending/ or pending/<name>/, anything but a regular
-// file in place of pending.yaml, and a record that is not one farcast
-// writes or names another instance.
+// it reads pending.yaml whatever the mode of pending/ and pending/<name>/, as
+// PendingOnly and RemovePending accept a widened mode, so an abandon prints
+// the exact teardown of an entry whose directories other accounts can reach
+// before it removes them. The file's one secret, PlanKey, is no reason to
+// refuse: it protects a project's number alone, reading it here shows it to
+// nobody, and a refusal would only keep it on disk. It refuses all else
+// LoadPending refuses: a symbolic link or anything but a real directory in
+// place of pending/ or pending/<name>/, anything but a regular file in place
+// of pending.yaml, and a record that is not one farcast writes or names
+// another instance.
 func (d Dir) LoadPendingToRemove(name string) (*Pending, error) { return d.loadPending(name, false) }
 
 // loadPending is LoadPending's body, pending/ and pending/<name>/ checked
@@ -461,7 +470,8 @@ func (d Dir) loadPending(name string, private bool) (*Pending, error) {
 	}
 	var p Pending
 	if err := yaml.UnmarshalWithOptions(data, &p, yaml.Strict()); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", d.rel(path), err)
+		fault, _ := ParseFault(err)
+		return nil, &pendingParseError{path: d.rel(path), fault: fault}
 	}
 	if err := checkPending(&p); err != nil {
 		return nil, err
@@ -470,6 +480,18 @@ func (d Dir) loadPending(name string, private bool) (*Pending, error) {
 		return nil, pendingRefused("%s names another instance than its directory", d.rel(path))
 	}
 	return &p, nil
+}
+
+// pendingParseError is a pending.yaml that does not parse: its path, relative
+// to the config directory, and ParseFault's fault and position, "" for a
+// fault ParseFault does not read. It holds nothing of the YAML library's
+// error, whose text quotes the lines around the fault, and those can hold the
+// plan key and the project's number: the hand-off's callers print what
+// LoadPending returns, and nothing they unwrap it to says more.
+type pendingParseError struct{ path, fault string }
+
+func (e *pendingParseError) Error() string {
+	return fmt.Sprintf("parse %s: %s", e.path, cmp.Or(e.fault, "a YAML error"))
 }
 
 // ListPending returns the names of the pending entries on this machine,

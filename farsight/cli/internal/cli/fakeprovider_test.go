@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,9 +27,9 @@ import (
 // here from install_test.go): a programmable provider and its registration,
 // install's environment, and service-account key files of Google's shape.
 
-// fakeProvider is a programmable planck.Provider — and planck.RegistryProvider
-// and planck.GrantReader — for exercising install/connect/release without a
-// cloud.
+// fakeProvider is a programmable planck.Provider — and planck.RegistryProvider,
+// planck.GrantReader and planck.ClusterReader — for exercising
+// install/connect/release without a cloud.
 type fakeProvider struct {
 	validateErr error
 	created     *planck.ClusterSpec
@@ -38,6 +39,22 @@ type fakeProvider struct {
 	statusErr   error
 	deleteErr   error
 	deleteCalls int
+
+	// createCtx is the context the last CreateCluster was called with, for
+	// what a caller did to it: whether it carried a deadline, and what ended
+	// it. createWaits makes CreateCluster wait until that context ends, as
+	// the GKE adapter does while a cluster is not running, and then return
+	// createErr, or with none the context's own error. It is called once,
+	// where the wait begins, so a test can end a context there.
+	createCtx   context.Context
+	createWaits func()
+
+	// The cluster read (planck.ClusterReader; the wizard's W4): the finding,
+	// absent when it is unset and never a cluster that runs, an error in its
+	// place, and every spec it was asked for.
+	finding      planck.ClusterFinding
+	findingErr   error
+	clusterReads []planck.ClusterSpec
 
 	// Instance registry (ADR 0007).
 	ensured      []planck.RegistrySpec
@@ -140,8 +157,19 @@ func (f *fakeProvider) DeleteCluster(context.Context, planck.ClusterRef) error {
 	return f.deleteErr
 }
 
-func (f *fakeProvider) CreateCluster(_ context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
-	f.created = &spec
+func (f *fakeProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
+	f.created, f.createCtx = &spec, ctx
+	if f.createWaits != nil {
+		f.createWaits()
+		select {
+		case <-ctx.Done():
+		case <-time.After(fakeCreateLimit):
+			return nil, errFakeCreateUnbounded
+		}
+		if f.createErr == nil {
+			return nil, ctx.Err()
+		}
+	}
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
@@ -158,6 +186,26 @@ func (f *fakeProvider) CreateCluster(_ context.Context, spec planck.ClusterSpec)
 		SystemLogsOnly: true,
 		Created:        true,
 	}, nil
+}
+
+// errFakeCreateUnbounded is a create that waited fakeCreateLimit for its
+// context to end: the code under test left it with no end, and the test
+// fails on this instead of hanging.
+var errFakeCreateUnbounded = errors.New("fake: the create's context did not end")
+
+const fakeCreateLimit = 30 * time.Second
+
+var _ planck.ClusterReader = (*fakeProvider)(nil)
+
+func (f *fakeProvider) ReadCluster(_ context.Context, spec planck.ClusterSpec) (planck.ClusterFinding, error) {
+	f.clusterReads = append(f.clusterReads, spec)
+	if f.findingErr != nil {
+		return planck.ClusterFinding{}, f.findingErr
+	}
+	if f.finding.State == "" {
+		return planck.ClusterFinding{State: planck.ClusterAbsent}, nil
+	}
+	return f.finding, nil
 }
 
 func (f *fakeProvider) ClusterStatus(context.Context, planck.ClusterRef) (planck.ClusterStatus, error) {
@@ -244,6 +292,58 @@ func grantsPullOf(t *testing.T, fp *fakeProvider, dir config.Dir, name string) {
 // promotes only planck.Provider's methods, so the RegistryProvider type
 // assertion fails — a cloud that can run a cluster but not host images.
 type clusterOnlyProvider struct{ planck.Provider }
+
+// The fake's cluster read and waiting create, on which the tests of an
+// install's plan and of its create's bound rest: with nothing scripted no
+// cluster is there, since a default that ran would put one under every first
+// install; a finding or an error is returned as scripted; a waiting create
+// ends with its context alone, and shows which one ended it.
+func TestFakeProviderReadsAndWaitsAsScripted(t *testing.T) {
+	spec := planck.ClusterSpec{Name: "demo", Location: "europe-west4", NodeServiceAccount: "node-account@proj-1.iam.gserviceaccount.com"}
+	other := planck.ClusterFinding{State: planck.ClusterOther, Why: "it is not as asked"}
+	errRead := fmt.Errorf("scripted: %w", planck.ErrReadForbidden)
+	for name, row := range map[string]struct {
+		fp   *fakeProvider
+		want planck.ClusterFinding
+		err  error
+	}{
+		"nothing scripted": {&fakeProvider{}, planck.ClusterFinding{State: planck.ClusterAbsent}, nil},
+		"a finding":        {&fakeProvider{finding: other}, other, nil},
+		"an error":         {&fakeProvider{finding: other, findingErr: errRead}, planck.ClusterFinding{}, errRead},
+	} {
+		got, err := row.fp.ReadCluster(t.Context(), spec)
+		if got != row.want || !errors.Is(err, row.err) {
+			t.Errorf("%s: ReadCluster = %+v, %v; want %+v, %v", name, got, err, row.want, row.err)
+		}
+		if len(row.fp.clusterReads) != 1 || row.fp.clusterReads[0].Name != spec.Name || row.fp.clusterReads[0].Location != spec.Location ||
+			row.fp.clusterReads[0].NodeServiceAccount != spec.NodeServiceAccount {
+			t.Errorf("%s: the read recorded %+v; want the spec it was given", name, row.fp.clusterReads)
+		}
+		if row.fp.created != nil {
+			t.Errorf("%s: the read made a cluster", name)
+		}
+	}
+	if _, ok := planck.Provider(clusterOnlyProvider{&fakeProvider{}}).(planck.ClusterReader); ok {
+		t.Error("clusterOnlyProvider shows the fake's cluster read")
+	}
+
+	errStopped, errCloud := errors.New("the caller stopped waiting"), errors.New("the cloud said something else")
+	for name, row := range map[string]struct{ createErr, want error }{
+		"the context's own error": {nil, context.Canceled},
+		"a scripted error":        {errCloud, errCloud},
+	} {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		waits := 0
+		fp := &fakeProvider{createErr: row.createErr, createWaits: func() { waits++; cancel(errStopped) }}
+		c, err := fp.CreateCluster(ctx, spec)
+		if c != nil || !errors.Is(err, row.want) || waits != 1 || fp.created == nil {
+			t.Errorf("%s: a waiting create = %v, %v after %d waits; want %v", name, c, err, waits, row.want)
+		}
+		if _, bounded := fp.createCtx.Deadline(); bounded || !errors.Is(context.Cause(fp.createCtx), errStopped) {
+			t.Errorf("%s: the create's context has a deadline %t, and ended by %v", name, bounded, context.Cause(fp.createCtx))
+		}
+	}
+}
 
 func registerFake(t *testing.T, f *fakeProvider) string {
 	t.Helper()

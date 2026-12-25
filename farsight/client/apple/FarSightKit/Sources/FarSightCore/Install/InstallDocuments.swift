@@ -210,30 +210,21 @@ public struct ResultDocument: Sendable, Equatable {
 /// removed from this Mac, so that its teardown is never lost: whether it all
 /// went is the listing's to say.
 public struct AbandonDocument: Sendable, Equatable {
-    public struct Block: Sendable, Equatable {
-        public var text: String
-        public var sha256: String
-
-        public init(text: String, sha256: String) {
-            self.text = text
-            self.sha256 = sha256
-        }
-    }
-
     public var name: String
-    /// What removes the setup from the provider; nil where there is none.
-    /// farcast does not say here why there is none, so this is no
-    /// `Teardown`: the setup may never have been shown, or this Mac may no
-    /// longer have known what it was.
-    public var teardown: Block?
+    public var teardown: Teardown
     /// This Mac's keys were not whole, so the block may leave the pool and
     /// some of its providers at the provider.
     public var mayLeaveThePool: Bool
+    /// The writer's key was one the provider made, on the fallback route. The
+    /// teardown deletes it with its account, but a file of it, if one was
+    /// downloaded, is the operator's to delete, and farcast cannot see it.
+    public var mayLeaveAKeyFile: Bool
 
-    public init(name: String, teardown: Block?, mayLeaveThePool: Bool = false) {
+    public init(name: String, teardown: Teardown, mayLeaveThePool: Bool = false, mayLeaveAKeyFile: Bool = false) {
         self.name = name
         self.teardown = teardown
         self.mayLeaveThePool = mayLeaveThePool
+        self.mayLeaveAKeyFile = mayLeaveAKeyFile
     }
 }
 
@@ -392,7 +383,9 @@ public struct InstallFailure: Error, Sendable, Equatable {
         case planChanged
         /// farcast stopped waiting for the cluster, which may still come.
         case createUnfinished
-        /// The cluster is there in an error state, which only a release ends.
+        /// A cluster of the install's name is there that install cannot
+        /// finish: in an error state, or with other logging or another node
+        /// account than install asks for.
         case clusterFailed
         case clusterUnreachable
         case credentialRefused

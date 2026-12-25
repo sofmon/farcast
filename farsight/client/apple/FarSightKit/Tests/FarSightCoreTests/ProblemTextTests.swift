@@ -40,6 +40,8 @@ struct ProblemTextTests {
         .forbidden: "network not read · forbidden — the reader may not read this: farcast reader grant <instance>; "
             + "if the reader was just set up, IAM changes can take 7 minutes or longer",
         .clusterRejected: "network not read · cluster rejected",
+        .createUnfinished: "network not read · create unfinished",
+        .clusterFailed: "network not read · cluster failed",
         .documentUnreadable: "network not read · document unreadable",
         .rolloutStalled: "network not read · rollout stalled",
         .planChanged: "network not read · plan changed",
@@ -57,7 +59,7 @@ struct ProblemTextTests {
     @Test("every kind, in a section, says what was not read, why, and the remedy where there is one")
     func everyKindInASection() {
         #expect(Set(Self.sectionSentences.keys) == Set(SectionProblem.Kind.allCases))
-        #expect(SectionProblem.Kind.allCases.count == 28)
+        #expect(SectionProblem.Kind.allCases.count == 30)
         for kind in SectionProblem.Kind.allCases {
             #expect(ProblemText.sentence(.network, kind) == Self.sectionSentences[kind], "\(kind)")
         }

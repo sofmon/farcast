@@ -113,8 +113,8 @@ extension CLIDocuments {
         try hold(wire.name, to: name)
         guard wire.abandoned else { throw refusal("farcast's abandon does not say it is one") }
         return CLIStamped(stamp: CLIStamp(wire.farcast), document: AbandonDocument(
-            name: wire.name, teardown: wire.teardown.map { AbandonDocument.Block(text: $0.block, sha256: $0.sha256) },
-            mayLeaveThePool: wire.partial ?? false
+            name: wire.name, teardown: try teardown(wire.teardown, none: wire.noTeardown),
+            mayLeaveThePool: wire.partial ?? false, mayLeaveAKeyFile: wire.googleMadeKey ?? false
         ))
     }
 
@@ -261,6 +261,23 @@ extension CLIDocuments {
         }
     }
 
+    /// The block, or why there is none: `never_shown` tells the operator that
+    /// nothing is left at the provider, and `ids_gone` to look there. So a
+    /// word this build does not know, one beside a block, and neither, fail
+    /// the read. The reasons are farcast's own of each, in short (Go:
+    /// `msgAbandonNoBlock`, `msgAbandonNoYaml`).
+    private static func teardown(_ block: WireInstallAbandon.Block?, none: String?) throws(ReadFailure) -> Teardown {
+        switch (block, none) {
+        case (let block?, nil): return .block(text: block.block, sha256: block.sha256)
+        case (nil, "never_shown"): return .neverShown(reason: "The setup was never shown, so nothing of it is in Google.")
+        case (nil, "ids_gone"):
+            return .idsGone(reason: "The pending install's IDs are gone from this Mac, so no teardown can be written.")
+        case (nil, nil): throw refusal("farcast's abandon has no teardown and does not say why")
+        case (nil, let word?): throw refusal("farcast's abandon has no teardown, for '\(word)', which this FarCast does not know")
+        case (_?, _?): throw refusal("farcast's abandon has a teardown and says that there is none")
+        }
+    }
+
     // MARK: - Tables
 
     /// Strict: nil fails the read. The list beside the map is made of these
@@ -336,6 +353,8 @@ extension CLIDocuments {
         case .installState: .installState
         case .pendingUnrecorded: .pendingUnrecorded
         case .planChanged: .planChanged
+        case .createUnfinished: .createUnfinished
+        case .clusterFailed: .clusterFailed
         case .clusterUnreachable: .clusterUnreachable
         // The provider refused the credential, or a token made from it.
         case .credentialRefused, .unauthorized: .credentialRefused

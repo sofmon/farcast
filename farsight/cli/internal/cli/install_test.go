@@ -44,8 +44,8 @@ type m3b14cEntry struct {
 }
 
 // m3b14cPending makes name's pending install in dir, for provider, on route
-// at state: its IDs drawn by drawInstall; its number testProjectNumber from
-// coordinates_received on. On the certificate route its keys are enrolled in
+// at state: its IDs drawn by drawInstall, and its plan key; its number
+// testProjectNumber from coordinates_received on. On the certificate route its keys are enrolled in
 // its pending store, and, with fed, fed is told what its setup's paste
 // would have made: each role's provider, holding the role's anchor, each
 // role bound to its own account, and the reader's pool viewer grant; at
@@ -57,9 +57,13 @@ func m3b14cPending(t *testing.T, dir config.Dir, name, provider string, route co
 	if err != nil {
 		stepFailed(t, "drawInstall", err)
 	}
+	key, err := config.NewPlanKey(rand.Reader)
+	if err != nil {
+		stepFailed(t, "config.NewPlanKey", err)
+	}
 	p := &config.Pending{Kind: config.PendingInstall, Name: name, Provider: provider, Project: m3b14cProject, Region: "us-central1",
 		CostLimit: config.CostLimit{Amount: 50, Currency: "USD", Period: "monthly"},
-		CreatedAt: time.Now().UTC().Truncate(time.Second), State: state, Draw: draw, Route: route}
+		CreatedAt: time.Now().UTC().Truncate(time.Second), State: state, Draw: draw, Route: route, PlanKey: key}
 	if state == config.PendingCoordinatesReceived || state == config.PendingVerified {
 		p.ProjectNumber = testProjectNumber
 	}
@@ -136,10 +140,11 @@ func pendingAtVerified(t *testing.T, dir config.Dir, name, provider string, rout
 }
 
 // m3b14cValues is every value of e no output but the setup may hold: the
-// drawn IDs, the three emails, the role IDs and the project's number.
+// drawn IDs, the three emails, the role IDs, the project's number, and the
+// plan key, which the setup does not hold either.
 func m3b14cValues(e m3b14cEntry) []string {
 	out := []string{testProjectNumber, e.readerEmail, e.writerEmail, e.nodeEmail}
-	for _, v := range []string{e.p.Draw.Pool, e.p.Draw.ReaderProvider, e.p.Draw.WriterProvider, e.p.Draw.ReaderAccount,
+	for _, v := range []string{string(e.p.PlanKey), e.p.Draw.Pool, e.p.Draw.ReaderProvider, e.p.Draw.WriterProvider, e.p.Draw.ReaderAccount,
 		e.p.Draw.WriterAccount, e.p.Draw.NodeAccount, e.p.Draw.ConditionTitle} {
 		if v != "" {
 			out = append(out, v)
@@ -302,6 +307,57 @@ func TestInstallSuccess(t *testing.T) {
 // terminal is a usage error, and no key is made (R19). A resume, which
 // keeps its pending install's cost limit, refuses --cost-limit instead
 // (TestInstallFlagRules).
+// The wizard's W4: a fresh install draws its entry's plan key with its IDs,
+// on both of install's routes, another for each install, and prints it
+// nowhere; the setup shown again keeps the one it has.
+func TestAFreshInstallDrawsAPlanKey(t *testing.T) {
+	for _, route := range []struct {
+		name string
+		cmd  installCommand
+		// ends is a run that ends at the line's prompt, its setup shown.
+		ends bool
+	}{
+		{"the certificate route", installCommand{setupOnly: true}, false},
+		{"fallback 3", installCommand{googleMadeKey: filepath.Join(t.TempDir(), "never-read.json")}, true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			setInteractive(t, route.ends)
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			prov := registerFake(t, &fakeProvider{})
+			drawn := map[string]bool{}
+			for _, name := range []string{"atlas", "vesna"} {
+				cmd := route.cmd
+				cmd.name, cmd.provider, cmd.project, cmd.region, cmd.costLimit = name, prov, m3b14cProject, "us-central1", 50
+				env, out, errb := installEnvAt(dir, output.ModeHuman, nil)
+				if err := cmd.Run(t.Context(), env, nil); (err != nil) != route.ends {
+					t.Fatalf("install: %s", m3b9dSaid(err))
+				}
+				p, err := dir.LoadPending(name)
+				if err != nil || p.State != config.PendingSetupShown {
+					t.Fatalf("the pending install is not at setup_shown: %s", m3b9dSaid(err))
+				}
+				if _, err := config.PlanLineHMAC(p.PlanKey, "a line"); err != nil {
+					t.Fatalf("the entry's plan key: %v", err)
+				}
+				drawn[string(p.PlanKey)] = true
+				quotesNoneOf(t, "stdout", out.String(), []string{string(p.PlanKey)})
+				quotesNoneOf(t, "stderr", errb.String(), []string{string(p.PlanKey)})
+
+				env, _, _ = installEnvAt(dir, output.ModeHuman, nil)
+				if err := (&installCommand{name: name, setupOnly: true}).Run(t.Context(), env, nil); err != nil {
+					t.Fatalf("the show again: %s", m3b9dSaid(err))
+				}
+				if again, err := dir.LoadPending(name); err != nil || again.PlanKey != p.PlanKey {
+					t.Error("the show again did not keep the plan key")
+				}
+			}
+			if len(drawn) != 2 {
+				t.Errorf("two installs drew %d plan keys; want two", len(drawn))
+			}
+		})
+	}
+}
+
 func TestInstallRequiresCostLimit(t *testing.T) {
 	made := countEnrols(t)
 	f := &fakeProvider{}

@@ -1,0 +1,528 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
+	"github.com/sofmon/farcast/planck"
+)
+
+// install --plan and --confirm (the wizard's W4,
+// docs/design/install-wizard-design.md §5.6): a verified pending install, or
+// a hand-off that stopped, planned as the instance's reader, and done only
+// if the plan has the digest the operator was shown.
+//
+// The plan is computed from this machine's files and one read at the
+// provider, whether a cluster of the instance's name is there, and it writes
+// nothing but the reader's renewed leaf, as every plan on the certificate
+// route may. --confirm computes it again, compares, looks at the files once
+// more, and then goes on in the functions a terminal's yes goes on in
+// (handOff, provisionRecorded), with the writer opened for the first time
+// there. The setup's line is not asked for: the plan binds it, as a keyed
+// hash, so no document of it says the project's number.
+//
+// This file imports no devicekey: the keys are found and read by install.go's
+// installKeys.
+
+// installPlanCommand is the command install's plans bind, --abandon's among
+// them.
+const installPlanCommand = "install"
+
+// installAfterCompare is nil outside the package's tests, which set it to
+// act between --confirm's comparison and its second look at this machine's
+// files.
+var installAfterCompare func()
+
+// costWhatCluster is the cluster's standing cost, as the plan's cost fact
+// names it: emptyClusterMonthlyUSD's, a modelled figure.
+const costWhatCluster = "the cluster itself, with nothing of the instance on it yet (modelled, not measured)"
+
+// The plan's blocks. Each says what to do next, and none names an account,
+// a project's number, or what Google said beyond its status code.
+const (
+	msgPlanNotVerified = "instance %q's pending install is not verified yet, so there is nothing to plan: " +
+		"'farcast install --name %s --verify-only --coordinates <line>' verifies its setup"
+	msgPlanKeyRoute = "instance %q's install takes its writer from a Google-made key, which has no plan: " +
+		"'farcast install --name %s --coordinates <line>' goes on with it at a terminal"
+	msgPlanNoKey = "instance %q's pending install holds no plan key, so no plan can bind the line it was verified with: " +
+		"'farcast install --name %s --abandon' removes it, to begin again"
+	msgPlanNoKeyHandOff = "instance %q's pending install holds no plan key, so no plan can bind the line it was verified with: " +
+		"'farcast install --name %s --coordinates <line>' finishes its hand-off without one"
+
+	// msgPlanReaderRefused is a reader Google gave no token: kube's words,
+	// which name a step and a status.
+	msgPlanReaderRefused = "instance %q's reader was refused before it could look for its cluster: %w"
+	msgPlanReadForbidden = "Google did not let instance %q's reader look for its cluster, which the setup grants it: " +
+		"a grant can take minutes to take effect, so plan it again, and if it is refused still, paste the setup's block again"
+	msgPlanReadUnauthorized = "Google gave instance %q's reader a token and did not accept it when the reader looked for its cluster: plan it again"
+	// msgPlanReadRefused is Google's refusal of what was asked for, which a
+	// create would ask for too: the region, a code and the way out.
+	msgPlanReadRefused = "Google refused to look for instance %q's cluster in region %s (%s), so it would not make one there either: " +
+		"if the region is not one of its regions, %s"
+
+	// A cluster found under the name, by its name, its region and why it
+	// stands in the way. Nothing here says it is this install's: neither
+	// state a plan is made in has asked for a cluster yet.
+	msgPlanClusterUnusable = "a cluster named %q, the name this install needs, is in region %s already and cannot be used: %s. " +
+		"This install did not make it and will not touch it. Look at it in the provider's console: " +
+		"if nobody needs it, delete it there and plan this install again; otherwise %s, under another name"
+	msgPlanClusterLater = "a cluster named %q, the name this install needs, is in region %s already, and %s: " +
+		"plan this install again later, and look at the cluster in the provider's console if that does not change"
+
+	// The ways out of an install, as msgPlanReadRefused and
+	// msgPlanClusterUnusable end: a pending install is abandoned; one that
+	// stopped in its hand-off is taken by neither --abandon nor release
+	// before a terminal has finished that. Beside a cluster that is in the
+	// way such an install is kept (handOffKept): a release would delete the
+	// cluster of the record's name, which is not known to be its own.
+	installWayOut = "'farcast install --name %s --abandon' removes this install, and another can begin"
+	handOffWayOut = "'farcast install --name %s --coordinates <line>' at a terminal finishes this one's hand-off, " +
+		"a no to its question leaves it for 'farcast release %s', and another can begin"
+	handOffKept = "leave this install as it is, since releasing it would delete that cluster, and begin another"
+)
+
+// The plan's failures, which are no blocks: nothing was learned, so there is
+// nothing to confirm.
+const (
+	msgPlanUnread         = "instance %q's cluster could not be looked for as its reader: %w; nothing was created: run it again"
+	msgPlanNoClusterRead  = "provider %q cannot say what a create of instance %q's cluster would meet, so farcast cannot plan this install; nothing was created"
+	msgPlanInstallChanged = "instance %q's install changed on this machine after its plan was compared, so nothing was recorded or created"
+	msgConfirmStopped     = "instance %q's install was stopped before it went on (%w): nothing was created, so confirm its plan again, or plan it again"
+)
+
+// The plan's notices, which --confirm prints on stderr once its plan matched.
+const (
+	msgPlanNodes = "The cluster's nodes run as this instance's own node account, and the cluster is asked to send the provider its system logs only."
+	msgPlanAdopt = "A cluster named %q already runs in region %s as this install asks for one: --confirm takes it and makes none. " +
+		"This farcast cannot tell what else wrote to it."
+	msgPlanStarting = "A cluster named %q is in region %s already and is still being created or changed: --confirm waits for it, " +
+		"and takes it only if it then runs as this install asks for one."
+	msgPlanBilling = "Billing starts when the cluster is created and runs until 'farcast release %s' deletes it."
+)
+
+// planBlocked is a refusal a plan carries as its block, and does not fail
+// with (blockOf).
+type planBlocked struct{ err error }
+
+func (e *planBlocked) Error() string { return e.err.Error() }
+func (e *planBlocked) Unwrap() error { return e.err }
+
+// stateBlock is a planBlocked of an install that is not in a state a plan
+// goes on from.
+func stateBlock(format string, a ...any) error {
+	return &planBlocked{withKind(kindInstallState, fmt.Errorf(format, a...))}
+}
+
+// credentialRefused reports whether err's kind says that a credential is
+// missing, has ended or was refused, which blocks a plan. Any other error, no
+// answer among them, says nothing of the credential, and fails it.
+func credentialRefused(err error) bool {
+	switch kindOf(classified(err)) {
+	case kindCredentialMissing, kindCredentialExpired, kindCredentialRefused, kindUnauthorized, kindForbidden:
+		return true
+	}
+	return false
+}
+
+// keysBlock is err, a refusal of this machine's keys, as a planBlocked where
+// credentialRefused says so, and as it is otherwise.
+func keysBlock(err error) error {
+	if credentialRefused(err) {
+		return &planBlocked{err}
+	}
+	return err
+}
+
+// installWork is what an install's plan is of.
+type installWork struct {
+	name string
+	// st is the name's state as the plan read it, which --confirm compares
+	// with this machine's files once more before it acts.
+	st nameState
+	// recorded is a hand-off that stopped: there is a record, and its
+	// pending entry beside it, whole or not.
+	recorded bool
+	// meta is the record: a stopped hand-off's own, or the one the hand-off
+	// of st's entry would write, but created when the entry was. Before the
+	// entry is known to be verified it holds the target's fields alone.
+	meta *config.InstanceMetadata
+	// setup holds the values the setup was made from: the entry, or what a
+	// stopped hand-off's record keeps of it.
+	setup *config.Pending
+	// ends are the anchors' ends, which the record keeps.
+	ends map[string]time.Time
+}
+
+// planned is install --plan and --confirm <digest> on c.name, whose state
+// is st: its plan, printed, or compared and done.
+func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, digest string, st nameState) error {
+	w, err := planOf(env.ConfigDir, c.name, st)
+	if err != nil {
+		return err
+	}
+	b, err := w.plan(ctx, env.ConfigDir)
+	if err != nil {
+		return err
+	}
+	if m == consentPlan {
+		return printPlan(env, b, time.Now())
+	}
+	if err := confirmPlan(b, digest); err != nil {
+		return err
+	}
+	return w.confirmed(ctx, env, b)
+}
+
+// planOf is the install st says name is. A name with nothing to go on with is
+// refused as every run of install refuses it, and a record that is no
+// hand-off's as --coordinates does; one being released is planned, blocked.
+func planOf(dir config.Dir, name string, st nameState) (*installWork, error) {
+	if err := nameRefused(name, st); err != nil {
+		return nil, err
+	}
+	switch st.state() {
+	case statePending:
+		p := st.p
+		return &installWork{name: name, st: st, setup: p, meta: &config.InstanceMetadata{Name: name, Provider: p.Provider, Project: p.Project,
+			ProjectOrigin: p.ProjectOrigin, Region: p.Region, Cluster: clusterPrefix + name, CostLimit: p.CostLimit, CreatedAt: p.CreatedAt}}, nil
+	case stateHandOffUnfinished:
+		meta, err := loadRecord(dir, name)
+		if err != nil {
+			return nil, err
+		}
+		if err := recordNamed(meta, name); err != nil {
+			return nil, err
+		}
+		if meta.Status != config.InstanceProvisioning && meta.Status != config.InstanceDeleting {
+			return nil, withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
+		}
+		return &installWork{name: name, st: st, recorded: true, meta: meta, setup: setupOfRecord(meta)}, nil
+	}
+	return nil, noPendingInstall(name)
+}
+
+// setupOfRecord is the pending install meta was handed off from, as far as
+// its record keeps it, which is all its setup is rendered from (renderSetup)
+// and no plan key.
+func setupOfRecord(meta *config.InstanceMetadata) *config.Pending {
+	id := meta.Identity
+	return &config.Pending{
+		Kind: config.PendingInstall, Name: meta.Name, Provider: meta.Provider, Project: meta.Project, ProjectOrigin: meta.ProjectOrigin,
+		Region: meta.Region, CostLimit: meta.CostLimit, CreatedAt: meta.CreatedAt, State: config.PendingVerified,
+		Route: routeOf(meta, config.RoleWriter), ProjectNumber: id.ProjectNumber,
+		Draw: config.PendingDraw{Pool: id.Pool, ReaderProvider: roleProvider(id, config.RoleReader), WriterProvider: roleProvider(id, config.RoleWriter),
+			ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount, ConditionTitle: id.ConditionTitle},
+	}
+}
+
+// begunAt is when a pending install was begun, as its plans bind it: "" for
+// the zero time, which is what a created_at that is no time loads as, and no
+// time the entry gave.
+func begunAt(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return plan.Time(t)
+}
+
+// plan is w's plan: its facts, or the first thing found that blocks it.
+func (w *installWork) plan(ctx context.Context, dir config.Dir) (plan.Bound, error) {
+	facts, err := w.facts(ctx, dir)
+	b := newBound(installPlanCommand, w.meta, "none", "")
+	// --abandon is the one flag beside --plan and --confirm that changes
+	// what install does; its value is known here.
+	b.Options = []plan.Option{{Flag: "abandon", Value: "false"}}
+	b.Target.CreatedAt = begunAt(w.meta.CreatedAt)
+	var blocked *planBlocked
+	switch {
+	case errors.As(err, &blocked):
+		b.Blocked = []plan.Block{blockOf(blocked.err)}
+	case err != nil:
+		return plan.Bound{}, err
+	}
+	b.Facts = facts
+	return withIdentityRoute(b, w.meta), nil
+}
+
+// facts is w's facts in their order (§5.6): the cost, the setup, what is made
+// in the cloud, the region, and the notices, the bill's last. withIdentityRoute
+// adds the writer's route. What this machine knows is checked before
+// anything is sent. A refusal the plan carries as its block is a planBlocked.
+func (w *installWork) facts(ctx context.Context, dir config.Dir) ([]plan.Fact, error) {
+	if err := w.stateBlocked(); err != nil {
+		return nil, err
+	}
+	keys, err := openInstallKeys(dir, w.name, w.recorded)
+	if err != nil {
+		return nil, keysBlock(err)
+	}
+	if w.ends, err = keys.anchorEnds(time.Now()); err != nil {
+		return nil, keysBlock(err)
+	}
+	if !w.recorded {
+		meta, err := handOffMeta(w.st.p, w.ends, w.st.p.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		w.meta = meta
+	}
+	setup, err := w.setupFact(keys)
+	if err != nil {
+		return nil, err
+	}
+	action, found, err := w.cluster(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	cat, _ := planck.RegionsOf(w.meta.Provider)
+	_, listed := cat.Region(w.meta.Region)
+	facts := []plan.Fact{
+		clusterCost(w.meta),
+		setup,
+		plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudContainer, Action: action, Target: w.meta.Cluster},
+	}
+	facts = append(facts, registryFacts(w.meta)...)
+	facts = append(facts, plan.RegionFact{Type: plan.TypeRegion, Region: w.meta.Region, InCatalogue: listed}, noticeFact(msgPlanNodes))
+	if found != "" {
+		facts = append(facts, noticeFact(found))
+	}
+	if texts := regionTexts(w.meta.Provider, w.meta.Region); len(texts) > 0 {
+		for _, text := range texts {
+			facts = append(facts, noticeFact(text))
+		}
+		if !w.recorded {
+			// An abandon takes no hand-off that stopped.
+			facts = append(facts, noticeFact(fmt.Sprintf(msgRegionKept, w.name)))
+		}
+	}
+	return append(facts, noticeFact(fmt.Sprintf(msgPlanBilling, w.name))), nil
+}
+
+// stateBlocked is the block of a plan of an install that --confirm would not
+// go on with, told from its files alone.
+func (w *installWork) stateBlocked() error {
+	name, route, p := w.name, w.setup.Route, w.st.p
+	if w.recorded {
+		if err := releasingRefused(name, w.meta); err != nil {
+			return &planBlocked{withKind(kindInstallState, err)}
+		}
+	}
+	switch {
+	case route == config.RouteGoogleMadeKey:
+		return stateBlock(msgPlanKeyRoute, name, name)
+	case route != config.RouteCertificate && w.recorded:
+		return &planBlocked{writerRouteRefused(w.meta)}
+	case route != config.RouteCertificate:
+		return stateBlock(msgPendingRouteNotResumed, name, route, name)
+	case p != nil && p.State != config.PendingVerified:
+		return stateBlock(msgPlanNotVerified, name, name)
+	case p != nil && p.PlanKey == "" && w.recorded:
+		return stateBlock(msgPlanNoKeyHandOff, name, name)
+	case p != nil && p.PlanKey == "":
+		return stateBlock(msgPlanNoKey, name, name)
+	}
+	return nil
+}
+
+// setupFact binds the setup the install was verified with: its block, which
+// is the one --setup-only prints, by its digest; and its line, rebuilt from
+// the entry with the project's number, by its HMAC under the entry's plan
+// key, which nobody can try numbers against. Where a hand-off stopped after
+// it removed pending.yaml the key is gone, and the record, whose number the
+// writer is opened with, is all there is.
+func (w *installWork) setupFact(keys installKeys) (plan.SetupFact, error) {
+	roles, err := pendingRoles(keys.store)
+	if err != nil {
+		return plan.SetupFact{}, fmt.Errorf(errSetupUnrendered, w.name, w.name)
+	}
+	doc, err := renderSetup(w.setup, roles)
+	if err != nil {
+		return plan.SetupFact{}, err
+	}
+	f := plan.SetupFact{Type: plan.TypeSetup, SHA256: doc.SHA256, ProjectOrigin: doc.ProjectOrigin}
+	if p := w.st.p; p != nil {
+		want := wantOfPending(p).line
+		want.Number = p.ProjectNumber
+		line, err := want.Line()
+		if err != nil {
+			return plan.SetupFact{}, fmt.Errorf(errPendingDraw, w.name, w.name)
+		}
+		if f.LineHMAC, err = config.PlanLineHMAC(p.PlanKey, line); err != nil {
+			return plan.SetupFact{}, err
+		}
+	}
+	return f, nil
+}
+
+// clusterCost is the plan's cost fact: the cluster, which is all --confirm
+// makes that bills, against the instance's cost limit and its floor once it
+// is fully provisioned.
+func clusterCost(meta *config.InstanceMetadata) plan.CostFact {
+	f := fullFloorCost(meta)
+	f.Standing = []plan.StandingCost{{What: costWhatCluster, Replicas: 1, MonthCents: cents(emptyClusterMonthlyUSD)}}
+	return f
+}
+
+// cluster asks the provider, as the instance's reader, what a create of the
+// cluster would meet, and says what --confirm then does with it: the cloud
+// fact's action, and a notice of a cluster that is there already. One a
+// create would refuse, or wait for in vain, is a planBlocked.
+func (w *installWork) cluster(ctx context.Context, keys installKeys) (action, notice string, err error) {
+	found, err := w.readCluster(ctx, keys)
+	if err != nil {
+		return "", "", err
+	}
+	name, region, why := w.meta.Cluster, terminalText(w.meta.Region), found.Why
+	if why == "" {
+		why = "it is in a state this farcast does not know"
+	}
+	switch found.State {
+	case planck.ClusterAbsent:
+		return plan.CloudCreateCluster, "", nil
+	case planck.ClusterAdoptable:
+		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanAdopt, name, region), nil
+	case planck.ClusterStarting:
+		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanStarting, name, region), nil
+	case planck.ClusterFailed, planck.ClusterOther:
+		otherwise := w.wayOut()
+		if w.recorded {
+			otherwise = handOffKept
+		}
+		return "", "", &planBlocked{withKind(kindClusterFailed, fmt.Errorf(msgPlanClusterUnusable, name, region, why, otherwise))}
+	}
+	return "", "", &planBlocked{withKind(kindClusterRejected, fmt.Errorf(msgPlanClusterLater, name, region, why))}
+}
+
+// wayOut is how this install is left for another.
+func (w *installWork) wayOut() string {
+	if w.recorded {
+		return fmt.Sprintf(handOffWayOut, w.name, w.name)
+	}
+	return fmt.Sprintf(installWayOut, w.name)
+}
+
+// readCluster is the plan's one read at the provider. The reader's token is
+// asked for before it, since a client that is given none reports the
+// provider's refusal of the call and not why there was no token. A provider
+// that cannot be asked fails the plan: what a create would meet is never
+// guessed.
+func (w *installWork) readCluster(ctx context.Context, keys installKeys) (planck.ClusterFinding, error) {
+	none := planck.ClusterFinding{}
+	reader, err := keys.reader(w.meta)
+	if err != nil {
+		return none, keysBlock(err)
+	}
+	prov, tokens, err := providerAs(reader, w.meta.Provider, w.meta.Project, w.meta.Region)
+	if err != nil {
+		return none, fmt.Errorf(msgPlanUnread, w.name, err)
+	}
+	clusters, ok := prov.(planck.ClusterReader)
+	if !ok {
+		return none, fmt.Errorf(msgPlanNoClusterRead, w.meta.Provider, w.name)
+	}
+	spec, err := clusterSpec(w.meta)
+	if err != nil {
+		return none, err
+	}
+	if _, _, err := tokens.Token(ctx); err != nil {
+		if credentialRefused(err) {
+			return none, &planBlocked{fmt.Errorf(msgPlanReaderRefused, w.name, err)}
+		}
+		return none, fmt.Errorf(msgPlanUnread, w.name, err)
+	}
+	found, err := clusters.ReadCluster(ctx, spec)
+	if err != nil {
+		return none, w.clusterUnread(ctx, err)
+	}
+	return found, nil
+}
+
+// clusterUnread is err, ReadCluster's, in farcast's own words: Google's name
+// the project by its number in some, and a plan goes further than a
+// terminal. A refusal of the reader, and of what was asked for, is a
+// planBlocked with its kind; no answer, or one that says nothing of either,
+// is a failure. A call its context or its own bound ended is told by the
+// context and by the status code: the client's error matches no context
+// error.
+func (w *installWork) clusterUnread(ctx context.Context, err error) error {
+	code := status.Code(err)
+	failed := func(kind, why string) error {
+		return withKind(kind, fmt.Errorf(msgPlanUnread, w.name, errors.New(why)))
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded), code == codes.DeadlineExceeded:
+		return failed(kindTimeout, "Google did not answer in time")
+	case ctx.Err() != nil, errors.Is(err, context.Canceled), code == codes.Canceled:
+		return failed(kindClusterUnreachable, "the run was stopped while it waited for Google")
+	case errors.Is(err, planck.ErrReadForbidden):
+		return &planBlocked{withKind(kindForbidden, fmt.Errorf(msgPlanReadForbidden, w.name))}
+	case errors.Is(err, planck.ErrReadUnauthorized):
+		return &planBlocked{withKind(kindUnauthorized, fmt.Errorf(msgPlanReadUnauthorized, w.name))}
+	}
+	switch code {
+	case codes.Unavailable:
+		return failed(kindClusterUnreachable, "Google could not be reached")
+	case codes.InvalidArgument, codes.NotFound, codes.OutOfRange, codes.FailedPrecondition, codes.Unimplemented:
+		return &planBlocked{withKind(kindClusterRejected,
+			fmt.Errorf(msgPlanReadRefused, w.name, terminalText(w.meta.Region), code, w.wayOut()))}
+	}
+	return failed(kindInternal, fmt.Sprintf("its answer could not be used (%s)", code))
+}
+
+// confirmed does w, whose plan b is the one confirmed: the notices and the
+// floor's warning, which --plan has as facts; this machine's files once
+// more, as another farcast may have changed them since; and then the resume's
+// own steps after its yes, with --confirm as the writer's consent, which
+// bounds the wait for the cluster (provision).
+func (w *installWork) confirmed(ctx context.Context, env *Env, b plan.Bound) error {
+	dir, name := env.ConfigDir, w.name
+	printNotices(env.Err, b)
+	warnFloor(env.Err, w.meta.CostLimit.Amount)
+	if installAfterCompare != nil {
+		installAfterCompare()
+	}
+	if !w.unchanged(dir) {
+		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgPlanInstallChanged, name))
+	}
+	// A stopped run hands nothing off: its create would fail at once, and
+	// leave a record that only a release and a new setup get past.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf(msgConfirmStopped, name, err)
+	}
+	consent, interactive := writerConsent(consentConfirm, false), isInteractive(env)
+	if w.recorded {
+		if err := dir.ResumeAdoption(name); err != nil {
+			return handOffStopped(name, err)
+		}
+		return provisionRecorded(ctx, env, interactive, name, consent)
+	}
+	if _, err := verifiedStore(dir, name); err != nil {
+		return err
+	}
+	return handOff(ctx, env, interactive, w.st.p, w.ends, consent)
+}
+
+// unchanged reports whether this machine's files still say what w was planned
+// from: the name's state, its pending entry and its record.
+func (w *installWork) unchanged(dir config.Dir) bool {
+	now, err := readNameState(dir, w.name)
+	if err != nil || now.state() != w.st.state() || now.entry != w.st.entry {
+		return false
+	}
+	if w.st.p != nil && !sameEntry(now.p, w.st.p) {
+		return false
+	}
+	if !w.recorded {
+		return true
+	}
+	meta, err := loadRecord(dir, w.name)
+	return err == nil && reflect.DeepEqual(meta, w.meta)
+}

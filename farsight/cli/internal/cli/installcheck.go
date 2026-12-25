@@ -333,28 +333,39 @@ func regionWarnings(cat planck.Regions, region string) []string {
 // an install keeps its region from then on. A provider with no catalogue
 // has none to give.
 func warnRegion(w io.Writer, name, provider, region string) {
-	cat, ok := planck.RegionsOf(provider)
-	if !ok {
+	texts := regionTexts(provider, region)
+	if len(texts) == 0 {
 		return
 	}
-	warnings := regionWarnings(cat, region)
-	if len(warnings) == 0 {
-		return
-	}
-	shown := typedText(region)
 	fprintln(w)
-	for _, warning := range warnings {
-		switch warning {
-		case regionNotInCatalogue:
-			fprintf(w, msgRegionNotInCatalogue+"\n", shown, provider, cat.AsOf)
-		case regionNotShaped:
-			fprintf(w, msgRegionNotShaped+"\n", shown)
-		case regionRestricted:
-			r, _ := cat.Region(region)
-			fprintf(w, msgRegionRestricted+"\n", shown, accessWords(r.Access), cat.AsOf)
-		}
+	for _, text := range texts {
+		fprintln(w, text)
 	}
 	fprintf(w, msgRegionKept+"\n", name)
+}
+
+// regionTexts is region's warnings in words, one line each, as a fresh
+// install prints them and a plan carries them; none for a provider with no
+// catalogue.
+func regionTexts(provider, region string) []string {
+	cat, ok := planck.RegionsOf(provider)
+	if !ok {
+		return nil
+	}
+	shown := typedText(region)
+	var texts []string
+	for _, warning := range regionWarnings(cat, region) {
+		switch warning {
+		case regionNotInCatalogue:
+			texts = append(texts, fmt.Sprintf(msgRegionNotInCatalogue, shown, provider, cat.AsOf))
+		case regionNotShaped:
+			texts = append(texts, fmt.Sprintf(msgRegionNotShaped, shown))
+		case regionRestricted:
+			r, _ := cat.Region(region)
+			texts = append(texts, fmt.Sprintf(msgRegionRestricted, shown, accessWords(r.Access), cat.AsOf))
+		}
+	}
+	return texts
 }
 
 // typedText is what an operator typed as the check and the warnings show it:
