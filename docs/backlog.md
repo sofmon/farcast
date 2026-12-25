@@ -1141,3 +1141,22 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** The parser reads a manifest of any size and any nesting. A file made for it, with a very deep nesting, could use up the stack and end `farcast` with a crash, which the parser cannot turn into an error [inf]. Nothing is written by then but the fetch Job.
 - **Why it waited.** It predates P1. Whoever can write that file can already have its code built and run on the instance, and a crash there stops only the operator's own command.
 - **Fix.** A limit on the bytes, checked before the parser, and one on the nesting, counted in the text.
+
+## From the helper's folder (2026-12-25)
+
+Found while the owner's helper was made to forget what the board forgets, in [`sdk/go/examples/site/helper`](../sdk/go/examples/site/README.md). None of these could be settled at night. The numbers were handed out that night, after B250 to B259 were used up.
+
+### B270. `clear-new` can leave what a writer agreed to in storage for good
+- **What.** `clear-new` throws the pile of new people's posts away unread, and what their writers agreed to after it, with two `farcast` commands. If the second is answered with no, the posts are gone and the agreements are not, and another run finds no post to go by. And a post that comes into the pile after the helper counted it is deleted with the pile, while nothing deletes its agreement. Either way the agreement stays in storage for good. It names the writer's mark, so the fingerprint of their password stays too. The program cannot tell such an agreement from that of a refused post, which it keeps on purpose. The helper names what is left in the first case. It does not see the second.
+- **Why it waited.** It is about what stays in storage for good, so it is the operator's to decide, and it was found at night. Nothing of it is public: an agreement holds a day, a mark, the version of the sentences and the fingerprint of a text.
+- **Fix.** Delete exactly the posts that were counted, with their agreements, in one `farcast storage rm`, the agreements first: a post that is left without its agreement cannot be shown, and the next run finds it. Or let the program forget an agreement whose post is nowhere and that no note names, once the agreements of refused posts can be told apart.
+
+### B271. What the board forgets is written twice
+- **What.** The site's program deletes from storage in `tidy.go`. The helper deletes by the same rules from its folder, in `forget` and `fetchAnd` of `helper/desk.go`. Both take how long from `internal/boardfile/keep.go`, and each has its own tests. Nothing compares the two. A rule that is changed in one place and not in the other makes the folder keep what the board forgot, or forget early what it then fetches again.
+- **Why it waited.** One works on what a listing says and the other on a folder of files, in two programs that cannot use each other's code. Bringing them together means rewriting the program's tidying.
+- **Fix.** One function in `boardfile` that takes the names and the notes and returns what to forget, used by both. Or one table of cases that both tests run.
+
+### B272. Every run of the helper fetches again what the writers of never-shown posts agreed to
+- **What.** To hold an agreement only while storage has it, the helper deletes its copy and lets the fetch bring it back: once in a run for every post that was refused or taken back, however old, and at every fetch for a post that waits. Storage keeps the agreements of refused and taken-back posts for good, so their number only grows.
+- **Why it waited.** Each is one small object, the board is new, and nothing was measured. `farcast` has not carried for the helper yet (B252).
+- **Fix.** Measure first. Then ask `farcast storage ls` for the names instead, or keep a list in the folder of the agreements that storage was seen to keep after their post was gone.
