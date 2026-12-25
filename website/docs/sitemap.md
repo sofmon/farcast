@@ -55,8 +55,8 @@ The foot of every page lists all of them.
 > Everything we write for FarCast is public, under the MIT licence. Anyone may use it, change it and share it, without paying and without asking. An app that is ready to use, for €2.50 a month from the App Store, is planned. It will support the work.
 
 - **On the page:** You should know what your private space runs on; Three ways to the same FarCast; What your €2.50 will do; How to check what you run; What MIT means, in plain words
-- **Only if they want more:** Will you learn who I am when I subscribe? And on Android, Windows and Linux? Can I put my own build on my iPhone?
-- **Rests on:** the operator’s decisions of 2026-12-23, docs/adr/0021-farsight-native-client.md, docs/adr/0023-one-download-farcast.md, Apple’s help pages on personal teams and subscriber reports
+- **Only if they want more:** Will you learn who I am when I subscribe? Will one subscription be enough for all my devices? And on Android, Windows and Linux? Can I put my own build on my iPhone?
+- **Rests on:** the operator’s decisions of 2026-12-23 and 2026-12-25, docs/adr/0021-farsight-native-client.md, docs/adr/0023-one-download-farcast.md, Apple’s help pages on personal teams, subscriber reports and Family Sharing
 
 ## Bring an idea, not the code `/ideas/`
 

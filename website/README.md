@@ -126,7 +126,7 @@ Keep the ray long: with a shorter one the logo looks like an aeroplane from abov
 - **FarCast is an operating system for a cloud**, and turns a public cloud into a sovereign private space. Never call it a computer: a reader will think of a remote desktop on a machine in a cloud. For the same reason it is not a virtual machine, and not "your own server".
 - **The site is read on the day it goes live.** It is then served by a FarCast itself, so publishing, the graphical installation and the discussion board are written as working. Private AI, apps on the map and the App Stores come later, and the pages call them planned.
 - **Google Cloud is the first cloud, and more follow.** Say both, and give no dates.
-- **Everything is open source under the MIT licence, for everyone.** The app in the App Stores is planned. It will cost €2.50 a month and support the work, and do nothing the version from the code does not. Contracts for companies are in the making, with a link to the contact address.
+- **Everything is open source under the MIT licence, for everyone.** The app in the App Stores is planned. It will cost €2.50 a month and support the work, and do nothing the version from the code does not. One payment is for one Apple account, on all its devices, and Family Sharing will be on. Contracts for companies are in the making, with a link to the contact address.
 - **A limit stands beside the promise it changes**, and is never folded away.
 - **A state is a word, a shape and a colour**, never a colour alone. *Works* means that it was tried on a real cloud account.
 - **A closed line is named by the question it answers**, never "Read more", and holds no closed line of its own.
