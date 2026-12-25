@@ -89,7 +89,7 @@ func r5WriteRecord(meta *config.InstanceMetadata) {
 	meta.FatLineDeployed = true
 	meta.Carrier = &config.Carrier{Type: "nlb", Endpoint: "192.0.2.10:8443", ServerName: identity.ServerName(writeName)}
 	meta.Keyholder = &config.Keyholder{Deployed: true, Replicas: 2}
-	meta.Storage = &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1"}
+	meta.Storage = &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1", CreatedAt: bucketMadeAt}
 }
 
 // r5PlanFixture is planFixtureWith on the certificate route: writeInstance's

@@ -617,7 +617,7 @@ Today a FarCast is five commands: `install`, which has no plan before W4, and `c
 - **A stop** ends the run at the part that failed, with its kind. Nothing is undone, and the next plan starts from what is there.
 - **Its progress events** (§5.8) name every part's phases. The prototype's are `InstallPhase`.
 - **What it moves:** the gate `connect` puts before the load balancer's standing cost (ADR 0005), and the rule that `--yes` never covers `reader grant` (ADR 0023). Both keep their meaning: each is a fact of the plan whose digest is confirmed, and an install under `--yes` alone keeps to what `--yes` covers today. Each gets a dated note in its ADR when W5b is built, not before.
-- **First:** `storage deploy` after a failed first one (B17), since a resumed install meets it.
+- **First:** `storage deploy` after a failed first one (B17), since a resumed install meets it. *(Fixed 2026-12-25: a bucket is created unless the record says it was, and `reader grant` leaves out one that was only named.)*
 
 ---
 

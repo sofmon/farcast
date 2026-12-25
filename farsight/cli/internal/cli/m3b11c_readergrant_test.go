@@ -313,8 +313,9 @@ func TestM3b11ReaderGrantGrantsTheReadersResources(t *testing.T) {
 			{"no bucket", func(m *config.InstanceMetadata) { m.Storage = nil }, want[:2]},
 			{"no registry", func(m *config.InstanceMetadata) { m.Registry = nil }, want[2:]},
 			{"neither", func(m *config.InstanceMetadata) { m.Storage, m.Registry = nil, nil }, nil},
+			{"a bucket that was only named", func(m *config.InstanceMetadata) { m.Storage.CreatedAt = time.Time{} }, want[:2]},
 		} {
-			meta := &config.InstanceMetadata{Name: grantName, Registry: &config.Registry{Prefix: m3b11cPrefix}, Storage: &config.Storage{Bucket: m3b11cBucket}}
+			meta := &config.InstanceMetadata{Name: grantName, Registry: &config.Registry{Prefix: m3b11cPrefix}, Storage: &config.Storage{Bucket: m3b11cBucket, CreatedAt: bucketMadeAt}}
 			edit.edit(meta)
 			if got := readerGrantFacts(meta, grantEmail, readerGrantResources(meta)); !reflectEqualFacts(got, edit.want) {
 				t.Errorf("a record with %s: the reader grants are %+v; want %+v", edit.name, got, edit.want)

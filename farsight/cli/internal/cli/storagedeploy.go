@@ -658,7 +658,7 @@ func (c *storageDeployCommand) summarized(env *Env, meta *config.InstanceMetadat
 	name := meta.Name
 	cost := keyholderCost(meta)
 	facts := []plan.Fact{cost}
-	mintsStorage := meta.Storage == nil || meta.Storage.Bucket == ""
+	mintsStorage := !storage.BucketCreated(meta)
 	if mintsStorage {
 		facts = append(facts, plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudStorage, Action: plan.CloudCreateBucket, Target: placeholderBucket(name)})
 	}
@@ -1096,8 +1096,11 @@ func keyholderConfig(meta *config.InstanceMetadata, img, bucket, provider, locat
 // by its plan (ADR 0023 M2.6, A23-43): interactive runs, --yes and --confirm
 // all execute from it.
 type preparedStorageDeploy struct {
-	// mintsStorage: the record names no bucket, so the deploy mints the
-	// bucket and, with none on this machine, the keyring (ensureStorage).
+	// mintsStorage: the record names no bucket that was created, so the
+	// deploy creates one and, with none on this machine, the keyring
+	// (ensureStorage). A name an earlier deploy recorded and never saw
+	// created is only an intent, which that finishes or draws again
+	// (config.Storage).
 	mintsStorage bool
 	// keyholderDeployed and keyholderReplicas are the keyholder the record
 	// named when the plan read it, which a --confirm reads again once the
@@ -1259,7 +1262,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	// scopes, when the record names no bucket and this machine holds none;
 	// otherwise this machine's, its key ids only (A23-25); and none at all
 	// when it cannot be read, as pinOnDeploy has it.
-	p.mintsStorage = meta.Storage == nil || meta.Storage.Bucket == ""
+	p.mintsStorage = !storage.BucketCreated(meta)
 	mintsKeyring := false
 	if p.mintsStorage {
 		exists, err := instanceKeyringExists(env, name)
@@ -1332,6 +1335,9 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 			return p, plan.Bound{}, err
 		}
 		p.bucket, p.location = placeholderBucket(name), meta.Region
+		if meta.Storage != nil && meta.Storage.Location != "" {
+			p.location = meta.Storage.Location
+		}
 	} else {
 		p.bucket, p.provider, p.location = meta.Storage.Bucket, meta.Storage.Provider, meta.Storage.Location
 	}

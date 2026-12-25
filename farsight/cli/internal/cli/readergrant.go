@@ -482,10 +482,15 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 
 // readerGrantResources are the resources 'reader grant' grants the reader
 // its read of at Google (ADR 0024 M3b.11, E3): the image registry the
-// record names, then its bucket, each only where the record names it.
+// record names, then its bucket, each only where the record names it. A
+// bucket that was only named is left out: nobody made it, or a stranger holds
+// that name (config.Storage).
 func readerGrantResources(meta *config.InstanceMetadata) []readerResource {
 	var out []readerResource
 	for _, r := range []readerResource{resourceRepository, resourceBucket} {
+		if r == resourceBucket && !storage.BucketCreated(meta) {
+			continue
+		}
 		if recorded, _, _ := readerTarget(meta, r); recorded != "" {
 			out = append(out, r)
 		}

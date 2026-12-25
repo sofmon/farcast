@@ -82,7 +82,7 @@ func writeInstance(t *testing.T, s *kubetest.Server, keyed bool) (config.Dir, *c
 	meta.Keyholder = &config.Keyholder{Deployed: true, Replicas: 2}
 	// A bucket name of the shape farcast mints, which the bucket grant's
 	// commands require (design §33, A33-15).
-	meta.Storage = &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1"}
+	meta.Storage = &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1", CreatedAt: bucketMadeAt}
 	// The project's number, which the grants' principals are named by, and,
 	// for a reader 'reader grant' verified, the registry and the bucket it
 	// granted it (ADR 0024 M3b.11, E4, E8).
@@ -2897,7 +2897,7 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 		// one, read as the reader in the plan and as the writer outside it.
 		{"storage deploy's bucket grant", func(t *testing.T, dir config.Dir) (func(...string) Command, []string) {
 			meta := planNoticeInstance(t, dir, "p45")
-			meta.Storage = &config.Storage{Bucket: "farcast-p45-0a1b2c3d", Provider: "gcs", Location: meta.Region}
+			meta.Storage = &config.Storage{Bucket: "farcast-p45-0a1b2c3d", Provider: "gcs", Location: meta.Region, CreatedAt: bucketMadeAt}
 			if err := dir.SaveInstanceMetadata(meta.Name, meta); err != nil {
 				t.Fatal(err)
 			}
@@ -3660,7 +3660,7 @@ func confirmWritesTheKeyholderAsPlanned(t *testing.T) {
 				c.ensureStorage = func(_ context.Context, env *Env, name string, _ roleConsent) error {
 					minting++
 					_, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
-						m.Storage = &config.Storage{Bucket: minted, Provider: "gcs", Location: m.Region}
+						m.Storage = &config.Storage{Bucket: minted, Provider: "gcs", Location: m.Region, CreatedAt: bucketMadeAt}
 						return nil
 					})
 					return err

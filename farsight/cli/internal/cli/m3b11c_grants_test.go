@@ -141,7 +141,7 @@ func TestReaderGrantsNeverUnderYes(t *testing.T) {
 				}
 				m3b10cRecordEdit(t, dir, grantName, func(m *config.InstanceMetadata) {
 					m.Registry = &config.Registry{Prefix: m3b11cPrefix, Repository: "farcast-" + grantName, Location: "us-central1"}
-					m.Storage = &config.Storage{Bucket: m3b11cBucket, Location: "us-central1", Provider: "gcs"}
+					m.Storage = &config.Storage{Bucket: m3b11cBucket, Location: "us-central1", Provider: "gcs", CreatedAt: bucketMadeAt}
 				})
 				tokens := m3b11TokensFor(t, nil)
 				opened := 0

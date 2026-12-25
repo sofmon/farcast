@@ -139,7 +139,7 @@ func googleRouteRecord(t *testing.T, writer config.Route) config.Dir {
 		Name: "atlas", Provider: "gke", Project: "proj-test1", Region: "us-central1",
 		Cluster: "farcast-atlas", Endpoint: "uid.us-central1.gke.goog", Status: config.InstanceRunning,
 		Registry: &config.Registry{Prefix: "us-central1-docker.pkg.dev/proj-test1/farcast-atlas", Repository: "farcast-atlas", Location: "us-central1"},
-		Storage:  &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1"},
+		Storage:  &config.Storage{Bucket: "farcast-atlas-0b0b0b0b", Provider: "gcs", Location: "us-central1", CreatedAt: bucketMadeAt},
 	}
 	withWriterOn(t, dir, meta, writer)
 	if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {

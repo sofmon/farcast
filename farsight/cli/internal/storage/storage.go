@@ -255,7 +255,7 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 	// A bucket recorded without CreatedAt is only an intent, so a mint goes
 	// on and makes both.
 	session := &Session{Instance: opt.Instance, Location: meta.Region}
-	created := bucketCreated(meta)
+	created := BucketCreated(meta)
 	if !opt.WithoutKeyring && (created || opt.Mint) {
 		exists, err := opt.Dir.InstanceKeyringExists(opt.Instance)
 		if err != nil {
@@ -297,9 +297,9 @@ func roleRouteRefused(meta *config.InstanceMetadata, opt Options) error {
 	return fmt.Errorf("instance %q's %w", opt.Instance, ErrWriterRoute)
 }
 
-// bucketCreated reports whether meta names a bucket that was created: a name
+// BucketCreated reports whether meta names a bucket that was created: a name
 // with its CreatedAt set, which per config.Storage has held real data.
-func bucketCreated(meta *config.InstanceMetadata) bool {
+func BucketCreated(meta *config.InstanceMetadata) bool {
 	return meta.Storage != nil && meta.Storage.Bucket != "" && !meta.Storage.CreatedAt.IsZero()
 }
 
@@ -710,7 +710,7 @@ func openKeyring(opt Options, meta *config.InstanceMetadata, session *Session) e
 		return err
 	}
 	if !exists {
-		if bucketCreated(meta) || recordNowNamesACreatedBucket(opt) {
+		if BucketCreated(meta) || recordNowNamesACreatedBucket(opt) {
 			return &KeyringNotHereError{Instance: opt.Instance}
 		}
 		return fmt.Errorf("instance %q has no storage keyring yet; a command that writes will create it", opt.Instance)
@@ -734,5 +734,5 @@ func openKeyring(opt Options, meta *config.InstanceMetadata, session *Session) e
 // read again names none here, so the refusal keeps its other words.
 func recordNowNamesACreatedBucket(opt Options) bool {
 	now, err := opt.Dir.LoadInstanceMetadata(opt.Instance)
-	return err == nil && bucketCreated(now)
+	return err == nil && BucketCreated(now)
 }

@@ -135,7 +135,7 @@ func vectorMeta() *config.InstanceMetadata {
 		Identity: vectorIdentity(),
 		Carrier:  &config.Carrier{Type: "nlb", Endpoint: "203.0.113.7:443", ServerName: "fatline.atlas.farcast"},
 		Registry: &config.Registry{Prefix: vecRegistry, FatLineDigest: vecFatLineImage},
-		Storage:  &config.Storage{Bucket: "farcast-atlas-5f3a9c21"},
+		Storage:  &config.Storage{Bucket: "farcast-atlas-5f3a9c21", CreatedAt: bucketMadeAt},
 		Kernel: &config.Kernel{Deployed: true, Applied: true, Image: vecKernelImage,
 			Namespaces: []string{"farcast-system", "shop"}, Limit: 50, Currency: "USD", Period: "monthly"},
 		Keyholder: &config.Keyholder{Deployed: true, Image: vecKeyholderImage, Replicas: 2, Generation: 7},

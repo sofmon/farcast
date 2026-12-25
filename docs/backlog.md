@@ -93,11 +93,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** It predates M3b.10, and import's own comment names the hazard. After M3b.10's change it needs a contrived state: an intent record for a bucket that another machine filled.
 - **Fix.** Refuse, or warn and name the keyring to discard, when the two keyrings share no name key and the one here has no scopes, as the scope merge already does; rows for both merge orders.
 
-### B17. A second `storage deploy` after a failed first one does not create the bucket
-- **What.** `storage deploy` decides whether to create storage by whether the record names a bucket. After a first deploy whose bucket creation failed, the record names the bucket as an intent, so a second deploy creates nothing; the next storage write does. Reported by fix round 10's builder and not yet checked by a reviewer.
-- **Why it waited.** It predates M3b.10 and loses nothing.
-- **Fix.** Check it first; if it holds, decide by whether the bucket is recorded as created, with a row.
-
 ### B18. Small output and test-fake gaps
 - **What.**
   - The storage session report prints a provider's notice, the keyring's path and the instance directory's path raw. No cloud text reaches the notice today, and the paths are the operator's own.

@@ -1321,7 +1321,7 @@ func newStorageRig(t *testing.T, edit func(meta *config.InstanceMetadata)) *stor
 func (r *storageRig) mintsBucket(change func(m *config.InstanceMetadata)) {
 	r.mint = func(dir config.Dir) error {
 		_, err := dir.UpdateInstanceMetadata(writeName, func(m *config.InstanceMetadata) error {
-			m.Storage = &config.Storage{Bucket: "farcast-atlas-0a1b2c3d", Provider: "gcs", Location: m.Region}
+			m.Storage = &config.Storage{Bucket: "farcast-atlas-0a1b2c3d", Provider: "gcs", Location: m.Region, CreatedAt: bucketMadeAt}
 			if change != nil {
 				change(m)
 			}

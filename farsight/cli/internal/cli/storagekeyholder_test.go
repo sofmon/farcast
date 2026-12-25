@@ -25,6 +25,11 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
+// bucketMadeAt is when a fixture's recorded bucket was created. A record
+// that names one without it holds only an earlier try's intent, which a
+// storage deploy creates (storage.BucketCreated).
+var bucketMadeAt = time.Date(2026, 7, 1, 8, 0, 0, 0, time.UTC)
+
 func keyholderInstance(t *testing.T, deployed bool) (config.Dir, *Env) {
 	t.Helper()
 	dir := config.Dir(t.TempDir())
@@ -364,7 +369,7 @@ func TestDeployDoesNotMintOverAnExistingBucket(t *testing.T) {
 	meta := &config.InstanceMetadata{
 		Name: "prod", Provider: "gke", Region: "us-central1", Status: "running",
 		FatLineDeployed: true,
-		Storage:         &config.Storage{Bucket: "farcast-prod-abc", Location: "us-central1"},
+		Storage:         &config.Storage{Bucket: "farcast-prod-abc", Location: "us-central1", CreatedAt: bucketMadeAt},
 	}
 	setTestRoutes(t, dir, meta, testRoutes{})
 	if err := dir.SaveInstanceMetadata("prod", meta); err != nil {
@@ -630,7 +635,7 @@ func deployableInstance(t *testing.T, dir config.Dir, name string) *config.Insta
 	t.Helper()
 	meta := connectedInstance(t, dir, name)
 	meta.Project = "proj-1"
-	meta.Storage = &config.Storage{Bucket: "farcast-" + name + "-0a1b2c3d", Provider: "gcs", Location: "us-central1"}
+	meta.Storage = &config.Storage{Bucket: "farcast-" + name + "-0a1b2c3d", Provider: "gcs", Location: "us-central1", CreatedAt: bucketMadeAt}
 	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
 		t.Fatal(err)
 	}
