@@ -1,10 +1,10 @@
-desc: FarCast is an operating system for a cloud. It turns a public cloud into your own private space for your apps, your files and your AI, under your keys and inside a monthly limit you set.
+desc: FarCast is an operating system for a cloud. It turns a public cloud into your own private space for your apps and your files, under your keys and inside a monthly limit you set.
 rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthing/README.md, docs/design/install-wizard-design.md
 ---
 <section kind="hero">
 <div class="pane flow">
 <h1>Turn a public cloud into <span class="keep">your own</span> <span class="keep">private space</span></h1>
-<p class="lead">FarCast is an operating system for a cloud. It turns the part you rent from a cloud company into a sovereign private space for your apps, your files and your AI, under your keys and your rules.</p>
+<p class="lead">FarCast is an operating system for a cloud. It turns the part you rent from a cloud company into a sovereign private space for your apps and your files, under your keys and your rules.</p>
 <p>It is open source, free for everyone. Google Cloud is the first cloud it runs on, and others will follow.</p>
 <p class="row"><a class="button" href="/what-it-is/">What is FarCast?</a><a class="button" data-kind="quiet" href="/your-own/">Get your own</a></p>
 </div>
@@ -62,14 +62,14 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 </section>
 
 <section>
-<open label="What it does for you" title="Six things, each with its limit">
+<open label="What it does for you" title="Five things and one to come, each with its limit">
 <p>Nothing here is perfect, so every promise on this site has its limit right beside it.</p>
 </open>
 <cards n="3" parts="4">
 <card icon="lock" to="/privacy/" t="Keeps your files under your keys"><p>They are locked before they are stored, so the cloud company cannot read them there.</p><limit>It still sees how many there are, how big they are and when they are used. What your apps are working on is open in the memory of its machines.</limit></card>
 <card icon="shield" to="/apps/" t="Runs apps that reach only what you approved"><p>There is no app shop: you give FarCast the web address of a program’s code. Before it starts, you read the list of outside services it wants, with its reasons.</p><limit>FarCast first builds the app from its code, and the list does not hold during that step. So run only code you trust.</limit></card>
-<card icon="globe" to="/apps/publishing/" t="Puts your website on the internet"><p>Every app is private until you open it. Then anyone can visit it at your own web address.</p><limit>So far for pages people read, not for sites with a login. The cloud company sees who visits, and when.</limit></card>
-<card icon="spark" to="/ai/" t="Thinks with an AI of its own"><p>An open AI model runs inside your space. A public one answers only if you allow it.</p><limit>It wakes when there is work and sleeps again, so an answer can take minutes, or wait for its time.</limit></card>
+<card icon="globe" to="/apps/publishing/" t="Puts your website on the internet"><p>Every app is private until you open it. Then anyone can visit it at your own web address.</p><limit>So far for pages people read and short texts they send, not for sites with a login. The cloud company sees who visits, and when.</limit></card>
+<card icon="spark" state="planned" to="/ai/" t="Thinks with an AI of its own"><p>An open AI model will run inside your space. A public one will answer only if you allow it.</p><limit>It is not there yet. It will wake when there is work and sleep again, so an answer can take minutes, or wait for its time.</limit></card>
 <card icon="gauge" to="/cost/" t="Watches what you spend"><p>You set a monthly limit before anything is created. When FarCast’s own estimate reaches it, your apps are switched off.</p><limit>The real bill can still be higher: the estimate leaves out some charges, and FarCast’s own parts keep running.</limit></card>
 <card icon="person" to="/trouble/" t="Leaves you in charge"><p>There is no account with us, and your FarCast sends nothing to Sofmon, the company that makes it.</p><limit>So nobody can help if you lose your keys. Without a copy of the key file, your stored files are gone for good.</limit></card>
 </cards>
@@ -90,7 +90,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 
 <section>
 <open label="The app" title="Everything on one map">
-<p>The FarCast app shows everything you run as places on one map, with a line to each outside service an app may contact. You go to an app by moving to it.</p>
+<p>The FarCast app on your Mac shows everything you run as places on one map, with a line to each outside service an app may contact. So far the map is for looking. Opening an app in its place comes later.</p>
 </open>
 <div class="open">
 <figure class="map" role="img" aria-label="The FarCast map, drawn with example data. One FarCast named home, with two groups of apps. Photos holds two apps and desk holds one. Lines show the outside services two of them may contact, each crossing the wall at a gate.">
@@ -117,7 +117,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 </open>
 <cards n="3">
 <card amount="From the code" t="€0"><p>Build it yourself. It is complete, with nothing held back, and nobody can take it away from you.</p></card>
-<card amount="From the App Store" t="€2.50 a month"><p>For Mac, iPad and iPhone, ready to use. Installing a FarCast takes a Mac. Your subscription supports the work. Android, Windows and Linux come soon after.</p></card>
+<card amount="From the App Store" t="€2.50 a month"><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. Your subscription will support the work. Android, Windows and Linux come after that.</p><p class="mark" data-state="planned">Planned</p></card>
 <card amount="For companies" t="By contract"><p>Extensive support and warranties are in the making. <a href="/about/#contact">Contact us</a></p></card>
 </cards>
 <close to="/open-source/" say="See how that works">Whichever you choose, it is the same FarCast.</close>
@@ -130,7 +130,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <cards n="3">
 <card amount="About" t="$77 a month"><p>For one FarCast before you run any app.</p><ask q="What is in that figure?"><p>About $37 for Google’s managed service, $18 for the internet address where you come in, and $22 for FarCast’s own small programs. The prices are from June 2026, for one US region.</p></ask></card>
 <card amount="About" t="$4 for a small app"><p>Each month, for each one. A website that everyone can visit adds about $5, and what its visitors download.</p></card>
-<card amount="About" t="$15 for private AI"><p>Each month, with one short session a day. If you never add AI, nothing.</p></card>
+<card amount="About" t="$15 for private AI"><p>Each month, with one short session a day, once it is there. If you never add AI, nothing.</p><p class="mark" data-state="planned">Planned</p></card>
 </cards>
 <close to="/cost/" say="See the cost, line by line">When FarCast’s estimate reaches your limit, your apps stop and nothing is deleted. The rest keeps running, and costing money, until you close it down.</close>
 </section>

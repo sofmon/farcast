@@ -32,7 +32,7 @@ rests: fatline/README.md, shrike/README.md, planck/README.md, docs/adr/0005-fatl
 
 <section id="you">
 <open label="In" title="How you get in">
-<p>You come in through the private door. There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer.</p>
+<p>You come in through the private door. There is no login page and no password to steal. Your device shows a certificate that your own FarCast issued, or it gets no answer. So far this way serves FarCast’s own work, such as unlocking your storage. Opening your private apps through it is planned.</p>
 </open>
 <cards n="3">
 <card t="Made on your Mac"><p>The key that can issue certificates never leaves it. Nobody else can make one that fits.</p></card>
@@ -48,14 +48,14 @@ rests: fatline/README.md, shrike/README.md, planck/README.md, docs/adr/0005-fatl
 <cards n="3">
 <card t="Only you can open it"><p>An app cannot ask for visitors, and nothing in its code can make it public. You open it with a command of your own.</p></card>
 <card t="It passes pages on unopened"><p>The public door and the cloud’s network only carry a page. Another small part of Concourse stands in the app’s own corner of your FarCast, and only there is the page locked and unlocked. The cloud company still runs the machine where that corner is.</p></card>
-<card t="It counts, and forgets"><p>How many came and how many were refused. Not who.</p></card>
+<card t="It counts, and forgets"><p>How many connections there were, and how many were refused. Not who. If an app takes a form, the public door remembers until midnight, in memory only, how many forms came from each internet address.</p></card>
 </cards>
 <close to="/apps/publishing/" say="Opening an app to the internet">Different code that is started under the same name gets no visitors.</close>
 </section>
 
 <section id="watcher">
 <open label="The watcher" title="Who keeps an eye on it">
-<p>A part called Shrike reads what the private door writes down. When that door refuses an app, Shrike raises an alert that names it, and you see it on the map.</p>
+<p>A part called Shrike reads what the private door writes down. When that door refuses an app, Shrike raises an alert that names it, and you see it on the map on your Mac.</p>
 </open>
 <beside t="It watches, it does not block" limit><p>The refusing is done by the private door, before anything gets out. Shrike tells you that it happened. It does not see visitors of your websites, because they come in through the public door.</p></beside>
 </section>

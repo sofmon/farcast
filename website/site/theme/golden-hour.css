@@ -1658,6 +1658,11 @@
     text-decoration: none;
   }
 
+  /* A title that carries a mark keeps the mark's colour, link or not. */
+  .door h3.mark a {
+    color: inherit;
+  }
+
   .door h3 a::after {
     content: "";
     position: absolute;

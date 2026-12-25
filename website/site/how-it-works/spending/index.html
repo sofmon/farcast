@@ -82,7 +82,7 @@
 </div>
 <div class="cards" data-across="2" data-parts="3">
 <div class="pane"><h3>Its own estimate, all the time</h3><p>Google bills each app by what it reserves, not by how busy it is. TechnoCore reads what is reserved and multiplies it by Google’s list price. This is the figure it acts on.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> The price is that of one US region, wherever yours is. In a dearer place it counts too little, and switches your apps off too late.</p></div>
-<div class="pane"><h3>Google’s figure, when you enter it</h3><p>You can type in what Google’s bill says for days that are over. It corrects the estimate. A figure that is far too low is ignored, so it cannot switch the guard off. A high one counts in full, and can stop your apps.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> This is built, and nobody has done it with a real bill yet.</p></div>
+<div class="pane"><h3>Google’s figure, when you enter it</h3><p>You can type in what Google’s bill says for days that are over. It corrects the estimate. A figure that is far too low is ignored, so it cannot switch the guard off. A high one counts in full, and can stop your apps. If you have opened a website, you also type in how much of the bill is for data that strangers sent to it. That part can close the site, and stops no app.</p><p class="limit"><span class="mark" data-state="limit">The limit</span> This is built, and nobody has done it with a real bill yet.</p></div>
 </div>
 <div class="pane halves"><h3>Questions about counting</h3><div>
 <details class="more"><summary>Why does it not read my bill by itself?</summary><div class="flow"><p>Because a billing account often covers all your projects, not only this one. Letting FarCast read it would show it far more than it needs.</p></div></details>
@@ -99,13 +99,12 @@
 <p>First what costs money and matters least to you, then your apps. Your files stay where they are.</p>
 </div>
 </div>
-<ol class="cards counted" data-across="4" role="list" aria-label="What is switched off, in order">
-<li class="pane"><h3>Your websites close</h3><p>At 90 percent of the limit, or when the visitors’ own budget is used up. The app behind a site keeps running, for you.</p></li>
-<li class="pane"><h3>AI stops</h3><p>At the limit, a model that is awake is stopped first. Before that, none was started that this month’s limit could not carry.</p></li>
+<ol class="cards counted" data-across="3" role="list" aria-label="What is switched off, in order">
+<li class="pane"><h3>Your websites close</h3><p>At 90 percent of the limit, or when the visitors’ own budget is used up. The app behind a site keeps running.</p></li>
 <li class="pane"><h3>Your apps stop</h3><p>All of them, in one go, the most expensive first. The map then says that they were stopped to save money.</p></li>
 <li class="pane"><h3>The rest stays on</h3><p>The private door, the storage keys and TechnoCore itself. Without them you could not reach your files, while the bill went on.</p></li>
 </ol>
-<div class="pane closing"><p>You start your apps again yourself. They do not come back on their own, not even when a new month begins. Only planned AI work goes on once the limit has room again.</p><a class="button" data-kind="quiet" href="/cost/#limit">See what the limit means for you</a></div>
+<div class="pane closing"><p>You start your apps again yourself, after raising the limit or in a new month. Before that, TechnoCore stops them again. They never come back on their own.</p><a class="button" data-kind="quiet" href="/cost/#limit">See what the limit means for you</a></div>
 </section>
 
 <section class="section" id="websites">
@@ -118,9 +117,9 @@
 </div>
 <div class="cards" data-across="2">
 <div class="pane"><h3>Resting</h3><p>A tenth of the month’s budget was used in one day. The site is closed until midnight, UTC, and opens again by itself.</p></div>
-<div class="pane"><h3>Closed</h3><p>The month’s budget is used up, or FarCast’s own count reached 90 percent of your limit. Only you open it again.</p></div>
+<div class="pane"><h3>Closed</h3><p>The month’s budget is used up, FarCast’s own count reached 90 percent of your limit, or the public door sent more than it was allowed. A flood of new connections can close it too, and so can a fault in the meter that checks that door. <code>farcast costs my-farcast</code> names the reason. Only you open it again.</p></div>
 </div>
-<div class="pane closing"><p>If TechnoCore itself stops, your websites close within about ten minutes. FarCast prefers a closed site to an open bill.</p><a class="button" data-kind="quiet" href="/apps/publishing/#budget">See what a visit costs</a></div>
+<div class="pane closing"><p>If TechnoCore itself stops, your websites close within about ten minutes, and open again when it is back. FarCast prefers a closed site to an open bill.</p><a class="button" data-kind="quiet" href="/apps/publishing/#budget">See what a visit costs</a></div>
 </section>
 
 <section class="section" id="not-counted">
@@ -133,11 +132,11 @@
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3>Fixed charges</h3><p>About $37 a month for Google’s managed service, and about $73 more if your billing account already has a cluster.</p></div>
-<div class="pane"><h3>Storage</h3><p>Your files, the stored copies of your apps, and the space an AI model takes.</p></div>
+<div class="pane"><h3>Storage</h3><p>Your files, and the stored copies of your apps.</p></div>
 <div class="pane"><h3>Some traffic</h3><p>What passes through your private door, and whatever strangers send to a public site.</p></div>
 </div>
 <div class="pane halves"><div class="flow"><h3>It only watches this FarCast</h3></div><div class="flow"><p>Anything else you run at the same cloud company is not counted and never touched.</p>
-<details class="more"><summary>Can it make my apps smaller to save money?</summary><div class="flow"><p>Yes, if you allow it. In a test, two apps that had reserved too much went down to half after an hour. Each app restarts when that happens, so FarCast does this only after you have switched it on.</p></div></details>
+<details class="more"><summary>Can it make my apps smaller to save money?</summary><div class="flow"><p>Yes, if you allow it, but never an app that is open to the internet. In a test, two apps that had reserved too much went down to half after an hour. Each app restarts when that happens, so FarCast does this only after you have switched it on.</p></div></details>
 <details class="more"><summary>Why does it never add copies of a busy app?</summary><div class="flow"><p>Because it cannot know whether your app is safe with two copies of itself running at once. Some would damage their own data.</p></div></details></div></div>
 </section>
 </main>

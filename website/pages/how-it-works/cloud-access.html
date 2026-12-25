@@ -1,5 +1,5 @@
 desc: You paste one text into the cloud company’s own site, and it makes three limited accounts that trust your Mac’s certificate. What the text allows, what it cannot do, and how you take it back.
-rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
+rests: docs/adr/0024-paste-the-certificate.md, docs/design/install-wizard-design.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
 ---
 <section>
 <open label="How it works" title="The access you give it">
@@ -10,7 +10,7 @@ rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-instal
 
 <section id="how">
 <open label="Once" title="How it is done">
-<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you.</p>
+<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you. There is one more short paste before your first app, and two for public websites: one before the first, and one after the last.</p>
 </open>
 <steps n="4" label="How the access is given">
 <step t="Your Mac makes keys"><p>Two pairs of them. The secret halves stay on the Mac.</p></step>
@@ -18,7 +18,7 @@ rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-instal
 <step t="You paste it"><p>Into Cloud Shell, a window for commands on Google’s own site. It asks whether you agree, and runs.</p></step>
 <step t="You bring back one line"><p>FarCast checks it by signing in. In our test this took seven seconds.</p></step>
 </steps>
-<beside t="Paste only your own" limit><p>Whoever pastes needs full rights over the project at Google. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></beside>
+<beside t="Paste only your own" limit><p>Whoever pastes must be allowed to make a project at Google and to link it to a billing account. For a project you already have, they need full rights over it. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></beside>
 </section>
 
 <section id="allows">
@@ -27,10 +27,10 @@ rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-instal
 </open>
 <cards n="3" parts="2">
 <card t="One that looks"><p>It reads what is running and what it costs. If it fetches your files, it gets them locked.</p></card>
-<card t="One that changes"><p>It starts and stops things, and stores files. Your Mac uses this key only after you said yes to something.</p></card>
+<card t="One that changes"><p>It starts and stops things, and stores files. Your Mac signs in with this key once to check your line, and changes nothing. After that it uses it only when you said yes to something.</p></card>
 <card t="One for the machines"><p>The machines themselves use it, to fetch the programs they should run.</p></card>
 </cards>
-<beside t="How far they reach" limit><p>The account that changes things may do so in the whole project, not only in your FarCast. So give each FarCast a project of its own. A project is a kind of separate drawer in your account at Google.</p></beside>
+<beside t="How far they reach" limit><p>The account that changes things may do so in the whole project, not only in your FarCast. So each FarCast should have a project of its own, a kind of separate drawer in your account at Google. The app’s text makes a new one and links it to your billing account there. If you have several billing accounts, you choose one by its number.</p></beside>
 </section>
 
 <section id="ends">
@@ -53,7 +53,8 @@ rests: docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-instal
 <ask q="What does Google see each time?"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></ask>
 <ask q="Can someone else still get in at Google?"><p>Yes. Whoever can sign in to your Google account can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></ask>
 <ask q="Are the keys on my Mac safe?"><p>They are files that only your user account may open. Someone who administers your Mac could open them too, and a backup may copy them. They do not sit in the Mac’s security chip yet.</p></ask>
-<ask q="What if my company forbids this?"><p>Some organizations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></ask>
+<ask q="What do the two pastes for websites do?"><p>The first reserves an internet address, and lets FarCast sign up with Google’s certificate authority. For that Google makes a secret that works once, and FarCast does not keep it. The second gives the address back.</p></ask>
+<ask q="What if my company forbids this?"><p>Some organisations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></ask>
 <ask q="Will it be the same on other clouds?"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts at other companies, a secret made by them may be needed.</p></ask>
 </div></div>
 <close to="/leaving/" say="How it is taken away again">When you close your FarCast down, one last paste removes the accounts.</close>

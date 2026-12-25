@@ -1,9 +1,9 @@
 desc: FarCast is an operating system for a cloud. What that means, what it does, what it is not, who does what, and who it suits.
-rests: README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-native-client.md
+rests: README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-native-client.md, docs/design/instance-certificates-design.md
 ---
 <section>
 <open label="The first question" title="What is FarCast?">
-<p>FarCast is an operating system for a cloud. It takes your rented part of a public cloud and turns it into a private space: your apps, your files and your AI, under your keys and your rules.</p>
+<p>FarCast is an operating system for a cloud. It takes your rented part of a public cloud and turns it into a private space: your apps and your files, under your keys and your rules.</p>
 <p class="small quiet">A cloud is a very large number of machines that a company rents out over the internet.</p>
 </open>
 <contents/>
@@ -20,7 +20,7 @@ rests: README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-
 <tr><th scope="row">keeps your files</th><td>locks them with your keys before the cloud stores them</td></tr>
 <tr><th scope="row">decides who gets in</th><td>keeps everything closed, inside and out, until you open it</td></tr>
 <tr><th scope="row">shares out the machine</th><td>counts what each app costs and stops them at your limit</td></tr>
-<tr><th scope="row">gives you a screen</th><td>shows everything you run as places on one map</td></tr>
+<tr><th scope="row">gives you a screen</th><td>shows everything you run as places on one map; opening them there comes later</td></tr>
 </tbody></table></div></div>
 <close to="/how-it-works/" say="See the parts">Your apps keep running in the cloud when your Mac is asleep.</close>
 </section>
@@ -30,7 +30,7 @@ rests: README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-
 <p>Three things sound similar, and work quite differently.</p>
 </open>
 <cards n="3">
-<card t="Not a screen far away"><p>You do not log in to a distant machine and move its mouse. There is no such machine. FarCast spreads your apps over the cloud, and the FarCast app on your own device shows them to you.</p></card>
+<card t="Not a screen far away"><p>You do not log in to a distant machine and move its mouse. There is no such machine. FarCast spreads your apps over the cloud, and the FarCast app on your Mac shows them on a map.</p></card>
 <card t="Not a hosting company"><p>We do not run it for you and have no way in. It stands in your own account at the cloud company, and you hold the keys.</p></card>
 <card t="Not another cloud"><p>FarCast owns no machines. It uses the ones a cloud company already runs well, and puts a private layer on top.</p></card>
 </cards>
@@ -60,20 +60,20 @@ rests: README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-
 <card t="Sofmon"><p>Makes FarCast, and gives all its code to everyone, for good, under the open MIT licence. We see nothing of what you do with it, and cannot reset a lost key.</p></card>
 </cards>
 <div class="pane halves"><h3>Questions people ask next</h3><div>
-<ask q="How will I hear about a new version?"><p>If you have the app from the App Store, new versions of it come the usual way. If you built it from the code, look there from time to time. What runs in your cloud changes only when you say so. It does not ask anyone for updates, because asking would tell somebody that it exists.</p></ask>
+<ask q="How will I hear about a new version?"><p>You look for it yourself from time to time, where you got FarCast. What runs in your cloud changes only when you say so. It does not ask anyone for updates, because asking would tell somebody that it exists.</p></ask>
 <ask q="Can my FarCast talk to somebody else’s?"><p>Not yet. There is no list of FarCasts anywhere. The plan is that two owners exchange addresses themselves.</p></ask>
-<ask q="What does FarCast itself cost?"><p>Nothing, if you build it from its code, which is open to everyone. In the App Store the app costs €2.50 a month, which supports the work. The cloud company’s bill comes on top. <a href="/open-source/">Open to everyone, for good</a></p></ask>
+<ask q="What does FarCast itself cost?"><p>Nothing, if you build it from its code, which is open to everyone. Later the app will be in the App Store as well, for €2.50 a month, which will support the work. The cloud company’s bill comes on top. <a href="/open-source/">Open to everyone, for good</a></p></ask>
 <ask q="Why is it called FarCast?"><p>The name comes from the farcasters in Dan Simmons’ Hyperion novels, doorways that join distant worlds. The other names come from there too. <a href="/names/">All the names, and what they do</a></p></ask>
 </div></div>
 </section>
 
 <section id="suits">
 <open label="Is it for you?" title="Who it suits today, and who should wait">
-<p>You do not have to be a specialist to install it. For the apps you run on it, it helps to know somebody who writes programs, or to use ones that others have published.</p>
+<p>You do not have to be a specialist to follow the installation, once you have <a href="/open-source/#ways">the app</a>. For the apps you run on it, it helps to know somebody who writes programs, or to use ones that others have published.</p>
 </open>
 <cards n="2">
-<card state="works" t="It suits you if"><ul><li>you want your own tools in a cloud, and your files under your own keys</li><li>you want a website of your own, not a page on somebody’s platform</li><li>you would like to use AI without sending your words to a public AI service</li><li>you want to be able to look into the code you depend on</li><li>you can spend about $80 a month or more</li></ul></card>
-<card state="planned" t="Better wait if"><ul><li>you have no Mac, or want a cloud other than Google’s</li><li>you need sites with logins, or that can never be away</li><li>you want somebody to call at night</li><li>you need a system that others have audited</li></ul></card>
+<card state="works" t="It suits you if"><ul><li>you want programs of your own running in a cloud, and your files under your own keys</li><li>you want a website of your own, not a page on somebody’s platform</li><li>you want to be able to look into the code you depend on</li><li>you can spend about $80 a month or more</li></ul></card>
+<card state="planned" t="Better wait if"><ul><li>you have no Mac, or want a cloud other than Google’s</li><li>you want to open your private apps on a screen, or use an AI of your own, because neither is there yet</li><li>you need sites with logins, or that can never be away</li><li>you want something that looks after itself: a few commands are due every two months, and a security fix comes only when you fetch it</li><li>you want somebody to call at night</li><li>you need a system that others have audited</li></ul></card>
 </cards>
 <close to="/your-own/" say="See what it takes">Installing it is guided, step by step.</close>
 </section>

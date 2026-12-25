@@ -64,11 +64,11 @@
 <hgroup><p class="label">Cost</p>
 <h1>What it costs</h1></hgroup>
 <div>
-<p>One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code, or €2.50 a month from the App Store. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.</p>
+<p>One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.</p>
 <p class="small quiet">All figures are estimates from Google’s list prices for one US region, read in 2026. None has been checked against a real bill yet.</p>
 </div>
 </div>
-<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#lines">The bill, line by line</a></li><li><a href="#farcast">Free, or €2.50 a month</a></li><li><a href="#examples">What people might pay</a></li><li><a href="#limit">You set it before anything is created</a></li><li><a href="#beyond">The real bill can pass the limit</a></li><li><a href="#stop">How to stop paying</a></li></ul></nav>
+<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#lines">The bill, line by line</a></li><li><a href="#farcast">Free, from the code</a></li><li><a href="#examples">What people might pay</a></li><li><a href="#limit">You set it before anything is created</a></li><li><a href="#beyond">The real bill can pass the limit</a></li><li><a href="#stop">How to stop paying</a></li></ul></nav>
 </div>
 </section>
 
@@ -77,7 +77,7 @@
 <hgroup><p class="label">Each month</p>
 <h2>The bill, line by line</h2></hgroup>
 <div>
-<p>The first three lines are always there. The rest you add when you want it.</p>
+<p>The first three lines are always there. The rest you add when you want it, and private AI once it is there.</p>
 </div>
 </div>
 <div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What each part costs a month"><table>
@@ -89,29 +89,29 @@
 <tr><th scope="row">A small app</th><td>$4 each</td><td>Yes</td></tr>
 <tr><th scope="row">Opening the first app to the internet</th><td>$5, and $1 for each further app</td><td>Yes</td></tr>
 <tr><th scope="row">What visitors download</th><td>Up to the budget you set, for example $10</td><td>Yes</td></tr>
-<tr><th scope="row">Private AI, ready to be asked</th><td>$7</td><td>All but $3 for storing the model</td></tr>
-<tr><th scope="row">Private AI, five minutes of work a day</th><td>$8</td><td>Yes</td></tr>
+<tr><th scope="row">Private AI, ready to be asked</th><td><span class="mark" data-state="planned">Planned</span> $7</td><td>All but $3 for storing the model</td></tr>
+<tr><th scope="row">Private AI, five minutes of work a day</th><td><span class="mark" data-state="planned">Planned</span> $8</td><td>Yes</td></tr>
 <tr><th scope="row">Your stored files</th><td>2 cents for each gigabyte</td><td><span class="mark" data-state="limit">No</span></td></tr>
 </tbody></table></div></div>
 <div class="pane halves"><h3>Questions about the figures</h3><div>
 <details class="more"><summary>I already have a cluster at Google. Does that change it?</summary><div class="flow"><p>Yes. Google gives each billing account one free cluster, a group of machines run as one. If yours is taken, Google adds about $73 a month, and the limit does not count it.</p></div></details>
 <details class="more"><summary>What does it cost in Europe, or in Asia?</summary><div class="flow"><p>Usually more than in the US region we calculate with. In Google’s own example Singapore is about a quarter dearer. FarCast has no price list for other regions yet, so there its estimate is too low.</p></div></details>
 <details class="more"><summary>And on another cloud?</summary><div class="flow"><p>We have no figures yet. They will come with each cloud.</p></div></details>
-<details class="more"><summary>Can I change the limit later?</summary><div class="flow"><p>Yes, with a command in the Mac’s Terminal. Apps that were already switched off stay off until you start them again.</p></div></details>
+<details class="more"><summary>Can I change the limit later?</summary><div class="flow"><p>Yes, with a command in the Mac’s Terminal: <code>farcast kernel deploy my-farcast --cost-limit 200</code>. A lower limit can stop your apps at once. A higher one starts nothing again: apps that were switched off, and websites that were closed, stay so until you start or open them.</p></div></details>
 </div></div>
 </section>
 
 <section class="section" id="farcast">
 <div class="pane opening">
 <hgroup><p class="label">And FarCast itself?</p>
-<h2>Free, or €2.50 a month</h2></hgroup>
+<h2>Free, from the code</h2></hgroup>
 <div>
 <p>FarCast is open source. You owe us nothing, whatever you do with it.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3 class="amount"><small>From the code</small> €0</h3><p>Build it yourself and use it for as long as you like.</p></div>
-<div class="pane"><h3 class="amount"><small>From the App Store</small> €2.50 a month</h3><p>The same app, ready to use on Mac, iPad and iPhone. Installing a FarCast takes a Mac. Your subscription supports the work.</p></div>
+<div class="pane"><h3 class="amount"><small>From the App Store</small> €2.50 a month</h3><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. It is in no store yet. Your subscription will support the work.</p><p class="mark" data-state="planned">Planned</p></div>
 <div class="pane"><h3 class="amount"><small>For companies</small> By contract</h3><p>With support and warranties. In the making. <a href="/about/#contact">Contact us</a></p></div>
 </div>
 <div class="pane closing"><p>The cloud company’s bill is separate, and comes on top either way.</p><a class="button" data-kind="quiet" href="/open-source/">Why it is open, and what you pay for</a></div>
@@ -122,13 +122,13 @@
 <hgroup><p class="label">Three examples</p>
 <h2>What people might pay</h2></hgroup>
 <div>
-<p>Added up from the lines above, and rounded. The app’s subscription is not included.</p>
+<p>Added up from the lines above, and rounded.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
-<div class="pane"><h3 class="amount"><small>About</small> $85 a month</h3><p>A FarCast with two small apps for yourself.</p></div>
-<div class="pane"><h3 class="amount"><small>About</small> $86 a month</h3><p>This website: a FarCast, the site’s own app, and the public door for its visitors. What they download comes on top.</p></div>
-<div class="pane"><h3 class="amount"><small>About</small> $96 a month</h3><p>One small app, and private AI that works five minutes a day.</p></div>
+<div class="pane"><h3 class="amount"><small>About</small> $85 a month</h3><p>A FarCast with two small apps that work in the background.</p></div>
+<div class="pane"><h3 class="amount"><small>About</small> $86 a month</h3><p>This website, counted at the US prices used here: a FarCast, the site’s own app, and the public door for its visitors. What they download comes on top.</p></div>
+<div class="pane"><h3 class="amount"><small>About</small> $96 a month</h3><p>One small app, and private AI that works five minutes a day, once it is there.</p><p class="mark" data-state="planned">Planned</p></div>
 </div>
 </section>
 
@@ -143,9 +143,9 @@
 <ol class="cards counted" data-across="3" role="list" aria-label="What happens as your spending grows">
 <li class="pane"><h3>On the way there</h3><p>FarCast warns at 50, 75 and 90 percent, and earlier if you are spending too fast. You see the warning when you look. It cannot write to you.</p></li>
 <li class="pane"><h3>At 90 percent</h3><p>Your public websites close first. Your private apps keep running.</p></li>
-<li class="pane"><h3>At the limit</h3><p>AI stops, then all your apps, the most expensive first. Nothing is deleted. Your private door and your storage keep running, so that you can still reach your files.</p></li>
+<li class="pane"><h3>At the limit</h3><p>All your apps stop, the most expensive first. Nothing is deleted. Your private door and your storage keep running, so that you can still reach your files.</p></li>
 </ol>
-<div class="pane closing"><p>Your apps do not start again by themselves, not even in the next month. Only planned AI work goes on, once there is room under the limit again.</p><a class="button" data-kind="quiet" href="/how-it-works/spending/">See how it counts</a></div>
+<div class="pane closing"><p>Your apps do not start again by themselves, not even in the next month.</p><a class="button" data-kind="quiet" href="/how-it-works/spending/">See how it counts</a></div>
 </section>
 
 <section class="section" id="beyond">
@@ -157,12 +157,12 @@
 </div>
 </div>
 <div class="cards" data-across="3">
-<div class="pane"><h3>It does not count everything</h3><p>Google’s managed service, stored files and some traffic are left out. The managed service alone is about $37 a month.</p></div>
+<div class="pane"><h3>It does not count everything</h3><p>Google’s managed service, stored files and some traffic are left out. The managed service alone is about $37 a month. When you type in Google’s bill they count after all, and your apps may be switched off earlier.</p></div>
 <div class="pane"><h3>Not everything stops</h3><p>After a full stop, FarCast itself still costs about $2.55 a day.</p></div>
-<div class="pane"><h3>An attack can cost you</h3><p>What strangers send to a public website is not limited. A strong attack could cost about $80 a day, a stronger one more, even while the site is closed. It ends when you take down your last public site.</p></div>
+<div class="pane"><h3>An attack can cost you</h3><p>What strangers send to a public website is not limited. A strong attack could cost about $80 a day, a stronger one more, even while the site is closed. It ends when you take down your last public site. When you type Google’s bill into FarCast, the part for such data can close your site, but it stops none of your apps.</p></div>
 </div>
-<div class="pane halves"><div class="flow"><h3>How far it can go</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>With a limit of $100, reached on the last day of the month, expect a bill of about $137. Reached in the middle of the month, about $157, because FarCast’s own parts run on until the month ends.</p>
-<details class="more"><summary>So which limit should I choose?</summary><div class="flow"><p>100 dollars is enough for a few small apps. It is not enough for a public website with a budget of 10 dollars. FarCast opens one only if everything together, Google’s $37 included, stays under 90 percent of the limit, and that takes about $107. Nor is it enough for daily AI beside an app. For those, take 200, or raise the limit first.</p></div></details></div></div>
+<div class="pane halves"><div class="flow"><h3>How far it can go</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>With a limit of $100, reached on the last day of the month, expect a bill of about $137. Reached in the middle of the month, about $157, because FarCast’s own parts run on until the month ends. If you type in Google’s bill along the way, it stays closer to the limit.</p>
+<details class="more"><summary>So which limit should I choose?</summary><div class="flow"><p>100 dollars is enough for a few small apps. It is not enough for a public website with a budget of 10 dollars. FarCast opens one only if everything together, Google’s $37 included, stays under 90 percent of the limit, and that takes about $107. For such a website, take 200, or raise the limit first.</p></div></details></div></div>
 </section>
 
 <section class="section" id="stop">
@@ -173,7 +173,7 @@
 <p>Only closing your FarCast down ends the bill.</p>
 </div>
 </div>
-<div class="pane closing"><p>It takes one command, or one button in the app, and one last text that you paste into the cloud company’s site.</p><a class="button" data-kind="quiet" href="/leaving/">See how to close it down</a></div>
+<div class="pane closing"><p>It takes one command, or one button in the app, and one last text that you paste into the cloud company’s site, or two if you had a public website.</p><a class="button" data-kind="quiet" href="/leaving/">See how to close it down</a></div>
 </section>
 </main>
 <footer class="section site-foot">

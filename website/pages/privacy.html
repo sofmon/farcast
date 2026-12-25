@@ -27,7 +27,7 @@ rests: datasphere/README.md, fatline/README.md, shrike/README.md, docs/adr/0008-
 </open>
 <cards n="3">
 <card t="About your files"><p>How many, how big, how they are grouped, and when they are written and read.</p></card>
-<card t="About your apps"><p>Their names, where their code comes from, how much they compute and when they run. Their code itself is stored unlocked.</p></card>
+<card t="About your apps"><p>Their names, where their code comes from, which services they contact, how much they compute and when they run. Their code itself is stored unlocked.</p></card>
 <card t="About you"><p>When you connect, from which internet address, and how much passes through. Not what.</p></card>
 </cards>
 <beside t="While something is running" limit><p>Files are unlocked to be used. At that moment your data, and the keys your apps work with, are open in the memory of a machine that belongs to the cloud company. Nothing protects them there but the company’s own promise not to look.</p><p>This is true of everything that runs in a cloud. We would rather say it here than have you find out.</p></beside>
@@ -40,13 +40,13 @@ rests: datasphere/README.md, fatline/README.md, shrike/README.md, docs/adr/0008-
 </open>
 <cards n="3">
 <card t="We who make FarCast"><p>We see nothing. There is no account with us, and your FarCast never reports home. You need not take our word for it, because <a href="/open-source/">the code is open</a>.</p></card>
-<card t="Visitors of your website"><p>They see the app you opened, and nothing else. FarCast keeps no list of who they are.</p></card>
-<card t="AI companies"><p>Your questions are answered inside your own space. They leave only if you allowed a public AI, and then its company reads them.</p></card>
+<card t="Visitors of your website"><p>They see the app you opened, and nothing else. FarCast keeps no list of who they are. If your site has a form, FarCast counts how many forms came from each internet address, in memory only and until midnight.</p></card>
+<card t="AI companies"><p>FarCast sends them nothing. An app of yours can reach one only if its list names it and you said yes. An AI inside your own space is planned.</p></card>
 </cards>
 <div class="pane halves"><h3>Questions about others</h3><div>
 <ask q="What if someone demands my files from the cloud company?"><p>What it has stored is scrambled, and the keys to your files are not stored with it. To read them it would have to get into your running FarCast, through the memory of its machines or by posing as one of your apps. It is able to do that. That is a different thing from handing over a copy.</p></ask>
 <ask q="What does my internet provider see?"><p>That you are connected to a machine at the cloud company, when, and how much passes. Not what.</p></ask>
-<ask q="Does the FarCast app watch me?"><p>No, it sends us no reports. If you get it from the App Store, Apple knows that you have it, as with any app. And if you allowed Apple to share crash reports with app makers, in your device’s settings, it passes them on to us.</p></ask>
+<ask q="Does the FarCast app watch me?"><p>No, it sends us no reports.</p></ask>
 </div></div>
 <close to="/trouble/" say="When something goes wrong">Lost devices and stolen keys have a page of their own.</close>
 </section>

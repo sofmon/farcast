@@ -1,9 +1,9 @@
-desc: FarCast is made of eight parts, each with one job. What they do, how a file and an app travel through them, and the rules they all keep.
+desc: FarCast is made of eight parts, each with one job. Seven are there, and one is planned. What they do, how a file and an app travel through them, and the rules they all keep.
 rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md, docs/adr/0026-publishing-an-application.md
 ---
 <section>
 <open label="How it works" title="How it works">
-<p>FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.</p>
+<p>FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder and a screen. Most of them run in the cloud. The last one is on your Mac. An eighth part, a thinker for private AI, is planned.</p>
 </open>
 <contents/>
 </section>
@@ -19,8 +19,8 @@ rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/REA
 <card to="/how-it-works/files-and-keys/" t="DataSphere"><p class="quiet">The store</p><p>Locks every file and its name with your keys before the cloud keeps it.</p></card>
 <card to="/how-it-works/spending/" t="TechnoCore"><p class="quiet">The spending guard</p><p>Estimates what you spend, though not every charge, and stops your apps at your limit.</p></card>
 <card to="/how-it-works/running-an-app/" t="Planck"><p class="quiet">The builder</p><p>Turns an app’s code into something the cloud can run. It is one of the few parts that know which cloud they stand on.</p></card>
-<card to="/ai/" t="AllThing"><p class="quiet">The thinker</p><p>Runs an open AI model for you while there is work, and lets the processor go again.</p></card>
-<card to="/map/" t="FarSight"><p class="quiet">The screen</p><p>The app on your devices, with its map, the guided installation, and the commands for those who like to type.</p></card>
+<card to="/ai/" t="AllThing"><p class="quiet">The thinker <span class="mark" data-state="planned">Planned</span></p><p>Will run an open AI model for you while there is work, and let the processor go again.</p></card>
+<card to="/map/" t="FarSight"><p class="quiet">The screen</p><p>The app on your Mac, with the guided installation and a map to look at, and the commands, which do most other things so far.</p></card>
 <card t="Underneath"><p class="quiet">The cloud’s own</p><p>Machines, storage and network. FarCast does not build these again. It uses what the cloud company already runs well.</p></card>
 </cards>
 </section>
@@ -46,7 +46,7 @@ rests: README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/REA
 <step t="You give its address"><p>Your FarCast fetches one small file from it, in which the program says what it needs.</p></step>
 <step t="You read and decide"><p>Which outside services it wants, why, and what it will cost. Say no, and nothing is built.</p></step>
 <step t="It is built and started"><p>Inside your FarCast, from exactly the version you saw.</p></step>
-<step t="It is on your map"><p>With a line to each service it may contact. Nobody outside can reach it, until you open it.</p></step>
+<step t="It is on your map"><p>With a line to each service it may contact. Opening its page there comes later. And nobody outside can reach it, until you open it to the internet.</p></step>
 </steps>
 <close to="/how-it-works/running-an-app/" say="From code to a running app">The page behind this shows the file, and the command.</close>
 </section>

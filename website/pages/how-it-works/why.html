@@ -26,7 +26,7 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 <cards n="3" parts="3">
 <card t="Nothing calls home"><p>No list, no update server, no account with us.</p><limit>What runs in your cloud stays as old as you leave it.</limit></card>
 <card t="The main keys stay with you"><p>Turned down: the cloud’s own service for keys, because then every unlocking would be the cloud’s doing.</p><limit>If you lose them, nobody can help. Storage locks itself after some restarts. And the keys your apps work with are open in the memory of the company’s machines.</limit></card>
-<card t="A certificate, not a password"><p>To set it up you paste something public into the cloud company’s site. The secret half never leaves your Mac. Turned down: letting the company make a key file for you.</p><limit>A paste to begin, a paste each year, and a paste to leave.</limit></card>
+<card t="A certificate, not a password"><p>To set it up you paste something public into the cloud company’s site. The secret half never leaves your Mac. Turned down: letting the company make a key file for you.</p><limit>A paste to begin, a paste each year, and a paste to leave. Your first app asks for one more, and public websites for two: one before the first, and one after the last.</limit></card>
 </cards>
 </section>
 
@@ -36,7 +36,7 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 </open>
 <cards n="3" parts="3">
 <card t="An app names what it needs"><p>And you agree before it starts. Turned down: letting apps out first, and watching.</p><limit>Some programs need a small change before they run here.</limit></card>
-<card t="Only you make an app public"><p>Turned down: a line in the app’s own file that asks for visitors. People get used to saying yes to such lines.</p><limit>It takes a command and a visit to your address’s settings.</limit></card>
+<card t="Only you make an app public"><p>Turned down: a line in the app’s own file that asks for visitors. People get used to saying yes to such lines.</p><limit>It takes a command and a visit to your address’s settings, and the first time a paste at the cloud company as well.</limit></card>
 <card t="Your private door has a public address"><p>It answers only to your certificate. Turned down: coming in through the cloud company’s control panel.</p><limit>About $18 a month.</limit></card>
 </cards>
 </section>
@@ -48,7 +48,7 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 <cards n="3" parts="3">
 <card t="It counts for itself"><p>The company’s own figure comes about a day late. Turned down: waiting for it, or reading your whole billing account.</p><limit>It is an estimate, and it leaves some things out.</limit></card>
 <card t="Apps stop, files stay"><p>Turned down: switching everything off. You would be locked out of your own files while the bill goes on.</p><limit>What stays on keeps costing.</limit></card>
-<card t="AI works by the clock"><p>It collects work and wakes for it. Turned down: a processor that starts for every question, or never sleeps.</p><limit>You wait.</limit></card>
+<card t="AI will work by the clock"><p>Private AI is planned. It will collect work and wake for it. Turned down: a processor that starts for every question, or never sleeps.</p><limit>You will wait.</limit></card>
 </cards>
 </section>
 
@@ -57,7 +57,7 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 <p>The worst thing we could do is let you believe you are safe where you are not. So each limit stands beside its promise, on every page.</p>
 </open>
 <div class="pane halves"><h3>Questions about choices</h3><div>
-<ask q="Why an app for Apple devices first?"><p>One app, made with Apple’s own tools, covers the Mac, iPad and iPhone. We turned down a web browser packed as an app. It needs frequent security fixes, and those would have to come from an update server.</p></ask>
+<ask q="Why an app for Apple devices first?"><p>One app, made with Apple’s own tools, can cover the Mac, iPad and iPhone. It begins on the Mac, and the other two are planned. We turned down a web browser packed as an app. It needs frequent security fixes, and those would have to come from an update server.</p></ask>
 <ask q="Is there a full snapshot I can go back to?"><p>No. It is an idea for later, and it already has a name: TimeTomb.</p></ask>
 <ask q="Why is all of it open?"><p>Because every person deserves to know what code their private space is running. There is no better version for people who pay. <a href="/open-source/">Open to everyone, for good</a></p></ask>
 <ask q="Who made these decisions?"><p>A person decides what FarCast is. The code is written by AI and has to pass automatic checks. <a href="/today/how-we-test/#who">How we test it</a></p></ask>

@@ -77,7 +77,7 @@
 <hgroup><p class="label">Once</p>
 <h2>How it is done</h2></hgroup>
 <div>
-<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you.</p>
+<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you. There is one more short paste before your first app, and two for public websites: one before the first, and one after the last.</p>
 </div>
 </div>
 <ol class="cards counted" data-across="4" role="list" aria-label="How the access is given">
@@ -86,7 +86,7 @@
 <li class="pane"><h3>You paste it</h3><p>Into Cloud Shell, a window for commands on Google’s own site. It asks whether you agree, and runs.</p></li>
 <li class="pane"><h3>You bring back one line</h3><p>FarCast checks it by signing in. In our test this took seven seconds.</p></li>
 </ol>
-<div class="pane halves"><div class="flow"><h3>Paste only your own</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Whoever pastes needs full rights over the project at Google. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></div></div>
+<div class="pane halves"><div class="flow"><h3>Paste only your own</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>Whoever pastes must be allowed to make a project at Google and to link it to a billing account. For a project you already have, they need full rights over it. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></div></div>
 </section>
 
 <section class="section" id="allows">
@@ -99,10 +99,10 @@
 </div>
 <div class="cards" data-across="3" data-parts="2">
 <div class="pane"><h3>One that looks</h3><p>It reads what is running and what it costs. If it fetches your files, it gets them locked.</p></div>
-<div class="pane"><h3>One that changes</h3><p>It starts and stops things, and stores files. Your Mac uses this key only after you said yes to something.</p></div>
+<div class="pane"><h3>One that changes</h3><p>It starts and stops things, and stores files. Your Mac signs in with this key once to check your line, and changes nothing. After that it uses it only when you said yes to something.</p></div>
 <div class="pane"><h3>One for the machines</h3><p>The machines themselves use it, to fetch the programs they should run.</p></div>
 </div>
-<div class="pane halves"><div class="flow"><h3>How far they reach</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The account that changes things may do so in the whole project, not only in your FarCast. So give each FarCast a project of its own. A project is a kind of separate drawer in your account at Google.</p></div></div>
+<div class="pane halves"><div class="flow"><h3>How far they reach</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The account that changes things may do so in the whole project, not only in your FarCast. So each FarCast should have a project of its own, a kind of separate drawer in your account at Google. The app’s text makes a new one and links it to your billing account there. If you have several billing accounts, you choose one by its number.</p></div></div>
 </section>
 
 <section class="section" id="ends">
@@ -133,7 +133,8 @@
 <details class="more"><summary>What does Google see each time?</summary><div class="flow"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></div></details>
 <details class="more"><summary>Can someone else still get in at Google?</summary><div class="flow"><p>Yes. Whoever can sign in to your Google account can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></div></details>
 <details class="more"><summary>Are the keys on my Mac safe?</summary><div class="flow"><p>They are files that only your user account may open. Someone who administers your Mac could open them too, and a backup may copy them. They do not sit in the Mac’s security chip yet.</p></div></details>
-<details class="more"><summary>What if my company forbids this?</summary><div class="flow"><p>Some organizations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></div></details>
+<details class="more"><summary>What do the two pastes for websites do?</summary><div class="flow"><p>The first reserves an internet address, and lets FarCast sign up with Google’s certificate authority. For that Google makes a secret that works once, and FarCast does not keep it. The second gives the address back.</p></div></details>
+<details class="more"><summary>What if my company forbids this?</summary><div class="flow"><p>Some organisations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></div></details>
 <details class="more"><summary>Will it be the same on other clouds?</summary><div class="flow"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts at other companies, a secret made by them may be needed.</p></div></details>
 </div></div>
 <div class="pane closing"><p>When you close your FarCast down, one last paste removes the accounts.</p><a class="button" data-kind="quiet" href="/leaving/">How it is taken away again</a></div>

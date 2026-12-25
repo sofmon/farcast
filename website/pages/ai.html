@@ -1,79 +1,79 @@
-desc: FarCast runs open AI models inside your own space, on a graphics processor that is rented only while there is work. What private means here, how long you wait and what it costs.
+desc: Private AI is planned for FarCast, and not there yet: open AI models inside your own space, on a graphics processor that is rented only while there is work. What private will mean, how long you will wait and what it may cost.
 rests: allthing/README.md, docs/adr/0012-allthing-private-inference-first.md, docs/adr/0025-allthing-depths-and-scheduled-windows.md
 ---
 <section>
 <open label="Apps and AI" title="Private AI">
-<p>FarCast can run open AI models inside your own space, on a graphics processor that is rented only while there is work. Nothing you ask is sent to a public AI, unless you allow it.</p>
+<p>Private AI is planned, and not there yet. FarCast is to run open AI models inside your own space, on a graphics processor that is rented only while there is work. Nothing you ask will be sent to a public AI, unless you allow it. This page describes the plan. Its times and prices are estimates.</p>
 <p class="small quiet">An open model is one whose makers let anyone run it.</p>
 </open>
 <contents/>
 </section>
 
 <section id="ask">
-<open label="What you can ask" title="Three ways to ask">
-<p>It works with text: it sums up, sorts, picks out facts, drafts, and answers questions that take a few steps.</p>
+<open label="What you will be able to ask" title="Three ways to ask">
+<p>It will work with text: sum up, sort, pick out facts, draft, and answer questions that take a few steps.</p>
 </open>
 <cards n="3" parts="3">
-<card t="Now, in a conversation"><p>You open a chat. If the model is asleep, FarCast says what waking it costs, and asks you first.</p><limit>Waking it takes about eight minutes. After that, a page of text takes about a minute. The chat closes ten minutes after the last answer, and after two hours at the latest.</limit></card>
-<card t="Every day at seven"><p>You write a question once and say how often it should be asked. The answers wait for you.</p><limit>It knows only what you wrote. It cannot look at your mail, your files or the web.</limit></card>
-<card t="From one of your apps"><p>An app can hand over its own text, such as a message to sort, and collect the answer later. You see what it will ask for, and what that costs, before the app runs.</p><limit>An app can never start the graphics processor by itself. Its work waits for the next time you planned.</limit></card>
+<card state="planned" t="In a conversation"><p>You will open a chat. If the model is asleep, FarCast will say what waking it costs, and ask you first.</p><limit>We expect waking it to take about eight minutes, and a page of text about a minute after that. The chat will close ten minutes after the last answer, and after two hours at the latest.</limit></card>
+<card state="planned" t="Every day at seven"><p>You will write a question once and say how often it should be asked. The answers will wait for you.</p><limit>It will know only what you wrote. It will not be able to look at your mail, your files or the web.</limit></card>
+<card state="planned" t="From one of your apps"><p>An app will be able to hand over its own text, such as a message to sort, and collect the answer later. You will see what it asks for, and what that costs, before the app runs.</p><limit>An app will never be able to start the graphics processor by itself. Its work will wait for the next time you planned.</limit></card>
 </cards>
-<close to="/how-it-works/running-an-app/#ai" say="See how an app asks">No pictures, no speech, and it does nothing on its own: an answer is only ever text.</close>
+<close to="/how-it-works/running-an-app/#ai" say="See how an app will ask">No pictures, no speech, and it will do nothing on its own: an answer will only ever be text.</close>
 </section>
 
 <section id="depths">
 <open label="How hard to think" title="Three depths, not a list of models">
-<p>You and your apps say how much thought the work needs. Which model answers is your choice, made once, from a list that comes with FarCast.</p>
+<p>You and your apps will say how much thought the work needs. Which model answers will be your choice, made once, from a list that comes with FarCast.</p>
 </open>
 <cards n="3">
 <card t="Casual"><p>Sort messages that an app hands over. Add a label. Sum up a page in three lines.</p></card>
 <card t="Focused"><p>Draft a letter. Sum up something longer. Answer a question that takes several steps.</p></card>
-<card t="Deep"><p>Long thinking over a lot of material. No model on the list is strong enough for this yet, so FarCast says no instead of giving you a weaker answer.</p></card>
+<card t="Deep"><p>Long thinking over a lot of material. No model on our list is strong enough for this yet, so FarCast will say no instead of giving you a weaker answer.</p></card>
 </cards>
 <div class="pane halves"><h3>Questions about the models</h3><div>
-<ask q="Which model is it?"><p>At launch it is Gemma 4 12B, an open model made by Google, for casual and focused work. The list will change as better ones appear. FarCast ships only models whose files it has checked, so you cannot add one of your own.</p></ask>
+<ask q="Which model is it?"><p>We plan to begin with Gemma 4 12B, an open model made by Google, for casual and focused work. The list will change as better ones appear. FarCast will ship only models whose files it has checked, so you will not be able to add one of your own.</p></ask>
 <ask q="Is it as good as the famous ones?"><p>It is a much smaller model, and we have not compared them. Expect help with everyday text, and check what it tells you, as with any AI.</p></ask>
-<ask q="How do I switch it on?"><p>It is not part of the installation. You add it with commands when you want it, and see the cost first. Every 90 days you renew its certificates, also with a command. If you forget, its work stops until you do.</p></ask>
-<ask q="How much can I give it at once?"><p>About 24,000 English words, the answer included. A long report fits. A whole book does not.</p></ask>
+<ask q="How do I switch it on?"><p>You cannot yet. It will not be part of the installation. You will add it with commands when you want it, and see the cost first. Every 90 days you will renew its certificates, also with a command. If you forget, its work will stop until you do.</p></ask>
+<ask q="How much can I give it at once?"><p>We plan for about 24,000 English words, the answer included. A long report will fit. A whole book will not.</p></ask>
 </div></div>
 </section>
 
 <section id="waiting">
-<open label="Why you wait" title="It wakes up, works, and is gone again">
-<p>A graphics processor that never sleeps would cost about 590 US dollars a month. So FarCast collects the work that can wait, rents one for a few minutes, and gives it back.</p>
+<open label="Why you will wait" title="It will wake up, work, and be gone again">
+<p>A graphics processor that never sleeps would cost about 590 US dollars a month. So FarCast will collect the work that can wait, rent one for a few minutes, and give it back.</p>
 </open>
-<steps n="4" label="How a question that can wait is answered">
-<step t="Work collects"><p>Questions and tasks are stored, locked with your keys, until their time comes.</p></step>
-<step t="The money is checked"><p>FarCast starts only if the most it could cost still fits in this month’s limit.</p></step>
-<step t="It wakes and answers"><p>One model, on one processor, does everything that is due. If a stronger model is awake anyway, simpler work goes along.</p></step>
+<steps n="4" label="How a question that can wait will be answered">
+<step t="Work collects"><p>Questions and tasks will be stored, locked with your keys, until their time comes.</p></step>
+<step t="The money is checked"><p>FarCast will start only if the most it could cost still fits in this month’s limit.</p></step>
+<step t="It wakes and answers"><p>One model, on one processor, will do everything that is due. If a stronger model is awake anyway, simpler work will go along.</p></step>
 <step t="It is switched off"><p>When the work is done, and after two hours at the latest.</p></step>
 </steps>
-<beside t="When it cannot start" limit><p>The cloud company may have no graphics processor free, or your limit may leave no room. Then the work waits, and FarCast tells you why. If your storage has locked itself after a restart, work at night waits until it is unlocked.</p></beside>
-<beside t="Before you install" limit><p>Google has such processors in fewer than half of the places you can choose, and your FarCast cannot be moved later. So if you want private AI, first check Google’s list of places that have a graphics processor called L4, and pick one of them.</p><p>You also have to ask Google once for permission to use them. That is free, can take days, and is not given to trial accounts.</p></beside>
+<beside t="When it cannot start" limit><p>The cloud company may have no graphics processor free, or your limit may leave no room. Then the work will wait, and FarCast will tell you why. If your storage has locked itself after a restart, work at night will wait until it is unlocked.</p></beside>
+<beside t="Before you install" limit><p>Google has such processors in fewer than half of the places you can choose, and your FarCast cannot be moved later. So if you want private AI later, first check Google’s list of places that have a graphics processor called L4, and pick one of them.</p><p>You will also have to ask Google once for permission to use them. That is free, can take days, and is not given to trial accounts.</p></beside>
 </section>
 
 <section id="private">
 <open label="Privacy" title="What private means here">
-<p>Private work is answered inside your own space, or not at all. It is never passed on to a public AI because yours is busy.</p>
+<p>Private work will be answered inside your own space, or not at all. It will never be passed on to a public AI because yours is busy.</p>
 </open>
 <cards n="3" parts="2">
-<card t="What is locked"><p>Your questions, the answers and your conversations, wherever they are stored, and on the way between the parts of FarCast. The model has no way out to the internet.</p></card>
-<card t="What is not"><p>While the model works, your words are open in the memory of the cloud company’s machine. No lock protects them there, only the company’s own promise not to look.</p></card>
-<card t="What the company can tell"><p>That a graphics processor ran, when, how long and with which model. How much was stored and when. Its records do not say what you asked.</p></card>
+<card t="What will be locked"><p>Your questions, the answers and your conversations, wherever they are stored, and on the way between the parts of FarCast. The model will have no way out to the internet.</p></card>
+<card t="What will stay open"><p>While the model works, your words will be open in the memory of the cloud company’s machine. No lock will protect them there, only the company’s own promise not to look.</p></card>
+<card t="What the company will be able to tell"><p>That a graphics processor ran, when, how long and with which model. How much was stored and when. Its records will not say what you asked.</p></card>
 </cards>
-<beside t="If you want a public AI after all"><p>You can allow one, such as Google’s Gemini, for the work you choose. Something leaves only if four things are true: the question itself says that it may, the app gave a reason, you accepted that reason, and you switched a public AI on.</p>
-<ask q="What happens to words that leave?"><p>They are sent to the company that runs the public AI, and its rules apply from then on. FarCast tells the app, with every answer, whether the words left. What has left cannot be called back.</p></ask></beside>
+<beside t="If you want a public AI after all"><p>You will be able to allow one, such as Google’s Gemini, for the work you choose. Something will leave only if four things are true: the question itself says that it may, the app gave a reason, you accepted that reason, and you switched a public AI on.</p>
+<ask q="What happens to words that leave?"><p>They will be sent to the company that runs the public AI, and its rules apply from then on. FarCast will tell the app, with every answer, whether the words left. What has left cannot be called back.</p></ask></beside>
 <close to="/privacy/" say="See what stays private">This is the same limit as for everything that runs in a cloud: locked in storage, open while it works.</close>
 </section>
 
 <section id="cost">
-<open label="Cost" title="What it adds to your bill">
+<open label="Cost" title="What it will add to your bill">
 <p>These are estimates from Google’s list prices for one US region. They have not been checked against a bill.</p>
 </open>
 <cards n="3">
 <card amount="About" t="$7 a month"><p>For having it ready, even if you never ask: about 4 for the part that takes questions and 3 for storing the model.</p></card>
 <card amount="About" t="$8 a month"><p>For five minutes of work every day, with the time it takes to wake up.</p></card>
-<card amount="About" t="30 cents"><p>For waking it once to talk. A conversation that keeps it awake for the full two hours costs about 1.70.</p></card>
+<card amount="About" t="30 cents"><p>For waking it once to talk. A conversation that keeps it awake for the full two hours would cost about 1.70.</p></card>
 </cards>
-<close to="/cost/" say="See what it all costs">There is no second budget. All but the 3 dollars for storing the model count toward your monthly limit, and when that is reached the AI stops first.</close>
+<close to="/cost/" say="See what it all costs">There will be no second budget. All but the 3 dollars for storing the model will count toward your monthly limit, and when that is reached the AI will stop before your apps.</close>
 </section>

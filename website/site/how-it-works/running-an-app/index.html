@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>From code to a running app · FarCast</title>
-<meta name="description" content="What to add to your code so that it runs on FarCast, what happens after you say run, and how to open it to visitors or let it use your private AI.">
+<meta name="description" content="What to add to your code so that it runs on FarCast, what happens after you say run, and how to open it to visitors.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1519">
 <link rel="canonical" href="https://farcast.one/how-it-works/running-an-app/">
@@ -69,7 +69,7 @@
 <p class="small quiet">This page is for people who write programs, or who like to look over their shoulder.</p>
 </div>
 </div>
-<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#file">The file</a></li><li><a href="#run">What happens when you run it</a></li><li><a href="#after">Updating and removing</a></li><li><a href="#publishing">Opening it to the internet</a></li><li><a href="#ai">Letting it use your private AI</a></li><li><a href="#helper">The helper library</a></li></ul></nav>
+<nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#file">The file</a></li><li><a href="#run">What happens when you run it</a></li><li><a href="#after">Updating and removing</a></li><li><a href="#publishing">Opening it to the internet</a></li><li><a href="#ai">Later: letting it use your private AI</a></li><li><a href="#helper">The helper library</a></li></ul></nav>
 </div>
 </section>
 
@@ -118,7 +118,7 @@ apps:
 <li class="pane"><h3>Your FarCast reads the file</h3><p>It asks you first, because this already costs a little. Then it fetches the file itself. Your Mac downloads nothing.</p></li>
 <li class="pane"><h3>You see what it wants</h3><p>The exact version, every outside service with its reason, and what it is expected to cost.</p></li>
 <li class="pane"><h3>You say yes, or no</h3><p>Say no, and nothing is built.</p></li>
-<li class="pane"><h3>It is built and started</h3><p>What you approved is what is built. If the code changes while you decide, the change is not included.</p></li>
+<li class="pane"><h3>It is built and started</h3><p>What you approved is what is built. If the code changes while you decide, the change is not included. You can see that it runs, but you cannot open its page yet, unless you open it to everyone.</p></li>
 </ol>
 <div class="pane halves"><div class="flow"><h3>While it is being built</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The list protects you while the program runs, not while it is being built. During the build, its recipe can contact any public address, and the cloud company can read the code. Run only code you trust.</p>
 <details class="more"><summary>What is set up once?</summary><div class="flow"><p>Your FarCast copies the building tools in, with the command <code>farcast toolchain</code>. And you allow its builder to store finished programs, by pasting a line that FarCast prints into Google’s site.</p></div></details>
@@ -131,7 +131,7 @@ apps:
 <hgroup><p class="label">Later</p>
 <h2>Updating and removing</h2></hgroup>
 <div>
-<p>To update a program, run the same command again. It shows you the new list and asks you the same way.</p>
+<p>To update a program, run the same command again. It shows you the new list and asks you the same way. If the program stores files, do this at least every 90 days, also when nothing has changed. After that its certificate for storage has run out.</p>
 </div>
 </div>
 <div class="pane halves"><div class="flow"><h3>Removing one program</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>No command removes a single program yet. One that you take out of the file keeps running, and keeps costing money, until you delete it by hand at the cloud company.</p></div></div>
@@ -147,15 +147,15 @@ apps:
 </div>
 </div>
 <div class="cards" data-across="3">
-<div class="pane"><h3>What the program must do</h3><p>Answer plain web requests on port 8080, from any address and not only from its own machine. FarCast adds the lock and the certificate in front of it.</p></div>
+<div class="pane"><h3>What the program must do</h3><p>Answer plain web requests on port 8080, from any address and not only from its own machine. It must also work without special rights, because FarCast takes them all away. FarCast adds the lock and the certificate in front of it.</p></div>
 <div class="pane"><h3>What you do</h3><p>The first time, paste one block at the cloud company and accept the terms of the certificate authority. Then add three entries, <code>A</code>, <code>TXT</code> and <code>CAA</code>, where you bought your address.</p></div>
-<div class="pane"><h3>What the program is told</h3><p>The path, and what follows a question mark in the address. So strangers can send it short texts. It is not told who the visitor is, and gets no cookies, no posted forms and no uploads.</p></div>
+<div class="pane"><h3>What the program is told</h3><p>The path, and what follows a question mark in the address. So strangers can send it short texts. It is not told who the visitor is, and gets no cookies and no uploads. A short form reaches it only at the address you name.</p></div>
 </div>
-<div class="pane halves"><h3>The other publishing commands</h3><div class="flow">
+<div class="pane halves"><h3>More publishing commands</h3><div class="flow">
 <pre tabindex="0" role="group" aria-label="More publishing commands"><code>farcast publish check  my-farcast
 farcast publish budget my-farcast 20
 farcast publish rm     my-farcast https://www.example.com</code></pre>
-<p><code>check</code> tells you what is still missing, <code>budget</code> changes what visitors may cost, and <code>rm</code> closes the site again.</p>
+<p><code>check</code> tells you what is still missing. <code>budget</code> changes what visitors may cost and, with <code>--mbps</code>, how fast your sites send. It also opens your sites again after FarCast has closed them. If they closed at 90 percent of your limit, raise the limit first, or wait for the new month. <code>rm</code> takes the site down. After the last one, and once your three entries are gone, <code>check</code> shows you a text to paste. It gives back the place your address led to, which costs money until then. To let a short form in, name its address when you open the site: <code>--form /write</code>. After five forms a day from one internet address FarCast only marks the next ones, and your program has to refuse them itself. The same form can also arrive twice.</p>
 </div></div>
 <div class="pane closing"><p>The next time you run the app, the new version is public at once.</p><a class="button" data-kind="quiet" href="/apps/publishing/">See what visitors can reach</a></div>
 </section>
@@ -163,22 +163,22 @@ farcast publish rm     my-farcast https://www.example.com</code></pre>
 <section class="section" id="ai">
 <div class="pane opening">
 <hgroup><p class="label">A thinking app</p>
-<h2>Letting it use your private AI</h2></hgroup>
+<h2>Later: letting it use your private AI</h2></hgroup>
 <div>
-<p>The app says in its file what it wants to ask, how much thought that needs, and how often. You see it, with its cost, before you say yes.</p>
+<p>This is planned, and does not work yet. The app will say in its file what it wants to ask, how much thought that needs, and how often. You will see it, with its cost, before you say yes.</p>
 </div>
 </div>
 <div class="cards" data-across="2">
-<div class="pane"><h3>In the file</h3>
+<div class="pane"><h3 class="mark" data-state="planned">In the file</h3>
 <pre tabindex="0" role="group" aria-label="A farcast file with one AI task"><code>    ai:
       tasks:
         - name: triage
           depth: casual
           every: 6h
           within: 3h</code></pre></div>
-<div class="pane"><h3>What it says</h3><p>Every six hours there is something to sort, a light task, and it may start up to three hours late.</p><p>It does not name a model, a processor or a price. Those are yours to decide. Unless the file asks for more and you agree, its texts stay inside your FarCast.</p></div>
+<div class="pane"><h3 class="mark" data-state="planned">What it says</h3><p>Every six hours there is something to sort, a light task, and it may start up to three hours late.</p><p>It does not name a model, a processor or a price. Those will be yours to decide. Unless the file asks for more and you agree, its texts will stay inside your FarCast.</p></div>
 </div>
-<div class="pane closing"><p>The app hands in its question and collects the answer later. It cannot wake the AI by itself.</p><a class="button" data-kind="quiet" href="/ai/">Private AI</a></div>
+<div class="pane closing"><p>The app will hand in its question and collect the answer later. It will not be able to wake the AI by itself.</p><a class="button" data-kind="quiet" href="/ai/">Private AI</a></div>
 </section>
 
 <section class="section" id="helper">
@@ -186,7 +186,7 @@ farcast publish rm     my-farcast https://www.example.com</code></pre>
 <hgroup><p class="label">If you want more</p>
 <h2>The helper library</h2></hgroup>
 <div>
-<p>A small program can do without it. The library is the easy way to the locked storage, the passwords and the AI. It exists for the Go language, and others come later.</p>
+<p>A small program can do without it. The library is the easy way to the locked storage and the passwords, and later to the AI. It exists for the Go language, and others come later.</p>
 </div>
 </div>
 <div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What the helper library offers"><table>
@@ -195,7 +195,7 @@ farcast publish rm     my-farcast https://www.example.com</code></pre>
 <tr><th scope="row">Write messages that you can read</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
 <tr><th scope="row">Read its settings and its passwords</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
 <tr><th scope="row">Store files, locked with your keys</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
-<tr><th scope="row">Ask your private AI</th><td><span class="mark" data-state="works">Works</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
+<tr><th scope="row">Ask your private AI</th><td><span class="mark" data-state="planned">Planned</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
 <tr><th scope="row">Talk to another app in your FarCast</th><td><span class="mark" data-state="planned">Planned</span></td><td><span class="mark" data-state="planned">Planned</span></td></tr>
 </tbody></table></div></div>
 <div class="pane closing"><p>Everything FarCast is made of is open, this library included.</p><a class="button" data-kind="quiet" href="https://github.com/sofmon/farcast">Read the code</a></div>

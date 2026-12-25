@@ -1,5 +1,5 @@
 desc: What happens if you lose your Mac or your keys, if storage locks itself, if a device is stolen or a website is attacked, and what to do beforehand.
-rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/cli/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md
+rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/cli/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, docs/design/instance-certificates-design.md
 ---
 <section>
 <open label="Privacy" title="When something goes wrong">
@@ -13,7 +13,7 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 <p>Your keys lie in one folder on your Mac. A copy of that folder, on something you can unplug, is the most useful thing you can do.</p>
 </open>
 <cards n="3">
-<card t="Copy the whole folder"><p>It holds the keys to your files, and those that let you in. The installer offers a smaller copy, of the file keys only, locked with a passphrase you choose.</p></card>
+<card t="Copy the whole folder"><p>It holds the keys to your files, and those that let you in. The installer offers a smaller copy, of the file keys only. It does not let a new Mac in, and nobody can open it without the passphrase you chose. You bring it back with a typed command.</p></card>
 <card t="Do it again when things change"><p>After you add an app, and after you change the keys. An old copy may lack the newest ones, and nothing reminds you.</p></card>
 <card t="Keep it away from the Mac"><p>Whoever has the copy can read your files. Treat it like the key to your house.</p></card>
 </cards>
@@ -26,10 +26,10 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 </open>
 <cards n="3">
 <card t="You unlock it"><p>With one command from your Mac, with the name of your FarCast at the end: <code>farcast storage unseal my-farcast</code>. The map shows you when it is needed.</p></card>
-<card t="It is rarer than it could be"><p>Two copies of the storage program hold the keys, so your apps go on when one restarts. The restarted one stays locked until you give it the keys again, so do that before the other one restarts. Expect one or two restarts a month.</p></card>
+<card t="It is rarer than it could be"><p>Two copies of the storage program hold the keys, so your apps go on when one restarts. The restarted one stays locked until you give it the keys again, so do that before the other one restarts. Expect one or two restarts a month, and at times one every week.</p></card>
 <card t="A second device can do it"><p>A small computer at home that stays on can give the keys back while you sleep. We call it a keeper. It looks every 15 minutes, so a short pause can still happen. Have two, in case one is off.</p></card>
 </cards>
-<beside t="What a keeper knows" limit><p>It holds the keys your apps work with, but not your main keys, and it cannot let other devices in. We have tried it step by step, and not yet for months on end.</p></beside>
+<beside t="What a keeper knows" limit><p>It holds the keys your apps work with, but not your main keys, and it cannot let other devices in. It works for 90 days. Add it again before then, and after each new app, or it stops giving the keys back. We have tried it step by step, and not yet for months on end.</p></beside>
 </section>
 
 <section id="lost">
@@ -38,12 +38,12 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 </open>
 <cards n="3">
 <card t="With a copy of the folder"><p>Put the folder on another Mac with the FarCast app, and you should be able to go on. We have not tried this from start to end yet.</p></card>
-<card t="Without a copy"><p>The stored files cannot be read any more. Delete the project on the cloud company’s site, so that it stops costing you money, and start again.</p></card>
+<card t="Without a copy"><p>The stored files cannot be read any more. Delete the project on the cloud company’s site, so that it stops costing you money, and start again. If you keep other things in that project, delete only FarCast’s parts: the cluster, its load balancer, the stored programs and the files.</p></card>
 <card t="If it was stolen"><p>Cut it off at once. From any browser, sign in to Google Cloud and open “IAM &amp; Admin”, then “Workload Identity Federation”. Delete both entries of this Mac there, the one for looking and the one for changing. In our test new sign-ins stopped within two seconds.</p></card>
 </cards>
-<beside t="What cannot be undone" limit><p>Someone who gets into your Mac’s user account has all your keys. A pass that Google already gave out can go on working for up to about two hours, or about one if you also remove its permission. New keys do not take back what was already copied. And the private door, through which you come into your FarCast, goes on trusting the stolen ones, so after a theft, installing a new FarCast is the only clean way.</p>
+<beside t="What cannot be undone" limit><p>Someone who gets into your Mac’s user account has all your keys. A pass that Google already gave out can go on working for up to about two hours, or about one if you also remove its permission. New keys do not take back what was already copied. And the private door, through which you come into your FarCast, goes on trusting the stolen ones, so after a theft, installing a new FarCast is the only clean way. If you have a public website, change its three lines at your address too, because while they stand, the stolen key can still get certificates for it.</p>
 <ask q="What if a keeper is stolen?"><p>Change the keys, lock your files again with the new ones, and add your other keepers again. It is not enough to mark it as lost, because that does not stop it.</p></ask>
-<ask q="What if I lose an iPhone or iPad?"><p>It holds no keys to your cloud account, so nobody can change or delete the installation with it. But whoever can unlock it can open your apps. Lock or erase it at once with Apple’s Find My. Taking it off your list in FarCast is not enough, because its certificate works until it runs out, after 90 days at the most.</p></ask></beside>
+</beside>
 </section>
 
 <section id="attack">
@@ -51,10 +51,11 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 <p>A site that everyone can visit can also be attacked by everyone.</p>
 </open>
 <cards n="3">
-<card t="Too many visits"><p>The site closes when its budget is used, so that it does not ruin you. Your other apps go on. It stays closed until you open it again. If only a tenth went, but in one day, it opens by itself after midnight.</p></card>
+<card t="Too many visits"><p>All your websites share one budget. When it is used up, they all close, so that visitors cannot ruin you. Your private apps go on. The websites stay closed until you open them again. If only a tenth went, but in one day, they open by themselves after midnight, UTC.</p></card>
 <card t="A flood of data"><p>What strangers send is not covered by the budget, and could cost about 80 US dollars a day or more, even while the site is closed. It ends when you take down your last public site, because the public door, which is only for visitors, goes too.</p></card>
 <card t="A flaw in the app"><p>An attacker could get what that app can reach: its files, its passwords and its approved services. Not what your other apps have.</p></card>
 </cards>
+<beside t="A flood of connections" limit><p>It can close your websites within minutes, without downloading anything. FarCast cannot tell such a flood from a public door that somebody has taken over. So unless you know the reason, renew the door and its keys first, with <code>farcast redeploy</code> and <code>farcast publish rekey</code>, and then open the sites again.</p></beside>
 <close to="/apps/publishing/" say="Opening an app to the internet">If you never open an app to the internet, strangers find only your private door. It lets none of them in, but it can be flooded too.</close>
 </section>
 
@@ -62,10 +63,12 @@ rests: docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/
 <open label="Quiet trouble" title="What nobody will tell you">
 <p>FarCast sends no mail and no messages. It would need somebody’s server for that. You see a warning when you look at the map or use a command.</p>
 </open>
-<cards n="3">
+<cards n="4">
+<card t="The certificates run out"><p>FarCast’s own certificates last 90 days, and only you can renew them, from your Mac. Put it in your calendar for every two months. If you forget, storage cannot be unlocked, and your apps cannot use their files until you have renewed them.</p></card>
 <card t="The access runs out"><p>What you set up at the cloud company ends after about 13 months, so that a forgotten device loses its access. You will renew it with one paste. We are still building that part, and nobody needs it in the first year. FarCast warns you from 45 days before.</p></card>
-<card t="New versions"><p>The App Store brings you a new app, but what runs in your cloud changes only when you say so. A security fix protects you only once it is there.</p></card>
+<card t="New versions"><p>Nothing tells you that there is one, so look from time to time where you got FarCast. What runs in your cloud changes only when you say so. A security fix protects you only once it is there.</p></card>
 <card t="We disappear"><p>Your FarCast goes on, because it needs nothing from us. The code is open, so you can keep building it, and others can carry it on. But nobody has promised to.</p></card>
 </cards>
+<beside t="How to renew the certificates"><p>Run <code>farcast redeploy</code>, with the name of your FarCast at the end. If your apps store no files, that is all.</p><p>If they do, go on in this order: <code>farcast storage deploy</code>, unlock storage, run the apps that store files again, and add your keepers again. Running an app takes its newest code. To keep what runs now, add <code>--ref</code> and the commit it was built from.</p></beside>
 <close to="/leaving/" say="How to close it down">Leaving is always possible, also when something is broken.</close>
 </section>

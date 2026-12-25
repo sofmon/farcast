@@ -1,4 +1,4 @@
-desc: A FarCast runs programs whose code you can point it to: a website, a small tool, a quiet helper, something that uses AI. What an app gets, what it does not, and what to check first.
+desc: A FarCast runs programs whose code you can point it to, such as a website or a quiet helper. What an app gets, what it does not, and what to check first.
 rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/0010-application-image-builds.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 ---
 <section>
@@ -14,9 +14,9 @@ rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/00
 </open>
 <cards n="4">
 <card icon="globe" to="/apps/publishing/" t="A website"><p>A company site, a blog, a manual or a gallery, at your own address. Like the one you are reading.</p></card>
-<card icon="person" t="A tool of your own"><p>Something small that only you use: a tracker, a list, a page that shows you what matters.</p></card>
+<card icon="person" state="planned" t="A tool of your own"><p>Something small that only you use: a tracker, a list, a page that shows you what matters. It would run already, but you could not open its page yet.</p></card>
 <card icon="gauge" t="A quiet helper"><p>A program without any page. It looks something up every hour, sorts it and stores the result.</p></card>
-<card icon="spark" to="/ai/" t="Something that thinks"><p>An app that hands texts to your private AI, to sort them or sum them up, and uses the answers.</p></card>
+<card icon="spark" to="/ai/" state="planned" t="Something that thinks"><p>An app that hands texts to your private AI, to sort them or sum them up, and uses the answers. That AI is not there yet.</p></card>
 </cards>
 </section>
 
@@ -28,7 +28,7 @@ rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/00
 <card t="A place of its own"><p>Separate from all others. An app cannot look into its neighbour.</p></card>
 <card t="Locked storage"><p>Files, and the passwords you gave it, locked under keys that only this app uses. What it saves anywhere else is gone when it restarts.</p></card>
 <card t="A list of services"><p>It reaches what is on its list, and nothing else outside. <a href="/how-it-works/in-and-out/">The private door</a> refuses the rest.</p></card>
-<card t="A place on your map"><p>You open it there, see what it contacts, and see what it costs.</p></card>
+<card t="A place on your map"><p>You see there whether it runs, what it contacts and what it costs. You cannot open it there yet.</p></card>
 </cards>
 <close to="/map/" say="Everything on one map">A small app costs about $4 a month for being there, whether you use it or not.</close>
 </section>
@@ -50,8 +50,8 @@ rests: manifest/README.md, sdk/go/README.md, farsight/cli/README.md, docs/adr/00
 <p>FarCast is young. Some things that sound simple are not possible yet.</p>
 </open>
 <cards n="2">
-<card state="works" t="Fits today"><ul><li>Programs in any language that can be packed for Linux</li><li>Small web apps that only you use</li><li>Public websites that people read</li><li>Programs that keep running and do a job every hour or every night</li></ul></card>
-<card state="planned" t="Not yet"><ul><li>Public sites with logins, forms or uploads</li><li>Apps that need another app in your FarCast</li><li>Programs that need more than one copy of themselves</li><li>Desktop programs, such as an office suite</li></ul></card>
+<card state="works" t="Fits today"><ul><li>Programs in any language that can be packed for Linux</li><li>Public websites that people read, and short texts they send in</li><li>Programs that keep running and do a job every hour or every night</li></ul></card>
+<card state="planned" t="Not yet"><ul><li>Web apps that only you use, because you cannot open their pages yet</li><li>Public sites with logins or uploads</li><li>Apps that need another app in your FarCast</li><li>Programs that need more than one copy of themselves</li><li>Desktop programs, such as an office suite</li></ul></card>
 </cards>
-<beside t="There is no button to remove one app" limit><p>If you take an app out of its file, it keeps running and keeps costing. For now you delete it by hand at the cloud company. When you close down your whole FarCast, all apps go with it.</p></beside>
+<beside t="There is no button to remove one app" limit><p>If you take an app out of its file, it keeps running and keeps costing. If you had opened it to the internet, it also stays open until you close it. For now you delete it by hand at the cloud company. When you close down your whole FarCast, all apps go with it.</p></beside>
 </section>

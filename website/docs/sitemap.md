@@ -24,7 +24,7 @@ The foot of every page lists all of them.
 
 **What is it, in one minute?**
 
-- **On the page:** An operating system, for a cloud; Six things, each with its limit; Made for any cloud, starting with one; Everything on one map; Know what your private space runs on; What does it cost to run?
+- **On the page:** An operating system, for a cloud; Five things and one to come, each with its limit; Made for any cloud, starting with one; Everything on one map; Know what your private space runs on; What does it cost to run?
 - **Only if they want more:** What is in that figure?
 - **Rests on:** README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthing/README.md, docs/design/install-wizard-design.md
 
@@ -32,11 +32,11 @@ The foot of every page lists all of them.
 
 **What is it, in ordinary words?**
 
-> FarCast is an operating system for a cloud. It takes your rented part of a public cloud and turns it into a private space: your apps, your files and your AI, under your keys and your rules.
+> FarCast is an operating system for a cloud. It takes your rented part of a public cloud and turns it into a private space: your apps and your files, under your keys and your rules.
 
 - **On the page:** An operating system, for a cloud; What it is not; What it means that it is yours; Who does what; Who it suits today, and who should wait
 - **Only if they want more:** How will I hear about a new version? Can my FarCast talk to somebody else’s? What does FarCast itself cost? Why is it called FarCast?
-- **Rests on:** README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-native-client.md
+- **Rests on:** README.md, AGENTS.md, docs/hyperion-reference.md, docs/adr/0021-farsight-native-client.md, docs/design/instance-certificates-design.md
 
 ## The clouds it runs on `/what-it-is/clouds/`
 
@@ -52,10 +52,10 @@ The foot of every page lists all of them.
 
 **What does FarCast itself cost, and can I see the code?**
 
-> Everything we write for FarCast is public, under the MIT licence. Anyone may use it, change it and share it, without paying and without asking. If you would like it ready to use, and want to support the work, get the app from the App Store for €2.50 a month.
+> Everything we write for FarCast is public, under the MIT licence. Anyone may use it, change it and share it, without paying and without asking. An app that is ready to use, for €2.50 a month from the App Store, is planned. It will support the work.
 
-- **On the page:** You should know what your private space runs on; Three ways to the same FarCast; What your €2.50 does; How to check what you run; What MIT means, in plain words
-- **Only if they want more:** Do you learn who I am when I subscribe? Is one subscription enough for all my devices? And on Android, Windows and Linux? Can I put my own build on my iPhone?
+- **On the page:** You should know what your private space runs on; Three ways to the same FarCast; What your €2.50 will do; How to check what you run; What MIT means, in plain words
+- **Only if they want more:** Will you learn who I am when I subscribe? And on Android, Windows and Linux? Can I put my own build on my iPhone?
 - **Rests on:** the operator’s decisions of 2026-12-23, docs/adr/0021-farsight-native-client.md, docs/adr/0023-one-download-farcast.md, Apple’s help pages on personal teams and subscriber reports
 
 ## Bring an idea, not the code `/ideas/`
@@ -64,9 +64,9 @@ The foot of every page lists all of them.
 
 > Open source usually asks for your code. We ask for your ideas, your questions, and your best reasons why we are wrong. AI writes the code.
 
-- **On the page:** I cannot believe I am saying this; Here, an idea belongs to nobody; Bring us your Tuesday; Four questions you can answer tonight; From a conversation to a working thing; And if you have already built it?; Where to write, today and later
+- **On the page:** I cannot believe I am saying this; Here, an idea belongs to nobody; Bring us your Tuesday; Four questions you can answer tonight; From a conversation to a working thing; And if you have already built it?; Where to write
 - **Only if they want more:** What if I only found a small mistake? Is that still open source? Who earns something from my idea?
-- **Rests on:** the operator’s words of 2026-12-24, AGENTS.md, docs/adr/0002-backend-language-strategy.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, docs/runbooks/adr-0024-m3b-install-walk.md, website/docs/launch.md
+- **Rests on:** the operator’s words of 2026-12-24, AGENTS.md, docs/adr/0002-backend-language-strategy.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, docs/runbooks/adr-0024-m3b-install-walk.md, website/docs/launch.md, docs/design/discussion-board-design.md
 
 ## Words and names `/names/`
 
@@ -84,7 +84,8 @@ The foot of every page lists all of them.
 > This website is an app on a FarCast, opened to the internet like any other. It is made by Sofmon, the company behind FarCast. It sets no cookies and keeps no list of who visits.
 
 - **On the page:** This site runs on what it describes; What is known about you; Contact
-- **Rests on:** AGENTS.md, docs/adr/0026-publishing-an-application.md, website/README.md
+- **Only if they want more:** What do you keep of my password? What if it is lost, or somebody else has it? How does my post go away again?
+- **Rests on:** AGENTS.md, docs/adr/0026-publishing-an-application.md, website/README.md, docs/design/discussion-board-design.md
 
 ## What stays private `/privacy/`
 
@@ -113,16 +114,16 @@ The foot of every page lists all of them.
 > If you lose the keys to your files and have no copy, everything you stored is gone for good, and nobody can bring it back, not even us. This page says what happens in each case, and what to do before it does.
 
 - **On the page:** Keep a copy of your keys; Storage has locked itself; Your Mac is gone; Somebody attacks your website; What nobody will tell you
-- **Only if they want more:** What if a keeper is stolen? What if I lose an iPhone or iPad?
-- **Rests on:** docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/cli/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md
+- **Only if they want more:** What if a keeper is stolen?
+- **Rests on:** docs/adr/0008-in-cluster-key-delivery.md, datasphere/README.md, farsight/cli/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, docs/design/instance-certificates-design.md
 
 ## What it costs `/cost/`
 
 **What will I pay, and can the bill run away?**
 
-> One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code, or €2.50 a month from the App Store. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.
+> One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.
 
-- **On the page:** The bill, line by line; Free, or €2.50 a month; What people might pay; You set it before anything is created; The real bill can pass the limit; How to stop paying
+- **On the page:** The bill, line by line; Free, from the code; What people might pay; You set it before anything is created; The real bill can pass the limit; How to stop paying
 - **Only if they want more:** I already have a cluster at Google. Does that change it? What does it cost in Europe, or in Asia? And on another cloud? Can I change the limit later? So which limit should I choose?
 - **Rests on:** technocore/pricing/pricing.go, farsight/cli/internal/cli/floor.go, technocore/README.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 
@@ -159,9 +160,9 @@ The foot of every page lists all of them.
 
 **Can I use AI without handing my words to an AI company?**
 
-> FarCast can run open AI models inside your own space, on a graphics processor that is rented only while there is work. Nothing you ask is sent to a public AI, unless you allow it.
+> Private AI is planned, and not there yet. FarCast is to run open AI models inside your own space, on a graphics processor that is rented only while there is work. Nothing you ask will be sent to a public AI, unless you allow it. This page describes the plan. Its times and prices are estimates.
 
-- **On the page:** Three ways to ask; Three depths, not a list of models; It wakes up, works, and is gone again; What private means here; What it adds to your bill
+- **On the page:** Three ways to ask; Three depths, not a list of models; It will wake up, work, and be gone again; What private means here; What it will add to your bill
 - **Only if they want more:** Which model is it? Is it as good as the famous ones? How do I switch it on? How much can I give it at once? What happens to words that leave?
 - **Rests on:** allthing/README.md, docs/adr/0012-allthing-private-inference-first.md, docs/adr/0025-allthing-depths-and-scheduled-windows.md
 
@@ -169,16 +170,16 @@ The foot of every page lists all of them.
 
 **What does it look like, and on which devices?**
 
-> The FarCast app shows everything you run as places on one large map. You do not switch between windows. You move to the place where an app is, and use it there. Lines show which services each app contacts.
+> On your Mac, the FarCast app shows everything you run as places on one large map. Lines show which services each app contacts. So far the map is for looking: opening an app in its place, and using it there, comes later.
 
-- **On the page:** What you see; How you get around; It does not guess; On Mac, iPad and iPhone
+- **On the page:** What you see; How you get around; It does not guess; On the Mac first
 - **Rests on:** farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md, docs/adr/0022-app-to-app-through-fatline.md, docs/adr/0026-publishing-an-application.md, PLAN.md (Phase 7)
 
 ## How it works `/how-it-works/`
 
 **What are the parts, and what does each one do?**
 
-> FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder, a thinker and a screen. Most of them run in the cloud. The last one is in your hand.
+> FarCast is made of a few parts, each with one job: a private door, a public door, a watcher, a store for your files, a spending guard, a builder and a screen. Most of them run in the cloud. The last one is on your Mac. An eighth part, a thinker for private AI, is planned.
 
 - **On the page:** Who does what; The way of a file; The way of an app; Rules that every part keeps
 - **Rests on:** README.md, AGENTS.md, fatline/README.md, shrike/README.md, technocore/README.md, planck/README.md, datasphere/README.md, allthing/README.md, docs/adr/0026-publishing-an-application.md
@@ -200,7 +201,7 @@ The foot of every page lists all of them.
 
 - **On the page:** Where each key is; What happens to a file; Your apps’ passwords; Why storage locks itself; What changing keys repairs
 - **Only if they want more:** Which method is used? Can the size of a file give something away? How large can a file be?
-- **Rests on:** datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0018-thin-device-storage.md, farsight/cli/README.md
+- **Rests on:** datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0018-thin-device-storage.md, farsight/cli/README.md, docs/design/instance-certificates-design.md
 
 ## The spending guard `/how-it-works/spending/`
 
@@ -218,9 +219,9 @@ The foot of every page lists all of them.
 
 > You add one small file to your code that names the program, points to its build recipe and lists every outside service it needs. FarCast shows you that list, builds exactly the version you approved, and starts it.
 
-- **On the page:** The file; What happens when you run it; Updating and removing; Opening it to the internet; Letting it use your private AI; The helper library
+- **On the page:** The file; What happens when you run it; Updating and removing; Opening it to the internet; Later: letting it use your private AI; The helper library
 - **Only if they want more:** Does my program need to change? Can one repository hold several programs? Can I use a private repository? What is set up once? Which tool builds my program? How long does it take?
-- **Rests on:** manifest/README.md, docs/adr/0010-application-image-builds.md, docs/adr/0011-build-toolchain-mirroring.md, docs/adr/0013-per-application-egress-identity.md, docs/adr/0026-publishing-an-application.md, allthing/README.md, farsight/cli/README.md, sdk/go/README.md
+- **Rests on:** manifest/README.md, docs/adr/0010-application-image-builds.md, docs/adr/0011-build-toolchain-mirroring.md, docs/adr/0013-per-application-egress-identity.md, docs/adr/0026-publishing-an-application.md, allthing/README.md, farsight/cli/README.md, sdk/go/README.md, docs/design/instance-certificates-design.md
 
 ## The access you give it `/how-it-works/cloud-access/`
 
@@ -229,8 +230,8 @@ The foot of every page lists all of them.
 > FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud company’s site, and from then on the company trusts this one Mac, for a few things only.
 
 - **On the page:** How it is done; Three accounts, each with one job; Access that ends by itself; What the company learns
-- **Only if they want more:** What does Google see each time? Can someone else still get in at Google? Are the keys on my Mac safe? What if my company forbids this? Will it be the same on other clouds?
-- **Rests on:** docs/adr/0024-paste-the-certificate.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
+- **Only if they want more:** What does Google see each time? Can someone else still get in at Google? Are the keys on my Mac safe? What do the two pastes for websites do? What if my company forbids this? Will it be the same on other clouds?
+- **Rests on:** docs/adr/0024-paste-the-certificate.md, docs/design/install-wizard-design.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
 
 ## Why it is built this way `/how-it-works/why/`
 
@@ -256,10 +257,10 @@ The foot of every page lists all of them.
 
 **What is finished, and what comes next?**
 
-> You can install FarCast from your Mac on Google Cloud, run apps, open a website, use private AI, and close it all down again. We say that something works only after trying it on a real cloud account. This page says when, and what comes next.
+> You can install FarCast from your Mac on Google Cloud, run apps, open a website, and close it all down again. We say that something works only after trying it on a real cloud account. This page says when, and what comes next.
 
 - **On the page:** What you can use; What comes next; What you may miss
-- **Rests on:** PLAN.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0023-m2-walk.md, docs/runbooks/phase-4-4-validation.md, docs/runbooks/phase-5-session-a.md, docs/runbooks/phase-3-validation.md, website/docs/launch.md
+- **Rests on:** PLAN.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0023-m2-walk.md, docs/runbooks/phase-4-4-validation.md, docs/runbooks/phase-5-session-a.md, docs/runbooks/phase-3-validation.md, website/docs/launch.md, docs/design/instance-certificates-design.md
 
 ## How we test it `/today/how-we-test/`
 

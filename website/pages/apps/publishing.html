@@ -14,18 +14,18 @@ rests: docs/adr/0026-publishing-an-application.md
 <p>You type one command, and visit the company that sold you the address. The first time, there is a paste at the cloud company as well. An app can never ask for this, and its code cannot do it. Only you can.</p>
 </open>
 <steps n="4" label="How a website gets its address, in order">
-<step t="The app runs, closed"><p>Your website is an app like any other. You start it the usual way, and nobody outside can reach it yet.</p></step>
-<step t="You open it"><p>You name the app, its address and a monthly budget for visitors. FarCast tells you what becomes public, and asks. The app restarts once.</p></step>
+<step t="The app runs, closed"><p>Your website is an app like any other. You start it the usual way. Nobody outside can reach it yet. You cannot open its pages there either, so look at them on your own computer first.</p></step>
+<step t="You open it"><p>You name the app and its address, and the first time a monthly budget for visitors. All your websites share it, and all close when it is used up. FarCast tells you what becomes public, and asks. The app restarts once.</p></step>
 <step t="You point the address at it"><p>FarCast shows you three short lines. You add them on the website of the company you have the address from.</p></step>
-<step t="The site opens"><p>FarCast gets the certificate that browsers look for, and renews it later by itself. The site opens some minutes after your three lines are right.</p></step>
+<step t="The site opens"><p>FarCast gets the certificate that browsers look for, and renews it later by itself. The site opens some minutes after your three lines are right. Later you will probably have to change one of them once more, when the standard for it is final.</p></step>
 </steps>
 <div class="pane halves"><h3>Questions about the address</h3><div>
-<ask q="What are the three lines?"><p>They are entries in the public address book of the internet, called DNS. One says where your FarCast is. The other two say who may issue a certificate for this address: one authority, and only when your own FarCast asks. That is what keeps others from getting one.</p></ask>
+<ask q="What are the three lines?"><p>They are entries in the public address book of the internet, called DNS. One says where your FarCast is. The other two say who may issue a certificate for this address: one authority, and only when your own FarCast asks. That is what keeps others from getting one. On a bare name such as example.com this rule also holds for every name under it that has none of its own, so another site or a mail server of yours there may not be able to renew its certificate. FarCast looks first, and names what may break.</p></ask>
 <ask q="Who issues the certificate?"><p>On Google Cloud it is Google’s public authority, and you accept its terms the first time. The key that belongs to it is made inside your FarCast. FarCast asks for the certificate in an open, standard way, so that another cloud can bring its own authority.</p></ask>
 <ask q="Can one app have two addresses?"><p>Yes. The one with www in front counts as an address of its own, so open it as well, or a visitor who types it gets an error.</p></ask>
 <ask q="Can two apps share one address?"><p>Not yet. Give the second one an address of its own, such as docs.example.com. Later, www.example.com/docs may lead to another app. That will be for apps you trust together, because in a visitor’s browser they can change each other’s pages.</p></ask>
 </div></div>
-<close to="/how-it-works/running-an-app/#publishing" say="See the command">You type this command. The FarCast app shows which apps are open, but does not open them for you yet.</close>
+<close to="/how-it-works/running-an-app/#publishing" say="See the command">You type this command. The map on your Mac shows which apps are open, but does not open them for you yet.</close>
 </section>
 
 <section id="visitors">
@@ -34,7 +34,7 @@ rests: docs/adr/0026-publishing-an-application.md
 </open>
 <cards n="3" parts="3">
 <card t="They reach one app"><p>A visitor gets what that app shows, and has no way to your other apps, your files or your settings.</p><limit>If the app itself has a flaw, a stranger may use it to get at what that app can reach: its own files, its passwords and the services you allowed it.</limit></card>
-<card t="The app does not learn who they are"><p>FarCast does not pass on a visitor’s address, cookies or browser. It counts visits, and keeps no list of visitors.</p><limit>The cloud company sees each visitor’s address, the time and the name of the site. From the size of a page it can probably tell which one was read.</limit></card>
+<card t="The app does not learn who they are"><p>FarCast does not pass on a visitor’s address, cookies or browser. It counts connections, and keeps no list of visitors. If the app takes a form, FarCast remembers until midnight, in memory only, how many forms came from each address.</p><limit>The cloud company sees each visitor’s address, the time and the name of the site. It can probably tell which page was read, and which address sent a text that your site shows. A link can also carry a mark that tells the app who followed it.</limit></card>
 <card t="Pages travel locked"><p>A page is locked between the visitor’s browser and the app’s own corner of your FarCast. The cloud company’s network only passes it on.</p><limit>That corner is on a machine the cloud company runs, and there it is unlocked. And the name of your site stands in public lists of certificates for good.</limit></card>
 </cards>
 <close to="/privacy/what-the-cloud-sees/" say="See the full list">The same holds for you, reading this page now.</close>
@@ -46,11 +46,11 @@ rests: docs/adr/0026-publishing-an-application.md
 </open>
 <cards n="3">
 <card amount="About" t="$5 a month"><p>For the first app you open, before anyone visits. Each further one adds about one dollar.</p></card>
-<card amount="$10 is about" t="240,000 visits"><p>First visits to a home page like this one, on a large screen. On a phone it is more.</p></card>
-<card amount="After a tenth in one day" t="Closed until midnight"><p>By the world’s standard time, UTC. When the whole budget is used, the site stays closed until you open it again.</p></card>
+<card amount="$10 is about" t="240,000 visits"><p>First visits to a home page like this one, on a large screen. On a phone it is more. FarCast counts high on purpose, so Google may charge much less.</p></card>
+<card amount="After a tenth in one day" t="Closed until midnight"><p>By the world’s standard time, UTC. When the whole budget is used, the site stays closed until you open it again, with a larger budget or in a new month.</p></card>
 </cards>
-<beside t="What the budget cannot stop" limit><p>FarCast would rather close your site than surprise you with a bill. So somebody who downloads enough can close it for a while.</p><p>The budget covers what your site sends, not what strangers send to it. A strong attack could cost you about 80 US dollars a day, a stronger one more, even while the site is closed. It ends when you take down the last of your public sites.</p></beside>
-<close to="/cost/" say="See what it all costs">All of this is estimated from list prices, and the budget has to fit inside your one monthly limit.</close>
+<beside t="What the budget cannot stop" limit><p>FarCast would rather close your site than surprise you with a bill. So somebody who downloads enough can close it for a while. A flood of new connections can do it faster, and then the site stays closed until you open it again.</p><p>The budget covers what your site sends, not what strangers send to it. A strong attack could cost you about 80 US dollars a day, a stronger one more, even while the site is closed. It ends when you take down the last of your public sites.</p></beside>
+<close to="/cost/" say="See what it all costs">All of this is estimated from list prices. The budget has to fit inside your one monthly limit, and at 90 percent of that limit your sites close too.</close>
 </section>
 
 <section id="good-for">
@@ -58,17 +58,17 @@ rests: docs/adr/0026-publishing-an-application.md
 <p>The first version is for public pages: a company site, a blog, a manual, a gallery.</p>
 </open>
 <cards n="2">
-<card state="works" t="Works today"><ul><li>Pages, pictures and downloads</li><li>A search box, and pages chosen by a link</li><li>Your own address, with a certificate browsers trust</li><li>A new version of the site: run the app again</li></ul></card>
-<card state="planned" t="Comes later"><ul><li>Logins, and forms that send something in</li><li>Uploads and live connections</li><li>Several apps at one web address</li><li>Other kinds of connection than web pages</li></ul></card>
+<card state="works" t="Works today"><ul><li>Pages, pictures and downloads</li><li>A search box, and pages chosen by a link</li><li>Short texts from visitors, through a form at an address you name</li><li>Your own address, with a certificate browsers trust</li><li>A new version of the site: run the app again</li></ul></card>
+<card state="planned" t="Comes later"><ul><li>Logins</li><li>Uploads and live connections</li><li>Several apps at one web address</li><li>Other kinds of connection than web pages</li></ul></card>
 </cards>
-<beside t="What it is not made for" limit><p>Crowds. A site runs as one copy, in one place, and sends at a steady speed that you set. It can handle a few new visitors each second. When the cloud company updates its machines, perhaps every week, the site is away until it has started again.</p><p>Fonts, videos and scripts from other sites are blocked on purpose, because they could follow your visitors. So are services that count visitors or collect error reports. Put what you need into your app instead: scripts, styles and small pictures inside your own pages work.</p>
-<ask q="What happens when I change the code?"><p>The next time you run the app, the new version is public at once, if it comes from the same repository. So whoever can change that repository can change what visitors see. If different code is started under the same name, it gets no visitors.</p></ask></beside>
+<beside t="What it is not made for" limit><p>Crowds. A site runs as one copy, in one place, and sends 10 megabits a second to all visitors together, unless you change that. That is enough for three or four new visitors each second. When more come, everybody waits. When the cloud company updates its machines, perhaps every week, the site is away until it has started again. Visitors who have only the newer kind of internet address, IPv6, cannot reach it.</p><p>An open site also needs you. Nothing updates its public door by itself, and a security fix can come every few weeks. We aim to have a new FarCast ready within 7 days of one. Nothing tells you that it is there, so look every week, get it, and run <code>farcast redeploy</code>. Your site restarts once. Until then, strangers may be able to use a known weak spot.</p><p>Fonts, videos and scripts from other sites are blocked on purpose, because they could follow your visitors. So are services that count visitors or collect error reports. Put what you need into your app instead: scripts, styles and small pictures inside your own pages work.</p><p>If you let a form in, strangers can store text in your app, and you answer for what it shows. FarCast does not check what people write. A flood of forms closes the form for everybody while it lasts.</p>
+<ask q="What happens when I change the code?"><p>The next time you run the app, the new version is public at once. For that, its repository must still have the same address, and the <code>farcast</code> file must still be in the same place in it. If not, FarCast refuses the new version, and the old one stays online until you close the site. Then you run the app and open it again.</p><p>So whoever can change that repository can change what visitors see. If different code is started under the same name, it gets no visitors.</p></ask></beside>
 </section>
 
 <section id="closing">
 <open label="Changing your mind" title="Closing it again">
-<p>One command closes the site. Your app keeps running, private as before.</p>
+<p>One command closes one address. If you opened a second one, such as the one with www, close that too. Your app then restarts once and runs on, private as before.</p>
 </open>
-<beside t="What stays behind"><p>Take the three lines out of your address’s settings as well. The place at Google that your web address led to stays reserved for you until you give it back, and costs about 7 US dollars a month if nothing uses it. The entry in the public lists of certificates cannot be undone.</p></beside>
+<beside t="What stays behind"><p>Take the three lines out of your address’s settings as well. If this was your last site, the place at Google that its address led to stays reserved for you, and costs about 7 US dollars a month. You give it back with one more paste: once your lines are out, <code>farcast publish check</code> shows you the text. The entry in the public lists of certificates cannot be undone.</p></beside>
 <close to="/how-it-works/in-and-out/" say="See what gets in and out">When you close the last site, the public door goes too.</close>
 </section>

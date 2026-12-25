@@ -1,5 +1,5 @@
 desc: Every file and its name is locked before the cloud stores it. Where each key is, why storage locks itself after a restart, and what new keys can and cannot repair.
-rests: datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0018-thin-device-storage.md, farsight/cli/README.md
+rests: datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0018-thin-device-storage.md, farsight/cli/README.md, docs/design/instance-certificates-design.md
 ---
 <section>
 <open label="How it works" title="How your files are locked">
@@ -19,8 +19,9 @@ rests: datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cl
 <tr><th scope="row">The key that issues certificates</th><td>On your Mac only</td><td>The way in, for new devices and apps</td></tr>
 <tr><th scope="row">The keys for the cloud account</th><td>On your Mac only</td><td>Looking, and with a second key, changing things</td></tr>
 <tr><th scope="row">Your apps’ file keys</th><td>On your Mac, on each keeper, and in your FarCast’s memory, never written down in the cloud</td><td>One app’s own files each</td></tr>
-<tr><th scope="row">Each app’s certificate</th><td>In your FarCast, where the cloud company could read it</td><td>That app’s way to its own files, while storage is unlocked</td></tr>
+<tr><th scope="row">Each app’s certificate</th><td>In your FarCast, where the cloud company could read it</td><td>That app’s way to its own files, while storage is unlocked, and for 90 days after you last ran the app</td></tr>
 <tr><th scope="row">The key of a public website</th><td>In your FarCast, where the cloud company could read it</td><td>That site’s certificate, no files</td></tr>
+<tr><th scope="row">The key that asks for website certificates</th><td>On your Mac, and in your FarCast, where the cloud company could read it</td><td>New certificates for your public websites, no files</td></tr>
 </tbody></table></div></div>
 <beside t="On your Mac they are files" limit><p>They lie in one folder that only your user account may open. They are not in the Mac’s security chip yet. Anyone who can use your account, and any backup that copies the folder, has them.</p></beside>
 </section>
@@ -37,7 +38,7 @@ rests: datasphere/README.md, datasphere/docs/blob-format.md, docs/adr/0008-in-cl
 <div class="pane halves"><h3>Questions about locking</h3><div>
 <ask q="Which method is used?"><p>AES-256-GCM, with a new 256-bit key for every version. It is a well-known standard. How FarCast applies it to files and names is its own design, which no outside expert has checked yet.</p></ask>
 <ask q="Can the size of a file give something away?"><p>Yes. The locked file is almost exactly as long as the original. We looked at hiding that and found no way that really helps, so we say it instead.</p></ask>
-<ask q="How large can a file be?"><p>From your Mac, any size. An app can write up to 64 megabytes at once.</p></ask>
+<ask q="How large can a file be?"><p>From your Mac, any size. An app can write up to 64 megabytes at once, and keep 1 gigabyte in all unless you allow it more.</p></ask>
 </div></div>
 </section>
 
