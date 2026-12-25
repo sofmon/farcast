@@ -1,8 +1,10 @@
 # A discussion board on farcast.one, and the site as FarCast's sample app: design
 
-Status: proposed 2026-12-24. The operator answered its eight questions the same day, and two more that came out of them (§11). It is written around those answers. Their words of that day about ideas and people came through the session that writes the website, and shape §4. Nothing here is built, deployed or published. Prices are list prices for us-central1, read on 2026-12-24 where they are new, and taken from ADR 0025 and ADR 0026 where they are not. Nothing was measured on a FarCast.
+Status: proposed 2026-12-24. The operator answered its eight questions the same day, and two more that came out of them (§11). It is written around those answers, and around the ones that followed on 2026-12-24 and 2026-12-25 (§11, *Since then*). Their words of that day about ideas and people came through the session that writes the website, and shape §4. **Steps 1 and 2 of §7 are built, offline** (2026-12-24 to 2026-12-25): the program in [`sdk/go/examples/site`](../../sdk/go/examples/site/README.md), and the owner's helper beside it. Nothing of it has run on a FarCast, its image was never built, the helper has not run against a real `farcast`, and nothing is deployed or published. Steps 3 and 4 are not begun. Prices are list prices for us-central1, read on 2026-12-24 where they are new, and taken from ADR 0025 and ADR 0026 where they are not. Nothing was measured on a FarCast.
 
-*Read at 8f02d10. "ADR 0026" is the proposal of 2026-12-24, committed as 340c6af on the branch `claude/farcast-reverse-proxy-ingress-edc70b`, which is not on main. The parts of FarCast's public side have the same names here as there. The website's pages were read as they stood that day, uncommitted, in another worktree. [inf] marks our own conclusion, which nobody has tested.*
+*First read at 8f02d10. "ADR 0026" is [the ADR on publishing an application](../adr/0026-publishing-an-application.md), which the operator accepted in part on 2026-12-24. Its decision 15 is the kind `form`, written after this design asked for it. The parts of FarCast's public side have the same names here as there. The website's pages were read as they stood on 2026-12-24, uncommitted, in another worktree. [inf] marks our own conclusion, which nobody has tested.*
+
+*Brought up to date on 2026-12-25, by the operator's decision of that day (§11, *Since then*). Two marks show where something is otherwise than this design first said. **As built** is the program: its [README](../../sdk/go/examples/site/README.md) has the details. **In the ADR** is ADR 0026's decision 15, which is the newer text on the form's rules.*
 
 ---
 
@@ -36,7 +38,7 @@ Checked in the code and the documents.
 
 | Fact | Where | What it means for the board |
 |---|---|---|
-| An app can read, write, list and delete through the Go SDK | `sdk/go/storage.go` | Enough. Other languages have no SDK yet |
+| An app can read, write, list and delete through the Go SDK. Since 2026-12-24 `farcast.StoragePrefix()` tells it where its own part of storage is | `sdk/go/storage.go` | Enough. Other languages have no SDK yet |
 | The last writer wins. There is no protection against two writers | `datasphere/README.md`, *The encrypting Store* | Write each object once and do not change it (§5) |
 | An app runs as one copy, but **during an update two run for a moment** | `planck/translate/workload.go` sets no update strategy, so Kubernetes' default applies [inf] | "One copy" is not a promise that there is one writer |
 | Listing returns names only | `sdk/go/storage.go` | What the board must sort by has to be in the name |
@@ -47,7 +49,7 @@ Checked in the code and the documents.
 | The operator can put files into an app's storage and take them out: `farcast storage cp` | `farsight/cli/README.md` | Approving needs no new way in |
 | `farcast run` can take a manifest from any folder of a repository: `--manifest` | `farsight/cli/internal/cli/run.go:244` | A copy can be run straight from FarCast's own repository |
 | **No command opens a private app in a browser,** and the map does not show app pages yet | the command list; ADR 0021 decision 5 | Today somebody who runs the copy could not look at it without giving it a public address |
-| `website/` has no `farcast` file, no Containerfile and no server program. The repository has no `LICENSE` | the folders | All needed |
+| `website/one/` has farcast.one's `farcast` file and its Containerfile, and the server program is in `sdk/go/examples/site` (since 2026-12-24). `website/` has no `farcast` file for a copy. The repository has no `LICENSE` | the folders | The last two are still needed |
 
 ---
 
@@ -96,6 +98,8 @@ These were compared:
 5. **The name may change, the mark does not.** The mark stands beside each name. Readers can see that "Ana" and "Ana K." are one person, and that another "Ana" is not. Old posts keep their old name.
 6. **One post a day for each writer,** counted by the calendar in UTC. A post that was refused or taken back counts too.
 7. **A writer can be told to wait.** The operator gives a day before which they may not write: a week, a month, or for good. They are told that day when they try. It ends by itself.
+
+**As built:** a mark is 4 to 16 small letters and digits (the operator, 2026-12-24). The site makes marks of six characters, out of 32 that do not look alike. The owner's own mark is `farcast`. It is longer than those, so the site never makes it for a visitor.
 
 **The password cannot be guessed.** It has 24 characters in four groups, drawn at random by the program from 32 letters and digits that do not look alike. That is 120 bits, or about 10^36 possible passwords. With 10,000 in use and one try a second, a hit would take far longer than the world is old. It is also above the 112 bits from which NIST's rules no longer ask for a salt or a limit on tries (SP 800-63B, read 2026-12-24). So the board needs neither, and no stranger can lock a writer out by trying.
 - **Nobody can choose their own,** because people choose guessable ones, and use them elsewhere. A leak here can hurt nobody anywhere else.
@@ -167,11 +171,17 @@ To really shut somebody out, the board would have to know who they are. That is 
 - **Its price** is that the entrance and the door need this protected counting line between them, which ADR 0026 does not have. Nobody has tried it. It costs nothing more a month [inf].
 - **What it could give away:** a door that somebody took over could use up the share of one connection and then ask about another. So it could find out whether the two come from the same address, but not which address that is.
 
+**In the ADR,** since then: it has the counting line, in its decision 15, which is not built. Two things are otherwise than in the seven steps above. The entrance answers *fine*, *too many* or *unknown*, and the door passes the last two on in the header `Farcast-Too-Many`, as `limit` or `unknown`. After `unknown` the board asks somebody new to try again in a minute, and not tomorrow. And a form may be 64 KiB, not 16 (§9, no. 3).
+
 **Why the form has no name of its own.** For a few hours of that day this design sent it to `write.farcast.one`, so that the entrance could count by the name alone. But the name of a site travels unencrypted. Google, and the network the person is on, would have seen that they opened the form. The operator asked why it needs a second name. It does not, and one name is also better for saved passwords and for copies.
 
 **B. New people get one try.** A new writer may have one post waiting. It can send the next one only when the first was let through. If the first is refused, the writer begins as somebody new. Without this rule, somebody could collect passwords for weeks and use them all on one day.
 
+**As built:** a writer is *known* while a post of theirs can be read on the board. Somebody whose only post was removed or taken back is new again. Of the 100 places a day for new people, each person uses one who got a password that day, or who wrote that day and has no post on the board, wherever their post lies by now.
+
 **C. A pile of their own.** The helper shows people with a post on the board first, then the new ones, with texts that are alike together. A whole pile can be thrown away in one go. Then it was not read, so the agreements go with it.
+
+**As built** (2026-12-25, by the operator's decision of that day): the helper throws away the posts it counted, and no others. Each goes in the same `farcast storage rm` as what its writer agreed to, the agreement first, 100 posts to a command, which is as many as the board lets into that pile. So no agreement is left in storage without its post, where nothing would find it again. A post that came into the pile meanwhile stays, and the helper says how many did.
 
 **D. While a flood lasts,** the operator closes the form for new people. The helper puts one small object into storage (§5), and the board follows within five minutes. People with a post on the board go on writing. The form tells newcomers to send their first post by mail, which they may do anyway. The operator puts it in and answers with a username and a password. The board does not store the address.
 
@@ -241,10 +251,10 @@ No claim to an idea may bind FarCast. So nobody can send a post without agreeing
 ### Reading, removing, limiting
 
 - **Every post is read by the operator before anyone else sees it,** also from people whose earlier posts were fine.
-- **They decide on the Mac,** not on the public site. A small helper beside the site's builder fetches what is waiting and asks for each: show, refuse, later, and whether the writer must wait. At the end it uploads and deletes, through `farcast storage cp` and `rm`, which ask once each. There is **no administrator login on the internet**, and so none to break into.
+- **They decide on the Mac,** not on the public site. A small helper beside the site's builder fetches what is waiting and asks for each: show, refuse, later, and whether the writer must wait. At the end it uploads and deletes, through `farcast storage cp` and `rm`, which ask once each. There is **no administrator login on the internet**, and so none to break into. **As built:** the helper lives beside the program and not beside the builder, in `sdk/go/examples/site/helper`, because the two share the formats of what is in storage. It believes nothing that it has not read back: `farcast` answers a no to its own question with *Aborted.* and no failure.
 - **What is shown is what was read.** The Mac uploads the text the operator saw. Nothing that changes on the server in between can slip through.
 - **Later, in the map.** Once the map can open an app's page (the tile-ingress ADR), the same list belongs there, as buttons.
-- **Taking back.** With the saved password, a writer removes their own post at once, waiting or shown. The text is deleted. Where others could already read it, a line stays: *"Taken back by the writer."* Whoever did not save it writes a mail, and the operator decides.
+- **Taking back.** With the saved password, a writer removes their own post at once, waiting or shown. The text is deleted. Where others could already read it, a line stays: *"Taken back by the writer."* Whoever did not save it writes a mail, and the operator decides. **As built:** the form asks for the day of the post, because a writer has one post a day.
 - **Refused posts are deleted at once,** and posts that wait for 30 days as well. The form says both.
 - **Plain text only.** No pictures, no formatting, and an address in a text is not a link. That takes away most of what spam is for, and most ways to attack a reader. The program also forbids scripts on these pages altogether, which is stricter than the door.
 - **Mail stays** for whoever prefers it. The operator puts such a post in, with the writer's yes and the name they want. The mail address never goes into the file.
@@ -273,7 +283,7 @@ When AllThing runs (ADR 0025, from its step 6.3), the site asks for one task: `c
 board/waiting/known/<post>    sent, not yet read, from somebody who has a post on the board
 board/waiting/new/<post>      sent, not yet read, from somebody new
 board/shown/<title>/<post>    read and let through
-board/gone/<post>             taken back, refused or run out: no text, only the day and the reason
+board/gone/<post>             taken back, refused, removed or run out: no text, only the day and the reason
 board/quiet/<mark>/<day>      this writer may not write before that day
 board/writer/<mark>/<time>    the fingerprint of the password that this mark belongs to, or "blocked"
 board/sorted/<post>           the daily job's note (later)
@@ -289,9 +299,10 @@ agreed/<post>                 what the writer agreed to: no text, no name (§4)
 - To let a post through, the Mac writes `shown` first and deletes `waiting` second. If it stops between the two, nothing is lost, and the next run cleans up.
 - For a writer who must wait, the latest day counts. To end the wait early, the operator deletes the object.
 - Under `board/writer/<mark>/` the latest counts, and the older ones stay. So an old agreement can still be traced to the password of its day, also after that was blocked. A mark never gets a second password today. The layout leaves room for it, in case another way to know a writer is added (§4).
-- After 30 days the program deletes from `gone` whatever was never shown. It forgets a password's fingerprint once neither a post nor an agreement names its mark.
+- After 30 days the program deletes from `gone` whatever was never shown. It forgets a password's fingerprint once neither a post nor an agreement names its mark. **As built,** it deletes five things by itself, at most every six hours and only after somebody looked at the board: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; such a fingerprint, two days after it was made; and a wait that has ended. The two days are there because the board counts the people who began today by their fingerprints.
+- **As built,** a note under `gone` also names the conversation, but only where others could already read the post (the operator, 2026-12-24). That is how one line stays in its place. A note that names none leaves no line.
 - Before it takes a post, the program looks for that writer's post of the day in both parts of `waiting`, in `shown` and in `gone`. Otherwise somebody who was new in the morning and known by noon could write twice.
-- New people have a part of `waiting` of their own, so the helper can throw the whole pile away with one `farcast storage rm -r`. It deletes the agreements that belong to it after that.
+- New people have a part of `waiting` of their own, so the helper can throw the whole pile away with one `farcast storage rm -r`. It deletes the agreements that belong to it after that. **As built** (2026-12-25): not so. That order could leave an agreement in storage for good: after a no to the second command, and for a post that came in after the pile was counted. The helper names each post it counted, with its agreement before it, in one `farcast storage rm` for every 100 posts (§4, *C*).
 - There is no list or counter as an object of its own. Two writers would overwrite each other there.
 
 **Reading.** The program loads everything into memory when it starts, and answers from there. It looks for changes when somebody visits, at most every five minutes. 10,000 posts of 2 KB are about 20 MB, which fits into a standard app. TechnoCore never enlarges a published app (ADR 0026), hence the limit of 10,000.
@@ -327,6 +338,11 @@ farcast storage cp -r --skip-existing one:app/farcast-one/web/agreed       ./agr
 - After each copy the helper deletes from the Mac what is in `gone`. **An old copy could otherwise bring back a post that somebody took back.** For the same reason a restore puts `gone` back first.
 - The copy lies unlocked on the Mac. The texts were public. The fingerprints, the waits and the agreements were not.
 
+**As built,** the copy is one command of the helper, `copy`. It fetches `board` and `agreed` into a folder of the operator's, by default `farcast-board/<instance>` in the home folder, and never into the repository. Three things are otherwise than above:
+- **The same folder is where the operator reads.** So it also holds what waited at the last fetch, with its text, until the next fetch. Those texts were shown to nobody.
+- **Every fetch takes out of the folder what the board has forgotten,** and not only the texts of what is in `gone`. It goes by the program's own rules (above): a wait that has ended, the note of a post that was never shown, and a fingerprint that nothing names. What the writer of a post agreed to stays in the folder only while storage has it, unless others can read the post or could.
+- **A fetch never deletes a post from the folder because storage lacks it.** So the folder still has the board when storage has lost it. Whoever restores a board uploads the folder before the helper runs against the emptied storage.
+
 **Moving to a new FarCast.** Every FarCast has its own keys, so the files are unlocked on the Mac and locked again:
 1. Close the form, and make a last copy.
 2. On the new one: deploy storage, then `farcast run`. **The app must have run once before anything is uploaded.** Its part of storage is made by that run, and files uploaded earlier land where the app cannot see them.
@@ -341,8 +357,8 @@ The passwords that people saved keep working, because the fingerprints move too,
 
 | A month | |
 |---|---|
-| FarCast, the site's app and the visitors' entrance (ADR 0026) | $85.85, the same as without a board |
-| The keyholder, `datasphered`: the program that holds the keys to storage | $0 more. Its $7.40 is in that figure already |
+| FarCast, the site's app and the visitors' entrance (ADR 0026) | $86.25, the same as without a board |
+| The keyholder, `datasphered`: the program that holds the keys to storage | $0 more. Its $7.39 is in that figure already. **In the ADR:** a website that uses no storage needs no keyholder, and then costs $78.86. So on a FarCast that would run without storage, the board is what the $7.39 is paid for |
 | Storage: 10,000 posts of 2 KB | less than 1 cent |
 | Looking for changes, every five minutes all month: 1,000 posts / 10,000 posts | 4 cents / 44 cents |
 | Writing, at the limit of 300 posts a day | about 15 cents |
@@ -366,10 +382,10 @@ The passwords that people saved keep working, because the fingerprints move too,
 
 **One program,** for farcast.one and for every copy. It is written in Go, with the standard library and the SDK, and does three things:
 - it serves the finished pages, as any web server would;
-- it puts the conversations into the site's own frame, which the builder writes as one more file. No script, as on the rest of the site;
+- it puts the conversations into the site's own frame, which the builder writes as one more file. No script, as on the rest of the site. **As built:** the file is `website/frame.html`, and the program does not start without it;
 - it keeps the board.
 
-**Where it lives:** `sdk/go/examples/site`. The SDK's examples are the natural place for a sample. The SDK has no dependencies, and `./check.sh` already covers that module. The repository keeps its rule of one Go module with one exception. `website/` gets two small folders, one for a copy and one for farcast.one (§8), and keeps the words.
+**Where it lives:** `sdk/go/examples/site`. The SDK's examples are the natural place for a sample. The SDK has no dependencies, and `./check.sh` already covers that module. The repository keeps its rule of one Go module with one exception. `website/` gets two small folders, one for a copy and one for farcast.one (§8), and keeps the words. The one for farcast.one is there, `website/one/`. The one for a copy comes with step 3.
 
 ```yaml
 name: farcast-one
@@ -383,11 +399,13 @@ It names no outside service, so the running site can contact none.
 
 | In this order | Needs |
 |---|---|
-| **1. Reading.** The program, the storage layout, the locked states, uploading by hand | Nothing new. Offline, then on a FarCast that is not public |
-| **2. Writing.** The form, the password made by the site and the page that lets the browser save it, one post a day, the waits, the limits, one try and a pile of their own for new people, the switch that closes the form to them, the helper on the Mac | Nothing new offline. In public: ADR 0026 up to its walk, with the kind `form` and the count in the entrance |
-| **3. The copy.** The owner's file, the page *Try it on your own* | §8 |
+| **1. Reading.** The program, the storage layout, the locked states, uploading by hand. *Built offline, 2026-12-24* | Nothing new. Offline, then on a FarCast that is not public |
+| **2. Writing.** The form, the password made by the site and the page that lets the browser save it, one post a day, the waits, the limits, one try and a pile of their own for new people, the switch that closes the form to them, the helper on the Mac. *Built offline, 2026-12-24 to 2026-12-25* | Nothing new offline. In public: ADR 0026 up to its walk, with the kind `form` and the count in the entrance |
+| **3. The copy.** The owner's file, the page *Try it on your own*. *Not begun* | §8 |
 | **Opening day** | 1 and 2, the nine legal answers, two keepers, an app's certificate renewed without a new `run` (or a `run` every two months), and the new sentences (§12) |
 | **4. The daily job** | AllThing's step 6.3, which is not built |
+
+**What of steps 1 and 2 was never run,** by 2026-12-25: anything on a FarCast; the image; the helper against a real `farcast`; the form behind the public door; and a password saved by a real phone, or by any browser but the one in the Claude app. What the two steps set aside is in [the backlog](../backlog.md), from B250 on.
 
 **The smallest board that is good enough to open with:**
 - read the conversations, begin one, or add to one;
@@ -402,7 +420,7 @@ It names no outside service, so the running site can contact none.
 
 **Tests, offline:** all five rows of the table in §5, against a pretended storage; the races (take back while letting through, stop between the two writes, one writer twice on one day through two copies of the program); that a refused or withdrawn post still uses up the day; that a wait holds and ends; that a blocked password can neither write nor take back; that a password has its full length, is drawn from the system's random source, is shown once and is never one that a person chose; that new people cannot take the places kept for known ones; that somebody new has one try, and that after *too many* an address can still send posts from known writers, take back and block; that a pile thrown away leaves neither texts nor agreements; that closing the form to new people leaves it open to the others; that a locked storage never reads as an empty board; that hostile text comes out as text; that no password, name or text reaches the log; that no post is stored without its agreement, and that removing a post leaves the agreement and none of the text; that no page counts, ranks or lists a person's posts.
 
-**The walk** joins ADR 0026's P4, because it needs the same paid FarCast. Lock the storage while reading and while writing. Remove both key-holding copies. Update the app while posting. Save a password on a real iPhone, on a Mac and in two other browsers, come back with it, and look for it on a second device. Check that one form counts as one in every browser, and that opening the form counts nothing. Flood the form from one address while somebody writes from another. Take the copy, and move the board to a second instance. It is billable, so it is asked for first.
+**The walk** joins ADR 0026's P4, because it needs the same paid FarCast. **In the ADR,** there are two walks since, and this is the second: between P4 and P5, on a fresh instance with storage, the form and the board. Lock the storage while reading and while writing. Remove both key-holding copies. Update the app while posting. Save a password on a real iPhone, on a Mac and in two other browsers, come back with it, and look for it on a second device. Check that one form counts as one in every browser, and that opening the form counts nothing. Flood the form from one address while somebody writes from another. Take the copy, and move the board to a second instance. It is billable, so it is asked for first.
 
 ---
 
@@ -455,31 +473,33 @@ The site need not wait for these. Until they are true, the card *Later, on your 
 
 For the session that owns that ADR. The operator agreed on 2026-12-24 that it gets a small kind, `form`, instead of going straight to `app`. Its *Revisit when* says: *"Write the rules for `app`, and meter bucket storage first."* The second half holds for `form` too.
 
+**In the ADR,** decision 15 has answered this list, and is the newer text on the form's rules. The list stays as what was asked. Where the ADR decided otherwise, the item says so.
+
 1. **Name a kind between `pages` and `app`:** `form`, everything `pages` has, and one short form. No cookies, no login, no upload, no WebSocket. Cookies are what makes `app` hard, and a board can do without them.
-2. **`POST` only on paths that the operator names** when opening the route. For farcast.one that is the form's one address, which takes all three: writing, taking back, and blocking a password. Everywhere else `GET` and `HEAD`, as now. An ordinary web form can send nothing but `GET` and `POST`, so no other method is needed.
-3. **One kind of body,** an ordinary web form without files (`application/x-www-form-urlencoded`), 16 KiB at most. The door takes it in whole, within 10 seconds, before it calls the application. It need not understand it.
+2. **`POST` only on paths that the operator names** when opening the route. For farcast.one that is the form's one address, which takes all three: writing, taking back, and blocking a password. **As built,** it is `/board/write`. Everywhere else `GET` and `HEAD`, as now. An ordinary web form can send nothing but `GET` and `POST`, so no other method is needed.
+3. **One kind of body,** an ordinary web form without files (`application/x-www-form-urlencoded`), 16 KiB at most. The door takes it in whole, within 10 seconds, before it calls the application. It need not understand it. **In the ADR:** 64 KiB. In such a form a Cyrillic letter takes 6 bytes and a Chinese character 9, so the board's own 4,000 characters can need 36 KB.
 4. **Only from the site's own pages.** The door refuses a form that another site sent, by the browser's `Origin` header. The site must then not ask browsers for `no-referrer`, because with it they send `Origin: null` even to the site itself (the Fetch standard, read 2026-12-24).
 5. **A limit in the door for all visitors together,** for example one form a second and ten at once. Above it, 429 with a plain page. Forms that got the answer *too many* (no. 6) get a smaller limit of their own, or one address could close the form for everybody.
 6. **A limit for each visitor, counted in the entrance.** *Decided by the operator on 2026-12-24.* The entrance sees the address and not the form, and the door sees the form and not the address. It stays that way:
-   - For every form, before it calls the application, the door asks the entrance to count one for the connection it came on. It names the connection by the entrance's own port number, which it sees already [inf]. The entrance answers *fine* or *too many*, and nothing else.
+   - For every form, before it calls the application, the door asks the entrance to count one for the connection it came on. It names the connection by the entrance's own port number, which it sees already [inf]. The entrance answers *fine* or *too many*, and nothing else. **In the ADR:** or *unknown*.
    - Five a day for each address, a first guess. The day ends at midnight UTC.
-   - The door does not refuse above that. It tells the application by a header, `Farcast-Too-Many` (our proposal, the ADR has none yet), and removes the same header if a visitor sent it. The application decides what it still accepts.
+   - The door does not refuse above that. It tells the application by a header, `Farcast-Too-Many`, and removes the same header if a visitor sent it. The application decides what it still accepts. **In the ADR:** the header says `limit` or `unknown`.
    - **The two talk on a line of their own, the *counting line*. The entrance opens it, not the door.** Its NetworkPolicy lets it reach the doors already. The application's Pod then needs no new way out, and the entrance no new way in.
    - The counting line crosses Google's network, so it is encrypted, and each side accepts only the other's exact certificate, as with the lease in its decision 10. The application shares the Pod's network with the door and could take a port first. How is for that ADR.
    - The entrance reads messages from a Pod that strangers write to. So a message has a fixed size, and the entrance limits how many it takes. A door may ask only about connections that lead to itself.
-   - If the counting line is down, the door treats every form as *too many*.
+   - If the counting line is down, the door treats every form as *too many*. **In the ADR:** and the header then says `unknown`, so that the application can ask the visitor to try again in a minute.
    - The addresses stay in the entrance's memory, as fingerprints under a key that changes every day. Nothing is written down, and a restart begins at zero.
    - Two other ways were refused. With a daily number for each address, the door could tell which visits belong together. With a second hostname for the form, the entrance could count connections, but the name in the TLS greeting would show the cloud and the visitor's network that somebody opened the form.
    - The Standard network tier carries IPv4 only. With IPv6 the entrance would have to count blocks of addresses.
-7. **Close writing alone, quickly.** One command that turns the form off within a minute, restarts nothing and leaves the pages open. It is the last thing to reach for in a flood of posts, after closing the form to new people (§4). The counting line could carry it to the door [inf].
+7. **Close writing alone, quickly.** One command that turns the form off within a minute, restarts nothing and leaves the pages open. It is the last thing to reach for in a flood of posts, after closing the form to new people (§4). The counting line could carry it to the door [inf]. **In the ADR:** `farcast publish form --close`, which takes about two minutes [inf]. While the form is closed, the door answers every form itself, with 403.
 8. **What the publish question says:** strangers can store text in this application, whoever opens it answers for what it shows, and FarCast does not check posts.
 9. **Three signs the application can trust.** `Farcast-Public` stands on every public request, forms included. `Farcast-Too-Many` (no. 6) comes from the door alone. The sign of the private way, once the tile-ingress ADR defines it, is always removed by the door. The hostname that was asked for keeps reaching the application, because a copy of the site checks it (§8).
-10. **A form is never sent twice.** Neither the entrance nor the door may repeat a `POST` when a Pod is being replaced. An answer to a form is never kept (`Cache-Control: no-store` passes), and the redirect after a form (303) works.
+10. **A form is never sent twice.** Neither the entrance nor the door may repeat a `POST` when a Pod is being replaced. An answer to a form is never kept (`Cache-Control: no-store` passes), and the redirect after a form (303) works. **In the ADR:** FarCast never sends a form twice, but the visitor's browser can, and Chrome did so by itself in a test. **As built,** the program expects that: a writer with a mark has one place a day, and the form of somebody new carries a number that the program made and remembers.
 11. **A limit on what an application may store,** in bytes, objects and writes a day. The keyholder refuses above it, and `farcast costs` shows it. Asking the application to limit itself is no guard. This belongs to DataSphere and TechnoCore, and must come before any kind that stores.
-12. **Paths.** Refuse `form` on a hostname that carries paths: another application's page there could read what a visitor types, the password included. Whether a hostname that *once* carried paths must be refused too is for that ADR, since `form` has no cookies. farcast.one stays one app.
+12. **Paths.** Refuse `form` on a hostname that carries paths: another application's page there could read what a visitor types, the password included. Whether a hostname that *once* carried paths must be refused too is for that ADR, since `form` has no cookies. **In the ADR:** it is refused too. farcast.one stays one app.
 13. **The 90-day certificates** (its *What must be true first*, 3). This must include the certificate an application shows to storage, because farcast.one depends on storage from its first day.
 14. **Tests and the walk:** a form while the Pod is replaced; one with too large a body; one sent very slowly; one from another site; a flood that hits the door's limit while others read; a sixth form from one address; a flood from one address while somebody writes from another; a restart of the entrance, which begins the count at zero; the counting line cut; a visitor who sends the header of no. 6 themselves.
-15. **The order of its phases.** P5 is farcast.one, and the site now opens only with the form. So `form` must be built, and be part of the walk (P4), before P5. The ADR has all of this under *Later* today.
+15. **The order of its phases.** P5 is farcast.one, and the site now opens only with the form. So `form` must be built, and be part of the walk (P4), before P5. **In the ADR:** `form` comes between P4 and P5, and after it a second walk with storage, the form and the board.
 
 **What the board does not ask for:** cookies, the visitor's address, uploads, live connections, scripts, or a longer list of headers.
 
@@ -552,6 +572,17 @@ The legal name, the postal address and the contact address are blanks on *About 
 
 **Still to come, all before opening:** the two keepers (no. 7), the nine legal answers (§10), and what is left for the operator in the table of §9.
 
+**Since then.** These came through the session that directs the tracks. The words in quotes are the answer the operator chose.
+
+| Day | Asked | Answered | Where |
+|---|---|---|---|
+| 2026-12-24 | May the SDK tell an application where its own part of storage is? | "Add the call to the SDK". It is `farcast.StoragePrefix()` | §2 |
+| 2026-12-24 | May a note under `gone` name the conversation a post stood in? And is a mark 4 to 16 small letters and digits? | "Yes to both" | §4, §5 |
+| 2026-12-25 | Throwing a pile away can leave what a writer agreed to in storage for good. Is that fixed now? | "Yes, fix it now" | §4, *C*; §5 |
+| 2026-12-25 | Who brings this document up to date with what was built? | "The site program's session" | the note under the title |
+| 2026-12-25 | What do visitors read as the board's name? | "Conversations" | §12 |
+| 2026-12-25 | Where does it stand in the bar at the top of every page? | "A title of its own" | §12 |
+
 ---
 
 ## 12. Sentences on the website that change
@@ -593,7 +624,7 @@ The rule in `website/README.md` is that the site reads as on its opening day, an
 **Beside the pages:**
 - `website/README.md`: *Rules for the pages* says "no forms". From then on: one, on the board.
 - `website/build/main_test.go`: `TestNothingFromElsewhere` refuses `<form`, and stays as it is, because the builder's pages have none. The board's pages come from the program and get the same test there, with one form allowed. `TestLinks` learns the board's address.
-- `website/build/site.go`: the board gets a line, and a place in the bar and in the foot. The foot's *"Made by Sofmon …"* comes from the owner's file.
+- `website/build/site.go`: the board gets a line, and a place in the bar and in the foot. The foot's *"Made by Sofmon …"* comes from the owner's file. *Decided on 2026-12-25: visitors read the board as "Conversations", and it gets a title of its own in the bar.*
 - `website/docs/launch.md`: *When the discussion board opens* should lead here. Its *To write here* names the kind `app`, and the decision is `form`. The nine legal answers, the keepers, the region and the 90-day certificate join the things that must be true.
 - `AGENTS.md` says of farcast.one that it is "an actual FarCast instance". That stays.
 
