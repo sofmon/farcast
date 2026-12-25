@@ -46,6 +46,7 @@ public enum ProgressPhase: Sendable, Equatable, Hashable, CaseIterable {
     case handOff, writerOpen, clusterCreate, clusterWait, registry, health
     case mint, push, deploy, rolloutWait, loadBalancerWait, warmUp
     case clusterReadWait, readOnlyCheck, grant, probeWait
+    case clusterDelete, registryDelete, bucketDelete, localErase
 }
 
 /// Something farcast went on past.
@@ -137,6 +138,10 @@ extension CLIDocuments {
         case "read_only.check": .readOnlyCheck
         case "grant": .grant
         case "probe.wait": .probeWait
+        case "cluster.delete": .clusterDelete
+        case "registry.delete": .registryDelete
+        case "bucket.delete": .bucketDelete
+        case "local.erase": .localErase
         default: nil
         }
     }

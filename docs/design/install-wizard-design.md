@@ -1,6 +1,6 @@
 # The macOS install wizard: design
 
-Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, offline; W5b to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
+Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, and W7, release's plan, 2026-12-24 to 2026-12-25, offline; W5b, W6 and W8 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
 On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
 
@@ -1033,6 +1033,16 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 - Builds: `release --plan` and `--confirm` (§5.11).
 - Tests: plan vectors; `plan_changed`; the retype kept for a terminal.
 - For the operator: a release can be reviewed and confirmed by digest.
+
+*(2026-12-25, W7 built and reviewed, offline. Where it departs from §5.11, and what it leaves to later steps:)*
+- **What the plan says of the bucket is its state, never a count:** `none`, `empty`, `holds_data`, `gone`, or `not_counted` with the reason. A count would change with every write of a running application, and no plan of a live instance could be confirmed. The result has the count.
+- **A reader that may not read the bucket never blocks,** because a cluster that bills must be releasable. The writer counts under `--confirm`, before anything is deleted, whatever the plan said.
+- **Data without `--delete-data` blocks the plan,** with a new kind, `bucket_holds_data`. With the flag, a confirm stops, `plan_changed`, where the plan said that the bucket was empty or gone and the writer finds data in it, or finds it there.
+- **Every release without `--delete-data` counts once more just before the bucket's delete,** the terminal's and `--yes` among them (B16). A bucket that was not there at the first look is looked for once more, with the flag too: an upload under way can have made it meanwhile.
+- **The block is in no plan,** only its SHA-256: pasted before the deletes it would remove the account that deletes the cluster. It is in the result, whose document names the project and who made it.
+- **What a plain release did not check, it checks now:** a record that cannot be saved at `deleting` stops it before the first delete (B51).
+- **Under `--events` it says five phases:** `plan.check`, `cluster.delete`, `registry.delete`, `bucket.delete` and `local.erase`. A record that could not be removed is the warning `files_left`, whose `left` is `record`.
+- **The names in the plan are the record's.** W10 shows the instance's name for the retype, and nothing of the plan needs typing.
 
 **W8, the terminal walk, its free part.**
 - Builds: a short runbook, then a walk from a terminal at no cost: the check, the setup, the paste into an ephemeral Cloud Shell session, the line on stdin, verify-only, the plan, Not now, the abandon's plan and confirm, and the teardown paste. If the block does not run or end complete in the ephemeral session, it is pasted into a plain one, and S4 keeps the plain address (Q2).

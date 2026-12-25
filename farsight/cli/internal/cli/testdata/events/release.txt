@@ -1,0 +1,11 @@
+{"schema":1,"kind":"event","command":"release","phase":"plan.check","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"plan.check","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"cluster.delete","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"cluster.delete","state":"wait","at":"2026-12-24T21:00:00Z","until":"2026-12-24T21:15:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"cluster.delete","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"registry.delete","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"registry.delete","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"bucket.delete","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"bucket.delete","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"local.erase","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"release","phase":"local.erase","state":"end","at":"2026-12-24T21:00:00Z"}

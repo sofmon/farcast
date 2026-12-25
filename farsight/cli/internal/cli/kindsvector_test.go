@@ -39,6 +39,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		"kinds/kinds.json":             true, // TestKindsVector
 		"world/error_not_found.json":   true, // TestWorldErrorVectors
 		"plan/error_plan_changed.json": true, // TestPlanErrorVectors
+		"plan/release_blocked.json":    true, // TestReleaseBlockedPlanVector
 		"coordinates/lines.json":       true, // TestM3b6LineVectors
 		"coordinates/joined.json":      true, // TestStdinAnswerVectors
 	}

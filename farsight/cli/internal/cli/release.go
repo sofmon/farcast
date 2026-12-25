@@ -26,6 +26,8 @@ import (
 type releaseCommand struct {
 	assumeYes  bool
 	deleteData bool
+	// consent is --plan and --confirm <digest> (releaseplan.go).
+	consent consentFlags
 
 	// openProvider opens planck as the instance's writer, after the
 	// retyped name or --yes (ADR 0024 M3b.10): openProviderDefault when
@@ -72,7 +74,7 @@ func (*releaseCommand) Synopsis() string { return "Destroy an instance and clean
 
 func (*releaseCommand) Usage() string {
 	return strings.TrimSpace(`
-Usage: farcast release <instance> [flags]
+Usage: farcast release <instance> [--delete-data] [--plan | --confirm <digest>]
 
 Destroy a FarCast instance: tear down its cloud cluster through Planck and
 remove its local state. Destructive and irreversible.
@@ -91,8 +93,13 @@ reader's count fails, it is read after the retyped name, as the writer, before
 anything is deleted, and the question says it was not counted.
 
 Flags:
-  -y, --yes           Skip the confirmation prompt (required when non-interactive)
+  -y, --yes           Skip the confirmation prompt (without it or --confirm a
+                      run with no terminal is refused)
       --delete-data   Also destroy the instance's stored data
+      --plan          Print what this would destroy and erase, and change nothing
+                      in the cloud
+      --confirm <digest>
+                      Do exactly what the plan with that digest says
 
 release refuses while the instance's storage bucket still holds objects.
 Stored data is the one thing in FarCast that derives from nothing — a cluster
@@ -117,6 +124,22 @@ are erased after the cloud deletes. Once the record is removed, the printed
 block, or the JSON result's teardown, is the only copy. release reads none
 of the block's results: "Teardown not complete" asks for the same block
 again, and a stop at the project number or the IAM API changes nothing.
+
+--plan reads the bucket as the instance's reader, which 'farcast reader grant'
+must have granted it: it says whether the bucket holds data and never how much,
+opens no writer, and asks nothing. Where no reader may read the bucket, or its
+count fails, the plan says that the bucket was not counted, and is not blocked by
+it. It is blocked where the bucket holds data and --delete-data is not given,
+and where this machine's writer keys are missing or have expired. It names the
+teardown block by its SHA-256 alone: pasted before the deletes, the block would
+remove the account that makes them. --confirm <digest> plans again and refuses
+unless the digest is still the one given; it asks for no name. It counts the
+bucket as the writer before anything is deleted, and stops if the instance's
+record changed since the comparison.
+
+Without --delete-data, release counts the bucket once more just before it
+deletes it, and stops there if an object appeared: the cluster and the images
+are gone by then, and the data and the record are kept.
 
 release waits until the cloud reports the cluster gone, up to 15 minutes.
 Interrupting it, or the wait running out, once the cloud has accepted the
@@ -144,13 +167,15 @@ release names the dates and deletes nothing there: those records belong to
 the project, not to the instance. An instance installed before ADR 0019 also
 sent its applications' output to that logging.
 
-With --output json the command prints one JSON result and never prompts.`)
+With --output json the command prints one JSON result, or under --plan the plan,
+and never prompts.`)
 }
 
 func (c *releaseCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.assumeYes, "yes", false, "skip the confirmation prompt")
 	fs.BoolVar(&c.assumeYes, "y", false, "skip the confirmation prompt")
 	fs.BoolVar(&c.deleteData, "delete-data", false, "also destroy the instance's stored data")
+	c.consent.register(fs)
 }
 
 func (c *releaseCommand) ensureDefaults() {
@@ -186,12 +211,20 @@ func (c *releaseCommand) ensureDefaults() {
 // (branch F): release then asks its own question, or takes --yes, and
 // finishes, with no writer, no token, no provider, no storage and no
 // cloud call.
+//
+// --plan and --confirm (the install wizard's design, §5.11) leave this
+// order after the hand-off's check: planned makes the plan, and --confirm
+// goes on with it in destroy, as an answered question does.
 func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
 		return usagef("release requires an instance name")
 	}
 	if len(args) > 1 {
 		return usagef("release takes one instance name; got %d arguments", len(args))
+	}
+	mode, digest, err := c.consent.mode(c.assumeYes)
+	if err != nil {
+		return err
 	}
 	name := args[0]
 	c.ensureDefaults()
@@ -208,7 +241,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		if clause := pendingClause(env.ConfigDir, name); clause != "" && errors.Is(err, config.ErrNoInstanceRecord) {
 			return fmt.Errorf("load instance %q: %w; %s", name, err, clause)
 		}
-		return fmt.Errorf("load instance %q: %w", name, err)
+		return releaseRecordRefused(name, mode, err)
 	}
 	if err := checkRecordIdentity(name, meta); err != nil {
 		return err
@@ -226,6 +259,9 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if err := handOffUnfinished(env.ConfigDir, name, meta); err != nil {
 		return err
 	}
+	if planAnswer(mode) {
+		return c.planned(ctx, env, mode, digest, name, meta)
+	}
 	// release's Google calls are the writer's (ADR 0024 M3b.10): on the
 	// Google-made-key route the installer's key, and on the certificate
 	// route the federated writer, each after the retyped name or --yes. A
@@ -237,7 +273,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// An earlier release deleted the cloud resources and stopped on this
 	// machine (ADR 0024 M3b.13, G2): this run finishes, and opens nothing of
 	// the writer, so neither its key nor the bucket is looked at.
-	finishing := meta.Status == config.InstanceDeleting && meta.CloudDeleted
+	finishing := releaseFinishing(meta)
 	// The writer's key, told by a stat alone (writerKeyHere), in a terminal,
 	// under --yes and with neither alike: on the Google-made-key route
 	// credentials.yaml is stat'ed, not read; on the certificate route the
@@ -295,15 +331,34 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		fprintln(env.Err, "Aborted.")
 		return nil
 	}
-	if finishing {
+	return c.destroy(ctx, env, mode, name, meta, releaseStep{stored: stored, plan: plan, reader: reader, teardown: teardown, finishing: finishing})
+}
+
+// destroy is Run after its consent: the retyped name, --yes, or --confirm's
+// digest (planned). What can still refuse comes first: the writer's count of
+// the bucket, the writer's source, planck's open, and the status write. The
+// deletes follow, then the finish on this machine.
+func (c *releaseCommand) destroy(ctx context.Context, env *Env, mode consentMode, name string, meta *config.InstanceMetadata, step releaseStep) error {
+	var err error
+	stored, plan, reader, teardown := step.stored, step.plan, step.reader, step.teardown
+	if step.finishing {
 		if c.assumeYes {
 			reader = releaseReaderOf(name, meta)
 		}
+		// The run that deleted the cloud resources wiped this machine's
+		// keeper before it marked the record, so the keeper is not one that
+		// still holds the bundle elsewhere.
+		wiped := wipedKeeperHere(env, name, meta.Keepers)
 		return finishLocal(env, name, meta, teardown, releaseResult{
+			installDocument: installDocumentOf(releaseResultKind),
+
 			Name:      name,
 			Provider:  meta.Provider,
+			Project:   meta.Project,
+			Origin:    releaseProjectOrigin(meta),
 			Cluster:   meta.Cluster,
-			Elsewhere: keepersElsewhere(meta.Keepers, nil),
+			Keeper:    wiped.wipedReport(),
+			Elsewhere: keepersElsewhere(meta.Keepers, wiped),
 			CloudLogs: cloudLogsAfterRelease(meta, c.clock()()),
 			Reader:    reader,
 			Teardown:  teardown,
@@ -317,14 +372,11 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// Artifact Registry's (writerSource). A refusal of either, the key's or
 	// the identity store's, comes before the status write, so the record is
 	// as it was, and says what was kept.
-	mode := consentAsk
-	if c.assumeYes {
-		mode = consentYes
-	}
 	consent := writerConsent(mode, true)
 	if stored.afterConsent {
 		// The writer counts the bucket before anything is deleted: under
-		// --yes, or where the reader did not count it before the question.
+		// --yes and --confirm, or where the reader did not count it before
+		// the question.
 		if stored, err = c.gateAsWriter(ctx, env, name, meta, consent); err != nil {
 			return err
 		}
@@ -346,10 +398,25 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// goes with it: only a run whose cloud deletes have all returned marks
 	// the record (ADR 0024 M3b.13), so a failed delete never leaves a
 	// record a rerun finishes without deleting.
+	//
+	// Nothing is deleted on a record that could not be marked: a delete it
+	// says nothing of, interrupted, would leave a cluster that reads as
+	// running, and the finish could not save its own mark either.
+	if step.unchanged != nil {
+		if err := step.unchanged(stored); err != nil {
+			return err
+		}
+	}
+	before := *meta
 	meta.Status = config.InstanceDeleting
 	meta.CloudDeleted = false
 	meta.UpdatedAt = time.Now().UTC()
-	_ = env.ConfigDir.SaveInstanceMetadata(name, meta)
+	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
+		if mode == consentConfirm && errors.Is(err, config.ErrMetadataConflict) {
+			return changedAfterPlan(mode, fmt.Sprintf(msgReleaseRecordChanged, name))
+		}
+		return releaseNothingDeleted(name, &before, errors.New(statusNotSaved(err)))
+	}
 
 	// Destroy the cloud resource BEFORE local state, so a failure never strands
 	// a billable cluster with no record to find it again. DeleteCluster is
@@ -370,11 +437,12 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	if human {
 		stopNotice = waitNotice(dctx, env.Err, meta.Cluster, time.Now(), releaseProgressEvery, clusterDeleteTimeout)
 	}
+	deleted := env.Events.beating(phaseClusterDelete, "", clusterDeleteTimeout)
 	err = p.DeleteCluster(dctx, ref)
 	// Stopped before anything else writes to env.Err: the notice runs on its
 	// own goroutine, and stopNotice returns only once that goroutine has.
 	stopNotice()
-	if err != nil {
+	if err = deleted(err); err != nil {
 		switch {
 		case errors.Is(err, planck.ErrDeleteInProgress):
 			return fmt.Errorf("cluster %q is still being deleted: %w; the cloud continues the delete without this command, "+
@@ -397,8 +465,9 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// this delete follows the same discipline, before local state is removed, so
 	// a failure leaves a record to re-run against. Both deletes are idempotent,
 	// so a re-run converges.
+	unregistered := env.Events.step(phaseRegistryDelete, "")
 	registry, err := deleteRegistry(ctx, p, meta)
-	if err != nil {
+	if err = unregistered(err); err != nil {
 		return fmt.Errorf("cluster destroyed but destroying the image registry %q failed: %w; the instance is kept — re-run 'farcast release %s'",
 			registryRefFor(meta).Name, err, name)
 	}
@@ -406,9 +475,20 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// The bucket goes last of the cloud resources: it is the only one whose
 	// contents cannot be rebuilt, so a failure anywhere earlier leaves the data
 	// intact and the record in place for a re-run.
-	bucket, err := deleteBucket(ctx, env, name, meta, consent, stored)
-	if err != nil {
-		return fmt.Errorf("cluster and registry destroyed but destroying the storage bucket failed: %w; the instance is kept — re-run 'farcast release %s --delete-data'", err, name)
+	emptied := func(err error) error { return err }
+	if recordedBucket(meta) != "" {
+		emptied = env.Events.beating(phaseBucketDelete, "", 0)
+	}
+	bucket, err := deleteBucket(ctx, env, name, meta, consent, stored, !c.deleteData)
+	if err = emptied(err); err != nil {
+		if _, kept := errors.AsType[*bucketKeptError](err); kept {
+			return err
+		}
+		again := name
+		if c.deleteData {
+			again += " --delete-data"
+		}
+		return fmt.Errorf("cluster and registry destroyed but destroying the storage bucket failed: %w; the instance is kept — re-run 'farcast release %s'", err, again)
 	}
 
 	// After every cloud resource, before local state: a failure here leaves
@@ -427,8 +507,12 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	}
 
 	return finishLocal(env, name, meta, teardown, releaseResult{
+		installDocument: installDocumentOf(releaseResultKind),
+
 		Name:        name,
 		Provider:    meta.Provider,
+		Project:     meta.Project,
+		Origin:      releaseProjectOrigin(meta),
 		Cluster:     meta.Cluster,
 		Registry:    registry,
 		Bucket:      bucket,
@@ -462,6 +546,7 @@ func (c *releaseCommand) clock() func() time.Time {
 // remove the record after the write is a warning on stderr, and release
 // succeeds: its result is out.
 func finishLocal(env *Env, name string, meta *config.InstanceMetadata, teardown *releaseTeardown, res releaseResult) error {
+	erased := env.Events.step(phaseLocalErase, "")
 	if err := eraseInstanceKeys(env.ConfigDir, name, meta); err != nil {
 		return releaseLocalFailure(name, teardown, msgReleaseKeysNotErased, msgReleaseKeysNotErased, err)
 	}
@@ -480,9 +565,13 @@ func finishLocal(env *Env, name string, meta *config.InstanceMetadata, teardown 
 		if teardown == nil {
 			text = msgReleaseRecordLeftNoBlock
 		}
-		fprintf(env.Err, text+"\n", name, name, localWords(err))
+		if env.Events != nil {
+			env.Events.warn(warnFilesLeft, warningOf{left: leftRecord})
+		} else {
+			fprintf(env.Err, text+"\n", name, name, localWords(err))
+		}
 	}
-	return nil
+	return erased(nil)
 }
 
 // releaseTeardown is the teardown block of an instance whose record names
@@ -525,6 +614,11 @@ const (
 		"which deletes it and everything in it after about 30 days"
 	msgTeardownRefused = "instance %q's record does not hold its teardown in a shape release can print (%s); release deleted nothing, " +
 		"and cluster %q was not deleted and may still be running and billing: restore that field as farcast wrote it, then re-run 'farcast release %s'"
+	// msgTeardownRefusedFinishing is msgTeardownRefused on a record an
+	// earlier release marked cloud_deleted: the instance, what is wrong, and
+	// the instance again. Its cluster is gone, so none is billing.
+	msgTeardownRefusedFinishing = "instance %q's record does not hold its teardown in a shape release can print (%s); an earlier release deleted its " +
+		"cloud resources, and this one erased nothing: restore that field as farcast wrote it, then re-run 'farcast release %s'"
 
 	msgTeardownProject    = "project is not 6 to 30 of a-z, 0-9 and -, starting with a letter and not ending with -"
 	msgTeardownAccounts   = "identity.reader_account, identity.writer_account or identity.node_account is empty while another of them or identity.pool is named"
@@ -543,6 +637,18 @@ func (t *releaseTeardown) gateLine(name string) string {
 		line += msgTeardownGateProject
 	}
 	return fmt.Sprintf(line, name)
+}
+
+// statusNotSaved is why the record could not be saved at deleting, in fixed
+// words: config's own name a path, and a parser's could quote the record.
+func statusNotSaved(err error) string {
+	if errors.Is(err, config.ErrMetadataConflict) {
+		return "its record changed on this machine while release ran"
+	}
+	if _, ok := config.ParseFault(err); ok {
+		return "its record on this machine no longer parses"
+	}
+	return "its record could not be marked as being released: " + localWords(err)
 }
 
 // releaseTeardownOf is meta's teardown block (ADR 0024 M3b.13), or nil when
@@ -564,15 +670,31 @@ func releaseTeardownOf(name string, meta *config.InstanceMetadata) (*releaseTear
 		return nil, nil
 	}
 	if words := teardownRecordRefused(meta, id, providers); words != "" {
-		return nil, refuse(errCredentialMissing, msgTeardownRefused, name, words, meta.Cluster, name)
+		return nil, teardownRefused(name, meta, words)
 	}
 	inst := setupblock.Instance{Project: meta.Project, Pool: id.Pool,
 		ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount}
 	b, err := setupblock.Release(inst, providers)
 	if err != nil {
-		return nil, refuse(errCredentialMissing, msgTeardownRefused, name, msgTeardownUnrendered, meta.Cluster, name)
+		return nil, teardownRefused(name, meta, msgTeardownUnrendered)
 	}
 	return &releaseTeardown{Block: b.Text, SHA256: b.SHA256, pool: inst.Pool != "", ownProject: meta.ProjectOrigin == config.ProjectFromSetup}, nil
+}
+
+// teardownRefused is the refusal of a record the block cannot be rendered
+// from, words saying why: msgTeardownRefused, or msgTeardownRefusedFinishing
+// where the cloud resources are gone already (releaseFinishing).
+func teardownRefused(name string, meta *config.InstanceMetadata, words string) error {
+	if releaseFinishing(meta) {
+		return refuse(errCredentialMissing, msgTeardownRefusedFinishing, name, words, name)
+	}
+	return refuse(errCredentialMissing, msgTeardownRefused, name, words, meta.Cluster, name)
+}
+
+// releaseFinishing reports whether an earlier release deleted meta's cloud
+// resources and stopped before it finished on this machine (branch F of Run).
+func releaseFinishing(meta *config.InstanceMetadata) bool {
+	return meta.Status == config.InstanceDeleting && meta.CloudDeleted
 }
 
 // teardownProviders is every provider the record names, sorted (C2): each
@@ -699,7 +821,7 @@ const (
 )
 
 // The refusals of a record whose install's hand-off did not finish (ADR
-// 0024 M3b.13, G4), before anything is opened, read or sent, kind internal:
+// 0024 M3b.13, G4), before anything is opened, read or sent, kind install_state:
 // a pending install beside it, and an entry that cannot be read beside a
 // record at provisioning, which only an install's hand-off leaves. Each
 // names install's resume, which finishes the hand-off (ADR 0024 M3b.14):
@@ -750,13 +872,28 @@ func pendingClause(dir config.Dir, name string) string {
 
 // noSuchInstance is release's refusal of a name with no instance directory:
 // "no such instance" alone, and with a pending entry of the name on this
-// machine, its clause (pendingClause). It wraps no sentinel, so its kind is
-// internal, as before ADR 0024 M3b.13.
+// machine, its clause (pendingClause). Its kind is not_found, as every other
+// command's refusal of such a name is.
 func noSuchInstance(dir config.Dir, name string) error {
 	if clause := pendingClause(dir, name); clause != "" {
-		return fmt.Errorf("no such instance %q; %s", name, clause)
+		return withKind(kindNotFound, fmt.Errorf("no such instance %q; %s", name, clause))
 	}
-	return fmt.Errorf("no such instance %q", name)
+	return withKind(kindNotFound, fmt.Errorf("no such instance %q", name))
+}
+
+// releaseRecordRefused is release's refusal of instance name's record that
+// could not be loaded: not_found where there is none, and otherwise
+// record_unreadable. A plan and its --confirm say it in recordError's fixed
+// words, since a parser's own can quote the record's lines, which hold the
+// project's number.
+func releaseRecordRefused(name string, mode consentMode, err error) error {
+	switch {
+	case errors.Is(err, config.ErrNoInstanceRecord):
+		return fmt.Errorf("load instance %q: %w", name, err)
+	case planAnswer(mode):
+		err = recordError(name, err)
+	}
+	return withKind(kindRecordUnreadable, fmt.Errorf("load instance %q: %w", name, err))
 }
 
 // handOffUnfinished refuses a record whose install's hand-off did not
@@ -771,9 +908,9 @@ func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadat
 	case !ok:
 		return nil
 	case readable && kind == config.PendingInstall:
-		return fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name)
+		return withKind(kindInstallState, fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name))
 	case !readable && meta.Status == config.InstanceProvisioning:
-		return fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster, name, name)
+		return withKind(kindInstallState, fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster, name, name))
 	}
 	return nil
 }
@@ -957,8 +1094,8 @@ type releaseStorage struct {
 	afterConsent bool
 	// writer is the writer's session gateAsWriter counted the bucket in,
 	// which deleteBucket deletes it through, so the writer's storage is
-	// opened once; gone is set when gateAsWriter found the bucket already
-	// gone, and there is nothing to delete.
+	// opened once; gone is set when the gate, the reader's or the writer's,
+	// found no bucket, which deleteBucket then looks for once more.
 	writer *storage.Session
 	gone   bool
 }
@@ -1041,7 +1178,7 @@ func (c *releaseCommand) gateOnStoredData(ctx context.Context, env *Env, name st
 		// here would let a free, absent bucket permanently block the teardown of
 		// the billable cluster beside it.
 		fprintf(env.Err, "Note: the recorded storage bucket %s no longer exists; nothing to delete.\n", meta.Storage.Bucket)
-		return releaseStorage{}, nil
+		return releaseStorage{gone: true}, nil
 	case err != nil:
 		fprintf(env.Err, msgReleaseReaderFailed+"\n", name, meta.Storage.Bucket, output.ErrorText(err.Error()))
 		return releaseStorage{uncounted: msgReleaseReaderCountFailed, afterConsent: true}, nil
@@ -1111,41 +1248,99 @@ func (c *releaseCommand) gateAsWriter(ctx context.Context, env *Env, name string
 // refuseStoredData is the gate's refusal of a bucket that holds objects,
 // without --delete-data: a usage error naming the count, the bytes and the
 // bucket, and how to copy the data out. A bucket with none, or --delete-data,
-// passes.
+// passes. Under --confirm the command line is the plan's own, so it is not a
+// usage error, and carries the kind the plan's block has, bucket_holds_data.
 func (c *releaseCommand) refuseStoredData(name string, meta *config.InstanceMetadata, usage datasphere.Usage) error {
 	if usage.Objects == 0 || c.deleteData {
 		return nil
 	}
-	return usagef("%q still holds %d object(s) (%s) in storage bucket %s.\n"+
+	err := usagef("%q still holds %d object(s) (%s) in storage bucket %s.\n"+
 		"Stored data derives from nothing and soft delete is disabled on this bucket, so deleting it is immediate and final.\n"+
 		"Copy it out first with 'farcast storage cp -r %s: <dir>', or pass --delete-data to destroy it with the instance.",
 		name, usage.Objects, humanBytes(usage.StoredBytes), meta.Storage.Bucket, name)
+	if c.consent.confirmGiven {
+		return withKind(kindBucketHoldsData, errors.New(err.Error()))
+	}
+	return err
 }
 
 // deleteBucket destroys the instance's storage bucket. An instance that never
-// had one, or whose bucket the writer's gate found gone, has nothing to
-// delete. The delete is the writer's (ADR 0024 M3b.10), through the session
+// had one has nothing to delete. One the gate found gone is looked
+// for once more: a 'storage cp' under way then can have made it while the
+// cluster was deleted, and release is about to erase the only keys to what it
+// holds, so such a bucket is deleted only if it is empty, under --delete-data
+// too. The delete is the writer's (ADR 0024 M3b.10), through the session
 // the writer's gate counted the bucket in (ADR 0024 M3b.11), or else opened
 // with the release's consent for Cloud Storage's scopes
-// (openStorageWriter), with no keyring.
-func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent, stored releaseStorage) (string, error) {
-	if meta.Storage == nil || meta.Storage.Bucket == "" || stored.gone {
+// (openStorageWriter), with no keyring. mustBeEmpty is a release that was not
+// given --delete-data, whose bucket is counted once more just before its
+// delete (stillEmpty).
+func deleteBucket(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, consent roleConsent, stored releaseStorage, mustBeEmpty bool) (string, error) {
+	if meta.Storage == nil || meta.Storage.Bucket == "" {
 		return "", nil
 	}
 	session := stored.writer
-	if session != nil {
-		return deleteBucketIn(ctx, env, name, session)
+	if session == nil {
+		var err error
+		session, err = openStorageWriter(ctx, env, meta, consent, storage.Options{WithoutKeyring: true})
+		if errors.Is(err, datasphere.ErrBucketNotFound) {
+			// Already gone. Teardown is idempotent by design, and a release must
+			// always be safe to repeat.
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
 	}
-	session, err := openStorageWriter(ctx, env, meta, consent, storage.Options{WithoutKeyring: true})
-	if errors.Is(err, datasphere.ErrBucketNotFound) {
-		// Already gone. Teardown is idempotent by design, and a release must
-		// always be safe to repeat.
-		return "", nil
-	}
-	if err != nil {
-		return "", err
+	if mustBeEmpty || stored.gone {
+		if err := stillEmpty(ctx, name, session); err != nil {
+			return "", err
+		}
 	}
 	return deleteBucketIn(ctx, env, name, session)
+}
+
+// bucketKeptError is a release that stopped before its bucket's delete, the
+// cluster and the registry gone (stillEmpty). Its words say so themselves,
+// and the usual hint, to run it again with --delete-data, would destroy what
+// it kept.
+type bucketKeptError struct{ err error }
+
+func (e *bucketKeptError) Error() string { return e.err.Error() }
+func (e *bucketKeptError) Unwrap() error { return e.err }
+
+// The refusals of a bucket counted once more just before its delete. The
+// deletes before it take minutes, in which another device can still write,
+// and an object it wrote has no other copy.
+//
+// msgReleaseBucketFilled is a bucket that held nothing at the first count, or
+// was not there, and holds objects now: the instance, the bucket, the count, the bytes, and the
+// instance twice more. msgReleaseNotRecounted is a count that failed: the
+// instance, the failure and the instance again.
+const (
+	msgReleaseBucketFilled = "release of %q deleted its cluster and its image registry, and stopped before its storage bucket: " +
+		"%s held nothing when release first looked, and now holds %d object(s) (%s). The bucket and the instance's record are kept.\n" +
+		"Stored data derives from nothing and soft delete is disabled on this bucket, so deleting it is immediate and final.\n" +
+		"Copy it out first with 'farcast storage cp -r %s: <dir>', and then run 'farcast release %s --delete-data' to destroy it with the instance."
+	msgReleaseNotRecounted = "release of %q deleted its cluster and its image registry, and stopped before its storage bucket, " +
+		"which could not be counted once more before its delete (%w). The bucket and the instance's record are kept: run 'farcast release %s' again"
+)
+
+// stillEmpty is the count of session's bucket just before its delete, for a
+// release that was not given --delete-data: nil when it holds nothing. A
+// bucket it could not count is not one it found empty.
+func stillEmpty(ctx context.Context, name string, session *storage.Session) error {
+	usage, err := datasphere.BucketUsage(ctx, session.Provider, session.Bucket)
+	switch {
+	case errors.Is(err, datasphere.ErrBucketNotFound):
+		return nil // its delete finds nothing, which is success
+	case err != nil:
+		return &bucketKeptError{fmt.Errorf(msgReleaseNotRecounted, name, err, name)}
+	case usage.Objects > 0:
+		return &bucketKeptError{withKind(kindBucketHoldsData,
+			fmt.Errorf(msgReleaseBucketFilled, name, session.Bucket, usage.Objects, humanBytes(usage.StoredBytes), name, name))}
+	}
+	return nil
 }
 
 // deleteBucketIn deletes session's bucket, warning of a retention the cloud
@@ -1218,7 +1413,7 @@ func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, 
 		return true, nil
 	}
 	if !interactive {
-		return false, usagef("refusing to destroy %q without confirmation; pass --yes", meta.Name)
+		return false, usagef(msgReleaseYes, meta.Name)
 	}
 	if finishing {
 		prints := ""
@@ -1274,9 +1469,28 @@ func printReleaseSummary(w io.Writer, meta *config.InstanceMetadata) {
 	fprintln(w, "This deletes the cloud cluster and the instance's images, and cannot be undone.")
 }
 
+// releaseResultKind is the kind of release's JSON result, which begins as
+// install's documents do (installDocument), so the FarSight app reads it by
+// the same rule.
+const releaseResultKind = "release_result"
+
+// releaseProjectOrigin is where the instance's project came from, in the
+// setup document's words. The project outlives the instance either way.
+func releaseProjectOrigin(meta *config.InstanceMetadata) string {
+	if meta.ProjectOrigin == config.ProjectFromSetup {
+		return projectFromSetup
+	}
+	return projectGiven
+}
+
 type releaseResult struct {
+	installDocument
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
+	// Project stays, with what the provider logged in it, and Origin says who
+	// made it: projectGiven, or projectFromSetup for the instance's own setup.
+	Project  string `json:"project"`
+	Origin   string `json:"project_origin"`
 	Cluster  string `json:"cluster"`
 	Registry string `json:"registry,omitempty"`
 	Bucket   string `json:"bucket,omitempty"`
@@ -1480,6 +1694,41 @@ func planKeeper(env *Env, name string, meta *config.InstanceMetadata) *keeperPla
 	return plan
 }
 
+// wipedKeeperHere is this machine's keeper for instance name where an earlier
+// release already wiped it, for a finish's result: without it that machine
+// would be named among the devices that still hold the bundle. The instance's
+// CA proves it, as it does in planKeeper. After a finish that stopped with
+// the CA already removed, what is left is the keeper's own record, which
+// must name the instance and a device the instance's record holds. nil where
+// no keeper is here, or it was not wiped, or it is another instance's.
+func wipedKeeperHere(env *Env, name string, keepers []config.Keeper) *keeperPlan {
+	dir := env.ConfigDir.KeeperDir(name)
+	store, err := keeper.OpenStore(dir)
+	if err != nil {
+		return nil
+	}
+	cfg, err := store.Config()
+	if err != nil || cfg.WipedAt.IsZero() || cfg.Instance != name {
+		return nil
+	}
+	if mine, err := env.ConfigDir.LoadInstanceCACert(name); err == nil {
+		if theirs, err := store.CACert(); err != nil || !bytes.Equal(mine, theirs) {
+			return nil
+		}
+	} else if !slices.ContainsFunc(keepers, func(k config.Keeper) bool { return k.Device == cfg.Device }) {
+		return nil
+	}
+	return &keeperPlan{report: releaseKeeper{Dir: dir, Action: "wiped", Ledger: store.LedgerPath()}, store: store, device: cfg.Device}
+}
+
+// wipedReport is what a finish reports of p, wipedKeeperHere's.
+func (p *keeperPlan) wipedReport() *releaseKeeper {
+	if p == nil {
+		return nil
+	}
+	return &p.report
+}
+
 func keyringHeld(env *Env, name string) bool {
 	held, err := env.ConfigDir.InstanceKeyringExists(name)
 	return err == nil && held
@@ -1508,15 +1757,23 @@ func (p *keeperPlan) execute(env *Env) *releaseKeeper {
 // so it still holds a bundle.
 func keepersElsewhere(keepers []config.Keeper, plan *keeperPlan) []string {
 	var out []string
-	for _, k := range keepers {
-		if plan != nil && plan.store != nil && k.Device == plan.device {
-			continue
-		}
+	for _, k := range keepersNotHere(keepers, plan) {
 		name := k.Device
 		if k.Revoked {
 			name += " (revoked)"
 		}
 		out = append(out, name)
+	}
+	return out
+}
+
+// keepersNotHere is keepers without this machine's, where plan wipes it.
+func keepersNotHere(keepers []config.Keeper, plan *keeperPlan) []config.Keeper {
+	var out []config.Keeper
+	for _, k := range keepers {
+		if plan == nil || plan.store == nil || k.Device != plan.device {
+			out = append(out, k)
+		}
 	}
 	return out
 }

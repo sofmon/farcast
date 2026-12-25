@@ -322,12 +322,14 @@ func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest 
 	return nil
 }
 
-// What an abandon that printed its block left on this machine, as its
-// warning's left says it: the keys, whole or in part, and the entry they
-// were kept for (B213), or the entry alone, its keys erased.
+// What a command that printed its block left on this machine, as its
+// warning's left says it: of an abandon, the keys, whole or in part, and the
+// entry they were kept for (B213), or the entry alone, its keys erased; of a
+// release, the instance's record, everything else erased.
 const (
 	leftKeysAndEntry = "keys_and_entry"
 	leftEntry        = "entry"
+	leftRecord       = "record"
 )
 
 // sayAbandonLeft warns that err kept left on this machine: in words, or

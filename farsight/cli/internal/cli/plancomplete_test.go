@@ -169,7 +169,8 @@ func behaviourFlags(c Command) []string {
 // run's deploy plans, which --confirm with a fetch plan's digest prints
 // (A28-11). It fails the test unless every writeCommands command, and every
 // command with a plan that farcast's router reaches but clusterlessPlans'
-// (clusterlessCommands), has a planCommands row; unless every planCommands row is a writeCommands command's; and
+// (clusterlessCommands), has a planCommands row; unless every planCommands
+// row is a writeCommands command's or a plannedNonWriters one's; and
 // unless a command whose plans have a fetch stage has rows of its deploy
 // stage too. A command left out of planCommands, or run's deploy plans left
 // out, fails every test that runs over this.
@@ -202,7 +203,7 @@ func everyPlanShape(t *testing.T) []planCommand {
 		}
 	}
 	for name, stages := range shapes {
-		if !writes[name] {
+		if !writes[name] && !slices.Contains(plannedNonWriters, name) {
 			t.Errorf("planCommands has plans of %s, which is no writeCommands command", name)
 		}
 		if stages["fetch"] > 0 && stages["deploy"] == 0 {

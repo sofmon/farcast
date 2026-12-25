@@ -135,6 +135,7 @@ public enum CLIDocuments {
         case "install_pending": .installPending
         case "install_state": .installState
         case "pending_unrecorded": .pendingUnrecorded
+        case "bucket_holds_data": .bucketHoldsData
         case "timeout": .timeout
         case "internal": .internal
         default: .unknown

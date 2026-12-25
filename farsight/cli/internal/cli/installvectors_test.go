@@ -39,6 +39,7 @@ var installVectorFiles = []string{
 	"abandon", "abandon_never_shown", "abandon_ids_gone", "abandon_google_made_key", "abandon_raced", // TestInstallAbandonVectors
 	"error_line_refused", "error_setup_mismatch", "error_name_taken", // TestInstallErrorVectors
 	"error_install_pending", "error_install_state", "error_pending_unrecorded",
+	"release_result", "release_result_no_teardown", "release_result_finish", "error_bucket_holds_data", // releasevectors_test.go
 }
 
 // The vectors' two role IDs, and an anchor for each made once by devicekey's
@@ -559,7 +560,8 @@ func m3b14cPasteAt(fed *kubetest.Federation, e m3b14cEntry, number string) {
 // that wrote it, in that order, and an error envelope is not one of them:
 // what a reader tells them apart by.
 func TestInstallVectorsBeginAlike(t *testing.T) {
-	kinds := map[string]string{"check": installCheckKind, "setup": installSetupKind, "verified": installVerifiedKind, "result": installResultKind, "abandon": installAbandonKind}
+	kinds := map[string]string{"check": installCheckKind, "setup": installSetupKind, "verified": installVerifiedKind, "result": installResultKind, "abandon": installAbandonKind,
+		"release": releaseResultKind}
 	for _, name := range installVectorFiles {
 		raw, err := os.ReadFile(filepath.Join("testdata", "install", name+".json"))
 		if err != nil {

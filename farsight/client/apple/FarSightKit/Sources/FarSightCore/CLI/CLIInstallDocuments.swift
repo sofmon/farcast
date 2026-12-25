@@ -363,7 +363,7 @@ extension CLIDocuments {
         case .timeout: .timeout
         case .recordUnreadable, .notFound, .notConnected, .tunnelUnreachable, .kernelAbsent, .notCheckpointed,
              .versionSkew, .credentialExpired, .unsafeEnvironment, .endpointRefused, .clusterRejected,
-             .documentUnreadable, .rolloutStalled, .internal, .unknown: .internal
+             .documentUnreadable, .rolloutStalled, .bucketHoldsData, .internal, .unknown: .internal
         }
     }
 }

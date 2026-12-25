@@ -62,6 +62,9 @@ type m3b13bRig struct {
 	// hang makes DeleteCluster wait for its context, as a delete the
 	// cloud never confirms.
 	hang bool
+	// deleting, when set, is called as the cluster's delete begins: after
+	// the status write, before the cloud_deleted mark.
+	deleting func()
 	// eraseMarked is, for each Erase, whether the record then loaded at
 	// deleting with cloud_deleted.
 	eraseMarked []bool
@@ -180,20 +183,24 @@ func (r *m3b13bRig) opener() providerOpener {
 		}
 		r.journal.record("planck")
 		r.mu.Lock()
-		hang := r.hang
+		hang, deleting := r.hang, r.deleting
 		r.mu.Unlock()
-		return m3b13bProvider{journalingProvider{r.fp, r.journal}, hang}, nil
+		return m3b13bProvider{journalingProvider{r.fp, r.journal}, hang, deleting}, nil
 	}
 }
 
 // m3b13bProvider is the journaled fake, whose DeleteCluster, with hang,
-// waits for its context.
+// waits for its context, and which calls deleting, when set, first.
 type m3b13bProvider struct {
 	journalingProvider
-	hang bool
+	hang     bool
+	deleting func()
 }
 
 func (p m3b13bProvider) DeleteCluster(ctx context.Context, ref planck.ClusterRef) error {
+	if p.deleting != nil {
+		p.deleting()
+	}
 	if p.hang {
 		p.journal.record("cluster")
 		<-ctx.Done()

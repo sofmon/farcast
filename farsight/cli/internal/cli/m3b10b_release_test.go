@@ -943,7 +943,7 @@ func m3b10bRouted(t *testing.T, dir config.Dir, in *m3b10cAnswers, args ...strin
 // the release goes through, planck opened once and the cluster deleted
 // once.
 func TestM3b10bReleaseShowsTheGatesDisclosuresBeforeTheRetype(t *testing.T) {
-	const refusal = "farcast release: refusing to destroy \"prod\" without confirmation; pass --yes\n" +
+	const refusal = "farcast release: refusing to destroy \"prod\" without confirmation; pass --yes, or --plan and then --confirm <digest>\n" +
 		"Run 'farcast help release' for usage.\n"
 	for _, row := range []struct {
 		name       string
@@ -1224,7 +1224,7 @@ func TestM3b10bReleaseChecksItsStepsBeforeTheRetypeInEveryMode(t *testing.T) {
 				return m3b10cUsage("release takes one instance name; got 2 arguments")
 			}},
 		{"an instance with no record", []string{"nope"}, prodRig(false), nil, nil,
-			func(*testing.T, rig) m3b10cOutcome { return m3b10cRefusal(`no such instance "nope"`, kindInternal, 1) }},
+			func(*testing.T, rig) m3b10cOutcome { return m3b10cRefusal(`no such instance "nope"`, kindNotFound, 1) }},
 		{"a record naming staging and no identity route", []string{"prod"}, prodRig(false),
 			func(t *testing.T, r rig) { m3b10cMisnamedNoIdentity(t, r.dir, "prod") }, nil,
 			func(*testing.T, rig) m3b10cOutcome {
@@ -1433,7 +1433,7 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 		"         Look for a bucket named farcast-prod-* in the cloud console.\n"
 	const note = "Note: the recorded storage bucket farcast-prod-0badc0de no longer exists; nothing to delete.\n"
 	const prompt = "Retype the instance name \"prod\" to confirm destruction: "
-	const refusedHere = `refusing to destroy "prod" without confirmation; pass --yes`
+	const refusedHere = `refusing to destroy "prod" without confirmation; pass --yes, or --plan and then --confirm <digest>`
 	cert := "the certificate route"
 	var ds *fakeStorage
 	bucket := func(t *testing.T, dir config.Dir) {
@@ -1483,7 +1483,7 @@ func TestM3b10bReleaseChecksItsStepsInEveryFlagAndRecord(t *testing.T) {
 	rows := []row{
 		{name: "no operand", want: same(m3b10cUsage("release requires an instance name")), in: is("--delete-data")},
 		{name: "two operands", args: []string{"prod", "prod"}, want: same(m3b10cUsage("release takes one instance name; got 2 arguments")), in: is("--delete-data")},
-		{name: "an instance with no record", args: []string{"nope"}, want: same(m3b10cRefusal(`no such instance "nope"`, kindInternal, 1)), in: is("--delete-data")},
+		{name: "an instance with no record", args: []string{"nope"}, want: same(m3b10cRefusal(`no such instance "nope"`, kindNotFound, 1)), in: is("--delete-data")},
 		{name: "a record naming staging and no identity route", args: []string{"prod"},
 			prepare: func(t *testing.T, dir config.Dir) { m3b10cMisnamedNoIdentity(t, dir, "prod") },
 			want:    same(m3b10cRefusal(fmt.Sprintf(msgNoIdentityRoute, "prod"), kindCredentialMissing, 1)), in: not(cert)},

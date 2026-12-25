@@ -281,7 +281,7 @@ func TestM3b11ReleaseReadsAsTheWriterAfterTheRetype(t *testing.T) {
 			setInteractive(t, false)
 			r := newM3b11aReleaseRig(t, writer, "")
 			err := r.release(t)
-			want := `refusing to destroy "prod" without confirmation; pass --yes`
+			want := `refusing to destroy "prod" without confirmation; pass --yes, or --plan and then --confirm <digest>`
 			if _, usage := errors.AsType[*usageError](err); !usage || err.Error() != want {
 				t.Errorf("release = %s; want %q", m3b9dSaid(err), want)
 			}
@@ -301,9 +301,9 @@ func TestM3b11ReleaseReadsAsTheWriterAfterTheRetype(t *testing.T) {
 			if strings.Contains(r.atRead, note) || !strings.Contains(r.err.String(), note) {
 				t.Errorf("release did not note the bucket gone after the retype:\n%s", printable(r.err.String()))
 			}
-			// The writer's count found it gone: nothing more of storage is
-			// opened to delete it.
-			want := []string{"storage writer after the answer", m3b11aPlanck(devicekey.ConsentAnswered, "after"), "cluster", "registry"}
+			// The writer's count found it gone, and it is looked for once more
+			// where its delete would be: one made meanwhile is not left behind.
+			want := []string{"storage writer after the answer", m3b11aPlanck(devicekey.ConsentAnswered, "after"), "cluster", "registry", "storage writer after the answer"}
 			if got := r.steps(); !slices.Equal(got, want) {
 				t.Errorf("release made %q; want %q", got, want)
 			}

@@ -798,7 +798,7 @@ func TestReleaseWithNoReaderAndNoTerminalReadsNothing(t *testing.T) {
 	tokens := recordStorageTokens(t)
 	before := treeOf(t, dir.Path())
 	err := (&releaseCommand{}).Run(context.Background(), env, []string{"prod"})
-	const want = `refusing to destroy "prod" without confirmation; pass --yes`
+	const want = `refusing to destroy "prod" without confirmation; pass --yes, or --plan and then --confirm <digest>`
 	if _, ok := errors.AsType[*usageError](err); !ok || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

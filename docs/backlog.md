@@ -26,11 +26,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** The behaviour is right; the gap predates M3b.10.
 - **Fix.** A row in the cli's secret write tests: `--force` over an existing secret asserts the whole first line and, under `-o json --yes`, `"replaced":true`; a control row on a new name asserts "✓ stored" and `"replaced":false`.
 
-### B2. `release`'s JSON result: three fields are untested
-- **What.** Under `-o json`, which needs `--yes`, no test checks `keeper` (this machine's wipe), `keepers_elsewhere` (devices that still hold the instance's bundle) or `registry`.
-- **Why it waited.** The behaviour is right; the fields predate M3b.10.
-- **Fix.** An `-o json --yes` row on a release with keepers on two other devices and a recorded registry that decodes all three and compares them exactly.
-
 ### B3. Other JSON result fields are untested
 - **What.** `secret rm`'s `status`, `storage cp -r --skip-existing`'s `skipped` and `secret set`'s `trimmed_newline`. Each can be dropped from the JSON with no test failing.
 - **Why it waited.** The behaviour is right; the fields predate M3b.10.
@@ -98,11 +93,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** It predates M3b.10, and import's own comment names the hazard. After M3b.10's change it needs a contrived state: an intent record for a bucket that another machine filled.
 - **Fix.** Refuse, or warn and name the keyring to discard, when the two keyrings share no name key and the one here has no scopes, as the scope merge already does; rows for both merge orders.
 
-### B16. `release` can drain objects written after its gate counted the bucket
-- **What.** Without `--delete-data`, release counts the bucket before its question and stops if it holds objects. It does not count again before deleting the bucket, which empties it first. Objects that applications write while the operator answers or while the cluster is being deleted are destroyed.
-- **Why it waited.** It predates M3b.10, which changed only which credential the gate and the delete use. The window is narrow: the bucket must be empty at the gate and written to during a teardown the operator has just confirmed.
-- **Fix.** Without `--delete-data`, count the bucket again as the writer just before deleting it; if it holds objects, stop with the gate's words, keep the record and say what is already gone. A row whose fake bucket gains an object between the gate and the delete.
-
 ### B17. A second `storage deploy` after a failed first one does not create the bucket
 - **What.** `storage deploy` decides whether to create storage by whether the record names a bucket. After a first deploy whose bucket creation failed, the record names the bucket as an intent, so a second deploy creates nothing; the next storage write does. Reported by fix round 10's builder and not yet checked by a reviewer.
 - **Why it waited.** It predates M3b.10 and loses nothing.
@@ -161,8 +151,8 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 
 ### B29. `reader grant` grants on the record's repository field without checking it is the instance's
 - **What.** `reader grant`'s plan, its question and the record name the registry by its prefix, but the grant and the probe go to the repository the record's repository and location fields name, and nothing checks that the two agree or that the repository belongs to the instance. A hand-edited record whose repository field names another instance's repository in the same project would grant this instance's reader read access to that repository. `release` deletes the repository by the same field, and its ownership check takes the instance from that same name, so it would not catch such an edit either.
-- **Why it waited.** It needs a hand edit of the operator's own config directory, which already holds the instance's keys. An untouched record always writes the prefix and the repository together. `release`'s use of the field predates M3b.11.
-- **Fix.** Check that the repository field names the instance's own repository (derived from the instance's name) before granting, probing or deleting, and refuse otherwise; bind the repository itself into `reader grant`'s plan. Rows for a record whose fields disagree.
+- **Why it waited.** It needs a hand edit of the operator's own config directory, which already holds the instance's keys. An untouched record always writes the prefix and the repository together. `release`'s use of the field predates M3b.11. *(2026-12-25: `release`'s plan, the install wizard's W7, names the repository by the prefix too, so it would show another one than `--confirm` deletes on such a record.)*
+- **Fix.** Check that the repository field names the instance's own repository (derived from the instance's name) before granting, probing or deleting, and refuse otherwise; bind the repository itself into `reader grant`'s plan and `release`'s. Rows for a record whose fields disagree.
 
 ### B30. `reader grant` cannot succeed while the record names a bucket not yet created
 - **What.** A first storage write records the bucket's name before it creates the bucket. If that creation fails, the record names a bucket that does not exist. `reader grant` then fails on that bucket every time with "run 'farcast reader grant X' again", and the pure reads keep sending the operator to `reader grant`, until a storage write creates the bucket.
@@ -278,27 +268,12 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** Wording: the alert is right that the release did not finish, and a rerun of `release` finishes it. The title is held by a world vector and shown by the Swift client, which this step does not touch.
 - **Fix.** A second title for a marked record (its cloud resources are deleted, and `farcast release <name>` finishes on this machine and prints its teardown block), with a world vector and the Swift client's copy.
 
-### B50. `release` kinds a missing or unreadable record `internal`
-- **What.** `release` of a name with no instance directory says "no such instance", since M3b.13 with a pending entry's clause, and of a record that does not parse "load instance …"; neither wraps a kind, so both are `internal`. `world` and the read commands say the same of a missing record as `not_found`, and of an unreadable one as `record_unreadable` (`cli/world.go`, `loadRecord`). Only a missing `metadata.yaml` in an instance's directory is `not_found` in `release`.
+### B50. Four commands kind a missing or unreadable record `internal`
+- **What.** `connect`, `redeploy`, `git-credential` and `storage` say of a name with no instance directory "no such instance", since M3b.13 with a pending entry's clause, and of a record that does not parse "load instance …"; neither wraps a kind, so both are `internal`. `world`, the read commands and, since the install wizard's W7 (2026-12-24), `release` say the same of a missing record as `not_found`, and of an unreadable one as `record_unreadable` (`cli/world.go`, `loadRecord`).
 - **Why it waited.** It predates M3b.13 and lies outside it; the words are right, and the exit code is the same.
-- **Fix.** Kind them as `loadRecord` does, in `release` and in the other commands that say "no such instance" (`connect`, `redeploy`, `git-credential`, `storage`), with rows through the router under `-o json`.
-
-### B51. `release`'s status write drops its error
-- **What.** Before its first cloud delete, `release` saves the record at `deleting` and ignores the save's error (`cli/release.go`, `_ = env.ConfigDir.SaveInstanceMetadata`). A record that could not be written stays at its earlier status while its cluster is deleted, so `world` does not show the release as unfinished if it then stops. The `cloud_deleted` mark M3b.13 saves after the cloud deletes is checked; this save is not.
-- **Why it waited.** It predates M3b.13. A failed save there loses nothing: the deletes go on, and a rerun of `release` converges.
-- **Fix.** Refuse before the first delete when the save fails, in `msgReleaseNothingDeleted`'s words, with a row that makes the instance's directory read-only before the run.
-
-### B52. A marked record `release` cannot print a block from is told its cluster was not deleted
-- **What.** On a record an earlier release marked `cloud_deleted`, `release` still renders the teardown block before its question. If a hand edit since made the record one the block cannot be rendered from, the refusal (`msgTeardownRefused`) says the cluster "was not deleted and may still be running and billing", though the earlier run deleted it.
-- **Why it waited.** Wording, reached only by a hand edit of a marked record; the refusal itself is right, since the record holds the only copy of the IDs the block deletes.
-- **Fix.** A form of the text for a marked record that says an earlier run deleted the cloud resources, with a row on a marked record whose project is out of shape.
+- **Fix.** Kind them as `loadRecord` does, with rows through the router under `-o json`.
 
 ## From ADR 0024's M3b.13 (review round 1, 2026-12-18)
-
-### B53. `release`'s finish names this machine's wiped keeper as still holding the bundle
-- **What.** A finish, a rerun on a record an earlier release marked `cloud_deleted`, lists every device in the record's keepers under "elsewhere", this machine's own included, though the earlier run wiped its bundle (`keepersElsewhere(meta.Keepers, nil)`, `cli/release.go`). That run's keeper line ("wiped", "NOT wiped", "kept") is never printed, because its result was not written.
-- **Why it waited.** Wording in a rare result, reached only by a failure on this machine after the keeper's wipe. Following it loses nothing: `keeper uninstall` wipes again, idempotently, and keeps the ledger.
-- **Fix.** In the finish, read this machine's keeper store locally (`keeper.OpenStore`, then `Config`: no key, no cloud call), leave its device out of "elsewhere" when `WipedAt` is set, and report the wipe as the full path does; a row with this machine as a keeper and a local failure after the wipe, in human and JSON.
 
 ### B54. `RemoveInstanceState` can follow an instance directory swapped for a link during its run
 - **What.** `config`'s `RemoveInstanceState` checks `instances/` and `instances/<name>/` by `Lstat`, then lists and removes by path (`os.ReadDir`, `os.RemoveAll`), resolving the name again. A symbolic link put in place of the instance's directory between the two is followed, and everything in its target but a file named `metadata.yaml` is removed. `RemoveInstance` does not follow such a swap. The doc's "neither is followed" holds only when nothing races it.
@@ -1150,3 +1125,10 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** (1) stdout can point at a text that stood on stderr and that `--events` drops: the error of a failed `build` or of a `run` whose manifest read failed says that the log's end "is printed above", and `storage deploy` without `--grant-bucket` answers `bucket_grant` "printed" while the commands, with the ServiceAccount's uid, were printed nowhere; one warning `other` is all that is said. (2) gRPC's own logger writes to the real stderr, past farcast's lines: its errors by default, and addresses where whoever starts farcast sets GRPC_GO_LOG_SEVERITY_LEVEL. Go's own logger is caught. (3) `probe.wait` counts one attempt over both of its reads, and the last `retry_in_s` of a wait can lie after its `until`.
 - **Why it waited.** No command that has phases today is met by (1), and the app passes `--events` to no other yet; it must take a line that is no JSON as text in any case, which covers (2).
 - **Fix.** Before the app passes the flag to `storage deploy`, which W5b does inside an install, the commands in its result; the log's end in the error envelope of `build` and `run`. Unset gRPC's two variables in `hardenEnvironment`, and point its logger at the log. The counts, with W5b's own waits.
+
+## From W7 of the install wizard (its reviews, 2026-12-24 to 2026-12-25)
+
+### B227. What `release`'s plan and result say in rare states
+- **What.** (1) A keeper that this machine keeps, because the instance has a keyring and no bucket or its CA is gone, is listed under `elsewhere` too, as a device release cannot reach. (2) For a record that names no registry the plan's delete names the instance (`atlas`) where the repository deleted is `farcast-atlas`. (3) A record that another release removed just before this one's status write is refused as `not_found`, in words that say the cluster may still be billing and the instance is kept; nothing was deleted, and `plan_changed` would be right. (4) A finish's plan still says "once everything in the cloud is gone" and why the block is not shown before that. (5) A file of the instance that cannot be looked at refuses the plan, kind `internal`, naming the file and the cause. (6) The result's count and "it held nothing" are of the first look, so with `--delete-data` an object written after it is destroyed and not counted.
+- **Why it waited.** Words and rare states. No delete is wrong in any of them, and with (6) the flag was given for whatever the bucket holds.
+- **Fix.** Leave this machine's device out of `elsewhere` whenever the plan's `here` speaks of it, but not where the keeper is another instance's of the same name. The provider's own name of the repository in the fact. `changedAfterPlan` for a record that went away. The finish's own words. An item that cannot be looked at listed as there. The count from the drain itself.

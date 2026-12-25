@@ -50,6 +50,7 @@ const (
 	kindInstallPending     = "install_pending"
 	kindInstallState       = "install_state"
 	kindPendingUnrecorded  = "pending_unrecorded"
+	kindBucketHoldsData    = "bucket_holds_data"
 	kindTimeout            = "timeout"
 	kindInternal           = output.KindInternal
 )
@@ -71,6 +72,9 @@ var errorKinds = []string{
 	// again from a setup that can never verify, and a taken name from an
 	// install to go on with, without reading prose.
 	kindLineRefused, kindSetupMismatch, kindNameTaken, kindInstallPending, kindInstallState, kindPendingUnrecorded,
+	// release's own (2026-12-24), so the FarSight app offers to copy the data
+	// out or to destroy it with the instance, without reading prose.
+	kindBucketHoldsData,
 	kindTimeout, kindInternal,
 }
 

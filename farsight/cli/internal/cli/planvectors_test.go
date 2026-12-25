@@ -516,7 +516,7 @@ func vectorConfirmations(m *config.InstanceMetadata) {
 }
 
 func planVectors() []planVector {
-	return []planVector{
+	return append(releasePlanVectors(), []planVector{
 		{"kernel_meter", nil, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, &kernelMeterCommand{}, flags...)
 			c.deployer.now = vectorClock
@@ -706,7 +706,7 @@ func planVectors() []planVector {
 		// uid its read finds after consent.
 		{"git_credential_rm", nil, vectorGitCredential(plan.GitCredentialRm), []string{"atlas"},
 			[]string{"--name", "repo-git"}, nil, false},
-	}
+	}...)
 }
 
 // The git_credential_set vector's data flags (A33-40): a username marker,

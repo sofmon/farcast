@@ -262,6 +262,7 @@ var eventWords = map[string][]string{
 	"connect":       {phasePlanCheck, phaseMint, phaseRegistry, phasePush, phaseDeploy, phaseRolloutWait, phaseLBWait, phaseWarmUp},
 	"reader grant":  {phasePlanCheck, phaseDeploy, phaseClusterRead, phaseReadOnly, phaseGrant, phaseProbe},
 	"kernel deploy": {phasePlanCheck, phaseRegistry, phasePush, phaseDeploy, phaseRolloutWait},
+	"release":       {phasePlanCheck, phaseClusterDelete, phaseRegistryDelete, phaseBucketDelete, phaseLocalErase},
 }
 
 // onlyEventWords holds a run's lines to the contract's own words, so none
@@ -735,17 +736,30 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// brokenBuilder is a builder with a bug.
-type brokenBuilder struct{ *fakeBuilder }
+// brokenBuilder is a builder with a bug, which it shows once beats is closed.
+type brokenBuilder struct {
+	*fakeBuilder
+	beats <-chan struct{}
+}
 
-func (brokenBuilder) PushEmbedded(context.Context, image.EmbeddedOptions, string, string) (image.Pushed, error) {
+func (b brokenBuilder) PushEmbedded(context.Context, image.EmbeddedOptions, string, string) (image.Pushed, error) {
+	<-b.beats
 	panic("test: a bug in the push")
 }
 
-// A panic ends no phase: the push it came in is left begun.
+// A panic ends no phase: the push it came in is left begun. Here it leaves
+// the push's beat too, which a real one takes with the process: it is waited
+// for until it has its ticker, so that a later test may put another in its
+// place.
 func TestAPanicEndsNoPhase(t *testing.T) {
+	beats, prev := make(chan struct{}), eventTicks
+	eventTicks = func(time.Duration) (<-chan time.Time, func()) {
+		close(beats)
+		return nil, func() {}
+	}
+	t.Cleanup(func() { eventTicks = prev })
 	r := connectEvents(t, noTick, func(r *deployRig, c *connectCommand) {
-		c.newBuilder = func(func(string)) imageBuilder { return brokenBuilder{r.fb} }
+		c.newBuilder = func(func(string)) imageBuilder { return brokenBuilder{r.fb, beats} }
 	})
 	args := append([]string{"farcast", "--config", r.dir.Path(), "-o", "json", "--events"}, append(slices.Clone(r.line), "--confirm", r.plan(t))...)
 	var errb bytes.Buffer

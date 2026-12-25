@@ -103,7 +103,8 @@ func m3b13bNothingOut(t *testing.T, what string, run *m3b13bRun) {
 	}
 }
 
-// TestReleaseFinishesAfterALocalFailure is T7: a. the mark's save fails;
+// TestReleaseFinishesAfterALocalFailure is T7: a. the mark's save fails,
+// after the status write (the status write's own failure is TestReleaseDeletesNothingWhenItsRecordCannotBeMarked's);
 // b. the erase is refused; c. the instance's other files are not all
 // removed; d. the result's write fails; e. the record's removal fails after
 // the write; f. install's record, with c's fault; g. a record marked
@@ -117,16 +118,15 @@ func TestReleaseFinishesAfterALocalFailure(t *testing.T) {
 			r := newM3b13bRig(t, config.RouteCertificate, config.RouteCertificate)
 			meta := r.record()
 			want := m3b13bWant(t, meta)
-			recordPath := filepath.Join(r.dir.InstancePath("atlas"), "metadata.yaml")
-			before, _ := os.ReadFile(recordPath)
 			idDir := filepath.Join(r.dir.InstancePath("atlas"), "identity")
 			keys := treeOf(t, idDir)
-			m3b13bChmod(t, r.dir.InstancePath("atlas"), 0o500)
+			r.deleting = func() { m3b13bChmod(t, r.dir.InstancePath("atlas"), 0o500) }
 			run := r.run(m.mode, "")
 			m3b13bLocalFailure(t, r.release(run, true, false), m3b13bNotRecorded, r.dir)
+			r.deleting = nil
 			m3b13bNothingOut(t, "a mark not saved", run)
-			if after, _ := os.ReadFile(recordPath); string(after) != string(before) {
-				t.Error("the record changed")
+			if after := r.record(); after.Status != config.InstanceDeleting || after.CloudDeleted {
+				t.Error("the record is not at deleting, unmarked")
 			}
 			sameTree(t, "a mark not saved", keys, treeOf(t, idDir))
 			if len(r.erasesSeen()) != 0 {

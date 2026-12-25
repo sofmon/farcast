@@ -647,7 +647,7 @@ func factTypeNames(t *testing.T) []string {
 // the rendering; a placeholder key id renders as the key it stands for. One
 // string is exempt from the rendering: a teardown's block (shownFact).
 func TestEveryBoundFactIsRendered(t *testing.T) {
-	rows := renderRows()
+	rows := append(renderRows(), releaseRenderRows()...)
 
 	byType := map[reflect.Type][]renderRow{}
 	for _, r := range rows {
@@ -658,8 +658,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 25 {
-		t.Errorf("the plan package has %d fact types, %v; the install wizard's W4 has 25", len(names), names)
+	if len(names) != 27 {
+		t.Errorf("the plan package has %d fact types, %v; the install wizard's W7 has 27", len(names), names)
 	}
 	for _, n := range names {
 		typ, ok := planTypes[n]

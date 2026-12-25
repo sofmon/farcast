@@ -164,7 +164,7 @@ func m3b13cRefused(t *testing.T, mode output.Mode, stdout, stderr string, code i
 }
 
 // T8 (C9; PLAN:799): release of a name with no instance directory says
-// "no such instance" alone, kind internal, when this machine holds no
+// "no such instance" alone, kind not_found, when this machine holds no
 // pending entry of the name, a name 'farcast install' would refuse, or a
 // pending/ that is a symbolic link; and with one, the clause its kind gives
 // in the router's words, resume and abandon by the command that owns them,
@@ -173,7 +173,8 @@ func m3b13cRefused(t *testing.T, mode output.Mode, stdout, stderr string, code i
 // that does not parse, or a FIFO, answered within 10 seconds), that
 // 'farcast instances' lists it. An instance directory with no record beside
 // a pending install is refused in the load's words with the clause,
-// not_found; a record that does not parse beside one gets no clause.
+// not_found; a record that does not parse beside one gets no clause, and is
+// record_unreadable.
 // Through the router, in human and JSON output; the entry's planted project
 // and drawn IDs, and the configuration directory's path, appear nowhere,
 // and nothing is changed.
@@ -211,20 +212,20 @@ func TestReleaseNamesAPendingEntry(t *testing.T) {
 		kind  string
 	}{
 		{"no entry", "nope", nil,
-			func(*testing.T, config.Dir) string { return `no such instance "nope"` }, kindInternal},
+			func(*testing.T, config.Dir) string { return `no such instance "nope"` }, kindNotFound},
 		{"a pending install", "nope", pending(config.PendingInstall),
-			func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + install("nope") }, kindInternal},
+			func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + install("nope") }, kindNotFound},
 		{"a pending device add", "nope", pending(config.PendingDeviceAdd),
-			func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + deviceAdd("nope") }, kindInternal},
+			func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + deviceAdd("nope") }, kindNotFound},
 		{"a pending entry that does not parse", "nope", func(t *testing.T, dir config.Dir) ([]string, []string) {
 			pl := m3b13cPending(t, dir, "nope", config.PendingInstall)
 			m3b13cUnparsable(t, dir, "nope", pl)
 			return pl.values(), nil
-		}, func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + entry }, kindInternal},
+		}, func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + entry }, kindNotFound},
 		{"a FIFO in place of pending.yaml", "nope", func(t *testing.T, dir config.Dir) ([]string, []string) {
 			pl := m3b13cPending(t, dir, "nope", config.PendingInstall)
 			return pl.values(), fifoInPlaceOf(t, m3b13cPendingYAML(dir, "nope"))
-		}, func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + entry }, kindInternal},
+		}, func(*testing.T, config.Dir) string { return `no such instance "nope"; ` + entry }, kindNotFound},
 		// A directory in pending/ by the refused name, holding an install's
 		// pending.yaml: config never looks at it.
 		{"a name install would refuse", "nope-", func(t *testing.T, dir config.Dir) ([]string, []string) {
@@ -240,7 +241,7 @@ func TestReleaseNamesAPendingEntry(t *testing.T) {
 				stepFailed(t, "os.WriteFile", err)
 			}
 			return pl.values(), nil
-		}, func(*testing.T, config.Dir) string { return `no such instance "nope-"` }, kindInternal},
+		}, func(*testing.T, config.Dir) string { return `no such instance "nope-"` }, kindNotFound},
 		// pending/ a symbolic link to another directory's, which holds a
 		// pending install of the name: config refuses the link, and release
 		// says no more than with no entry.
@@ -251,7 +252,7 @@ func TestReleaseNamesAPendingEntry(t *testing.T) {
 				stepFailed(t, "os.Symlink", err)
 			}
 			return pl.values(), nil
-		}, func(*testing.T, config.Dir) string { return `no such instance "nope"` }, kindInternal},
+		}, func(*testing.T, config.Dir) string { return `no such instance "nope"` }, kindNotFound},
 		{"an instance directory with no record beside a pending install", "nope", func(t *testing.T, dir config.Dir) ([]string, []string) {
 			pl := m3b13cPending(t, dir, "nope", config.PendingInstall)
 			if err := dir.CreateInstance("nope"); err != nil {
@@ -270,7 +271,7 @@ func TestReleaseNamesAPendingEntry(t *testing.T) {
 				stepFailed(t, "os.WriteFile", err)
 			}
 			return pl.values(), nil
-		}, func(t *testing.T, dir config.Dir) string { return `load instance "nope": ` + loadSaid(t, dir) }, kindInternal},
+		}, func(t *testing.T, dir config.Dir) string { return `load instance "nope": ` + loadSaid(t, dir) }, kindRecordUnreadable},
 	} {
 		for _, m := range m3b13bModes {
 			t.Run(row.name+" "+m.name, func(t *testing.T) {
@@ -322,7 +323,7 @@ func m3b13cKeysPending(t *testing.T, dir config.Dir) {
 // T9 (G4): on a record whose writer and reader are on the certificate
 // route, with a bucket, three records beside an install's unfinished
 // hand-off are refused in their own words, the cluster's clause included,
-// kind internal, before the identity seam, planck or a storage source is
+// kind install_state, before the identity seam, planck or a storage source is
 // called, under --yes and in a terminal that would consent, never asked,
 // with nothing printed and the tree as it was: a pending install whose keys
 // are still in its entry, one whose keys moved, and an entry that cannot be
@@ -407,8 +408,8 @@ func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
 					if err == nil || err.Error() != row.refusal {
 						t.Fatalf("release said %s\nwant %q", m3b9dSaid(err), row.refusal)
 					}
-					if k := kindOf(classified(err)); k != kindInternal {
-						t.Errorf("kind %s; want %s", k, kindInternal)
+					if k := kindOf(classified(err)); k != kindInstallState {
+						t.Errorf("kind %s; want %s", k, kindInstallState)
 					}
 					if n := len(r.log.Calls()); n != 0 {
 						t.Errorf("the identity seam was called %d times", n)

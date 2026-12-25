@@ -99,6 +99,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		GrantFact{Type: TypeGrant},
 		ReaderGrantFact{Type: TypeReaderGrant},
 		EraseFact{Type: TypeErase},
+		KeepersFact{Type: TypeKeepers},
 	}}
 	withEmpties := Bound{Protocol: Protocol, Options: []Option{}, Blocked: []Block{}, Facts: []Fact{
 		CostFact{Type: TypeCost, Standing: []StandingCost{}, OneOff: []OneOffCost{}},
@@ -116,6 +117,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		GrantFact{Type: TypeGrant, Roles: []string{}},
 		ReaderGrantFact{Type: TypeReaderGrant, Roles: []string{}},
 		EraseFact{Type: TypeErase, Items: []string{}},
+		KeepersFact{Type: TypeKeepers, Elsewhere: []KeeperDevice{}},
 	}}
 
 	got, err := Canonical(withNils)
@@ -253,6 +255,8 @@ func factSamples() map[string]Fact {
 		"RegionFact":           RegionFact{},
 		"TeardownFact":         TeardownFact{},
 		"EraseFact":            EraseFact{},
+		"StoredDataFact":       StoredDataFact{},
+		"KeepersFact":          KeepersFact{},
 	}
 }
 
@@ -341,8 +345,8 @@ func TestFactTypesAreCanonical(t *testing.T) {
 	if declared := factTypesDeclared(t); !reflect.DeepEqual(declared, sampled) {
 		t.Fatalf("the fact types declared are\n  %v\nbut the samples are\n  %v", declared, sampled)
 	}
-	if len(sampled) != 25 {
-		t.Errorf("the install wizard's W4 has 25 fact types, not %d", len(sampled))
+	if len(sampled) != 27 {
+		t.Errorf("the install wizard's W7 has 27 fact types, not %d", len(sampled))
 	}
 
 	seen := map[reflect.Type]bool{}
@@ -396,8 +400,8 @@ func jsonPaths(typ reflect.Type, prefix string) []string {
 func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
-	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 facts (its design,
-	// §5.6 and §5.7), and §9.3's Bound and Document. A30-12's migrate fact went at ADR 0023 M2.9a.
+	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 and W7 facts (its design,
+	// §5.6, §5.7 and §5.11), and §9.3's Bound and Document. A30-12's migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
 		TypeCost: "type currency period limit_cents " +
 			"standing standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
@@ -432,6 +436,8 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeRegion:        "type region in_catalogue",
 		TypeTeardown:      "type sha256 block partial none project_origin",
 		TypeErase:         "type state items",
+		TypeStoredData:    "type bucket state reason",
+		TypeKeepers:       "type here elsewhere elsewhere[].device elsewhere[].revoked",
 	}
 	samples := factSamples()
 	if len(samples) != len(want) {

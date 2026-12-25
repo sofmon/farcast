@@ -468,9 +468,10 @@ func TestNoticesPrintOnceInTheCommandsWords(t *testing.T) {
 // farcast's router reaches (consentCommands), so a row that registers no
 // --plan or no --confirm, a row whose command is not the router's, and a
 // command with a plan that has no row each fail the test that asked (design
-// §28's step 9b). The commands with plans that write to no cluster have rows
-// of their own, clusterlessPlans, which each test here runs over too
-// (clusterlessCommands).
+// §28's step 9b). The commands with plans that write to no cluster have no row
+// here: install has rows of its own, clusterlessPlans, which each test here
+// runs over too (clusterlessCommands), and those in plannedNonWriters have
+// consent tests of their own.
 func wiredCommands(t *testing.T) []writeCommand {
 	t.Helper()
 	planned := consentCommands(t)
@@ -495,7 +496,7 @@ func wiredCommands(t *testing.T) []writeCommand {
 	}
 	clusterless := clusterlessCommands(t)
 	for name := range planned {
-		if !clusterless[name] {
+		if !clusterless[name] && !slices.Contains(plannedNonWriters, name) {
 			t.Errorf("%s has a plan and no writeCommands row, so no consent test runs it", name)
 		}
 	}
@@ -911,6 +912,7 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		{"kernel meter", []string{msgKernelMeterYes}, m3b8cKernelMeterRefusalNamesThePlan},
 		{"kernel confirm", []string{msgKernelConfirmYes}, m3b8cKernelConfirmRefusalNamesThePlan},
 		{"install", []string{msgAbandonNeedsYes}, installRefusalsNameThePlan},
+		{"release", []string{msgReleaseYes}, releaseRefusalNamesThePlan},
 	}
 	planned := consentCommands(t)
 	gated := map[string]bool{}

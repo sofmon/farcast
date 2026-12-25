@@ -557,7 +557,8 @@ func TestAbandonsBlockLeavesTheProject(t *testing.T) {
 // The release of an instance whose setup made its project, by a whole run
 // and by one that finishes an earlier one's: the generator's block, the same
 // as for a project the operator named, the line about the project right
-// above the teardown's, and none of it in JSON.
+// above the teardown's, and in JSON the project and that the setup
+// made it, as values.
 func TestReleaseSaysThatTheProjectStays(t *testing.T) {
 	setInteractive(t, false)
 	for _, m := range m3b13bModes {
@@ -585,8 +586,9 @@ func TestReleaseSaysThatTheProjectStays(t *testing.T) {
 				out := run.out.String()
 				if m.mode == output.ModeJSON {
 					m3b13bPrinted(t, "the result", m.mode, out, want)
-					if _, keys := m3b13bDecode(t, out); keys["project"] != nil || strings.Contains(out, "shut it down") {
-						t.Error("the JSON result says something of the project")
+					_, keys := m3b13bDecode(t, out)
+					if string(keys["project"]) != `"proj-test1"` || string(keys["project_origin"]) != `"setup"` {
+						t.Error("the JSON result does not name the project and that the setup made it")
 					}
 					return
 				}

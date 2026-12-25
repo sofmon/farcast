@@ -543,6 +543,34 @@ func writerKeyHere(dir config.Dir, name string, meta *config.InstanceMetadata) e
 	return nil
 }
 
+// writerAnchorEnded refuses a writer whose anchor on this machine has
+// expired at now, on the certificate route, in the words and the kind its
+// open would give, told from the record alone. release's plan asks it, so a
+// writer that cannot delete is known before the consent.
+func writerAnchorEnded(name string, meta *config.InstanceMetadata, now time.Time) error {
+	for _, a := range anchorEnds(meta, now) {
+		if a.Role == config.RoleWriter && a.Grade == anchorExpired {
+			return identityStoreRefused(name, config.RoleWriter, stepKeysOpen, devicekey.ErrAnchorExpired)
+		}
+	}
+	return nil
+}
+
+// roleKeysToErase reports which roles' keys eraseInstanceKeys would erase, by
+// stats alone. A store or a role it cannot judge, one other accounts can read
+// among them, counts as there: the erase removes those too, and only what is
+// certainly absent is not named.
+func roleKeysToErase(dir config.Dir, name string, meta *config.InstanceMetadata) (reader, writer bool) {
+	if routeOf(meta, config.RoleReader) != config.RouteCertificate && routeOf(meta, config.RoleWriter) != config.RouteCertificate {
+		return false, false
+	}
+	store, err := openStateStore(dir, name)
+	if err != nil {
+		return true, true
+	}
+	return !errors.Is(roleStateIn(store, devicekey.Reader), devicekey.ErrNoRole), !errors.Is(roleStateIn(store, devicekey.Writer), devicekey.ErrNoRole)
+}
+
 // writerStep is the clause that says when meta's writer opens, for a writer
 // this machine does not open (writerOpensHere): the step that opens its
 // route, or that this machine's record names none (and that 'device add'

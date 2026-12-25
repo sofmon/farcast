@@ -299,6 +299,9 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         /// Only its removal is left, unless an instance has the name too,
         /// whose hand-off left it.
         case pendingUnrecorded
+        /// `farcast release` stopped: the bucket holds data, and its delete
+        /// was not asked for. No read of the map meets it.
+        case bucketHoldsData
         case timeout
         case `internal`
         case unknown
@@ -332,6 +335,7 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .installPending: "install pending"
             case .installState: "install at another step"
             case .pendingUnrecorded: "no record of the install"
+            case .bucketHoldsData: "bucket holds data"
             case .timeout: "timed out"
             case .internal: "internal error"
             case .unknown: "unknown error"

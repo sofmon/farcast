@@ -124,6 +124,7 @@ struct CLIProgressTests {
         let words = [
             "plan.check", "verify.tokens", "verify.read_back", "hand_off", "writer.open", "cluster.create", "cluster.wait", "registry", "health",
             "mint", "push", "deploy", "rollout.wait", "lb.wait", "warm_up", "cluster_read.wait", "read_only.check", "grant", "probe.wait",
+            "cluster.delete", "registry.delete", "bucket.delete", "local.erase",
         ]
         let read = words.compactMap { word -> ProgressPhase? in
             if case .event(let event) = CLIDocuments.progress(Self.event("begin", phase: word)) { event.phase } else { nil }

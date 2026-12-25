@@ -54,7 +54,7 @@ func (r planResult) Human(w io.Writer) error {
 	}
 	keys, minted := placeholderKeyLabels(b.Facts)
 	for i, f := range b.Facts {
-		lines = append(lines, factLines(f, keys, minted[i], b.Instance)...)
+		lines = append(lines, planFactLines(b, f, keys, minted[i])...)
 	}
 
 	lines = append(lines, "", "digest: "+r.Digest)

@@ -292,6 +292,14 @@ func TestPrintedCloudShellLinesRefuseAnUnsafeRecord(t *testing.T) {
 			for _, mode := range []string{"gate", "human", "json"} {
 				env, out, errb, dir := releaseWithReader(t, mode, row.project, &config.Reader{Email: row.email(row.project), KeyID: row.keyID})
 				printed := releasePrinted(t, env, dir, mode, out, errb)
+				if mode == "json" { // its project is the record's, a value and no line
+					project, _ := json.Marshal(row.project)
+					said := `"project":` + string(project) + ","
+					if strings.Count(printed, said) != 1 {
+						t.Errorf("%s: the result does not say its project once: %s", row.what, printed)
+					}
+					printed = strings.Replace(printed, said, "", 1)
+				}
 				carries(t, row.what+", "+mode, printed, row.marker)
 				fallback := fmt.Sprintf(msgReaderUnprintable, "prod", readerName("prod"))
 				if mode == "json" {

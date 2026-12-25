@@ -258,6 +258,10 @@ const (
 	phaseReadOnly       = "read_only.check"   // reader grant: and nothing more
 	phaseGrant          = "grant"             // reader grant: registry and bucket
 	phaseProbe          = "probe.wait"        // reader grant: those reads answer
+	phaseClusterDelete  = "cluster.delete"    // release: until the cloud has deleted it
+	phaseRegistryDelete = "registry.delete"   // release: the images
+	phaseBucketDelete   = "bucket.delete"     // release: looked at once more, then deleted
+	phaseLocalErase     = "local.erase"       // release: this machine's keys, state and record
 )
 
 // The warnings' codes (§5.8). A new one is a contract change: the app's

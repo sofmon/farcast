@@ -2093,7 +2093,7 @@ func planCommands() []planCommand {
 	}
 	credentialSet, credentialRm := fakes(nil), fakes(nil)
 
-	return []planCommand{
+	return append(releasePlanRows(), []planCommand{
 		{name: "kernel meter", shape: "add", identity: "none", args: []string{writeName, writeNewNamespace}, cmd: meter},
 		{name: "kernel meter", shape: "remove", identity: "none", args: []string{writeName, writeNewNamespace}, flags: []string{"--remove"}, cmd: meter, edit: metering},
 		{name: "kernel meter", shape: "already metered", identity: "none", args: []string{writeName, writeNewNamespace}, cmd: meter, edit: metering},
@@ -2203,7 +2203,7 @@ func planCommands() []planCommand {
 			cmd: gitCredential(plan.GitCredentialSet, credentialSet), fakes: credentialSet},
 		{name: "git-credential rm", shape: "a credential farcast wrote", identity: "none", args: []string{writeName}, flags: []string{"--name", gitCredentialName},
 			cmd: gitCredential(plan.GitCredentialRm, credentialRm), seed: gitCredentialSeeded, fakes: credentialRm},
-	}
+	}...)
 }
 
 // foreignKeyID is a key id no fixture's keyring holds.
@@ -2387,7 +2387,8 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeGitCredential: reflect.TypeFor[plan.GitCredentialFact](), plan.TypeIdentityRoute: reflect.TypeFor[plan.IdentityRouteFact](),
 	plan.TypeReaderGrant: reflect.TypeFor[plan.ReaderGrantFact](), plan.TypeSetup: reflect.TypeFor[plan.SetupFact](),
 	plan.TypeRegion: reflect.TypeFor[plan.RegionFact](), plan.TypeTeardown: reflect.TypeFor[plan.TeardownFact](),
-	plan.TypeErase: reflect.TypeFor[plan.EraseFact](),
+	plan.TypeErase: reflect.TypeFor[plan.EraseFact](), plan.TypeStoredData: reflect.TypeFor[plan.StoredDataFact](),
+	plan.TypeKeepers: reflect.TypeFor[plan.KeepersFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.

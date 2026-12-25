@@ -30,6 +30,7 @@ var eventsVectorFiles = []string{
 	"warnings",                                 // TestWarningEventsVector
 	"connect", "reader_grant", "kernel_deploy", // TestCommandEventsVectors
 	"install", // TestInstallEventsVector, events_install_test.go
+	"release", // TestReleaseEventsVector, events_release_test.go
 }
 
 // checkEventsVector holds one run's stderr to its vector.

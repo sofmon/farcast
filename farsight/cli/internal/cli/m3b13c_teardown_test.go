@@ -249,7 +249,8 @@ func m3b13cThroughRouter(t *testing.T, r *m3b13bRig, s *m3b13cStreams, mode outp
 
 // m3b13cOutside is s's every stream with the block taken out of the
 // stdout it was printed on: in human output its text, after the result's
-// teardown line; under -o json the result's teardown field. It also gives
+// teardown line; under -o json the result's teardown field, and its project
+// field, which names the project since the install wizard's W7. It also gives
 // how many times the block was printed.
 func m3b13cOutside(t *testing.T, mode output.Mode, s *m3b13cStreams, block string) (outside string, printed int) {
 	t.Helper()
@@ -276,6 +277,7 @@ func m3b13cOutside(t *testing.T, mode output.Mode, s *m3b13cStreams, block strin
 			}
 			delete(doc, "teardown")
 		}
+		delete(doc, "project")
 		rest, err := json.Marshal(doc)
 		if err != nil {
 			t.Fatal("a JSON document could not be encoded again")
@@ -309,7 +311,8 @@ func m3b13cWithoutStorageLines(s, bucket string) string {
 // the result's write) and its rerun, retyped in human output and under
 // --yes in JSON, and with the record's removal failing after the result.
 // The block is printed once, the generator's; the project, the pool, both
-// providers and the three accounts and their emails appear only inside it;
+// providers and the three accounts and their emails appear only inside it,
+// but for the project in the JSON result's own field;
 // stderr names none of them, the question, the finish's summary, the
 // failures' texts and msgReleaseRecordLeft included, and holds no line of
 // the block; and nowhere, the block included, do the project's number, the
@@ -330,8 +333,11 @@ func TestReleaseTeardownGoesToStdoutAlone(t *testing.T) {
 	faults := map[string]fault{
 		"retyped or yes": {set: func(*testing.T, *m3b13bRig, *m3b13bOut) func() { return nil }},
 		"a the mark is not saved": {root: true, said: m3b13bNotRecorded, code: 1, set: func(t *testing.T, r *m3b13bRig, _ *m3b13bOut) func() {
-			m3b13bChmod(t, inst(r), 0o500)
-			return func() { m3b13bChmod(t, inst(r), 0o700) }
+			r.deleting = func() { m3b13bChmod(t, inst(r), 0o500) }
+			return func() {
+				r.deleting = nil
+				m3b13bChmod(t, inst(r), 0o700)
+			}
 		}},
 		"b the erase is refused": {said: m3b13bKeysNotErased, code: 1, set: func(t *testing.T, r *m3b13bRig, _ *m3b13bOut) func() {
 			r.mu.Lock()

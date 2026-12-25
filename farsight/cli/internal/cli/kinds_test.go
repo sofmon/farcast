@@ -198,8 +198,8 @@ func TestRetiredKindsAreNeverReused(t *testing.T) {
 			t.Errorf("errorKinds holds the retired kind %q", k)
 		}
 	}
-	if len(errorKinds) != 29 {
-		t.Errorf("errorKinds holds %d kinds, want the 29 since install's two of 2026-12-24", len(errorKinds))
+	if len(errorKinds) != 30 {
+		t.Errorf("errorKinds holds %d kinds, want the 30 since release's own of 2026-12-24", len(errorKinds))
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "kinds.go", nil, 0)
 	if err != nil {

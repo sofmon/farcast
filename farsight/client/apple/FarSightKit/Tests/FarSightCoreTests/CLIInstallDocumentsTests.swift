@@ -40,10 +40,11 @@ struct CLIInstallDocumentsTests {
             "error_install_pending": (.installPending, nil), "error_install_state": (.installState, nil),
             "error_line_refused": (.lineRefused, .project), "error_name_taken": (.nameTaken, nil),
             "error_pending_unrecorded": (.pendingUnrecorded, nil), "error_setup_mismatch": (.setupMismatch, nil),
+            "error_bucket_holds_data": (.internal, nil), // release's, whose results are CLIReleaseDocumentTests'
         ]
         let documents = checks + ["abandon", "abandon_google_made_key", "abandon_ids_gone", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project", "verified", "verified_before"]
         // A new one in Go fails here until it gains an expectation.
-        #expect(try Vectors.names("install") == (documents + ["abandon_raced"] + refusals.keys).map { "\($0).json" }.sorted())
+        #expect(try Vectors.names("install") == (documents + ["abandon_raced"] + CLIReleaseDocumentTests.vectors + refusals.keys).map { "\($0).json" }.sorted())
 
         for name in checks {
             #expect(try CLIDocuments.offer(Self.vector(name)).stamp == Self.stamp, "\(name)")
