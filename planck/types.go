@@ -58,6 +58,10 @@ type ClusterSpec struct {
 	// node identity, the project's default compute account on GKE, is never
 	// used.
 	NodeServiceAccount string
+	// Progress, when it is set, is told of a CreateCluster under way, from
+	// the goroutine that called it, which waits for it to return. It decides
+	// nothing, and only CreateCluster calls it. A provider may tell nothing.
+	Progress func(CreateProgress)
 }
 
 // ClusterRef identifies a cluster for status and delete operations.

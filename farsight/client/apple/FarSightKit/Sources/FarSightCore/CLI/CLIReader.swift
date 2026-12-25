@@ -208,10 +208,15 @@ public actor CLIReader: WorldReader {
         }
     }
 
-    /// What farcast wrote on stderr, as text: trimmed, and cut to 1000
-    /// characters. Drawn through `Display.message` where it is shown.
+    /// What farcast wrote on stderr, as text, less its progress lines
+    /// (`--events`), which no one is to read as they are: trimmed, and cut
+    /// to 1000 characters. Drawn through `Display.message` where it is shown.
     static func text(_ stderr: Data) -> String {
-        String(String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
+        let text = String(decoding: stderr, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { if case .text = CLIDocuments.progress(String($0)) { true } else { false } }
+            .joined(separator: "\n")
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
     }
 
     /// One word for a POSIX shell: single-quoted, each ' written '\''.

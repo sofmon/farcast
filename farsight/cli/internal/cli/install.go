@@ -1059,7 +1059,7 @@ func verifyPending(ctx context.Context, env *Env, interactive bool, p *config.Pe
 	if interactive || env.Verbose {
 		fprintln(env.Err, msgVerifying)
 	}
-	v, err := verifyEnrolment(ctx, enrolmentDeps{federation: fed}, ids, enrolmentCoordinates{
+	v, err := verifyEnrolment(ctx, enrolmentDeps{federation: fed, events: env.Events}, ids, enrolmentCoordinates{
 		project: p.Project, number: p.ProjectNumber, pool: p.Draw.Pool,
 		readerAccount: p.Draw.ReaderAccount, writerAccount: p.Draw.WriterAccount,
 	}, installSettleClock())
@@ -1156,11 +1156,12 @@ func providerAs(reader kube.Credential, provider, project, region string) (planc
 // nil on fallback 3), and F18, the cluster.
 func handOff(ctx context.Context, env *Env, interactive bool, p *config.Pending, ends map[string]time.Time, consent roleConsent) error {
 	// F17.
+	handedOff := env.Events.step(phaseHandOff, "")
 	meta, err := handOffMeta(p, ends, time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	if err := env.ConfigDir.AdoptPending(p.Name, meta); err != nil {
+	if err := handedOff(env.ConfigDir.AdoptPending(p.Name, meta)); err != nil {
 		return handOffStopped(p.Name, err)
 	}
 	// F18.
@@ -1344,23 +1345,26 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 	if err := releasingRefused(name, onDisk); err != nil {
 		return err
 	}
+	opened := env.Events.step(phaseWriterOpen, "")
 	src, err := writerSource(dir, meta, consent)
 	if err != nil {
 		return fmt.Errorf(msgProvisionUnopened, err, name)
 	}
 	p, err := defaultProviderOpener(meta, src)
-	if err != nil {
+	if opened(err) != nil {
 		return fmt.Errorf(msgProvisionUnopened, err, name)
 	}
 	// P2, P3.
-	if interactive || env.Verbose {
+	if (interactive || env.Verbose) && env.Events == nil { // its phases say it instead
 		fprintf(env.Err, "Provisioning %s in %s — this can take several minutes…\n", meta.Cluster, meta.Region)
 	}
 	wait := time.Duration(0)
 	if consent.Confirmed() {
 		wait = confirmCreateWait
 	}
+	created := env.Events.creating(&spec, wait)
 	cluster, err := createWithin(ctx, p, spec, wait)
+	created(err)
 	if errors.Is(err, errCreateWait) {
 		// The record stays at provisioning, as it is on disk: the create
 		// may still finish.
@@ -1385,15 +1389,24 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 	// ensure every command makes (C14), with the writer's provider already
 	// open. A failure is a warning: the cluster is created and billable,
 	// and an instance without a registry is still usable.
-	if _, err := ensureRegistryAs(ctx, env, name, meta, src, func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
+	registered := env.Events.step(phaseRegistry, "")
+	_, err = ensureRegistryAs(ctx, env, name, meta, src, func(*config.InstanceMetadata, roleSource) (planck.Provider, error) {
 		return p, nil
-	}); err != nil && !errors.Is(err, planck.ErrRegistryUnsupported) {
+	})
+	switch {
+	case err == nil || errors.Is(err, planck.ErrRegistryUnsupported):
+		_ = registered(nil)
+	case env.Events != nil:
+		env.Events.warn(warnRegistryNot, warningOf{})
+	default:
 		fprintf(env.Err, "Warning: the instance's image registry could not be created: %v\n", err)
 		fprintf(env.Err, "The instance is usable; 'farcast connect %s' will try again.\n", name)
 	}
 	// P6.
+	env.Events.begin(phaseHealth, "")
 	healthy := healthCheck(ctx, p, cluster)
 	if healthy {
+		env.Events.end(phaseHealth, "")
 		meta.Status = config.InstanceRunning
 	} else {
 		meta.Status = config.InstanceUnreachable
@@ -1405,7 +1418,11 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 	// A cluster the provider found under the name, which is the instance's
 	// own, was not made by this call (ADR 0023 M2.7, M2.9a): install says so
 	// once, and goes on.
-	if !cluster.Created {
+	switch {
+	case cluster.Created:
+	case env.Events != nil:
+		env.Events.warn(warnClusterAdopted, warningOf{})
+	default:
 		fprintf(env.Err, msgAdoptedCluster, meta.Cluster)
 	}
 	if !healthy {
@@ -1841,7 +1858,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		return err
 	}
 	// H4.
-	if err := dir.ResumeAdoption(name); err != nil {
+	if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
 		return handOffStopped(name, err)
 	}
 	// H5.

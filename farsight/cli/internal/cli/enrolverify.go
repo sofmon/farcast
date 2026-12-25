@@ -26,8 +26,12 @@ import (
 // caller: kube.NewFederation in a command, kube.NewLoopbackFederation over
 // kubetest's fakes in a test. It has no package-level default, so
 // refusingdefaults_test.go has no seam to replace for it.
+//
+// events is told of the two phases, verify.tokens and verify.read_back, and
+// of each try that did not pass; nil says nothing.
 type enrolmentDeps struct {
 	federation *kube.Federation
+	events     *eventLog
 }
 
 // enrolmentRole is one of this device's roles: its identity, opened by the
@@ -175,6 +179,8 @@ func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, 
 		return enrolmentVerified{}, err
 	}
 	since := clock.now()
+	deps.events.begin(phaseVerifyTokens, "")
+	clock.waiting = deps.events.settling(phaseVerifyTokens)
 	var readerCred kube.Credential
 	for i, s := range steps {
 		cred, err := kube.NewFederatedCredential(deps.federation, s.audience, kube.NewClientIdentity([][]byte{s.identity.LeafDER()}, s.identity.Signer()), s.email, s.as)
@@ -196,6 +202,9 @@ func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, 
 		}
 	}
 	tokensAt := clock.now()
+	deps.events.end(phaseVerifyTokens, "")
+	deps.events.begin(phaseVerifyReadBack, "")
+	clock.waiting = deps.events.settling(phaseVerifyReadBack)
 	reader, err := kube.NewIAMReader(readerCred)
 	if err != nil {
 		return enrolmentVerified{}, &enrolmentError{role: devicekey.Reader, step: enrolStepReadBackRead, err: err}
@@ -213,7 +222,9 @@ func verifyEnrolment(ctx context.Context, deps enrolmentDeps, ids enrolmentIDs, 
 			return enrolmentVerified{}, &enrolmentError{role: s.role, step: enrolStepReadBack, err: withKind(kindSetupMismatch, err)}
 		}
 	}
-	return enrolmentVerified{reader: readerCred, tokens: tokensAt.Sub(since), readBack: clock.now().Sub(since)}, nil
+	verified := enrolmentVerified{reader: readerCred, tokens: tokensAt.Sub(since), readBack: clock.now().Sub(since)}
+	deps.events.end(phaseVerifyReadBack, "")
+	return verified, nil
 }
 
 // enrolmentSteps checks verifyEnrolment's input and gives its roles, the

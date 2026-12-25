@@ -305,7 +305,7 @@ func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest 
 			if handedOffAfterPrint(dir, name) {
 				return withKind(kindInstallState, fmt.Errorf(msgAbandonRacedAfter, name, name))
 			}
-			fprintf(env.Err, msgAbandonLeft+"\n", name, localWords(err), name)
+			sayAbandonLeft(env, name, leftKeysAndEntry, err)
 			return nil
 		}
 	}
@@ -317,9 +317,27 @@ func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest 
 		return withKind(kindInstallState, fmt.Errorf(msgAbandonRacedAfter, name, name))
 	}
 	if rmErr != nil {
-		fprintf(env.Err, msgAbandonLeft+"\n", name, localWords(rmErr), name)
+		sayAbandonLeft(env, name, leftEntry, rmErr)
 	}
 	return nil
+}
+
+// What an abandon that printed its block left on this machine, as its
+// warning's left says it: the keys, whole or in part, and the entry they
+// were kept for (B213), or the entry alone, its keys erased.
+const (
+	leftKeysAndEntry = "keys_and_entry"
+	leftEntry        = "entry"
+)
+
+// sayAbandonLeft warns that err kept left on this machine: in words, or
+// under --events by its code.
+func sayAbandonLeft(env *Env, name, left string, err error) {
+	if env.Events != nil {
+		env.Events.warn(warnFilesLeft, warningOf{left: left})
+		return
+	}
+	fprintf(env.Err, msgAbandonLeft+"\n", name, localWords(err), name)
 }
 
 // abandonCheckRefused is PendingOnly's refusal of name as the abandon says

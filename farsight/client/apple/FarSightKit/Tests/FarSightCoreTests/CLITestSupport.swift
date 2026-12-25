@@ -16,11 +16,12 @@ enum Vectors {
         try Data(contentsOf: url(path))
     }
 
-    /// The `.json` files in one of the vector directories, sorted. Anything
-    /// else (a Finder `.DS_Store`) is not Go's and is not listed.
-    static func names(_ directory: String) throws -> [String] {
+    /// The `.json` files in one of the vector directories, or `events`'
+    /// `.txt` ones, sorted. Anything else (a Finder `.DS_Store`) is not Go's
+    /// and is not listed.
+    static func names(_ directory: String, _ suffix: String = ".json") throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: url(directory).path)
-            .filter { $0.hasSuffix(".json") }
+            .filter { $0.hasSuffix(suffix) }
             .sorted()
     }
 

@@ -121,8 +121,11 @@ func (p *provider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (
 		if err := api.create(ctx, in); err != nil {
 			return nil, fmt.Errorf("gke: create cluster %q: %w", in.Name, err)
 		}
+		if spec.Progress != nil {
+			spec.Progress(planck.CreateProgress{Step: planck.CreateAsked})
+		}
 	}
-	c, err := p.waitReady(ctx, api, ref, in.NodeServiceAccount)
+	c, err := p.waitReady(ctx, api, ref, in.NodeServiceAccount, spec.Progress)
 	if err != nil {
 		return nil, err
 	}
@@ -311,9 +314,11 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 }
 
 // waitReady polls until the cluster is one judge would adopt (returning it
-// with its DNS endpoint) or one it refuses, or ctx expires.
-func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string) (*planck.Cluster, error) {
-	for {
+// with its DNS endpoint) or one it refuses, or ctx expires. progress, when it
+// is not nil, is told of each poll that another follows.
+func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string,
+	progress func(planck.CreateProgress)) (*planck.Cluster, error) {
+	for polls := 1; ; polls++ {
 		st, exists, err := api.get(ctx, ref)
 		if err != nil {
 			return nil, fmt.Errorf("gke: poll cluster %q: %w", ref.Name, err)
@@ -329,6 +334,9 @@ func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.Clu
 				Endpoint:       st.Endpoint,
 				SystemLogsOnly: true,
 			}, nil
+		}
+		if progress != nil {
+			progress(planck.CreateProgress{Step: planck.CreateWaiting, Polls: polls, RetryIn: p.pollInterval})
 		}
 		select {
 		case <-ctx.Done():

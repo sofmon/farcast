@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -105,8 +106,12 @@ var unsafeEnvironment = kube.UnsafeEnvironment
 // set.
 var routerNow = time.Now
 
+// routerRegistry makes the commands a run dispatches to: a seam for the tests
+// that drive a whole run of a command wired to fakes of the cloud.
+var routerRegistry = defaultRegistry
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	reg := defaultRegistry()
+	reg := routerRegistry()
 
 	var opts globalOpts
 	gfs := flag.NewFlagSet("farcast", flag.ContinueOnError)
@@ -171,6 +176,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fprintf(stderr, "farcast: %v\n", err)
 		return 2
 	}
+	// Two usage errors, in plain text like every other, before anything is
+	// read.
+	var events *eventLog
+	if opts.events {
+		switch {
+		case mode != output.ModeJSON:
+			fprintf(stderr, "farcast: %s\n", msgEventsNeedJSON)
+			return 2
+		case opts.verbose:
+			fprintf(stderr, "farcast: %s\n", msgEventsVerbose)
+			return 2
+		}
+		events = newEventLog(stderr, eventCommand(name, cmd, cmdArgs), routerNow)
+		cfs.Visit(func(f *flag.Flag) { events.confirming = events.confirming || f.Name == "confirm" })
+		defer outliveReader()()
+		// Go's own logger, which net/http writes a server's stray bytes to.
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(events)
+	}
 	printer := &output.Printer{Mode: mode, Out: stdout, Err: stderr}
 
 	// No command runs while GODEBUG has turned on Go's HTTP/2 logging, which
@@ -209,17 +233,27 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		ConfigDir: dir,
 		Verbose:   opts.verbose,
 		Log:       logger,
+		Events:    events,
 		Argv:      append([]string(nil), args[1:]...),
 		Flags:     cfs,
+	}
+
+	if events != nil {
+		env.Err = events
 	}
 
 	// What this machine holds that needs a human (ADR 0024 M3b.12): a
 	// pending install or device add left 7 days or more, and an anchor
 	// within 45 days of its end or past it. Every command says it, in both
 	// output modes, on stderr alone and before it runs, so stdout is the
-	// command's own and the warning comes before any question.
-	for _, line := range routerWarnings(dir, routerNow()) {
-		fprintf(stderr, "warning: %s\n", line)
+	// command's own and the warning comes before any question. Under --events
+	// it is a line with a code.
+	for _, w := range routerWarnings(dir, routerNow()) {
+		if events != nil {
+			events.warn(w.code, w.about)
+			continue
+		}
+		fprintf(stderr, "warning: %s\n", w.text())
 	}
 
 	err = cmd.Run(ctx, env, cmdArgs)
@@ -297,6 +331,7 @@ type globalOpts struct {
 	config  string
 	help    bool
 	version bool
+	events  bool
 }
 
 const (
@@ -305,6 +340,10 @@ const (
 	configUsage  = "override the config directory"
 	helpUsage    = "show help"
 	versionUsage = "show version information"
+	eventsUsage  = "with -o json, write progress to stderr as lines of JSON"
+
+	msgEventsNeedJSON = "--events goes with --output json"
+	msgEventsVerbose  = "--events does not go with --verbose"
 )
 
 func (o *globalOpts) registerRoot(fs *flag.FlagSet) {
@@ -316,6 +355,7 @@ func (o *globalOpts) registerRoot(fs *flag.FlagSet) {
 	fs.BoolVar(&o.help, "help", false, helpUsage)
 	fs.BoolVar(&o.help, "h", false, helpUsage)
 	fs.BoolVar(&o.version, "version", false, versionUsage)
+	fs.BoolVar(&o.events, "events", false, eventsUsage)
 }
 
 // registerCommon registers the global flags on a command's flag set, using the
@@ -327,6 +367,7 @@ func (o *globalOpts) registerCommon(fs *flag.FlagSet) {
 	fs.BoolVar(&o.verbose, "verbose", o.verbose, verboseUsage)
 	fs.BoolVar(&o.verbose, "v", o.verbose, verboseUsage)
 	fs.StringVar(&o.config, "config", o.config, configUsage)
+	fs.BoolVar(&o.events, "events", o.events, eventsUsage)
 	fs.BoolVar(&o.help, "help", false, helpUsage)
 	fs.BoolVar(&o.help, "h", false, helpUsage)
 }

@@ -53,6 +53,7 @@ func renderRootHelp(w io.Writer, reg *Registry) {
 	fprintln(w, "  -o, --output {human|json}   Result format (default human)")
 	fprintln(w, "  -v, --verbose               Diagnostic logging on stderr")
 	fprintln(w, "      --config <dir>          Override the config directory")
+	fprintln(w, "      --events                With -o json, progress on stderr as lines of JSON")
 	fprintln(w, "  -h, --help                  Show this help")
 	fprintln(w)
 	fprintln(w, `Run "farcast help <command>" for details on a command.`)

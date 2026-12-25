@@ -20,6 +20,10 @@ type Env struct {
 	ConfigDir config.Dir
 	Verbose   bool
 	Log       *slog.Logger
+	// Events is the run's progress as lines of JSON on stderr, under
+	// --events; nil without it, and nil says nothing. Err then takes any
+	// other text and passes none of it on (events.go).
+	Events *eventLog
 
 	// Argv is the command line after the program name, verbatim: the global
 	// flags before the command name included. Flags is the command's own

@@ -614,11 +614,12 @@ func newPlanResult(env *Env, b plan.Bound, now time.Time) (planResult, error) {
 // printNotices prints the plan's notices in an interactive, --yes or
 // --confirm run (A23-26): once each, in the command's own words, on stderr,
 // before the prompt or, under --confirm, right after the comparison. Under
-// --plan they are facts and nothing prints them but the plan.
+// --plan they are facts and nothing prints them but the plan. Under --events
+// nothing is printed (planNotice).
 func printNotices(w io.Writer, b plan.Bound) {
 	for _, f := range b.Facts {
 		if n, ok := factValue(f).(plan.NoticeFact); ok {
-			fprintln(w, n.Text)
+			planNotice(w, n.Text)
 		}
 	}
 }

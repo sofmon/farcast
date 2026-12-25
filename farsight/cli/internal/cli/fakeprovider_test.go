@@ -48,6 +48,9 @@ type fakeProvider struct {
 	// where the wait begins, so a test can end a context there.
 	createCtx   context.Context
 	createWaits func()
+	// createSays is what CreateCluster tells the spec's Progress, before
+	// anything else it does.
+	createSays []planck.CreateProgress
 
 	// The cluster read (planck.ClusterReader; the wizard's W4): the finding,
 	// absent when it is unset and never a cluster that runs, an error in its
@@ -159,6 +162,11 @@ func (f *fakeProvider) DeleteCluster(context.Context, planck.ClusterRef) error {
 
 func (f *fakeProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
 	f.created, f.createCtx = &spec, ctx
+	for _, p := range f.createSays {
+		if spec.Progress != nil {
+			spec.Progress(p)
+		}
+	}
 	if f.createWaits != nil {
 		f.createWaits()
 		select {

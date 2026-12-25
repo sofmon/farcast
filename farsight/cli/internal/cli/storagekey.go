@@ -894,7 +894,7 @@ func (c *keyRotateCommand) planned(ctx context.Context, env *Env, instance strin
 		return err
 	}
 	// What the plan says, once, right after the comparison (A23-26).
-	fprintf(env.Err, "%s\n", rotationScopeWarning)
+	planNotice(env.Err, rotationScopeWarning)
 	ps, err := c.confirmedPin(ctx, env, meta, keyring, p, b, mode)
 	if err != nil {
 		return err

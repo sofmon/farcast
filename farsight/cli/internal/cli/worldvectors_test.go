@@ -587,7 +587,13 @@ func vectorBytes(t *testing.T, r output.Result) []byte {
 // checkVector compares got against the committed vector, or rewrites it.
 func checkVector(t *testing.T, dir, name string, got []byte) {
 	t.Helper()
-	path := filepath.Join("testdata", dir, name+".json")
+	checkVectorFile(t, dir, name+".json", got)
+}
+
+// checkVectorFile is checkVector for a file named whole.
+func checkVectorFile(t *testing.T, dir, file string, got []byte) {
+	t.Helper()
+	path := filepath.Join("testdata", dir, file)
 	if os.Getenv(updateVectorsEnv) != "" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

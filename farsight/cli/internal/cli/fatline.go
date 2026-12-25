@@ -298,6 +298,11 @@ type fatlineDeployer struct {
 	// operator-built one, or over one another farcast version deployed.
 	embedded bool
 
+	// events is the run's log in the commands that tell the steps below as
+	// phases, connect and kernel deploy. The others share the steps and tell
+	// none, so there it is nil.
+	events *eventLog
+
 	// Seams, overridable in tests; defaulted by ensureDefaults.
 	newCluster   func(clusterRef) (clusterApplier, error)
 	openProvider providerOpener
@@ -856,6 +861,14 @@ func (d *fatlineDeployer) realizeRegistry(ctx context.Context, env *Env, name st
 	if planned == nil {
 		return nil, decs, nil
 	}
+	ended := d.events.step(phaseRegistry, "")
+	reg, decs, err := d.ensurePlanned(ctx, env, name, meta, planned, m, c, decs)
+	return reg, decs, ended(err)
+}
+
+// ensurePlanned is realizeRegistry's work, for a plan that has a registry.
+func (d *fatlineDeployer) ensurePlanned(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, planned *registryAccess, m consentMode, c roleConsent,
+	decs []imageDecision) (*registryAccess, []imageDecision, error) {
 	reg, err := d.ensureRegistry(ctx, env, name, meta, c)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w; nothing was pushed or deployed", err)
@@ -1260,7 +1273,7 @@ func (dec imageDecision) say(env *Env, embedded bool) error {
 		return skew
 	}
 	for _, line := range dec.notices {
-		fprintln(env.Err, terminalText(line))
+		planNotice(env.Err, terminalText(line))
 	}
 	return nil
 }
@@ -1648,6 +1661,18 @@ func (d *fatlineDeployer) realizeImage(ctx context.Context, env *Env, reg *regis
 	if reg == nil { // decided with a registry, so realized with one; belt and braces
 		return resolvedImage{}, fmt.Errorf("no image registry for this instance to push %s's image to", c.Name)
 	}
+	// Only an image that goes into the registry is told of. The builder's own
+	// lines name the registry, so a beat says it is still at work.
+	ended := d.events.beating(phasePush, c.Name, 0)
+	r, err := d.pushImage(ctx, reg, dec, say)
+	return r, ended(err)
+}
+
+// pushImage is realizeImage's work for an image that goes into the registry:
+// the image this farcast carries pushed, or a build compiled and pushed. say
+// takes its progress lines, or is nil.
+func (d *fatlineDeployer) pushImage(ctx context.Context, reg *registryAccess, dec imageDecision, say func(string)) (resolvedImage, error) {
+	c := dec.component
 	// A credential of its own, minted where the push uses it (registryAccess)
 	// rather than kept in the decision: a decision holds no secret, and one
 	// made before a prompt may be answered after the token it read with has
@@ -1708,7 +1733,7 @@ func (d *fatlineDeployer) realizeAndNote(ctx context.Context, env *Env, reg *reg
 		return resolvedImage{}, err
 	}
 	if dec.replacing != "" {
-		fprintln(env.Err, terminalText(dec.replacing))
+		planNotice(env.Err, terminalText(dec.replacing))
 	}
 	return resolved, nil
 }
@@ -2092,11 +2117,11 @@ func (im workloadImages) say(env *Env, embedded bool) error {
 			return skew
 		}
 		for _, line := range dec.said() {
-			fprintln(env.Err, terminalText(line))
+			planNotice(env.Err, terminalText(line))
 		}
 	}
 	if im.notice != "" {
-		fprintln(env.Err, terminalText(im.notice))
+		planNotice(env.Err, terminalText(im.notice))
 	}
 	return nil
 }

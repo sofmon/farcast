@@ -133,10 +133,15 @@ func belowFloor(amount float64, f instanceFloor) bool { return amount > 0 && amo
 // within the month.
 //
 // It reports whether the limit is below the floor (belowFloor), so a caller
-// can decide whether to gate on it.
+// can decide whether to gate on it. Under --events it says its code instead
+// of the text.
 func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what string) bool {
 	if !belowFloor(limit.Amount, f) {
 		return false
+	}
+	if l := eventsOf(w); l != nil {
+		l.warn(warnBelowFloor, warningOf{})
+		return true
 	}
 	fprintf(w, "\nThe cost limit is below what %s costs standing still.\n", what)
 	fprintf(w, "  limit          %s %.2f/%s\n", limit.Currency, limit.Amount, limit.Period)

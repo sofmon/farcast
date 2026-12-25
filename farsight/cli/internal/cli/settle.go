@@ -28,9 +28,14 @@ var settleWaits = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.S
 
 // settleClock is the settle rule's clock, faked in tests: now reads it, and
 // sleep waits d or returns an error when it cannot (its context ended).
+//
+// waiting, when it is set, is told of each sleep before it begins: the try
+// that did not pass, from 1, the wait, and when the bound ends. It decides
+// nothing.
 type settleClock struct {
-	now   func() time.Time
-	sleep func(ctx context.Context, d time.Duration) error
+	now     func() time.Time
+	sleep   func(ctx context.Context, d time.Duration) error
+	waiting func(try int, wait time.Duration, end time.Time)
 }
 
 // wallSettleClock is the wall clock: time.Now, with its monotonic reading,
@@ -58,6 +63,9 @@ func settleNextTry(ctx context.Context, c settleClock, since time.Time, i int) (
 	d := settleWait(i)
 	if c.now().Add(d).Sub(since) >= settleBound {
 		return false, nil
+	}
+	if c.waiting != nil {
+		c.waiting(i+1, d, since.Add(settleBound))
 	}
 	if err := c.sleep(ctx, d); err != nil {
 		return false, err

@@ -1,0 +1,7 @@
+{"schema":1,"kind":"warning","command":"install","code":"anchor_expired","at":"2026-11-12T10:00:00Z","instance":"beacon","role":"reader"}
+{"schema":1,"kind":"warning","command":"install","code":"anchor_expiring","at":"2026-11-12T10:00:00Z","instance":"beacon","role":"writer"}
+{"schema":1,"kind":"warning","command":"install","code":"pending_stale","at":"2026-11-12T10:00:00Z","instance":"comet","entry":"install"}
+{"schema":1,"kind":"warning","command":"install","code":"pending_stale","at":"2026-11-12T10:00:00Z","instance":"delta","entry":"device"}
+{"schema":1,"kind":"warning","command":"install","code":"below_floor","at":"2026-11-12T10:00:00Z"}
+{"schema":1,"kind":"warning","command":"install","code":"not_in_catalogue","at":"2026-11-12T10:00:00Z"}
+{"schema":1,"kind":"warning","command":"install","code":"not_region_shaped","at":"2026-11-12T10:00:00Z"}

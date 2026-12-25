@@ -168,6 +168,7 @@ func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, d
 	if err != nil {
 		return err
 	}
+	checked := env.Events.checking(m)
 	b, err := w.plan(ctx, env.ConfigDir)
 	if err != nil {
 		return err
@@ -175,7 +176,7 @@ func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, d
 	if m == consentPlan {
 		return printPlan(env, b, time.Now())
 	}
-	if err := confirmPlan(b, digest); err != nil {
+	if err := checked(confirmPlan(b, digest)); err != nil {
 		return err
 	}
 	return w.confirmed(ctx, env, b)
@@ -499,7 +500,7 @@ func (w *installWork) confirmed(ctx context.Context, env *Env, b plan.Bound) err
 	}
 	consent, interactive := writerConsent(consentConfirm, false), isInteractive(env)
 	if w.recorded {
-		if err := dir.ResumeAdoption(name); err != nil {
+		if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
 			return handOffStopped(name, err)
 		}
 		return provisionRecorded(ctx, env, interactive, name, consent)

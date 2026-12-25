@@ -315,6 +315,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	c.deployer.component = components.TechnoCore
 	c.deployer.fatlineImage = c.image
 	c.ensureDefaults()
+	c.deployer.events = env.Events
 	if err := c.deployer.checkImageFlags(); err != nil {
 		return err
 	}
@@ -415,6 +416,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 			return err
 		}
 	}
+	checked := env.Events.checking(mode)
 	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
 	var cl clusterApplier
 	var rd kernelPlanReader
@@ -465,7 +467,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	case consentPlan:
 		return printPlan(env, b, c.deployer.now())
 	case consentConfirm:
-		if err := confirmPlan(b, digest); err != nil {
+		if err := checked(confirmPlan(b, digest)); err != nil {
 			return err
 		}
 	default:
@@ -558,6 +560,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if isInteractive(env) || env.Verbose {
 		fprintf(env.Err, "Deploying the kernel to %q…\n", name)
 	}
+	deployed := env.Events.step(phaseDeploy, partTechnoCore)
 	if err := cl.Apply(ctx, manifests); err != nil {
 		return fmt.Errorf("deploy the kernel: %w — 'farcast run' and 'farcast build' stay refused until a kernel deploy applies", err)
 	}
@@ -569,10 +572,16 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
 		return fmt.Errorf("the kernel was applied but recording it failed: %w", err)
 	}
-	if err := cl.RolloutStatus(ctx, tcdeploy.DefaultNamespace, tcdeploy.DefaultName, fatlineRolloutTimeout); err != nil {
+	_ = deployed(nil)
+	ready := env.Events.beating(phaseRolloutWait, partTechnoCore, fatlineRolloutTimeout)
+	if err := ready(cl.RolloutStatus(ctx, tcdeploy.DefaultNamespace, tcdeploy.DefaultName, fatlineRolloutTimeout)); err != nil {
 		// The workload is applied and recorded; a rollout that has not settled
 		// yet is not a reason to make the operator think nothing happened.
-		fprintf(env.Err, "Warning: the kernel did not report ready in time: %s\n", terminalText(err.Error()))
+		if env.Events != nil {
+			env.Events.warn(warnRolloutUnfinished, warningOf{})
+		} else {
+			fprintf(env.Err, "Warning: the kernel did not report ready in time: %s\n", terminalText(err.Error()))
+		}
 	}
 
 	return env.Printer.Print(kernelDeployResult{
@@ -823,13 +832,13 @@ func (c *kernelDeployCommand) options() []plan.Option {
 // (imageDecision.say, A25-23), and is returned.
 func (p preparedKernelDeploy) say(env *Env, embedded bool) error {
 	for _, line := range p.notices {
-		fprintln(env.Err, terminalText(line))
+		planNotice(env.Err, terminalText(line))
 	}
 	if err := p.image.say(env, embedded); err != nil {
 		return err
 	}
 	if p.readerWarning != "" {
-		fprintln(env.Err, terminalText(p.readerWarning))
+		planNotice(env.Err, terminalText(p.readerWarning))
 	}
 	return nil
 }

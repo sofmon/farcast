@@ -1,0 +1,12 @@
+{"schema":1,"kind":"event","command":"install","phase":"verify.tokens","state":"begin","at":"2026-12-01T10:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.tokens","state":"wait","at":"2026-12-01T10:00:00Z","attempt":1,"retry_in_s":5,"until":"2026-12-01T10:10:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.tokens","state":"wait","at":"2026-12-01T10:00:05Z","attempt":2,"retry_in_s":10,"until":"2026-12-01T10:10:00Z"}
+panic: runtime error: invalid memory address or nil pointer dereference
+
+goroutine 1 [running]:
+main.main()
+{"schema":1,"kind":"event","command":"install","phase":"verify.tokens","state":"end","at":"2026-12-01T10:00:15Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.read_back","state":"begin","at":"2026-12-01T10:00:15Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.read_back","state":"wait","at":"2026-12-01T10:00:15Z","attempt":1,"retry_in_s":5,"until":"2026-12-01T10:10:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.read_back","state":"wait","at":"2026-12-01T10:00:20Z","attempt":2,"retry_in_s":10,"until":"2026-12-01T10:10:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"verify.read_back","state":"end","at":"2026-12-01T10:00:30Z"}

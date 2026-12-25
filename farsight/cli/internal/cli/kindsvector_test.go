@@ -51,6 +51,9 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 	for _, name := range abandonPlanVectorFiles { // TestInstallAbandonPlanVectors, installvectors_test.go
 		produced["plan/"+name+".json"] = true
 	}
+	for _, name := range eventsVectorFiles { // events_test.go
+		produced["events/"+name+".txt"] = true
+	}
 	for _, v := range worldVectors() { // TestWorldVectors
 		produced["world/"+v.name+".json"] = true
 	}
@@ -58,7 +61,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		produced["plan/"+v.name+".json"] = true
 	}
 	found := map[string]bool{}
-	for _, dir := range []string{"world", "instances", "version", "kinds", "plan", "coordinates", "install"} {
+	for _, dir := range []string{"world", "instances", "version", "kinds", "plan", "coordinates", "install", "events"} {
 		entries, err := os.ReadDir(filepath.Join("testdata", dir))
 		if err != nil {
 			t.Fatal(err)

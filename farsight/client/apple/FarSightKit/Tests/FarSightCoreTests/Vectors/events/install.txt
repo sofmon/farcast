@@ -1,0 +1,17 @@
+{"schema":1,"kind":"event","command":"install","phase":"plan.check","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"plan.check","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"hand_off","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"hand_off","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"writer.open","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"writer.open","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.create","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.create","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.wait","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.wait","state":"wait","at":"2026-12-24T21:00:00Z","attempt":1,"retry_in_s":15,"until":"2026-12-24T21:30:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.wait","state":"wait","at":"2026-12-24T21:00:00Z","attempt":2,"retry_in_s":15,"until":"2026-12-24T21:30:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.wait","state":"wait","at":"2026-12-24T21:00:00Z","attempt":3,"retry_in_s":15,"until":"2026-12-24T21:30:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"cluster.wait","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"registry","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"registry","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"health","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"install","phase":"health","state":"end","at":"2026-12-24T21:00:00Z"}

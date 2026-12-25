@@ -59,6 +59,9 @@ type connectCommand struct {
 
 	// Seams, overridable in tests; defaulted by newConnectCommand / ensureDefaults.
 	dial func(ctx context.Context, endpoint string, id tunnel.ClientIdentity) (tunnelConn, error)
+	// after is time.After, for the wait between two tries of a carrier that
+	// warms up.
+	after func(time.Duration) <-chan time.Time
 }
 
 func newConnectCommand() *connectCommand {
@@ -75,6 +78,9 @@ func (c *connectCommand) ensureDefaults() {
 	if c.dial == nil {
 		c.dial = connectDialDefault
 	}
+	if c.after == nil {
+		c.after = time.After
+	}
 }
 
 // connectDialDefault is connect's dial of the carrier when its seam is
@@ -88,6 +94,9 @@ var connectDialDefault = func(ctx context.Context, endpoint string, id tunnel.Cl
 	}
 	return conn, nil
 }
+
+// carrierAddressTimeout bounds the wait for the load balancer's address.
+const carrierAddressTimeout = 5 * time.Minute
 
 // carrierWarmup bounds how long a freshly bound load balancer is given to
 // start forwarding. GCP usually programs one within a minute of the address
@@ -104,7 +113,9 @@ func (c *connectCommand) dialCarrier(ctx context.Context, env *Env, endpoint str
 	if err == nil || !warmup {
 		return conn, err
 	}
-	fprintf(env.Err, "The load balancer has its address but is not forwarding yet; waiting up to %s.\n", carrierWarmup)
+	if env.Events == nil { // it says a wait for each try instead, below
+		fprintf(env.Err, "The load balancer has its address but is not forwarding yet; waiting up to %s.\n", carrierWarmup)
+	}
 
 	retry, window := c.warmupRetry, c.warmupWindow
 	if retry <= 0 {
@@ -113,12 +124,13 @@ func (c *connectCommand) dialCarrier(ctx context.Context, env *Env, endpoint str
 	if window <= 0 {
 		window = carrierWarmup
 	}
-	deadline := time.Now().Add(window)
-	for time.Now().Before(deadline) {
+	deadline, until := time.Now().Add(window), env.Events.in(window)
+	for attempt := 1; time.Now().Before(deadline); attempt++ {
+		env.Events.wait(phaseWarmUp, "", eventWaited{attempt: attempt, retryIn: retry, until: until})
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(retry):
+		case <-c.after(retry):
 		}
 		if conn, err = c.dial(ctx, "https://"+endpoint, id); err == nil {
 			return conn, nil
@@ -304,6 +316,7 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	var meta *config.InstanceMetadata
 	defer func() { err = writerRefused(err, meta) }()
 	c.ensureDefaults()
+	c.events = env.Events
 	if len(args) == 0 {
 		return usagef("connect requires an instance name")
 	}
@@ -451,6 +464,11 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	// granted it the registry, or nobody, the plan reading nothing there
 	// (unread), as the record alone decides.
 	var reg *registryAccess
+	log := env.Events
+	if connected {
+		log = nil // a reconnect's plan reads this machine alone, and is told of by warm_up alone
+	}
+	checked := log.checking(mode)
 	if !connected {
 		as := kube.Reader
 		if mode == consentYes {
@@ -476,7 +494,7 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 	case consentPlan:
 		return printPlan(env, b, c.now())
 	case consentConfirm:
-		if err := confirmPlan(b, digest); err != nil {
+		if err := checked(confirmPlan(b, digest)); err != nil {
 			return err
 		}
 	}
@@ -682,13 +700,14 @@ func (c *connectCommand) report(ctx context.Context, env *Env, name string, meta
 	if err != nil {
 		return err
 	}
+	answered := env.Events.step(phaseWarmUp, "")
 	conn, err := c.dialCarrier(ctx, env, meta.Carrier.Endpoint, id, warmup)
 	if err != nil {
 		return fmt.Errorf("connect to %q: %w", name, err)
 	}
 	defer func() { _ = conn.Close() }()
 	st, err := conn.Status(ctx)
-	if err != nil {
+	if answered(err) != nil {
 		return fmt.Errorf("query status of %q: %w", name, err)
 	}
 
@@ -860,8 +879,13 @@ func placeholderMTLS(name string, dec identityDecision) config.MTLSMaterial {
 // IP, so an interrupted wait never strands an unrecorded cost — the same
 // cost-pillar ordering as install. It returns the material the dial uses.
 func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterApplier, name string, meta *config.InstanceMetadata, p preparedConnect, m consentMode) (config.MTLSMaterial, error) {
+	log := env.Events
+	if !p.identity.mint {
+		log = nil // a resume that loads what this machine holds mints nothing
+	}
+	minted := log.step(phaseMint, "")
 	mtls, err := realizeIdentity(env, name, p.identity, m)
-	if err != nil {
+	if minted(err) != nil {
 		return config.MTLSMaterial{}, err
 	}
 	// Shrike ships with the boundary, not after it. It was built at 2.2 and
@@ -880,34 +904,44 @@ func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterAppl
 	if isInteractive(env) || env.Verbose {
 		fprintf(env.Err, "Deploying FatLine to %q…\n", name)
 	}
+	deployed := env.Events.step(phaseDeploy, partFatLine)
 	if err := cl.Apply(ctx, manifests); err != nil {
 		return config.MTLSMaterial{}, fmt.Errorf("deploy FatLine: %w", err)
 	}
 	// The load balancer now exists (billable) — record it before the wait,
-	// together with the exact images the cluster was told to run and where
+	// and before an event line, which can block or meet a reader that has
+	// gone, together with the exact images the cluster was told to run and where
 	// they came from (ADR 0023 decision 4).
 	meta.FatLineDeployed = true
 	recordDeployedImage(meta, img.Ref)
 	recordSystemImage(meta, components.FatLine.Name, img.Record)
 	recordSystemImage(meta, components.Shrike.Name, shrikeImg.Record)
 	meta.UpdatedAt = time.Now().UTC()
-	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
+	err = env.ConfigDir.SaveInstanceMetadata(name, meta)
+	_ = deployed(nil)
+	if err != nil {
 		// The ordering above exists precisely so a billable resource is never
 		// unrecorded; silently dropping this error would defeat it. The connect
 		// continues — the load balancer is already real either way — but the
 		// operator has to know that local state may not name it.
-		fprintf(env.Err, "Warning: FatLine is deployed and its load balancer is billable, but recording that locally failed: %s\n", output.ErrorText(err.Error()))
-		fprintf(env.Err, "Re-run 'farcast connect %s' to record it; 'farcast release %s' still tears the instance down.\n", name, name)
+		if env.Events != nil {
+			env.Events.warn(warnNotRecorded, warningOf{})
+		} else {
+			fprintf(env.Err, "Warning: FatLine is deployed and its load balancer is billable, but recording that locally failed: %s\n", output.ErrorText(err.Error()))
+			fprintf(env.Err, "Re-run 'farcast connect %s' to record it; 'farcast release %s' still tears the instance down.\n", name, name)
+		}
 	}
 
-	if err := cl.RolloutStatus(ctx, deploy.DefaultNamespace, deploy.DefaultName, fatlineRolloutTimeout); err != nil {
+	ready := env.Events.beating(phaseRolloutWait, partFatLine, fatlineRolloutTimeout)
+	if err := ready(cl.RolloutStatus(ctx, deploy.DefaultNamespace, deploy.DefaultName, fatlineRolloutTimeout)); err != nil {
 		return config.MTLSMaterial{}, fmt.Errorf("FatLine rollout: %w", err)
 	}
 	if isInteractive(env) || env.Verbose {
 		fprintln(env.Err, "Waiting for the load balancer to receive a public IP…")
 	}
-	ip, err := cl.WaitExternalIP(ctx, deploy.DefaultNamespace, deploy.DefaultName, 5*time.Minute)
-	if err != nil {
+	addressed := env.Events.beating(phaseLBWait, "", carrierAddressTimeout)
+	ip, err := cl.WaitExternalIP(ctx, deploy.DefaultNamespace, deploy.DefaultName, carrierAddressTimeout)
+	if addressed(err) != nil {
 		return config.MTLSMaterial{}, err
 	}
 

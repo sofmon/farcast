@@ -1129,7 +1129,7 @@ func (p preparedStorageDeploy) say(env *Env, embedded bool) error {
 		return err
 	}
 	if p.registryNotice != "" {
-		fprintln(env.Err, terminalText(p.registryNotice))
+		planNotice(env.Err, terminalText(p.registryNotice))
 	}
 	return nil
 }

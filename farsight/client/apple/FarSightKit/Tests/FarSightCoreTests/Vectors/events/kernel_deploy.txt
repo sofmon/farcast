@@ -1,0 +1,12 @@
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"plan.check","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"plan.check","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"registry","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"registry","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"push","state":"begin","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"push","state":"wait","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"push","state":"end","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"deploy","state":"begin","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"deploy","state":"end","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"rollout.wait","state":"begin","at":"2026-12-24T21:00:00Z","part":"technocore"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"rollout.wait","state":"wait","at":"2026-12-24T21:00:00Z","part":"technocore","until":"2026-12-24T21:03:00Z"}
+{"schema":1,"kind":"event","command":"kernel deploy","phase":"rollout.wait","state":"end","at":"2026-12-24T21:00:00Z","part":"technocore"}

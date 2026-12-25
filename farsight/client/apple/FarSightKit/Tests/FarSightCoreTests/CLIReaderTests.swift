@@ -160,6 +160,18 @@ struct CLIReaderTests {
          "farcast refused the command line FarCast gave it (exit 2): flag provided but not defined: -x"),
         (ExecutionResult(outcome: .exited(3)), .internal, "farcast world atlas exited 3 and printed nothing"),
         (ExecutionResult(outcome: .exited(4), stderr: Data("  panic: boom  \n".utf8)), .internal, "farcast world atlas exited 4: panic: boom"),
+        // Of a run's progress lines (--events), whole or cut short, nothing
+        // is said; of the text among them, all.
+        (ExecutionResult(outcome: .exited(4), stderr: Data(#"{"schema":1,"kind":"event","command":"world"}"#.utf8) + Data("\n".utf8)), .internal,
+         "farcast world atlas exited 4 and printed nothing"),
+        (ExecutionResult(outcome: .exited(2), stderr: Data(#"""
+         {"schema":1,"kind":"warning","command":"world","code":"other","at":"2026-12-24T21:00:00Z"}
+         panic: boom
+
+         goroutine 1 [running]:
+         {"schema":2,"kind":"note"}
+         {"schema":1,"kind":"event","comm
+         """#.utf8)), .internal, "farcast refused the command line FarCast gave it (exit 2): panic: boom\n\ngoroutine 1 [running]:"),
         (ExecutionResult(outcome: .signalled(9)), .internal, "farcast world atlas was stopped by signal 9"),
         (ExecutionResult(outcome: .timedOut), .timeout, "farcast world atlas did not finish within 75 seconds and was stopped"),
         (ExecutionResult(outcome: .outputTooLarge), .internal, "farcast world atlas printed more than 8 MiB, so nothing it printed was read"),

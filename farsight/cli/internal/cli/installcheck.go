@@ -331,10 +331,18 @@ func regionWarnings(cat planck.Regions, region string) []string {
 // warnRegion prints region's warnings, for a fresh install of name, on
 // stderr: beside the floor's, and before a key or an entry is made, because
 // an install keeps its region from then on. A provider with no catalogue
-// has none to give.
+// has none to give. Under --events it says their codes instead of the text.
 func warnRegion(w io.Writer, name, provider, region string) {
 	texts := regionTexts(provider, region)
 	if len(texts) == 0 {
+		return
+	}
+	if l := eventsOf(w); l != nil {
+		// Each warning is its own code.
+		cat, _ := planck.RegionsOf(provider)
+		for _, warning := range regionWarnings(cat, region) {
+			l.warn(warning, warningOf{})
+		}
 		return
 	}
 	fprintln(w)

@@ -1,0 +1,15 @@
+{"schema":1,"kind":"event","command":"reader grant","phase":"plan.check","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"plan.check","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"deploy","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"deploy","state":"end","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"cluster_read.wait","state":"begin","at":"2026-12-24T21:00:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"cluster_read.wait","state":"wait","at":"2026-12-24T21:00:00Z","attempt":1,"retry_in_s":5,"until":"2026-12-24T21:08:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"cluster_read.wait","state":"wait","at":"2026-12-24T21:00:05Z","attempt":2,"retry_in_s":10,"until":"2026-12-24T21:08:00Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"cluster_read.wait","state":"end","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"read_only.check","state":"begin","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"read_only.check","state":"end","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"grant","state":"begin","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"grant","state":"end","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"probe.wait","state":"begin","at":"2026-12-24T21:00:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"probe.wait","state":"wait","at":"2026-12-24T21:00:15Z","attempt":1,"retry_in_s":5,"until":"2026-12-24T21:08:15Z"}
+{"schema":1,"kind":"event","command":"reader grant","phase":"probe.wait","state":"end","at":"2026-12-24T21:00:20Z"}

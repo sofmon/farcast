@@ -30,37 +30,74 @@ const (
 	msgPendingDeviceAddWarning = "pending device add %q has waited since %s (%d days); 'farcast device add %s' resumes it and 'farcast device add %s --abandon' removes it, from M3b.16"
 )
 
+// routerWarning is one warning as a value: the code --events says, whom it
+// is about, and what else its text holds.
+type routerWarning struct {
+	code  string
+	about warningOf
+	// date is the anchor's end, or the day the entry was made, and days how
+	// long until the one or since the other.
+	date string
+	days int
+}
+
+// text is the warning in words. A pending entry's name is one 'farcast
+// install' accepts, so each remedy takes it as it is. An instance's can be
+// any directory's: in its remedy, a command to run, it is quoted where
+// config.ValidateInstanceName refuses it.
+func (w routerWarning) text() string {
+	name := w.about.instance
+	switch {
+	case w.code == warnPendingStale && w.about.entry == staleDevice:
+		return fmt.Sprintf(msgPendingDeviceAddWarning, name, w.date, w.days, name, name)
+	case w.code == warnPendingStale:
+		return fmt.Sprintf(msgPendingInstallWarning, name, w.date, w.days, name, name)
+	}
+	arg := name
+	if config.ValidateInstanceName(name) != nil {
+		arg = strconv.Quote(name)
+	}
+	if w.code == warnAnchorExpired {
+		return fmt.Sprintf(msgAnchorEndedWarning, name, w.about.role, w.date, arg)
+	}
+	return fmt.Sprintf(msgAnchorEndsWarning, name, w.about.role, w.days, w.date, arg)
+}
+
+// The kinds of pending entry a stale one is said to be.
+const (
+	staleInstall = "install"
+	staleDevice  = "device"
+)
+
 // routerWarnings is every warning the router prints before a command runs,
 // graded at now: per instance on this machine, a line for each
 // certificate-route role whose anchor has ended or ends within 45 days
 // (anchorWarnings); then a line for each pending install or device add that
 // is stale (pendingWarning). A list that fails, and an entry that cannot be
 // read or is refused, gives no warning: the command that reads it says why.
-func routerWarnings(dir config.Dir, now time.Time) []string {
-	var lines []string
+func routerWarnings(dir config.Dir, now time.Time) []routerWarning {
+	var out []routerWarning
 	if names, err := dir.ListInstances(); err == nil {
 		for _, name := range names {
-			lines = append(lines, anchorWarnings(dir, name, now)...)
+			out = append(out, anchorWarnings(dir, name, now)...)
 		}
 	}
 	if names, err := dir.ListPending(); err == nil {
 		for _, name := range names {
-			if line := pendingWarning(dir, name, now); line != "" {
-				lines = append(lines, line)
+			if w, ok := pendingWarning(dir, name, now); ok {
+				out = append(out, w)
 			}
 		}
 	}
-	return lines
+	return out
 }
 
 // anchorWarnings is instance name's anchor warnings at now: none when its
 // metadata.yaml is not a plain file (config's CheckInstanceRecordFile, so a
 // FIFO in its place is never opened), cannot be read, or holds an identity
 // farcast refuses (checkRecordIdentity). ListInstances lists any directory,
-// so name may be one 'farcast install' would refuse: it is quoted in the
-// line, and in the remedy, a command to run, it is quoted where
-// config.ValidateInstanceName refuses it.
-func anchorWarnings(dir config.Dir, name string, now time.Time) []string {
+// so name may be one 'farcast install' would refuse (routerWarning.text).
+func anchorWarnings(dir config.Dir, name string, now time.Time) []routerWarning {
 	if dir.CheckInstanceRecordFile(name) != nil {
 		return nil
 	}
@@ -68,41 +105,41 @@ func anchorWarnings(dir config.Dir, name string, now time.Time) []string {
 	if err != nil || checkRecordIdentity(name, meta) != nil {
 		return nil
 	}
-	arg := name
-	if config.ValidateInstanceName(name) != nil {
-		arg = strconv.Quote(name)
-	}
-	var lines []string
+	var out []routerWarning
 	for _, a := range anchorEnds(meta, now) {
-		date := a.NotAfter.UTC().Format("2006-01-02")
+		w := routerWarning{about: warningOf{instance: name, role: a.Role}, date: a.NotAfter.UTC().Format("2006-01-02"), days: a.Days}
 		switch a.Grade {
 		case anchorExpired:
-			lines = append(lines, fmt.Sprintf(msgAnchorEndedWarning, name, a.Role, date, arg))
+			w.code = warnAnchorExpired
 		case anchorExpiring:
-			lines = append(lines, fmt.Sprintf(msgAnchorEndsWarning, name, a.Role, a.Days, date, arg))
+			w.code = warnAnchorExpiring
+		default:
+			continue
 		}
+		out = append(out, w)
 	}
-	return lines
+	return out
 }
 
-// pendingWarning is pending entry name's warning at now, or "" when it is
-// not stale (pendingStale), cannot be read or is refused (config's
-// LoadPending, which refuses a pending.yaml that is not a plain file before
-// it opens it), or is of a kind farcast does not write. ListPending keeps
-// only names 'farcast install' accepts, so the name in each remedy is one a
-// command takes as it is.
-func pendingWarning(dir config.Dir, name string, now time.Time) string {
+// pendingWarning is pending entry name's warning at now, and whether there
+// is one: none when it is not stale (pendingStale), cannot be read or is
+// refused (config's LoadPending, which refuses a pending.yaml that is not a
+// plain file before it opens it), or is of a kind farcast does not write.
+// ListPending keeps only names 'farcast install' accepts.
+func pendingWarning(dir config.Dir, name string, now time.Time) (routerWarning, bool) {
 	p, err := dir.LoadPending(name)
 	if err != nil || !pendingStale(p.CreatedAt, now) {
-		return ""
+		return routerWarning{}, false
 	}
-	since := p.CreatedAt.UTC().Format("2006-01-02")
-	days := int(now.Sub(p.CreatedAt) / (24 * time.Hour))
+	w := routerWarning{code: warnPendingStale, about: warningOf{instance: name},
+		date: p.CreatedAt.UTC().Format("2006-01-02"), days: int(now.Sub(p.CreatedAt) / (24 * time.Hour))}
 	switch p.Kind {
 	case config.PendingInstall:
-		return fmt.Sprintf(msgPendingInstallWarning, name, since, days, name, name)
+		w.about.entry = staleInstall
 	case config.PendingDeviceAdd:
-		return fmt.Sprintf(msgPendingDeviceAddWarning, name, since, days, name, name)
+		w.about.entry = staleDevice
+	default:
+		return routerWarning{}, false
 	}
-	return ""
+	return w, true
 }

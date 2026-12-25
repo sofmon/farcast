@@ -342,6 +342,7 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	if err != nil {
 		return err
 	}
+	checked := env.Events.checking(mode)
 	p, b, err := c.plan(ctx, env, meta)
 	if err != nil {
 		return err
@@ -351,7 +352,7 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		// Read in a terminal or not, the plan is the same: it never asks.
 		return printPlan(env, b, c.now())
 	case consentConfirm:
-		if err := confirmPlan(b, digest); err != nil {
+		if err := checked(confirmPlan(b, digest)); err != nil {
 			return err
 		}
 	default:
@@ -434,15 +435,18 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	// 5. The apply, in-process as the writer, on the route the record names.
 	// A 403 it meets says whose it was (writerRefused); the verification's
 	// errors below are the reader's, and do not.
-	if err := applier.Apply(ctx, p.stream); err != nil {
+	deployed := env.Events.step(phaseDeploy, "")
+	if err := deployed(applier.Apply(ctx, p.stream)); err != nil {
 		return fmt.Errorf("apply instance %q's reader RBAC: %w; nothing was recorded", name, writerRefused(err, meta))
 	}
 
 	// 6. The verification, as the reader opened above.
-	if err := c.verifyRead(ctx, env, v, name, shown); err != nil {
+	mayRead := env.Events.step(phaseClusterRead, "")
+	if err := mayRead(c.verifyRead(ctx, env, v, name, shown)); err != nil {
 		return err
 	}
-	if err := c.verifyReadOnly(ctx, env, v, name, shown, meta.Reader); err != nil {
+	noMore := env.Events.step(phaseReadOnly, "")
+	if err := noMore(c.verifyReadOnly(ctx, env, v, name, shown, meta.Reader)); err != nil {
 		return err
 	}
 
@@ -553,7 +557,9 @@ func (c *readerGrantCommand) grantGoogleReads(ctx context.Context, env *Env, met
 		return meta, nil
 	}
 	name := meta.Name
+	done := env.Events.step(phaseGrant, "")
 	granted, grantErr := grantReaderResources(ctx, env, meta, email, consent, res, c.openProvider, c.openBucketGrants)
+	_ = done(grantErr)
 	read, probeErr := c.probeReaderResources(ctx, env, meta, granted)
 	now := c.now().UTC()
 	recorded, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
@@ -674,6 +680,7 @@ func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env,
 	if len(res) == 0 {
 		return nil, nil
 	}
+	probed := env.Events.step(phaseProbe, "")
 	deadline := c.now().Add(readerPropagation)
 	pending := slices.Clone(res)
 	failed := map[readerResource]error{}
@@ -699,10 +706,9 @@ func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env,
 		if len(pending) == 0 || left <= 0 {
 			break
 		}
-		if attempt == 0 {
-			fprintf(env.Err, msgReaderPropagating+"\n", deadline.Format(time.TimeOnly))
-		}
-		if err := c.sleep(ctx, min(readerBackoffAt(attempt), left)); err != nil {
+		wait := min(readerBackoffAt(attempt), left)
+		sayPropagating(env, phaseProbe, attempt+1, wait, deadline)
+		if err := c.sleep(ctx, wait); err != nil {
 			return read, err
 		}
 	}
@@ -711,7 +717,7 @@ func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env,
 			return read, err
 		}
 	}
-	return read, nil
+	return read, probed(nil)
 }
 
 // probeReaderResource is one probe of probeReaderResources, as the reader:
@@ -885,12 +891,24 @@ func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerV
 				"Check that the Cloud Shell script granted it roles/container.clusterViewer, then run 'farcast reader grant %s' again",
 				reader, name, readerPropagation, err, name)
 		}
-		if attempt == 0 {
-			fprintf(env.Err, msgReaderPropagating+"\n", deadline.Format(time.TimeOnly))
-		}
-		if err := c.sleep(ctx, min(readerBackoffAt(attempt), left)); err != nil {
+		wait := min(readerBackoffAt(attempt), left)
+		sayPropagating(env, phaseClusterRead, attempt+1, wait, deadline)
+		if err := c.sleep(ctx, wait); err != nil {
 			return err
 		}
+	}
+}
+
+// sayPropagating says that phase's try, from 1, was refused and is made
+// again after wait, until deadline: why, once, after the first, or, under
+// --events, a wait for each.
+func sayPropagating(env *Env, phase string, try int, wait time.Duration, deadline time.Time) {
+	if env.Events != nil {
+		env.Events.wait(phase, "", eventWaited{attempt: try, retryIn: wait, until: deadline})
+		return
+	}
+	if try == 1 {
+		fprintf(env.Err, msgReaderPropagating+"\n", deadline.Format(time.TimeOnly))
 	}
 }
 

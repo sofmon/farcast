@@ -680,7 +680,7 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 	// What the plan says, once, right after the comparison, in the words a
 	// review prints (A23-26, A28-8); no review is printed.
 	for _, line := range p.notices {
-		fprintln(env.Err, line)
+		planNotice(env.Err, line)
 	}
 	cl, err := openConfirmed(ctx, env, meta, db, consentConfirm, writerConsent(consentConfirm, true), c.newCluster)
 	if err != nil {

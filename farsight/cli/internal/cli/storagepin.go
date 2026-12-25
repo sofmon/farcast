@@ -911,7 +911,7 @@ func (c *keyPinCommand) Run(ctx context.Context, env *Env, args []string) (err e
 		}
 		// What the plan says, once, right after the comparison (A23-26).
 		if p.warning != "" {
-			fprintln(env.Err, p.warning)
+			planNotice(env.Err, p.warning)
 		}
 	default:
 		// An interactive run's plan: a block refused as the error it

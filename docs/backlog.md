@@ -1030,9 +1030,9 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Fix.** Give `instances`' two listing errors `record_unreadable`, with its comment, its test and the README's row.
 
 ### B213. An abandon's document does not say what stayed on this machine
-- **What.** It is printed before anything is erased, so `abandoned` is true even where the keys or the entry stayed, which only a warning on stderr says. No vector holds `partial`. *(2026-12-24: why there is no teardown is said since W4, `no_teardown`.)*
+- **What.** It is printed before anything is erased, so `abandoned` is true even where the keys or the entry stayed, which only stderr says: a text, or under `--events` the warning `files_left`, whose `left` names what stayed. No vector holds `partial`. *(2026-12-24: why there is no teardown is said since W4, `no_teardown`; the warning came with W5.)*
 - **Why it waited.** The order is right, since the block must not be lost, and the listing shows an entry that stayed.
-- **Fix.** With W5: a warning code for files left behind, and a vector of a partial teardown. Until then W10 must read `instances` after an abandon before the app says that the install is gone; `InstallFlow` says it at once today.
+- **Fix.** A vector of a partial teardown. W10 reads the warning, or `instances` after an abandon, before the app says that the install is gone; `InstallFlow` says it at once today.
 
 ### B214. A setup run that finds the name taken by a pending install is a usage error
 - **What.** The form's check says the name is free, a terminal begins an install by that name, and then the wizard's `--setup-only` with its values is refused as a usage error, exit 2 with no envelope, since a pending install keeps its own values. The app cannot tell it from its own mistake, and Try again repeats it.
@@ -1143,3 +1143,10 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** (1) If the record cannot be saved after the cluster was made, the error is the file's alone: it does not say that a cluster runs and bills, or name `release`. (2) Two confirms of one digest at once can, rarely, leave a running cluster under a record at `provisioning`, and neither answer says so; `release` takes it. (3) `release` deletes the cluster of the instance's name without looking whether it is the one this instance's setup made, and the text of a failed create names `release` also where the cluster was there before (W4's plan blocks such a cluster; `--yes` and the terminal do not look).
 - **Why it waited.** (1) and (3) are older than W4, and (2) needs two runs within about a millisecond (B79).
 - **Fix.** Wrap the save's error; take the hand-off exclusively, with a lock held from the last look to its end; and in `release` compare the cluster's node account with the record's before its delete. The app starts no second confirm while one runs.
+
+## From W5 of the install wizard (its review, 2026-12-24)
+
+### B226. Under `--events`, texts that point at what was dropped, and loggers that pass it by
+- **What.** (1) stdout can point at a text that stood on stderr and that `--events` drops: the error of a failed `build` or of a `run` whose manifest read failed says that the log's end "is printed above", and `storage deploy` without `--grant-bucket` answers `bucket_grant` "printed" while the commands, with the ServiceAccount's uid, were printed nowhere; one warning `other` is all that is said. (2) gRPC's own logger writes to the real stderr, past farcast's lines: its errors by default, and addresses where whoever starts farcast sets GRPC_GO_LOG_SEVERITY_LEVEL. Go's own logger is caught. (3) `probe.wait` counts one attempt over both of its reads, and the last `retry_in_s` of a wait can lie after its `until`.
+- **Why it waited.** No command that has phases today is met by (1), and the app passes `--events` to no other yet; it must take a line that is no JSON as text in any case, which covers (2).
+- **Fix.** Before the app passes the flag to `storage deploy`, which W5b does inside an install, the commands in its result; the log's end in the error envelope of `build` and `run`. Unset gRPC's two variables in `hardenEnvironment`, and point its logger at the log. The counts, with W5b's own waits.

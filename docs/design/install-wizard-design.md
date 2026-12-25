@@ -1,6 +1,6 @@
 # The macOS install wizard: design
 
-Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, and W4, install's and the abandon's plans, 2026-12-24, offline; W5 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
+Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, offline; W5b to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
 On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
 
@@ -1005,6 +1005,20 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 - Tests: event vectors, one with a line that is not JSON; no ID in any event; stdout the same with and without the flag; `-v` refused.
 - For the operator: `-o json --events` streams progress on stderr.
 
+*(2026-12-24, W5 built and reviewed, offline. Where it departs from §5.8, and what it leaves to later steps:)*
+- **The flag goes with every command,** so the app may pass it always. A command with no phases writes only warnings. Without `-o json` it is a usage error, as it is with `-v`.
+- **Text from anywhere else in farcast is dropped, never passed on,** since it can name an account, a registry or a path. The first such text in a run gives one line, the warning `other`.
+- **More phases than §5.8 lists.** `plan.check`, which is `--confirm` making the plan again; `registry` in `connect` and `kernel deploy`; `rollout.wait` in `connect`; `deploy` and `read_only.check` in `reader grant`. `part` says whose image or Pods a phase is about: `fatline`, `shrike` or `technocore`. A step a run has no need of is not said.
+- **A phase that failed has no `end`.** The document on stdout says why.
+- **`writer.open` covers opening the writer's keys, and sends nothing.** Its first token is minted in the call that needs it, which is the create's, so a refusal of it shows in `cluster.create`.
+- **`until` stands only where there is a bound:** the create's under `--confirm`, not under `--yes`.
+- **More codes:** `rollout_unfinished`, `not_recorded` and `files_left`, whose `left` says what an abandon could not remove (B213, in part), beside those of §5.8. The router's three name their `instance`, which can be another than the run's; no other line names one.
+- **Under `--confirm` a plan's notices are not said again,** since the plan held them. A run with no plan, such as `--yes`, gives the warning `other` for them.
+- **A line the app does not know does no harm.** Swift reads another schema, phase, state or code as something to pass over, and what is not JSON as text.
+- **A phase ends once what it did is recorded,** so no line stands between a load balancer that bills and its record.
+- **A reader that goes away does not end farcast.** The lines are dropped, and it does what was confirmed and records it. Without the flag its next text to the closed stderr ends it, as before. A reader that stays and reads nothing holds farcast at its next line once the pipe is full, past any bound, so the app must read until farcast ends (W10).
+- **`storage deploy` and `redeploy` have no phases yet.** W5b needs those of `storage deploy`.
+
 **W5b, one plan for the whole FarCast (CLI; added 2026-12-22).**
 - Builds: §5.14, after W6 for its resume and with B17 fixed first. `connect`, `reader grant`, `kernel deploy` and `storage deploy` stay as commands of their own, for a terminal and for repair.
 - Tests: plan vectors for a fresh install, for each stop on the way and for an instance lacking one part; one digest, and `plan_changed` when any part's facts move; a run stopped at each part, planned again and finished; `--yes` covering no more than it does today.
@@ -1116,7 +1130,7 @@ Each gives the recommended answer first.
   - ⌘Q and the Quit menu item ask first while any write run is live, every `--confirm` and `--verify-only` among them. In v1 this is SwiftUI's `CommandGroup(replacing: .appTermination)`, so the source gate is unchanged (§6).
   - Closing the Install window stops nothing, because an app-level object owns the runs.
   - If you quit anyway, farcast gets SIGTERM, and the app sends SIGKILL 500 ms later (App/ProcessExecutor.swift:46-56). farcast records `error` if its save lands first; otherwise the record may stay at `provisioning` [inferred].
-  - Dock Quit, a logout, a force quit and a crash get past the guard, and leave one of the same two states [inferred]. A force quit or a crash sends no SIGTERM: under `--events` the orphaned farcast ends at its next write to the closed stderr pipe, leaving `provisioning`, or finishes if it writes nothing more [inferred].
+  - Dock Quit, a logout, a force quit and a crash get past the guard, and leave one of the same two states [inferred]. A force quit or a crash sends no SIGTERM: under `--events` the orphaned farcast ends at its next write to the closed stderr pipe, leaving `provisioning`, or finishes if it writes nothing more [inferred]. *(2026-12-24, W5: under `--events` a closed stderr no longer ends it; it finishes and records what it did.)*
   - farcast stops waiting for the create at its bound, 30 minutes (§5.6), and leaves the record at `provisioning`.
   - From any of these the wizard offers Check again, which is the record's resume by plan (W6, B82), and Release (Q9). The resume covers both states, and adopts the cluster only once it runs with the asked configuration (§5.11). There is no Cancel.
 - *An application delegate adaptor as well:* Dock Quit and logout then ask too. Its attribute needs a reviewed `check.sh` change or an exact allowlist line (check.sh:429, :448), and the system can still end the app [inferred].
