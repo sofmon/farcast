@@ -2457,6 +2457,28 @@ func wantWrites(t *testing.T, stream []byte, opts ...kube.SplitOption) []plan.Fa
 	return out
 }
 
+// wantCreates is the write facts of kernel deploy's empty records that reqs,
+// a writer's requests, created: each POST of a ConfigMap, in order.
+func wantCreates(t *testing.T, reqs []kubetest.Request) []plan.Fact {
+	t.Helper()
+	var out []plan.Fact
+	for _, r := range reqs {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.Path, "/configmaps") {
+			continue
+		}
+		var cm tkube.ConfigMap
+		if err := json.Unmarshal(r.Body, &cm); err != nil {
+			t.Fatal(err)
+		}
+		if r.As != "writer" || r.Path != "/api/v1/namespaces/"+cm.Metadata.Namespace+"/configmaps" {
+			t.Errorf("%s/%s was created as %q at %s; want the writer, at its namespace", cm.Metadata.Namespace, cm.Metadata.Name, r.As, r.Path)
+		}
+		out = append(out, plan.WriteFact{Type: plan.TypeWrite, API: "v1", Kind: "ConfigMap",
+			Namespace: cm.Metadata.Namespace, Name: cm.Metadata.Name, Method: plan.WriteCreateMissing, SHA256: fmt.Sprintf("%x", sha256.Sum256(r.Body))})
+	}
+	return out
+}
+
 // writeTargets is each write fact as kind namespace/name.
 func writeTargets(b plan.Bound) []string {
 	var out []string
@@ -4440,17 +4462,19 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 		}
 		b := decodedBound(t, doc)
 		rollout := "/apis/apps/v1/namespaces/" + tcdeploy.DefaultNamespace + "/deployments/" + tcdeploy.DefaultName
-		want := []answeredRequest{{"writer", http.MethodGet, "/api/v1/namespaces", 0}, {"writer", http.MethodGet, rollout, 0}}
+		const maps = "/api/v1/namespaces/farcast-system/configmaps"
+		want := []answeredRequest{{"writer", http.MethodGet, "/api/v1/namespaces", 0}, {"writer", http.MethodGet, rollout, 0},
+			{"writer", http.MethodPost, maps, 0}, {"writer", http.MethodPost, maps, 0}}
 		for i, w := range applyWrites(b) {
 			want = append(want, answeredRequest{"writer", http.MethodPatch, factPath(t, w), i})
 		}
-		want = append(want, answeredRequest{"writer", http.MethodGet, rollout, len(want) - 2})
-		if len(want) < 4 || !slices.Equal(writerSent, want) {
-			t.Errorf("the writer sent\n%+v\nwant its preflight, the kernel's limit, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
+		want = append(want, answeredRequest{"writer", http.MethodGet, rollout, len(applyWrites(b))})
+		if len(applyWrites(b)) == 0 || !slices.Equal(writerSent, want) {
+			t.Errorf("the writer sent\n%+v\nwant its preflight, the kernel's limit, its two empty records, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
 		}
-		applied := appliedBodies(t, appliedRequests(s))
-		if got, want := wantWrites(t, streamOf(applied)), planWrites(b); !reflect.DeepEqual(got, want) {
-			t.Errorf("applied\n%#v\nthe plan bound\n%#v", got, want)
+		written := append(wantCreates(t, s.Requests()), wantWrites(t, streamOf(appliedBodies(t, appliedRequests(s))))...)
+		if want := planWrites(b); !reflect.DeepEqual(written, want) {
+			t.Errorf("created, then applied\n%#v\nthe plan bound\n%#v", written, want)
 		}
 		if !slices.Equal(readers, []kube.Identity{kube.Reader, kube.Reader}) {
 			t.Errorf("the plan's reader seam was asked for %v; want the reader for the plan and for the recomputation", readers)

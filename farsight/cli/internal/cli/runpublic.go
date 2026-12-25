@@ -22,19 +22,21 @@ import (
 // What run and storage deploy make of the instance's route record (ADR 0026
 // decisions 2, 3 and 15). The record says which application is public, under
 // which address, and from which repository. `farcast publish`, which does not
-// exist yet, will be its only writer: nothing here writes it.
+// exist yet, will be the only command that writes a route into it: nothing here
+// does. `kernel deploy` makes it, empty (kernelrecords.go).
 
 // msgUpdateFarcast ends the refusal of a record that a newer farcast wrote.
 const msgUpdateFarcast = "Update farcast on this machine, and run the command again"
 
 // readRoutes reads the instance's route record, with its resourceVersion. It
-// has the three outcomes of readEgressPolicyAt. No ConfigMap is an instance on
-// which nothing was ever published, and that is no error. A record that is
+// has the three outcomes of readEgressPolicyAt. An empty record is an instance
+// on which nothing was ever published, and so is no ConfigMap, before the first
+// 'kernel deploy'. Neither is an error. A record that is
 // there and cannot be read IS one: taken for "nothing is public", it would
 // have run take the app's door away from a public site, and storage deploy put
 // a keyholder without a limit behind a public form.
 //
-// No ConfigMap beside a running application that has the app's door is NOT the
+// Neither of the two beside a running application that has the app's door is the
 // ordinary "never published". The record outlives its last route, so either
 // somebody deleted it, or a first publish is under way on another machine: it
 // puts the door in first and writes the route last (ADR 0026 decision 1). This

@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -42,10 +43,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	pbuild "github.com/sofmon/farcast/planck/build"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
 // The suite's environment (the runbook's R6).
@@ -519,5 +523,114 @@ func TestReaderReadsTheNamedServiceAccounts(t *testing.T) {
 	read(k.ListPath(tcdeploy.DefaultNamespace), http.StatusForbidden)
 	for _, name := range readerServiceAccounts {
 		read(k.Path(metered, name), http.StatusForbidden)
+	}
+}
+
+// TestEmptyRecordsAreMadeOnceAndThenWritten asks a real server for what kernel
+// deploy's two empty records rest on: the first create makes one, the second is
+// answered AlreadyExists and changes nothing, and what farcast writes later, a
+// forced apply at the version it read, replaces the whole value and is refused
+// at an older version. farcast's own test server does not follow which manager
+// owns a field, and the create is recorded as an update and the later write as
+// an apply.
+func TestEmptyRecordsAreMadeOnceAndThenWritten(t *testing.T) {
+	s := openRealAPISender(t)
+	ctx := t.Context()
+	namespace, err := kube.SplitStream(fmt.Appendf(nil, "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n", tcdeploy.DefaultNamespace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.apply(ctx, namespace[0]); err != nil {
+		t.Fatal(err)
+	}
+	route := func(version string, revision int) ([]byte, error) {
+		return routes.RenderConfigMap(&routes.Document{Version: routes.Version, Revision: int64(revision), Since: "2026-12-25"}, version)
+	}
+	figure := func(version string, usd int) ([]byte, error) {
+		return confirmationsManifestAt("realapi", []config.KernelConfirmation{{Start: day("2026-11-01"), End: day("2026-11-02"), USD: float64(usd), AsOf: day("2026-11-03")}}, version)
+	}
+	records, err := kernelRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, write := range []func(string, int) ([]byte, error){route, figure} {
+		r := records[i]
+		t.Run(r.name, func(t *testing.T) {
+			k, _ := kube.KindOf("v1", "ConfigMap")
+			path := k.Path(tcdeploy.DefaultNamespace, r.name)
+			if code, body, err := s.send(ctx, http.MethodDelete, path, nil, "", nil); err != nil || code != http.StatusOK && code != http.StatusNotFound {
+				t.Fatalf("the delete of an earlier run's record: %v, %v", err, realAPIRefusal(code, body))
+			}
+			create := func() (int, *realAPIRefused) {
+				t.Helper()
+				q := url.Values{"fieldManager": {kube.FieldManager}, "fieldValidation": {"Strict"}}
+				code, body, err := s.send(ctx, http.MethodPost, k.ListPath(tcdeploy.DefaultNamespace), q, "application/json", r.doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return code, realAPIRefusal(code, body)
+			}
+			read := func() (version string, data map[string]string) {
+				t.Helper()
+				code, body, err := s.send(ctx, http.MethodGet, path, nil, "", nil)
+				if err != nil || code != http.StatusOK {
+					t.Fatalf("the read of the record: %v, %v", err, realAPIRefusal(code, body))
+				}
+				var cm tkube.ConfigMap
+				if err := json.Unmarshal(body, &cm); err != nil {
+					t.Fatal(err)
+				}
+				return cm.Metadata.ResourceVersion, cm.Data
+			}
+			apply := func(version string, n int) error {
+				t.Helper()
+				raw, err := write(version, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				docs, err := kube.SplitStream(raw, kube.AllowResourceVersion(version))
+				if err != nil || len(docs) != 1 {
+					t.Fatalf("what farcast writes splits into %d documents, %v", len(docs), err)
+				}
+				_, err = s.apply(ctx, docs[0])
+				return err
+			}
+
+			if code, refused := create(); code != http.StatusCreated {
+				t.Fatalf("the first create: %v", refused)
+			}
+			empty, made := read()
+			code, refused := create()
+			t.Logf("fact: %s: a second create: %d %s", r.name, code, refused.reason)
+			if code != http.StatusConflict || refused.reason != "AlreadyExists" {
+				t.Errorf("a second create: %v; want 409 AlreadyExists, which kernel deploy takes for 'it is there'", refused)
+			}
+			if version, data := read(); version != empty || !maps.Equal(data, made) {
+				t.Error("the second create changed the record")
+			}
+
+			if err := apply(empty, 1); err != nil {
+				t.Fatalf("the first write, at the empty record's version: %v", err)
+			}
+			first, data := read()
+			if len(data) != 1 || maps.Equal(data, made) {
+				t.Errorf("after the first write the record holds %d values, the empty one still there: %t", len(data), maps.Equal(data, made))
+			}
+			err := apply(empty, 2)
+			t.Logf("fact: %s: a write at the empty record's version after another write: %s", r.name, refusedFact(err))
+			var e *realAPIRefused
+			if !errors.As(err, &e) || e.code != http.StatusConflict {
+				t.Errorf("a second machine's first write, at the empty record's version: %v; want 409", err)
+			}
+			if version, after := read(); version != first || !maps.Equal(after, data) {
+				t.Error("the refused write changed the record")
+			}
+			if err := apply(first, 3); err != nil {
+				t.Errorf("a write at the version just read: %v", err)
+			}
+			if code, refused := create(); code != http.StatusConflict {
+				t.Errorf("a create over a record in use: %d, %v", code, refused)
+			}
+		})
 	}
 }

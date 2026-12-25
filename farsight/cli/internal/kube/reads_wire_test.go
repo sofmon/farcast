@@ -525,6 +525,21 @@ func TestRetryPolicy(t *testing.T) {
 				return c.CreateConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
 			},
 			1, nil, false},
+		{"POST of a missing one 503 and 429", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{503, 429},
+			func(t *testing.T, c *kube.Client) error {
+				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+			},
+			3, []time.Duration{time.Second, time.Second}, true},
+		{"POST of a missing one 429 three times", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{429, 429, 429},
+			func(t *testing.T, c *kube.Client) error {
+				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+			},
+			3, []time.Duration{time.Second, time.Second}, false},
+		{"POST of one that is there 503", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{503},
+			func(t *testing.T, c *kube.Client) error {
+				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web"}}`))
+			},
+			2, []time.Duration{time.Second}, true},
 		{"PUT 429", http.MethodPut, cmPath, []int{429},
 			func(t *testing.T, c *kube.Client) error {
 				return c.ReplaceConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web","resourceVersion":"1"}}`))
@@ -567,6 +582,34 @@ func TestRetryPolicy(t *testing.T) {
 				t.Errorf("waits = %v, want %v", got, tc.waits)
 			}
 		})
+	}
+}
+
+// TestAMissingConfigMapIsCreatedOnce: one that is there stays as it is and is no
+// error. Only the reason AlreadyExists says so. Another 409, or one that no
+// Kubernetes API server wrote, made nothing and is the error it is.
+func TestAMissingConfigMapIsCreatedOnce(t *testing.T) {
+	const path = "/api/v1/namespaces/web/configmaps"
+	s := kubetest.New(t)
+	c, _ := connect(t, s, "writer")
+	doc := func(v string) []byte {
+		return []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web"},"data":{"k":"` + v + `"}}`)
+	}
+	refused := kube.Status{Status: tkube.Status{Reason: "Conflict"}}
+	s.Fail(http.MethodPost, path, http.StatusConflict, refused)
+	if err := c.CreateMissingConfigMap(t.Context(), doc("one")); !errors.Is(err, tkube.ErrConflict) {
+		t.Errorf("a 409 for another reason = %v; want the conflict it is", err)
+	}
+	for _, v := range []string{"one", "two"} {
+		if err := c.CreateMissingConfigMap(t.Context(), doc(v)); err != nil {
+			t.Fatalf("the create of %q = %v", v, err)
+		}
+	}
+	if cm, err := c.GetConfigMap(t.Context(), "web", "x"); err != nil || cm.Data["k"] != "one" {
+		t.Errorf("the ConfigMap holds %+v, %v; want what the first create gave it", cm, err)
+	}
+	if err := c.CreateMissingConfigMap(t.Context(), []byte("{")); !errors.Is(err, kube.ErrRefusedDocument) {
+		t.Errorf("a document that is no JSON = %v", err)
 	}
 }
 

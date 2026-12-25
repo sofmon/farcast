@@ -358,7 +358,8 @@ func (row stopRow) test(t *testing.T) {
 	wholeFarCast(t, r) // one cluster, one registry, one bucket, one CA, one keyring
 	pins := 0
 	for _, q := range r.server.Requests() {
-		if q.Method == http.MethodPost && q.Path == path.Dir(objectPath("ConfigMap", tcdeploy.DefaultNamespace, "datasphered-pin")) {
+		if q.Method == http.MethodPost && q.Path == path.Dir(objectPath("ConfigMap", tcdeploy.DefaultNamespace, "datasphered-pin")) &&
+			bytes.Contains(q.Body, []byte(`"datasphered-pin"`)) {
 			pins++
 		}
 	}

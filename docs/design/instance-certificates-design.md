@@ -1,6 +1,6 @@
 # Renewing an instance's own certificates: a proposal
 
-Status: **proposed 2026-12-24, for the operator to read. Nothing of it is built.** [ADR 0026](../adr/0026-publishing-an-application.md) needs it before farcast.one opens (*What must be true first*, 3), not before the first walk with a test website. Read from the code at `b83db85`. The two failures in *What happens on day 91* were tried in a small throwaway program on one Mac, not on a cluster. Marked [inf] where it is a conclusion and not a reading.
+Status: **proposed 2026-12-24, agreed by the operator 2026-12-25. Nothing of it is built.** [ADR 0026](../adr/0026-publishing-an-application.md) needs all of it before farcast.one opens (*What must be true first*, 3), and steps 1 and 2 before the first walk with a test website. Read from the code at `b83db85`. The two failures in *What happens on day 91* were tried in a small throwaway program on one Mac, not on a cluster. Marked [inf] where it is a conclusion and not a reading.
 
 ## In short
 
@@ -8,7 +8,7 @@ An instance has certificates of its own, for its private side. They last 90 days
 
 The proposal: **`farcast redeploy` makes those two new every time, and every command warns 21 days before an end.** That is about 300 lines and no new part in the cluster. For an instance with storage there is also a fixed order of commands to write down and to try once.
 
-The operator decides three things. They are at the end.
+The operator decided three things on 2026-12-25. They are at the end.
 
 ## Which certificates there are
 
@@ -83,8 +83,8 @@ Then the order is walked once, in ADR 0026's second walk, while somebody uses th
 
 Steps 1 and 2 are best built before the first walk of ADR 0026. That walk runs `redeploy` anyway, so it would test them at no extra cost. Steps 3 and 4 must be done before farcast.one opens.
 
-## For the operator to decide
+## What the operator decided on 2026-12-25
 
-1. **May every `redeploy` renew both certificates, and so restart FatLine once, also when nothing else is new?** *Recommended: yes.* The other way, only when an end is near, restarts less often, but then the first renewal happens on a day nobody chose.
-2. **Shall steps 1 and 2 be ready before the first walk?** *Recommended: yes.* It costs nothing extra, and a fault shows on a test instance and not on farcast.one.
-3. **May renewing an application's storage certificate mean building the same commit again?** *Recommended: yes for the first site.* It is slower and uses a build, but it needs no new code path. The other way is about 250 more lines, and it lets `redeploy` send an application's Secret, which ADR 0026 decision 1 rules out today.
+1. **May every `redeploy` renew both certificates, and so restart FatLine once, also when nothing else is new?** Yes. The other way, only when an end is near, restarts less often, but then the first renewal happens on a day nobody chose.
+2. **Shall steps 1 and 2 be ready before the first walk?** Yes. It costs nothing extra, and a fault shows on a test instance and not on farcast.one.
+3. **May renewing an application's storage certificate mean building the same commit again?** Yes, for the first site. It is slower and uses a build, but it needs no new code path. The other way is about 250 more lines, and it lets `redeploy` send an application's Secret, which ADR 0026 decision 1 rules out today.

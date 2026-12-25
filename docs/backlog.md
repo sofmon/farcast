@@ -1144,11 +1144,6 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Why it waited.** The guard compares the exact limit. Only the text is off, by less than a cent.
 - **Fix.** `install` refuses a part of a cent, as `kernel deploy --cost-limit` does. The wizard's three amounts are whole already.
 
-### B234. Two machines that write the first document of confirmed figures at the same moment
-- **What.** `kernel confirm` writes the document at the version it read, so two machines cannot drop each other's figure. A document that is not there has no version. When two machines write the first one within the same second or two, the second write replaces the first, and the first machine's figure is gone until it is entered again. Its record still holds it, so its next push sends it.
-- **Why it waited.** It can happen once in an instance's life, and nothing else is lost.
-- **Fix.** Create the document with a request that fails when it exists, or let `kernel deploy` apply an empty one.
-
 ### B235. For a few minutes a corrected figure can count as none
 - **What.** A machine whose clock is up to 15 minutes ahead corrects a figure that TechnoCore had not taken yet. The new entry replaces the old one in the document, and TechnoCore uses no entry before its time. Until then its own estimate counts for those days, which can be lower than both figures.
 - **Why it waited.** It needs a clock that is wrong, a figure that was entered seconds before, and it ends by itself. The result names the time from which the figure counts.
@@ -1168,6 +1163,16 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** This machine's record holds an entry that never reached the instance, and another machine's clock dated a figure for overlapping days far ahead. Until that time comes, every push from this machine is refused. The message says to wait until TechnoCore has taken that figure, and names neither the time nor the way out, which is to correct the figure on a machine whose record holds no overlapping days.
 - **Why it waited.** It needs a run that ended between two of its own steps and a clock that is hours or days ahead, on overlapping days. Nothing is counted wrongly.
 - **Fix.** Name the time and the way out in the message.
+
+### B239. A route record that was lost comes back as "never published"
+- **What.** An instance has published, and somebody deletes the ConfigMap `farcast-routes` by hand. The next `kernel deploy` makes it again, empty, and does not say so. TechnoCore still has the last revision and the traffic in its own ledger, but it names no problem. `kernel confirm` believes the empty record: it takes a bill with `--yes` and no second amount, so the whole bill counts toward stopping the applications, and it refuses `--public-cost` because the instance "has never published".
+- **Why it waited.** It needs somebody who deletes the record by hand. A missing record gave the same answers before there was an empty one. No command writes a route into it yet, so nothing can be lost today.
+- **Fix.** With P3, which writes the record. `kernel confirm` also looks at the kernel's checkpoint, which it reads anyway: a revision above 0 there, beside no record or an empty one, is a refusal that says the record was lost. TechnoCore names the same problem. `kernel deploy` says which record it made when the kernel was already running.
+
+### B240. One bill for a few dear hours speaks for every day that has no bill yet
+- **What.** The bills together correct TechnoCore's estimate, and a bill for two hours corrects it as well as a bill for two weeks. An instance is installed at 22:00, its first two hours are billed at twice what TechnoCore counted, and no other bill is entered. Then every later day is estimated at twice its cost. With a limit of $107 the applications stop on day 20, with $107 counted and about $54 really spent. No visitor is needed for it. A first bill that is too cheap, for example one that was read before it was complete, does the reverse: billed at 0.55 of the count and with no other bill, a month of $84 is counted as $46, and an overrun is not seen.
+- **Why it waited.** It is as old as the correction ([ADR 0009](adr/0009-technocore-kernel-and-cost-metering.md)) and concerns every instance. The next bills put it right, though a bill for days with much traffic does so only in part. A change of that rule is the operator's decision.
+- **Fix.** Let a bill correct the estimate only by the weight of its hours, for example towards TechnoCore's own count until the bills cover some whole days.
 
 ## From the helper's folder (2026-12-25)
 

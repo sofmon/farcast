@@ -3,10 +3,11 @@
 // ([ADR 0026] decision 2).
 //
 // It is one small JSON document in the ConfigMap farcast-system/farcast-routes.
-// `farcast publish` will be its only writer. `farcast run` and `farcast storage
-// deploy` read it, and TechnoCore and the parts of Concourse will. They all go
-// through this package, so no two of them can read one record differently, and
-// it imports nothing else of FarCast, so each of them can.
+// `farcast kernel deploy` makes it, empty, and `farcast publish` will be the only
+// command that writes a route into it. `farcast run`, `farcast storage deploy`
+// and TechnoCore read it, and the parts of Concourse will. They all go through
+// this package, so no two of them can read one record differently, and it
+// imports nothing else of FarCast, so each of them can.
 //
 // Version 1 opens https on port 443, one application for each hostname, at the
 // path /, and the kind pages. The record has a place for more from the start.
@@ -94,12 +95,14 @@ const (
 type Document struct {
 	Version int `json:"version"`
 
-	// Revision goes up at every write of the record, and the first one is 1. The
-	// entrance and the hall answer TechnoCore with the revision they work with,
+	// Revision goes up at every write of the record, and the first one is 1. It
+	// is 0 in the empty record of an instance that never published
+	// ([Document.EverPublished]). The entrance and the hall answer TechnoCore with the revision they work with,
 	// so `publish` can wait until a change has reached them (decision 14).
 	Revision int64 `json:"revision"`
 
-	// Since is the day of the first `publish add`, in UTC, as 2026-12-24. The
+	// Since is the day of the first `publish add`, in UTC, as 2026-12-24, and ""
+	// in the empty record. The
 	// record outlives the last route, because the bill for a flood comes later:
 	// from this day on `kernel confirm` asks for the part of a bill that is for
 	// data strangers sent (decision 10).
@@ -118,6 +121,18 @@ type Document struct {
 	ACMEAccount string `json:"acme_account"`
 
 	Routes []Route `json:"routes"`
+}
+
+// EverPublished reports whether anything was ever public on this instance. The
+// record alone does not say so: `farcast kernel deploy` puts an empty one there
+// ([EmptyConfigMap]).
+func (d *Document) EverPublished() bool { return d.Revision > 0 }
+
+// empty is the record before the first `publish add`. It holds nothing at all,
+// so that no value in it can be taken for something the operator chose.
+func (d *Document) empty() bool {
+	return d.Revision == 0 && d.Since == "" && d.Budget == Budget{} && d.Speed == Speed{} &&
+		d.DoorImage == "" && d.ACMEAccount == "" && len(d.Routes) == 0
 }
 
 // Budget is what the traffic of everything public may cost, together
@@ -235,7 +250,8 @@ func (e *LaterError) Error() string {
 //
 // A record without a route may have the shared values empty, because `publish
 // rm` of the last route leaves the record behind. What it does hold must still
-// be right, and it always says its revision and since when.
+// be right, and it always says its revision and since when. The empty record of
+// an instance that never published holds nothing else either.
 func (d *Document) Validate() error {
 	if d.Version != Version {
 		return &VersionError{Found: d.Version}
@@ -345,8 +361,11 @@ func inRoute(r Route, later *LaterError) error {
 
 // validShared checks what all routes share.
 func (d *Document) validShared() error {
+	if d.empty() {
+		return nil
+	}
 	if d.Revision < 1 {
-		return invalid("its revision is %d, and the first one is 1", d.Revision)
+		return invalid("its revision is %d, and the first one that holds anything is 1", d.Revision)
 	}
 	if day, err := time.Parse(time.DateOnly, d.Since); err != nil || day.Format(time.DateOnly) != d.Since {
 		return invalid("%s is not the day since when something was public. It is written like 2026-12-24", show(d.Since))

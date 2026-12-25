@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"time"
 )
@@ -94,6 +93,13 @@ func (c Confirmation) rest(traffic float64) float64 {
 // That is a mistyped bill or a mistyped part, and the operator has to hear it.
 func (c Confirmation) withoutStrangers() float64 { return c.USD - c.PublicUSD }
 
+// outsideClamp reports whether the provider and the model disagree about kind
+// and not degree: the bill without its strangers is too small, or what is left
+// after the counted traffic too large.
+func (c Confirmation) outsideClamp(expected, traffic float64) bool {
+	return c.withoutStrangers()/expected < MinCalibration || c.rest(traffic)/expected > MaxCalibration
+}
+
 // public reports whether strangers are in the window at all.
 func (c Confirmation) public(traffic float64) bool { return traffic > 0 || c.PublicUSD > 0 }
 
@@ -130,13 +136,13 @@ func (l *Ledger) forget(c Confirmation) {
 type publicWindows struct {
 	parts   float64
 	traffic countedTraffic
-	raising []raisingWindow
+	inClamp []publicWindow
 }
 
-// raisingWindow is one whose bill, without its strangers, is above the model.
-type raisingWindow struct{ expected, rest float64 }
-
-func (w raisingWindow) ratio() float64 { return w.rest / w.expected }
+// publicWindow is one whose bill the clamp accepts: what the model says it
+// cost, the rest of its bill, and the most that the applications can have cost
+// in it.
+type publicWindow struct{ expected, rest, most float64 }
 
 // add takes in one window and returns what it counts for the applications: the
 // traffic that the budget covered, and the larger of the model and the rest of
@@ -146,43 +152,49 @@ func (w raisingWindow) ratio() float64 { return w.rest / w.expected }
 // alone. With them a window is never below its bill, and never below what this
 // instance metered itself, however large a part somebody enters.
 //
-// A rest below the model says nothing: traffic counted high is expected to
-// leave too little. One above the clamp counts and corrects nothing, as for
-// any other bill.
+// A rest below the model takes nothing off its own hours: traffic counted high
+// is expected to leave too little. A bill outside the clamp counts and corrects
+// nothing, as for any other bill.
 func (p *publicWindows) add(c Confirmation, expected float64, traffic countedTraffic) float64 {
 	p.parts += c.PublicUSD
 	p.traffic.covered += traffic.covered
 	p.traffic.above += traffic.above
 	rest := c.rest(traffic.all())
-	if w := (raisingWindow{expected, rest}); expected > 0 && rest > expected && w.ratio() <= MaxCalibration {
-		p.raising = append(p.raising, w)
+	if expected > 0 && !c.outsideClamp(expected, traffic.all()) {
+		p.inClamp = append(p.inClamp, publicWindow{expected, rest, max(expected, c.withoutStrangers())})
 	}
 	return traffic.covered + max(expected, rest)
 }
 
-// raise lets these windows into the calibration, which is the bills over the
-// model for every window that calibrates.
+// calibration is the bills over the model for every window that calibrates.
+// from and to are those two for the ordinary windows.
 //
-// Each may raise it and none may lower it. An average alone would not do that:
-// beside bills at 1.6 times the model, a window whose part was entered a
-// little too large could come out at 1.1, pull the average down, and so hide
-// more than itself in every hour that no bill covers yet. So the windows join
-// from the highest down, and only while the next one is above what the others
-// already say.
-func (p *publicWindows) raise(from, to float64) (float64, float64) {
-	sort.Slice(p.raising, func(i, j int) bool { return p.raising[i].ratio() > p.raising[j].ratio() })
-	for _, w := range p.raising {
-		calibration := 1.0
-		if from > 0 {
-			calibration = to / from
-		}
-		if w.ratio() <= calibration {
-			break
-		}
-		from += w.expected
-		to += w.rest
+// A window with strangers in it counts as the ordinary bills say, or as the
+// model says when there is none, within what its own bill can mean. It never
+// counts less than the rest of that bill: traffic is counted high, so the rest
+// is what the applications cost at least. And never more than the bill without
+// the public part, or than the model when that is more: the applications cannot
+// have cost more than that. The counted traffic is no part of this upper end,
+// because it is counted high.
+//
+// A flood moves neither end: what it adds to the bill is in the public part too.
+//
+// Without the upper end one short expensive day would speak for the whole month.
+// Two hours billed at twice the model before anything was published raised
+// thirty quiet days to it, and applications were stopped far below the limit.
+func (p *publicWindows) calibration(from, to float64) float64 {
+	ordinary := 1.0
+	if from > 0 {
+		ordinary = to / from
 	}
-	return from, to
+	if len(p.inClamp) == 0 {
+		return ordinary
+	}
+	for _, w := range p.inClamp {
+		from += w.expected
+		to += max(min(w.expected*ordinary, w.most), w.rest)
+	}
+	return to / from
 }
 
 // addPublic completes an accrual that so far holds no public part, and none of

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/technocore/cost"
@@ -303,24 +304,27 @@ func (c *kernelConfirmCommand) examine(ctx context.Context, rd kernelStateReader
 	return c.decide(meta, p, mode, entered, published, b)
 }
 
-// examineRoutes reports whether the instance has ever published, which is
-// whether its route record exists, and holds --public-cost against that. A
-// record that cannot be read refuses: without it nobody can say whether the
-// bill needs a second amount.
+// examineRoutes reports whether the instance has ever published, which its route
+// record says, and holds --public-cost against that. One that never published
+// has an empty record, or none if its kernel was never deployed. A record that
+// cannot be read refuses: without it nobody can say whether the bill needs a
+// second amount.
 func (c *kernelConfirmCommand) examineRoutes(ctx context.Context, rd kernelStateReader, meta *config.InstanceMetadata, p preparedKernelConfirm) (bool, error) {
-	data, _, published, err := readRoutesData(ctx, rd)
+	data, _, found, err := readRoutesData(ctx, rd)
 	if err != nil {
 		return false, fmt.Errorf(msgConfirmUnread, err)
 	}
-	if !published {
+	var doc *routes.Document
+	if found {
+		if doc, err = parseRoutes(data); err != nil {
+			return true, fmt.Errorf(msgConfirmUnread, err)
+		}
+	}
+	if doc == nil || !doc.EverPublished() {
 		if c.publicCost.value > 0 {
 			return false, usagef(msgPublicCostNoAddress, meta.Name)
 		}
 		return false, nil
-	}
-	doc, err := parseRoutes(data)
-	if err != nil {
-		return true, fmt.Errorf(msgConfirmUnread, err)
 	}
 	// Parse has checked that it is a day. The bill's last day is the one before
 	// p.to, so a bill that ends on the day of the first publishing holds none of

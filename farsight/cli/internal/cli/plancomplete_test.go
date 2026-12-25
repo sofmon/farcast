@@ -261,10 +261,11 @@ func TestEveryWritingCommandHasAPlanRow(t *testing.T) {
 }
 
 // writeMethods are the methods of a seam that writes to a cluster: an apply,
-// the pin's create and replace, and git-credential rm's delete (ADR 0023
+// the pin's create and replace, the create of a missing record, and
+// git-credential rm's delete (ADR 0023
 // M2.8, design §33, A33-32, row 93d), so a seam that only deletes is a writer
 // too.
-var writeMethods = []string{"Apply", "CreateConfigMap", "ReplaceConfigMap", "DeleteSecret"}
+var writeMethods = []string{"Apply", "CreateConfigMap", "CreateMissingConfigMap", "ReplaceConfigMap", "DeleteSecret"}
 
 // productionWriters is every command farcast's router reaches, by the name
 // a command line gives it, each built by defaultRegistry and walked down

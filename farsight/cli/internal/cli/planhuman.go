@@ -450,8 +450,11 @@ func describeObject(kind, namespace, name string) string {
 
 func writeLine(f plan.WriteFact) string {
 	line := fmt.Sprintf("write: %s %s (%s)", terminalText(f.Method), describeObject(f.Kind, f.Namespace, f.Name), terminalText(f.API))
-	if f.Method == plan.WriteDelete {
+	switch f.Method {
+	case plan.WriteDelete:
 		return deleteLine(line, f)
+	case plan.WriteCreateMissing:
+		line += ", empty; one that is there stays as it is"
 	}
 	switch {
 	case f.ResourceVersion != "":

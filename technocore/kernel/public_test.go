@@ -16,6 +16,7 @@ import (
 
 	"github.com/sofmon/farcast/concourse/lease"
 	"github.com/sofmon/farcast/concourse/lease/leasetest"
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/planck/translate"
 	"github.com/sofmon/farcast/technocore/cost"
 	"github.com/sofmon/farcast/technocore/kube"
@@ -30,12 +31,12 @@ func TestAnInstanceThatPublishesNothingIsAsBefore(t *testing.T) {
 		checkpoints []string
 		calls       int
 	}
-	run := func(with bool) (s seen, reads int) {
+	run := func(with bool, record *routes.Document) (s seen, reads int) {
 		f := mixedInstance()
 		f.services = carrierOfType(kube.ServiceTypeLoadBalancer)
 		r := reconciler(t, f, "farcast-system", "farcast-apps")
 		r.Period = cost.PeriodMonthly
-		w := &world{t: t}
+		w := &world{t: t, record: record}
 		if with {
 			r.Public = &PublicSide{Records: w, Save: func(context.Context) error {
 				t.Error("the kernel wrote the checkpoint for a site that is not there")
@@ -60,13 +61,20 @@ func TestAnInstanceThatPublishesNothingIsAsBefore(t *testing.T) {
 		s.calls = len(f.seen) + len(f.serviceHit) + len(f.metricsHit)
 		return s, w.reads
 	}
-	without, _ := run(false)
-	with, reads := run(true)
-	if !slices.Equal(with.reports, without.reports) || !slices.Equal(with.checkpoints, without.checkpoints) {
-		t.Error("the reports or the checkpoints differ")
-	}
-	if with.calls != without.calls || reads != 10 {
-		t.Errorf("%d calls and %d reads of the record; want %d and one at each look", with.calls, reads, without.calls)
+	without, _ := run(false, nil)
+	with, _ := run(true, nil)
+	for name, record := range map[string]*routes.Document{
+		"no record": nil,
+		// What `farcast kernel deploy` puts there.
+		"the empty record": {Version: routes.Version},
+	} {
+		with, reads := run(true, record)
+		if !slices.Equal(with.reports, without.reports) || !slices.Equal(with.checkpoints, without.checkpoints) {
+			t.Errorf("%s: the reports or the checkpoints differ", name)
+		}
+		if with.calls != without.calls || reads != 10 {
+			t.Errorf("%s: %d calls and %d reads of the record; want %d and one at each look", name, with.calls, reads, without.calls)
+		}
 	}
 
 	// All that is new in the bytes says which rules this kernel knows.
@@ -99,9 +107,12 @@ func TestARecordWithoutARouteGivesNoLease(t *testing.T) {
 	if e.left() == 0 {
 		t.Fatal("no lease while something is published")
 	}
-	w.record.Routes = nil
+	w.record.Routes, w.record.Revision = nil, 9
 	rep := w.look(tick)
 	w.wantState(rep, "", "")
+	if rep.Public.Revision != 9 {
+		t.Errorf("the kernel reports revision %d of the record, which `publish rm` made 9", rep.Public.Revision)
+	}
 	if e.left() != 0 {
 		t.Errorf("%d bytes may still be sent for a site that is not there", e.left())
 	}
@@ -124,6 +135,38 @@ func TestARecordWithoutARouteGivesNoLease(t *testing.T) {
 	other.record.Routes = nil
 	if rep, err := other.r.Reconcile(context.Background(), noon); err != nil || rep.Public != nil {
 		t.Errorf("got %+v, %v", rep.Public, err)
+	}
+}
+
+// The record of an instance that has published is lost, and `farcast kernel
+// deploy` puts the empty one in its place. The kernel takes nothing from that
+// one: no budget of $0 and no first revision.
+func TestAnEmptyRecordInPlaceOfALostOne(t *testing.T) {
+	for name, gone := range map[string]*routes.Document{"no record": nil, "the empty record": {Version: routes.Version}} {
+		t.Run(name+", and the site was closed", func(t *testing.T) {
+			w := newWorld(t, 100)
+			w.look(0)
+			w.spend(910) // over 90% of the limit
+			w.wantState(w.look(tick), lease.Closed, StopReasonPublicLimit)
+			was := w.record
+			w.record = gone
+			w.look(tick)
+			// The operator's record comes back as it was, and opens nothing.
+			w.r.Limit, w.record = 5000, was
+			w.wantState(w.look(tick), lease.Closed, StopReasonPublicLimit)
+		})
+		t.Run(name+", and the entrance still sends", func(t *testing.T) {
+			w := newWorld(t, 100)
+			e := w.add("a")
+			w.look(tick)
+			w.look(tick)
+			e.use(tenMbps / 2)
+			w.record = gone
+			w.look(tick)
+			if a := w.r.Ledger.Accrued(); a.Traffic == 0 || a.TrafficAbove != 0 {
+				t.Errorf("traffic %v, and %v of it above the budget; want all of it covered", a.Traffic, a.TrafficAbove)
+			}
+		})
 	}
 }
 

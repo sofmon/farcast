@@ -295,6 +295,8 @@ func TestAReaderClientNeverWrites(t *testing.T) {
 		"ApplyAt":          func() error { return c.ApplyAt(ctx, web, "") },
 		"CreateConfigMap":  func() error { return c.CreateConfigMap(ctx, pin) },
 		"ReplaceConfigMap": func() error { return c.ReplaceConfigMap(ctx, pin) },
+
+		"CreateMissingConfigMap": func() error { return c.CreateMissingConfigMap(ctx, pin) },
 	} {
 		if err := call(); err == nil || err.Error() != "cluster: a reader client never writes" {
 			t.Errorf("%s: err = %v, want the reader's refusal", name, err)

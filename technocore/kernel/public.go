@@ -356,6 +356,9 @@ func (l *publicLook) readRecord(ctx context.Context) (readable bool) {
 		}
 		return false
 	}
+	if !record.EverPublished() {
+		return true // the empty record says what no record says
+	}
 	l.record = record
 	return true
 }

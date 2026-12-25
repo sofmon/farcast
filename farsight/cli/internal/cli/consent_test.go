@@ -1251,9 +1251,10 @@ func confirmLineOnTheCommands(t *testing.T) {
 						t.Errorf("%s's first apply was of %s; want the plan's first document, %s", row, all[len(all)-1].Path, first)
 					}
 				case "kernel deploy":
-					// The limit it would replace is read once more before the
-					// first apply (ADR 0026 P2).
-					want = []string{"GET /api/v1/namespaces", "GET /apis/apps/v1/namespaces/farcast-system/deployments/technocore"}
+					// The limit it would replace is read once more (ADR 0026 P2),
+					// and the two records are there before the first apply.
+					const create = "POST /api/v1/namespaces/farcast-system/configmaps"
+					want = []string{"GET /api/v1/namespaces", "GET /apis/apps/v1/namespaces/farcast-system/deployments/technocore", create, create}
 				default:
 					want = []string{"GET /api/v1/namespaces"}
 				}

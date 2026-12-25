@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -83,10 +84,36 @@ func TestRenderConfigMapCarriesTheResourceVersionItWasReadAt(t *testing.T) {
 	}
 }
 
-func TestRenderConfigMapRefusesWhatParseWould(t *testing.T) {
+func TestRenderConfigMapRefuses(t *testing.T) {
 	d := testDocument()
 	d.Routes[0].Hostname = d.Routes[1].Hostname
 	if out, err := RenderConfigMap(d, "41"); err == nil || out != nil {
 		t.Errorf("a record with one hostname twice is rendered:\n%s", out)
+	}
+	// Parse reads the empty record, and this must not write it over one in use.
+	if out, err := RenderConfigMap(&Document{Version: Version}, "41"); err == nil || out != nil {
+		t.Errorf("the empty record is rendered:\n%s", out)
+	}
+}
+
+// The empty record is created as JSON, and is the object that RenderConfigMap
+// writes later.
+func TestEmptyConfigMap(t *testing.T) {
+	raw, err := EmptyConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made configMap
+	if err := json.Unmarshal(raw, &made); err != nil {
+		t.Fatalf("%v in\n%s", err, raw)
+	}
+	d, err := Parse([]byte(made.Data[Key]))
+	if err != nil || d.EverPublished() {
+		t.Errorf("the record in it is %+v, %v", d, err)
+	}
+	_, later := rendered(t, testDocument(), "")
+	later.Data = made.Data
+	if len(made.Data) != 1 || !reflect.DeepEqual(made, later) {
+		t.Errorf("it is\n%+v\nand farcast writes\n%+v", made, later)
 	}
 }

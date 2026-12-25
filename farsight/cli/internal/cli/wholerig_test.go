@@ -794,10 +794,14 @@ func (r *wholeRig) noteWrite(q kubetest.Request) {
 	switch q.Method {
 	case http.MethodPatch:
 	case http.MethodPost:
-		if to != path.Dir(pin) {
+		var cm tkube.ConfigMap
+		if to != path.Dir(pin) || json.Unmarshal(q.Body, &cm) != nil {
 			return // a review
 		}
-		to = pin
+		to = objectPath("ConfigMap", cm.Metadata.Namespace, cm.Metadata.Name)
+		if _, there := r.written[to]; there {
+			return // a 409, which leaves it as it is
+		}
 	case http.MethodPut:
 		if to == pin {
 			r.pinReplaces++
@@ -1024,6 +1028,8 @@ var wholeObjects = []struct{ part, kind, name string }{
 	{"reader", "RoleBinding", "farcast-reader"},
 	{"reader", "Role", "farcast-reader-serviceaccounts"},
 	{"reader", "RoleBinding", "farcast-reader-serviceaccounts"},
+	{"technocore", "ConfigMap", "farcast-routes"},
+	{"technocore", "ConfigMap", "technocore-confirmed"},
 	{"technocore", "ConfigMap", "technocore-namespaces"},
 	{"technocore", "ServiceAccount", "technocore"},
 	{"technocore", "ServiceAccount", "farcast-builder"},

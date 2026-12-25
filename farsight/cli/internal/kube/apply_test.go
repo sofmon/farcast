@@ -101,9 +101,9 @@ func TestApplyIsOneServerSideApply(t *testing.T) {
 
 // TestEveryWriteNamesFarcast (design §1, A30-9, mutation rows 102 and 102b):
 // every write the package makes names farcast's field manager explicitly, so
-// the API server never derives one from the User-Agent: Apply and the pin's
-// create and replace (CreateConfigMap, ReplaceConfigMap), each sent as the
-// writer. DeleteSecret is exempt, for good (ADR 0023 M2.8, design §33,
+// the API server never derives one from the User-Agent: Apply, the pin's
+// create and replace (CreateConfigMap, ReplaceConfigMap) and the create of a
+// missing record (CreateMissingConfigMap), each sent as the writer. DeleteSecret is exempt, for good (ADR 0023 M2.8, design §33,
 // A33-31): a DELETE carries DeleteOptions, which has no field manager. Its
 // exemption is pinned instead: one DELETE as the writer, with no query and
 // exactly the uid-preconditioned DeleteOptions; and, by a scan of
@@ -140,6 +140,9 @@ func TestEveryWriteNamesFarcast(t *testing.T) {
 				return err
 			}
 			return c.ReplaceConfigMap(ctx, pin(cm.Metadata.ResourceVersion))
+		}},
+		{"CreateMissingConfigMap", http.MethodPost, "/api/v1/namespaces/farcast-system/configmaps", func() error {
+			return c.CreateMissingConfigMap(ctx, bytes.Replace(pin(""), []byte("datasphered-pin"), []byte("farcast-routes"), 1))
 		}},
 		{"Apply", http.MethodPatch, "/api/v1/namespaces/web/configmaps/settings", func() error {
 			_, err := c.Apply(ctx, splitOne(t, settingsV2), true)

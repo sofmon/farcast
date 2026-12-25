@@ -187,6 +187,9 @@ extension InstallFixtures {
     private static func kernel(_ registry: String) -> [PlanFact] {
         [.image(component: "technocore")] + ensured(registry) + [
             pushed("technocore", registry),
+            // Made empty where they are missing, before anything is applied.
+            system("ConfigMap", "farcast-routes"),
+            system("ConfigMap", "technocore-confirmed"),
             namespace,
             system("ServiceAccount", "farcast-builder"),
             system("ServiceAccount", "technocore"),

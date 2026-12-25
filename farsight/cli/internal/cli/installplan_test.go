@@ -435,7 +435,7 @@ func TestInstallPlanIsWhatConfirmDoes(t *testing.T) {
 	late := map[string]bool{"Secret fatline-mtls": true, "Deployment fatline": true, "Secret datasphered-mtls": true, "StatefulSet datasphered": true}
 	for i, w := range writes {
 		path, method := factPath(t, w), http.MethodPatch
-		if w.Method == plan.WriteCreate {
+		if w.Method == plan.WriteCreate || w.Method == plan.WriteCreateMissing {
 			path, method = path[:strings.LastIndex(path, "/")], http.MethodPost
 		}
 		if sent[i].Path != path || sent[i].Method != method {

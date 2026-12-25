@@ -25,12 +25,12 @@ const (
 // reads: the provider's own figures for windows that have closed.
 //
 // It is a separate object from the checkpoint, written by a different party,
-// and the kernel is granted only `get` on it. That asymmetry is the point:
-// once the operator has pushed the first, the kernel cannot change this
-// object, so it cannot put a figure there that would loosen its own guard.
-// Until then only the clamp of [ADR 0009] decision 5 holds, because the
-// kernel's `create` covers every name. The clamp holds for a figure whoever
-// wrote it: none moves the estimate more than it allows.
+// and the kernel is granted only `get` on it. That asymmetry is the point: the
+// kernel cannot put a figure there that would loosen its own guard. Its right
+// to `create` covers every name, so `farcast kernel deploy` makes this object
+// before it gives the kernel that right ([EmptyConfigMap]). The clamp of
+// [ADR 0009] decision 5 holds besides, for a figure whoever wrote it: none
+// moves the estimate more than it allows.
 //
 // [ADR 0009]: ../../docs/adr/0009-technocore-kernel-and-cost-metering.md
 type Confirmations struct {
@@ -97,6 +97,26 @@ func (s *ConfigMapConfirmations) Load(ctx context.Context) ([]cost.Confirmation,
 // Marshal renders a confirmations document for the operator side to write.
 func Marshal(cs []cost.Confirmation) ([]byte, error) {
 	return json.Marshal(Confirmations{Version: ConfirmationsVersion, Confirmations: cs})
+}
+
+// EmptyConfigMap is the document before the operator has entered a figure, as
+// JSON. `farcast kernel deploy` creates it and never applies it, so it cannot
+// replace figures that are there. From then on the document always has a version
+// to be written at, and two machines that enter a first figure at the same
+// moment cannot lose one.
+func EmptyConfigMap() ([]byte, error) {
+	blob, err := Marshal([]cost.Confirmation{})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{
+			"name": DefaultConfirmationsName, "namespace": DefaultCheckpointNamespace,
+			"labels": map[string]string{"app.kubernetes.io/name": "technocore", "app.kubernetes.io/managed-by": "farcast"},
+		},
+		"data": map[string]string{confirmationsKey: string(blob)},
+	})
 }
 
 // RenderConfigMap produces the ConfigMap the operator's machine applies and

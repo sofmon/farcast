@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"text/template"
@@ -27,6 +28,9 @@ func RenderConfigMap(d *Document, resourceVersion string) ([]byte, error) {
 		return nil, fmt.Errorf("the route record cannot be written: the version it was read at, %s, "+
 			"has a character in it that Kubernetes does not use", show(resourceVersion))
 	}
+	if !d.EverPublished() {
+		return nil, invalid("it holds nothing, and what this writes can replace a record that is in use")
+	}
 	body, err := d.Marshal()
 	if err != nil {
 		return nil, err
@@ -42,6 +46,28 @@ func RenderConfigMap(d *Document, resourceVersion string) ([]byte, error) {
 		return nil, fmt.Errorf("the route record cannot be written: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// EmptyConfigMap is the ConfigMap with the empty record, as JSON. It is created
+// and never applied, so it cannot replace a record that is there.
+//
+// `farcast kernel deploy` creates it before TechnoCore gets its rights. Those
+// let TechnoCore make a ConfigMap of any name, because Kubernetes cannot pin
+// that right to one, and change none that it does not own. So a record that is
+// there from the start is one that only the operator ever wrote.
+func EmptyConfigMap() ([]byte, error) {
+	raw, err := (&Document{Version: Version}).Marshal()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{
+			"name": ConfigMapName, "namespace": Namespace,
+			"labels": map[string]string{"app.kubernetes.io/name": "concourse", "app.kubernetes.io/managed-by": "farcast"},
+		},
+		"data": map[string]string{Key: string(raw)},
+	})
 }
 
 // quotable reports whether s can stand between double quotes in YAML as it is:

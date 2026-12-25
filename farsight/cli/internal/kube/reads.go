@@ -756,6 +756,23 @@ func readConfigMapWrite(body []byte) (configMapWrite, error) {
 // AlreadyExists unwraps to tkube.ErrConflict. It is never retried on 429 or
 // 503: its caller's loop decides (§9.5).
 func (c *Client) CreateConfigMap(ctx context.Context, body []byte) error {
+	return c.createConfigMap(ctx, body, false)
+}
+
+// CreateMissingConfigMap creates the ConfigMap body describes unless one of its
+// name is there, which stays as it is and is no error. Only the reason
+// AlreadyExists says that one is there: any other 409 made nothing. It is sent
+// again on 429 and 503, as an apply is, because a second create after one that
+// went through changes nothing.
+func (c *Client) CreateMissingConfigMap(ctx context.Context, body []byte) error {
+	err := c.createConfigMap(ctx, body, true)
+	if e := (*APIError)(nil); errors.As(err, &e) && e.KubernetesStatus && e.Status.Reason == "AlreadyExists" {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) createConfigMap(ctx context.Context, body []byte, retry bool) error {
 	w, err := readConfigMapWrite(body)
 	if err != nil {
 		return err
@@ -766,6 +783,7 @@ func (c *Client) CreateConfigMap(ctx context.Context, body []byte) error {
 		query:       writeQuery(),
 		contentType: mediaJSON,
 		body:        body,
+		retry:       retry,
 	})
 	return err
 }

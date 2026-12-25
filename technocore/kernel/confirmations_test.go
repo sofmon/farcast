@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +342,40 @@ func TestWhatTheOperatorWritesIsWhatTheKernelReads(t *testing.T) {
 		if !got[i].Start.Equal(want[i].Start) || !got[i].End.Equal(want[i].End) || got[i].USD != want[i].USD {
 			t.Errorf("confirmation %d round-tripped as %+v, wrote %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// The empty document that `farcast kernel deploy` creates is the object that the
+// operator's figures are written over later, and holds none.
+func TestTheEmptyDocumentHoldsNoFigure(t *testing.T) {
+	raw, err := EmptyConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := RenderConfigMap("", "", []cost.Confirmation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made, later map[string]any
+	if err := json.Unmarshal(raw, &made); err != nil {
+		t.Fatalf("%v in\n%s", err, raw)
+	}
+	if err := yaml.Unmarshal(manifest, &later); err != nil {
+		t.Fatal(err)
+	}
+	data := later["data"].(map[string]any)
+	data[confirmationsKey] = strings.TrimSuffix(data[confirmationsKey].(string), "\n")
+	if !reflect.DeepEqual(made, later) {
+		t.Errorf("it is\n%v\nand farcast writes\n%v", made, later)
+	}
+
+	var cm kube.ConfigMap
+	if err := json.Unmarshal(raw, &cm); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&ConfigMapConfirmations{Client: &fakeConfigMaps{cm: &cm}}).Load(t.Context())
+	if err != nil || len(got) != 0 {
+		t.Errorf("the kernel reads %v from it, %v", got, err)
 	}
 }
 

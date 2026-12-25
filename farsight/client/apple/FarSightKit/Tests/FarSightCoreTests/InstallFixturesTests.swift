@@ -289,7 +289,7 @@ struct InstallFixturesTests {
             reader ClusterRole/farcast-reader-namespaces ClusterRoleBinding/farcast-reader-namespaces ClusterRole/farcast-reader
             Role/farcast-reader-serviceaccounts RoleBinding/farcast-reader-serviceaccounts RoleBinding/farcast-reader
             set_reader_repository_grant
-            image:technocore push_image ServiceAccount/farcast-builder ServiceAccount/technocore ClusterRole/technocore RoleBinding/technocore
+            image:technocore push_image ConfigMap/farcast-routes ConfigMap/technocore-confirmed ServiceAccount/farcast-builder ServiceAccount/technocore ClusterRole/technocore RoleBinding/technocore
             Role/technocore-ledger RoleBinding/technocore-ledger Deployment/technocore ConfigMap/technocore-namespaces
             image:datasphered push_image create_bucket mint:keyholder_leaf mint:keyring ServiceAccount/datasphered set_bucket_grant
             ConfigMap/datasphered-pin Secret/datasphered-mtls NetworkPolicy/datasphered StatefulSet/datasphered PodDisruptionBudget/datasphered

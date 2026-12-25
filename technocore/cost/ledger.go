@@ -272,9 +272,8 @@ func (l *Ledger) Confirm(c Confirmation) (*Discrepancy, error) {
 	if expected <= 0 {
 		return nil, nil
 	}
-	ratio := c.rest(traffic) / expected
-	if c.withoutStrangers()/expected < MinCalibration || ratio > MaxCalibration {
-		d := Discrepancy{Confirmation: c, Expected: expected, Ratio: ratio, Traffic: traffic}
+	if c.outsideClamp(expected, traffic) {
+		d := Discrepancy{Confirmation: c, Expected: expected, Ratio: c.rest(traffic) / expected, Traffic: traffic}
 		l.discrepancies = append(l.discrepancies, d)
 		return &d, nil
 	}
@@ -283,7 +282,7 @@ func (l *Ledger) Confirm(c Confirmation) (*Discrepancy, error) {
 
 // Accrued reports the period to date.
 func (l *Ledger) Accrued() Accrual {
-	a := Accrual{Calibration: 1}
+	var a Accrual
 
 	var confirmedTotal, expectedInConfirmed float64
 	var calibratedFrom, calibratedTo float64
@@ -317,10 +316,7 @@ func (l *Ledger) Accrued() Accrual {
 		}
 	}
 
-	calibratedFrom, calibratedTo = public.raise(calibratedFrom, calibratedTo)
-	if calibratedFrom > 0 {
-		a.Calibration = calibratedTo / calibratedFrom
-	}
+	a.Calibration = public.calibration(calibratedFrom, calibratedTo)
 
 	rawExpected := l.expectedIn(l.periodStart, l.periodEnd) - expectedInConfirmed
 	if rawExpected < 0 {

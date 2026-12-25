@@ -104,15 +104,39 @@ func TestAWindowWithStrangersInIt(t *testing.T) {
 		{name: "beside an ordinary bill it raises the estimate they share",
 			bills:     []bill{{to: 4, usd: 3}, {from: 4, to: 8, usd: 15, public: 10}},
 			confirmed: 3 + 15, expected: 2, total: 20, forApps: 10, calibration: 1},
-		{name: "and does not lower it",
+		{name: "a bill that leaves less than the others say lowers it as far as that: 6 and 4.50 for the model's 8",
 			bills:     []bill{{to: 4, usd: 6}, {from: 4, to: 8, usd: 14.5, public: 10}},
-			confirmed: 6 + 14.5, expected: 3, total: 23.5, forApps: 13.5, calibration: 1.5},
-		{name: "a rest below the model does not join even a lower estimate",
+			confirmed: 6 + 14.5, expected: 2.625, total: 23.125, forApps: 13.125, calibration: 1.3125},
+		{name: "traffic alone, counted high, does not: 6.50 less 2, and it counts as estimated",
+			sent: []sent{{5, 2}}, bills: []bill{{to: 4, usd: 6}, {from: 4, to: 8, usd: 6.5}},
+			confirmed: 6 + 6.5, expected: 3, total: 15.5, forApps: 15.5, calibration: 1.5},
+		{name: "a rest below the model raises a lower estimate: 2 and 3 for the model's 8",
 			bills:     []bill{{to: 4, usd: 2}, {from: 4, to: 8, usd: 13, public: 10}},
-			confirmed: 2 + 14, expected: 1, total: 17, forApps: 7, calibration: 0.5},
-		{name: "nor does one public window lower what another says",
+			confirmed: 2 + 14, expected: 1.25, total: 17.25, forApps: 7.25, calibration: 0.625},
+		{name: "below that estimate too it counts as estimated: 3 and not 2.50",
+			sent: []sent{{5, 2}}, bills: []bill{{to: 4, usd: 3}, {from: 4, to: 8, usd: 4.5}},
+			confirmed: 3 + 2 + 4, expected: 1.5, total: 10.5, forApps: 10.5, calibration: 0.75},
+		{name: "two dear public windows say what they cost together: 4.50 and 6 for the model's 8",
 			bills:     []bill{{to: 4, usd: 14.5, public: 10}, {from: 4, to: 8, usd: 16, public: 10}},
-			confirmed: 14.5 + 16, expected: 3, total: 33.5, forApps: 13.5, calibration: 1.5},
+			confirmed: 14.5 + 16, expected: 2.625, total: 33.125, forApps: 13.125, calibration: 1.3125},
+		{name: "a quiet one beside a dear one counts as estimated: 6 and 4 for the model's 8",
+			bills:     []bill{{to: 4, usd: 16, public: 10}, {from: 4, to: 8, usd: 13, public: 10}},
+			confirmed: 16 + 14, expected: 2.5, total: 32.5, forApps: 12.5, calibration: 1.25},
+		{name: "traffic alone makes a day a quiet one: 4.50 less 2",
+			sent: []sent{{5, 2}}, bills: []bill{{to: 4, usd: 16, public: 10}, {from: 4, to: 8, usd: 4.5}},
+			confirmed: 16 + 2 + 4, expected: 2.5, total: 24.5, forApps: 14.5, calibration: 1.25},
+		{name: "and never below the model: 13 less 10 is 3, and it counts as 4",
+			bills:     []bill{{to: 4, usd: 6}, {from: 4, to: 8, usd: 13, public: 10}},
+			confirmed: 6 + 14, expected: 2.5, total: 22.5, forApps: 12.5, calibration: 1.25},
+		{name: "all three: 6 for 4, a quiet 2 at 1, and 4 for 2",
+			bills:     []bill{{to: 4, usd: 6}, {from: 4, to: 6, usd: 11, public: 10}, {from: 6, to: 8, usd: 14, public: 10}},
+			confirmed: 6 + 12 + 14, expected: 3, total: 35, forApps: 6 + 2 + 4 + 3, calibration: 1.5},
+		{name: "a bill too small before anything comes off it softens nothing",
+			bills:     []bill{{to: 4, usd: 16, public: 10}, {from: 4, to: 8, usd: 11, public: 10}},
+			confirmed: 16 + 14, expected: 3, total: 33, forApps: 13, calibration: 1.5, refused: 1},
+		{name: "nor does one above the clamp move it",
+			bills:     []bill{{to: 4, usd: 16, public: 10}, {from: 4, to: 8, usd: 19, public: 10}},
+			confirmed: 16 + 19, expected: 3, total: 38, forApps: 6 + 9 + 3, calibration: 1.5, refused: 1},
 
 		// Traffic above the month's budget. The applications' $10 of Pods and the
 		// $2 that the budget covered never move, whatever comes on top.
@@ -580,15 +604,15 @@ func eachPublished(t *testing.T, check func(t *testing.T, r *rand.Rand, p publis
 	}
 }
 
-// The arithmetic as the ADR has it, one sentence at a time, with the
-// calibration found by trying every choice of public windows.
+// The arithmetic as the ADR has it, one sentence at a time. The calibration is
+// worked out as an average of ratios, each weighed by its window's model.
 func TestAnyPublishedLedgerAgreesWithTheDecision(t *testing.T) {
 	eachPublished(t, func(t *testing.T, _ *rand.Rand, p published) {
 		l := p.ledger(t)
 		a := l.Accrued()
 
 		var bills, parts, closedForApps, model, traffic, over, from, to float64
-		var raising [][2]float64
+		var public [][3]float64
 		refused := 0
 		for _, c := range l.confirmations {
 			expected, covered, above := l.expectedIn(c.Start, c.End), bucketsIn(l.traffic, c.Start, c.End), bucketsIn(l.trafficAbove, c.Start, c.End)
@@ -614,24 +638,22 @@ func TestAnyPublishedLedgerAgreesWithTheDecision(t *testing.T) {
 			closedForApps += covered + max(expected, rest)
 			if expected > 0 && (rest > expected*2 || c.USD-c.PublicUSD < expected/2) {
 				refused++
-			} else if expected > 0 && rest > expected {
-				raising = append(raising, [2]float64{expected, rest})
+			} else if expected > 0 {
+				public = append(public, [3]float64{expected, rest / expected, max(1, c.withoutStrangers()/expected)})
 			}
 		}
-		calibration := 1.0
+		ordinary := 1.0
 		if from > 0 {
-			calibration = to / from
+			ordinary = to / from
 		}
-		for choice := range 1 << len(raising) {
-			f, u := from, to
-			for i, w := range raising {
-				if choice&(1<<i) != 0 {
-					f, u = f+w[0], u+w[1]
-				}
-			}
-			if f > 0 {
-				calibration = max(calibration, u/f)
-			}
+		calibration, weight := ordinary*from, from
+		for _, w := range public {
+			calibration, weight = calibration+max(w[1], min(ordinary, w[2]))*w[0], weight+w[0]
+		}
+		if weight > 0 {
+			calibration /= weight
+		} else {
+			calibration = 1
 		}
 		whole, wholeAbove := bucketsIn(l.traffic, periodStart, periodEnd), bucketsIn(l.trafficAbove, periodStart, periodEnd)
 		open := max(0, l.expectedIn(periodStart, periodEnd)-model)*calibration + max(0, whole-traffic)
@@ -669,38 +691,165 @@ func TestAnyPublishedLedgerAgreesWithTheDecision(t *testing.T) {
 	})
 }
 
-// "What is left may raise the estimate and never lower it" (decision 10), for
-// each window by itself: every ledger is compared with the same one before
-// that bill was entered.
-func TestAPublicWindowNeverLowersTheCalibration(t *testing.T) {
-	checked, raised := 0, 0
+// How far a bill with strangers in it moves the estimate (decision 10). Every
+// ledger is compared with the same one before any such bill was entered. It takes
+// the estimate below what the others say only as far as the bill without its
+// public part says so, and never its own hours below TechnoCore's own count. And
+// it says no more than its own hours do: it raises the estimate by at most what
+// that amount is above it, spread over every hour that a bill corrects.
+func TestABillWithStrangersSaysOnlyWhatItsOwnHoursDo(t *testing.T) {
+	checked, raised, softened := 0, 0, 0
 	eachPublished(t, func(t *testing.T, _ *rand.Rand, p published) {
 		l := p.ledger(t)
 		with := l.Accrued()
+		ordinary := *l
+		var public []Confirmation
+		var hours, covered, weight, left float64
+		for _, c := range slices.Clone(l.confirmations) {
+			model, traffic := l.expectedIn(c.Start, c.End), l.trafficIn(c.Start, c.End).all()
+			covered += model
+			if model > 0 && !c.outsideClamp(model, traffic) {
+				weight += model
+				left += c.rest(traffic)
+			}
+			if c.public(traffic) {
+				public = append(public, c)
+				hours += model
+				ordinary.forget(c)
+			}
+		}
+		without := ordinary.Accrued()
+		// What the others say of every hour that a bill corrects, less what the
+		// public ones, without their parts, leave of that.
+		least := without.Calibration * weight
+		for _, c := range public {
+			if model := l.expectedIn(c.Start, c.End); model > 0 && !c.outsideClamp(model, l.trafficIn(c.Start, c.End).all()) {
+				least -= max(0, without.Calibration*model-max(model, c.withoutStrangers()))
+			}
+		}
+		if with.Calibration*weight < least-1e-9 {
+			t.Errorf("bills with strangers in them lower the calibration from %v to %v, and without the public parts they say %v", without.Calibration, with.Calibration, least/weight)
+		}
+		fell := max(0, without.Calibration-with.Calibration)
+		if with.Calibration*weight < left-1e-9 {
+			t.Errorf("the calibration %v makes %v of the hours that bills correct, and those bills leave %v for the applications", with.Calibration, with.Calibration*weight, left)
+		}
+		// The hours they cover were estimated with the calibration, and are now
+		// counted at what they metered or were billed at.
+		over := max(0, without.Calibration-1)*hours + fell*(l.expectedIn(l.periodStart, l.periodEnd)-covered)
+		if with.TotalForApps < without.TotalForApps-over-1e-9 {
+			t.Errorf("bills with strangers in them lower what counts for the applications from %v to %v", without.TotalForApps, with.TotalForApps)
+		}
+
+		for _, c := range public {
+			checked++
+			model := l.expectedIn(c.Start, c.End)
+			others := *l
+			others.forget(c)
+			before := others.Accrued().Calibration
+			switch by := with.Calibration - before; {
+			case by > 1e-9:
+				raised++
+				if most := (max(model, c.withoutStrangers()) - before*model) / weight; by > most+1e-9 {
+					t.Errorf("the bill %+v raises the calibration by %v, and its own hours are worth %v", c, by, most)
+				}
+			case by < -1e-9:
+				softened++
+			}
+		}
+	})
+	if checked < 400 || raised < 40 || softened < 40 {
+		t.Errorf("only %d public windows were checked, %d raised the calibration and %d softened it", checked, raised, softened)
+	}
+}
+
+// The example the operator decided this rule on (2026-12-25). An instance is
+// installed at 22:00 with a limit of $107. The bill for its first two hours is
+// $0.48, about twice what TechnoCore counted. Every later day costs $2.90 as
+// counted, and has a few visitors. The month costs about $85, so nothing may be
+// stopped, whether the site opens on the first day or the second, and whether
+// bills come two, five or ten days late.
+func TestOneShortDearDayDoesNotSpeakForTheMonth(t *testing.T) {
+	const day, perHour, limit = 24, 2.9 / 24, 107
+	for _, opens := range []int{0, 1} {
+		for _, late := range []int{2, 5, 10} {
+			p := published{uses: []use{{endHour: day, hours: 2, usdPerHour: perHour}}, bills: []bill{{to: day, usd: 0.48}}}
+			for d := range 30 {
+				if d >= opens {
+					p.sent = append(p.sent, sent{at: float64(d*day + 23), usd: 0.05})
+				}
+				if d > 0 {
+					p.uses = append(p.uses, use{endHour: float64((d + 1) * day), hours: day, usdPerHour: perHour})
+				}
+				if d > 0 && d < 30-late {
+					p.bills = append(p.bills, bill{from: float64(d * day), to: float64((d + 1) * day), usd: 2.9 + 0.005})
+				}
+			}
+			a := p.ledger(t).Accrued()
+			if a.Calibration <= 1 || a.Calibration > 1.007 {
+				t.Errorf("open from day %d, bills %d days late: one dear day of two hours takes the calibration to %v", opens+1, late, a.Calibration)
+			}
+			if a.TotalForApps < 84.4 || a.TotalForApps > 86.3 {
+				t.Errorf("open from day %d, bills %d days late: the month counts $%.2f for the applications", opens+1, late, a.TotalForApps)
+			}
+			if got := Assess(a.TotalForApps, limit, 0, hourOfPeriod(30*day), periodEnd).Level; got.Acts() {
+				t.Errorf("open from day %d, bills %d days late: applications are stopped (%v)", opens+1, late, got)
+			}
+		}
+	}
+}
+
+// The same example with a flood in it. The bill for days 2 to 8 holds an amount
+// for data that strangers sent, entered as the public part. It is in the total,
+// and the applications are counted to the cent as without it.
+func TestAFloodDoesNotLetADearDaySpeakForTheMonth(t *testing.T) {
+	const day, perHour, limit = 24, 2.9 / 24, 107
+	var quiet Accrual
+	for i, flood := range []float64{0, 5, 20, 80} {
+		p := published{uses: []use{{endHour: day, hours: 2, usdPerHour: perHour}}, bills: []bill{
+			{to: day, usd: 0.48}, {from: day, to: 8 * day, usd: 7*2.905 + flood, public: flood}}}
+		for d := 1; d < 30; d++ {
+			p.uses = append(p.uses, use{endHour: float64((d + 1) * day), hours: day, usdPerHour: perHour})
+			p.sent = append(p.sent, sent{at: float64(d*day + 23), usd: 0.05})
+		}
+		a := p.ledger(t).Accrued()
+		if i == 0 {
+			quiet = a
+		}
+		closeTo(t, a.TotalForApps, quiet.TotalForApps, "total for the applications")
+		closeTo(t, a.Total, quiet.Total+flood, "total")
+		if got := Assess(a.TotalForApps, limit, 0, hourOfPeriod(30*day), periodEnd).Level; got.Acts() {
+			t.Errorf("a flood of $%v on the bill stops applications at $%.2f", flood, a.TotalForApps)
+		}
+	}
+}
+
+// A flood on any bill that strangers are in already, and the same amount in its
+// public part: nothing that counts for the applications moves.
+func TestAFloodOnABillMovesNothingForTheApplications(t *testing.T) {
+	checked := 0
+	eachPublished(t, func(t *testing.T, r *rand.Rand, p published) {
+		l := p.ledger(t)
 		for _, c := range slices.Clone(l.confirmations) {
 			if !c.public(l.trafficIn(c.Start, c.End).all()) {
 				continue
 			}
 			checked++
-			rest := *l
-			rest.forget(c)
-			without := rest.Accrued()
-			if with.Calibration < without.Calibration-1e-9 {
-				t.Errorf("the bill %+v lowers the calibration from %v to %v", c, without.Calibration, with.Calibration)
+			before := l.Accrued()
+			flood := r.Float64() * 80
+			more := c
+			more.USD, more.PublicUSD, more.EnteredAt = c.USD+flood, c.PublicUSD+flood, periodEnd.AddDate(1, 0, 0)
+			flooded := p.ledger(t)
+			if _, err := flooded.Confirm(more); err != nil {
+				t.Fatal(err)
 			}
-			if with.Calibration > without.Calibration+1e-9 {
-				raised++
-			}
-			// The hours it covers were estimated with the calibration, and are
-			// now counted at what they metered or were billed at.
-			over := max(0, without.Calibration-1) * l.expectedIn(c.Start, c.End)
-			if with.TotalForApps < without.TotalForApps-over-1e-9 {
-				t.Errorf("the bill %+v lowers what counts for the applications from %v to %v", c, without.TotalForApps, with.TotalForApps)
-			}
+			after := flooded.Accrued()
+			closeTo(t, after.TotalForApps, before.TotalForApps, "total for the applications")
+			closeTo(t, after.Calibration, before.Calibration, "calibration")
 		}
 	})
-	if checked < 400 || raised < 40 {
-		t.Errorf("only %d public windows were checked, and %d of them raised anything", checked, raised)
+	if checked < 400 {
+		t.Errorf("only %d bills were checked", checked)
 	}
 }
 
@@ -708,11 +857,13 @@ func TestAPublicWindowNeverLowersTheCalibration(t *testing.T) {
 //
 // In the hours the bill covers, the applications' share never rises and never
 // falls by more than the part did. The estimate for the hours no bill covers
-// follows the same way down, with two exceptions, and both count more and not
+// follows the same way down, with three exceptions, and all count more and not
 // less: a bill the clamp refused may come back inside it and correct the
-// estimate, and an ordinary bill becomes one that may no longer lower it.
+// estimate, an ordinary bill becomes one that may no longer lower it, and a
+// bill whose part leaves too little of it no longer softens what dearer days
+// say.
 func TestRaisingAPartNeverRaisesWhatCountsForTheApplications(t *testing.T) {
-	var fell, returned, ordinary int
+	var fell, returned, ordinary, refused int
 	eachPublished(t, func(t *testing.T, r *rand.Rand, p published) {
 		recorded := p.ledger(t).confirmations
 		if len(recorded) == 0 {
@@ -743,6 +894,7 @@ func TestRaisingAPartNeverRaisesWhatCountsForTheApplications(t *testing.T) {
 
 		wasOrdinary := !less.public(traffic)
 		cameBack := less.rest(traffic) > MaxCalibration*expected && more.rest(traffic) <= MaxCalibration*expected
+		tooSmall := !less.outsideClamp(expected, traffic) && more.withoutStrangers() < MinCalibration*expected
 
 		// The hours the bills cover: what is not an estimate and not a part.
 		closed := func(a Accrual) float64 { return a.TotalForApps - a.Expected }
@@ -763,6 +915,8 @@ func TestRaisingAPartNeverRaisesWhatCountsForTheApplications(t *testing.T) {
 		switch {
 		case cameBack:
 			returned++
+		case tooSmall:
+			refused++
 		case wasOrdinary:
 			ordinary++
 		default:
@@ -775,8 +929,8 @@ func TestRaisingAPartNeverRaisesWhatCountsForTheApplications(t *testing.T) {
 			}
 		}
 	})
-	if fell < 100 || returned < 5 || ordinary < 40 {
-		t.Errorf("the cases were hardly met: %d ordinary falls, %d came back inside the clamp, %d ordinary bills", fell, returned, ordinary)
+	if fell < 100 || returned < 5 || ordinary < 40 || refused < 40 {
+		t.Errorf("the cases were hardly met: %d ordinary falls, %d came back inside the clamp, %d ordinary bills, %d became too small", fell, returned, ordinary, refused)
 	}
 }
 

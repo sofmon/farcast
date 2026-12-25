@@ -521,10 +521,11 @@ The first mobile FarSight is deliberately small: it makes a phone a keeper ([ADR
 **Status: P1 and P2 are built (2026-12-24 to 2026-12-25), offline. P1's tests against a real API server, the ADR's five and one more, are written and not run. No entrance, no door, nothing can be published.**
 
 - **P1, the record and the shape of the Pod.** The route record, the origin label that binds a route to a repository, the parser's refusals, the door's place in the Pod, what `run` and `storage deploy` do with the record, the price of both containers in `ps`, the door's lines kept apart in `logs`, an example website. Offline. An instance whose reader was granted before P1 needs `reader grant` once more. If one of the first four server tests fails, P3 does not start.
-- **P2, the kernel's half.** The monthly budget for public traffic, the lease and its encrypted call, the count of what is sent and its price, the two levels, `kernel deploy --cost-limit`, and the second amount of `kernel confirm`. Offline. An instance needs one `kernel deploy` for it, which also gives the kernel its two new rights.
+- **P2, the kernel's half.** The monthly budget for public traffic, the lease and its encrypted call, the count of what is sent and its price, the two levels, `kernel deploy --cost-limit`, and the second amount of `kernel confirm`. Offline. An instance needs one `kernel deploy` for it, which also gives the kernel its two new rights. Since 2026-12-25, by the operator's answers of that day and built offline, that deploy also makes the kernel's two records empty, and a bill for days with visitors corrects the estimate for as long as those days last.
 - **P3, the visitors' entrance, the app's door, the certificate renewer and `farcast publish`.** Offline, then against Google's free staging service.
+- **Before P4,** `redeploy` renews FatLine's and the operator's own certificates, and every command warns 21 days before an end ([design](docs/design/instance-certificates-design.md), steps 1 and 2, agreed 2026-12-25).
 - **P4, the first walk,** with a test website on a test hostname for about two days. Billable, asked for first.
-- **Then** the one short form that the discussion board needs, the limit on storage, the renewal of the instance's own certificates ([proposal](docs/design/instance-certificates-design.md)), and **the second walk.** Billable, asked for first.
+- **Then** the one short form that the discussion board needs, the limit on storage, the rest of that renewal, and **the second walk.** Billable, asked for first.
 - **P5, farcast.one opens.** Its own approval.
 - **P6, several applications under one hostname.** Decided, and built after farcast.one is open.
 

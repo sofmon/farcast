@@ -236,8 +236,8 @@ type call struct {
 	contentType string
 	body        []byte
 	// retry is D12's policy: a GET or a server-side apply is sent again on
-	// 429 and 503. POST, PUT and DELETE never are; their callers have their
-	// own policies.
+	// 429 and 503, and so is CreateMissingConfigMap's POST. No other POST, no
+	// PUT and no DELETE is; their callers have their own policies.
 	retry bool
 	// stream is a log read: no per-attempt deadline, and no cap on its body.
 	stream bool

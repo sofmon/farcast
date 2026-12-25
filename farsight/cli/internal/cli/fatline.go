@@ -47,6 +47,9 @@ type clusterApplier interface {
 	// 'kernel confirm' needs so that two machines at once cannot drop each
 	// other's figure (ADR 0026 decision 10).
 	ApplyAt(ctx context.Context, manifest []byte, resourceVersion string) error
+	// CreateMissingConfigMap leaves one that is there as it is, which is no
+	// error. kernel deploy makes its two records with it.
+	CreateMissingConfigMap(ctx context.Context, manifest []byte) error
 	RolloutStatus(ctx context.Context, namespace, name string, timeout time.Duration) error
 	WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error)
 	// Namespaces is here so a command can check what it is about to render

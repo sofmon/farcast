@@ -411,6 +411,9 @@ func TestARecordWithoutARoute(t *testing.T) {
 		if err := d.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+		if !d.EverPublished() {
+			t.Errorf("%s: it does not say that something was public", name)
+		}
 	}
 	for name, d := range map[string]*Document{
 		"a wrong image":   {Version: Version, Revision: 1, Since: testSince, DoorImage: "concourse-door:latest"},
@@ -421,6 +424,52 @@ func TestARecordWithoutARoute(t *testing.T) {
 	} {
 		if err := d.Validate(); err == nil {
 			t.Errorf("%s is accepted because there is no route", name)
+		}
+	}
+}
+
+// An instance that never published has an empty record from its kernel's first
+// deploy on. Only a record that holds nothing at all is that one: with any
+// value in it, somebody wrote it, and then it says its revision and since when.
+func TestTheEmptyRecord(t *testing.T) {
+	const golden = `{
+  "version": 1,
+  "revision": 0,
+  "since": "",
+  "budget": {
+    "monthly_usd_cents": 0,
+    "raised": 0
+  },
+  "speed": {
+    "total_mbps": 0
+  },
+  "door_image": "",
+  "acme_account": "",
+  "routes": []
+}
+`
+	raw, err := (&Document{Version: Version}).Marshal()
+	if err != nil || string(raw) != golden {
+		t.Fatalf("it is written as\n%s\n(%v), want\n%s", raw, err, golden)
+	}
+	d, err := Parse(raw)
+	if err != nil || d.EverPublished() || len(d.Routes) != 0 {
+		t.Fatalf("it reads back as %+v, %v", d, err)
+	}
+	for name, change := range map[string]func(*Document){
+		"a first day": func(d *Document) { d.Since = testSince },
+		"a budget":    func(d *Document) { d.Budget.MonthlyUSDCents = 1000 },
+		"a raise":     func(d *Document) { d.Budget.Raised = 1 },
+		"a speed":     func(d *Document) { d.Speed.TotalMbps = 10 },
+		"an image":    func(d *Document) { d.DoorImage = testImage },
+		"an account":  func(d *Document) { d.ACMEAccount = testACME },
+		"a route":     func(d *Document) { d.Routes = testDocument().Routes },
+		"no revision": func(d *Document) { d.Revision = -1 },
+	} {
+		d := &Document{Version: Version}
+		change(d)
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "its revision is ") {
+			t.Errorf("with %s it is taken for the empty record: %v", name, err)
 		}
 	}
 }

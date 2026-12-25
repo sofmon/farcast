@@ -1194,8 +1194,9 @@ func TestKernelDeployAppliesTheRightsBeforeTheKernel(t *testing.T) {
 	}
 }
 
-// The same over an API server that refuses one document of the stream after the
-// other: the message says what the server holds. From the first deploy, which
+// The same over an API server that refuses one write after the other, the
+// create of a record and then every document of the stream: the message says
+// what the server holds. From the first deploy, which
 // makes the kernel, to a --confirm of another limit that fails behind it.
 func TestCostLimitAfterEachDocumentThatFails(t *testing.T) {
 	const deployment = "/deployments/technocore"
@@ -1221,7 +1222,9 @@ func TestCostLimitAfterEachDocumentThatFails(t *testing.T) {
 		if _, err := run("--yes"); err != nil {
 			t.Fatalf("the first deploy: %v", err)
 		}
+		method := http.MethodPatch
 		if i == 0 {
+			method, paths = http.MethodPost, []string{"/api/v1/namespaces/farcast-system/configmaps"}
 			for _, r := range appliedRequests(s) {
 				paths = append(paths, r.Path)
 			}
@@ -1233,7 +1236,7 @@ func TestCostLimitAfterEachDocumentThatFails(t *testing.T) {
 		if f := limitFactOf(t, out); f == nil || f.OldAmount != "100.00" || f.NewAmount != "250.00" || f.Counted != plan.CountedUnread {
 			t.Fatalf("the plan's cost limit is %+v", f)
 		}
-		s.Fail(http.MethodPatch, paths[i], http.StatusForbidden, kube.Status{})
+		s.Fail(method, paths[i], http.StatusForbidden, kube.Status{})
 		_, err = run("--cost-limit", "250", "--confirm", printedDocument(t, []byte(out)).Digest)
 		at := slices.IndexFunc(paths, func(p string) bool { return strings.HasSuffix(p, deployment) })
 		want := fmt.Sprintf(msgLimitOther, "USD 100.00/monthly", "USD 250.00/monthly", "USD 100.00/monthly")
@@ -1243,12 +1246,15 @@ func TestCostLimitAfterEachDocumentThatFails(t *testing.T) {
 		if !errors.Is(err, tkube.ErrForbidden) || !strings.Contains(err.Error(), ". "+want) {
 			t.Errorf("%s refused: %v\nwant it to say %q", paths[i], err, want)
 		}
+		if i == 0 && err != nil && !strings.Contains(err.Error(), "stay refused until a kernel deploy applies") {
+			t.Errorf("the create refused: %v\nwant it to say what stays refused", err)
+		}
 		if meta, err = dir.LoadInstanceMetadata(writeName); err != nil || meta.CostLimit.Amount != 100 {
 			t.Errorf("%s refused: the record says %v, %v", paths[i], meta.CostLimit.Amount, err)
 		}
 	}
-	if len(paths) < 8 {
-		t.Errorf("a kernel deploy applies %d documents: %q", len(paths), paths)
+	if len(paths) < 9 {
+		t.Errorf("a kernel deploy writes %d documents: %q", len(paths), paths)
 	}
 }
 

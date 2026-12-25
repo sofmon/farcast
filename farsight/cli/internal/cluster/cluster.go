@@ -336,6 +336,18 @@ func (c *Client) CreateConfigMap(ctx context.Context, manifest []byte) error {
 	return err
 }
 
+// CreateMissingConfigMap creates a ConfigMap unless one of its name is there,
+// which stays as it is and is no error. A reader client refuses it before
+// anything is sent (kube.Client.CreateMissingConfigMap).
+func (c *Client) CreateMissingConfigMap(ctx context.Context, manifest []byte) error {
+	if err := c.neverWrites(); err != nil {
+		return err
+	}
+	err := c.kube.CreateMissingConfigMap(ctx, manifest)
+	c.flushWarnings()
+	return err
+}
+
 // ReplaceConfigMap replaces a ConfigMap whose manifest names the
 // resourceVersion it was read at; the API server refuses it with a conflict
 // if anything has written since. A reader client refuses it before anything

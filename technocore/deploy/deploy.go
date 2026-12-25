@@ -339,11 +339,11 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-ledger"]
     verbs: ["get", "update", "patch"]
-  # The confirmations the operator pushes: GET ONLY. Once the operator has
-  # pushed the first, the kernel cannot change this object, so it cannot put a
-  # figure there that would loosen its own guard. Until then nothing in this
-  # Role stops it from making the object: the create above covers every name.
-  # The calibration clamp holds for a figure whoever wrote it.
+  # The confirmations the operator pushes: GET ONLY. The kernel cannot change
+  # this object, so it cannot put a figure there that would loosen its own
+  # guard. The create above covers every name, so farcast makes the object,
+  # empty, before it applies this Role. The calibration clamp holds for a figure
+  # whoever wrote it.
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-confirmed"]
@@ -364,10 +364,9 @@ rules:
     resourceNames: ["{{.Name}}-profiles"]
     verbs: ["get", "update", "patch"]
   # What the operator has published (ADR 0026 decision 10): the routes and the
-  # month's public budget. GET ONLY: once the operator has written this record,
-  # the kernel obeys it and cannot change it. An instance that never published
-  # has no such object, and until it does nothing in this Role stops the kernel
-  # from making one of that name: the create above covers every name.
+  # month's public budget. GET ONLY: the kernel obeys this record and cannot
+  # change it. On an instance that never published it is empty. farcast makes it
+  # before it applies this Role, because the create above covers every name.
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["{{.RoutesConfigMap}}"]

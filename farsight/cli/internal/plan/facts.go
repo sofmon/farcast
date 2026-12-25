@@ -177,11 +177,13 @@ type WriteFact struct {
 	// rm's delete of a Secret (ADR 0023 M2.8, design §33, A33-31): it writes
 	// no document, so its SHA256 and its ResourceVersion are "", and it is
 	// preconditioned on the uid its read finds after consent, which no plan
-	// binds.
+	// binds. WriteCreateMissing is kernel deploy's create of a record that the
+	// instance may have already (ADR 0026 P2): one that is there stays as it is,
+	// and the command goes on.
 	Method string `json:"method"`
 	// Force is true for every apply since ADR 0023 M2.7; false for the pin's
-	// create and replace and git-credential rm's delete, which are not
-	// applies.
+	// create and replace, kernel deploy's two records and git-credential rm's
+	// delete, which are not applies.
 	Force bool `json:"force"`
 	// ResourceVersion is "" except for a replace, and for the documents whose
 	// content depends on what the cluster holds.
@@ -197,6 +199,8 @@ const (
 	WriteCreate  = "create"
 	WriteReplace = "replace"
 	WriteDelete  = "delete"
+
+	WriteCreateMissing = "create_if_missing"
 )
 
 func (WriteFact) FactType() string { return TypeWrite }

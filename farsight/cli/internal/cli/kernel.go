@@ -164,7 +164,10 @@ Usage: farcast kernel deploy <instance> [--technocore-image REF@sha256:… | --s
 
 Deploy TechnoCore into an instance. It also creates the builder's
 ServiceAccount, so the push grant can name it by its uid before the first
-build.
+build. And where they are missing it first creates, empty, the two records
+that only the operator's commands write: farcast-routes, what is published,
+and technocore-confirmed, the figures of 'farcast kernel confirm'. Records
+that are there stay as they are.
 
 Its image is the one this farcast carries, pushed into the instance's own
 registry when the version tag does not already hold it. --technocore-image
@@ -186,7 +189,8 @@ the instance publishes an application, and no key to any data; it reads no
 billing credential. Its permissions are: in each namespace it meters, list
 pods and their metrics, list deployments and scale them, and patch them —
 which it does only to resize applications with --adapt; in farcast-system,
-create ConfigMaps (Kubernetes cannot pin a create to a name), maintain its
+create ConfigMaps (Kubernetes cannot pin a create to a name, so the two
+records above are there before the kernel gets this right), maintain its
 ledger and usage ConfigMaps, read the confirmations and namespaces ConfigMaps
 the operator writes and the record of what is published, and read the fatline
 and concourse-entrance Services to see which load balancers the instance pays
@@ -668,7 +672,13 @@ func (c *kernelDeployCommand) apply(ctx context.Context, env *Env, cl clusterApp
 		fprintf(env.Err, "Deploying the kernel to %q…\n", name)
 	}
 	deployed := env.Events.step(phaseDeploy, partTechnoCore)
-	if err := cl.Apply(ctx, manifests); err != nil {
+	// First the records, then the stream, whose Role gives the kernel the right
+	// to make a ConfigMap of any name.
+	err = createKernelRecords(ctx, cl)
+	if err == nil {
+		err = cl.Apply(ctx, manifests)
+	}
+	if err != nil {
 		said := ""
 		if p.limit.fact != nil {
 			said = ". " + c.limitAfterFailure(ctx, cl, meta)
@@ -828,8 +838,9 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // are the cost, with whether the limit is below the instance's floor (a
 // fact, never a block); a changed cost limit, the kernel's own or the
 // recorded one, and what it stops now (planLimit); the image; the kernel's
-// settings; the registry's cloud facts; each document of the stream it would
-// apply, rendered over the image it names; and its notices, the registry's own
+// settings; the registry's cloud facts; the two records it creates where they
+// are missing (kernelRecordFacts); each document of the stream it would apply,
+// rendered over the image it names; and its notices, the registry's own
 // when it is to be created (msgRegistryToCreate) or unread
 // (msgRegistryUnread).
 //
@@ -916,6 +927,10 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
+	records, err := kernelRecordFacts()
+	if err != nil {
+		return p, plan.Bound{}, err
+	}
 	p.cost = kernelCost(c.limited(meta))
 
 	facts := []plan.Fact{p.cost}
@@ -928,6 +943,7 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 		Namespaces: slices.Clone(p.namespaces), Reader: p.reader, ReaderBindingsCreated: readerBindingsFor(p.reader, p.namespaces),
 	})
 	facts = append(facts, registryFacts(meta, p.image)...)
+	facts = append(facts, records...)
 	facts = append(facts, writes...)
 	for _, line := range p.notices {
 		facts = append(facts, noticeFact(line))

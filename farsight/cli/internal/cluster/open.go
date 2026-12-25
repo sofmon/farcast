@@ -32,11 +32,11 @@ var errNeverWrites = errors.New("cluster: a reader client never writes")
 // before the client is built, with nothing sent.
 //
 // Either identity answers every read, CanI and NamespaceUID in-process. A
-// reader refuses Apply, ApplyAt, CreateConfigMap, ReplaceConfigMap and
-// DeleteSecret before anything is sent; since ADR 0023 M2.4 it is how
+// reader refuses Apply, ApplyAt, CreateConfigMap, CreateMissingConfigMap,
+// ReplaceConfigMap and DeleteSecret before anything is sent; since ADR 0023 M2.4 it is how
 // 'world', 'ps', 'costs', 'usage' and 'logs' read the cluster. A writer
-// applies, creates and replaces a ConfigMap (the storage key pin), and
-// deletes a Secret on its uid (git-credential rm, M2.8), all of it as cfg's
+// applies, creates and replaces a ConfigMap (the storage key pin), creates one
+// that is missing (kernel deploy's two records), and deletes a Secret on its uid (git-credential rm, M2.8), all of it as cfg's
 // credential, the instance's stored installer key.
 //
 // warnings receives each distinct API Warning header text, once, as

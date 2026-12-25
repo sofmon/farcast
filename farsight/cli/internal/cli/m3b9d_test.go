@@ -2140,6 +2140,10 @@ func confirmWritesAnUnregisteredRecordAsPlanned(t *testing.T) {
 			t.Fatalf("--confirm = %s; want it done\n%s", printable(err.Error()), printable(said))
 		}
 		applied := streamOf(appliedBodies(t, appliedOf(s.Requests()[reads:])))
+		bound := planWrites(b)
+		if got, want := wantCreates(t, s.Requests()[reads:]), bound[:min(2, len(bound))]; !reflect.DeepEqual(got, want) {
+			t.Errorf("created\n%#v\nthe plan bound first\n%#v", got, want)
+		}
 		// The kernel's stream holds no secret and no mTLS hash: with the
 		// seventh difference undone it is the plan's, byte for byte, write
 		// fact for write fact.
@@ -2147,7 +2151,7 @@ func confirmWritesAnUnregisteredRecordAsPlanned(t *testing.T) {
 		if moved == 0 {
 			t.Error("no applied image is under the registry the ensure answered: the seventh difference masks nothing, or the image was not rebased")
 		}
-		if got, want := wantWrites(t, back), planWrites(b); !reflect.DeepEqual(got, want) {
+		if got, want := wantWrites(t, back), bound[min(2, len(bound)):]; !reflect.DeepEqual(got, want) {
 			t.Errorf("applied, the seventh difference undone,\n%#v\nthe plan bound\n%#v", got, want)
 		}
 		if got := planImages(b)[components.TechnoCore.Name]; !strings.HasPrefix(got, base+"/system/") {

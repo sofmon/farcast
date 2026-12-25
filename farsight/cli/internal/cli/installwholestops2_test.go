@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
@@ -25,6 +26,8 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/kernel"
+	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
 // The second half of a run of the whole (installwholerun.go), from
@@ -99,8 +102,8 @@ func (r *lateRig) kill() error {
 	select {}
 }
 
-// lateCluster is the writer in the cluster, whose applies and whose create of
-// the key pin are points.
+// lateCluster is the writer in the cluster, whose applies and whose creates of
+// the key pin and of TechnoCore's records are points.
 type lateCluster struct {
 	*cluster.Client
 	r *lateRig
@@ -120,6 +123,14 @@ func (c lateCluster) Apply(ctx context.Context, stream []byte) error {
 
 func (c lateCluster) CreateConfigMap(ctx context.Context, doc []byte) error {
 	return c.r.meet("created the pin", c.Client.CreateConfigMap(ctx, doc))
+}
+
+func (c lateCluster) CreateMissingConfigMap(ctx context.Context, doc []byte) error {
+	var cm tkube.ConfigMap
+	if err := json.Unmarshal(doc, &cm); err != nil {
+		return err
+	}
+	return c.r.meet("created "+cm.Metadata.Name, c.Client.CreateMissingConfigMap(ctx, doc))
 }
 
 // lateGrants is the bucket's IAM policy, whose writes are points.
@@ -481,6 +492,7 @@ func TestLateStopsGoOn(t *testing.T) {
 	}
 	const writers, owners = "writer service account", "'farcast storage deploy atlas --plan'"
 	pins := strings.TrimSuffix(path("ConfigMap", ""), "/")
+	forbidsPOST := func(r *lateRig) error { r.server.Fail("POST", pins, 403, kube.Status{}); return nil }
 	other := latePin(`{"version":1,"require":[],"retired":["0123456789abcdef"]}`)
 
 	for _, row := range []struct {
@@ -498,6 +510,10 @@ func TestLateStopsGoOn(t *testing.T) {
 			where: atTechnoCore, kind: kindInternal, open: "push technocore", left: lateNoKernel, says: errEventCause.Error()},
 		{name: "the record, before TechnoCore's apply", stop: locks("push technocore end"),
 			where: atTechnoCore, kind: kindInternal, left: lateKernelPushed, says: "record the kernel before deploying it"},
+		{name: "TechnoCore's empty records", stop: forbidden("POST", pins),
+			where: atTechnoCore, kind: kindForbidden, open: "deploy technocore", left: lateKernelTried, says: writers},
+		{name: "one of the two records", stop: at("created farcast-routes", forbidsPOST),
+			where: atTechnoCore, kind: kindForbidden, open: "deploy technocore", left: lateKernelTried, says: "create the empty record farcast-system/technocore-confirmed"},
 		{name: "TechnoCore's apply", stop: forbidden("PATCH", path("Deployment", "technocore")),
 			where: atTechnoCore, kind: kindForbidden, open: "deploy technocore", left: lateKernelTried, says: writers},
 		{name: "the record, after TechnoCore's apply", stop: locks("applied technocore"),
@@ -532,7 +548,7 @@ func TestLateStopsGoOn(t *testing.T) {
 			where: atDataSphere, kind: kindPlanChanged, open: "grant datasphered", left: lateBucket, says: "changed while the grant was written"},
 		{name: "DataSphere's image", stop: refused("push datasphered", errEventCause),
 			where: atDataSphere, kind: kindInternal, open: "push datasphered", left: lateBucket, says: errEventCause.Error()},
-		{name: "the pin", stop: forbidden("POST", pins),
+		{name: "the pin", stop: at("push datasphered end", forbidsPOST),
 			where: atDataSphere, kind: kindForbidden, open: "deploy datasphered", left: latePushed, says: "the key pin could not be written"},
 		{name: "another pin, before this one", stop: at("push datasphered end", put(other)),
 			where: atDataSphere, kind: kindPlanChanged, open: "deploy datasphered", left: latePinned, says: "the instance's key pin changed since the plan was made"},
@@ -598,6 +614,45 @@ func TestLateStopsGoOn(t *testing.T) {
 	}
 }
 
+// TechnoCore's two records are made before its part is applied and recorded. A
+// run that stops in between leaves them, and what somebody writes into them
+// before the next run is there after it.
+func TestAStoppedInstallKeepsItsRecords(t *testing.T) {
+	inUse := map[string]map[string]string{
+		routes.ConfigMapName:            {routes.Key: recordOf(t)},
+		kernel.DefaultConfirmationsName: confirmedDocument(t, entry(1, 2, 5, 0, planNow)),
+	}
+	empty := emptyRecords(t)
+	for point, written := range map[string][]string{
+		"created " + routes.ConfigMapName:            {routes.ConfigMapName},
+		"created " + kernel.DefaultConfirmationsName: {routes.ConfigMapName, kernel.DefaultConfirmationsName},
+	} {
+		t.Run(point, func(t *testing.T) {
+			r := newLateRig(t)
+			_, digest := r.plan(t, theRest...)
+			r.does[point] = func() error { return errEventCause }
+			first := r.goes(t, digest)
+			if kind, message := envelopeOf(t, first.stdout); first.code != 1 || kind != kindInternal || !strings.Contains(message, errEventCause.Error()) {
+				t.Fatalf("the run exited %d with %s: %s", first.code, kind, message)
+			}
+			for _, name := range written {
+				r.server.Put(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+					"metadata": map[string]any{"name": name, "namespace": tcdeploy.DefaultNamespace}, "data": inUse[name]})
+			}
+			r.goesOn(t, lateKernelTried)
+			for name := range inUse {
+				want := empty[name]
+				if slices.Contains(written, name) {
+					want = inUse[name]
+				}
+				if cm, err := r.peek.GetConfigMap(t.Context(), tcdeploy.DefaultNamespace, name); err != nil || !maps.Equal(cm.Data, want) {
+					t.Errorf("after the second run %s holds %v, %v; want %v", name, cm, err, want)
+				}
+			}
+		})
+	}
+}
+
 // ownerGrants is a project Owner who does what the stop says: runs the
 // command it names, and makes the grant that this prints.
 func ownerGrants(t *testing.T, r *lateRig) {
@@ -651,6 +706,8 @@ func TestLateKillsGoOn(t *testing.T) {
 		{"push technocore begin", lateNoKernel},
 		{"push technocore end", lateKernelPushed},
 		{"deploy technocore begin", lateKernelTried},
+		{"created farcast-routes", lateKernelTried},
+		{"created technocore-confirmed", lateKernelTried},
 		{"applied technocore", lateKernelTried},
 		{"deploy technocore end", lateKernel},
 		{"rollout.wait technocore begin", lateKernel},

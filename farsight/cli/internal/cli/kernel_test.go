@@ -878,12 +878,16 @@ func TestKernelDeployCreatesTheBuilderAccount(t *testing.T) {
 		t.Errorf("kernel deploy applies\n%s\nwant the build's own first document\n%s", docs[1].Raw, first[0].Raw)
 	}
 
-	// The plan binds the same write, in the same place.
+	// The plan binds the same write, in the same place: after the two empty
+	// records, which are created and not applied.
 	row := planCommandNamed(t, "kernel deploy", "the carried image")
 	_, planDir := planFixture(t, row)
 	doc, _ := runPlan(t, planDir, row, output.ModeJSON)
 	b := decodedBound(t, doc)
-	targets := writeTargets(b)
+	var targets []string
+	for _, w := range applyWrites(b) {
+		targets = append(targets, w.Kind+" "+w.Namespace+"/"+w.Name)
+	}
 	if len(targets) < 3 || targets[0] != "Namespace /"+tcdeploy.DefaultNamespace || targets[1] != "ServiceAccount farcast-system/farcast-builder" ||
 		targets[2] != "ServiceAccount "+tcdeploy.DefaultNamespace+"/"+tcdeploy.DefaultName {
 		t.Errorf("kernel deploy's plan writes %q; want the builder's ServiceAccount second", targets)
