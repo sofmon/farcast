@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,18 +30,27 @@ type bench struct {
 // A recorder carries to the folder and writes down what it was asked.
 type recorder struct {
 	inFolder
-	did     []string
-	fail    map[string]error // an action that fails, by its first word
-	saysNo  map[string]bool  // an action the operator answers with no: farcast prints "Aborted." and reports no failure
-	fetches int
-	onFetch func(n int) // called before the nth fetch of the board
-	onSend  func()      // called before the board's part of an upload
+	did      []string
+	fail     map[string]error // an action that fails, by its first word
+	saysNo   map[string]bool  // an action the operator answers with no: farcast prints "Aborted." and reports no failure
+	noAt     map[string]int   // the same, for the nth action of that word alone, counted from 1
+	asked    map[string]int   // how many actions of each word there were
+	fetches  int
+	onFetch  func(n int)               // called before the nth fetch of the board
+	places   map[string]int            // how often each place was fetched
+	onPlace  func(place string, n int) // called before the nth fetch of a place
+	onSend   func()                    // called before the board's part of an upload
+	onRemove func()                    // called before a delete, whatever the operator answers
 }
 
 func (r *recorder) note(what string) (bool, error) {
 	r.did = append(r.did, what)
 	word := strings.Fields(what)[0]
-	return !r.saysNo[word], r.fail[word]
+	if r.asked == nil {
+		r.asked = map[string]int{}
+	}
+	r.asked[word]++
+	return !r.saysNo[word] && r.noAt[word] != r.asked[word], r.fail[word]
 }
 
 func (r *recorder) fetch(place, dir string) error {
@@ -49,6 +59,13 @@ func (r *recorder) fetch(place, dir string) error {
 		if r.onFetch != nil {
 			r.onFetch(r.fetches)
 		}
+	}
+	if r.places == nil {
+		r.places = map[string]int{}
+	}
+	r.places[place]++
+	if r.onPlace != nil {
+		r.onPlace(place, r.places[place])
 	}
 	if _, err := r.note("fetch " + place); err != nil {
 		return err
@@ -67,17 +84,13 @@ func (r *recorder) send(dir, place string) error {
 }
 
 func (r *recorder) remove(keys []string) error {
+	if r.onRemove != nil {
+		r.onRemove()
+	}
 	if does, err := r.note("remove " + strings.Join(keys, " ")); err != nil || !does {
 		return err
 	}
 	return r.inFolder.remove(keys)
-}
-
-func (r *recorder) removeAll(place string) error {
-	if does, err := r.note("removeAll " + place); err != nil || !does {
-		return err
-	}
-	return r.inFolder.removeAll(place)
 }
 
 // acts is what the recorder was asked to change, without the fetches.
@@ -135,7 +148,7 @@ func newBench(t *testing.T) *bench {
 func (b *bench) answers(lines ...string) {
 	b.desk.in = bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n"))
 	b.said.Reset()
-	b.carried.did, b.carried.fetches = nil, 0
+	b.carried.did, b.carried.fetches, b.carried.asked, b.carried.places = nil, 0, nil, nil
 }
 
 func (b *bench) put(key, text string) {
@@ -492,11 +505,27 @@ func TestTheSwitchAndThePile(t *testing.T) {
 	if err := b.desk.clearNew(); err != nil {
 		t.Fatal(err)
 	}
-	// The pile first, then the agreements that belonged to it.
-	b.same("what was carried", b.carried.acts(), []string{"removeAll board/waiting/new", "remove agreed/2027-02-02-bbbbbb agreed/2027-02-02-cccccc"})
-	if !b.carried.readBack("removeAll", "remove ") {
-		t.Errorf("nothing was read back between the pile and its agreements: %q", b.carried.did)
+	// One command: each post that was counted, with what its writer agreed
+	// to before it. The post of somebody known is not part of it.
+	b.same("what was carried", b.carried.acts(), []string{
+		"remove agreed/2027-02-02-bbbbbb board/waiting/new/2027-02-02-bbbbbb agreed/2027-02-02-cccccc board/waiting/new/2027-02-02-cccccc"})
+	if did := b.carried.did; len(did) < 2 || did[len(did)-2] != "fetch board" || did[len(did)-1] != "fetch agreed" {
+		t.Errorf("the helper said that it is done without reading back: %q", did)
 	}
+	for _, what := range b.carried.did {
+		if what == "fetch board/waiting/new" {
+			t.Errorf("the helper looked into the pile for a next part, and there is none: %q", b.carried.did)
+		}
+	}
+	if 2*pileAtOnce > removeAtOnce {
+		t.Errorf("a part of the pile is %d posts, more than one farcast command of %d objects takes with what their writers agreed to", pileAtOnce, removeAtOnce)
+	}
+	// The README, the board's design and the backlog (B273) name these two.
+	if pileAtOnce != 100 || removeAtOnce != 200 {
+		t.Errorf("one command takes %d posts of the pile and %d objects; the README, the design and the backlog say 100 and 200", pileAtOnce, removeAtOnce)
+	}
+	b.has("the pile thrown away", "Done.")
+	b.hasNot("the pile thrown away", "came into it")
 	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-k7f2m9", "board/closed-to-new", "board/shown/photos-for-five/2027-01-12-k7f2m9", "board/waiting/known/2027-02-02-k7f2m9"})
 	for _, key := range keys(t, b.desk.work) {
 		if data, _ := os.ReadFile(filepath.Join(b.desk.work, key)); strings.Contains(string(data), "A flood.") {
@@ -617,7 +646,7 @@ func TestTheCommandsItRuns(t *testing.T) {
 		v.fetch("board", "/desk/board"),
 		v.send("/desk/out/board", "board"),
 		v.remove([]string{"board/waiting/new/2027-02-02-bbbbbb", "agreed/2027-02-02-bbbbbb"}),
-		v.removeAll("board/waiting/new"),
+		v.fetch("board/waiting/new", "/desk/board/waiting/new"),
 		v.remove(many),
 	} {
 		if err != nil {
@@ -628,7 +657,7 @@ func TestTheCommandsItRuns(t *testing.T) {
 		{"farcast", "storage", "cp", "-r", "--skip-existing", "one:app/farcast-one/web/board", "/desk/board"},
 		{"farcast", "storage", "cp", "-r", "--skip-existing", "/desk/out/board", "one:app/farcast-one/web/board"},
 		{"farcast", "storage", "rm", "one:app/farcast-one/web/board/waiting/new/2027-02-02-bbbbbb", "one:app/farcast-one/web/agreed/2027-02-02-bbbbbb"},
-		{"farcast", "storage", "rm", "-r", "one:app/farcast-one/web/board/waiting/new"},
+		{"farcast", "storage", "cp", "-r", "--skip-existing", "one:app/farcast-one/web/board/waiting/new", "/desk/board/waiting/new"},
 	}
 	if len(ran) != 6 || !reflect.DeepEqual(ran[:4], want) || len(ran[4]) != 3+removeAtOnce || len(ran[5]) != 3+1 {
 		t.Errorf("the helper ran\n%q", ran)
@@ -638,11 +667,14 @@ func TestTheCommandsItRuns(t *testing.T) {
 			if arg == "-y" || arg == "--yes" || arg == "--force" {
 				t.Errorf("the helper answers for the operator, or replaces what is there: %q", cmd)
 			}
+			if cmd[2] == "rm" && arg == "-r" {
+				t.Errorf("the helper deletes whatever lies below a place, and not what it named: %q", cmd)
+			}
 		}
 	}
 	// It says what it runs, so the operator knows what farcast asks about.
-	if !strings.Contains(out.String(), "> farcast storage rm -r one:app/farcast-one/web/board/waiting/new") {
-		t.Errorf("it said:\n%s", out)
+	if !strings.Contains(out.String(), "> farcast storage rm one:app/farcast-one/web/board/waiting/new/2027-02-02-bbbbbb one:app/farcast-one/web/agreed/2027-02-02-bbbbbb\n") {
+		t.Errorf("it said:\n%.600s", out)
 	}
 	v.run = func(string, ...string) error { return errors.New("exit status 1") }
 	if err := v.fetch("board", "/desk/board"); err == nil || !strings.Contains(err.Error(), "farcast storage cp") {
@@ -665,6 +697,10 @@ func TestTheHelpersOwnCommand(t *testing.T) {
 	}
 	if err := do("", "read"); err != nil || !strings.Contains(out.String(), "Nothing waits to be read.") {
 		t.Errorf("read: %v\n%s", err, out)
+	}
+	// With nothing to do it asks nothing.
+	if !strings.Contains(out.String(), "Nothing to do.") || strings.Contains(out.String(), "Carry this out?") {
+		t.Errorf("read, with nothing to do, said:\n%s", out)
 	}
 	if err := do("", "copy"); err != nil || !strings.Contains(out.String(), work) {
 		t.Errorf("copy: %v\n%s", err, out)
@@ -753,40 +789,35 @@ func TestFarcastsNoIsNotDone(t *testing.T) {
 		}
 	}
 
-	// The pile: a no to its delete leaves every agreement where it is.
+	// The pile: a no to its delete leaves every post and every agreement
+	// where it is, and another run finds them.
 	b := newBench(t)
 	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
-	b.carried.saysNo["removeAll"] = true
-	b.answers("y")
-	if err := b.desk.clearNew(); err == nil || !strings.Contains(err.Error(), "answered with no") {
-		t.Errorf("a no to the pile's delete was taken for done: %v", err)
-	}
-	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb", "board/waiting/new/2027-02-02-bbbbbb"})
-	// A no to the agreements' delete is said too. Another run would not find
-	// what is left, because its post is gone: the helper says so, and names
-	// it for the owner to delete by hand.
-	b.carried.saysNo = map[string]bool{"remove": true}
+	b.carried.saysNo["remove"] = true
 	b.answers("y")
 	err := b.desk.clearNew()
 	if err == nil {
-		t.Fatal("a no to the agreements' delete was taken for done")
+		t.Fatal("a no to the pile's delete was taken for done")
 	}
-	for _, want := range []string{"1 object is still in storage", "running this again does not find it", "\n  agreed/2027-02-02-bbbbbb"} {
+	for _, want := range []string{"1 post of the pile stayed in storage", "answered with no", "Run this again to throw away what is left"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("after a no to the agreements' delete the helper does not say %q:\n%v", want, err)
+			t.Errorf("after a no to the pile's delete the helper does not say %q:\n%v", want, err)
 		}
 	}
-	if strings.Contains(err.Error(), "Run this again") || strings.Contains(err.Error(), "the site's program") {
-		t.Errorf("the helper says that another run or the program deletes what is left:\n%v", err)
+	for _, no := range []string{"went", "without its post", "by hand", "farcast storage rm"} {
+		if strings.Contains(err.Error(), no) {
+			t.Errorf("after a no to the pile's delete the helper says %q:\n%v", no, err)
+		}
 	}
-	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb"})
+	b.hasNot("a no to the pile's delete", "Done.")
+	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb", "board/waiting/new/2027-02-02-bbbbbb"})
 	b.carried.saysNo = map[string]bool{}
 	b.answers("y")
 	if err := b.desk.clearNew(); err != nil {
 		t.Fatal(err)
 	}
-	b.has("another run", "No post of somebody new waits.")
-	b.same("storage after another run", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb"})
+	b.has("another run", "Throw away 1 post from new people", "Done.")
+	b.same("storage after another run", keys(t, b.storage), []string{})
 
 	// The switch: a no leaves the form as it was, and the helper says so.
 	b = newBench(t)
@@ -1405,4 +1436,416 @@ func TestAFoldersNameGoesWithItsLastObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.same("the folders under shown", folders(t, filepath.Join(b.desk.work, "board", "shown")), []string{".", "kept"})
+}
+
+// ---- the pile of new people's posts ----
+
+// pairs reports whether a delete names, for each post, what its writer
+// agreed to and then the post itself, and nothing else.
+func pairs(what string) bool {
+	keys := strings.Fields(what)[1:]
+	if len(keys) == 0 || len(keys)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(keys); i += 2 {
+		id := strings.TrimPrefix(keys[i], boardfile.AgreedDir)
+		if id == keys[i] || keys[i+1] != boardfile.WaitingDir+boardfile.New+"/"+id {
+			return false
+		}
+	}
+	return true
+}
+
+// halves reports what in storage is a post of the pile without what its
+// writer agreed to, or the other way round.
+func (b *bench) halves() []string {
+	b.t.Helper()
+	all := keys(b.t, b.storage)
+	has := map[string]bool{}
+	for _, key := range all {
+		has[key] = true
+	}
+	out := []string{}
+	for _, key := range all {
+		pile := boardfile.WaitingDir + boardfile.New + "/"
+		switch {
+		case strings.HasPrefix(key, pile) && !has[boardfile.AgreedDir+strings.TrimPrefix(key, pile)]:
+			out = append(out, key)
+		case strings.HasPrefix(key, boardfile.AgreedDir) && !has[pile+strings.TrimPrefix(key, boardfile.AgreedDir)]:
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// A post that comes into the pile after the owner was told how many posts
+// go is not thrown away with them. Its writer's agreement would stay in
+// storage for good, with nothing to find it by.
+func TestAPostThatComesIntoThePileLateStays(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.wait(boardfile.Known, "2027-02-02-k7f2m9", "Ana", "", "Not part of it.")
+	b.show("photos-for-five", "2027-01-12-k7f2m9", "Ana", "We are five.")
+	// Dee's post arrives while farcast asks its question.
+	b.carried.onRemove = func() { b.wait(boardfile.New, "2027-02-02-dddddd", "Dee", "", "Came late.") }
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.same("what was carried", b.carried.acts(), []string{"remove agreed/2027-02-02-bbbbbb board/waiting/new/2027-02-02-bbbbbb"})
+	b.has("a post that came late", "Throw away 1 post from new people", "Done.",
+		"Since the pile was counted, 1 post came into it. Nothing of that was thrown away.")
+	b.same("storage", keys(t, b.storage), []string{
+		"agreed/2027-02-02-dddddd", "agreed/2027-02-02-k7f2m9",
+		"board/shown/photos-for-five/2027-01-12-k7f2m9", "board/waiting/known/2027-02-02-k7f2m9", "board/waiting/new/2027-02-02-dddddd"})
+
+	// It is whole, so it can be read, or thrown away by the next run.
+	b.carried.onRemove = nil
+	b.answers("l", "l", "y")
+	if err := b.desk.read(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("reading the late post", "Came late.")
+	b.hasNot("reading the late post", "No agreement to this very text")
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("the next run", "Throw away 1 post from new people", "Done.")
+	b.hasNot("the next run", "came into it")
+	b.same("storage after the next run", keys(t, b.storage), []string{
+		"agreed/2027-02-02-k7f2m9", "board/shown/photos-for-five/2027-01-12-k7f2m9", "board/waiting/known/2027-02-02-k7f2m9"})
+}
+
+// A pile of more posts than one farcast command takes goes a part at a time,
+// and a post is never asked about in another command than what its writer
+// agreed to. A no ends the whole: no further question is asked.
+func TestABigPileGoesAPartAtATime(t *testing.T) {
+	b := newBench(t)
+	n := 2*pileAtOnce + pileAtOnce/2
+	for i := range n {
+		b.wait(boardfile.New, fmt.Sprintf("2027-02-02-m%05d", i), "Somebody", "", "A flood.")
+	}
+	b.wait(boardfile.Known, "2027-02-02-k7f2m9", "Ana", "", "Not part of it.")
+	b.show("photos-for-five", "2027-01-12-k7f2m9", "Ana", "We are five.")
+	rest := []string{"agreed/2027-02-02-k7f2m9", "board/shown/photos-for-five/2027-01-12-k7f2m9", "board/waiting/known/2027-02-02-k7f2m9"}
+	removes := func() []string {
+		var out []string
+		for _, what := range b.carried.acts() {
+			if !strings.HasPrefix(what, "remove ") {
+				t.Errorf("the helper did something else than delete: %.60q", what)
+			}
+			if !pairs(what) {
+				t.Errorf("a delete does not name each post after what its writer agreed to: %.200q", what)
+			}
+			out = append(out, what)
+		}
+		return out
+	}
+
+	// No to the first question.
+	b.carried.noAt = map[string]int{"remove": 1}
+	b.answers("y")
+	err := b.desk.clearNew()
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d posts of the pile stayed in storage", n)) || strings.Contains(err.Error(), "went") {
+		t.Errorf("after a no to the first part: %v", err)
+	}
+	if got := removes(); len(got) != 1 || len(strings.Fields(got[0])) != 1+removeAtOnce {
+		t.Errorf("after a no to the first part the helper went on asking: %d deletes", len(got))
+	}
+	if got := len(keys(t, b.storage)); got != 2*n+len(rest) {
+		t.Errorf("after a no to the first part storage has %d objects, want %d", got, 2*n+len(rest))
+	}
+
+	// Yes to the first, no to the second: the first part is gone, and the
+	// rest is whole.
+	b.carried.noAt = map[string]int{"remove": 2}
+	b.answers("y")
+	err = b.desk.clearNew()
+	for _, want := range []string{fmt.Sprintf("%d posts of the pile went.", pileAtOnce), fmt.Sprintf("%d posts of the pile stayed in storage", n-pileAtOnce), "Run this again to throw away what is left"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("after a no to the second part the helper does not say %q: %v", want, err)
+		}
+	}
+	if got := removes(); len(got) != 2 {
+		t.Errorf("after a no to the second part the helper asked %d times, want 2", len(got))
+	}
+	looked := false
+	for i, what := range b.carried.did {
+		if strings.HasPrefix(what, "remove ") {
+			if i+1 >= len(b.carried.did) || !strings.HasPrefix(b.carried.did[i+1], "fetch ") {
+				t.Errorf("nothing was read back after a delete: %.60q is followed by no fetch", what)
+			}
+			if !looked {
+				looked = b.carried.did[i+1] == "fetch board/waiting/new"
+			}
+		}
+	}
+	if !looked {
+		t.Error("the helper did not look into the pile between two parts")
+	}
+	if got := len(keys(t, b.storage)); got != 2*(n-pileAtOnce)+len(rest) {
+		t.Errorf("after a no to the second part storage has %d objects, want %d", got, 2*(n-pileAtOnce)+len(rest))
+	}
+	b.same("posts and agreements without the other", b.halves(), []string{"agreed/2027-02-02-k7f2m9"})
+
+	// Yes to everything: what is left goes, in two parts.
+	b.carried.noAt = nil
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("the rest", fmt.Sprintf("Throw away %d posts from new people", n-pileAtOnce), "Done.")
+	if got := removes(); len(got) != 2 || len(strings.Fields(got[0])) != 1+removeAtOnce || len(strings.Fields(got[1])) != 1+pileAtOnce {
+		t.Errorf("the rest went in %d deletes", len(got))
+	}
+	b.same("storage in the end", keys(t, b.storage), rest)
+}
+
+// farcast stops where a delete fails. By its code it deletes in the order it
+// is given, so what went before the stop is what a writer agreed to, never a
+// post alone. This test stages that state itself, with one agreement gone
+// and a failure, and looks at the helper's part: what it says, that the post
+// cannot be shown meanwhile, and that the next run throws the posts away.
+func TestAPileThatFarcastStoppedInGoesWithTheNextRun(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.wait(boardfile.New, "2027-02-02-cccccc", "Cy", "", "A flood.")
+	b.carried.onRemove = func() { b.del("agreed/2027-02-02-bbbbbb") }
+	b.carried.fail["remove"] = errors.New("rm stopped at a key after 1 deleted")
+	b.answers("y")
+	err := b.desk.clearNew()
+	for _, want := range []string{"rm stopped at a key after 1 deleted", "What is left of the pile still waits. Run this again to throw it away"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("after farcast stopped the helper does not say %q: %v", want, err)
+		}
+	}
+	b.hasNot("after farcast stopped", "Done.")
+	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-cccccc", "board/waiting/new/2027-02-02-bbbbbb", "board/waiting/new/2027-02-02-cccccc"})
+
+	// The post that lost its agreement cannot be shown meanwhile.
+	b.carried.onRemove, b.carried.fail = nil, map[string]error{}
+	b.answers("q")
+	if err := b.desk.read(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("reading before the next run", "No agreement to this very text is in storage, so it cannot be shown.")
+	b.hasNot("reading before the next run", "[s]how, [r]efuse")
+
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.same("what was carried", b.carried.acts(), []string{
+		"remove agreed/2027-02-02-bbbbbb board/waiting/new/2027-02-02-bbbbbb agreed/2027-02-02-cccccc board/waiting/new/2027-02-02-cccccc"})
+	b.has("the next run", "Throw away 2 posts from new people", "Done.")
+	b.same("storage after the next run", keys(t, b.storage), []string{})
+}
+
+// The helper says that the pile is gone only for what it read back. An
+// agreement that is in storage without its post, with no note that says
+// where the post went, is named: no run would find it again.
+func TestAnAgreementWithoutItsPostIsNamed(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.wait(boardfile.New, "2027-02-02-cccccc", "Cy", "", "A flood.")
+	// Something else deletes Bo's post, and farcast is answered with no.
+	b.carried.onRemove = func() { b.del("board/waiting/new/2027-02-02-bbbbbb") }
+	b.carried.saysNo["remove"] = true
+	b.answers("y")
+	err := b.desk.clearNew()
+	for _, want := range []string{"1 post of the pile went.", "1 post of the pile stayed in storage", "in storage without its post",
+		"running this again does not find it", "farcast storage rm", "\n  agreed/2027-02-02-bbbbbb"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the helper does not say %q: %v", want, err)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), "agreed/2027-02-02-cccccc") {
+		t.Errorf("the helper names what a writer agreed to whose post still waits: %v", err)
+	}
+	b.hasNot("an agreement without its post", "Done.")
+
+	// The same in a pile of one: nothing stayed, and it is not done either.
+	b = newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.carried.onRemove = func() { b.del("board/waiting/new/2027-02-02-bbbbbb") }
+	b.carried.saysNo["remove"] = true
+	b.answers("y")
+	err = b.desk.clearNew()
+	for _, want := range []string{"in storage without its post", "\n  agreed/2027-02-02-bbbbbb"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a pile of one: the helper does not say %q: %v", want, err)
+		}
+	}
+	if err != nil && (strings.Contains(err.Error(), "stayed") || strings.Contains(err.Error(), "went")) {
+		t.Errorf("a pile of one: the helper says that a post stayed or went: %v", err)
+	}
+	b.hasNot("an agreement without its post, in a pile of one", "Done.")
+	// It looked for the post once more before it said so.
+	if b.carried.places["board/waiting/new"] != 1 {
+		t.Errorf("the helper named an agreement without looking for its post again: %q", b.carried.did)
+	}
+
+	// Its writer took the post back in that moment: the note says where it
+	// went, and the board keeps what such a writer agreed to.
+	b = newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.carried.onRemove = func() {
+		b.went("2027-02-02-bbbbbb", boardfile.GoneTakenBack, "2027-02-03", "")
+		b.del("board/waiting/new/2027-02-02-bbbbbb")
+	}
+	b.carried.saysNo["remove"] = true
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatalf("a post that its writer took back was held against the pile: %v", err)
+	}
+	b.has("taken back in that moment", "Done.")
+	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb", "board/gone/2027-02-02-bbbbbb"})
+
+	// The same with a yes: what the writer agreed to goes with the pile it
+	// was counted in. Nobody had read the post.
+	b = newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.carried.onRemove = func() {
+		b.went("2027-02-02-bbbbbb", boardfile.GoneTakenBack, "2027-02-03", "")
+		b.del("board/waiting/new/2027-02-02-bbbbbb")
+	}
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("taken back in that moment, and a yes", "Done.")
+	b.same("storage", keys(t, b.storage), []string{"board/gone/2027-02-02-bbbbbb"})
+}
+
+// What waits in the pile and is gone already is no post of the pile: the
+// helper counts it nowhere, and reading cleans it up.
+func TestWhatIsGoneAlreadyIsNotCountedInThePile(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "Taken back.")
+	b.went("2027-02-02-bbbbbb", boardfile.GoneTakenBack, "2027-02-03", "")
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("a pile of what is gone", "No post of somebody new waits.")
+	b.same("what was carried", b.carried.acts(), []string{})
+	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb", "board/gone/2027-02-02-bbbbbb", "board/waiting/new/2027-02-02-bbbbbb"})
+}
+
+// A writer whose post was thrown away can write again the same day, and the
+// new post has the old one's name. It is another post, which came in after
+// the count: the helper does not take it for one that stayed, and does not
+// take what its writer agreed to for an agreement without a post.
+func TestTheSameWriterWritesAgainWhileThePileGoes(t *testing.T) {
+	const id = "2027-02-02-bbbbbb"
+	post, agreed := boardfile.WaitingDir+boardfile.New+"/"+id, boardfile.AgreedDir+id
+
+	// Before the helper reads back: both are there again, with other words.
+	b := newBench(t)
+	b.wait(boardfile.New, id, "Bo", "", "A flood.")
+	b.carried.onFetch = func(n int) {
+		if n == 2 {
+			b.wait(boardfile.New, id, "Bo", "", "Something else, a moment later.")
+		}
+	}
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatalf("a post written again was held against the pile: %v", err)
+	}
+	b.has("written again", "Done.", "Since the pile was counted, 1 post came into it. Nothing of that was thrown away.")
+	if text, _ := b.get(post); !strings.Contains(text, "Something else, a moment later.") {
+		t.Errorf("the post that was written again is %q", text)
+	}
+	b.same("storage", keys(t, b.storage), []string{agreed, post})
+
+	// While the helper reads back: what the writer agreed to arrives after
+	// the helper fetched the posts and before it fetches the agreements, and
+	// the post right after it.
+	b = newBench(t)
+	b.wait(boardfile.New, id, "Bo", "", "A flood.")
+	b.carried.onPlace = func(place string, n int) {
+		switch {
+		case place == "agreed" && n == 2:
+			b.agree(id)
+		case place == "board/waiting/new":
+			b.put(post, "name: Bo\nmark: bbbbbb\ntime: 2027-02-03T09:30:01Z\ntitle: \n\nSomething else, a moment later.\n")
+		}
+	}
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatalf("what a writer agreed to a moment ago was taken for one without its post: %v", err)
+	}
+	b.has("written again in the moment of the look", "Done.", "Since the pile was counted, 1 post came into it.")
+	b.same("storage", keys(t, b.storage), []string{agreed, post})
+
+	// In a pile of several parts such a post does not end the whole: only a
+	// post that is still what it was does.
+	b = newBench(t)
+	for i := range pileAtOnce + 1 {
+		b.wait(boardfile.New, fmt.Sprintf("2027-02-02-m%05d", i), "Somebody", "", "A flood.")
+	}
+	b.carried.onPlace = func(place string, n int) {
+		if place == "board/waiting/new" && n == 1 {
+			b.wait(boardfile.New, "2027-02-02-m00000", "Somebody", "", "Something else, a moment later.")
+		}
+	}
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatalf("a post written again ended the whole: %v", err)
+	}
+	if n := b.carried.asked["remove"]; n != 2 {
+		t.Errorf("the pile went in %d commands, want 2", n)
+	}
+	b.has("written again between two parts", "Done.", "1 post came into it")
+	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-m00000", "board/waiting/new/2027-02-02-m00000"})
+}
+
+// A look at storage that fails after the delete is not a bare failure of a
+// download: the owner is told what it means for the pile.
+func TestTheHelperCannotReadBackHowMuchOfThePileWent(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.carried.onRemove = func() { b.carried.fail["fetch"] = errors.New("farcast storage cp: exit status 1") }
+	b.answers("y")
+	err := b.desk.clearNew()
+	for _, want := range []string{"exit status 1", "could not read back how much of the pile went", "Run this again"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the helper does not say %q: %v", want, err)
+		}
+	}
+	b.hasNot("a look that failed", "Done.")
+	b.same("storage", keys(t, b.storage), []string{})
+
+	// Between two parts too.
+	b = newBench(t)
+	for i := range pileAtOnce + 1 {
+		b.wait(boardfile.New, fmt.Sprintf("2027-02-02-m%05d", i), "Somebody", "", "A flood.")
+	}
+	b.carried.onRemove = func() { b.carried.fail["fetch"] = errors.New("farcast storage cp: exit status 1") }
+	b.answers("y")
+	err = b.desk.clearNew()
+	if err == nil || !strings.Contains(err.Error(), "could not read back how much of the pile went") {
+		t.Errorf("between two parts the helper does not say that it could not read back: %v", err)
+	}
+	if n := b.carried.asked["remove"]; n != 1 {
+		t.Errorf("after a look that failed the helper went on deleting: %d commands", n)
+	}
+
+	// And where it looks for a post once more, before it names what its
+	// writer agreed to.
+	b = newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "A flood.")
+	b.carried.onRemove = func() { b.del("board/waiting/new/2027-02-02-bbbbbb") }
+	b.carried.saysNo["remove"] = true
+	b.carried.onPlace = func(place string, _ int) {
+		if place == "board/waiting/new" {
+			b.carried.fail["fetch"] = errors.New("farcast storage cp: exit status 1")
+		}
+	}
+	b.answers("y")
+	err = b.desk.clearNew()
+	if err == nil || !strings.Contains(err.Error(), "could not read back how much of the pile went") || strings.Contains(err.Error(), "without its post") {
+		t.Errorf("the second look failed, and the helper says: %v", err)
+	}
 }

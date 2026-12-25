@@ -2,12 +2,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -434,8 +437,6 @@ type change struct {
 	put    map[string][]byte
 	from   map[string]string // an object to put, to the post that must still wait for it to be put
 	remove []string
-	wipe   string   // a place to delete everything below, before the rest
-	wiped  []string // the objects that lay there when the owner said yes
 	lines  []string // what it means, for the owner to read before they say yes
 	after  []string // what the owner is told once it is done, and not before
 }
@@ -453,16 +454,11 @@ func newChange() *change { return &change{put: map[string][]byte{}, from: map[st
 // before anything is deleted, and what was deleted is looked for again
 // before the helper says that it is done.
 func (d *desk) carryOut(ch *change) error {
-	if len(ch.put) == 0 && len(ch.remove) == 0 && ch.wipe == "" {
+	if len(ch.put) == 0 && len(ch.remove) == 0 {
 		d.say("Nothing to do.")
 		return nil
 	}
-	d.say("")
-	for _, line := range ch.lines {
-		d.say("  %s", line)
-	}
-	if !d.yes("Carry this out?") {
-		d.say("Nothing was changed.")
+	if !d.agrees(ch.lines) {
 		return nil
 	}
 
@@ -553,21 +549,6 @@ func (d *desk) carryOut(ch *change) error {
 	if late > 0 {
 		d.say("%s went while this was carried out, taken back by its writer or run out. Nobody is shown it. The site's program deletes what was sent of it the next time it tidies.", count(late, "post"))
 	}
-	if ch.wipe != "" {
-		if err := d.carry.removeAll(strings.TrimSuffix(ch.wipe, "/")); err != nil {
-			return err
-		}
-		// What came into the pile since the owner counted it may lie there
-		// again. What they counted must be gone, or nothing else is deleted:
-		// an agreement never goes while its post is there.
-		still, err := d.inStorage(ch.wiped)
-		if err != nil {
-			return err
-		}
-		if len(still) > 0 {
-			return fmt.Errorf("%s of the pile is still in storage. Was farcast's question answered with no? Nothing else was deleted. Run this again", count(len(still), "post"))
-		}
-	}
 	if len(ch.remove) > 0 {
 		sort.Strings(ch.remove)
 		if err := d.carry.remove(ch.remove); err != nil {
@@ -588,19 +569,28 @@ func (d *desk) carryOut(ch *change) error {
 	return nil
 }
 
+// agrees shows the owner what is about to be done, and asks once.
+func (d *desk) agrees(lines []string) bool {
+	d.say("")
+	for _, line := range lines {
+		d.say("  %s", line)
+	}
+	if !d.yes("Carry this out?") {
+		d.say("Nothing was changed.")
+		return false
+	}
+	return true
+}
+
 // undone is what the owner reads when a delete did not happen: what to do
 // about each kind of object that is left. Another run of the same command
 // finishes the work only where it can still find what to go by.
 func undone(left []string) string {
 	var waits, texts int
-	var agreed []string
 	for _, key := range left {
-		switch {
-		case strings.HasPrefix(key, boardfile.AgreedDir):
-			agreed = append(agreed, key)
-		case strings.HasPrefix(key, boardfile.ShownDir):
+		if strings.HasPrefix(key, boardfile.ShownDir) {
 			texts++
-		default:
+		} else {
 			waits++
 		}
 	}
@@ -612,10 +602,6 @@ func undone(left []string) string {
 		// Its note went up before, and gone beats shown. Another run finds
 		// no post on the board to take off.
 		said += " Nobody is shown the post any more, because its note is in storage. Its text is still there, and the site's program deletes it the next time it tidies."
-	}
-	if len(agreed) > 0 {
-		// Thrown away with a pile. Another run finds no post to go by.
-		said += " What the writers of the pile agreed to is not deleted, and running this again does not find it, because their posts are gone. Delete it with farcast storage rm, below the application's own part of storage:\n  " + strings.Join(agreed, "\n  ")
 	}
 	return said
 }
@@ -640,6 +626,36 @@ func (d *desk) inStorage(keys []string) ([]string, error) {
 		}
 	})
 	return there, err
+}
+
+// lookFor says which of the objects are in storage now, as inStorage does,
+// and fetches only the places they lie in. inStorage fetches everything, and
+// with it every post that waits, anew: too much to do once for every hundred
+// posts of a pile.
+func (d *desk) lookFor(keys []string) ([]string, error) {
+	var places []string
+	seen := map[string]bool{}
+	for _, key := range keys {
+		if err := d.drop(key); err != nil {
+			return nil, err
+		}
+		if place := path.Dir(key); !seen[place] {
+			seen[place] = true
+			places = append(places, place)
+		}
+	}
+	for _, place := range places {
+		if err := d.carry.fetch(place, d.path(place)); err != nil {
+			return nil, err
+		}
+	}
+	var there []string
+	for _, key := range keys {
+		if _, err := os.Lstat(d.path(key)); err == nil {
+			there = append(there, key)
+		}
+	}
+	return there, nil
 }
 
 // ---- reading what waits ----
@@ -893,8 +909,44 @@ func (d *desk) closeToNew(closed bool) error {
 	return d.carryOut(ch)
 }
 
-// clearNew throws the whole pile of new people's posts away, unread. Then
-// nobody read them, so what their writers agreed to goes with them.
+// pileAtOnce is how many posts of the pile one farcast command throws away:
+// each with what its writer agreed to, so two objects for a post.
+const pileAtOnce = removeAtOnce / 2
+
+// newOnes are the posts in the pile of new people.
+func newOnes(c *copyOf) []*waits {
+	var pile []*waits
+	for _, w := range c.waiting {
+		if w.pile == boardfile.New {
+			pile = append(pile, w)
+		}
+	}
+	return pile
+}
+
+// clearNew throws the pile of new people's posts away, unread. Nobody read
+// them, so what their writers agreed to goes with them.
+//
+// It deletes the posts it counted and no others, each with its agreement in
+// the same farcast command, the agreement before its post. farcast deletes
+// in the order it is given, stops at the first delete that fails, and
+// deletes nothing when its question is answered with no. So no agreement is
+// left in storage without its post. Nothing would find it there again, and
+// it names its writer's mark, which keeps the fingerprint of their password
+// too. A post that is left without its agreement cannot be shown: it waits
+// in the pile, and the next run throws it away. A post that came into the
+// pile after it was counted stays, with its agreement, and the owner is
+// told.
+//
+// A pile of more than pileAtOnce posts takes a command for each part, and
+// farcast asks for each. After a part the helper looks whether its posts are
+// gone before it starts the next: a "no" ends the whole. The site's program
+// lets no more than that into the pile today (waitingNew, in its index.go),
+// so a larger pile needs a higher limit there.
+//
+// A writer whose post went can write again the same day, and that post has
+// the same name. It is another post, which came in after the count: the
+// helper tells the two apart by what the post says.
 func (d *desk) clearNew() error {
 	if err := d.fetch(); err != nil {
 		return err
@@ -903,22 +955,121 @@ func (d *desk) clearNew() error {
 	if err != nil {
 		return err
 	}
-	ch := newChange()
-	n := 0
-	for _, w := range c.waiting {
-		if w.pile == boardfile.New {
-			ch.wiped = append(ch.wiped, w.key)
-			ch.remove = append(ch.remove, boardfile.AgreedDir+w.id)
-			n++
-		}
-	}
-	if n == 0 {
+	pile := newOnes(c)
+	if len(pile) == 0 {
 		d.say("No post of somebody new waits.")
 		return nil
 	}
-	ch.wipe = boardfile.WaitingDir + boardfile.New + "/"
-	ch.lines = []string{fmt.Sprintf("Throw away %s from new people, unread, and what their writers agreed to.", count(n, "post"))}
-	return d.carryOut(ch)
+	was := map[string][]byte{} // what each post of the pile says, as it was counted
+	for _, w := range pile {
+		if was[w.key], err = os.ReadFile(d.path(w.key)); err != nil {
+			return err
+		}
+	}
+	// stays reports whether the post that was counted under this name is
+	// the one this machine has now. One that cannot be read counts as that
+	// post: the helper says that a post went only where it saw so.
+	stays := func(key string) bool {
+		now, err := os.ReadFile(d.path(key))
+		return err != nil || bytes.Equal(now, was[key])
+	}
+	// unread is a look at storage that failed after something was deleted.
+	unread := func(err error) error {
+		return fmt.Errorf("%w\nThe helper could not read back how much of the pile went. Run this again: it throws away what is left", err)
+	}
+	if !d.agrees([]string{fmt.Sprintf("Throw away %s from new people, unread, and what their writers agreed to.", count(len(pile), "post"))}) {
+		return nil
+	}
+	for at := 0; at < len(pile); at += pileAtOnce {
+		part := pile[at:min(at+pileAtOnce, len(pile))]
+		var keys, posts []string
+		for _, w := range part {
+			keys = append(keys, boardfile.AgreedDir+w.id, w.key)
+			posts = append(posts, w.key)
+		}
+		if err := d.carry.remove(keys); err != nil {
+			return fmt.Errorf("%w\nWhat is left of the pile still waits. Run this again to throw it away", err)
+		}
+		if at+pileAtOnce >= len(pile) {
+			break
+		}
+		still, err := d.lookFor(posts)
+		if err != nil {
+			return unread(err)
+		}
+		if slices.ContainsFunc(still, stays) {
+			break
+		}
+	}
+	// What is true now, of everything that was counted: the parts that were
+	// not asked about too.
+	var all []string
+	for _, w := range pile {
+		all = append(all, boardfile.AgreedDir+w.id, w.key)
+	}
+	still, err := d.inStorage(all)
+	if err != nil {
+		return unread(err)
+	}
+	there := map[string]bool{}
+	for _, key := range still {
+		there[key] = true
+	}
+	stayed := 0
+	var alone, lone []string // agreements in storage without their posts, and where those posts would lie
+	for _, w := range pile {
+		agreed := boardfile.AgreedDir + w.id
+		switch {
+		case there[w.key] && stays(w.key):
+			stayed++
+		case there[w.key]:
+			// Another post under this name. It is whole, and is counted
+			// below with what came in.
+		case there[agreed]:
+			// Its post is gone and it is not. With a note the board itself
+			// knows why: the writer took the post back in this moment, and
+			// the board keeps what such a writer agreed to, or the post ran
+			// out, and the site's program deletes the agreement. Without a
+			// note nothing knows.
+			if _, err := os.Lstat(d.path(boardfile.GoneDir + w.id)); err != nil {
+				alone, lone = append(alone, agreed), append(lone, w.key)
+			}
+		}
+	}
+	if len(alone) > 0 {
+		// The site's program writes what a writer agreed to before the post.
+		// Somebody who writes again in this very moment has the one in
+		// storage and not yet the other, and the helper fetched the posts
+		// before the agreements. So it looks for the posts once more.
+		came, err := d.lookFor(lone)
+		if err != nil {
+			return unread(err)
+		}
+		alone = slices.DeleteFunc(alone, func(agreed string) bool {
+			return slices.Contains(came, boardfile.WaitingDir+boardfile.New+"/"+strings.TrimPrefix(agreed, boardfile.AgreedDir))
+		})
+	}
+	var said []string
+	if stayed > 0 {
+		if went := len(pile) - stayed; went > 0 {
+			said = append(said, fmt.Sprintf("%s of the pile went.", count(went, "post")))
+		}
+		said = append(said, fmt.Sprintf("%s of the pile stayed in storage. Was farcast's question answered with no? Run this again to throw away what is left.", count(stayed, "post")))
+	}
+	if len(alone) > 0 {
+		said = append(said, "What a writer of the pile agreed to is in storage without its post, and running this again does not find it. Delete it with farcast storage rm, below the application's own part of storage:\n  "+strings.Join(alone, "\n  "))
+	}
+	if len(said) > 0 {
+		return errors.New(strings.Join(said, " "))
+	}
+	d.say("Done.")
+	if c, err = d.load(); err != nil {
+		return err
+	}
+	if late := len(newOnes(c)); late > 0 {
+		d.say("Since the pile was counted, %s came into it. Nothing of that was thrown away.", count(late, "post"))
+	}
+	return nil
 }
 
 // write puts in a post that did not come through the form: one of the

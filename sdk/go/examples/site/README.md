@@ -2,7 +2,7 @@
 
 One program for farcast.one and for every copy of it. It is also FarCast's sample application: a real site whose pages are plain files and whose conversations come out of locked storage. It is written in Go with the standard library and the SDK, and nothing else.
 
-**State.** Steps 1 and 2 of [the board's design](../../../../docs/design/discussion-board-design.md) (section 7), *Reading* and *Writing*, are built and tested offline, against a pretended storage and a folder on one Mac. Nothing here has run on a FarCast, and the image has not been built. The form has not met the public door it is written for (ADR 0026, decision 15, which is not on main and not built). No phone, and no browser other than the one in the Claude app, has been asked to save a password from it.
+**State.** Steps 1 and 2 of [the board's design](../../../../docs/design/discussion-board-design.md) (section 7), *Reading* and *Writing*, are built and tested offline, against a pretended storage and a folder on one Mac. Nothing here has run on a FarCast, and the image has not been built. The form has not met the public door it is written for (ADR 0026, decision 15, which is not built). No phone, and no browser other than the one in the Claude app, has been asked to save a password from it.
 
 ## What it does
 
@@ -118,7 +118,7 @@ go -C sdk/go run ./examples/site/helper -instance one read
 | `read` | Read what waits. People with a post on the board come first, then the new ones, with texts that are alike together |
 | `remove <post>` | Take a post off the board. Its text is deleted and one line stays |
 | `close`, `open` | Close the form to new people, and open it again |
-| `clear-new` | Throw the whole pile of new people's posts away, unread, with what their writers agreed to |
+| `clear-new` | Throw the pile of new people's posts away, unread, each with what its writer agreed to |
 | `write -title <title> -words <file>` | Put in a post of the owner's own. With `-by-mail <name>`, one that somebody sent by mail: the helper makes a username and a password to give them |
 | `copy` | Only fetch: the weekly copy of the design's section 5 |
 
@@ -126,7 +126,7 @@ go -C sdk/go run ./examples/site/helper -instance one read
 - **What is shown is what was read:** the helper uploads the text from its own folder, under shown first, and deletes what waited second. If it stops in between, the next run cleans up.
 - **It looks again before it uploads.** A post that its writer took back while the owner read is left out.
 - **It believes nothing it has not read back.** `farcast` answers a no to its own question with *Aborted.* and no failure. So the helper fetches what it sent from storage before it deletes anything, and looks for what it deleted before it says that it is done.
-- **After a delete that did not happen it says what is true for what is left.** What still waits is cleaned up by another run. The text of a post that was taken off the board is hidden by its note all the same, and the program deletes it when it tidies. What the writers of a thrown-away pile agreed to is named, to be deleted by hand.
+- **After a delete that did not happen it says what is true for what is left.** What still waits is cleaned up by another run. The text of a post that was taken off the board is hidden by its note all the same, and the program deletes it when it tidies. What is left of a pile that was to be thrown away still waits, and another run throws it away.
 - **A post can go in the moment of the upload,** taken back by its writer or run out. Its note beats what was sent, so nobody is shown it. The helper says how many such posts there were. What it sent of them lies in storage until the program tidies.
 - **Its folder** holds a copy of the board, by default `farcast-board/<instance>` in the home folder and never in the repository. It is the only copy outside storage, and it lies unlocked on that machine.
 - **A fetch takes out of the folder what the board has forgotten.** `read`, `remove`, `clear-new` and `copy` fetch first, `write` once its title and its words are in order, and `close` and `open` once they are carried out. A fetch deletes from the folder:
@@ -147,7 +147,15 @@ go -C sdk/go run ./examples/site/helper -instance one read
 - **A fetch never deletes a post from the folder because storage lacks it.** Only a note under `gone` does that, so the folder still has the board when storage has lost it. A fetch from such a storage does take out what was never public: what waited, the switch, and what the writers of posts that were never shown agreed to. The fingerprints of their passwords follow once no note names their marks any more. Whoever restores a board uploads the folder before the helper runs against the emptied storage, and closes the form again if it was closed.
 - **It goes by this machine's clock.** A clock that is ahead makes the folder forget early. What storage still has comes back with the first fetch after the clock is right.
 - **Every run asks storage again for what the writers of posts that were never shown agreed to.** That is one small object for each post that was refused or taken back, however old, so a run gets longer as those add up. How much longer was not measured.
-- **`clear-new` can leave what a writer agreed to in storage,** in two cases. One: `farcast`'s second question is answered with no. The helper then names what is left, to be deleted by hand, because another run does not find it. Two: a post came into the pile after the helper counted it. It is thrown away with the pile, and nothing deletes what its writer agreed to. What is left stays in storage for good, with the fingerprint of that writer's password, as it does for a post that was refused. **Not fixed.**
+- **`clear-new` leaves nothing that a writer agreed to behind.** An agreement without its post would stay in storage for good, with the fingerprint of that writer's password, because nothing could find it again. So:
+  - it deletes the posts it counted and no others, each with what its writer agreed to in the same `farcast storage rm`, the agreement before its post. `farcast` deletes in the order it is given, stops where a delete fails, and deletes nothing after a no;
+  - a no leaves every post of that command with its agreement, and another run finds them;
+  - where `farcast` stops in the middle, at most one post is left without its agreement. It cannot be shown, waits in the pile, and goes with the next run;
+  - a post that came into the pile after it was counted is not touched. When the helper is done, it says how many did. That holds for a writer whose post went and who wrote again at once, too: their new post has the old one's name, and the helper tells the two apart by what they say;
+  - one command takes 100 posts, which is as many as the program lets into the pile today. With a higher limit there, a larger pile takes a command for every 100, each with `farcast`'s own question. Before the next one the helper looks whether the last one's posts are gone, and a no ends the whole;
+  - when all is done it reads everything back. Should it find an agreement in storage without its post and without a note that says where the post went, it looks for the post once more, and then names the agreement, to be deleted by hand.
+- **Three things `clear-new` does not do.** A post that its writer takes back while the pile is thrown away loses what they agreed to with the pile, where the board keeps it otherwise. A text that lies in the pile although its post is gone or shown already is no post of the pile: `read` offers to delete it, and the program deletes it when it tidies. And an object in the pile whose name is no post's name stays where it is: the program writes none, and the helper counts none.
+- **It needs a reader that may read the bucket.** By `farcast`'s code, a download is refused where no reader may, unless it is given `--yes`, and the helper gives it none. So `farcast reader grant` comes before the helper's first run. This was read and not tried.
 - With `-folder` in place of `-instance` it works on a folder that stands in for storage. That is how it was tried. **It has not run against `farcast` or a FarCast.**
 
 ## What a visitor sees when storage does not answer

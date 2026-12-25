@@ -22,10 +22,9 @@ type carrier interface {
 	// send copies a folder's files below a place, and leaves an object that
 	// is there already as it is.
 	send(dir, place string) error
-	// remove deletes objects. One that is not there is deleted.
+	// remove deletes objects, in the order given. One that is not there is
+	// deleted. It stops at the first that cannot be deleted.
 	remove(keys []string) error
-	// removeAll deletes everything below a place.
-	removeAll(place string) error
 }
 
 // A viaFarcast carries through the operator's own farcast, as the design's
@@ -70,7 +69,11 @@ func (v *viaFarcast) send(dir, place string) error {
 }
 
 // removeAtOnce is how many objects one farcast command is asked to delete.
-// farcast asks once for each command.
+// farcast asks once for each command, and a "no" leaves every object of that
+// command where it is. It deletes in the order it is given and stops at the
+// first delete that fails (rmExact and deleteListed, in farcast's storage.go).
+// Whoever needs objects to go together gives no more than this at once
+// (clearNew).
 const removeAtOnce = 200
 
 func (v *viaFarcast) remove(keys []string) error {
@@ -88,10 +91,6 @@ func (v *viaFarcast) remove(keys []string) error {
 	return nil
 }
 
-func (v *viaFarcast) removeAll(place string) error {
-	return v.do("storage", "rm", "-r", v.at(place))
-}
-
 // An inFolder carries to a folder on this machine that stands in for
 // storage: the one the site's program takes with -board. With it the helper
 // can be tried where no FarCast is.
@@ -107,10 +106,6 @@ func (f inFolder) remove(keys []string) error {
 		}
 	}
 	return nil
-}
-
-func (f inFolder) removeAll(place string) error {
-	return os.RemoveAll(filepath.Join(f.dir, filepath.FromSlash(place)))
 }
 
 // copyTree copies the files below one folder to the same places below

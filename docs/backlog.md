@@ -1048,7 +1048,7 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Fix.** The list in the map (the design's section 4). If the site opens before that, a built helper beside `farcast`.
 
 ### B252. The helper has never run against `farcast`
-- **What.** Its four commands, `storage cp -r --skip-existing` in both directions, `storage rm` and `storage rm -r`, were written from the command line's README and code, and tested with a stand-in. Not known: how farcast's questions read in the middle of the helper's own; whether a download needs `--yes` where no reader may read the bucket; how long thousands of small objects take. The helper reads back from storage what it sent and what it deleted, so one reading of what waits is some eight downloads, two uploads and one delete, each a start of `farcast`.
+- **What.** Its three commands, `storage cp -r --skip-existing` in both directions and `storage rm`, were written from the command line's README and code, and tested with a stand-in. Not known: how farcast's questions read in the middle of the helper's own, and how long thousands of small objects take. Known by reading, and not tried: where no reader may read the bucket, farcast refuses a download without `--yes`, and the helper passes none, so every command of it stops at its first fetch until `farcast reader grant` was run. The helper reads back from storage what it sent and what it deleted, so one reading of what waits is some eight downloads, one upload and one delete, each a start of `farcast`.
 - **Why it waited.** It needs an instance with storage.
 - **Fix.** In the walk that has storage and the board: run each of the helper's commands once, write down what farcast asked, and mend the flow.
 
@@ -1178,11 +1178,6 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 
 Found while the owner's helper was made to forget what the board forgets, in [`sdk/go/examples/site/helper`](../sdk/go/examples/site/README.md). None of these could be settled at night. The numbers were handed out that night, after B250 to B259 were used up.
 
-### B270. `clear-new` can leave what a writer agreed to in storage for good
-- **What.** `clear-new` throws the pile of new people's posts away unread, and what their writers agreed to after it, with two `farcast` commands. If the second is answered with no, the posts are gone and the agreements are not, and another run finds no post to go by. And a post that comes into the pile after the helper counted it is deleted with the pile, while nothing deletes its agreement. Either way the agreement stays in storage for good. It names the writer's mark, so the fingerprint of their password stays too. The program cannot tell such an agreement from that of a refused post, which it keeps on purpose. The helper names what is left in the first case. It does not see the second.
-- **Why it waited.** It is about what stays in storage for good, so it is the operator's to decide, and it was found at night. Nothing of it is public: an agreement holds a day, a mark, the version of the sentences and the fingerprint of a text.
-- **Fix.** Delete exactly the posts that were counted, with their agreements, in one `farcast storage rm`, the agreements first: a post that is left without its agreement cannot be shown, and the next run finds it. Or let the program forget an agreement whose post is nowhere and that no note names, once the agreements of refused posts can be told apart.
-
 ### B271. What the board forgets is written twice
 - **What.** The site's program deletes from storage in `tidy.go`. The helper deletes by the same rules from its folder, in `forget` and `fetchAnd` of `helper/desk.go`. Both take how long from `internal/boardfile/keep.go`, and each has its own tests. Nothing compares the two. A rule that is changed in one place and not in the other makes the folder keep what the board forgot, or forget early what it then fetches again.
 - **Why it waited.** One works on what a listing says and the other on a folder of files, in two programs that cannot use each other's code. Bringing them together means rewriting the program's tidying.
@@ -1272,3 +1267,12 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 - **Where.** `missingParts` in `installwhole.go`, which counts such a cluster as missing, and `wholeOf` in `installwholeplan.go`, which does not plan it.
 - **Why it waited.** GKE gives the endpoint of every cluster that farcast makes. No walk has met this.
 - **Fix.** Go on with it as with a create that did not finish, which asks for the cluster again and records the endpoint.
+
+## From the fix of `clear-new` (2026-12-25)
+
+`clear-new` left what a writer agreed to in storage for good in two cases (B270, fixed by the operator's decision of 2026-12-25). The fix has a price.
+
+### B273. `clear-new` rests on the order of farcast's deletes, and asks once for every hundred posts
+- **What.** To leave no agreement without its post, `clear-new` names every post and its agreement to `farcast storage rm`, where one `farcast storage rm -r` took the whole pile before. It rests on two things farcast does today: a keyed `rm` deletes its objects in the order they were given, and stops at the first delete that fails. Both were read in farcast's code. Its tests pin the stop, for `rm -r`. No test there makes a delete of a keyed `rm` fail, so none pins its order. And one command takes 200 objects, so 100 posts. That is as many as the program lets into the pile today. With a higher limit there, a pile of 3,000 posts would be 30 commands, each with farcast's own question and a look into the pile after it.
+- **Why it waited.** The order is in farcast's code and in the comment of `rmExact`, in another track's files. How long farcast takes for 200 objects was not measured (B252): by its code it reads each of them in every key space before it asks.
+- **Fix.** A test in farcast for the order of a keyed `rm` whose delete fails. Measure in the walk. Before the limit on the pile is raised: a larger number for one command, or a `farcast storage rm` that reads its names from a file.
