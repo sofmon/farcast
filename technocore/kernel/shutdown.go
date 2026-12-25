@@ -62,7 +62,13 @@ func (r ShutdownResult) StoppedUSDPerHour() float64 {
 	return sum
 }
 
-// Shutdown stops every stoppable application, most expensive first.
+// Shutdown stops everything stoppable: the public side first, and then every
+// application, most expensive first.
+//
+// It is authorised by what counts for the applications, and not by the whole
+// total. The difference is what strangers cost: the part of a bill for data they
+// sent to the public address, and traffic above the month's budget for it. That
+// closes the site and stops no application (ADR 0026 decision 10).
 //
 // Not "enough to get under the limit": by the time this runs the limit has
 // already been reached, so the money is spent and every further dollar is an
@@ -76,33 +82,20 @@ func (r ShutdownResult) StoppedUSDPerHour() float64 {
 // would leave the applications stopped and the operator informed, which is
 // the right way round.
 func (r *Reconciler) Shutdown(ctx context.Context, rep Report, now time.Time) (ShutdownResult, error) {
-	if !rep.Assessment.Level.Acts() {
+	if !rep.AppsAssessment.Level.Acts() {
 		return ShutdownResult{}, fmt.Errorf("%w (level %v, %.0f%% of the limit)",
-			ErrNotAuthorised, rep.Assessment.Level, rep.Assessment.Fraction*100)
+			ErrNotAuthorised, rep.AppsAssessment.Level, rep.AppsAssessment.Fraction*100)
 	}
 
 	out := ShutdownResult{At: now, Unclassified: rep.Unclassified}
 	// Targets only: instance overhead — the carrier — is never one, and the
 	// kernel has no write on Services to stop it with.
 	for _, t := range rep.Stoppable() {
-		// Belt and braces. Stoppable already filters, and this is the last
-		// line before an irreversible call against a live cluster — the one
-		// place where a refactor upstream turning "app" into "everything"
-		// would take the tunnel down with it.
-		if !t.Tier.Stoppable() {
-			continue
+		reason := StopReasonCostGuard
+		if public := r.publicStopReason(rep); t.Tier == tier.Public && public != "" {
+			reason = public
 		}
-		if err := r.Cluster.Scale(ctx, t.Namespace, t.Name, 0); err != nil {
-			out.Failed = append(out.Failed, StopFailure{Target: t, Err: err})
-			continue
-		}
-		out.Stopped = append(out.Stopped, t)
-		// Recorded in the kernel's own state, never on the Deployment: an
-		// annotation would be a second write to the workload — a full-body
-		// audit entry the provider keeps for 400 days (ADR 0019) — outside
-		// the verb set ADR 0009 decision 3 grants.
-		r.recordStop(t, now)
-		out.Recorded = true
+		r.stop(ctx, t, reason, now, &out)
 	}
 
 	// The floor is reached when nothing was available to stop, not when
@@ -124,6 +117,30 @@ func (r *Reconciler) Shutdown(ctx context.Context, rep Report, now time.Time) (S
 	return out, nil
 }
 
+// stop scales one workload to zero, records why, and reports whether it did.
+func (r *Reconciler) stop(ctx context.Context, t Target, reason string, now time.Time, out *ShutdownResult) bool {
+	// Belt and braces. Every caller already filters, and this is the last
+	// line before an irreversible call against a live cluster — the one
+	// place where a refactor upstream turning "app" into "everything"
+	// would take the tunnel down with it.
+	if !t.Tier.Stoppable() {
+		return false
+	}
+	if err := r.Cluster.Scale(ctx, t.Namespace, t.Name, 0); err != nil {
+		out.Failed = append(out.Failed, StopFailure{Target: t, Err: err})
+		return false
+	}
+	out.Stopped = append(out.Stopped, t)
+	// Recorded in the kernel's own state, never on the Deployment: an
+	// annotation would be a second write to the workload — a full-body
+	// audit entry the provider keeps for 400 days (ADR 0019) — outside
+	// the verb set ADR 0009 decision 3 grants.
+	r.recordStop(t, reason, now)
+	r.rememberPublicStop(t)
+	out.Recorded = true
+	return true
+}
+
 // Protected lists the workloads a shutdown may not touch, for a report that
 // explains what is still running and why.
 func (rep Report) Protected() []Target {
@@ -139,7 +156,7 @@ func (rep Report) Protected() []Target {
 // AtFloor reports that every stoppable workload is already stopped and
 // spending is still over the limit.
 func (rep Report) AtFloor() bool {
-	return rep.Assessment.Level.Acts() && rep.Complete() && len(rep.Stoppable()) == 0
+	return rep.AppsAssessment.Level.Acts() && rep.Complete() && len(rep.Stoppable()) == 0
 }
 
 // SystemProtected is the reason the floor exists, stated as a number: what the

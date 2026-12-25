@@ -670,7 +670,9 @@ func TestKernelMeterRemovePlanNamesWhatStays(t *testing.T) {
 // ADR 0023 M2.6 (design §9.2, A23-39, A23-40; M-M26A-MUT-01): --confirm
 // executes only from the recomputed plan, so what it applies is exactly the
 // documents its write facts bind, in their order, each with its hash, even
-// when the namespaces are given out of order.
+// when the namespaces are given out of order. The one thing a plan cannot bind
+// is the time of a confirmation's entry, which is the time it is applied (ADR
+// 0026 decision 10): without it the document is the planned one, byte for byte.
 func TestKernelMeterAndConfirmApplyExactlyThePlannedWrites(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -678,16 +680,17 @@ func TestKernelMeterAndConfirmApplyExactlyThePlannedWrites(t *testing.T) {
 		cmd   func(fc *fakeCluster) Command
 		args  []string
 		flags []string
+		entry bool // the stream holds the time of an entry
 	}{
 		{"kernel meter", func(t *testing.T, dir config.Dir) {
 			meteredInstance(t, dir, "p42", tcdeploy.DefaultNamespace)
 			withReader(t, dir, "p42", "metered")
-		}, func(fc *fakeCluster) Command { return meterCmd(fc) }, []string{"p42", "other", "demo"}, nil},
+		}, func(fc *fakeCluster) Command { return meterCmd(fc) }, []string{"p42", "other", "demo"}, nil, false},
 		{"kernel confirm", func(t *testing.T, dir config.Dir) { kernelInstance(t, dir, "p42") }, func(fc *fakeCluster) Command {
 			c := confirmCmd(fc)
 			c.deployer.now = planClock
 			return c
-		}, []string{"p42"}, []string{"--amount", "2.5", "--from", planMonth(1), "--to", planMonth(2)}},
+		}, []string{"p42"}, []string{"--amount", "2.5", "--from", planMonth(1), "--to", planMonth(2)}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := config.Dir(t.TempDir())
@@ -712,7 +715,11 @@ func TestKernelMeterAndConfirmApplyExactlyThePlannedWrites(t *testing.T) {
 			if len(fc.applied) != 1 {
 				t.Fatalf("--confirm applied %d streams; want one", len(fc.applied))
 			}
-			got := mustCanonical(t, plan.Bound{Protocol: plan.Protocol, Facts: wantWrites(t, fc.applied[0])})
+			applied := fc.applied[0]
+			if row.entry {
+				applied = withoutTheEntryTime(t, applied)
+			}
+			got := mustCanonical(t, plan.Bound{Protocol: plan.Protocol, Facts: wantWrites(t, applied)})
 			if want := mustCanonical(t, plan.Bound{Protocol: plan.Protocol, Facts: planned}); got != want {
 				t.Errorf("--confirm applied\n%s\nthe plan bound\n%s", got, want)
 			}

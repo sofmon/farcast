@@ -188,6 +188,12 @@ func factLines(f plan.Fact, keys map[string]string, minted, instance string) []s
 		return teardownLines(f)
 	case plan.EraseFact:
 		return eraseLines(f)
+	case plan.PublicCostFact:
+		return []string{"public cost: " + publicCostText("", f)}
+	case plan.CorrectionFact:
+		return []string{"correction: " + correctionText("", f)}
+	case plan.CostLimitFact:
+		return costLimitLines(f)
 	}
 	return fallbackLines(f)
 }

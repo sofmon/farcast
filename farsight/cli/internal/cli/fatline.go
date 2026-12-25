@@ -42,6 +42,10 @@ const fatlineRolloutTimeout = 3 * time.Minute
 // assert that it was *not* called.
 type clusterApplier interface {
 	Apply(ctx context.Context, manifests []byte) error
+	// ApplyAt is Apply of one document over the version that was read, which
+	// 'kernel confirm' needs so that two machines at once cannot drop each
+	// other's figure (ADR 0026 decision 10).
+	ApplyAt(ctx context.Context, manifest []byte, resourceVersion string) error
 	RolloutStatus(ctx context.Context, namespace, name string, timeout time.Duration) error
 	WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error)
 	// Namespaces is here so a command can check what it is about to render
@@ -51,6 +55,20 @@ type clusterApplier interface {
 	// serviceAccountReader reads a ServiceAccount's uid as the writer, which
 	// a grant names (ADR 0023 M2.8, design §33 A33-18).
 	serviceAccountReader
+	// kernelStateReader reads what the instance has published and what its
+	// kernel counted, which 'kernel confirm' and a changed cost limit are
+	// checked against (ADR 0026 decision 10).
+	kernelStateReader
+	// kernelArgsReader reads the cost limit the kernel was given, as the
+	// writer (kernel deploy, readKernelLimit).
+	kernelArgsReader
+}
+
+// kernelStateReader is the slice of the cluster client that reads TechnoCore's
+// checkpoint (ConfigMapValue) and the route record (ConfigMapData).
+type kernelStateReader interface {
+	configMapReader
+	configMapDataReader
 }
 
 // preflighter is the one read a writing command makes as the writer before

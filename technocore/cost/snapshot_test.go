@@ -58,7 +58,7 @@ func TestARestoredLedgerRemembersWhatWasSpent(t *testing.T) {
 // flattering direction.
 func TestRestoreRefusesAnUnknownVersion(t *testing.T) {
 	s := newLedger(t).Snapshot()
-	s.Version = SnapshotVersion + 1
+	s.Version = SnapshotVersionPublic + 1
 	if _, err := Restore(s); err == nil {
 		t.Fatal("expected a refusal for a newer snapshot version")
 	}

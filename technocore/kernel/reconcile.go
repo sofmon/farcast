@@ -97,8 +97,9 @@ type Cluster interface {
 	// walk watched Autopilot raise a below-floor request in the pod template
 	// itself while answering 200.
 	SetRequests(ctx context.Context, namespace, name, container string, cpuMilli, memMiB int, annotations map[string]string) (int, int, error)
-	// GetService reads one Service — FatLine's, to see whether the instance
-	// pays for the public load balancer. Read only, and only that one.
+	// GetService reads one Service: FatLine's or the visitors' entrance's, to
+	// see whether the instance pays for a load balancer. Read only, and only
+	// those two.
 	GetService(ctx context.Context, namespace, name string) (*kube.Service, error)
 }
 
@@ -118,12 +119,14 @@ type CarrierState string
 const (
 	CarrierLoadBalancer CarrierState = "load-balancer" // billed
 	CarrierInternal     CarrierState = "internal"      // ClusterIP: nothing billed
-	CarrierAbsent       CarrierState = "absent"        // not connected yet
+	CarrierAbsent       CarrierState = "absent"        // not connected, or not published
 	// CarrierUnobserved is a read that failed. The carrier is billed as
 	// present: under-reporting is the worse failure, and the operator's own
 	// floor assumes one.
 	CarrierUnobserved CarrierState = "unobserved"
 )
+
+func (s CarrierState) billed() bool { return s == CarrierLoadBalancer || s == CarrierUnobserved }
 
 // Overhead is an instance-level standing charge.
 type Overhead struct {
@@ -159,6 +162,8 @@ type Reconciler struct {
 	// Nil means none are available, which is a state the reports name rather
 	// than a failure: the instance runs on `expected` alone.
 	Confirmations ConfirmationSource
+	// leftOut says that Restore could not use one of the checkpoint's own.
+	leftOut bool
 
 	// Period names the accounting window the limit applies to — "monthly" or
 	// "daily", as captured at install. It is what Roll uses to open the next
@@ -188,6 +193,11 @@ type Reconciler struct {
 	// application is stopped after the kernel that stopped it has gone.
 	Stops []Stop
 	Floor *Floor
+
+	// Public is what the kernel needs to look after what the instance has
+	// published (ADR 0026 decision 10), and public what it knows of it.
+	Public *PublicSide
+	public *PublicLedger
 
 	// Usage accumulates what workloads actually consume, as opposed to what
 	// they reserve. Nil turns collection off entirely, and everything else
@@ -320,6 +330,9 @@ type Report struct {
 	// system can learn, so it is counted rather than buried in the accrual.
 	ConfirmationsApplied int
 	ConfirmationsRefused int
+	// ConfirmationsErr says in a fixed text why the provider's figures, or
+	// some of them, could not be used. The tick metered all the same.
+	ConfirmationsErr string
 
 	// Reconstructed is set when Billed substantially exceeded the reconcile
 	// interval — the gap after a restart or a stall, accrued by assuming the
@@ -346,7 +359,14 @@ type Report struct {
 	RateByTier    map[tier.Tier]float64
 	RateByApp     map[string]float64
 	Accrual       cost.Accrual
-	Assessment    cost.Assessment
+	// Assessment is the whole total against the limit. At 90% it closes the
+	// public side, and every question about adding cost looks at it.
+	// AppsAssessment leaves out the part of a bill for data that strangers sent
+	// to the public address and the traffic above its month's budget, and alone
+	// authorises stopping an application (ADR 0026 decision 10). Without either
+	// the two are equal.
+	Assessment     cost.Assessment
+	AppsAssessment cost.Assessment
 
 	// Targets are the deployments this tick saw, with the cost of the pods
 	// each one claims.
@@ -377,6 +397,18 @@ type Report struct {
 	// why it could not see it.
 	Carrier    CarrierState
 	CarrierErr string
+	// PublicCarrier and PublicCarrierErr are the same for the load balancer in
+	// front of the visitors' entrance. One charge covers both.
+	PublicCarrier    CarrierState
+	PublicCarrierErr string
+
+	// Public is the public side, nil while nothing was ever published.
+	// PublicChanged says that the checkpoint must carry what this tick decided
+	// about it before the next scheduled write.
+	Public        *PublicObservation
+	PublicChanged bool
+	// recordUnread says that this tick could not read what is published.
+	recordUnread bool
 }
 
 // Complete reports whether this tick saw every namespace it was asked to.
@@ -387,8 +419,8 @@ type Report struct {
 // read.
 func (rep Report) Complete() bool { return len(rep.Unreachable) == 0 }
 
-// Stoppable returns the deployments a cost shutdown may stop, most expensive
-// first, excluding any already scaled to zero.
+// Stoppable returns the deployments a cost shutdown may stop: by tier, and
+// within one the most expensive first. Any already scaled to zero are left out.
 //
 // The ordering is [ADR 0009] decision 6's, computed once here rather than
 // re-derived at each call site with a subtly different opinion. It matters
@@ -402,6 +434,9 @@ func (r Report) Stoppable() []Target {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if a, b := out[i].Tier.Rank(), out[j].Tier.Rank(); a != b {
+			return a < b
+		}
 		if out[i].HourlyUSD != out[j].HourlyUSD {
 			return out[i].HourlyUSD > out[j].HourlyUSD
 		}
@@ -435,9 +470,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	// assessment already reflects them. Applying them afterwards would leave
 	// one tick's worth of decisions made against a figure the provider had
 	// already corrected.
-	if err := r.applyConfirmations(ctx, &rep); err != nil {
-		return Report{}, err
-	}
+	r.applyConfirmations(ctx, &rep)
 
 	metered, err := r.meteredNamespaces(ctx)
 	if err != nil {
@@ -446,6 +479,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	rep.Metered = metered
 
 	var read []string
+	var system []kube.Pod // farcast-system's, where the visitors' entrance runs
 	for _, ns := range metered {
 		pods, err := r.Cluster.ListPods(ctx, ns, r.Selector)
 		if err != nil {
@@ -458,6 +492,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 			continue
 		}
 		read = append(read, ns)
+		if ns == DefaultNamespace {
+			system = pods
+		}
 		for _, p := range pods {
 			if !p.Billable() {
 				continue
@@ -508,6 +545,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	r.pruneStops(rep)
 	r.observeCarrier(ctx, &rep)
 
+	// After the Deployments are known (lookAtPublic says why), and before the
+	// total: what the Pods sent since the last tick is part of it.
+	public := r.lookAtPublic(ctx, &rep, system, slices.Contains(read, DefaultNamespace))
+
 	// After the workloads are known and before anything is accrued: a
 	// reading is only attributed to an application the meter has already
 	// seen, so the profile set can never name something the cost path does
@@ -535,6 +576,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 	rep.Accrual = r.Ledger.Accrued()
 	_, periodEnd := r.Ledger.Period()
 	rep.Assessment = cost.Assess(rep.Accrual.Total, r.Limit, rep.RateHourlyUSD, now, periodEnd)
+	rep.AppsAssessment = cost.Assess(rep.Accrual.TotalForApps, r.Limit, rep.RateHourlyUSD, now, periodEnd)
 	r.observeFloor(rep)
 	r.Observed = Observation{
 		At:            now,
@@ -547,35 +589,55 @@ func (r *Reconciler) Reconcile(ctx context.Context, now time.Time) (Report, erro
 		Limit:         r.Limit,
 		Incomplete:    !rep.Complete(),
 		Unreachable:   rep.Unreachable,
+
+		ConfirmationsErr: rep.ConfirmationsErr,
 	}
+	if apps := rep.AppsAssessment.Level.String(); apps != r.Observed.Level {
+		r.Observed.AppsLevel = apps
+	}
+	if rep.PublicCarrier != CarrierAbsent {
+		r.Observed.PublicCarrier = string(rep.PublicCarrier)
+	}
+	// Last, because it writes the checkpoint before it allows the next bytes,
+	// and the checkpoint has to hold everything above.
+	r.finishPublic(ctx, &rep, public)
 	return rep, nil
 }
 
-// observeCarrier reads FatLine's Service and bills the load balancer it fronts.
+func (r *Reconciler) carrierOf(ctx context.Context, service string) (CarrierState, string) {
+	svc, err := r.Cluster.GetService(ctx, CarrierNamespace, service)
+	switch {
+	case errors.Is(err, kube.ErrNotFound):
+		return CarrierAbsent, ""
+	case err != nil:
+		return CarrierUnobserved, safeNamespaceError(err)
+	case svc.Spec.Type == kube.ServiceTypeLoadBalancer:
+		// The type, not the status: the forwarding rule can exist before the
+		// status says so, and a Service being deleted is still billed while
+		// GKE's finalizer holds it.
+		return CarrierLoadBalancer, ""
+	}
+	return CarrierInternal, ""
+}
+
+// observeCarrier reads the two Services that may stand behind a load balancer,
+// FatLine's and the visitors' entrance's, and bills one charge for both: the
+// first five forwarding rules of a project cost the same as one (ADR 0026,
+// *Cost*).
 //
 // A failed read never fails the tick and never counts as an unreachable
 // namespace. It hides nothing a shutdown could stop, and a persistent refusal
 // here would otherwise stop all metering — the fault the kernel exists to
 // prevent. It is billed as present instead.
 func (r *Reconciler) observeCarrier(ctx context.Context, rep *Report) {
-	svc, err := r.Cluster.GetService(ctx, CarrierNamespace, CarrierService)
-	switch {
-	case errors.Is(err, kube.ErrNotFound):
-		rep.Carrier = CarrierAbsent
-		return
-	case err != nil:
-		rep.Carrier, rep.CarrierErr = CarrierUnobserved, safeNamespaceError(err)
-	case svc.Spec.Type == kube.ServiceTypeLoadBalancer:
-		// The type, not the status: the forwarding rule can exist before the
-		// status says so, and a Service being deleted is still billed while
-		// GKE's finalizer holds it.
-		rep.Carrier = CarrierLoadBalancer
-	default:
-		rep.Carrier = CarrierInternal
+	rep.Carrier, rep.CarrierErr = r.carrierOf(ctx, CarrierService)
+	rep.PublicCarrier, rep.PublicCarrierErr = r.carrierOf(ctx, EntranceName)
+	if !rep.Carrier.billed() && !rep.PublicCarrier.billed() {
 		return
 	}
 	h := pricing.CarrierHourlyUSD
-	rep.Overhead = append(rep.Overhead, Overhead{Name: OverheadCarrier, HourlyUSD: h, Assumed: rep.Carrier == CarrierUnobserved})
+	seen := rep.Carrier == CarrierLoadBalancer || rep.PublicCarrier == CarrierLoadBalancer
+	rep.Overhead = append(rep.Overhead, Overhead{Name: OverheadCarrier, HourlyUSD: h, Assumed: !seen})
 	rep.RateOverheadUSD += h
 	rep.RateHourlyUSD += h
 }
@@ -663,13 +725,10 @@ func (r *Reconciler) billableInterval(now time.Time) time.Duration {
 // kernel that exits on one failed API call is a kernel that stops metering
 // the moment the cluster is briefly unhappy.
 func (r *Reconciler) Run(ctx context.Context, observe func(Report, error)) error {
-	interval := r.Interval
-	if interval <= 0 {
-		interval = DefaultInterval
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
 	for {
+		// From tick to tick, however long one takes. The time is worked out
+		// again after each, because it is shorter while something is published.
+		began := time.Now()
 		rep, err := r.Reconcile(ctx, time.Now().UTC())
 		if observe != nil {
 			observe(rep, err)
@@ -677,7 +736,7 @@ func (r *Reconciler) Run(ctx context.Context, observe func(Report, error)) error
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-t.C:
+		case <-time.After(r.lookEvery() - time.Since(began)):
 		}
 	}
 }

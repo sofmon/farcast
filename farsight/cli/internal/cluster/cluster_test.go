@@ -972,6 +972,56 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 	}
 }
 
+// ADR 0026 decision 10: ContainerArgs is one GET of the Deployment. It returns
+// the named container's arguments and no other's, none for a container that
+// states none or is not there, and tells an absent Deployment by the API
+// server's own 404 Status alone: a refused read is an error, and never an
+// instance with no kernel.
+func TestContainerArgsReadsOneContainersArguments(t *testing.T) {
+	const prefix = "/apis/apps/v1/namespaces/farcast-system/deployments/"
+	s := kubetest.New(t, countedWarnings(prefix))
+	var w bytes.Buffer
+	c := openReader(t, s, &w)
+	s.Put(object("apps/v1", "Deployment", "farcast-system", "technocore", map[string]any{
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
+			map[string]any{"name": "sidecar", "image": "example.invalid/sidecar", "args": []any{"--cost-limit=1"}},
+			map[string]any{"name": "technocore", "image": "example.invalid/technocore", "args": []any{"serve", "--cost-limit=50.004"}},
+			map[string]any{"name": "bare", "image": "example.invalid/bare"},
+		}}}},
+	}))
+	read := func(deployment, container string) (args []string, found bool, err error) {
+		onlyRead(t, s, &w, prefix+deployment, func() { args, found, err = c.ContainerArgs(t.Context(), "farcast-system", deployment, container) })
+		return args, found, err
+	}
+	for _, row := range []struct {
+		deployment, container string
+		want                  []string
+		found                 bool
+	}{
+		{"technocore", "technocore", []string{"serve", "--cost-limit=50.004"}, true},
+		{"technocore", "bare", nil, true},
+		{"technocore", "gone", nil, true},
+		{"gone", "technocore", nil, false},
+	} {
+		if got, found, err := read(row.deployment, row.container); err != nil || found != row.found || !slices.Equal(got, row.want) {
+			t.Errorf("ContainerArgs(%s, %s) = %q, %v, %v; want %q, %v", row.deployment, row.container, got, found, err, row.want, row.found)
+		}
+	}
+	for _, row := range []struct {
+		code int
+		st   kube.Status
+		is   error
+	}{
+		{http.StatusForbidden, kube.Status{}, tkube.ErrForbidden},
+		{http.StatusNotFound, kube.Status{Status: tkube.Status{Kind: "GoogleError"}}, tkube.ErrNotFound},
+	} {
+		s.Fail(http.MethodGet, prefix+"technocore", row.code, row.st)
+		if got, found, err := read("technocore", "technocore"); !errors.Is(err, row.is) || found || got != nil {
+			t.Errorf("a %d = %q, %v, %v; want an error wrapping %v", row.code, got, found, err, row.is)
+		}
+	}
+}
+
 // ADR 0026 decision 5: a published application is told by the container of its
 // door, whatever else its Pod carries, and an absent Deployment has none.
 func TestDeploymentStateTellsADoor(t *testing.T) {

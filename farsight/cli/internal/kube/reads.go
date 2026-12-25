@@ -56,11 +56,13 @@ type LabelSelectorRequirement struct {
 	Values   []string `json:"values,omitempty"`
 }
 
-// Container is a workload template's container: its name, its image and its
-// requests.
+// Container is a workload template's container: its name, its image, its
+// arguments and its requests. The arguments are read for TechnoCore's own
+// container, whose cost limit is one of them (cluster.Client.ContainerArgs).
 type Container struct {
 	Name      string                     `json:"name"`
 	Image     string                     `json:"image"`
+	Args      []string                   `json:"args"`
 	Resources tkube.ResourceRequirements `json:"resources"`
 }
 

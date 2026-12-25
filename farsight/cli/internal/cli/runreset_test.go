@@ -570,6 +570,9 @@ func TestTheLedgerRuleFailsClosed(t *testing.T) {
 			return savedCheckpoint(t, cost.LevelWarn90.String(), runClock.Add(-16*time.Minute))
 		}, nil, limitReasonStale},
 		{"the limit reached", level(cost.LevelReached.String()), nil, limitReasonReached},
+		// ADR 0026 decision 10: adding cost asks about the whole total.
+		{"the limit reached by the total alone", func(t *testing.T) string { return totalAloneCheckpoint(t, freshAt) }, nil, limitReasonTotalAlone},
+		{"the total alone, stale", func(t *testing.T) string { return totalAloneCheckpoint(t, runClock.Add(-16*time.Minute)) }, nil, limitReasonReached},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newFakeRun(twoAppManifest)
@@ -588,6 +591,46 @@ func TestTheLedgerRuleFailsClosed(t *testing.T) {
 				t.Errorf("a ledger %s did not pass the review: %v\n%s", row.name, err, stderr)
 			}
 		})
+	}
+}
+
+// totalAloneCheckpoint is a checkpoint, last looked at, whose whole total is at
+// the limit while what counts for the applications is not.
+func totalAloneCheckpoint(t *testing.T, at time.Time, stops ...kernel.Stop) string {
+	t.Helper()
+	cp, _, err := decodeCheckpoint(savedCheckpoint(t, cost.LevelReached.String(), at, stops...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Observed.AppsLevel = cost.LevelWarn50.String()
+	return saveCheckpoint(t, cp)
+}
+
+// ADR 0026 decision 10: where the total alone is over the limit, a terminal is
+// told that TechnoCore will not stop the application for it, and that one the
+// cost guard stopped before keeps running once it is started. No line says that
+// the kernel stops it again.
+func TestAnInteractiveRunOverTheTotalAloneSaysNothingStopsIt(t *testing.T) {
+	for _, path := range m3b8t1fRunPaths {
+		for _, stops := range [][]kernel.Stop{{guardStop("my-platform", "web")}, nil} {
+			t.Run(fmt.Sprintf("%s, %d stops", path.name, len(stops)), func(t *testing.T) {
+				f := newFakeRun(twoAppManifest)
+				withLedger(f, totalAloneCheckpoint(t, freshAt, stops...))
+				deployed(f, map[string]cluster.DeploymentState{"web": liveApp("web", 0, 100, 128)})
+				stderr, err := path.ask(t, interactively(p1Cmd(f)), "n\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []string{"the instance's total spending is over its limit; this deploy adds to it, and TechnoCore will not stop the application for it", "deploying restarts it, and TechnoCore does not stop it"} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("stderr does not say %q:\n%s", want, stderr)
+					}
+				}
+				if strings.Contains(stderr, "next tick") {
+					t.Errorf("stderr says the kernel stops what it does not:\n%s", stderr)
+				}
+			})
+		}
 	}
 }
 

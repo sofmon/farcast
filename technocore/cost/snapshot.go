@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -13,6 +14,12 @@ import (
 // silently misreads its own history would under-report in the flattering
 // direction. An unknown version is refused rather than best-guessed.
 const SnapshotVersion = 1
+
+// SnapshotVersionPublic is the version of a ledger that holds public traffic or
+// a public part of a bill. Traffic is in no other field, so a build that does
+// not know it would read the rest and report less than was spent. It refuses
+// this version instead. A ledger with neither keeps version 1 and its bytes.
+const SnapshotVersionPublic = 2
 
 // Snapshot is a Ledger in a form that survives a restart.
 //
@@ -38,6 +45,12 @@ type Snapshot struct {
 	// empty, so the version stays: a checkpoint written before it restores
 	// with none, and an older reader ignores it.
 	Overhead map[string]float64 `json:"overhead,omitempty"`
+
+	// Traffic is what the public side sent, in USD by hour, keyed as Hourly
+	// is, and TrafficAbove what the month's budget for it did not cover. Unlike
+	// Overhead they are in no other field: see SnapshotVersionPublic.
+	Traffic      map[string]float64 `json:"traffic,omitempty"`
+	TrafficAbove map[string]float64 `json:"traffic_above,omitempty"`
 }
 
 // Snapshot captures the ledger for checkpointing.
@@ -61,7 +74,11 @@ func (l *Ledger) Snapshot() Snapshot {
 			s.Overhead[k] = v
 		}
 	}
+	s.Traffic, s.TrafficAbove = trafficSnapshot(l.traffic), trafficSnapshot(l.trafficAbove)
 	s.Confirmations = append([]Confirmation(nil), l.confirmations...)
+	if s.holdsPublic() {
+		s.Version = SnapshotVersionPublic
+	}
 	return s
 }
 
@@ -73,8 +90,8 @@ func (l *Ledger) Snapshot() Snapshot {
 // validating path means a tampered or corrupt one cannot install a
 // calibration the running code would have refused.
 func Restore(s Snapshot) (*Ledger, error) {
-	if s.Version != SnapshotVersion {
-		return nil, fmt.Errorf("cost: unknown ledger snapshot version %d (this build writes %d)", s.Version, SnapshotVersion)
+	if s.Version != SnapshotVersion && s.Version != SnapshotVersionPublic {
+		return nil, fmt.Errorf("cost: unknown ledger snapshot version %d (this build writes %d and %d)", s.Version, SnapshotVersion, SnapshotVersionPublic)
 	}
 	l, err := NewLedger(s.PeriodStart, s.PeriodEnd)
 	if err != nil {
@@ -101,6 +118,10 @@ func Restore(s Snapshot) (*Ledger, error) {
 			return nil, fmt.Errorf("cost: restore: negative overhead %.4f for %q", v, k)
 		}
 		l.overhead[k] = v
+	}
+	// Before the bills, because what a bill says depends on the traffic.
+	if err := errors.Join(restoreTraffic(l.traffic, s.Traffic), restoreTraffic(l.trafficAbove, s.TrafficAbove)); err != nil {
+		return nil, err
 	}
 	for _, c := range s.Confirmations {
 		if _, err := l.Confirm(c); err != nil {

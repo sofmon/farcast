@@ -175,7 +175,7 @@ func run(args []string) error {
 		log: log, reconciler: r, store: store, profiles: profiles,
 		currency: *currency, enforce: *enforce, checkpointEvery: *checkpointEvery,
 	}
-	err = r.Run(ctx, s.observe)
+	err = s.run(ctx, client)
 	// A clean shutdown must not lose the period's accounting.
 	if saveErr := r.Save(context.Background(), store); saveErr != nil {
 		log.Error("final checkpoint failed", "err", saveErr)
@@ -213,6 +213,8 @@ type supervisor struct {
 	// the record of why an application is stopped waiting for the next
 	// scheduled one, which a crash in between would lose.
 	unsaved bool
+
+	public publicSeen
 }
 
 func (s *supervisor) observe(rep kernel.Report, err error) {
@@ -266,7 +268,7 @@ func (s *supervisor) observe(rep kernel.Report, err error) {
 	}
 
 	for _, d := range rep.Accrual.Discrepancies {
-		s.log.Warn("billing disagrees with the local model beyond the clamp; the estimate stands", "detail", d.String())
+		s.log.Warn("billing disagrees with the local model beyond the clamp, so the higher figure is used and the model is not corrected", "detail", d.String())
 	}
 	if a.Level != s.lastLevel {
 		if a.Level > s.lastLevel {
@@ -281,7 +283,10 @@ func (s *supervisor) observe(rep kernel.Report, err error) {
 		s.warnedProject = true
 	}
 
-	if a.Level.Acts() {
+	// The public side first: it stops before any application, and is out of the
+	// way when they have to stop too.
+	s.observePublic(ctx, rep)
+	if rep.AppsAssessment.Level.Acts() {
 		s.act(ctx, rep)
 	}
 	// A stop, or the floor newly reached, is written now rather than on the
@@ -355,9 +360,7 @@ func (s *supervisor) act(ctx context.Context, rep kernel.Report) {
 		s.log.Error("protective shutdown failed", "err", err)
 		return
 	}
-	for _, f := range res.Failed {
-		s.log.Error("could not stop a workload", "namespace", f.Target.Namespace, "name", f.Target.Name, "err", f.Err)
-	}
+	s.logFailedStops(res)
 	for _, t := range res.Stopped {
 		s.log.Warn("stopped to contain cost", "namespace", t.Namespace, "name", t.Name, "per_hour", round(t.HourlyUSD))
 	}

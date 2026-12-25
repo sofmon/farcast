@@ -287,6 +287,18 @@ func (c *Client) DeploymentState(ctx context.Context, namespace, name string) (D
 	return c.deploymentStateInProcess(ctx, namespace, name)
 }
 
+// ContainerArgs reads one Deployment, once, and returns the arguments of the
+// container named container in its Pod template, none when it has no such
+// container, and whether the Deployment is there. kernel deploy reads which
+// cost limit TechnoCore was given with it (ADR 0026 decision 10).
+//
+// The Deployment is absent only when the API server says so, as
+// DeploymentState tells it: a refused read is an error, and never an instance
+// with no kernel.
+func (c *Client) ContainerArgs(ctx context.Context, namespace, deployment, container string) (args []string, found bool, err error) {
+	return c.containerArgsInProcess(ctx, namespace, deployment, container)
+}
+
 // ConfigMapValue returns one key from a ConfigMap, and reports whether the
 // ConfigMap exists at all.
 //

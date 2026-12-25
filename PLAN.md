@@ -518,10 +518,10 @@ The first mobile FarSight is deliberately small: it makes a phone a keeper ([ADR
 
 *Added 2026-12-24 with [ADR 0026](docs/adr/0026-publishing-an-application.md), accepted in part that day. The specification is [concourse/README.md](concourse/README.md). It has no phase number: its P1 to P3 may be built beside Phase 7 and Phase 6, and by the operator's decision Concourse goes to main before AllThing's 6.1.*
 
-**Status: P1 is built (2026-12-24 to 2026-12-25), offline. Its tests against a real API server, the ADR's five and one more, are written and not run. No entrance, no door, nothing can be published.**
+**Status: P1 and P2 are built (2026-12-24 to 2026-12-25), offline. P1's tests against a real API server, the ADR's five and one more, are written and not run. No entrance, no door, nothing can be published.**
 
 - **P1, the record and the shape of the Pod.** The route record, the origin label that binds a route to a repository, the parser's refusals, the door's place in the Pod, what `run` and `storage deploy` do with the record, the price of both containers in `ps`, the door's lines kept apart in `logs`, an example website. Offline. An instance whose reader was granted before P1 needs `reader grant` once more. If one of the first four server tests fails, P3 does not start.
-- **P2, the kernel's half.** The public budget, the lease, the price of traffic, a command that changes the cost limit. Offline.
+- **P2, the kernel's half.** The monthly budget for public traffic, the lease and its encrypted call, the count of what is sent and its price, the two levels, `kernel deploy --cost-limit`, and the second amount of `kernel confirm`. Offline. An instance needs one `kernel deploy` for it, which also gives the kernel its two new rights.
 - **P3, the visitors' entrance, the app's door, the certificate renewer and `farcast publish`.** Offline, then against Google's free staging service.
 - **P4, the first walk,** with a test website on a test hostname for about two days. Billable, asked for first.
 - **Then** the one short form that the discussion board needs, the limit on storage, the renewal of the instance's own certificates ([proposal](docs/design/instance-certificates-design.md)), and **the second walk.** Billable, asked for first.

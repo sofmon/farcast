@@ -82,7 +82,7 @@ func rbacDocs(t *testing.T, stream []byte) []rbacDoc {
 // the ones the read commands read, by the constants those call sites pass.
 // The call sites are found in this package's source, so a new read of a
 // ConfigMap, or one renamed, fails here until the role names it too; and
-// technocore-confirmed, which nothing reads, is never among them.
+// technocore-confirmed, which the writer alone reads, is never among them.
 func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 	// Every expression a read site may name its ConfigMap with, and its value.
 	known := map[string]string{
@@ -97,6 +97,9 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 	// grant' run once for both of its records, and the second one's reader comes
 	// with the certificate renewer in P3. Any other name nobody reads fails.
 	unread := []string{routes.CertificatesConfigMap}
+	// The one a command reads as the writer, which needs no right of the
+	// reader's, and the one file that reads it so. A read anywhere else fails.
+	writers := map[string]string{"kernel.DefaultConfirmationsName": "kernelconfirmbooks.go"}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +131,9 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 			var expr strings.Builder
 			if err := printer.Fprint(&expr, fset, call.Args[2]); err != nil {
 				t.Fatal(err)
+			}
+			if writers[expr.String()] == f {
+				return true
 			}
 			v, ok := known[expr.String()]
 			if !ok {
@@ -178,7 +184,7 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 		t.Errorf("the role names the ConfigMaps %q; the read sites read %q (%v), and %q is for a later reader", got, sites, read, unread)
 	}
 	if slices.Contains(rendered, kernel.DefaultConfirmationsName) {
-		t.Errorf("the role names %s, which nothing reads", kernel.DefaultConfirmationsName)
+		t.Errorf("the role names %s, which only the writer reads", kernel.DefaultConfirmationsName)
 	}
 	if want := []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin", "farcast-routes", "farcast-certificates"}; !slices.Equal(rendered, want) {
 		t.Errorf("the role names %q; design §7.2 and ADR 0026 name %q", rendered, want)

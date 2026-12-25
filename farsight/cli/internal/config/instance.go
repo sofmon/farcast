@@ -317,6 +317,15 @@ type KernelConfirmation struct {
 	End   time.Time `yaml:"end"`
 	USD   float64   `yaml:"usd"`
 	AsOf  time.Time `yaml:"as_of,omitempty"`
+
+	// PublicUSD is the part of USD that is for data strangers sent to the
+	// public address (ADR 0026 decision 10). It counts in the total and never
+	// toward stopping an application.
+	PublicUSD float64 `yaml:"public_usd,omitempty"`
+	// EnteredAt is when the figure was entered, by the clock of the machine it
+	// was entered on. The same days entered again later replace this entry.
+	// Zero in an entry from before ADR 0026, which is older than any other.
+	EnteredAt time.Time `yaml:"entered_at,omitzero"`
 }
 
 // SystemImage is where one of FarCast's own components' deployed image came

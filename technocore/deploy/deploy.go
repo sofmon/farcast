@@ -17,6 +17,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/technocore/kernel"
 )
 
@@ -24,6 +25,13 @@ import (
 const (
 	DefaultNamespace = "farcast-system"
 	DefaultName      = "technocore"
+
+	// ConcourseSecretName is the Secret with the kernel's one key, for its talk
+	// with the visitors' entrance (ADR 0026 decision 10): tls.crt and tls.key,
+	// which are its own, and entrance.crt and meter.crt, the one certificate it
+	// accepts from each. The Deployment mounts it as an optional volume, so
+	// 'publish add' can create it later without a new kernel deploy.
+	ConcourseSecretName = "technocore-concourse"
 
 	// RequestCPUMilli and RequestMemMiB are the kernel's declared requests,
 	// exported for the same reason the other system workloads export theirs:
@@ -154,6 +162,10 @@ func Render(c Config) ([]byte, error) {
 		RequestCPUMilli: RequestCPUMilli,
 		RequestMemMiB:   RequestMemMiB,
 		CarrierService:  carrierService,
+		RoutesConfigMap: routes.ConfigMapName,
+		EntranceService: kernel.EntranceName,
+		ConcourseSecret: ConcourseSecretName,
+		ConcourseDir:    kernel.LeaseKeysDir,
 	}
 	var buf bytes.Buffer
 	if err := workloadTemplate.Execute(&buf, data); err != nil {
@@ -203,10 +215,15 @@ type templateData struct {
 	IntervalArg     string
 	CooldownArg     string
 	CarrierService  string
+	RoutesConfigMap string
+	EntranceService string
+	ConcourseSecret string
+	ConcourseDir    string
 }
 
-// carrierService is FatLine's tunnel Service, the one Service the kernel may
-// read. A test pins it to kernel.CarrierService and fatline/deploy's name.
+// carrierService is FatLine's tunnel Service, one of the two Services the
+// kernel may read; the visitors' entrance is the other. A test pins it to
+// kernel.CarrierService and fatline/deploy's name.
 const carrierService = "fatline"
 
 // workloadTemplate renders the kernel.
@@ -214,6 +231,12 @@ const carrierService = "fatline"
 // The Namespace document is byte-identical to FatLine's and datasphered's:
 // three modules own their own deployment shape and any of the streams may be
 // applied first, so the shared document has to converge rather than fight.
+//
+// Every right comes before the Deployment, and that order is money (ADR 0026
+// decision 10). Each apply sends the documents in this order and stops at the
+// first that fails. A kernel that may not read the entrance's Service counts a
+// second load balancer as there, about $18 a month, on an instance that
+// publishes nothing.
 var workloadTemplate = template.Must(template.New("technocore").Parse(`apiVersion: v1
 kind: Namespace
 metadata:
@@ -292,13 +315,14 @@ subjects:
     namespace: {{$.Namespace}}
 {{- end}}
 ---
-# The ledger's ConfigMap, and only that one.
+# The ledger's ConfigMap, and the few other objects the kernel needs by name.
 #
 # Kubernetes cannot restrict create by resourceName — the name is not known
 # at authorization time — so create is granted on configmaps in this namespace
-# and everything afterwards is pinned to the single object. The kernel can
+# and everything afterwards is pinned to one object by its name. The kernel can
 # therefore make its ledger and maintain it, and cannot read or rewrite any
-# other ConfigMap in the namespace it shares with FatLine and datasphered.
+# ConfigMap that is not named here, in the namespace it shares with FatLine and
+# datasphered.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -315,10 +339,11 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-ledger"]
     verbs: ["get", "update", "patch"]
-  # The confirmations the operator pushes: GET ONLY, and the asymmetry is the
-  # security property. The kernel cannot author a confirmation, so it cannot
-  # fabricate one that would loosen its own guard — which, together with the
-  # calibration clamp, makes a confirmed figure untrusted input twice over.
+  # The confirmations the operator pushes: GET ONLY. Once the operator has
+  # pushed the first, the kernel cannot change this object, so it cannot put a
+  # figure there that would loosen its own guard. Until then nothing in this
+  # Role stops it from making the object: the create above covers every name.
+  # The calibration clamp holds for a figure whoever wrote it.
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-confirmed"]
@@ -338,6 +363,15 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["{{.Name}}-profiles"]
     verbs: ["get", "update", "patch"]
+  # What the operator has published (ADR 0026 decision 10): the routes and the
+  # month's public budget. GET ONLY: once the operator has written this record,
+  # the kernel obeys it and cannot change it. An instance that never published
+  # has no such object, and until it does nothing in this Role stops the kernel
+  # from making one of that name: the create above covers every name.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["{{.RoutesConfigMap}}"]
+    verbs: ["get"]
   # FatLine's tunnel Service, read on every tick so the kernel sees whether
   # the instance pays for the public load balancer (ADR 0005) and meters it as
   # instance overhead (ADR 0009 decision 4). GET only, pinned by name, and in
@@ -347,6 +381,13 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     resourceNames: ["{{.CarrierService}}"]
+    verbs: ["get"]
+  # The visitors' entrance's Service (ADR 0026 decision 10), read on every tick
+  # for the same reason: its public address is a second load balancer. GET only
+  # and pinned by name. A rule of its own, so each says what it is for.
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["{{.EntranceService}}"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -403,15 +444,18 @@ spec:
     spec:
       serviceAccountName: {{.Name}}
       # TRUE here, unlike datasphered's false. The kernel's whole job is to
-      # talk to the API server, so it needs the projected token — and it holds
-      # no key material, so ADR 0008 decision 1's prohibition does not reach
-      # it. The token is re-read on every request because the kubelet rotates
-      # it while the pod runs.
+      # talk to the API server, so it needs the projected token. It holds one
+      # key, for its talk with Concourse, and no key to any data, so ADR 0008
+      # decision 1's prohibition does not reach it. The token is re-read on
+      # every request because the kubelet rotates it while the pod runs.
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        # The kubelet gives the Secret below to this group. Without it the
+        # files are root's alone, and the kernel could not read its key.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -445,10 +489,33 @@ spec:
             capabilities:
               drop:
                 - ALL
-      # No volumes. The kernel keeps its state in the ConfigMap above, which
-      # survives a restart; node disk would not, and would add a failure mode
-      # to the one component that must be able to report why the others are
-      # down.
+          volumeMounts:
+            # The whole directory, never a subPath: a subPath is read once, when
+            # the pod starts, so keys that change would never arrive.
+            - name: concourse
+              mountPath: {{.ConcourseDir}}
+              readOnly: true
+      volumes:
+        # The kernel's one key, for its talk with the visitors' entrance (ADR
+        # 0026 decision 10). It opens no data and nothing a visitor sends.
+        # optional: true is load-bearing. An instance that never published has
+        # no such Secret and its kernel must start; and when 'publish add'
+        # makes one, the kubelet brings it to the running kernel.
+        - name: concourse
+          secret:
+            secretName: {{.ConcourseSecret}}
+            optional: true
+            # 0440: readable by the running user's group (fsGroup above), never
+            # world-readable, never writable.
+            defaultMode: 288
+      # No other volume. The kernel keeps its state in the ConfigMap above,
+      # which survives a restart; node disk would not, and would add a failure
+      # mode to the one component that must be able to report why the others
+      # are down.
+      #
+      # No NetworkPolicy selects this pod, so nothing here has to open the way
+      # to the entrance's two ports, 10446 and 10447. A policy for the kernel's
+      # outgoing calls must name both, or every site closes within minutes.
       #
       # No PodDisruptionBudget either, deliberately. A single-replica workload
       # behind minAvailable: 1 makes every node drain hang forever, which

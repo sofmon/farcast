@@ -902,7 +902,10 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		{"redeploy", []string{msgRedeployYes, msgBuildYes + consentSuffix}, redeployRefusalsNameThePlan},
 		{"build", []string{msgBuildCostYes}, buildRefusalNamesThePlan},
 		{"run", []string{msgRunYes}, runRefusalNamesThePlan},
-		{"kernel deploy", []string{msgKernelCostYes, msgKernelBelowFloorYes}, kernelDeployRefusalsNameThePlan},
+		{"kernel deploy", []string{msgKernelCostYes, msgKernelBelowFloorYes, msgCostLimitNeverYes, msgKernelLimitNeverYes, msgKernelLimitUnknownYes}, func(t *testing.T) {
+			kernelDeployRefusalsNameThePlan(t)
+			costLimitRefusalNamesThePlan(t)
+		}},
 		{"storage deploy", []string{msgKeyholderCostYes, msgGrantBucketTerminal}, storageDeployRefusalNamesThePlan},
 		{"storage key pin", []string{msgKeyPinYes}, keyPinRefusalNamesThePlan},
 		{"storage key rotate", []string{msgRotateYes}, rotateRefusalNamesThePlan},
@@ -910,7 +913,10 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 		{"git-credential set", []string{msgGitCredentialTerminal}, gitCredentialRefusalNamesThePlan("git-credential set")},
 		{"git-credential rm", []string{msgGitCredentialTerminal}, gitCredentialRefusalNamesThePlan("git-credential rm")},
 		{"kernel meter", []string{msgKernelMeterYes}, m3b8cKernelMeterRefusalNamesThePlan},
-		{"kernel confirm", []string{msgKernelConfirmYes}, m3b8cKernelConfirmRefusalNamesThePlan},
+		{"kernel confirm", []string{msgKernelConfirmYes, msgPublicCostNeverYes, msgConfirmTwiceYes, msgLoweringYes}, func(t *testing.T) {
+			m3b8cKernelConfirmRefusalNamesThePlan(t)
+			publicConfirmRefusalsNameThePlan(t)
+		}},
 		{"install", []string{msgAbandonNeedsYes}, installRefusalsNameThePlan},
 		{"release", []string{msgReleaseYes}, releaseRefusalNamesThePlan},
 	}
@@ -1227,7 +1233,13 @@ func confirmLineOnTheCommands(t *testing.T) {
 				}
 				var want []string
 				switch row.name {
-				case "kernel meter", "kernel confirm", "reader grant":
+				case "kernel meter", "reader grant":
+				case "kernel confirm":
+					// What the instance published, what its kernel counted and
+					// which figures it holds decide whether this one can be used
+					// (ADR 0026 decision 10).
+					want = []string{"GET " + routesPath, "GET /api/v1/namespaces/farcast-system/configmaps/technocore-ledger",
+						"GET /api/v1/namespaces/farcast-system/configmaps/technocore-confirmed"}
 				case "storage deploy":
 					// Since ADR 0023 M2.8 its first apply is the keyholder's
 					// account, the plan's first applied document, before the
@@ -1238,6 +1250,10 @@ func confirmLineOnTheCommands(t *testing.T) {
 					if first := factPath(t, applyWrites(planned)[0]); all[len(all)-1].Path != first {
 						t.Errorf("%s's first apply was of %s; want the plan's first document, %s", row, all[len(all)-1].Path, first)
 					}
+				case "kernel deploy":
+					// The limit it would replace is read once more before the
+					// first apply (ADR 0026 P2).
+					want = []string{"GET /api/v1/namespaces", "GET /apis/apps/v1/namespaces/farcast-system/deployments/technocore"}
 				default:
 					want = []string{"GET /api/v1/namespaces"}
 				}

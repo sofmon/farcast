@@ -69,6 +69,78 @@ type fakeCluster struct {
 	// "get <Kind>/<name>" for each GetMeta, for a test that orders them
 	// against other fakes' calls.
 	log *[]string
+
+	// configMaps are farcast-system's ConfigMaps by name, none when nil, and
+	// configMapErrs the reads of them that fail; mapReads is every name read,
+	// in order (ADR 0026 decision 10: the kernel's ledger and the route record).
+	configMaps    map[string]map[string]string
+	configMapErrs map[string]error
+	mapReads      []string
+	// kernelArgs are the arguments of TechnoCore's Deployment, nil for none. An
+	// apply replaces them with its own (deployKernel). kernelErr is a read of
+	// them that fails, and kernelReads counts the reads.
+	kernelArgs  []string
+	kernelErr   error
+	kernelReads int
+	// stopsAt is the document an apply with an applyErr fails at,
+	// "<Kind>/<name>": what is before it has landed, and with "" nothing has.
+	stopsAt string
+}
+
+// ContainerArgs is TechnoCore's Deployment's arguments: no other is asked for.
+func (f *fakeCluster) ContainerArgs(_ context.Context, namespace, deployment, container string) ([]string, bool, error) {
+	f.kernelReads++
+	if namespace != tcdeploy.DefaultNamespace || deployment != tcdeploy.DefaultName || container != tcdeploy.DefaultName {
+		return nil, false, fmt.Errorf("test: the arguments of %s/%s's %s were read", namespace, deployment, container)
+	}
+	if f.kernelErr != nil {
+		return nil, false, f.kernelErr
+	}
+	return f.kernelArgs, f.kernelArgs != nil, nil
+}
+
+// deployKernel gives TechnoCore's Deployment the arguments of the one m holds,
+// as the API server does when the apply comes to it.
+func (f *fakeCluster) deployKernel(m []byte) {
+	docs, err := kube.SplitStream(m)
+	if err != nil || f.applyErr != nil && f.stopsAt == "" {
+		return
+	}
+	for _, d := range docs {
+		is := d.Kind.Kind + "/" + d.Name
+		if f.applyErr != nil && is == f.stopsAt {
+			return
+		}
+		if is != "Deployment/"+tcdeploy.DefaultName {
+			continue
+		}
+		f.kernelArgs = nil
+		for _, line := range strings.Split(string(d.Raw), "\n") {
+			if arg, ok := strings.CutPrefix(strings.TrimSpace(line), "- --"); ok {
+				f.kernelArgs = append(f.kernelArgs, "--"+arg)
+			}
+		}
+	}
+}
+
+func (f *fakeCluster) ConfigMapData(_ context.Context, namespace, name string) (map[string]string, string, bool, error) {
+	f.mapReads = append(f.mapReads, name)
+	if err := f.configMapErrs[name]; err != nil {
+		return nil, "", false, err
+	}
+	data, ok := f.configMaps[name]
+	if !ok || namespace != tcdeploy.DefaultNamespace {
+		return nil, "", false, nil
+	}
+	return data, "7", true, nil
+}
+
+func (f *fakeCluster) ConfigMapValue(ctx context.Context, namespace, name, key string) (string, bool, error) {
+	data, _, found, err := f.ConfigMapData(ctx, namespace, name)
+	if err != nil || !found {
+		return "", false, err
+	}
+	return data[key], true, nil
 }
 
 func (f *fakeCluster) GetMeta(_ context.Context, k kube.Kind, namespace, name string) (kube.Object, error) {
@@ -90,6 +162,7 @@ func (f *fakeCluster) Apply(_ context.Context, m []byte) error {
 	checkApplied(m)
 	f.applied = append(f.applied, m)
 	f.createAccounts(m)
+	f.deployKernel(m)
 	if f.log != nil {
 		var kinds []string
 		if docs, err := kube.SplitStream(m); err == nil {
@@ -131,6 +204,17 @@ func (f *fakeCluster) createAccounts(m []byte) {
 		}
 		f.accounts[d.Name] = uid
 	}
+}
+
+// ApplyAt is Apply of one document at a resourceVersion, checked as the cluster
+// client splits it.
+func (f *fakeCluster) ApplyAt(_ context.Context, m []byte, rv string) error {
+	checkApplied(m, kube.AllowResourceVersion(rv))
+	f.applied = append(f.applied, m)
+	if f.onApply != nil {
+		f.onApply()
+	}
+	return f.applyErr
 }
 
 // appliedAccountUID is the uid fakeCluster gives a ServiceAccount it creates

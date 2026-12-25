@@ -26,6 +26,7 @@ import (
 	"github.com/sofmon/farcast/manifest/parser"
 	"github.com/sofmon/farcast/planck"
 	"github.com/sofmon/farcast/technocore/cost"
+	"github.com/sofmon/farcast/technocore/kernel"
 )
 
 // The plan vectors (ADR 0023 M2.6, A23-29): each command's printed plan, byte
@@ -209,8 +210,56 @@ func (vectorCluster) ConfigMapData(context.Context, string, string) (map[string]
 	return nil, "", false, nil
 }
 
+// ContainerArgs is the kernel's: it has the record's limit.
+func (vectorCluster) ContainerArgs(context.Context, string, string, string) ([]string, bool, error) {
+	return vectorKernelArgs("50"), true, nil
+}
+
+func vectorKernelArgs(limit string) []string {
+	return []string{"serve", "--cost-limit=" + limit, "--cost-currency=USD", "--cost-period=monthly"}
+}
+
+// ConfigMapValue refuses: only a deploy that gives the kernel another cost
+// limit reads the kernel's ledger, and vectorKernel is the cluster of those
+// (ADR 0026 decision 10).
+func (vectorCluster) ConfigMapValue(_ context.Context, ns, name, _ string) (string, bool, error) {
+	return "", false, fmt.Errorf("test: a vector's plan read the ConfigMap %s/%s", ns, name)
+}
+
 func (c vectorCluster) GetMeta(_ context.Context, k kube.Kind, namespace, name string) (kube.Object, error) {
 	return accountMeta(c.accounts, k, namespace, name)
+}
+
+// vectorKernel is vectorCluster with a kernel that has limit and stored
+// checkpoint.
+type vectorKernel struct {
+	vectorCluster
+	limit, checkpoint string
+}
+
+func (k vectorKernel) ContainerArgs(context.Context, string, string, string) ([]string, bool, error) {
+	return vectorKernelArgs(k.limit), true, nil
+}
+
+func (k vectorKernel) ConfigMapValue(context.Context, string, string, string) (string, bool, error) {
+	return k.checkpoint, true, nil
+}
+
+// vectorLimit is kernel deploy over a kernel that has limit and last looked at
+// looked, with USD 100 counted in November and a public address that is open.
+func vectorLimit(limit string, looked time.Time) func(t *testing.T, flags ...string) Command {
+	return func(t *testing.T, flags ...string) Command {
+		c := withFlags(t, &kernelDeployCommand{}, flags...)
+		vectorDeployer(&c.deployer)
+		checkpoint := checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) {
+			cp.Last, cp.Observed.At, cp.Observed.Public = looked, looked, &kernel.PublicObservation{State: "open"}
+		})
+		c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+			cl, err := vectorReader(r)
+			return vectorKernel{cl, limit, checkpoint}, err
+		}
+		return c
+	}
 }
 
 // vectorReader is a plan's reader seam over vectorCluster, holding the
@@ -547,6 +596,14 @@ func planVectors() []planVector {
 			c.deployer.now = vectorClock
 			return c
 		}, []string{"atlas"}, []string{"--amount", "2.71"}, nil, false},
+		// A bill whose days the record holds already, with the part of it for
+		// data strangers sent (ADR 0026 decision 10): the two parts, and the
+		// entry it replaces.
+		{"kernel_confirm_public", vectorConfirmations, func(t *testing.T, flags ...string) Command {
+			c := withFlags(t, &kernelConfirmCommand{}, flags...)
+			c.deployer.now = vectorClock
+			return c
+		}, []string{"atlas"}, []string{"--amount", "30.04", "--public-cost", "19.03", "--from", "2026-11-01", "--to", "2026-11-06"}, nil, false},
 		{"reader_grant", nil, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, &readerGrantCommand{}, flags...)
 			c.now = vectorClock
@@ -631,6 +688,20 @@ func planVectors() []planVector {
 			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) { return vectorReader(r) }
 			return c
 		}, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			vectorKey(t, dir)
+			vectorReaderKey(t, dir)
+		}, false},
+		// kernel deploy with a new cost limit (ADR 0026 decision 10): the
+		// change and what it stops now, here the public address, and the
+		// workload and the cost fact over the new limit.
+		{"kernel_deploy_limit", nil, vectorLimit("50", vectorNow), []string{"atlas"}, []string{"--cost-limit", "110"}, func(t *testing.T, dir config.Dir) {
+			vectorKey(t, dir)
+			vectorReaderKey(t, dir)
+		}, false},
+		// kernel deploy with no --cost-limit over a kernel that has another
+		// limit than this machine records, and has not looked for two days:
+		// the change is a fact too, and what it stops is not known.
+		{"kernel_deploy_limit_differs", nil, vectorLimit("20", vectorNow.AddDate(0, 0, -2)), []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
 			vectorKey(t, dir)
 			vectorReaderKey(t, dir)
 		}, false},

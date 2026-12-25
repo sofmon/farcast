@@ -39,10 +39,10 @@ What the instance has spent this period, broken down by application, and how
 far it is from its limit.
 
 Two figures, not one (ADR 0009). 'expected' is metered locally from Pod
-requests in real time and is what protective action fires on. 'confirmed' is
-the provider's own number for a window that has closed, arrives about a day
-later, and never drives an action — it corrects 'expected' and calibrates the
-model behind it, within a clamp.
+requests in real time. 'confirmed' is the provider's own number for a window
+that has closed, and arrives about a day later: it replaces 'expected' for that
+window, and calibrates the model behind it, within a clamp. Both are in the
+total that is compared with the limit, so a bill too can stop applications.
 
 Every figure comes from the kernel's own checkpoint rather than being modelled
 again here, so what is shown is what enforcement is acting on. It is as recent
@@ -60,7 +60,16 @@ figure with no namespace was accrued before the kernel recorded namespaces,
 and is shown as it was kept. It also lists the applications the kernel has
 stopped to contain cost, as it last recorded them, and says when it has
 reached the instance floor: every application stopped and spending still
-over, with the levers that remain — which the kernel names and never takes.`)
+over, with the levers that remain — which the kernel names and never takes.
+
+On an instance that has published an application it also shows what the public
+address sent and what the bills say strangers sent to it, the state of the
+address and its budget for the month, and two totals. The whole total closes
+the address at 90% of the limit. The total for the applications leaves out the
+data that strangers sent and the traffic above the month's budget, and it alone
+decides whether applications are stopped. When the whole total is over the
+limit while applications keep running, the report says by how much, and what
+would end it.`)
 }
 
 func (c *costsCommand) SetFlags(*flag.FlagSet) {}
@@ -140,6 +149,8 @@ func (c *costsCommand) Run(ctx context.Context, env *Env, args []string) error {
 		RecordsStops:  cp.RecordsStops(),
 		Stops:         cp.Stops,
 		Floor:         cp.Floor,
+		Public:        publicCostsOf(cp, accrual, limit),
+		routesUnread:  routesUnread(cp),
 	}
 	for _, d := range accrual.Discrepancies {
 		res.Discrepancies = append(res.Discrepancies, d.String())
@@ -275,13 +286,19 @@ type costsResult struct {
 	// record of its stops: there, no stops listed is not "none were made".
 	RecordsStops bool `json:"records_stops"`
 	// Stops are the applications the kernel scaled to zero, as it last
-	// recorded them, each with its reason — today always "cost_guard", the
-	// only reason the kernel has. A record ends when the kernel next sees the
+	// recorded them, each with its reason: "cost_guard" for an application, and
+	// the public side's four (kernel.StopReasonText says them in words) for
+	// what serves visitors. A record ends when the kernel next sees the
 	// workload running again or gone, so one brought back since the
 	// checkpoint can still be listed.
 	Stops []kernel.Stop `json:"stops,omitempty"`
 	// Floor is set when the kernel has reached the instance floor.
 	Floor *kernel.Floor `json:"floor,omitempty"`
+	// Public is absent on an instance that never published an application.
+	Public *publicCosts `json:"public,omitempty"`
+	// routesUnread is a kernel that has never read what is published, and says
+	// why: observed.public.problems holds it in the document.
+	routesUnread bool
 }
 
 func (r costsResult) Human(w io.Writer) error {
@@ -292,17 +309,28 @@ func (r costsResult) Human(w io.Writer) error {
 	}
 	fprintf(w, ", %s to %s\n\n", r.PeriodStart.Format("2006-01-02"), r.PeriodEnd.Format("2006-01-02"))
 
-	fprintf(w, "  expected   %s %8.2f  metered locally from Pod requests, in real time\n", cur, r.Expected)
+	expected, confirmed := "metered locally from Pod requests, in real time", "the provider's own figure"
+	if r.Public != nil {
+		// With public traffic neither is that alone: the kernel adds what it
+		// counted, and on the days with a bill it keeps the higher figure.
+		expected = "metered by the kernel, in real time: Pods, load balancers and public traffic"
+		confirmed = "the days with a bill, as the kernel counts them"
+	}
+	fprintf(w, "  expected   %s %8.2f  %s\n", cur, r.Expected, expected)
 	if r.HasConfirmation {
-		fprintf(w, "  confirmed  %s %8.2f  the provider's own figure, through %s\n",
-			cur, r.Confirmed, r.ConfirmedThrough.Format("2006-01-02 15:04"))
+		fprintf(w, "  confirmed  %s %8.2f  %s, through %s\n",
+			cur, r.Confirmed, confirmed, r.ConfirmedThrough.Format("2006-01-02 15:04"))
 	} else {
 		// Never printed as a confirmed zero. A missing feed and a period that
 		// genuinely cost nothing look identical in a number and are not the
 		// same thing (ADR 0009 decision 5).
 		fprintf(w, "  confirmed  %8s      the provider has confirmed nothing yet\n", "—")
 	}
-	fprintf(w, "  total      %s %8.2f  what enforcement compares against the limit\n", cur, r.Total)
+	total := "what enforcement compares against the limit"
+	if r.Public != nil {
+		total = "all of it; at 90% of the limit the public address closes"
+	}
+	fprintf(w, "  total      %s %8.2f  %s\n", cur, r.Total, total)
 
 	a := r.Assessment
 	if a.Limit > 0 {
@@ -311,6 +339,7 @@ func (r costsResult) Human(w io.Writer) error {
 	} else {
 		fprintf(w, "  limit      none recorded — nothing will be stopped\n")
 	}
+	r.writePublicTotals(w)
 
 	if r.RecordedLimit > 0 && a.Limit > 0 && r.RecordedLimit != a.Limit {
 		fprintf(w, "\nThe kernel is enforcing %s %.2f; this machine has %s %.2f recorded.\n",
@@ -367,11 +396,13 @@ func (r costsResult) Human(w io.Writer) error {
 	if r.Observed.Carrier == string(kernel.CarrierUnobserved) {
 		fprintf(w, "\nThe kernel could not read the carrier's Service, so it is billing it as present.\n")
 	}
+	r.writePublic(w)
+	r.writeUnusable(w)
 
 	// Always printed. A figure that looks complete is the failure this guards
 	// against: these charges reach the bill and never reach 'expected'.
 	fprintf(w, "\nNot metered — the kernel cannot see these from inside the cluster:\n")
-	for _, fact := range notMeteredFacts() {
+	for _, fact := range r.notMetered() {
 		fprintf(w, "  %s\n", fact)
 	}
 	fprintf(w, "'confirmed' is what catches them.\n")
@@ -388,12 +419,29 @@ func (r costsResult) Human(w io.Writer) error {
 		fprintf(w, "These figures are a floor, not a total.\n")
 	}
 	for _, d := range r.Discrepancies {
-		fprintf(w, "\nBilling disagrees with the model beyond the clamp; the estimate stands: %s\n", d)
+		fprintf(w, "\n%s: %s\n", msgBeyondClamp, d)
 	}
 	if r.Calibration != 0 && r.Calibration != 1 {
 		fprintf(w, "\nThe local model is calibrated by %.3f against confirmed figures.\n", r.Calibration)
 	}
 	return nil
+}
+
+// msgBeyondClamp is what the ledger does with a bill that is too far from what
+// the kernel counted for the same days.
+const msgBeyondClamp = "Billing disagrees with the model beyond the clamp, so the kernel uses the higher figure and does not correct the model"
+
+// notMetered is what the report ends with. Where something was published, the
+// public address's own traffic is metered, and what strangers send to it is not.
+func (r costsResult) notMetered() []string {
+	facts := notMeteredFacts()
+	if r.Public == nil {
+		return facts
+	}
+	return append([]string{
+		"data that strangers send to the public address",
+		"data through the operator's own load balancer (egress and load-balancer processing)",
+	}, facts[1:]...)
 }
 
 // writeStops says what the kernel stopped and whether it is at the floor.
@@ -405,14 +453,17 @@ func (r costsResult) writeStops(w io.Writer) {
 		return
 	}
 	// Only a record whose reason is the cost guard is listed as the cost
-	// guard's, as 'world' labels only those. The kernel writes no other
-	// reason today; one a later kernel writes is shown with its reason, not
-	// put under a heading that would misattribute it.
-	var guard, other []kernel.Stop
+	// guard's, as 'world' labels only those. What stopped with the public
+	// address closed is listed with its own reason, and so is a reason a later
+	// kernel writes, not put under a heading that would misattribute it.
+	var guard, public, other []kernel.Stop
 	for _, s := range r.Stops {
-		if s.Reason == kernel.StopReasonCostGuard {
+		switch {
+		case s.Reason == kernel.StopReasonCostGuard:
 			guard = append(guard, s)
-		} else {
+		case kernel.StopReasonText(s.Reason) != s.Reason:
+			public = append(public, s)
+		default:
 			other = append(other, s)
 		}
 	}
@@ -423,6 +474,13 @@ func (r costsResult) writeStops(w io.Writer) {
 				kernel.AppKey(s.Namespace, s.Deployment), s.At.UTC().Format("2006-01-02 15:04"), cur, s.HourlyUSD)
 		}
 		fprintf(w, "The kernel never starts them again; bringing one back is yours to decide.\n")
+	}
+	if len(public) > 0 {
+		fprintf(w, "\nStopped because the public address closed, as the kernel last recorded it:\n")
+		for _, s := range public {
+			fprintf(w, "  %-32s since %s: %s\n",
+				kernel.AppKey(s.Namespace, s.Deployment), s.At.UTC().Format("2006-01-02 15:04"), kernel.StopReasonText(s.Reason))
+		}
 	}
 	if len(other) > 0 {
 		fprintf(w, "\nStopped by the kernel for a reason this build does not know:\n")

@@ -50,7 +50,7 @@ const (
 // names the read commands and the plan builders pass, taken from the same
 // constants those call sites use, so the two cannot drift apart
 // (TestReaderRoleNamesTheConfigMapsReadsUse). technocore-confirmed is not
-// among them: only 'kernel confirm' writes it, and nothing reads it.
+// among them: only 'kernel confirm' reads and writes it, as the writer.
 //
 // The last one has no reader yet. It is the status record of the certificate
 // renewer, which comes with ADR 0026's P3. The right to it is here already so

@@ -81,11 +81,15 @@ func TestOnlyApplicationsAreEverResized(t *testing.T) {
 // ADR 0014 decision 3's stated revisit trigger, firing: the profile is per
 // POD, so on a multi-container pod nothing can say which container's
 // reservation the measurement justifies.
+//
+// Since ADR 0026 decision 10 it is a money rule too. A published application has
+// a door beside it, and strangers decide how much it is used: a kernel that
+// followed that would let them choose what the application costs.
 func TestAMultiContainerPodIsHeldRatherThanGuessed(t *testing.T) {
 	now := start.Add(time.Hour)
 	p := podFor("web-1", "farcast-apps", "web", tier.App, "500m", "512Mi")
 	p.Spec.Containers = append(p.Spec.Containers, kube.Container{
-		Name:      "sidecar",
+		Name:      "farcast-door",
 		Resources: kube.ResourceRequirements{Requests: kube.ResourceList{CPU: "50m", Memory: "64Mi"}},
 	})
 	f := &fakeCluster{

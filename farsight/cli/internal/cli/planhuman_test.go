@@ -279,6 +279,107 @@ func renderRows() []renderRow {
 				"windows_after[].amount_cents": {"f-wto 2.07\n"},
 			}),
 
+		factRow("a bill's two parts", plan.PublicCostFact{Type: plan.TypePublicCost, PublicCents: 1903, RestCents: 1101},
+			map[string][]string{
+				"type":         {"\npublic cost: "},
+				"public_cents": {"public cost: 19.03 of the 30.04 is for data that strangers sent to the public address. It counts in the total and never toward stopping an application."},
+				"rest_cents":   {" The other 11.01 counts toward both, except public traffic above the month's budget.\n"},
+			}),
+		factRow("a bill with no part for strangers", plan.PublicCostFact{Type: plan.TypePublicCost, RestCents: 1101},
+			map[string][]string{
+				"public_cents": {"public cost: No part of the 11.01 is entered as data that strangers sent to the public address. It counts toward stopping applications, except public traffic above the month's budget.\n"},
+			}),
+		factRow("a correction", plan.CorrectionFact{Type: plan.TypeCorrection, From: "f-cfrom", To: "f-cto", OldAmountCents: 1307, OldPublicCents: 503, OldEnteredAt: "f-entered"},
+			map[string][]string{
+				"type":             {"\ncorrection: "},
+				"from":             {" that this machine's record holds for f-cfrom..f-cto,"},
+				"to":               {"..f-cto, entered"},
+				"old_amount_cents": {"This replaces the 13.07 (5.03"},
+				"old_public_cents": {"(5.03 of it for data that strangers sent to the public address) that this machine's record holds"},
+				"old_entered_at":   {", entered at f-entered.\n"},
+			}),
+		factRow("a correction of an entry with no time", plan.CorrectionFact{Type: plan.TypeCorrection, From: "f-cfrom", To: "f-cto", OldAmountCents: 1307},
+			map[string][]string{
+				"old_public_cents": {"This replaces the 13.07 that this machine's record holds for"},
+				"old_entered_at":   {", entered before farcast recorded the time.\n"},
+			}),
+
+		factRow("a cost limit over what is counted", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "100.07", NewAmount: "50.09", RecordedAmount: "70.004",
+			Counted: plan.CountedRead, Level: "limit reached", AppsLevel: "limit reached", ClosesPublic: true, StopsApplications: true},
+			map[string][]string{
+				"type":               {"\ncost limit: "},
+				"currency":           {"from USD 100.07/", "to USD 50.09/", "says USD 70.004/"},
+				"period":             {"100.07/f-period", "50.09/f-period\n", "70.004/f-period\n"},
+				"kernel":             {"\n  the kernel has USD 100.07/f-period now, and"},
+				"old_amount":         {"from USD 100.07/"},
+				"new_amount":         {"to USD 50.09/"},
+				"recorded_amount":    {"and this machine's record says USD 70.004/"},
+				"counted":            {"  of the new limit, by TechnoCore's last look and the bills in this machine's record, all that is counted is"},
+				"level":              {"all that is counted is all of it or more,"},
+				"apps_level":         {"counts toward stopping applications is all of it or more\n"},
+				"closes_public":      {"\n  it closes the public address: visitors reach nothing you have published until you open it again\n"},
+				"stops_applications": {"\n  it stops your applications, the most expensive first, and TechnoCore never starts them again\n"},
+			}),
+		factRow("a cost limit that stops nothing", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "100.07", NewAmount: "50.09", RecordedAmount: "100.07", Counted: plan.CountedRead, Level: "75%", AppsLevel: "ok"},
+			map[string][]string{
+				"level":               {"all that is counted is 75% or more,"},
+				"apps_level":          {"counts toward stopping applications is less than half\n"},
+				"closes_public":       {"is less than half\n  it stops no application now\n"},
+				"public_stays_closed": {"is less than half\n  it stops no application now\n"},
+				"stops_applications":  {"\n  it stops no application now\n"},
+			}),
+		factRow("a cost limit under a closed public address", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "50.09", NewAmount: "500.07", RecordedAmount: "50.09", Counted: plan.CountedRead, Level: "ok", AppsLevel: "ok", PublicStaysClosed: true},
+			map[string][]string{
+				"public_stays_closed": {"is less than half\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget', which is not built yet\n  it stops no application now\n"},
+			}),
+		factRow("a cost limit under a public address closed long ago", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "50.09", NewAmount: "500.07", RecordedAmount: "50.09", Counted: plan.CountedStale, LookedAt: "f-looked", PublicStaysClosed: true},
+			map[string][]string{
+				"public_stays_closed": {"and that can stop applications\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget', which is not built yet\n"},
+			}),
+		factRow("a cost limit, the record's put back", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "20.07", NewAmount: "50.09", RecordedAmount: "50.09", Counted: plan.CountedStale, LookedAt: "f-looked"},
+			map[string][]string{
+				"old_amount":      {"from USD 20.07/", "\n  to keep the kernel's limit, give --cost-limit 20.07\n"},
+				"recorded_amount": {"and this machine's record says USD 50.09/f-period\n"},
+				"counted": {", so what the new limit stops now is not known\n" +
+					"  at its next look it can charge the time since its last one, and that can stop applications\n"},
+				"looked_at": {"\n  TechnoCore last looked at f-looked, so"},
+			}),
+		factRow("a cost limit --cost-limit cannot give", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "20.004", NewAmount: "50.09", RecordedAmount: "50.09", Counted: plan.CountedStale},
+			map[string][]string{
+				"old_amount": {"\n  no --cost-limit keeps the kernel's limit of USD 20.004/f-period: it takes whole cents only"},
+				"looked_at":  {"\n  TechnoCore's checkpoint does not say when it last looked, so what"},
+			}),
+		factRow("a cost limit only the record lacks", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitRead, OldAmount: "50.09", NewAmount: "50.09", RecordedAmount: "70.01", Counted: plan.CountedUnread},
+			map[string][]string{
+				"kernel":     {"\ncost limit: the kernel has USD 50.09/f-period already, so its limit does not change\n"},
+				"new_amount": {"the kernel has USD 50.09/f-period already"},
+				"recorded_amount": {"\n  this machine's record says USD 70.01/f-period, " +
+					"and it takes the kernel's limit once the deploy has landed\n"},
+			}),
+		factRow("a cost limit before the first kernel", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitNone, NewAmount: "50.09", RecordedAmount: "70.01", Counted: plan.CountedNothing},
+			map[string][]string{
+				"kernel":          {"\n  the instance has no kernel yet, so USD 70.01/f-period is what this machine's record says\n"},
+				"new_amount":      {"to USD 50.09/f-period\n"},
+				"recorded_amount": {"\ncost limit: from USD 70.01/f-period"},
+				"counted":         {"  TechnoCore has counted nothing against it in this period yet, so it stops nothing now\n"},
+			}),
+		factRow("a cost limit, the kernel's not known", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
+			Kernel: plan.KernelLimitUnknown, NewAmount: "50.09", RecordedAmount: "70.01", Counted: plan.CountedUnread},
+			map[string][]string{
+				"kernel":          {"; which one the kernel has now is not known\n  its Deployment states no limit in USD/f-period that farcast can read;"},
+				"new_amount":      {"\ncost limit: to USD 50.09/f-period;"},
+				"recorded_amount": {"; this machine's record says USD 70.01/f-period\n"},
+				"counted":         {"  what TechnoCore has counted is not known, so nothing here says whether the new limit stops anything now\n"},
+			}),
+
 		factRow("pin", plan.PinFact{Type: plan.TypePin, Require: []string{"f-req"}, Retired: []string{"f-ret"},
 			Lowering: []string{"f-low"}, Repairing: true},
 			map[string][]string{
@@ -660,8 +761,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 27 {
-		t.Errorf("the plan package has %d fact types, %v; the install wizard's W7 has 27", len(names), names)
+	if len(names) != 30 {
+		t.Errorf("the plan package has %d fact types, %v; the install wizard's W7 and ADR 0026 P2 have 30", len(names), names)
 	}
 	for _, n := range names {
 		typ, ok := planTypes[n]

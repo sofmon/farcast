@@ -36,6 +36,12 @@ const (
 	// stops, most expensive first.
 	App Tier = "app"
 
+	// Public is what stands between strangers and the operator's published
+	// applications: the visitors' entrance, and later the hall (ADR 0026
+	// decision 10). It stops at 90% of the limit, before any application, and
+	// whatever happens to it the operator's own way in stays open.
+	Public Tier = "public"
+
 	// Unknown is a workload carrying no tier label.
 	Unknown Tier = ""
 )
@@ -43,7 +49,7 @@ const (
 // Of reads a workload's tier from its labels.
 func Of(labels map[string]string) Tier {
 	switch t := Tier(labels[Label]); t {
-	case Kernel, System, App:
+	case Kernel, System, App, Public:
 		return t
 	default:
 		return Unknown
@@ -52,9 +58,9 @@ func Of(labels map[string]string) Tier {
 
 // Stoppable reports whether a cost shutdown may stop this tier.
 //
-// Only App is, and the asymmetry for Unknown is deliberate. An unlabelled
-// workload could be a mislabelled application — stopping it saves money — or
-// a system component whose label was lost, and stopping *that* costs an
+// Only App and Public are, and the asymmetry for Unknown is deliberate. An
+// unlabelled workload could be a mislabelled application — stopping it saves
+// money — or a system component whose label was lost, and stopping *that* costs an
 // instance nobody can unseal while it carries on billing. The two mistakes
 // are not equally bad, so the tie goes to not stopping, and the kernel
 // reports what it could not classify instead of guessing.
@@ -63,25 +69,25 @@ func Of(labels map[string]string) Tier {
 // whose workloads carry no labels, a cost shutdown does nothing but say so.
 // That is the correct behaviour for a kernel that cannot tell what it is
 // looking at.
-func (t Tier) Stoppable() bool { return t == App }
+func (t Tier) Stoppable() bool { return t == App || t == Public }
 
 // Rank orders a shutdown: lower goes first. It exists so the ordering lives
 // next to the classification rather than being re-derived at each call site
 // with a subtly different opinion about what comes last.
 func (t Tier) Rank() int {
 	switch t {
-	case App:
+	case Public:
 		return 0
-	case Unknown:
+	case App:
 		return 1
 	case System:
-		return 2
-	case Kernel:
 		return 3
-	default:
-		return 1
+	case Kernel:
+		return 4
+	default: // Unknown among them
+		return 2
 	}
 }
 
-// Valid reports whether a tier is one of the three a manifest may declare.
-func (t Tier) Valid() bool { return t == Kernel || t == System || t == App }
+// Valid reports whether a tier is one of the four a workload may declare.
+func (t Tier) Valid() bool { return t == Kernel || t == System || t == App || t == Public }

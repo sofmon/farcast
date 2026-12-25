@@ -230,7 +230,9 @@ renders, so the review says which running application it restarts or resets.
 While the kernel's ledger says the instance's spending is at its limit, or
 cannot be read, or says the kernel last looked more than 15 minutes ago or
 never, -y deploys nothing. An interactive run is told what the deploy would
-restart, and then asked. A deploy plan made at the limit says so, and
+restart, and then asked. Where only data that strangers sent to the public
+address, or traffic above its month's budget, put the total over the limit, it
+is told that TechnoCore will not stop the application for it. A deploy plan made at the limit says so, and
 confirming it is the consent. The ledger and the applications are read again
 after the builds, before anything else is written, and the same rule applies
 to what is true then.

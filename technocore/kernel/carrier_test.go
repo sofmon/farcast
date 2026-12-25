@@ -98,12 +98,13 @@ func TestAnUnreadableCarrierIsBilledAsPresent(t *testing.T) {
 	}
 }
 
-// The carrier is read from farcast-system, once a tick, whatever is metered.
+// Both carriers are read from farcast-system, once a tick, whatever is metered.
 func TestTheCarrierIsReadFromFarcastSystemOnly(t *testing.T) {
 	f := &fakeCluster{byNS: map[string][]kube.Pod{}}
 	twoTicks(t, reconciler(t, f, "farcast-apps", "shop"))
-	if !slices.Equal(f.serviceHit, []string{"farcast-system/fatline", "farcast-system/fatline"}) {
-		t.Errorf("service reads: %v; want farcast-system/fatline once per tick", f.serviceHit)
+	tick := []string{"farcast-system/fatline", "farcast-system/concourse-entrance"}
+	if !slices.Equal(f.serviceHit, slices.Concat(tick, tick)) {
+		t.Errorf("service reads: %v; want each of %v once per tick", f.serviceHit, tick)
 	}
 }
 

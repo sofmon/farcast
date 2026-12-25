@@ -150,10 +150,18 @@ func (r *Reconciler) holdReason(t Target, rep Report, a Adaptation, now time.Tim
 	if delta := a.MonthlyDeltaUSD(); delta > 0 {
 		hourly := rep.RateHourlyUSD + hourlyDelta(a)
 		_, periodEnd := r.Ledger.Period()
-		after := cost.Assess(rep.Accrual.Total, r.Limit, hourly, now, periodEnd)
+		// What visitors may still cost this month counts as spent: the
+		// operator promised it to the site, and strangers decide when it is
+		// used (ADR 0026 decision 10).
+		unspent := r.public.unspentUSD()
+		after := cost.Assess(rep.Accrual.Total+unspent, r.Limit, hourly, now, periodEnd)
 		if after.ProjectedOver || after.Level.Acts() {
-			return fmt.Sprintf("growing this reservation by %s %.2f/month would put the instance on course to reach its limit",
+			hold := fmt.Sprintf("growing this reservation by %s %.2f/month would put the instance on course to reach its limit",
 				"USD", delta)
+			if unspent > 0 {
+				hold += fmt.Sprintf(", with the USD %.2f that is left of this month's budget for public traffic held back", unspent)
+			}
+			return hold
 		}
 	}
 	return ""

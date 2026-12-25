@@ -9,6 +9,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 	"github.com/sofmon/farcast/technocore/kernel"
 )
@@ -277,10 +278,11 @@ func TestTheLedgerRoleIsPinnedToItsOwnConfigMap(t *testing.T) {
 	}
 }
 
-// The kernel reads the operator's confirmations and must never be able to
-// write one. A kernel that could author a confirmation could fabricate the one
-// input that corrects its own estimate — which, with the calibration clamp,
-// is what makes a confirmed figure untrusted input twice over rather than once.
+// The one rule that names the operator's confirmations lets the kernel read
+// them and nothing else: a kernel that could change them could fabricate the one
+// input that corrects its own estimate. Before the operator has pushed the
+// first, the unnamed create still lets the kernel make the object; the cli's
+// TestTheKernelCanMakeTheRouteRecordOnlyBeforeTheOperator shows both.
 func TestTheKernelCanReadConfirmationsButNeverWriteThem(t *testing.T) {
 	out, err := Render(sampleConfig())
 	if err != nil {
@@ -484,16 +486,17 @@ func TestTheBindingReferencesTheClusterRoleTheWorkloadRenders(t *testing.T) {
 	}
 }
 
-// The kernel reads FatLine's tunnel Service to see whether the instance pays
-// for a load balancer — GET only, pinned by name, in its own namespace's Role.
-// Nothing else in the stream may name Services: list would show every Service
-// there, and the ClusterRole reaches every application's namespace.
-func TestTheKernelMayGetTheCarrierAndNothingElseAboutServices(t *testing.T) {
+// The kernel reads two Services to see whether the instance pays for a load
+// balancer: FatLine's tunnel and the visitors' entrance (ADR 0026 decision
+// 10). GET only, pinned by name, in its own namespace's Role. Nothing else in
+// the stream may name Services: list would show every Service there, and the
+// ClusterRole reaches every application's namespace.
+func TestTheKernelMayGetTheTwoCarriersAndNothingElseAboutServices(t *testing.T) {
 	out, err := Render(sampleConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := 0
+	var got []string
 	for _, kind := range []string{"Role", "ClusterRole"} {
 		for _, doc := range ofKind(t, out, kind) {
 			for _, r := range at(t, doc, "rules").([]any) {
@@ -502,18 +505,160 @@ func TestTheKernelMayGetTheCarrierAndNothingElseAboutServices(t *testing.T) {
 				if !strings.Contains(resources, "services") {
 					continue
 				}
-				if kind != "Role" || fmt.Sprint(rule["verbs"]) != "[get]" || fmt.Sprint(rule["resourceNames"]) != "["+kernel.CarrierService+"]" {
-					t.Errorf("%s grants %v on %v, names %v; want get on %s in the Role only", kind, rule["verbs"], resources, rule["resourceNames"], kernel.CarrierService)
-				}
-				found++
+				got = append(got, fmt.Sprintf("%s %v %v", kind, rule["verbs"], rule["resourceNames"]))
 			}
 		}
 	}
-	if found != 1 {
-		t.Errorf("%d rule(s) name services; want exactly the carrier's", found)
+	want := []string{"Role [get] [" + kernel.CarrierService + "]", "Role [get] [" + kernel.EntranceName + "]"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the rules about Services are %q; want exactly %q", got, want)
 	}
 	if carrierService != kernel.CarrierService || kernel.CarrierService != fldeploy.DefaultName || kernel.CarrierNamespace != fldeploy.DefaultNamespace {
 		t.Errorf("the carrier's name is not the one FatLine deploys: %q, %q, %q/%q", carrierService, kernel.CarrierService, fldeploy.DefaultNamespace, fldeploy.DefaultName)
+	}
+}
+
+// The route record says what is open to the internet, and the month's budget
+// (ADR 0026 decision 10). The kernel obeys it, so the one rule that names it
+// lets it read it, and neither change nor list it: a kernel that could change
+// it could raise its own budget. That holds once the operator has written the
+// record. Before, the unnamed create (TestTheLedgerRoleIsPinnedToItsOwnConfigMap)
+// lets the kernel make an object of that name, as Kubernetes pins no create to a
+// name; the cli's TestTheKernelCanMakeTheRouteRecordOnlyBeforeTheOperator shows
+// it.
+func TestTheKernelReadsTheRouteRecordAndNeverWritesIt(t *testing.T) {
+	out, err := Render(sampleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, kind := range []string{"Role", "ClusterRole"} {
+		for _, doc := range ofKind(t, out, kind) {
+			for _, r := range at(t, doc, "rules").([]any) {
+				rule := r.(map[string]any)
+				if strings.Contains(fmt.Sprint(rule["resourceNames"]), "farcast-routes") {
+					got = append(got, fmt.Sprintf("%s %v %v %v", kind, at(t, doc, "metadata", "namespace"), rule["resources"], rule["verbs"]))
+				}
+			}
+		}
+	}
+	if want := []string{"Role " + routes.Namespace + " [configmaps] [get]"}; !slices.Equal(got, want) {
+		t.Errorf("the rules about the route record are %q; want exactly %q", got, want)
+	}
+	if routes.ConfigMapName != "farcast-routes" || routes.Namespace != DefaultNamespace {
+		t.Errorf("the route record is %s/%s; the kernel is granted farcast-routes in %s", routes.Namespace, routes.ConfigMapName, DefaultNamespace)
+	}
+}
+
+// The kernel's account may read no Secret, in any namespace. The keys that are in
+// the cluster are in Secrets, its own one too: that one is mounted into its Pod,
+// and a mount is no right of its account (ADR 0026 decision 10). A rule that
+// names "*" would grant them as well.
+func TestNoRuleOfTheKernelsGrantsASecret(t *testing.T) {
+	c := sampleConfig()
+	c.Meter, c.Adapt = []string{"farcast-system", "farcast-apps"}, true
+	workload, err := Render(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := RenderNamespaceBinding("farcast-apps", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	walked := map[string]int{}
+	for _, out := range [][]byte{workload, binding} {
+		for _, kind := range []string{"Role", "ClusterRole"} {
+			for _, doc := range ofKind(t, out, kind) {
+				for _, r := range at(t, doc, "rules").([]any) {
+					walked[kind]++
+					rule := r.(map[string]any)
+					resources, ok := rule["resources"].([]any)
+					if !ok || len(resources) == 0 {
+						t.Errorf("%s %v has a rule with no resources: %v", kind, at(t, doc, "metadata", "name"), rule)
+					}
+					for _, res := range resources {
+						if name, _, _ := strings.Cut(fmt.Sprint(res), "/"); name == "secrets" || name == "*" {
+							t.Errorf("%s %v grants %v on %v", kind, at(t, doc, "metadata", "name"), rule["verbs"], res)
+						}
+					}
+				}
+			}
+		}
+	}
+	if walked["Role"] == 0 || walked["ClusterRole"] == 0 {
+		t.Errorf("walked %v rules; want some of each kind", walked)
+	}
+}
+
+// Every right is applied before the kernel that needs it (ADR 0026 decision
+// 10). An apply sends the documents in order and stops at the first failure,
+// and a kernel that may not read the entrance's Service counts a second load
+// balancer as there, about $18 a month, on an instance that publishes nothing.
+func TestTheRightsAreAppliedBeforeTheKernel(t *testing.T) {
+	c := sampleConfig()
+	c.Meter = []string{"farcast-system", "farcast-apps"}
+	out, err := Render(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	deployment := -1
+	for i, d := range docs(t, out) {
+		kind := at(t, d, "kind").(string)
+		kinds = append(kinds, kind)
+		if kind == "Deployment" {
+			deployment = i
+		}
+	}
+	if deployment != len(kinds)-1 {
+		t.Errorf("the stream is %q; want the Deployment last, after every right it needs", kinds)
+	}
+	for _, kind := range []string{"ServiceAccount", "ClusterRole", "RoleBinding", "Role"} {
+		if !slices.Contains(kinds, kind) {
+			t.Errorf("the stream is %q, without a %s", kinds, kind)
+		}
+	}
+}
+
+// The kernel holds one key, for its talk with the visitors' entrance (ADR 0026
+// decision 10), as an optional Secret volume: an instance that never published
+// has no such Secret and its kernel must start, and one that publishes later
+// gets it with no new kernel deploy. The whole directory is mounted, never a
+// subPath, or keys that change never arrive. It is the one volume.
+func TestTheKernelMountsItsOneKeyFromAnOptionalSecret(t *testing.T) {
+	out, err := Render(sampleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ofKind(t, out, "Secret")); n != 0 {
+		t.Errorf("the stream holds %d Secrets; the key is 'publish add''s to make", n)
+	}
+	spec := at(t, ofKind(t, out, "Deployment")[0], "spec", "template", "spec").(map[string]any)
+	volumes := spec["volumes"].([]any)
+	if len(volumes) != 1 {
+		t.Fatalf("the kernel has %d volumes, want its key's alone: %v", len(volumes), volumes)
+	}
+	volume := volumes[0].(map[string]any)
+	secret := at(t, volume, "secret").(map[string]any)
+	if secret["secretName"] != "technocore-concourse" || ConcourseSecretName != "technocore-concourse" || secret["optional"] != true {
+		t.Errorf("the volume is %v; want the Secret technocore-concourse, optional", volume)
+	}
+	// 0440 and the kernel's own group: root's alone could not be read, and
+	// nobody else has to read a key.
+	if got := fmt.Sprint(secret["defaultMode"], " ", at(t, spec, "securityContext", "fsGroup")); got != "288 65532" {
+		t.Errorf("defaultMode and fsGroup are %s; want 288 (0440) and 65532", got)
+	}
+	container := spec["containers"].([]any)[0].(map[string]any)
+	mounts := container["volumeMounts"].([]any)
+	if len(mounts) != 1 {
+		t.Fatalf("the kernel has %d mounts, want one: %v", len(mounts), mounts)
+	}
+	mount := mounts[0].(map[string]any)
+	if mount["name"] != volume["name"] || mount["mountPath"] != kernel.LeaseKeysDir || mount["readOnly"] != true {
+		t.Errorf("the mount is %v; want the key's volume, read-only, at %s", mount, kernel.LeaseKeysDir)
+	}
+	if _, ok := mount["subPath"]; ok {
+		t.Error("the key is mounted with a subPath, which never sees a changed Secret")
 	}
 }
 

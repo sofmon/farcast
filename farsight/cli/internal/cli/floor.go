@@ -144,7 +144,7 @@ func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what
 		return true
 	}
 	fprintf(w, "\nThe cost limit is below what %s costs standing still.\n", what)
-	fprintf(w, "  limit          %s %.2f/%s\n", limit.Currency, limit.Amount, limit.Period)
+	fprintf(w, "  limit          %s\n", limitText(limit, limit.Amount))
 	f.print(w, limit.Currency)
 	if limit.Amount < f.Metered {
 		fprintf(w, "\nTechnoCore would reach the limit before a single application ran, stop every\n"+

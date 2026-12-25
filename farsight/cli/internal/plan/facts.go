@@ -4,14 +4,18 @@ package plan
 // struct whose first field is Type, holding its FactType word; none has a map,
 // a float or an omitempty field, so every field is always printed and always
 // covered by the digest. An optional object is a pointer, printed as null.
-// Money is integer cents, CPU integer millicores, memory integer MiB, and a
-// time a string written by Time.
+// Money is integer cents, but in CostLimitFact, whose amounts are exact, CPU
+// integer millicores, memory integer MiB, and a time a string written by Time.
 //
 // M2.7 added MigrateFact (A30-12), which M2.9a removed; M2.8 added GrantFact
 // (design §33, A33-11) and GitCredentialFact (A33-29); ADR 0024 M3b.8 added
 // IdentityRouteFact, and M3b.11 ReaderGrantFact; the install wizard's step W4
 // (its design, §5.6 and §5.7) added SetupFact and RegionFact, for install's
 // plan, and TeardownFact and EraseFact, for install --abandon's.
+// ADR 0026 P2 added PublicCostFact, CorrectionFact and CostLimitFact. Each is
+// bound only where it says something, so the plan of an instance that never
+// published, never corrects a figure and never changes its limit holds none of
+// them.
 
 // The type words, one per fact type.
 const (
@@ -40,6 +44,9 @@ const (
 	TypeRegion           = "region"
 	TypeTeardown         = "teardown"
 	TypeErase            = "erase"
+	TypePublicCost       = "public_cost"
+	TypeCorrection       = "correction"
+	TypeCostLimit        = "cost_limit"
 )
 
 // ------------------------------------------------------------------ cost
@@ -331,6 +338,98 @@ type ConfirmationWindow struct {
 
 func (ConfirmationFact) FactType() string { return TypeConfirmation }
 
+// PublicCostFact divides the confirmation's bill in two (ADR 0026 decision 10):
+// the part for data strangers sent to the public address, which counts in the
+// total and never toward stopping an application, and the rest, which counts
+// for both. The two are the confirmation's amount_cents together.
+type PublicCostFact struct {
+	Type        string `json:"type"`
+	PublicCents int64  `json:"public_cents"`
+	RestCents   int64  `json:"rest_cents"`
+}
+
+func (PublicCostFact) FactType() string { return TypePublicCost }
+
+// CorrectionFact is the entry that the confirmation replaces, for the same days
+// (ADR 0026 decision 10): what it said, and when it was entered. It is this
+// machine's own. The plan reads no cluster, so an entry of another machine is
+// in no plan.
+type CorrectionFact struct {
+	Type           string `json:"type"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+	OldAmountCents int64  `json:"old_amount_cents"`
+	OldPublicCents int64  `json:"old_public_cents"`
+	// OldEnteredAt is "" for an entry from before ADR 0026, which recorded no
+	// time.
+	OldEnteredAt string `json:"old_entered_at"`
+}
+
+func (CorrectionFact) FactType() string { return TypeCorrection }
+
+// ------------------------------------------------------------------ cost limit
+
+// The words of CostLimitFact.Kernel: what is known of the limit that the kernel
+// in the cluster has, read from the arguments of its Deployment.
+const (
+	KernelLimitRead    = "read"
+	KernelLimitNone    = "none"    // the instance has no kernel
+	KernelLimitUnknown = "unknown" // the arguments state no limit that farcast can read
+)
+
+// The words of CostLimitFact.Counted: whether the plan knows what TechnoCore
+// has counted against the limit.
+const (
+	CountedRead    = "read"    // from TechnoCore's checkpoint, for the period it is in, and the newest bills in this machine's record
+	CountedNothing = "nothing" // there is no kernel and no checkpoint, or a fresh one is of an earlier period
+	CountedStale   = "stale"   // TechnoCore last looked too long ago, at LookedAt
+	CountedUnread  = "unread"  // the checkpoint is missing, could not be read, or was not
+)
+
+// CostLimitFact is a change of the instance's cost limit, and what the new one
+// does to what runs now (ADR 0026 decision 10): of the limit the kernel in the
+// cluster has, of the one this machine records, or of both. It holds the levels
+// and never the figure they come from: that one moves at every checkpoint, and
+// no plan that bound it could be confirmed.
+//
+// Its amounts are decimal text with every digit they have, "50.00" and
+// "50.004": install accepts a limit with a part of a cent, and a rounded one
+// would name a limit that nobody set.
+type CostLimitFact struct {
+	Type     string `json:"type"`
+	Currency string `json:"currency"`
+	Period   string `json:"period"`
+	// Kernel says what is known of the kernel's own limit, and OldAmount is
+	// that limit, "" unless Kernel is "read".
+	Kernel    string `json:"kernel"`
+	OldAmount string `json:"old_amount"`
+	// NewAmount is the limit the deploy sets, and RecordedAmount the one this
+	// machine's record says until then.
+	NewAmount      string `json:"new_amount"`
+	RecordedAmount string `json:"recorded_amount"`
+	// Counted is "unread" when the kernel has the new limit already: nothing
+	// about what it stops changes then. LookedAt is when TechnoCore last
+	// looked, "" unless Counted is "stale", and then too when its checkpoint
+	// does not say it.
+	Counted  string `json:"counted"`
+	LookedAt string `json:"looked_at"`
+	// Level is everything counted against the new limit, and AppsLevel what
+	// counts for the applications: "ok", "50%", "75%", "90%" or "limit
+	// reached", and "" unless Counted is "read".
+	Level     string `json:"level"`
+	AppsLevel string `json:"apps_level"`
+	// ClosesPublic is a public side that is open now and that the new limit
+	// closes, and StopsApplications applications that it stops: neither says
+	// anything unless Counted is "read". PublicStaysClosed is a public side that
+	// is closed by the kernel's checkpoint, however old that is: no limit opens
+	// it again.
+	ClosesPublic      bool `json:"closes_public"`
+	PublicStaysClosed bool `json:"public_stays_closed"`
+	StopsApplications bool `json:"stops_applications"`
+}
+
+func (CostLimitFact) FactType() string { return TypeCostLimit }
+
 // ------------------------------------------------------------------ pin
 
 // PinFact is the key pin the command would write. Key ids are 16 hex
@@ -404,7 +503,9 @@ type RunFact struct {
 	// limit (ADR 0023 Choices 6, widened 2026-11-17).
 	LimitReached bool `json:"limit_reached"`
 	// LimitReason is "" when LimitReached is false, and otherwise one of
-	// "limit reached", "level unknown", "ledger unreadable" or "ledger stale".
+	// "limit reached", "limit reached by the total alone", which stops no
+	// application (ADR 0026 decision 10), "level unknown", "ledger unreadable"
+	// or "ledger stale".
 	LimitReason string `json:"limit_reason"`
 }
 

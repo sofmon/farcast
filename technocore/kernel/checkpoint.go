@@ -105,6 +105,18 @@ type Checkpoint struct {
 	// decision 8). Not carried into another period, where the limit starts
 	// again.
 	Floor *Floor `json:"floor,omitempty"`
+
+	// PublicVersion says which rules for the public side the kernel that wrote
+	// this keeps (PublicVersion), 0 for one from before ADR 0026. farcast looks
+	// here before it publishes anything or enters the public part of a bill.
+	PublicVersion int `json:"public_version,omitempty"`
+
+	// Public is the budget of the public side and the books of its leases, and
+	// absent while nothing was ever published. It is kept across a period
+	// boundary, because its month is not the ledger's period. It holds no
+	// hostname. What is in it the provider sees anyway: it carries the bytes and
+	// bills them.
+	Public *PublicLedger `json:"public_ledger,omitempty"`
 }
 
 // RecordsStops reports whether the kernel that wrote this checkpoint records
@@ -153,14 +165,41 @@ type Observation struct {
 	// is acting against. Both are the KERNEL's, not local state's: when a
 	// limit has been changed locally and not redeployed, this is the one still
 	// being enforced.
-	Level string  `json:"level,omitempty"`
-	Limit float64 `json:"limit,omitempty"`
+	//
+	// Level is that of the whole total: at 90% it closes the public side, and
+	// whatever asks before it adds cost looks at it. AppsLevel is the one that
+	// alone stops applications, without the part of a bill for data strangers
+	// sent and without traffic above the month's public budget (ADR 0026
+	// decision 10). It is written only where it differs, so read it with
+	// LevelForApps.
+	Level     string  `json:"level,omitempty"`
+	AppsLevel string  `json:"apps_level,omitempty"`
+	Limit     float64 `json:"limit,omitempty"`
 
 	// Incomplete records that at least one metered namespace could not be
 	// read. A report built on a partial picture must say so — the missing
 	// namespace may hold the most expensive thing running.
 	Incomplete  bool     `json:"incomplete,omitempty"`
 	Unreachable []string `json:"unreachable,omitempty"`
+
+	// PublicCarrier is the load balancer in front of the visitors' entrance, as
+	// Carrier is FatLine's. Absent means there is none.
+	PublicCarrier string `json:"public_carrier,omitempty"`
+
+	// ConfirmationsErr says in a fixed text why the kernel cannot use the
+	// provider's figures, or some of them. It then keeps its own.
+	ConfirmationsErr string `json:"confirmations_error,omitempty"`
+
+	// Public is the public side, absent while nothing was ever published.
+	Public *PublicObservation `json:"public,omitempty"`
+}
+
+// LevelForApps is the level that decides whether applications are stopped.
+func (o Observation) LevelForApps() string {
+	if o.AppsLevel != "" {
+		return o.AppsLevel
+	}
+	return o.Level
 }
 
 // CheckpointKey is where the checkpoint lives inside its ConfigMap, exported
@@ -269,7 +308,8 @@ func (s *ConfigMapStore) Save(ctx context.Context, cp Checkpoint) error {
 // into this one would trip the limit on money already accounted for. Its
 // stop records are kept all the same, because they are about workloads
 // rather than money: an application stopped last month is still stopped,
-// and still for the same reason.
+// and still for the same reason. So is the public side's state: its month is
+// not the ledger's period, and a site that was closed stays closed.
 //
 // A version 1 checkpoint restores exactly: the ledger snapshot is the same
 // shape in both versions, so every figure — totals, confirmed, expected,
@@ -291,15 +331,19 @@ func (r *Reconciler) Restore(ctx context.Context, store CheckpointStore) (bool, 
 			r.Stops = append(r.Stops, s)
 		}
 	}
+	if err := cp.Public.check(); err != nil {
+		return false, err
+	}
+	r.public = cp.Public
 	start, end := r.Ledger.Period()
 	if !cp.Ledger.PeriodStart.Equal(start) || !cp.Ledger.PeriodEnd.Equal(end) {
 		return false, nil
 	}
-	ledger, err := cost.Restore(cp.Ledger)
+	ledger, leftOut, err := restoreLedger(cp.Ledger)
 	if err != nil {
 		return false, fmt.Errorf("kernel: restore the ledger: %w", err)
 	}
-	r.Ledger = ledger
+	r.Ledger, r.leftOut = ledger, leftOut
 	r.Last = cp.Last
 	// Carried across the restart so a report asked in the gap before the first
 	// reconcile shows the last thing that was true, timestamped, rather than
@@ -312,11 +356,13 @@ func (r *Reconciler) Restore(ctx context.Context, store CheckpointStore) (bool, 
 // Save writes the reconciler's current state.
 func (r *Reconciler) Save(ctx context.Context, store CheckpointStore) error {
 	return store.Save(ctx, Checkpoint{
-		Version:  CheckpointVersion,
-		Ledger:   r.Ledger.Snapshot(),
-		Last:     r.Last,
-		Observed: r.Observed,
-		Stops:    r.Stops,
-		Floor:    r.Floor,
+		Version:       CheckpointVersion,
+		Ledger:        r.Ledger.Snapshot(),
+		Last:          r.Last,
+		Observed:      r.Observed,
+		Stops:         r.Stops,
+		Floor:         r.Floor,
+		PublicVersion: PublicVersion,
+		Public:        r.public,
 	})
 }

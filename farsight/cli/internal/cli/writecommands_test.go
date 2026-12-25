@@ -44,6 +44,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 	pbuild "github.com/sofmon/farcast/planck/build"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/kernel"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
@@ -2390,7 +2391,9 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeReaderGrant: reflect.TypeFor[plan.ReaderGrantFact](), plan.TypeSetup: reflect.TypeFor[plan.SetupFact](),
 	plan.TypeRegion: reflect.TypeFor[plan.RegionFact](), plan.TypeTeardown: reflect.TypeFor[plan.TeardownFact](),
 	plan.TypeErase: reflect.TypeFor[plan.EraseFact](), plan.TypeStoredData: reflect.TypeFor[plan.StoredDataFact](),
-	plan.TypeKeepers: reflect.TypeFor[plan.KeepersFact](),
+	plan.TypeKeepers:    reflect.TypeFor[plan.KeepersFact](),
+	plan.TypePublicCost: reflect.TypeFor[plan.PublicCostFact](), plan.TypeCorrection: reflect.TypeFor[plan.CorrectionFact](),
+	plan.TypeCostLimit: reflect.TypeFor[plan.CostLimitFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.
@@ -4368,8 +4371,9 @@ func (p pinsAt) NamespaceUID(context.Context, string) (string, error) { return p
 // reader comes before the writer's first token, every request after that
 // token is the writer's, and nothing the reader read was answered after an
 // apply. Since ADR 0023 M2.7 (A30-31) the applies are the writer's own
-// requests: after its preflight and before its rollout read, one apply per
-// document the plan bound, in the plan's order, each as the writer with
+// requests: after its preflight, and since ADR 0026 P2 one more read of the
+// kernel's own Deployment for its cost limit, and before its rollout read, one
+// apply per document the plan bound, in the plan's order, each as the writer with
 // farcast's forced query, and exactly the documents the plan bound. run's
 // two plans (M2.6d) have their own cases
 // (runConfirmRecomputesAsThePlansIdentity).
@@ -4436,13 +4440,13 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 		}
 		b := decodedBound(t, doc)
 		rollout := "/apis/apps/v1/namespaces/" + tcdeploy.DefaultNamespace + "/deployments/" + tcdeploy.DefaultName
-		want := []answeredRequest{{"writer", http.MethodGet, "/api/v1/namespaces", 0}}
+		want := []answeredRequest{{"writer", http.MethodGet, "/api/v1/namespaces", 0}, {"writer", http.MethodGet, rollout, 0}}
 		for i, w := range applyWrites(b) {
 			want = append(want, answeredRequest{"writer", http.MethodPatch, factPath(t, w), i})
 		}
-		want = append(want, answeredRequest{"writer", http.MethodGet, rollout, len(want) - 1})
-		if len(want) < 3 || !slices.Equal(writerSent, want) {
-			t.Errorf("the writer sent\n%+v\nwant its preflight, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
+		want = append(want, answeredRequest{"writer", http.MethodGet, rollout, len(want) - 2})
+		if len(want) < 4 || !slices.Equal(writerSent, want) {
+			t.Errorf("the writer sent\n%+v\nwant its preflight, the kernel's limit, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
 		}
 		applied := appliedBodies(t, appliedRequests(s))
 		if got, want := wantWrites(t, streamOf(applied)), planWrites(b); !reflect.DeepEqual(got, want) {
@@ -4473,7 +4477,9 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 // resourceVersion but the one the fact binds, and the document whose SHA-256
 // it binds, but for those A23-31 lets differ from the plan: a Secret, a
 // workload (its mTLS hash, a built image, a bucket) and run's egress policy
-// (its credentials).
+// (its credentials). kernel confirm's document also holds the time of the
+// entry, which is not known before it is applied (ADR 0026 decision 10), and
+// without it is the plan's.
 func TestEveryApplyIsForced(t *testing.T) {
 	t.Run("every plan", func(t *testing.T) {
 		applies := 0
@@ -4524,7 +4530,11 @@ func TestEveryApplyIsForced(t *testing.T) {
 						continue
 					}
 				}
-				if sum := sha256.Sum256(d.Raw); hex.EncodeToString(sum[:]) != w.SHA256 {
+				raw := d.Raw
+				if w.Name == kernel.DefaultConfirmationsName {
+					raw = withoutTheEntryTime(t, raw)
+				}
+				if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != w.SHA256 {
 					t.Errorf("apply %d sent %s %s/%s, which is not the document the plan binds:\n%s", i, w.Kind, w.Namespace, w.Name, d.Raw)
 				}
 			}

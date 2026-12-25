@@ -494,6 +494,25 @@ func (c *Client) deploymentStateInProcess(ctx context.Context, namespace, name s
 	return st, nil
 }
 
+// containerArgsInProcess is ContainerArgs on an Open'd client: one GET of the
+// Deployment.
+func (c *Client) containerArgsInProcess(ctx context.Context, namespace, deployment, container string) ([]string, bool, error) {
+	d, err := c.kube.GetDeployment(ctx, namespace, deployment)
+	c.flushWarnings()
+	if err != nil {
+		if statusNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	for _, ct := range d.Spec.Template.Spec.Containers {
+		if ct.Name == container {
+			return ct.Args, true, nil
+		}
+	}
+	return nil, true, nil
+}
+
 // requestsOf is one container's requests in milli-CPU and MiB, each rounded
 // up as tkube parses it. A request that is not set is 0; one that is set and
 // does not parse is an error naming the Deployment, the container and the

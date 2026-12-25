@@ -865,8 +865,8 @@ The build that folds the Connections legend and the minimap, by the operator's t
 
 ### B175. A pending install's cost limit cannot be changed
 - **What.** The cost question shows the limit and offers no way to change it: `--cost-limit` exists only on a fresh `install`, so a second thought means a removal and a new paste.
-- **Why it waited.** farcast has no such command; it is not the wizard's defect.
-- **Fix.** Let a verified pending install take a new limit and be planned again, then offer Change the limit beside it. The setup block does not carry the limit [inferred from its text]. Say nothing of changing it later until a command does.
+- **Why it waited.** farcast has no command that changes a pending install's limit; it is not the wizard's defect.
+- **Fix.** Let a verified pending install take a new limit and be planned again, then offer Change the limit beside it. The setup block does not carry the limit [inferred from its text]. Since ADR 0026's P2 `farcast kernel deploy --cost-limit` changes the limit of an instance that is installed and connected, so the text may say that.
 
 ### B176. VoiceOver is not told of what changes within a step
 - **What.** A new step, a failure, a removal's page and the end are announced. The start of the check with Google, the start of the install after the yes, each part that comes up, and a plan that changed are not, and focus is moved nowhere.
@@ -1141,6 +1141,43 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** The parser reads a manifest of any size and any nesting. A file made for it, with a very deep nesting, could use up the stack and end `farcast` with a crash, which the parser cannot turn into an error [inf]. Nothing is written by then but the fetch Job.
 - **Why it waited.** It predates P1. Whoever can write that file can already have its code built and run on the instance, and a crash there stops only the operator's own command.
 - **Fix.** A limit on the bytes, checked before the parser, and one on the nesting, counted in the text.
+
+## From ADR 0026's P2 (build and review, 2026-12-25)
+
+### B232. After one look with a clock in a later month, the cost ledger counts nothing until that month begins
+- **What.** `Reconciler.Roll` (`technocore/kernel/reconcile.go`) opens the ledger of the month its clock shows, and never goes back. One look with a clock that is ahead by weeks therefore begins a later month. With the right clock again, every amount lies before that ledger's period, so the total stands still, and no threshold fires until the month really begins. The spending of the running month is gone from the total too. Two reviewers of ADR 0026's P2 showed it with a program on the code before P2: a limit of $20, one such look, then ten days: total $3.08, where the right number was $61.54.
+- **Why it waited.** It predates P2 and needs the clock of one of Google's machines to be wrong by days. P2's own budget for public traffic does not have the fault, and its report and `technocore/README.md` name this one.
+- **Fix.** In `Roll`, when the stored period begins more than a day after now, open the period of now again, keep the ledger from before the jump until a second look confirms the jump, and report it once.
+
+### B233. A cost limit with a part of a cent is rounded in some texts
+- **What.** `install` accepts a limit such as 49.999. `kernel deploy` names it exactly, but for one line: its cost line, which compares the kernel's own cost with the limit, works in cents. `farcast costs` rounds it too. `kernel deploy --cost-limit` takes whole cents only.
+- **Why it waited.** The guard compares the exact limit. Only the text is off, by less than a cent.
+- **Fix.** `install` refuses a part of a cent, as `kernel deploy --cost-limit` does. The wizard's three amounts are whole already.
+
+### B234. Two machines that write the first document of confirmed figures at the same moment
+- **What.** `kernel confirm` writes the document at the version it read, so two machines cannot drop each other's figure. A document that is not there has no version. When two machines write the first one within the same second or two, the second write replaces the first, and the first machine's figure is gone until it is entered again. Its record still holds it, so its next push sends it.
+- **Why it waited.** It can happen once in an instance's life, and nothing else is lost.
+- **Fix.** Create the document with a request that fails when it exists, or let `kernel deploy` apply an empty one.
+
+### B235. For a few minutes a corrected figure can count as none
+- **What.** A machine whose clock is up to 15 minutes ahead corrects a figure that TechnoCore had not taken yet. The new entry replaces the old one in the document, and TechnoCore uses no entry before its time. Until then its own estimate counts for those days, which can be lower than both figures.
+- **Why it waited.** It needs a clock that is wrong, a figure that was entered seconds before, and it ends by itself. The result names the time from which the figure counts.
+- **Fix.** Take the time from the API server's answer in place of this machine's clock.
+
+### B236. At a month's end a machine whose clock is a day ahead can drop another machine's last figure
+- **What.** `kernel confirm` leaves a figure of an earlier period out of the document, because nothing counts it any more. It tells the period by its own clock. A machine whose clock is in the next month already drops the last figure of this one, when it writes before TechnoCore has taken that figure, and does not say so.
+- **Why it waited.** The clock has to be a day or more ahead, and the write has to come within the minute after the figure was entered. What is lost is the last day's correction of a month that is over.
+- **Fix.** Leave a figure of an earlier period out only when TechnoCore's checkpoint is of a later one, and name it otherwise.
+
+### B237. Two deploys of the kernel within seconds can overwrite each other's limit
+- **What.** `kernel deploy` compares the kernel's cost limit with its plan once more just before the apply. A deploy from another machine that lands between that read and the moment the apply reaches the kernel's Deployment is overwritten, and neither operator is told.
+- **Why it waited.** Two people have to deploy the kernel of one instance within the same few seconds. The next `kernel deploy` finds a limit that differs from the record and asks.
+- **Fix.** Have that last read take the Deployment's `resourceVersion` too, and send that one document at it: a deploy that landed meanwhile then refuses it.
+
+### B238. Two wrong entries at once can stop `kernel confirm` on one machine for days
+- **What.** This machine's record holds an entry that never reached the instance, and another machine's clock dated a figure for overlapping days far ahead. Until that time comes, every push from this machine is refused. The message says to wait until TechnoCore has taken that figure, and names neither the time nor the way out, which is to correct the figure on a machine whose record holds no overlapping days.
+- **Why it waited.** It needs a run that ended between two of its own steps and a clock that is hours or days ahead, on overlapping days. Nothing is counted wrongly.
+- **Fix.** Name the time and the way out in the message.
 
 ## From the helper's folder (2026-12-25)
 

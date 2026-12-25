@@ -273,7 +273,7 @@ func TestMergeDropsAnEarlierPeriodsWindows(t *testing.T) {
 	}
 	next := config.KernelConfirmation{Start: periodStart, End: periodStart.AddDate(0, 0, 1), USD: 2}
 
-	got, err := mergeConfirmations([]config.KernelConfirmation{old}, next, periodStart, periodEnd)
+	got, _, err := mergeConfirmations([]config.KernelConfirmation{old}, next, periodStart, periodEnd)
 	if err != nil {
 		t.Fatal(err)
 	}

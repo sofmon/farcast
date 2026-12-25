@@ -959,7 +959,8 @@ func (b *worldBuilder) component(role string) *worldComponent {
 
 // notMeteredFacts are the charges the kernel cannot see from inside the
 // cluster: 'costs' prints them, 'world' carries them as data, and both read
-// this one list.
+// this one list. The first is the load balancer's, which 'costs' says in other
+// words where something was published.
 func notMeteredFacts() []string {
 	return []string{
 		"data through the carrier (egress and load-balancer processing)",
@@ -1055,7 +1056,7 @@ func (b *worldBuilder) spend() {
 	s.ObservedAt = optTime(observed)
 	s.CheckpointStale = stale
 	for _, d := range accrual.Discrepancies {
-		caveats = append(caveats, "billing disagrees with the model beyond the clamp, and the estimate stands: "+d.String())
+		caveats = append(caveats, "billing disagrees with the model beyond the clamp, so the kernel uses the higher figure and does not correct the model: "+d.String())
 	}
 	if obs.Incomplete {
 		for _, u := range obs.Unreachable {

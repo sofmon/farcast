@@ -41,6 +41,7 @@ const appReplicas = 1
 // with cost.LevelReached.String() alone.
 const (
 	limitReasonReached    = "limit reached"
+	limitReasonTotalAlone = "limit reached by the total alone"
 	limitReasonUnknown    = "level unknown"
 	limitReasonUnreadable = "ledger unreadable"
 	limitReasonStale      = "ledger stale"
@@ -57,6 +58,12 @@ type limitState struct {
 	Reached bool
 	// Reason is "" unless Reached, and one of the limitReason words if so.
 	Reason string
+	// TotalAlone is a spending at its limit that stops no application: what
+	// counts for the applications is below it, and the rest is data that
+	// strangers sent to the public address or traffic above the month's budget
+	// (ADR 0026 decision 10). Reached is true then too, so --yes deploys
+	// nothing: adding cost asks about the whole total.
+	TotalAlone bool
 	// costStops is every <namespace>/<deployment> the ledger records the
 	// cost guard stopping (costGuardStops). A ledger that cannot be read
 	// names none.
@@ -87,6 +94,9 @@ func readLimit(ctx context.Context, cl configMapReader, now time.Time) limitStat
 	lim := limitState{costStops: costGuardStops(cp)}
 	_, stale := checkpointFreshness(cp, now)
 	switch level := cp.Observed.Level; {
+	case totalAloneAtLimit(cp.Observed) && !stale:
+		// Not from a stale checkpoint: nobody knows what counts by now.
+		lim.Reached, lim.TotalAlone, lim.Reason = true, true, limitReasonTotalAlone
 	case level == cost.LevelReached.String():
 		lim.Reached, lim.Reason = true, limitReasonReached
 	case levelOf(level) == stateUnknown:
@@ -126,8 +136,14 @@ func costGuardStops(cp kernel.Checkpoint) map[string]bool {
 }
 
 // limitLine is the line the review prints, and a deploy plan renders, while
-// the instance's spending reads as at its limit (A28-1).
+// the instance's spending reads as at its limit (A28-1). Where the total alone
+// is over it, nothing stops the application, and the line says that instead
+// (ADR 0026 decision 10).
 func limitLine(reason string) string {
+	if reason == limitReasonTotalAlone {
+		return "the instance's total spending is over its limit; this deploy adds to it, and TechnoCore will not stop the application for it: " +
+			"data that strangers sent to the public address, and traffic above the month's budget, never count toward stopping applications"
+	}
 	return fmt.Sprintf("the instance's spending is at its limit (%s); this deploy adds to it until the kernel's next tick stops its applications", reason)
 }
 
@@ -154,6 +170,9 @@ type appState struct {
 	// StoppedByCostGuard is true for an application at zero replicas that
 	// the ledger records the cost guard stopping.
 	StoppedByCostGuard bool
+	// staysUp is true while the total alone is over the limit: the kernel
+	// stops no application for that, so a restarted one keeps running.
+	staysUp bool
 }
 
 // stopped reports whether the application runs no replica now, whoever
@@ -219,8 +238,12 @@ func (a appState) atTheLimitLine() string {
 	switch {
 	case a.Err != nil:
 		return fmt.Sprintf("%s could not be read while the instance's spending is at its limit; if the cost guard stopped it, deploying restarts it", tenant)
+	case a.StoppedByCostGuard && a.staysUp:
+		return fmt.Sprintf("the cost guard stopped %s at the limit; deploying restarts it, and TechnoCore does not stop it again while what counts for the applications stays below the limit", tenant)
 	case a.StoppedByCostGuard:
 		return fmt.Sprintf("the cost guard stopped %s at the limit; deploying restarts it, and it bills until the kernel's next tick stops it again", tenant)
+	case a.staysUp:
+		return fmt.Sprintf("%s is scaled to 0 replicas while the instance's total spending is over its limit; deploying restarts it, and TechnoCore does not stop it while what counts for the applications stays below the limit", tenant)
 	}
 	return fmt.Sprintf("%s is scaled to 0 replicas while the instance's spending is at its limit; deploying restarts it, "+
 		"and the kernel may stop it again at its next tick", tenant)
@@ -231,7 +254,7 @@ func (a appState) atTheLimitLine() string {
 // application, and one with no replica count are each unknown: what this
 // deploy changes there is not known, and the gate fails closed on it.
 func classifyApp(ns, app string, st cluster.DeploymentState, err error, lim limitState) appState {
-	a := appState{Namespace: ns, App: app}
+	a := appState{Namespace: ns, App: app, staysUp: lim.TotalAlone}
 	if err == nil && !st.Present {
 		return a
 	}

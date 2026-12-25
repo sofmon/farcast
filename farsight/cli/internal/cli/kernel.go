@@ -36,10 +36,10 @@ func newKernelCommand() Command {
 Usage: farcast kernel <deploy|confirm|meter> [flags] [arguments]
 
 TechnoCore, the kernel: it watches what an instance runs, meters what that
-costs, and enforces the cost limit the instance was installed with.
+costs, and enforces the instance's cost limit.
 
-It stops applications and nothing else. The tunnel and the key holder are
-classified last-to-die: stopping them would make storage impossible to unseal
+It stops applications, and before them the public address of an instance that
+publishes something. The tunnel and the key holder are classified last-to-die: stopping them would make storage impossible to unseal
 while the instance carried on billing, which trades recovery for a fraction of
 the bill.`,
 	}
@@ -61,6 +61,10 @@ type kernelDeployCommand struct {
 	adapt    optionalBool
 	interval optionalDuration
 	cooldown optionalDuration
+	// costLimit is a new cost limit in the record's currency and period (ADR
+	// 0026 decision 10). Not given, the deploy renders the recorded one, which
+	// is a change too when the kernel has another (planLimit).
+	costLimit optionalAmount
 
 	// newPlanReader opens what the plan reads the cluster through under
 	// --plan, --confirm and in a terminal (ADR 0024 M3b.8, N1): the
@@ -72,13 +76,17 @@ type kernelDeployCommand struct {
 }
 
 // kernelPlanReader is what kernel deploy's plan reads the cluster through
-// (A23-20): the namespaces the instance has, and farcast-system's uid, which
-// the plan binds as its target. The reader is it under --plan, --confirm
-// and in a terminal, and the writer, a clusterApplier, under --yes and on
-// the summary path after its yes (ADR 0024 M3b.8).
+// (A23-20): the namespaces the instance has, farcast-system's uid, which the
+// plan binds as its target, the cost limit the kernel was given, and, where
+// the deploy gives it another, TechnoCore's checkpoint (ADR 0026 decision 10).
+// The reader is it under --plan, --confirm and in a terminal, and the writer, a
+// clusterApplier, under --yes and on the summary path after its yes (ADR 0024
+// M3b.8).
 type kernelPlanReader interface {
 	Namespaces(ctx context.Context) ([]string, error)
 	preflighter
+	configMapReader
+	kernelArgsReader
 }
 
 // ensureDefaults sets the deployer's seams, and the plan's reader seam, that
@@ -151,8 +159,8 @@ func (*kernelDeployCommand) Synopsis() string {
 func (*kernelDeployCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast kernel deploy <instance> [--technocore-image REF@sha256:… | --source DIR | --embedded]
-                              [--namespaces a,b] [--adapt[=false]] [--adapt-cooldown D] [--interval D] [-y]
-                              [--plan | --confirm <digest>]
+                              [--namespaces a,b] [--adapt[=false]] [--adapt-cooldown D] [--interval D]
+                              [--cost-limit <n>] [-y] [--plan | --confirm <digest>]
 
 Deploy TechnoCore into an instance. It also creates the builder's
 ServiceAccount, so the push grant can name it by its uid before the first
@@ -169,17 +177,39 @@ It meters what the instance costs from the resource requests its workloads
 declare — the quantity GKE Autopilot actually bills — warns at 50%, 75% and 90%
 of the limit, and stops applications when the limit is reached.
 
-It stops APPLICATIONS ONLY. The tunnel and the key holder are last-to-die and a
-cost shutdown never touches them.
+It stops APPLICATIONS, and before them, at 90% of the limit, the public address
+of an instance that publishes something. The tunnel and the key holder are
+last-to-die and a cost shutdown never touches them.
 
-The kernel holds no key material and reads no billing credential. Its
-permissions are: in each namespace it meters, list pods and their metrics,
-list deployments and scale them, and patch them — which it does only to
-resize applications with --adapt; in farcast-system, create ConfigMaps
-(Kubernetes cannot pin a create to a name), maintain its ledger and usage
-ConfigMaps, read the confirmations and namespaces ConfigMaps the operator
-writes, and read the fatline Service to see whether the instance pays for the
-load balancer.
+The kernel holds one key at most, for its talk with the public address once
+the instance publishes an application, and no key to any data; it reads no
+billing credential. Its permissions are: in each namespace it meters, list
+pods and their metrics, list deployments and scale them, and patch them —
+which it does only to resize applications with --adapt; in farcast-system,
+create ConfigMaps (Kubernetes cannot pin a create to a name), maintain its
+ledger and usage ConfigMaps, read the confirmations and namespaces ConfigMaps
+the operator writes and the record of what is published, and read the fatline
+and concourse-entrance Services to see which load balancers the instance pays
+for.
+
+--cost-limit changes the instance's cost limit, in the currency and period it
+was installed with: a whole number of cents, and at least 0.01. A deploy
+without it sets the limit this machine records. The kernel can have another
+one, from a deploy that failed or from another machine, so every deploy reads
+the kernel's own first, from TechnoCore's Deployment in farcast-system. The
+instance's reader makes that read for a plan, and for the questions that follow
+one; the writer makes it under --yes, and after the yes on an instance with no
+reader route. Just before the apply the writer reads it once more, and the
+deploy is refused when it changed meanwhile.
+
+A deploy that changes the kernel's limit or the recorded one says so in a
+fact of its plan and in a question of its own, and --yes refuses it. It says
+what the new limit stops at once, from what the kernel has counted and the bills
+in this machine's record: at 90% of it the public address closes, and at 100%
+applications stop. When the kernel
+last looked more than 15 minutes ago, or never, that is not known, and it says
+so. The record on this machine changes only once the deploy has landed. After
+a failure the message says which limit the kernel has, or that it is not known.
 
 --adapt lets it resize applications to what they use (ADR 0016); it is off by
 default and shows on the workload as an argument. --adapt-cooldown sets how
@@ -267,6 +297,7 @@ func (c *kernelDeployCommand) SetFlags(fs *flag.FlagSet) {
 	fs.Var(&c.adapt, "adapt", "let the kernel resize applications to what they actually use (off by default; recorded)")
 	fs.Var(&c.cooldown, "adapt-cooldown", "how long a resized application is left alone (default 6h; 0 restores it; recorded)")
 	fs.Var(&c.interval, "interval", "how often the kernel reconciles (default 30s; 0 restores it; recorded)")
+	fs.Var(&c.costLimit, "cost-limit", "a new cost limit, in the instance's currency and period (default: the recorded one); never covered by --yes")
 	c.deployer.setYesFlag(fs, "the writer's consent: skip the cost confirmation and, for --source or a source build, the build confirmation; never implies --embedded")
 	c.deployer.consent.register(fs)
 }
@@ -352,6 +383,9 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if meta.CostLimit.Amount <= 0 {
 		return fmt.Errorf("instance %q has no cost limit recorded; the kernel would meter it and never act", name)
 	}
+	if err := c.checkCostLimit(env, meta, mode); err != nil {
+		return err
+	}
 	// What the kernel runs with is checked from the flags and the record
 	// alone, before anything is opened, read or built: a value outside the
 	// kernel's bounds is a usage error (A23-18).
@@ -421,8 +455,19 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	var cl clusterApplier
 	var rd kernelPlanReader
 	as := kube.Reader
+	// failed is a failure before the apply: once a yes was given, it says too
+	// that a cost limit which was to change did not (limitUnsent).
+	var p preparedKernelDeploy
+	answered := false
+	failed := func(err error) error {
+		if !answered {
+			return err
+		}
+		return c.limitUnsent(meta, p.limit, err)
+	}
 	switch {
 	case mode == consentAsk && !isInteractive(env):
+		// --cost-limit with another amount than the recorded was refused above.
 		return c.costRefusal(env, meta, kernelCost(meta))
 	case mode == consentYes:
 		ref.Identity, ref.Consent = kube.Writer, writerConsent(mode, true)
@@ -434,7 +479,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		if cl, err = c.summarized(ctx, env, meta, knobs); err != nil || cl == nil {
 			return err
 		}
-		rd, as = cl, kube.Writer
+		rd, as, answered = cl, kube.Writer, true
 	default:
 		if err := requireGrantedReader(env.ConfigDir, meta, "kernel deploy", mode); err != nil {
 			return err
@@ -454,12 +499,12 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// registry, or nobody (planGoogleFor).
 	g, err := planGoogleFor(env.ConfigDir, meta, as, planConsent(mode, as), resourceRepository)
 	if err != nil {
-		return err
+		return failed(err)
 	}
-	p, b, err := c.plan(ctx, env, meta, rd, knobs, as, g)
-	if err != nil {
+	var b plan.Bound
+	if p, b, err = c.plan(ctx, env, meta, rd, knobs, as, g); err != nil {
 		if !planAnswer(mode) {
-			return p.refusal(env, c.deployer.embedded, err)
+			return failed(p.refusal(env, c.deployer.embedded, err))
 		}
 		return err
 	}
@@ -472,7 +517,14 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		}
 	default:
 		if len(b.Blocked) > 0 {
-			return refuseBlocked(b)
+			return failed(refuseBlocked(b))
+		}
+	}
+	// A limit that the kernel does not have is no part of what --yes covers,
+	// and is refused before anything is said, ensured, pushed or built.
+	if mode == consentYes {
+		if err := c.limitRefusal(p.limit.fact); err != nil {
+			return err
 		}
 	}
 	// What the plan says, once: before anything is asked or, under
@@ -480,12 +532,13 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// --yes run refuses a version skew there, before the image's own lines
 	// (A25-23); under --confirm the plan is the consent to the replacement.
 	if err := p.say(env, c.deployer.embedded || mode == consentConfirm); err != nil {
-		return err
+		return failed(err)
 	}
 	switch {
 	case mode == consentConfirm:
+		answered = true
 		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.deployer.newCluster); err != nil {
-			return err
+			return failed(err)
 		}
 	case mode == consentYes:
 		if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
@@ -493,19 +546,34 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		}
 	case cl != nil:
 		// The summary path, whose cost was asked before the writer opened:
-		// what is left to ask is the build, asked from the real plan.
+		// what is left to ask is a changed limit, now that the kernel's own
+		// and what it counted could be read, and the build, asked from the
+		// real plan.
+		ok, err := limitConsent(env, name, p.limit.fact)
+		if err != nil {
+			return failed(err)
+		}
+		if !ok {
+			fprintln(env.Err, "Aborted. Nothing was written.")
+			return nil
+		}
 		if err := c.deployer.buildConsent(env, p.image); err != nil {
-			return err
+			return failed(err)
 		}
 	default:
 		// An interactive run's plan, read as the reader and printed: its
 		// questions, then the writer, whose cluster must be the one the
 		// plan read.
-		if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
+		proceed, err := c.consented(env, meta, p)
+		if !proceed {
 			return err
 		}
+		answered = true
+		if err != nil {
+			return failed(err)
+		}
 		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.deployer.newCluster); err != nil {
-			return err
+			return failed(err)
 		}
 	}
 
@@ -517,16 +585,24 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	// the summary path.
 	reg, decs, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, answeredIn(mode, as == kube.Reader), writerConsent(mode, true), p.image)
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, decs[0])
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	img := resolved.Ref
-	manifests, err := kernelManifests(p.config(meta, img), p.reader)
+	// The questions and the push take minutes, and another deploy can have
+	// given the kernel another limit meanwhile. So the limits the plan read
+	// are compared once more, last, and before the record says anything.
+	if moved, err := c.limitStill(ctx, env, cl, name, meta, p.limit, answeredIn(mode, as == kube.Reader)); err != nil {
+		return failed(err)
+	} else if moved != nil {
+		return moved
+	}
+	manifests, err := kernelManifests(p.config(c.limited(meta), img), p.reader)
 	if err != nil {
-		return err
+		return failed(err)
 	}
 
 	// Recorded BEFORE the apply, like every other billable thing this CLI
@@ -542,7 +618,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	meta.Kernel = &config.Kernel{
 		Deployed: true, Image: img, Replicas: tcdeploy.Replicas,
 		Namespaces:    p.namespaces,
-		Limit:         meta.CostLimit.Amount,
+		Limit:         meta.CostLimit.Amount, // a new one only once it has landed, below
 		Currency:      meta.CostLimit.Currency,
 		Period:        meta.CostLimit.Period,
 		Adapt:         p.knobs.Adapt,
@@ -554,7 +630,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	recordSystemImage(meta, components.TechnoCore.Name, resolved.Record)
 	meta.UpdatedAt = time.Now().UTC()
 	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
-		return fmt.Errorf("record the kernel before deploying it: %w", err)
+		return failed(fmt.Errorf("record the kernel before deploying it: %w", err))
 	}
 
 	if isInteractive(env) || env.Verbose {
@@ -562,15 +638,27 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	}
 	deployed := env.Events.step(phaseDeploy, partTechnoCore)
 	if err := cl.Apply(ctx, manifests); err != nil {
-		return fmt.Errorf("deploy the kernel: %w — 'farcast run' and 'farcast build' stay refused until a kernel deploy applies", err)
+		err = fmt.Errorf("deploy the kernel: %w — 'farcast run' and 'farcast build' stay refused until a kernel deploy applies", err)
+		if p.limit.fact != nil {
+			err = fmt.Errorf("%w. %s", err, c.limitAfterFailure(ctx, cl, meta))
+		}
+		return err
 	}
 	// Only now may anything spend: the record above is written before the
 	// apply so a failed one can be torn down, and a gate that read it would
 	// let run and build bill with no kernel there to count them.
 	meta.Kernel.Applied = true
+	hadLimit, hadUnknown, saidLimit := p.limit.replaced(meta)
+	recorded := meta.CostLimit
+	meta.CostLimit = c.limited(meta).CostLimit
+	meta.Kernel.Limit = meta.CostLimit.Amount
 	meta.UpdatedAt = time.Now().UTC()
 	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
-		return fmt.Errorf("the kernel was applied but recording it failed: %w", err)
+		err = fmt.Errorf("the kernel was applied but recording it failed: %w", err)
+		if said := c.limitUnrecorded(ctx, env, cl, name, meta.CostLimit, recorded); said != "" {
+			err = fmt.Errorf("%w. %s", err, said)
+		}
+		return err
 	}
 	_ = deployed(nil)
 	ready := env.Events.beating(phaseRolloutWait, partTechnoCore, fatlineRolloutTimeout)
@@ -588,7 +676,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		Instance: name, Image: img, Replicas: tcdeploy.Replicas,
 		Namespaces: p.namespaces, Namespace: tcdeploy.DefaultNamespace,
 		ServiceAccount: tcdeploy.DefaultName,
-		CostLimit:      costLimitResult(meta.CostLimit),
+		CostLimit:      costLimitResult(meta.CostLimit), PreviousLimit: hadLimit, PreviousUnknown: hadUnknown, PreviousRecorded: saidLimit,
 		Floor:          floorFull(meta).Total,
 		Adapt:          p.knobs.Adapt,
 		Interval:       effective(p.knobs.Interval, kernel.DefaultInterval),
@@ -674,9 +762,12 @@ type preparedKernelDeploy struct {
 	image imageDecision
 	// cost is the plan's cost fact, which the question is asked from.
 	cost plan.CostFact
+	// limit is the cost limit the kernel has, and the change of one, if any.
+	limit limitChange
 }
 
-// config is the kernel's workload, rendered over img.
+// config is the kernel's workload, rendered over img, with the limit meta
+// holds (limited).
 func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) tcdeploy.Config {
 	return tcdeploy.Config{
 		Image:        img,
@@ -702,10 +793,12 @@ func (p preparedKernelDeploy) config(meta *config.InstanceMetadata, img string) 
 // nothing (unread); or plans one to be created on a record that names none
 // (ADR 0024 M3b.9), and decides TechnoCore's image (decideImage). Its facts
 // are the cost, with whether the limit is below the instance's floor (a
-// fact, never a block); the image; the kernel's settings; the registry's
-// cloud facts; each document of the stream it would apply, rendered over the
-// image it names; and its notices, the registry's own when it is to be
-// created (msgRegistryToCreate) or unread (msgRegistryUnread).
+// fact, never a block); a changed cost limit, the kernel's own or the
+// recorded one, and what it stops now (planLimit); the image; the kernel's
+// settings; the registry's cloud facts; each document of the stream it would
+// apply, rendered over the image it names; and its notices, the registry's own
+// when it is to be created (msgRegistryToCreate) or unread
+// (msgRegistryUnread).
 //
 // rd is what it reads the cluster through, as (ADR 0024 M3b.8): under
 // --plan, --confirm and in a terminal the reader, and its errors are the
@@ -766,6 +859,9 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 		p.notices = append(p.notices, msgValidationValues)
 	}
 
+	if p.limit, err = c.planLimit(ctx, rd, meta); err != nil {
+		return p, plan.Bound{}, planRead(as, err, meta)
+	}
 	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta, g); err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -779,7 +875,7 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	// The reader is bound in every metered namespace too, when 'reader grant'
 	// recorded that scope (design §7.2).
 	p.reader, p.readerWarning = meteredReaderNote(env, name, meta)
-	manifests, err := kernelManifests(p.config(meta, p.image.planTarget()), p.reader)
+	manifests, err := kernelManifests(p.config(c.limited(meta), p.image.planTarget()), p.reader)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -787,13 +883,17 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
-	p.cost = kernelCost(meta)
+	p.cost = kernelCost(c.limited(meta))
 
-	facts := []plan.Fact{p.cost, p.image.imageFact(meta), plan.KernelSettingsFact{
+	facts := []plan.Fact{p.cost}
+	if p.limit.fact != nil {
+		facts = append(facts, *p.limit.fact)
+	}
+	facts = append(facts, p.image.imageFact(meta), plan.KernelSettingsFact{
 		Type: plan.TypeKernelSettings, Adapt: knobs.Adapt,
 		AdaptCooldownS: int64(knobs.AdaptCooldown / time.Second), IntervalS: int64(knobs.Interval / time.Second),
 		Namespaces: slices.Clone(p.namespaces), Reader: p.reader, ReaderBindingsCreated: readerBindingsFor(p.reader, p.namespaces),
-	}}
+	})
 	facts = append(facts, registryFacts(meta, p.image)...)
 	facts = append(facts, writes...)
 	for _, line := range p.notices {
@@ -811,8 +911,8 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 
 // options are kernel deploy's behaviour flags as its plan binds them
 // (A23-28): the image flags, --namespaces as given, and --adapt,
-// --adapt-cooldown and --interval as given, or "" when not, since their
-// effective values are the kernel_settings fact's.
+// --adapt-cooldown, --interval and --cost-limit as given, or "" when not, since
+// their effective values are the kernel_settings and the cost facts'.
 func (c *kernelDeployCommand) options() []plan.Option {
 	adapt := ""
 	if c.adapt.set {
@@ -821,6 +921,7 @@ func (c *kernelDeployCommand) options() []plan.Option {
 	return sortedOptions(append(c.deployer.imageOptions(),
 		plan.Option{Flag: "adapt", Value: adapt},
 		plan.Option{Flag: "adapt-cooldown", Value: c.cooldown.String()},
+		plan.Option{Flag: "cost-limit", Value: c.costLimit.String()},
 		plan.Option{Flag: "interval", Value: c.interval.String()},
 		plan.Option{Flag: "namespaces", Value: c.namespaces}))
 }
@@ -854,11 +955,15 @@ func (p preparedKernelDeploy) refusal(env *Env, embedded bool, err error) error 
 }
 
 // consented is an interactive or --yes run's consent to its plan (A23-38):
-// the cost, asked from the plan's cost fact, then the build question when
-// the image is built from source. A version skew was refused before either
-// (say). A declined cost is no error, as it never was; a declined build is.
+// a changed cost limit, which --yes never reaches (limitRefusal); the cost,
+// asked from the plan's cost fact; then the build question when the image is
+// built from source. A version skew was refused before any (say). A declined
+// limit or cost is no error, as a cost never was; a declined build is.
 func (c *kernelDeployCommand) consented(env *Env, meta *config.InstanceMetadata, p preparedKernelDeploy) (bool, error) {
-	ok, err := c.confirmCost(env, meta, p.cost, p.namespaces)
+	ok, err := limitConsent(env, meta.Name, p.limit.fact)
+	if err == nil && ok {
+		ok, err = c.confirmCost(env, c.limited(meta), p.cost, p.namespaces)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1014,12 +1119,13 @@ func kernelCost(meta *config.InstanceMetadata) plan.CostFact {
 }
 
 // kernelCostQuestion is the cost gate's question, from the cost fact, in
-// exact cents.
-func kernelCostQuestion(name string, f plan.CostFact, namespaces []string) string {
+// exact cents, and against the limit l the deploy sets, which has every digit
+// it was given (exactAmount): the fact's cents may be rounded.
+func kernelCostQuestion(name string, l config.CostLimit, f plan.CostFact, namespaces []string) string {
 	k := f.Standing[0]
 	return fmt.Sprintf("\nDeploying the kernel to %q runs %d replica continuously (~$%s/month estimated) and\n"+
-		"meters %s.\nOnce running it will stop applications — and only applications — if spending\nreaches %s/%s.",
-		name, k.Replicas, amount(k.MonthCents), listText(namespaces), money(f.Currency, f.LimitCents), terminalText(f.Period))
+		"meters %s.\nOnce running it will stop applications, never the tunnel or the key holder, if\nspending reaches %s.",
+		name, k.Replicas, amount(k.MonthCents), listText(namespaces), limitText(l, l.Amount))
 }
 
 // confirmCost is kernel deploy's cost gate, asked from the plan's cost fact
@@ -1036,9 +1142,9 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 		return true, nil
 	}
 	if !isInteractive(env) {
-		return false, kernelCostUsage(f)
+		return false, kernelCostUsage(meta.CostLimit, f)
 	}
-	fprintln(env.Err, kernelCostQuestion(meta.Name, f, namespaces))
+	fprintln(env.Err, kernelCostQuestion(meta.Name, meta.CostLimit, f, namespaces))
 	return newPrompter(env.In, env.Err).yesNo("Deploy it?")
 }
 
@@ -1049,16 +1155,16 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 // after a consent.
 func (c *kernelDeployCommand) costRefusal(env *Env, meta *config.InstanceMetadata, f plan.CostFact) error {
 	warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned")
-	return kernelCostUsage(f)
+	return kernelCostUsage(meta.CostLimit, f)
 }
 
 // kernelCostUsage is the cost gate's usage error without a terminal and
-// without --yes, from the cost fact f: below the floor or not. Each names
-// the plan's route on every record: since ADR 0024 M3b.9 one that names no
-// registry has a plan too (a registry to be created).
-func kernelCostUsage(f plan.CostFact) error {
+// without --yes, from the limit l and the cost fact f: below the floor or not.
+// Each names the plan's route on every record: since ADR 0024 M3b.9 one that
+// names no registry has a plan too (a registry to be created).
+func kernelCostUsage(l config.CostLimit, f plan.CostFact) error {
 	if f.BelowFloor {
-		return usagef(msgKernelBelowFloorYes, money(f.Currency, f.LimitCents), terminalText(f.Period), money(f.Currency, f.FloorMonthCents))
+		return usagef(msgKernelBelowFloorYes, terminalText(l.Currency)+" "+exactAmount(l.Amount), terminalText(l.Period), money(f.Currency, f.FloorMonthCents))
 	}
 	return usagef(msgKernelCostYes, amount(f.Standing[0].MonthCents))
 }
@@ -1066,11 +1172,12 @@ func kernelCostUsage(f plan.CostFact) error {
 // summarized is an interactive run on an instance with no reader route
 // (ADR 0024 M3b.8, N1; askSummary). Run has refused a writer whose key
 // this machine does not hold before it, by a stat (writerReadyHere). It
-// prints what the deploy will do from
-// the record and the flags alone (saySummary): its cost, and the kernel's
-// settings over the namespaces asked for and recorded, none of them checked
-// against the cluster, which was not read, and on a record that names no
-// image registry the notice that it is created after the yes
+// prints what the deploy will do from the record and the flags alone
+// (saySummary): its cost; the kernel's settings over the namespaces asked for
+// and recorded, none of them checked against the cluster, which was not read;
+// that --cost-limit changes the recorded limit, which Run asks about once the
+// writer has read the kernel's own (msgLimitSummary); and on a record that
+// names no image registry the notice that it is created after the yes
 // (msgRegistryToCreate, ADR 0024 M3b.9). Then it asks the cost question,
 // and opens the writer only after the yes (ConsentAnswered), returning it;
 // Run computes the plan as the writer then, and refuses a block found there
@@ -1083,13 +1190,17 @@ func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *co
 		namespaces = unionNamespaces(namespaces, meta.Kernel.Namespaces)
 	}
 	reader, _ := meteredReaderNote(env, meta.Name, meta)
-	cost := kernelCost(meta)
-	saySummary(env, meta, append([]plan.Fact{cost, plan.KernelSettingsFact{
+	cost := kernelCost(c.limited(meta))
+	facts := []plan.Fact{cost, plan.KernelSettingsFact{
 		Type: plan.TypeKernelSettings, Adapt: knobs.Adapt,
 		AdaptCooldownS: int64(knobs.AdaptCooldown / time.Second), IntervalS: int64(knobs.Interval / time.Second),
 		Namespaces: namespaces, Reader: reader, ReaderBindingsCreated: readerBindingsFor(reader, namespaces),
-	}}, summaryRegistryNotice(meta)...))
-	ok, err := c.confirmCost(env, meta, cost, namespaces)
+	}}
+	if c.changesLimit(meta) {
+		facts = append(facts, noticeFact(fmt.Sprintf(msgLimitSummary, limitText(meta.CostLimit, meta.CostLimit.Amount), limitText(meta.CostLimit, c.costLimit.value))))
+	}
+	saySummary(env, meta, append(facts, summaryRegistryNotice(meta)...))
+	ok, err := c.confirmCost(env, c.limited(meta), cost, namespaces)
 	if err != nil {
 		return nil, err
 	}
@@ -1097,7 +1208,11 @@ func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *co
 		fprintln(env.Err, "Aborted.")
 		return nil, nil
 	}
-	return c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(consentAsk, true)})
+	cl, err := c.deployer.newCluster(clusterRef{Dir: env.ConfigDir, Meta: meta, Identity: kube.Writer, Warn: env.Err, Consent: writerConsent(consentAsk, true)})
+	if err != nil {
+		return nil, c.limitUnsent(meta, limitChange{}, err)
+	}
+	return cl, nil
 }
 
 type kernelDeployResult struct {
@@ -1108,10 +1223,17 @@ type kernelDeployResult struct {
 	Namespace      string          `json:"namespace,omitempty"`
 	ServiceAccount string          `json:"service_account,omitempty"`
 	CostLimit      costLimitResult `json:"cost_limit"`
-	Floor          float64         `json:"instance_floor_monthly_usd"`
-	Adapt          bool            `json:"adapt"`
-	Interval       string          `json:"interval"`
-	AdaptCooldown  string          `json:"adapt_cooldown"`
+	// PreviousLimit is the limit the kernel had when this deploy gave it
+	// another, and PreviousUnknown that it had one farcast could not read.
+	// PreviousRecorded is what this machine's record said when this deploy
+	// changed it. Each is absent when it says nothing.
+	PreviousLimit    *costLimitResult `json:"previous_cost_limit,omitempty"`
+	PreviousUnknown  bool             `json:"previous_cost_limit_unknown,omitempty"`
+	PreviousRecorded *costLimitResult `json:"previous_recorded_cost_limit,omitempty"`
+	Floor            float64          `json:"instance_floor_monthly_usd"`
+	Adapt            bool             `json:"adapt"`
+	Interval         string           `json:"interval"`
+	AdaptCooldown    string           `json:"adapt_cooldown"`
 	// Reader is the reader bound in ReaderBindings, every metered namespace;
 	// both are empty unless 'reader grant' recorded the metered scope.
 	Reader         string   `json:"reader,omitempty"`
@@ -1122,7 +1244,18 @@ func (r kernelDeployResult) Human(w io.Writer) error {
 	fprintf(w, "Kernel deployed to %q (%d replica)\n", r.Instance, r.Replicas)
 	fprintf(w, "  image      %s\n", r.Image)
 	fprintf(w, "  meters     %s\n", strings.Join(r.Namespaces, ", "))
-	fprintf(w, "  limit      %s %.2f/%s\n", r.CostLimit.Currency, r.CostLimit.Amount, r.CostLimit.Period)
+	limit := func(l costLimitResult) string { return limitText(config.CostLimit(l), l.Amount) }
+	fprintf(w, "  limit      %s", limit(r.CostLimit))
+	switch {
+	case r.PreviousLimit != nil:
+		fprintf(w, ", changed from %s", limit(*r.PreviousLimit))
+	case r.PreviousUnknown:
+		fprintf(w, "; which one the kernel had before is not known")
+	}
+	fprintln(w)
+	if said := r.PreviousRecorded; said != nil && (r.PreviousLimit == nil || *r.PreviousLimit != *said) {
+		fprintf(w, "  record     said %s until now\n", limit(*said))
+	}
 	fprintf(w, "  floor      ~%s %.2f/mo fully provisioned (estimated)\n", r.CostLimit.Currency, r.Floor)
 	fprintf(w, "  interval   %s\n", r.Interval)
 	if r.Adapt {
@@ -1131,7 +1264,7 @@ func (r kernelDeployResult) Human(w io.Writer) error {
 		fprintf(w, "  adapting   off\n")
 	}
 	printReaderBindings(w, r.Reader, r.ReaderBindings)
-	fprintf(w, "\nIt stops applications only. The tunnel and the key holder are last-to-die:\n")
+	fprintf(w, "\nIt stops applications, and before them what serves visitors. The tunnel and the\nkey holder are last-to-die:\n")
 	fprintf(w, "stopping them would make storage impossible to unseal while the instance kept\n")
 	fprintf(w, "billing.\n")
 	return nil

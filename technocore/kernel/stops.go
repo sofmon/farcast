@@ -27,11 +27,12 @@ func SplitAppKey(key string) (namespace, app string, qualified bool) {
 	return ns, name, true
 }
 
-// StopReasonCostGuard is why the kernel stops a workload: to contain cost. It
-// is the only reason it has, and the only thing it ever scales to.
+// StopReasonCostGuard is why the kernel stops an application: to contain cost.
+// It is the only reason it has for one. For the public side there are more, in
+// publicstop.go. Zero is the only thing it ever scales to.
 const StopReasonCostGuard = "cost_guard"
 
-// Stop is one workload the kernel scaled to zero to contain cost.
+// Stop is one workload the kernel scaled to zero, and why.
 //
 // It is kept in the checkpoint so a restarted kernel — and every report read
 // from that checkpoint — can still say why an application is stopped. It is
@@ -58,6 +59,11 @@ const (
 	// LeverCarrier is dropping the load-balancer carrier, FatLine's public
 	// point of presence. It is a lever only while the carrier is billed.
 	LeverCarrier = "drop_carrier"
+	// LeverPublicCarrier is taking away the load balancer in front of the
+	// visitors' entrance. It is the only thing that ends what strangers send to
+	// the public address, and a lever only while that balancer is billed (ADR
+	// 0026 decision 10).
+	LeverPublicCarrier = "drop_public_carrier"
 	// LeverRelease is releasing the instance.
 	LeverRelease = "release_instance"
 )
@@ -68,6 +74,8 @@ func LeverText(lever string) string {
 	switch lever {
 	case LeverCarrier:
 		return "drop the load-balancer carrier"
+	case LeverPublicCarrier:
+		return "take the public load balancer away"
 	case LeverRelease:
 		return "release the instance"
 	default:
@@ -85,24 +93,27 @@ type Floor struct {
 	// HourlyUSD is what still burns: the protected Pods and the overhead no
 	// shutdown can reach, as of the last shutdown that found the floor.
 	HourlyUSD float64 `json:"still_burning_per_hour"`
-	// Levers are what remains, from LeverCarrier and LeverRelease.
+	// Levers are what remains, from the Lever constants.
 	Levers []string `json:"levers"`
 }
 
-// floorLevers are the levers left when the kernel is at the floor: the
-// carrier only while it is billed, and the instance always.
+// floorLevers are the levers left when the kernel is at the floor: each load
+// balancer only while it is billed, and the instance always.
 func floorLevers(rep Report) []string {
 	var out []string
-	if rep.Carrier == CarrierLoadBalancer || rep.Carrier == CarrierUnobserved {
+	if rep.Carrier.billed() {
 		out = append(out, LeverCarrier)
+	}
+	if rep.PublicCarrier.billed() {
+		out = append(out, LeverPublicCarrier)
 	}
 	return append(out, LeverRelease)
 }
 
 // recordStop remembers a workload the kernel has just stopped, replacing any
 // older record for the same workload.
-func (r *Reconciler) recordStop(t Target, now time.Time) {
-	s := Stop{Namespace: t.Namespace, Deployment: t.Name, At: now, Reason: StopReasonCostGuard, HourlyUSD: t.HourlyUSD}
+func (r *Reconciler) recordStop(t Target, reason string, now time.Time) {
+	s := Stop{Namespace: t.Namespace, Deployment: t.Name, At: now, Reason: reason, HourlyUSD: t.HourlyUSD}
 	r.Stops = slices.DeleteFunc(r.Stops, func(old Stop) bool {
 		return old.Namespace == s.Namespace && old.Deployment == s.Deployment
 	})
@@ -154,7 +165,7 @@ func (r *Reconciler) pruneStops(rep Report) {
 // longer there. A tick that cannot tell — over the limit, nothing stoppable
 // seen, but a namespace unread — keeps it; Shutdown is what sets it.
 func (r *Reconciler) observeFloor(rep Report) {
-	if !rep.Assessment.Level.Acts() || len(rep.Stoppable()) > 0 {
+	if !rep.AppsAssessment.Level.Acts() || len(rep.Stoppable()) > 0 {
 		r.Floor = nil
 	}
 }

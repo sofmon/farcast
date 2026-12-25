@@ -160,32 +160,119 @@ func TestAnAbsentConfirmationsDocumentIsNotAFailure(t *testing.T) {
 	}
 }
 
-// A document that is present but unreadable is a different thing entirely:
-// the operator pushed something and the kernel could not use it, which they
-// need to be told.
-func TestAnUnreadableConfirmationsDocumentFailsTheTick(t *testing.T) {
-	cases := map[string]string{
-		"not json":      "{{{",
-		"wrong version": `{"version":99,"confirmations":[]}`,
+// Figures the kernel cannot use are the operator's to correct, so the report
+// says so. They must not stop the metering: until ADR 0026 decision 10 each of
+// these failed the tick, and with it every threshold and every stop, for as long
+// as the document stayed as it was.
+//
+// What is published is a fixed text. The document comes from outside.
+func TestUnusableConfirmationsNeverStopTheMeter(t *testing.T) {
+	good := cost.Confirmation{Start: start, End: start.Add(time.Hour), USD: 0.01}
+	negative := cost.Confirmation{Start: start.Add(2 * time.Hour), End: start.Add(3 * time.Hour), USD: -5}
+	early := cost.Confirmation{Start: start.Add(4 * time.Hour), End: start.Add(5 * time.Hour), USD: 0.01, EnteredAt: start.Add(48 * time.Hour)}
+	tooMuch := cost.Confirmation{Start: start.Add(6 * time.Hour), End: start.Add(7 * time.Hour), USD: 1, PublicUSD: 2}
+	body := func(s string) *fakeConfigMaps {
+		return &fakeConfigMaps{cm: &kube.ConfigMap{Data: map[string]string{ConfirmationsKey(): s}}}
 	}
-	for name, body := range cases {
+	for name, tc := range map[string]struct {
+		client  *fakeConfigMaps
+		applied int
+		want    string
+	}{
+		"not json":                      {body("{{{site.example"), 0, confirmationsDamaged},
+		"another version":               {body(`{"version":99,"confirmations":[]}`), 0, confirmationsVersion},
+		"the API server is away":        {&fakeConfigMaps{getErr: errors.New("unreachable")}, 0, confirmationsUnread},
+		"a negative amount":             {confirmationsCM(t, good, negative), 1, confirmationsUnusable},
+		"entered later than now":        {confirmationsCM(t, early, good), 1, confirmationsUnusable},
+		"a part larger than the bill":   {confirmationsCM(t, tooMuch, good), 1, confirmationsUnusable},
+		"nothing is wrong with it":      {confirmationsCM(t, good), 1, ""},
+		"a bill of another time":        {confirmationsCM(t, cost.Confirmation{Start: start.AddDate(0, -1, 0), End: start.AddDate(0, -1, 1), USD: 1}), 0, ""},
+		"the same figure entered twice": {confirmationsCM(t, good, good), 1, ""},
+	} {
 		r := reconciler(t, runningApp(), "farcast-apps")
-		r.Confirmations = &ConfigMapConfirmations{Client: &fakeConfigMaps{cm: &kube.ConfigMap{
-			Data: map[string]string{ConfirmationsKey(): body},
-		}}}
-		if _, err := r.Reconcile(context.Background(), start); err == nil {
-			t.Errorf("%s: expected the tick to fail", name)
+		r.Confirmations = &ConfigMapConfirmations{Client: tc.client}
+		r.Limit = 0.0001
+		rep, err := r.Reconcile(context.Background(), start.Add(8*time.Hour))
+		if err != nil {
+			t.Errorf("%s: the tick failed: %v", name, err)
+			continue
+		}
+		if rep.ConfirmationsApplied != tc.applied || rep.ConfirmationsErr != tc.want || r.Observed.ConfirmationsErr != tc.want {
+			t.Errorf("%s: applied %d and said %q, published %q; want %d and %q", name,
+				rep.ConfirmationsApplied, rep.ConfirmationsErr, r.Observed.ConfirmationsErr, tc.applied, tc.want)
+		}
+		rep, err = r.Reconcile(context.Background(), start.Add(9*time.Hour))
+		if err != nil || rep.Billed != time.Hour || rep.Accrual.Total <= 0 {
+			t.Errorf("%s: the next tick billed %v, total %v, %v", name, rep.Billed, rep.Accrual.Total, err)
+		}
+		if !rep.AppsAssessment.Level.Acts() {
+			t.Errorf("%s: spending is far over the limit and nothing would be stopped", name)
 		}
 	}
 }
 
-func TestAReadFailureFailsTheTick(t *testing.T) {
+// An entry is dated by the clock of the machine it was entered on. One that is a
+// little ahead is used once its time has come, and until then it cannot win
+// against a correction.
+func TestAnEntryFromTheFutureIsUsedWhenItsTimeHasCome(t *testing.T) {
 	r := reconciler(t, runningApp(), "farcast-apps")
-	r.Confirmations = &ConfigMapConfirmations{Client: &fakeConfigMaps{getErr: errors.New("unreachable")}}
-	if _, err := r.Reconcile(context.Background(), start); err == nil {
-		t.Fatal("an unreachable API server must not read as no confirmations")
+	r.Confirmations = &ConfigMapConfirmations{Client: confirmationsCM(t,
+		cost.Confirmation{Start: start, End: start.Add(time.Hour), USD: 3, EnteredAt: start.Add(2 * time.Hour)})}
+	rep, err := r.Reconcile(context.Background(), start.Add(2*time.Hour-time.Second))
+	if err != nil || rep.ConfirmationsApplied != 0 || rep.ConfirmationsErr == "" {
+		t.Errorf("before its time: applied %d, %q, %v", rep.ConfirmationsApplied, rep.ConfirmationsErr, err)
+	}
+	rep, err = r.Reconcile(context.Background(), start.Add(2*time.Hour))
+	if err != nil || rep.ConfirmationsApplied != 1 || rep.ConfirmationsErr != "" {
+		t.Errorf("at its time: applied %d, %q, %v", rep.ConfirmationsApplied, rep.ConfirmationsErr, err)
 	}
 }
+
+// A kernel that will not start is an instance on which nothing is ever stopped.
+// So a stored figure the ledger refuses is left out. It must not get in either:
+// the replay through the ledger's own rules is what keeps a tampered checkpoint
+// from correcting the model.
+func TestARefusedConfirmationInACheckpointIsLeftOut(t *testing.T) {
+	first := reconciler(t, runningApp(), "farcast-apps")
+	for _, h := range []int{0, 5} {
+		if _, err := first.Reconcile(context.Background(), start.Add(time.Duration(h)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := first.Ledger.Accrued().Total
+	cp := Checkpoint{Version: CheckpointVersion, Ledger: first.Ledger.Snapshot(), Last: first.Last}
+	cp.Ledger.Confirmations = []cost.Confirmation{
+		{Start: start, End: start.Add(time.Hour), USD: -100},
+		{Start: start.Add(time.Hour), End: start.Add(2 * time.Hour), USD: 7},
+		{Start: start.Add(time.Hour), End: start.Add(3 * time.Hour), USD: 0},
+	}
+	r := reconciler(t, runningApp(), "farcast-apps")
+	restored, err := r.Restore(context.Background(), storeOf(cp))
+	if err != nil || !restored {
+		t.Fatalf("restored %v, %v", restored, err)
+	}
+	got := r.Ledger.Accrued()
+	if kept := r.Ledger.Snapshot().Confirmations; len(kept) != 1 || kept[0].USD != 7 {
+		t.Errorf("kept %+v, want the one usable figure", kept)
+	}
+	if want := 7 + own*4/5; !near(got.Total, want) {
+		t.Errorf("the total is %v, want the bill for its hour and the kernel's own figure for the other four, %v", got.Total, want)
+	}
+
+	// Anything else that is wrong with the ledger still stops the kernel.
+	cp.Ledger.Hourly["1"] = -1
+	if _, err := reconciler(t, runningApp(), "farcast-apps").Restore(context.Background(), storeOf(cp)); err == nil {
+		t.Error("a ledger with negative spending was restored")
+	}
+}
+
+// storeOf is a store that holds cp.
+func storeOf(cp Checkpoint) CheckpointStore { return fixedStore{cp} }
+
+type fixedStore struct{ cp Checkpoint }
+
+func (s fixedStore) Load(context.Context) (Checkpoint, bool, error) { return s.cp, true, nil }
+func (s fixedStore) Save(context.Context, Checkpoint) error         { return errors.New("read only") }
 
 // The operator side writes the document the kernel reads. Two spellings of one
 // key is a bug that only shows up in production.
@@ -210,18 +297,6 @@ func TestTheDocumentRoundTrips(t *testing.T) {
 	}
 	if !doc.Confirmations[0].AsOf.Equal(cs[0].AsOf) {
 		t.Error("the provider's own as-of timestamp did not survive")
-	}
-}
-
-// A confirmation the kernel cannot make sense of is the operator's data being
-// wrong, and the kernel should say so rather than skip it in silence.
-func TestAMalformedConfirmationIsReported(t *testing.T) {
-	r := reconciler(t, runningApp(), "farcast-apps")
-	r.Confirmations = &ConfigMapConfirmations{Client: confirmationsCM(t, cost.Confirmation{
-		Start: start, End: start.Add(time.Hour), USD: -5,
-	})}
-	if _, err := r.Reconcile(context.Background(), start); err == nil {
-		t.Fatal("a negative confirmed amount must be reported, not skipped")
 	}
 }
 

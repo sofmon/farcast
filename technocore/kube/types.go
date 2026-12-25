@@ -21,7 +21,9 @@ type ObjectMeta struct {
 	CreationTimestamp time.Time         `json:"creationTimestamp"`
 	// DeletionTimestamp is set once a delete is in flight. A terminating pod
 	// still bills, and still appears in a list, so it is read rather than
-	// assumed absent.
+	// assumed absent. Kubernetes sets it to the end of the time the pod has to
+	// stop, so one that is still listed after it is on a machine that no longer
+	// answers.
 	DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 }
 
@@ -58,6 +60,10 @@ type PodStatus struct {
 	Phase      string         `json:"phase"`
 	Conditions []PodCondition `json:"conditions"`
 	StartTime  *time.Time     `json:"startTime"`
+	// PodIP is where this one Pod answers. TechnoCore calls each Pod of the
+	// visitors' entrance by itself (ADR 0026 decision 10), and a Service would
+	// choose one for it.
+	PodIP string `json:"podIP"`
 }
 
 type Pod struct {
@@ -220,9 +226,10 @@ type ServiceSpec struct {
 	Type string `json:"type"`
 }
 
-// Service is read for exactly one reason: whether FatLine's tunnel is fronted
-// by a billed load balancer (ADR 0005), which is instance overhead the kernel
-// meters (ADR 0009 decision 4).
+// Service is read for exactly one reason: whether a billed load balancer
+// stands in front of FatLine's tunnel (ADR 0005) or of the visitors' entrance
+// (ADR 0026), which is instance overhead the kernel meters (ADR 0009
+// decision 4).
 type Service struct {
 	Metadata ObjectMeta  `json:"metadata"`
 	Spec     ServiceSpec `json:"spec"`

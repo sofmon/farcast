@@ -10,7 +10,7 @@ const (
 	LevelWarn50
 	LevelWarn75
 	LevelWarn90
-	// LevelReached is the only level that authorises protective action.
+	// LevelReached is the only level that authorises stopping an application.
 	LevelReached
 )
 
@@ -35,6 +35,12 @@ func (l Level) String() string {
 //
 // [ADR 0009]: ../../docs/adr/0009-technocore-kernel-and-cost-metering.md
 func (l Level) Acts() bool { return l == LevelReached }
+
+// ClosesPublic reports whether this level closes the public side. That happens
+// at 90%, before any application is in question (ADR 0026 decision 10): at
+// 100% everything stoppable stops in one pass, so a site that closed only then
+// would have protected nothing.
+func (l Level) ClosesPublic() bool { return l == LevelWarn90 || l == LevelReached }
 
 // Assessment is where an instance stands against its limit.
 type Assessment struct {

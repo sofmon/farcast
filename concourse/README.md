@@ -6,7 +6,7 @@ FarCast has two ways in. **FatLine is the private one:** it lets in only holders
 
 This is the specification. The reasons, the prices and the risks are in [ADR 0026](../docs/adr/0026-publishing-an-application.md), accepted in part on 2026-12-24. Where this text and the ADR differ, the ADR is right until a phase lands and says otherwise.
 
-> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and one more, are written and have not been run. **There is no visitors' entrance, no app's door, no certificate renewer and no `farcast publish`:** no image of Concourse exists, no command writes the route record, and nothing listens. All of that is P3. Everything below that is not in that list is a plan.
+> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and one more, are written and have not been run. Phase P2 is built offline too: TechnoCore's budget for public traffic and the lease that the entrance will need ([`lease/`](lease/)), and the operator's commands for the money. **There is no visitors' entrance, no app's door, no certificate renewer and no `farcast publish`:** no image of Concourse exists, no command writes the route record, and nothing listens. All of that is P3. Everything below that is not in that list is a plan.
 
 ---
 
@@ -72,9 +72,11 @@ The digest is not a secret. Whoever guesses the repository can check the guess.
 
 ## What it costs, and what stops it
 
-Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. That is P2 and P3; today nothing of it runs. The figures are in ADR 0026, *Costs*.
+Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. TechnoCore's half is built, offline (P2, [its README](../technocore/README.md#what-visitors-may-cost)). The entrance is P3, so today nothing of it runs. The figures are in ADR 0026, *Costs*.
 
-**What no budget limits is data that strangers send to the address.** Only giving the address back ends that.
+The operator's commands for the money are built too, offline. `farcast kernel deploy --cost-limit` changes the instance's limit. `farcast kernel confirm --public-cost` says which part of a bill was for data that strangers sent, so that part can close the site and never stops an application. `farcast costs` shows what the site sent, what strangers sent, and why the site is closed.
+
+**What no budget limits is data that strangers send to the address.** Only giving the address back ends that. `farcast costs` says so when the total is over the limit. The command for it, `farcast publish rm`, comes with P3.
 
 ## What the provider sees
 
@@ -88,12 +90,12 @@ Public traffic will have a monthly budget of its own inside the instance's one c
 go test -race ./concourse/...
 ```
 
-`routes` is Go's standard library and imports nothing else of FarCast, so every part can read the record: the CLI, the kernel and later Concourse's own programs.
+`routes` and `lease` use Go's standard library alone, so every part can read the record and speak about the lease: the CLI, the kernel and later Concourse's own programs. `lease/leasetest` is an entrance for tests, with a clock the test moves.
 
 | Phase | What it brings | State |
 |---|---|---|
 | **P1** | the record, the origin, the shape of the Pod | built offline, 2026-12-24 to 2026-12-25 |
-| **P2** | the kernel's half: budget, lease, the price of traffic | not built |
+| **P2** | the kernel's half: budget, lease, the price of traffic | built offline, 2026-12-24 to 2026-12-25 |
 | **P3** | entrance, door, renewer, `farcast publish` | not built. It waits for P1's five tests against a real API server |
 | **P4** | the first walk with a test website, billable | not walked |
 | **P5** | a real site opens | |
