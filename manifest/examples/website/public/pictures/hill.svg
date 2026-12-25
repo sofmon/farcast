@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 240" role="img" aria-label="A green hill under a yellow sun">
+<rect width="480" height="240" fill="#bfe3f2"/>
+<circle cx="360" cy="72" r="34" fill="#f6c445"/>
+<path d="M0 240V176C96 96 208 104 288 160s136 56 192 32v48z" fill="#4f9d69"/>
+</svg>

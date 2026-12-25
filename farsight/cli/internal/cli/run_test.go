@@ -80,7 +80,9 @@ type fakeRunCluster struct {
 	applyErr   error
 	// applyErrOn fails only an apply whose stream contains this.
 	applyErrOn string
-	rolloutErr error
+	// rolloutErr fails every rollout, and rolloutErrs the one of ns/name.
+	rolloutErr  error
+	rolloutErrs map[string]error
 	// uidReads counts the writer's preflight reads (A20-11), and uidErr
 	// answers them.
 	uidReads int
@@ -345,6 +347,9 @@ func (f *fakeRunCluster) DeploymentState(_ context.Context, ns, name string) (cl
 
 func (f *fakeRunCluster) RolloutStatus(_ context.Context, ns, name string, _ time.Duration) error {
 	f.rollouts = append(f.rollouts, ns+"/"+name)
+	if err := f.rolloutErrs[ns+"/"+name]; err != nil {
+		return err
+	}
 	return f.rolloutErr
 }
 
@@ -1022,7 +1027,7 @@ func TestTranslateWiresTheLeavesItIsGiven(t *testing.T) {
 		asked = append(asked, namespace+"/"+app)
 		return []byte("leaf-cert-of-" + namespace + "/" + app), []byte("leaf-key-of-" + namespace + "/" + app), nil
 	}
-	b, err := runCmd(newFakeRun(twoAppManifest)).translate(meta, "my-platform", *m, images, credentials, scopes, []byte("ca-cert-given"), issue)
+	b, err := runCmd(newFakeRun(twoAppManifest)).translate(meta, "my-platform", *m, images, credentials, scopes, []byte("ca-cert-given"), issue, notPublic(t, "p43", "my-platform"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1044,11 +1049,11 @@ func TestTranslateWiresTheLeavesItIsGiven(t *testing.T) {
 	}
 
 	asked = nil
-	if _, err := runCmd(newFakeRun(twoAppManifest)).translate(&config.InstanceMetadata{Name: "p43"}, "my-platform", *m, images, credentials, nil, nil, issue); err != nil || len(asked) != 0 {
+	if _, err := runCmd(newFakeRun(twoAppManifest)).translate(&config.InstanceMetadata{Name: "p43"}, "my-platform", *m, images, credentials, nil, nil, issue, notPublic(t, "p43", "my-platform")); err != nil || len(asked) != 0 {
 		t.Errorf("translate with no keyholder = %v, asking the issuer for %q; want nothing asked", err, asked)
 	}
 	// Wiring storage with no issuer is a bug in the caller, said as one.
-	if _, err := runCmd(newFakeRun(twoAppManifest)).translate(meta, "my-platform", *m, images, credentials, scopes, []byte("ca-cert-given"), nil); err == nil ||
+	if _, err := runCmd(newFakeRun(twoAppManifest)).translate(meta, "my-platform", *m, images, credentials, scopes, []byte("ca-cert-given"), nil, notPublic(t, "p43", "my-platform")); err == nil ||
 		!strings.Contains(err.Error(), "this is a bug in the deploy order") {
 		t.Errorf("translate wiring storage with no issuer = %v; want the deploy-order bug", err)
 	}
@@ -1215,6 +1220,9 @@ func TestAnUnusableNamespaceIsRefusedBeforeAnythingIsSpent(t *testing.T) {
 		"the system namespace": tcdeploy.DefaultNamespace,
 		"not a DNS label":      "Not_A_Label",
 		"leading hyphen":       "-nope",
+		"a truth value":        "on",
+		"nothing":              "null",
+		"a number":             "123",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := config.Dir(t.TempDir())
@@ -1224,8 +1232,9 @@ func TestAnUnusableNamespaceIsRefusedBeforeAnythingIsSpent(t *testing.T) {
 			f := newFakeRun(twoAppManifest)
 			c := runCmd(f)
 			c.namespace = ns
-			if err := c.Run(context.Background(), env, []string{"p43", "github.com/example/my-platform"}); err == nil {
-				t.Fatalf("run accepted --namespace %q", ns)
+			err := c.Run(context.Background(), env, []string{"p43", "github.com/example/my-platform"})
+			if exitCodeOf(err) != 2 {
+				t.Fatalf("run --namespace %q = %v; want a usage error", ns, err)
 			}
 			if len(f.applied) != 0 {
 				t.Errorf("%q reached the cluster before being refused", ns)

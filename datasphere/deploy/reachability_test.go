@@ -148,6 +148,7 @@ func translatedAppLabels(t *testing.T) (ns, pod map[string]string) {
 		Manifest:    parser.Manifest{Name: "demo", Apps: []parser.App{{Name: "server"}}},
 		Images:      map[string]string{"server": "reg/app/demo/server@sha256:" + strings.Repeat("a", 64)},
 		Credentials: map[string]string{"server": "server-egress-credential"},
+		Origin:      strings.Repeat("a", 52),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -831,8 +831,8 @@ func stateText(st DeploymentState) string {
 	if st.Replicas != nil {
 		replicas = fmt.Sprint(*st.Replicas)
 	}
-	return fmt.Sprintf("present %v, replicas %s, requests %v, adapted %s, applied %s, rv %q",
-		st.Present, replicas, st.Requests, st.AdaptedAt.Format(time.RFC3339), st.LastAppliedAt.Format(time.RFC3339), st.ResourceVersion)
+	return fmt.Sprintf("present %v, replicas %s, requests %v, images %v, part of %q, adapted %s, applied %s, rv %q",
+		st.Present, replicas, st.Requests, st.Images, st.PartOf, st.AdaptedAt.Format(time.RFC3339), st.LastAppliedAt.Format(time.RFC3339), st.ResourceVersion)
 }
 
 // sameState compares two DeploymentStates field by field: the struct holds a
@@ -840,6 +840,7 @@ func stateText(st DeploymentState) string {
 func sameState(a, b DeploymentState) bool {
 	sameReplicas := (a.Replicas == nil) == (b.Replicas == nil) && (a.Replicas == nil || *a.Replicas == *b.Replicas)
 	return a.Present == b.Present && sameReplicas && (a.Requests == nil) == (b.Requests == nil) && maps.Equal(a.Requests, b.Requests) &&
+		(a.Images == nil) == (b.Images == nil) && maps.Equal(a.Images, b.Images) && a.PartOf == b.PartOf &&
 		a.AdaptedAt.Equal(b.AdaptedAt) && a.LastAppliedAt.Equal(b.LastAppliedAt) && a.ResourceVersion == b.ResourceVersion
 }
 
@@ -879,6 +880,7 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 		managedEntry("kubectl-client-side-apply", "Update", "", "not a time"),
 	)
 	api["metadata"].(map[string]any)["resourceVersion"] = "41"
+	api["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/part-of": "shop", "app.kubernetes.io/name": "api"}
 	s.Put(api)
 	s.Put(appDeployment("web", nil, [][3]string{{"web", "1", "1Gi"}},
 		map[string]string{kernel.AdaptedAtLabel: "yesterday-ish"},
@@ -905,14 +907,18 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 		{"api", DeploymentState{
 			Present: true, Replicas: &zero,
 			Requests:  map[string]Requests{"api": {250, 512}, "sidecar": {0, 0}, "log": {100, 0}},
+			Images:    map[string]string{"api": "example.invalid/api", "sidecar": "example.invalid/sidecar", "log": "example.invalid/log"},
+			PartOf:    "shop",
 			AdaptedAt: at("2026-11-17T10:00:00Z"), LastAppliedAt: at("2026-11-17T09:30:00Z"), ResourceVersion: "41",
 		}},
 		{"web", DeploymentState{
 			Present: true, Requests: map[string]Requests{"web": {1000, 1024}},
+			Images:        map[string]string{"web": "example.invalid/web"},
 			LastAppliedAt: at("2026-11-17T08:15:00Z"),
 		}},
 		{"bare", DeploymentState{
 			Present: true, Replicas: &one, Requests: map[string]Requests{"bare": {0, 0}},
+			Images:    map[string]string{"bare": "example.invalid/bare"},
 			AdaptedAt: at("2026-11-17T10:00:00Z"),
 		}},
 	} {
@@ -962,6 +968,21 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 		got, err := read(row.name)
 		if !errors.Is(err, kube.ErrUnreadable) || err.Error() != row.want || !sameState(got, DeploymentState{}) {
 			t.Errorf("web/%s = %s, %v; want %q wrapping kube.ErrUnreadable", row.name, stateText(got), err, row.want)
+		}
+	}
+}
+
+// ADR 0026 decision 5: a published application is told by the container of its
+// door, whatever else its Pod carries, and an absent Deployment has none.
+func TestDeploymentStateTellsADoor(t *testing.T) {
+	s := kubetest.New(t)
+	s.Put(appDeployment("site", 1, [][3]string{{"site", "100m", "128Mi"}, {"farcast-door", "25m", "64Mi"}}, nil))
+	s.Put(appDeployment("other", 1, [][3]string{{"other", "100m", "128Mi"}, {"door", "25m", "64Mi"}}, nil))
+	c := openReader(t, s, nil)
+	for name, want := range map[string]bool{"site": true, "other": false, "gone": false} {
+		st, err := c.DeploymentState(t.Context(), "web", name)
+		if err != nil || st.HasDoor() != want {
+			t.Errorf("web/%s = %s, %v, a door %v; want a door %v", name, stateText(st), err, st.HasDoor(), want)
 		}
 	}
 }
@@ -1070,6 +1091,43 @@ func TestWorkloadsWithoutExplicitReplicasRunOne(t *testing.T) {
 	}))
 	got, err := openReader(t, s, nil).Workloads(t.Context(), "apps")
 	check(t, got, err)
+}
+
+// ADR 0026: what a Pod costs is the sum of its containers, so a listing
+// carries each container's own requests, in the Pod's order. A request that
+// does not parse is marked on its container and never fails the listing; one
+// that is not set is 0 and not marked.
+func TestWorkloadsCarryEachContainersRequests(t *testing.T) {
+	s := kubetest.New(t)
+	s.Put(appDeployment("site", 1, [][3]string{{"site", "100m", "128Mi"}, {"farcast-door", "25m", "64Mi"}}, nil))
+	s.Put(appDeployment("odd", 1, [][3]string{{"cpu", "lots", "128Mi"}, {"memory", "100m", "a lot"}, {"unset", "", ""}}, nil))
+	keys := appDeployment("keys", 2, [][3]string{{"keys", "1", "1Gi"}}, nil)
+	keys["kind"] = "StatefulSet"
+	s.Put(keys)
+
+	got, err := openReader(t, s, nil).Workloads(t.Context(), "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := func(name string, cpu, mem int64, unreadable bool) WorkloadContainer {
+		return WorkloadContainer{Name: name, Image: "example.invalid/" + name, Requests: Requests{cpu, mem}, Unreadable: unreadable}
+	}
+	want := map[string][]WorkloadContainer{
+		"site": {ct("site", 100, 128, false), ct("farcast-door", 25, 64, false)},
+		"odd":  {ct("cpu", 0, 128, true), ct("memory", 100, 0, true), ct("unset", 0, 0, false)},
+		"keys": {ct("keys", 1000, 1024, false)},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("listed %d workloads, want %d", len(got), len(want))
+	}
+	for _, w := range got {
+		if !slices.Equal(w.Containers, want[w.Name]) {
+			t.Errorf("%s's containers = %+v, want %+v", w.Name, w.Containers, want[w.Name])
+		}
+		if len(w.Images) != len(w.Containers) || w.Images[0] != w.Containers[0].Image {
+			t.Errorf("%s's images = %v, beside the containers %+v", w.Name, w.Images, w.Containers)
+		}
+	}
 }
 
 // An empty answer is a namespace with no workloads, not a parse failure. An
@@ -1481,12 +1539,12 @@ func logServer(t *testing.T, opts []kubetest.Option, pods ...map[string]any) *ku
 // followUntil runs a followed Logs until done says the output is complete,
 // then cancels it as an operator's Ctrl-C would, and returns what Logs
 // returned.
-func followUntil(t *testing.T, c *Client, out io.Writer, target string, lines int, previous bool, done func() bool) error {
+func followUntil(t *testing.T, c *Client, out io.Writer, target string, lines int, previous, door bool, done func() bool) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- c.Logs(ctx, out, "apps", target, lines, true, previous) }()
+	go func() { result <- c.Logs(ctx, out, "apps", target, lines, true, previous, door) }()
 	waitFor(t, "the followed logs", func() bool {
 		select {
 		case err := <-result:
@@ -1537,9 +1595,9 @@ func TestLogsBuildsTheRightCall(t *testing.T) {
 			var out safeBuffer
 			var err error
 			if row.follow {
-				err = followUntil(t, c, &out, "deployment/api", row.lines, row.previous, func() bool { return out.String() == row.out })
+				err = followUntil(t, c, &out, "deployment/api", row.lines, row.previous, false, func() bool { return out.String() == row.out })
 			} else {
-				err = c.Logs(t.Context(), &out, "apps", "deployment/api", row.lines, false, row.previous)
+				err = c.Logs(t.Context(), &out, "apps", "deployment/api", row.lines, false, row.previous, false)
 			}
 			if err != nil || out.String() != row.out {
 				t.Fatalf("= %q, %v; want %q", out.String(), err, row.out)
@@ -1571,7 +1629,7 @@ func TestLogsBuildsTheRightCall(t *testing.T) {
 		s := logServer(t, nil, podObject("apps", "keys-0", map[string]string{"app": "keys"},
 			[]string{"eph:debug", "keys", "init:setup", "side"}, ann))
 		var out bytes.Buffer
-		if err := openReader(t, s, nil).Logs(t.Context(), &out, "apps", "statefulset/keys", -1, false, false); err != nil {
+		if err := openReader(t, s, nil).Logs(t.Context(), &out, "apps", "statefulset/keys", -1, false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		if want := "setup says hi\nkeys says hi\nside says hi\ndebug says hi\n"; out.String() != want {
@@ -1609,7 +1667,7 @@ func TestLogsBuildsTheRightCall(t *testing.T) {
 			{"deployment/api", false, "no pod of apps/api is running yet"},
 			{"statefulset/keys", true, "following 6 containers at once is more than farcast follows (5)"},
 		} {
-			if err := c.Logs(t.Context(), &out, "apps", row.target, 10, row.follow, false); err == nil || err.Error() != row.want {
+			if err := c.Logs(t.Context(), &out, "apps", row.target, 10, row.follow, false, false); err == nil || err.Error() != row.want {
 				t.Errorf("%s: %v, want %q", row.target, err, row.want)
 			}
 		}
@@ -1632,7 +1690,7 @@ func TestLogsFollowStopsOnCancelWithoutError(t *testing.T) {
 	var out safeBuffer
 	// The two containers' lines may come in any order between them, each
 	// container's own in its order.
-	err := followUntil(t, c, &out, "deployment/api", -1, false, func() bool {
+	err := followUntil(t, c, &out, "deployment/api", -1, false, false, func() bool {
 		o := out.String()
 		return strings.Contains(o, "migrated\n") && strings.Contains(o, "serving\n")
 	})
@@ -1650,7 +1708,7 @@ func TestLogsFollowStopsOnCancelWithoutError(t *testing.T) {
 		s.Fail(http.MethodGet, "/api/v1/namespaces/apps/pods/api-1/log", http.StatusNotFound, kube.Status{})
 		c := openReader(t, s, nil)
 		result := make(chan error, 1)
-		go func() { result <- c.Logs(t.Context(), io.Discard, "apps", "deployment/api", -1, true, false) }()
+		go func() { result <- c.Logs(t.Context(), io.Discard, "apps", "deployment/api", -1, true, false, false) }()
 		select {
 		case err := <-result:
 			if !errors.Is(err, tkube.ErrNotFound) {
@@ -1660,6 +1718,119 @@ func TestLogsFollowStopsOnCancelWithoutError(t *testing.T) {
 			t.Fatal("one stream failed and Logs kept following the other")
 		}
 	})
+}
+
+// publishedPod is a pod of the published application apps/api: the
+// application, then the app's door, each with a log and a previous one.
+func publishedPod(name string) map[string]any {
+	return podObject("apps", name, map[string]string{"app": "api"}, []string{"api", "farcast-door"}, map[string]string{
+		kubetest.LogAnnotationPrefix + "api":                  "app 1\napp 2\n",
+		kubetest.LogAnnotationPrefix + "farcast-door":         "door 1\ndoor 2\n",
+		kubetest.PreviousLogAnnotationPrefix + "api":          "app before\n",
+		kubetest.PreviousLogAnnotationPrefix + "farcast-door": "door before\n",
+	})
+}
+
+// ADR 0026 decision 5 and its P1: a published application's Pod carries the
+// app's door as well, and the two are never read together. Without door the
+// application's containers are read alone, with door the door alone; followed,
+// and read back after a crash, the same. Only the container that is shown is
+// asked for, so the other's lines never leave the cluster.
+func TestLogsKeepTheAppAndItsDoorApart(t *testing.T) {
+	for _, row := range []struct {
+		name                   string
+		follow, previous, door bool
+		container, out         string
+	}{
+		{name: "the application", container: "api", out: "app 1\napp 2\n"},
+		{name: "the door", door: true, container: "farcast-door", out: "door 1\ndoor 2\n"},
+		{name: "the application, followed", follow: true, container: "api", out: "app 1\napp 2\n"},
+		{name: "the door, followed", follow: true, door: true, container: "farcast-door", out: "door 1\ndoor 2\n"},
+		{name: "the application, after a crash", previous: true, container: "api", out: "app before\n"},
+		{name: "the door, after a crash", previous: true, door: true, container: "farcast-door", out: "door before\n"},
+		{name: "the application, after a crash, followed", follow: true, previous: true, container: "api", out: "app before\n"},
+		{name: "the door, after a crash, followed", follow: true, previous: true, door: true, container: "farcast-door", out: "door before\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := logServer(t, nil, publishedPod("api-1"))
+			c := openReader(t, s, nil)
+			var out safeBuffer
+			var err error
+			if row.follow {
+				// As soon as as much has come as is expected: a line of the
+				// other container among it is then in out.
+				err = followUntil(t, c, &out, "deployment/api", -1, row.previous, row.door, func() bool { return out.Len() >= len(row.out) })
+			} else {
+				err = c.Logs(t.Context(), &out, "apps", "deployment/api", -1, false, row.previous, row.door)
+			}
+			if err != nil || out.String() != row.out {
+				t.Errorf("= %q, %v; want %q", out.String(), err, row.out)
+			}
+			if q := logQueries(t, s); len(q) != 1 || q[0].Get("container") != row.container {
+				t.Errorf("the logs asked for were %v; want %s's alone", q, row.container)
+			}
+		})
+	}
+}
+
+// ADR 0026: the door asked for of a workload none of whose pods carries one
+// is refused before any log is read, the application's included. A container
+// of another name, an init container among them, is no door, and FarCast's own
+// workload with several containers still shows all of them.
+func TestLogsRefuseADoorThatIsNotThere(t *testing.T) {
+	s := logServer(t, nil,
+		podObject("apps", "api-1", map[string]string{"app": "api"}, []string{"init:farcast-door", "api", "door"}, map[string]string{
+			kubetest.LogAnnotationPrefix + "api": "app\n", kubetest.LogAnnotationPrefix + "door": "not farcast's\n",
+		}),
+		podObject("apps", "keys-0", map[string]string{"app": "keys"}, []string{"keys", "side"}, map[string]string{
+			kubetest.LogAnnotationPrefix + "keys": "keys\n", kubetest.LogAnnotationPrefix + "side": "side\n",
+		}),
+	)
+	c := openReader(t, s, nil)
+	var out bytes.Buffer
+	for _, target := range []string{"deployment/api", "statefulset/keys"} {
+		for _, follow := range []bool{false, true} {
+			_, name, _ := strings.Cut(target, "/")
+			err := c.Logs(t.Context(), &out, "apps", target, -1, follow, false, true)
+			if !errors.Is(err, ErrNoDoor) || !strings.HasPrefix(err.Error(), "apps/"+name+" has no app's door") {
+				t.Errorf("%s, followed %v = %v; want it refused, named, as ErrNoDoor", target, follow, err)
+			}
+		}
+	}
+	if q := logQueries(t, s); out.Len() != 0 || len(q) != 0 {
+		t.Errorf("the refusals wrote %q and asked for the logs %v", out.String(), q)
+	}
+
+	if err := c.Logs(t.Context(), &out, "apps", "statefulset/keys", -1, false, false, false); err != nil || out.String() != "keys\nside\n" {
+		t.Errorf("a workload with several containers = %q, %v; want every one of them", out.String(), err)
+	}
+
+	// No pod at all is not a missing door.
+	err := openReader(t, logServer(t, nil), nil).Logs(t.Context(), &out, "apps", "deployment/api", -1, false, false, true)
+	if want := "no pod of apps/api is running yet"; err == nil || err.Error() != want {
+		t.Errorf("with no pod = %v, want %q", err, want)
+	}
+}
+
+// While publishing replaces an application's pod, the ready one has no door
+// and the one that has it is not ready yet. The door asked for is the new
+// one's, and the application's own log is still the pod kubectl would choose.
+func TestLogsFindTheDoorOfAPodThatIsNotReadyYet(t *testing.T) {
+	ready := podObject("apps", "api-old", map[string]string{"app": "api"}, []string{"api"}, map[string]string{
+		kubetest.LogAnnotationPrefix + "api": "old app\n",
+	})
+	ready["spec"].(map[string]any)["nodeName"] = "node-1"
+	ready["status"] = map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	starting := publishedPod("api-new")
+	starting["spec"].(map[string]any)["nodeName"] = "node-1"
+	starting["status"] = map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+	c := openReader(t, logServer(t, nil, ready, starting), nil)
+	for door, want := range map[bool]string{false: "old app\n", true: "door 1\ndoor 2\n"} {
+		var out bytes.Buffer
+		if err := c.Logs(t.Context(), &out, "apps", "deployment/api", -1, false, false, door); err != nil || out.String() != want {
+			t.Errorf("door %v = %q, %v; want %q", door, out.String(), err, want)
+		}
+	}
 }
 
 // failWriter fails every write.
@@ -1731,7 +1902,7 @@ func TestFollowedLogsInterleaveWholeLines(t *testing.T) {
 		}))
 		c := openReader(t, s, nil)
 		var out safeBuffer
-		err := followUntil(t, c, &out, "deployment/api", -1, false, func() bool {
+		err := followUntil(t, c, &out, "deployment/api", -1, false, false, func() bool {
 			o := out.String()
 			if !strings.Contains(o, "a1\n") || !strings.Contains(o, "b1\n") {
 				return false
@@ -1775,7 +1946,7 @@ func TestPreviousNoteGoesToWarningsNotOut(t *testing.T) {
 	s := logServer(t, []kubetest.Option{warn}, pod)
 	var out, warnings safeBuffer
 	c := openReader(t, s, &warnings)
-	if err := c.Logs(t.Context(), &out, "apps", "deployment/api", -1, false, true); err != nil {
+	if err := c.Logs(t.Context(), &out, "apps", "deployment/api", -1, false, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "before the crash\n" {
@@ -1788,7 +1959,7 @@ func TestPreviousNoteGoesToWarningsNotOut(t *testing.T) {
 	// Followed, the same.
 	var fout, fwarn safeBuffer
 	fc := openReader(t, logServer(t, nil, pod), &fwarn)
-	if err := followUntil(t, fc, &fout, "deployment/api", -1, true, func() bool {
+	if err := followUntil(t, fc, &fout, "deployment/api", -1, true, false, func() bool {
 		return fout.String() == "before the crash\n" && fwarn.String() == note
 	}); err != nil {
 		t.Errorf("a followed previous read = %v", err)
@@ -1799,7 +1970,7 @@ func TestPreviousNoteGoesToWarningsNotOut(t *testing.T) {
 
 	// A nil warnings writer drops the note, and the read still succeeds.
 	var nout bytes.Buffer
-	if err := openReader(t, logServer(t, nil, pod), nil).Logs(t.Context(), &nout, "apps", "deployment/api", -1, false, true); err != nil || nout.String() != "before the crash\n" {
+	if err := openReader(t, logServer(t, nil, pod), nil).Logs(t.Context(), &nout, "apps", "deployment/api", -1, false, true, false); err != nil || nout.String() != "before the crash\n" {
 		t.Errorf("with no warnings writer: %q, %v", nout.String(), err)
 	}
 
@@ -1816,7 +1987,7 @@ func TestPreviousNoteGoesToWarningsNotOut(t *testing.T) {
 		s := logServer(t, nil, pod)
 		s.Fail(http.MethodGet, logPath, row.code, row.st)
 		var out, warnings safeBuffer
-		err := openReader(t, s, &warnings).Logs(t.Context(), &out, "apps", "deployment/api", -1, false, row.previous)
+		err := openReader(t, s, &warnings).Logs(t.Context(), &out, "apps", "deployment/api", -1, false, row.previous, false)
 		if err == nil || strings.Contains(warnings.String(), "no previous instance") || out.Len() != 0 {
 			t.Errorf("%s: %v, out %q, warnings %q; want the error and no note", row.name, err, out.String(), warnings.String())
 		}
@@ -1848,7 +2019,7 @@ func TestLogWarningsComeBeforeTheLog(t *testing.T) {
 		})
 		const want = "Warning (cluster): w1\nlog line\n"
 		var both safeBuffer
-		if err := openReader(t, logServer(t, []kubetest.Option{warn}, pod), &both).Logs(t.Context(), &both, "apps", "deployment/api", -1, false, false); err != nil {
+		if err := openReader(t, logServer(t, []kubetest.Option{warn}, pod), &both).Logs(t.Context(), &both, "apps", "deployment/api", -1, false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := both.String(); got != want {
@@ -1857,7 +2028,7 @@ func TestLogWarningsComeBeforeTheLog(t *testing.T) {
 
 		var fboth safeBuffer
 		fc := openReader(t, logServer(t, []kubetest.Option{warn}, pod), &fboth)
-		if err := followUntil(t, fc, &fboth, "deployment/api", -1, false, func() bool {
+		if err := followUntil(t, fc, &fboth, "deployment/api", -1, false, false, func() bool {
 			return strings.Contains(fboth.String(), "log line\n")
 		}); err != nil {
 			t.Fatal(err)
@@ -1877,7 +2048,7 @@ func TestLogWarningsComeBeforeTheLog(t *testing.T) {
 			return nil
 		})
 		var both safeBuffer
-		err := openReader(t, logServer(t, []kubetest.Option{warn}, pod), &both).Logs(t.Context(), &both, "apps", target, -1, false, false)
+		err := openReader(t, logServer(t, []kubetest.Option{warn}, pod), &both).Logs(t.Context(), &both, "apps", target, -1, false, false, false)
 		if err == nil {
 			t.Errorf("%s: Logs read a workload that does not exist", target)
 		}

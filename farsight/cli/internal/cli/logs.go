@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,7 +15,7 @@ import (
 // logReader is the slice of the cluster client following logs needs.
 type logReader interface {
 	lister
-	Logs(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous bool) error
+	Logs(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous, door bool) error
 }
 
 type logsCommand struct {
@@ -22,6 +23,9 @@ type logsCommand struct {
 	lines     int
 	follow    bool
 	previous  bool
+	// door reads the app's door instead of the application (ADR 0026
+	// decision 5): two programs' lines in one stream read as one program's.
+	door bool
 
 	// newCluster opens the cluster as the instance's reader (ADR 0023 M2.4).
 	// Its Warn is stderr, where the cluster's warnings and the --previous
@@ -35,7 +39,7 @@ func (*logsCommand) Synopsis() string { return "Stream an application's logs" }
 func (*logsCommand) Usage() string {
 	return strings.TrimSpace(`
 Usage: farcast logs <instance> <app> [--follow] [--tail <n>] [--previous]
-                    [--namespace <name>]
+                    [--door] [--namespace <name>]
 
 Read an application's logs. The app is found by name across every namespace the
 instance's kernel meters, so the namespace only has to be given when two
@@ -43,6 +47,11 @@ deployments share a name.
 
 --previous reads the container that died rather than the one running now, which
 is the one worth reading after a crash loop.
+
+--door reads the app's door instead of the application: the small FarCast
+container beside an application that is open to the internet, which takes its
+visitors' connections and whose lines are otherwise left out. This farcast has
+no command that opens an application to the internet yet.
 
 Logs are the application's own output. FarCast does not collect, forward or
 store them. The cluster is configured not to send them to the provider's
@@ -60,6 +69,7 @@ func (c *logsCommand) SetFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.follow, "f", false, "keep streaming until interrupted")
 	fs.BoolVar(&c.previous, "previous", false, "read the previous container, after a crash")
 	fs.BoolVar(&c.previous, "p", false, "read the previous container, after a crash")
+	fs.BoolVar(&c.door, "door", false, "read the app's door instead of the application")
 }
 
 func (c *logsCommand) ensureDefaults() {
@@ -106,7 +116,11 @@ func (c *logsCommand) Run(ctx context.Context, env *Env, args []string) error {
 	// Logs go to stdout unformatted, whatever --output says: they are the
 	// application's bytes, and wrapping them in this CLI's envelope would make
 	// them something else.
-	return readerRefused(cl.Logs(ctx, env.Out, namespace, strings.ToLower(kind)+"/"+app, c.lines, c.follow, c.previous), meta)
+	err = cl.Logs(ctx, env.Out, namespace, strings.ToLower(kind)+"/"+app, c.lines, c.follow, c.previous, c.door)
+	if errors.Is(err, cluster.ErrNoDoor) {
+		return fmt.Errorf("%w; run the same command without --door to read the application's own logs", err)
+	}
+	return readerRefused(err, meta)
 }
 
 // findApp locates a workload by name across the namespaces an instance meters,

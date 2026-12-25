@@ -415,6 +415,9 @@ type RunApp struct {
 	Context       string `json:"context"`
 	// External comes in manifest order.
 	External []RunHost `json:"external"`
+	// Public is the addresses that lead to it from the internet, sorted; none
+	// for an application that is not public (ADR 0026 decision 3).
+	Public []string `json:"public"`
 }
 
 // RunHost is one external host an application declares, with its reason.

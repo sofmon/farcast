@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
@@ -50,12 +51,18 @@ const (
 // constants those call sites use, so the two cannot drift apart
 // (TestReaderRoleNamesTheConfigMapsReadsUse). technocore-confirmed is not
 // among them: only 'kernel confirm' writes it, and nothing reads it.
+//
+// The last one has no reader yet. It is the status record of the certificate
+// renewer, which comes with ADR 0026's P3. The right to it is here already so
+// that an operator runs 'reader grant' once more for that ADR and not twice.
 var readerConfigMaps = []string{
 	kernel.DefaultNamespacesName,  // world.go
 	kernel.DefaultCheckpointName,  // costs.go, world.go
 	kernel.DefaultProfilesName,    // usage.go
 	fldeploy.PolicyConfigMap,      // runpolicy.go
 	dsdeploy.PinConfigMapName(""), // storagepin.go
+	routes.ConfigMapName,          // runpublic.go
+	routes.CertificatesConfigMap,  // nothing before ADR 0026's P3
 }
 
 // readerServiceAccounts are the ServiceAccounts the reader may get in

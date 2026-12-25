@@ -263,6 +263,13 @@ question in a terminal; never with --yes. A bucket honoured a grant to the
 uid on the M2 walk (2026-11-24). One project per instance is still the full
 separation: every cluster in a project can present any uid.
 
+It also reads the instance's route record, which says what everybody on the
+internet can reach (ADR 0026). While the record holds a form that visitors
+may send, open or closed, the deploy is refused: what they send is stored,
+and no keyholder that this farcast deploys limits how much. A record that
+this farcast cannot read whole refuses the deploy too. This farcast has no
+command that opens anything to the internet yet.
+
 --plan prints what the deploy would do, and changes nothing: its cost, the
 image and where it comes from, the registry calls and the bucket it would
 create, what it mints, the keyholder's ServiceAccount, the bucket grant and
@@ -602,6 +609,13 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		}
 		if err := checkPlannedPin(ctx, ps, p.pin); err != nil {
 			return inAskWords(mode, err)
+		}
+		// The route record is read again with the pin: a form published since
+		// the plan refuses the keyholder as one before it does.
+		if form, err := refuseForForm(ctx, ps, name); err != nil {
+			return fmt.Errorf("%w; nothing was deployed", err)
+		} else if form != nil {
+			return form
 		}
 		planned = true
 	}
@@ -1180,7 +1194,8 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 }
 
 // plan is storage deploy's plan (design §9.4, A23-43, A33-25). It reads the
-// key pin, then farcast-system's uid, which it binds as its target, through
+// key pin, the route record, whose form blocks it (refuseForForm, ADR 0026
+// decision 15), then farcast-system's uid, which it binds as its target, through
 // rd — the reader under --plan, --confirm and in a terminal, its errors the
 // reader's (planRead), and under --yes and on the summary path after its
 // yes the writer's pin store and the writer (ADR 0024 M3b.8) — and the
@@ -1225,12 +1240,20 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	if err != nil {
 		return p, plan.Bound{}, planRead(as, fmt.Errorf("%w; nothing was deployed", err), meta)
 	}
+	form, err := refuseForForm(ctx, rd, name)
+	if err != nil {
+		return p, plan.Bound{}, planRead(as, fmt.Errorf("%w; nothing was deployed", err), meta)
+	}
 	uid, err := rd.NamespaceUID(ctx, dsdeploy.DefaultNamespace)
 	if err != nil {
 		return p, plan.Bound{}, planRead(as, fmt.Errorf("read the uid of the instance's %s namespace: %w", dsdeploy.DefaultNamespace, err), meta)
 	}
 	b := newBound("storage deploy", meta, "reader", uid)
 	b.Options = sortedOptions(append(c.deployer.imageOptions(), plan.Option{Flag: "grant-bucket", Value: strconv.FormatBool(c.grantBucket)}))
+	if form != nil {
+		b.Blocked = []plan.Block{blockOf(form)}
+		return p, b, nil
+	}
 
 	// The keyring the pin is decided from: the one the mint makes, with no
 	// scopes, when the record names no bucket and this machine holds none;

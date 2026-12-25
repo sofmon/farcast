@@ -1,0 +1,102 @@
+# Concourse
+
+> The public side of an instance: how a stranger on the internet reaches an application that the operator chose to open, and nothing else.
+
+FarCast has two ways in. **FatLine is the private one:** it lets in only holders of this instance's own certificates. **Concourse is the public one:** visitors have no certificate, so it takes everybody, and it leads only to the applications the operator has published. The two share no listener, no key and no process, so an attack on the public side does not touch the operator's way in.
+
+This is the specification. The reasons, the prices and the risks are in [ADR 0026](../docs/adr/0026-publishing-an-application.md), accepted in part on 2026-12-24. Where this text and the ADR differ, the ADR is right until a phase lands and says otherwise.
+
+> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and one more, are written and have not been run. **There is no visitors' entrance, no app's door, no certificate renewer and no `farcast publish`:** no image of Concourse exists, no command writes the route record, and nothing listens. All of that is P3. Everything below that is not in that list is a plan.
+
+---
+
+## What Concourse is, and is not
+
+**It is** a strict and small way in. It reads the hostname a visitor asks for, finds the application the operator opened under that name, and carries the visitor's encrypted connection into that application's own Pod, where it is opened.
+
+**It is not:**
+
+- **something an application can ask for.** The manifest has no key for it and never will. Only the operator publishes, from their own machine, with a question that says what it means. See [the manifest's *Reserved* section](../manifest/README.md);
+- **a way out.** Everything an application starts itself still goes through [FatLine](../fatline/README.md), deny-by-default;
+- **a load balancer or a content network.** One entrance, one copy of the application, one speed limit;
+- **a login, an upload or a live connection.** Version 1 opens *pages*, and later one short form. What does not work is in [What a website must do](../manifest/docs/website.md).
+
+## Its parts
+
+| Part | Image | Runs as | Built |
+|---|---|---|---|
+| visitors' entrance | `concourse-entrance` | a Deployment in `farcast-system` | P3 |
+| separate meter | the entrance's, started another way | a second container, `meter`, in the entrance's Pod | P3, asked by TechnoCore from P2 |
+| app's door | `concourse-door` | a container, `farcast-door`, in the published application's own Pod | its place in the Pod: P1; the program: P3 |
+| certificate renewer | `concourse-renewer` | a Deployment in `farcast-system` | P3 |
+| hall | `concourse-hall` | a Deployment in `farcast-system`, only for hostnames shared by several applications | P6 |
+
+In everything the operator reads, the parts have their full names: *the visitors' entrance* and *the app's door*, never *the entrance* or *the door* alone. The word *gate* is not used, because on FarSight's map the IN and OUT gates are FatLine's.
+
+## The way a visitor takes
+
+1. The visitor's browser asks for `https://site.example`. Google's load balancer forwards the bytes. It has no certificate and opens nothing.
+2. **The visitors' entrance** reads the TLS greeting only: the hostname, at most 16 KiB, within 5 seconds. An unknown or missing name is refused before any application is reached. It holds no key of any site and cannot open the connection.
+3. It copies the encrypted bytes to **the app's door**, a small FarCast container in the application's own Pod, on port 10443. TLS ends there and nowhere before. The site's certificate and key are mounted in the app's door alone, and the application cannot read them.
+4. The app's door applies the rules for *pages*, builds a new request and passes it to the application on port 8080, inside the Pod.
+
+So the page is encrypted on Google's network all the way into the Pod. It is readable in the Pod, on a machine that Google runs, and it is public anyway.
+
+## The route record
+
+What is open is written in one small document in the instance, the ConfigMap `farcast-system/farcast-routes`. The package [`routes`](routes/) is the only code that reads or writes its format.
+
+- **Its key is protocol, port and hostname.** Its value is a list of paths, each with a namespace, an application, that application's *origin*, the public key of its door and a kind.
+- **Version 1 opens `https`, port 443, the path `/` and the kind `pages`, and nothing else.** The record already has a place for the rest. A value it does not open yet is refused as *later*, never ignored.
+- **It is strict.** An unknown version, an unknown or a missing field, a field written twice or a hostname that appears twice is refused. A command that cannot read the record refuses to go on. It never acts as if nothing were public.
+- **Only `farcast` will write it,** from P3, at the version it read, so a change that another machine made since then is not overwritten. The very first record is the exception: two machines that both find none can overwrite each other. TechnoCore may read it and never writes it.
+- **Every write raises its revision,** a plain number. The parts of Concourse will answer with the revision they work with, so `farcast publish` can wait until a change has reached them.
+- **It stays after the last site is closed,** and says since which day the instance has had something public, because the bill for a flood comes later.
+- Hostnames stay in this record. They are in no label, no argument and no object name, because the provider can keep those in its log for 400 days.
+
+### The origin
+
+A route belongs to a repository, not only to a name. `farcast run` puts a label, `farcast.sofmon.com/origin`, on every application's Pod: a digest over the instance, the namespace, the repository and the path of the manifest. `publish add` will record the origin of the application it opens, and the cluster will let the visitors' entrance reach only Pods with that name **and** that origin.
+
+So other code deployed under the same name, from any machine and with any flag, gets no visitors, no door and no certificate. `run` refuses it first and says why. Moving the manifest file inside its repository changes the origin too. The version that is online stays online, and `run` refuses the next one until the operator closes the address and publishes the application again.
+
+The digest is not a secret. Whoever guesses the repository can check the guess.
+
+## What `farcast run` does with it
+
+- `run` never publishes.
+- It keeps the app's door in an application that is already published from the same repository and manifest, counts what that container costs, and shows *public at https://site.example*.
+- It refuses another repository in a namespace that holds a published application, also under `--replace-repository`.
+- It reads the record again after its builds. If what is public has changed since, it stops before it deploys anything.
+- New commits of the same repository go live at the operator's next `run`. **So whoever can push there can change what the public sees.** `run --yes` does this without a question.
+
+## What it costs, and what stops it
+
+Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. That is P2 and P3; today nothing of it runs. The figures are in ADR 0026, *Costs*.
+
+**What no budget limits is data that strangers send to the address.** Only giving the address back ends that.
+
+## What the provider sees
+
+- **Of a published site:** the address of everyone who visits it, when, and how much they load. That is new. On the private side Google sees the operator's connection only.
+- **The hostname,** in the greeting of every visit, in public DNS and in the public certificate logs.
+- **Not the pages on the way.** They are encrypted until they are inside the Pod. If Google looked inside its own machines, it could read them there, and the certificate's key too.
+
+## Development
+
+```bash
+go test -race ./concourse/...
+```
+
+`routes` is Go's standard library and imports nothing else of FarCast, so every part can read the record: the CLI, the kernel and later Concourse's own programs.
+
+| Phase | What it brings | State |
+|---|---|---|
+| **P1** | the record, the origin, the shape of the Pod | built offline, 2026-12-24 to 2026-12-25 |
+| **P2** | the kernel's half: budget, lease, the price of traffic | not built |
+| **P3** | entrance, door, renewer, `farcast publish` | not built. It waits for P1's five tests against a real API server |
+| **P4** | the first walk with a test website, billable | not walked |
+| **P5** | a real site opens | |
+| **P6** | several applications under one hostname, through the hall | decided, later |
+
+The rest, with the tests each phase must pass, is in [ADR 0026](../docs/adr/0026-publishing-an-application.md).

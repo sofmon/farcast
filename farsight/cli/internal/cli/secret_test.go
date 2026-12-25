@@ -115,6 +115,7 @@ func TestSecretKeyMatchesWhatPlanckHandsTheApplication(t *testing.T) {
 		},
 		Images:            map[string]string{app: "reg/api@sha256:" + strings.Repeat("a", 64)},
 		Credentials:       map[string]string{app: "cred"},
+		Origin:            notPublic(t, "p", ns).origin,
 		StorageServerName: "p.datasphered.farcast",
 		StorageCAPEM:      []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
 		Storage: map[string]translate.AppStorage{app: {

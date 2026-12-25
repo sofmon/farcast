@@ -1172,8 +1172,8 @@ func confirmLineOnTheCommands(t *testing.T) {
 				}
 			case row.String() == "storage deploy/a first deploy":
 				// Its storage mint, which the router leaves at its refusing
-				// default, comes after the writer's pin read and before any
-				// write.
+				// default, comes after the writer's reads of the pin and of the
+				// route record (ADR 0026 decision 15) and before any write.
 				if code != 1 || !strings.Contains(errb, "create storage for") {
 					t.Errorf("the confirm line: exit %d, %q; want it past the comparison, its storage mint refused", code, errb)
 				}
@@ -1212,7 +1212,7 @@ func confirmLineOnTheCommands(t *testing.T) {
 						sent = append(sent, r.Method+" "+r.Path)
 					}
 				}
-				if want := []string{"GET /api/v1/namespaces", "GET " + pinPath}; firstWriter < 0 || !slices.Equal(sent, want) {
+				if want := []string{"GET /api/v1/namespaces", "GET " + pinPath, "GET " + routesPath}; firstWriter < 0 || !slices.Equal(sent, want) {
 					t.Errorf("%s sent as the writer %q; want %q", row, sent, want)
 				}
 			case !row.readsCluster || row.name == "build" || row.name == "kernel deploy" || row.name == "storage deploy":
@@ -1231,8 +1231,9 @@ func confirmLineOnTheCommands(t *testing.T) {
 				case "storage deploy":
 					// Since ADR 0023 M2.8 its first apply is the keyholder's
 					// account, the plan's first applied document, before the
-					// pin (design §33, A33-26).
-					want = []string{"GET /api/v1/namespaces", "GET " + pinPath}
+					// pin (design §33, A33-26). The route record is read
+					// again beside the pin (ADR 0026 decision 15).
+					want = []string{"GET /api/v1/namespaces", "GET " + pinPath, "GET " + routesPath}
 					all := s.Requests()
 					if first := factPath(t, applyWrites(planned)[0]); all[len(all)-1].Path != first {
 						t.Errorf("%s's first apply was of %s; want the plan's first document, %s", row, all[len(all)-1].Path, first)

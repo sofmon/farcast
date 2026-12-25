@@ -105,6 +105,10 @@ farcast/
 │       ├── router/
 │       └── crypto/
 │
+├── concourse/                      ← The public side: how visitors reach what the operator publishes
+│   ├── README.md
+│   └── routes/                     ← The record of what is open
+│
 ├── datasphere/                     ← Storage abstraction & encryption-at-rest
 │   ├── README.md
 │   ├── docs/
@@ -188,6 +192,7 @@ farcast/
 | **TechnoCore** | Go | Kernel — orchestration, instance lifecycle, adaptive resource management, cost enforcement |
 | **Planck** | Go | Compute abstraction — cloud-agnostic layer over managed Kubernetes (EKS, GKE, AKS) |
 | **FatLine** | Go | Networking layer — routing, proxy, encryption, application traffic in/out |
+| **Concourse** | Go | The public side — how visitors will reach an application the operator publishes; specified, only its first phase is built, and nothing can be published yet |
 | **DataSphere** | Go | Storage abstraction layer — cloud-agnostic proxy with encryption-at-rest |
 | **AllThing** | Go | Private AI — open models on GPUs the instance rents only while there is work; public models only by permission |
 | **Shrike** | Go | Security monitor — validates traffic against manifest declarations and raises attributed alerts; blocking is FatLine's, inline and fail-closed |
@@ -261,10 +266,10 @@ Full manifest specification → [`manifest/README.md`](manifest/README.md)
 A FarCast instance is the fundamental unit — analogous to a running OS on a physical machine. Instances are installed from base images, live in cloud infrastructure, and are terminated when no longer needed.
 
 ### Sovereignty
-Every instance is private by default. All connections — inbound and outbound — are denied unless explicitly declared. Each application must list the external services it needs in its `./farcast` manifest, including a human-readable reason. The operator reviews these declarations before running the app. FatLine enforces the boundary, allowing only declared endpoints — inline and fail-closed, so a refusal never depends on anything else being up. Shrike watches the decision stream and raises alerts naming the application that caused each violation; it never sits in the data path and fails open, so it can tell the operator what happened but cannot itself stop it. The cloud provider cannot access the contents of an instance.
+Every instance is private by default. All connections, inbound and outbound, are denied. Outbound ones are allowed only where the manifest declares them. Inbound ones cannot be declared, and nothing opens an application to the internet yet ([ADR 0026](docs/adr/0026-publishing-an-application.md) says how the operator will). Each application must list the external services it needs in its `./farcast` manifest, including a human-readable reason. The operator reviews these declarations before running the app. FatLine enforces the boundary, allowing only declared endpoints — inline and fail-closed, so a refusal never depends on anything else being up. Shrike watches the decision stream and raises alerts naming the application that caused each violation; it never sits in the data path and fails open, so it can tell the operator what happened but cannot itself stop it. The cloud provider carries and stores encrypted data; what it still sees is written in [DataSphere's README](datasphere/README.md#what-the-cloud-still-sees).
 
 ### Cost Control
-Cloud costs are unpredictable by nature. FarCast treats cost control as a mandatory safeguard, not an optional dashboard. When installing an instance, the operator **must** set a cost limit — there is no default, no "unlimited", no way to skip it. TechnoCore continuously monitors cloud spending across compute (Planck), storage (DataSphere), networking (FatLine), and AI (AllThing). It breaks costs down per application, warns the operator as spending approaches the threshold, and takes protective action when the limit is reached — stopping the highest-cost applications first, then the rest of them, but never FatLine or the keyholder; with every application stopped and spending still over, TechnoCore stays up, reports the instance floor, names the levers that remain (drop the load-balancer carrier, or release the instance) and takes neither.
+Cloud costs are unpredictable by nature. FarCast treats cost control as a mandatory safeguard, not an optional dashboard. When installing an instance, the operator **must** set a cost limit — there is no default, no "unlimited", no way to skip it. TechnoCore continuously meters what the instance reserves: its applications, its own components, and the tunnel's load balancer. It does not meter the traffic itself yet, nor what storage holds. Those appear in the bill, which the operator enters with `farcast kernel confirm`. It breaks costs down per application, warns the operator as spending approaches the threshold, and takes protective action when the limit is reached — stopping the highest-cost applications first, then the rest of them, but never FatLine or the keyholder; with every application stopped and spending still over, TechnoCore stays up, reports the instance floor, names the levers that remain (drop the load-balancer carrier, or release the instance) and takes neither.
 
 ### Git-Native Execution
 Repositories are first-class executables. `farcast run <instance> github.com/user/repo` fetches the repository, reads its minimal manifest, and Planck translates it into a namespace containing one or more workloads on the underlying managed Kubernetes. TechnoCore monitors the applications and adapts resources automatically — no build pipeline, no deployment tooling, no capacity planning required.
@@ -382,6 +387,7 @@ Each module folder contains its own `README.md` with:
 | TechnoCore | [`technocore/README.md`](technocore/README.md) |
 | Planck | [`planck/README.md`](planck/README.md) |
 | FatLine | [`fatline/README.md`](fatline/README.md) |
+| Concourse | [`concourse/README.md`](concourse/README.md) |
 | DataSphere | [`datasphere/README.md`](datasphere/README.md) |
 | Shrike | [`shrike/README.md`](shrike/README.md) |
 | AllThing | [`allthing/README.md`](allthing/README.md) |
@@ -413,6 +419,7 @@ Each module folder contains its own `README.md` with:
 | TechnoCore | 🟡 In progress | 🟡 Kernel, two-signal cost ledger, protective shutdown, per-application usage profiles, and right-sizing of application reservations (off by default) |
 | Planck | 🟡 In progress | 🟡 GKE Autopilot provider, instance image registry, manifest→workload translator (each application gets its own storage identity and key space), in-instance build and manifest read |
 | FatLine | 🟡 In progress | 🟡 Core proxy: mTLS tunnel, deny-by-default egress, per-application egress policy |
+| Concourse | 🟡 In progress | 🟡 The route record, and the shape of a published application's Pod ([ADR 0026](docs/adr/0026-publishing-an-application.md) P1, offline). No entrance, no door, no `farcast publish` |
 | DataSphere | 🟡 In progress | 🟡 Encrypting store, blob formats v1+v2, keyring, GCS adapter, in-cluster keyholder with a mutually-authenticated data path, one key space per application, operator-only secrets subtree |
 | Shrike | 🟡 In progress | 🟡 Policy engine, with violations *and* allowed traffic attributed to the application that caused them; deployed as a sidecar beside FatLine |
 | AllThing | 🟡 In progress | 🟡 The contract: the wire format, its fixtures, and the reading of a request. No gateway, no model |

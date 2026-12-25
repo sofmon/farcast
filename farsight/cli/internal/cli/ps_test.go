@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +16,9 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/planck/translate"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 type fakeReader struct {
@@ -46,9 +51,9 @@ func (f *fakeReader) ConfigMapValue(_ context.Context, ns, name, key string) (st
 	return v, true, nil
 }
 
-func (f *fakeReader) Logs(_ context.Context, out io.Writer, ns, target string, lines int, follow, previous bool) error {
+func (f *fakeReader) Logs(_ context.Context, out io.Writer, ns, target string, lines int, follow, previous, door bool) error {
 	f.logged = ns + " " + target
-	f.logArgs = []any{lines, follow, previous}
+	f.logArgs = []any{lines, follow, previous, door}
 	_, err := io.WriteString(out, f.logsBody)
 	return err
 }
@@ -58,12 +63,29 @@ func appDeployment(ns, name string, desired, ready int, tier string) cluster.Wor
 }
 
 func workloadOf(kind, ns, name string, desired, ready int, tier string) cluster.Workload {
-	return cluster.Workload{
+	w := cluster.Workload{
 		Kind: kind, Namespace: ns, Name: name, Desired: desired, Ready: ready,
-		Images:    []string{"reg.example/app/" + name + "@sha256:" + strings.Repeat("a", 64)},
 		Labels:    map[string]string{"farcast.sofmon.com/tier": tier},
 		CreatedAt: time.Now().Add(-3 * time.Hour),
 	}
+	return withContainers(w, requesting(name, translate.RequestCPUMilli, translate.RequestMemMiB))
+}
+
+// requesting is a container of a listed workload, with what it requests.
+func requesting(name string, cpuMilli, memMiB int64) cluster.WorkloadContainer {
+	return cluster.WorkloadContainer{
+		Name: name, Image: "reg.example/app/" + name + "@sha256:" + strings.Repeat("a", 64),
+		Requests: cluster.Requests{CPUMilli: cpuMilli, MemMiB: memMiB},
+	}
+}
+
+// withContainers is w running these containers and no others.
+func withContainers(w cluster.Workload, containers ...cluster.WorkloadContainer) cluster.Workload {
+	w.Containers, w.Images = containers, nil
+	for _, ct := range containers {
+		w.Images = append(w.Images, ct.Image)
+	}
+	return w
 }
 
 func meteringInstance(t *testing.T, dir config.Dir, name string, namespaces ...string) *config.InstanceMetadata {
@@ -255,5 +277,166 @@ func TestPsHumanQuotesTheClustersText(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "Could not read other: forbidden\n") || strings.Contains(b.String(), `"`) {
 		t.Errorf("printable text was quoted:\n%s", b.String())
+	}
+}
+
+// psOf runs ps over the workloads of "my-platform" and of farcast-system, and
+// returns the JSON result it printed, the same raw, and its human listing.
+func psOf(t *testing.T, all bool, apps, system []cluster.Workload) (psResult, string, string) {
+	t.Helper()
+	dir := config.Dir(t.TempDir())
+	meteringInstance(t, dir, "p43", "my-platform")
+	f := &fakeReader{deployments: map[string][]cluster.Workload{"my-platform": apps, tcdeploy.DefaultNamespace: system}}
+	shown := map[output.Mode]string{}
+	for _, mode := range []output.Mode{output.ModeJSON, output.ModeHuman} {
+		env, out := testEnv(dir, mode)
+		c := &psCommand{all: all}
+		c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+		if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
+			t.Fatal(err)
+		}
+		shown[mode] = out.String()
+	}
+	var res psResult
+	if err := json.Unmarshal([]byte(shown[output.ModeJSON]), &res); err != nil {
+		t.Fatalf("%v:\n%s", err, shown[output.ModeJSON])
+	}
+	return res, shown[output.ModeJSON], shown[output.ModeHuman]
+}
+
+// sameUSD compares two amounts that were added up in different orders.
+func sameUSD(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+// ADR 0026's cost table: a published application costs what its two
+// containers request together, so its door adds $1.04 a month and not the
+// $3.70 of one more application, nor the price of a Pod of its own.
+func TestPsPricesAPodAsTheSumOfItsContainers(t *testing.T) {
+	plain := appDeployment("my-platform", "blog", 1, 1, "app")
+	published := withContainers(appDeployment("my-platform", "site", 2, 2, "app"),
+		requesting("site", 100, 128), requesting(translate.DoorContainer, translate.DoorRequestCPUMilli, translate.DoorRequestMemMiB))
+
+	alone, _, _ := psOf(t, false, []cluster.Workload{plain}, nil)
+	if want := pricing.WorkloadMonthlyUSD(1, 100, 128); !sameUSD(alone.MonthlyUSD, want) {
+		t.Errorf("one application = $%.4f a month, want $%.4f", alone.MonthlyUSD, want)
+	}
+	both, raw, human := psOf(t, false, []cluster.Workload{plain, published}, nil)
+	if want := pricing.WorkloadMonthlyUSD(1, 100, 128) + pricing.WorkloadMonthlyUSD(2, 125, 192); !sameUSD(both.MonthlyUSD, want) {
+		t.Errorf("with a published one of two copies = $%.4f a month, want $%.4f", both.MonthlyUSD, want)
+	}
+	door := (both.MonthlyUSD-alone.MonthlyUSD)/2 - alone.MonthlyUSD
+	if math.Abs(door-1.04) > 0.005 {
+		t.Errorf("the app's door adds $%.4f a month to a copy, want ADR 0026's $1.04", door)
+	}
+	// A whole figure says nothing of being partial.
+	if strings.Contains(raw, "partial") || strings.Contains(raw, "unreadable") || strings.Contains(human, "partial") {
+		t.Errorf("a whole figure is called partial:\n%s\n%s", raw, human)
+	}
+}
+
+// Under --all FarCast's own workloads are priced at what each of them
+// requests. Until ADR 0026 every one was priced as a standard application.
+// Without --all neither their rows nor their cost are there.
+func TestPsPricesTheInstanceMachineryAtItsOwnRequests(t *testing.T) {
+	apps := []cluster.Workload{appDeployment("my-platform", "api", 1, 1, "app")}
+	system := []cluster.Workload{
+		withContainers(appDeployment(tcdeploy.DefaultNamespace, "fatline", 2, 2, "system"), requesting("fatline", 250, 256)),
+		withContainers(workloadOf("StatefulSet", tcdeploy.DefaultNamespace, "datasphered", 2, 2, "system"), requesting("datasphered", 50, 64)),
+	}
+	app := pricing.WorkloadMonthlyUSD(1, translate.RequestCPUMilli, translate.RequestMemMiB)
+	all, _, _ := psOf(t, true, apps, system)
+	if want := app + pricing.WorkloadMonthlyUSD(2, 250, 256) + pricing.WorkloadMonthlyUSD(2, 50, 64); !sameUSD(all.MonthlyUSD, want) {
+		t.Errorf("--all = $%.4f a month, want $%.4f", all.MonthlyUSD, want)
+	}
+	if some, _, _ := psOf(t, false, apps, system); !sameUSD(some.MonthlyUSD, app) {
+		t.Errorf("without --all = $%.4f a month, want the application's $%.4f alone", some.MonthlyUSD, app)
+	}
+}
+
+// A stopped application costs nothing, so a request of it that cannot be read
+// makes nothing partial.
+func TestPsPricesAStoppedApplicationAtNothing(t *testing.T) {
+	bad := requesting("api", 0, 128)
+	bad.Unreadable = true
+	res, _, human := psOf(t, false, []cluster.Workload{
+		appDeployment("my-platform", "web", 0, 0, "app"),
+		withContainers(appDeployment("my-platform", "api", 0, 0, "app"), bad),
+	}, nil)
+	if res.MonthlyUSD != 0 || res.MonthlyPartial || len(res.UnreadableRequests) != 0 {
+		t.Errorf("two stopped applications = $%.4f a month, partial %v, unreadable requests %q; want nothing, and whole",
+			res.MonthlyUSD, res.MonthlyPartial, res.UnreadableRequests)
+	}
+	if strings.Contains(human, "partial") {
+		t.Errorf("the listing of stopped applications calls its figure partial:\n%s", human)
+	}
+}
+
+// ADR 0026's P1: a figure that leaves something out says so, in JSON and to a
+// person, and names the workload. A request that is not there at all is as
+// unknown as one that does not parse: every workload FarCast writes carries
+// both, so a 0 is never a container that costs nothing. What could be read is
+// counted all the same.
+func TestPsSaysWhenItsMonthlyFigureIsPartial(t *testing.T) {
+	garbled := requesting(translate.DoorContainer, 0, 64)
+	garbled.Unreadable = true
+	for _, row := range []struct {
+		name       string
+		containers []cluster.WorkloadContainer
+		read       [2]int // what could be read, in all
+	}{
+		{"a request that does not parse", []cluster.WorkloadContainer{requesting("site", 400, 512), garbled}, [2]int{400, 576}},
+		{"no cpu request", []cluster.WorkloadContainer{requesting("site", 0, 512)}, [2]int{0, 512}},
+		{"no memory request", []cluster.WorkloadContainer{requesting("site", 400, 0)}, [2]int{400, 0}},
+		{"no containers in the answer", nil, [2]int{0, 0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			res, _, human := psOf(t, false, []cluster.Workload{
+				appDeployment("my-platform", "api", 1, 1, "app"),
+				withContainers(appDeployment("my-platform", "site", 1, 1, "app"), row.containers...),
+			}, nil)
+			if !res.MonthlyPartial || !slices.Equal(res.UnreadableRequests, []string{"my-platform/site"}) {
+				t.Errorf("partial %v, unreadable requests %q; want it partial for my-platform/site alone", res.MonthlyPartial, res.UnreadableRequests)
+			}
+			if want := pricing.WorkloadMonthlyUSD(1, 100, 128) + pricing.WorkloadMonthlyUSD(1, row.read[0], row.read[1]); !sameUSD(res.MonthlyUSD, want) {
+				t.Errorf("= $%.4f a month, want what could be read, $%.4f", res.MonthlyUSD, want)
+			}
+			for _, want := range []string{"Could not read all CPU and memory requests of my-platform/site.", "is partial: the real cost may be higher"} {
+				if !strings.Contains(human, want) {
+					t.Errorf("the listing lacks %q:\n%s", want, human)
+				}
+			}
+		})
+	}
+
+	// The name is the cluster's word, so a terminal gets it quoted.
+	var b strings.Builder
+	if err := (psResult{Instance: "p43", UnreadableRequests: []string{"shop/\x1b[2Japi"}}).Human(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "\x1b") || !strings.Contains(b.String(), `\x1b[2Japi`) {
+		t.Errorf("a workload's name reached the terminal raw: %q", b.String())
+	}
+}
+
+// A namespace that could not be read is missing from the figure too, so the
+// figure is marked partial with the listing.
+func TestPsMarksTheFigureWhenANamespaceIsMissing(t *testing.T) {
+	dir := config.Dir(t.TempDir())
+	meteringInstance(t, dir, "p43", "my-platform", "other")
+	env, out := testEnv(dir, output.ModeJSON)
+	f := &fakeReader{
+		deployments: map[string][]cluster.Workload{"my-platform": {appDeployment("my-platform", "api", 1, 1, "app")}},
+		errs:        map[string]error{"other": errors.New("forbidden")},
+	}
+	c := &psCommand{}
+	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
+		t.Fatal(err)
+	}
+	var res psResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.MonthlyPartial || len(res.UnreadableRequests) != 0 || len(res.Unreadable) != 1 {
+		t.Errorf("= %+v; want the figure partial for the namespace that was not read", res)
 	}
 }

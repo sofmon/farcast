@@ -92,7 +92,8 @@ func TestRemoteTextIsQuotedInHumanReports(t *testing.T) {
 	})
 	t.Run("run: the deployed applications", func(t *testing.T) {
 		onlyPrintable(t, "run", render(runResult{Instance: "p", Deployment: "demo", Namespace: "demo", Metered: true,
-			Apps: []runApp{{Name: hostileText, Image: "img", External: []parser.External{{Host: hostileText, Reason: hostileText}}}}}))
+			Apps: []runApp{{Name: hostileText, Image: "img", External: []parser.External{{Host: hostileText, Reason: hostileText}},
+				Public: []string{hostileText}}}, Notices: []string{hostileText}}))
 	})
 	t.Run("keeper: what each replica got", func(t *testing.T) {
 		var b bytes.Buffer

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
@@ -129,6 +130,10 @@ type fakePinStore struct {
 	version int
 	// failRead and failWrite make the next calls fail as infrastructure does.
 	failRead, failWrite error
+	// routes is the data of the route record's ConfigMap beside the pin, none
+	// when nil, and failRoutes makes its reads fail (ADR 0026 decision 15).
+	routes     map[string]string
+	failRoutes error
 	// uid and uidErr answer NamespaceUID: farcast-system's uid, "" for none.
 	uid    string
 	uidErr error
@@ -150,9 +155,12 @@ type fakePinStore struct {
 	log *[]string
 }
 
-func (f *fakePinStore) ConfigMapData(context.Context, string, string) (map[string]string, string, bool, error) {
+func (f *fakePinStore) ConfigMapData(_ context.Context, _, name string) (map[string]string, string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if name == routes.ConfigMapName {
+		return f.routes, "1", f.routes != nil, f.failRoutes
+	}
 	if f.failRead != nil {
 		return nil, "", false, f.failRead
 	}

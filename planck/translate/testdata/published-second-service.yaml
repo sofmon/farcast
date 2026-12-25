@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: farcast-door-web
+  namespace: my-platform
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: my-platform
+spec:
+  type: ClusterIP
+  # No address of its own: DNS names each Pod, and the visitors' entrance keeps
+  # a line to each.
+  clusterIP: None
+  # Pods that are not ready are listed too. That is when this Service is used:
+  # the application has crashed, and the app's door beside it still answers.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: web
+  ports:
+    - name: farcast-door
+      port: 10443
+      targetPort: farcast-door

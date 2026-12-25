@@ -16,7 +16,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/lexer"
+	yamlparser "github.com/goccy/go-yaml/parser"
+	"github.com/goccy/go-yaml/token"
 )
+
+// reservedAppPrefix begins the names FarCast gives its own containers and
+// objects beside an application, such as the app's door in a published
+// application's Pod, so no application may have such a name (ADR 0026
+// decisions 5 and 11). A deployment may: its name is only a namespace's.
+const reservedAppPrefix = "farcast-"
 
 // Manifest is a parsed and validated ./farcast manifest.
 type Manifest struct {
@@ -106,32 +116,25 @@ func Parse(data []byte) (*Manifest, error) {
 	// Empty document (rule 2): catch before handing to the YAML library so
 	// the error message is precise and not a cryptic "EOF".
 	if isBlank(data) {
-		return nil, errors.Join(
-			ErrInvalidManifest,
-			&FieldError{Message: "manifest is empty"},
-		)
+		return nil, invalid(&FieldError{Message: "manifest is empty"})
 	}
 
-	var raw rawManifest
-	// Strict() rejects unknown keys at every level in a single pass —
-	// covers rules 3 (top-level), 16 (per-app), and 26 (per-external).
-	if err := yaml.UnmarshalWithOptions(data, &raw, yaml.Strict()); err != nil {
-		// Wrap the YAML library error. goccy already includes line/col
-		// and a source snippet in its Error() output.
-		return nil, errors.Join(
-			ErrInvalidManifest,
-			&FieldError{Message: "yaml: " + err.Error()},
-		)
-	}
-
-	m, errs := validate(&raw)
+	raw, second, errs := read(data)
 	if len(errs) > 0 {
-		joined := make([]error, 0, len(errs)+1)
-		joined = append(joined, ErrInvalidManifest)
-		joined = append(joined, errs...)
-		return nil, errors.Join(joined...)
+		// The library gave no manifest, or one with holes in it: validate
+		// would call fields missing that are there.
+		return nil, invalid(append(second, errs...)...)
+	}
+	m, errs := validate(raw)
+	if errs = append(second, errs...); len(errs) > 0 {
+		return nil, invalid(errs...)
 	}
 	return m, nil
+}
+
+// invalid is the one shape of every refusal.
+func invalid(errs ...error) error {
+	return errors.Join(append([]error{ErrInvalidManifest}, errs...)...)
 }
 
 // ParseFile reads the file at path and parses it as a ./farcast manifest.
@@ -159,17 +162,166 @@ func isBlank(data []byte) bool {
 	return true
 }
 
+// --- What the YAML library reads, drops and trips over --------------------
+//
+// The operator is shown what the parser read. A document or a key that the
+// library drops would leave the repository with one manifest and the operator
+// with another, so it is refused and never skipped (ADR 0026 decision 1).
+
+// read has the YAML library read data. errs says why there is no manifest to
+// validate. second is the error for a second document: it takes nothing away
+// from the first, whose own faults are listed beside it.
+//
+// The file is a repository's, so whatever makes the library panic is refused
+// like any other manifest, and never a stack trace in front of the operator.
+// One end cannot be caught here: a nesting so deep that the stack is used up
+// (docs/backlog.md, B231).
+func read(data []byte) (raw *rawManifest, second, errs []error) {
+	defer func() {
+		if recover() != nil {
+			raw, second, errs = nil, nil, []error{newFieldError("",
+				"yaml: farcast's YAML library failed on this file, so nothing of it was read. "+
+					"An alias (\"*name\") or a tag (\"!name\") in an unusual place can cause that. "+
+					"A manifest needs neither: write each value out where it belongs")}
+		}
+	}()
+
+	if line, ok := secondDocument(data); ok {
+		second = append(second, newFieldError("",
+			"a second YAML document begins at line %d; a manifest is one document, and farcast reads no other. "+
+				"Remove it, or move what it says into the first", line))
+	}
+
+	// goccy already includes line/col and a source snippet in its Error()
+	// output, so a syntax error is told in its words, and alone.
+	file, err := yamlparser.ParseBytes(data, 0)
+	if err != nil {
+		return nil, nil, []error{newFieldError("", "yaml: %v", err)}
+	}
+	var found visitor
+	for _, doc := range file.Docs {
+		ast.Walk(&found, doc)
+	}
+	if len(found.tags) > 0 { // before the library decodes: it would panic
+		return nil, second, append(found.tags, found.keys...)
+	}
+
+	// Strict() rejects unknown keys at every level in a single pass —
+	// covers rules 3 (top-level), 16 (per-app), and 26 (per-external). These
+	// too keep the library's own words, so found.keys comes after them.
+	raw = &rawManifest{}
+	if err := yaml.UnmarshalWithOptions(data, raw, yaml.Strict()); err != nil {
+		return nil, nil, []error{newFieldError("", "yaml: %v", err)}
+	}
+	return raw, second, found.keys
+}
+
+// secondDocument finds the line where data begins a second YAML document
+// (rule 35). A document that holds only comments counts as none, so a "---"
+// at the start or at the end of the file is no second document.
+//
+// It counts the library's tokens and not the documents its parser returns:
+// after two "---" lines with nothing between them that parser drops the rest
+// of the file, so whatever stood there would be neither read nor counted. A
+// "---" inside a quoted string or a block of text is part of that token, and
+// is no separator here either.
+func secondDocument(data []byte) (line int, found bool) {
+	var (
+		content   bool // the first document has begun
+		closed    bool // a separator came after it
+		directive int  // the line of a %YAML or %TAG before it
+	)
+	for _, tk := range lexer.Tokenize(string(data)) {
+		switch tk.Type {
+		case token.CommentType:
+			continue
+		case token.DocumentHeaderType, token.DocumentEndType:
+			closed = content
+			continue
+		case token.DirectiveType:
+			if !content {
+				directive = tk.Position.Line
+			}
+		}
+		if !content && tk.Position.Line == directive {
+			continue
+		}
+		if closed {
+			return tk.Position.Line, true
+		}
+		content = true
+	}
+	return 0, false
+}
+
+// visitor looks at every key of the file, and collects two faults.
+type visitor struct {
+	// keys has every mapping key that is not text (rule 36). No key of a
+	// manifest is anything else, so such a key is an unknown one. The library
+	// does not say so: it gives up on the mapping that holds the key and
+	// returns it as empty. Merged with "<<", that mapping would then disappear
+	// with everything else in it, such as an ingress (ADR 0026 decision 1).
+	keys []error
+
+	// tags has every YAML tag in the place of a list (rules 12 and 24). The
+	// library takes the tag itself for the list, and panics when it asks how
+	// long that list is.
+	tags []error
+}
+
+func (v *visitor) Visit(n ast.Node) ast.Visitor {
+	kv, ok := n.(*ast.MappingValueNode)
+	if !ok {
+		return v
+	}
+	key, ok := textKey(kv.Key)
+	if !ok {
+		v.keys = append(v.keys, newFieldError("",
+			"line %d: unknown field %q: a key in a manifest is written as text", kv.Key.GetToken().Position.Line, kv.Key.String()))
+	}
+	if key == "apps" || key == "external" {
+		value := kv.Value
+		if anchor, ok := value.(*ast.AnchorNode); ok {
+			value = anchor.Value
+		}
+		if tag, ok := value.(*ast.TagNode); ok {
+			v.tags = append(v.tags, newFieldError("",
+				"line %d: %q has the YAML tag %q where its list begins; write the list without a tag", tag.Start.Position.Line, key, tag.Start.Value))
+		}
+	}
+	return v
+}
+
+// textKey returns a key that is written as text, plain, quoted or as a block,
+// or is the merge key. An alias or a tag is refused with the numbers and the
+// rest: what it stands for is not what the operator reads there.
+func textKey(n ast.Node) (text string, ok bool) {
+	switch k := n.(type) {
+	case *ast.StringNode:
+		return k.Value, true
+	case *ast.LiteralNode:
+		return k.Value.Value, true
+	case *ast.MergeKeyNode:
+		return "<<", true
+	case *ast.MappingKeyNode: // "? name"
+		return textKey(k.Value)
+	case *ast.AnchorNode: // "&a name"
+		return textKey(k.Value)
+	}
+	return "", false
+}
+
 // --- Validation -----------------------------------------------------------
 
 func validate(raw *rawManifest) (*Manifest, []error) {
 	var errs []error
 	m := &Manifest{}
 
-	// Top-level name (rules 4–10).
+	// Top-level name (rules 4–10 and 37).
 	if raw.Name == nil {
 		errs = append(errs, newFieldError("name", "is required"))
 	} else {
-		if err := validateDNSLabel(*raw.Name, "name"); err != nil {
+		if err := validateName(*raw.Name, "name"); err != nil {
 			errs = append(errs, err)
 		} else {
 			m.Name = *raw.Name
@@ -221,11 +373,14 @@ func validateApp(raw *rawApp, path string) (*App, []error) {
 	var errs []error
 	app := &App{}
 
-	// name (rule 17).
+	// name (rules 17, 34 and 37).
 	if raw.Name == nil {
 		errs = append(errs, newFieldError(path+".name", "is required"))
-	} else if err := validateDNSLabel(*raw.Name, path+".name"); err != nil {
+	} else if err := validateName(*raw.Name, path+".name"); err != nil {
 		errs = append(errs, err)
+	} else if strings.HasPrefix(*raw.Name, reservedAppPrefix) {
+		errs = append(errs, newFieldError(path+".name",
+			"must not begin with %q (got %q): FarCast gives such names to its own parts beside an application", reservedAppPrefix, *raw.Name))
 	} else {
 		app.Name = *raw.Name
 	}
@@ -316,10 +471,11 @@ func validateExternal(raw *rawExternal, path string) (*External, []error) {
 
 // --- Scalar validators ----------------------------------------------------
 
-// validateDNSLabel enforces the regex /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/
-// with the single-character edge case (one lowercase letter is allowed).
+// validateName enforces the regex /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/
+// with the single-character edge case (one lowercase letter is allowed),
+// and refuses the names that YAML does not read as text.
 // Used for both the top-level deployment name and each app name.
-func validateDNSLabel(s, path string) error {
+func validateName(s, path string) error {
 	if s == "" {
 		return newFieldError(path, "must not be empty")
 	}
@@ -329,6 +485,14 @@ func validateDNSLabel(s, path string) error {
 	first := s[0]
 	if first < 'a' || first > 'z' {
 		return newFieldError(path, "must start with a lowercase letter (a-z)")
+	}
+	// Rule 37. planck writes names without quotes, and the API server's YAML
+	// reader takes these words, unquoted, for true, false or nothing. It would
+	// refuse such a document after run had applied the ones before it.
+	switch s {
+	case "true", "false", "null", "yes", "no", "on", "off", "y", "n":
+		return newFieldError(path, "must not be %q: the cluster reads that word as true, false or nothing and not as a name, "+
+			"so it would refuse what farcast sends it. Choose another name, such as %q", s, "my-"+s)
 	}
 	if len(s) == 1 {
 		return nil

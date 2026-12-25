@@ -545,7 +545,8 @@ func TestReaderGrantAsksBeforeItApplies(t *testing.T) {
 	want := "Grant " + grantEmail + ", which the Cloud Shell script gave roles/container.clusterViewer, read access in \"atlas\"'s cluster: " +
 		"namespaces (list); in farcast-system and every namespace the kernel meters, now and later (today farcast-system, web): " +
 		"deployments, statefulsets, jobs, pods and their logs, and the ConfigMaps technocore-namespaces, technocore-ledger, " +
-		"technocore-profiles, fatline-egress-policy, datasphered-pin; in farcast-system alone, the ServiceAccounts datasphered, " +
+		"technocore-profiles, fatline-egress-policy, datasphered-pin, farcast-routes, farcast-certificates; " +
+		"in farcast-system alone, the ServiceAccounts datasphered, " +
 		"farcast-builder (their uid, which a grant names)? [y/N]: Aborted.\n"
 	if got := f.errb.String(); got != want {
 		t.Errorf("stderr:\n got %q\nwant %q", got, want)
@@ -799,14 +800,15 @@ func TestReaderGrantPlanReadsNoClusterAndNeedsNoTerminal(t *testing.T) {
 			want.Facts = append([]plan.Fact{plan.ReaderFact{
 				Type: plan.TypeReader, Email: grantEmail, IAMRole: "roles/container.clusterViewer", Scope: "metered",
 				Namespaces: grantMetered, Resources: []string{"deployments", "statefulsets", "pods", "pods/log", "jobs"},
-				ConfigMaps:      []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin"},
+				ConfigMaps: []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin",
+					"farcast-routes", "farcast-certificates"},
 				ServiceAccounts: []string{"datasphered", "farcast-builder"},
 			}}, append(wantWrites(t, stream), fallbackRouteFact)...)
 			if mode == output.ModeHuman {
 				for _, line := range []string{
 					"farcast reader grant atlas, stage -, reading the cluster as none\n",
 					"reader: " + grantEmail + " (roles/container.clusterViewer), scope metered: deployments, statefulsets, pods, pods/log, jobs in farcast-system, web;",
-					"datasphered-pin; in farcast-system, the ServiceAccounts datasphered, farcast-builder (their uid)\n",
+					"datasphered-pin, farcast-routes, farcast-certificates; in farcast-system, the ServiceAccounts datasphered, farcast-builder (their uid)\n",
 					"write: apply Role farcast-system/farcast-reader-serviceaccounts (rbac.authorization.k8s.io/v1), force: yes, sha256 ",
 					"write: apply RoleBinding farcast-system/farcast-reader-serviceaccounts (rbac.authorization.k8s.io/v1), force: yes, sha256 ",
 					"write: apply RoleBinding web/farcast-reader (rbac.authorization.k8s.io/v1), force: yes, sha256 ",

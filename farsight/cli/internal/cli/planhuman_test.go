@@ -315,7 +315,8 @@ func renderRows() []renderRow {
 		factRow("run", plan.RunFact{Type: plan.TypeRun, JobUID: "f-uid", FetchPlanDigest: "f-fpd", Commit: "f-commit", ManifestDigest: "f-md",
 			Namespace: "f-rns", ReplacesRepository: "f-rr",
 			Apps: []plan.RunApp{{Name: "f-app", Containerfile: "f-cf", Context: "f-ctx",
-				External: []plan.RunHost{{Host: "f-host", Reason: "f-reason"}, {Host: "f-host2", Reason: "f-reason2"}}}},
+				External: []plan.RunHost{{Host: "f-host", Reason: "f-reason"}, {Host: "f-host2", Reason: "f-reason2"}},
+				Public:   []string{"f-url", "f-url2"}}},
 			OtherDeploymentsKept: []string{"f-other"}, MeteringAdded: true, LimitReached: true, LimitReason: "f-lr"},
 			map[string][]string{
 				"type":                     {"run: deploy "},
@@ -328,8 +329,9 @@ func renderRows() []renderRow {
 				"apps[].name":              {"  app f-app: "},
 				"apps[].containerfile":     {": f-cf in f-ctx;"},
 				"apps[].context":           {" in f-ctx; reaches"},
-				"apps[].external[].host":   {"reaches f-host (f-reason), f-host2 (f-reason2)\n"},
+				"apps[].external[].host":   {"reaches f-host (f-reason), f-host2 (f-reason2); public at"},
 				"apps[].external[].reason": {"(f-reason)"},
+				"apps[].public[]":          {"; public at f-url, f-url2\n"},
 				"other_deployments_kept[]": {"other deployments kept in f-rns: f-other;"},
 				"metering_added":           {"; f-rns is added to what the kernel meters\n"},
 				"limit_reached":            {"\n  the instance's spending is at its limit ("},
@@ -881,7 +883,7 @@ func TestPlanRenderingQuotesHostileText(t *testing.T) {
 	const esc, bidi, cr = "pay\x1b[2Kments", "evil\u202etxt.exe", "a\rb"
 	b := sampleBound(
 		plan.RunFact{Type: plan.TypeRun, Namespace: "web", Apps: []plan.RunApp{{Name: "api",
-			External: []plan.RunHost{{Host: bidi, Reason: esc}}}}},
+			External: []plan.RunHost{{Host: bidi, Reason: esc}}, Public: []string{cr}}}},
 		plan.NoticeFact{Type: plan.TypeNotice, Text: "line one\n" + cr},
 		plan.WriteFact{Type: plan.TypeWrite, Kind: "ConfigMap", Namespace: esc, Name: bidi, Method: plan.WriteApply},
 	)

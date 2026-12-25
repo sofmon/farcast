@@ -462,7 +462,7 @@ func renderedStreams(t *testing.T) []renderedStream {
 		"web": "registry.example/app/my-platform/web@" + sha("f"),
 	}
 	rc := runCmd(newFakeRun(twoAppManifest))
-	b, err = rc.translate(meta, m.Name, *m, images, credentials, nil, nil, nil)
+	b, err = rc.translate(meta, m.Name, *m, images, credentials, nil, nil, nil, notPublic(t, meta.Name, m.Name))
 	add("translate without storage", b, err,
 		"Secret my-platform/api-egress", "Secret my-platform/web-egress", "Deployment my-platform/api")
 	stored := *meta
@@ -472,7 +472,7 @@ func renderedStreams(t *testing.T) []renderedStream {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err = rc.translate(&stored, m.Name, *m, images, credentials, scopes, caCertPEM, issue)
+	b, err = rc.translate(&stored, m.Name, *m, images, credentials, scopes, caCertPEM, issue, notPublic(t, meta.Name, m.Name))
 	add("translate with storage", b, err,
 		"Secret my-platform/api-egress", "Secret my-platform/web-egress", "Deployment my-platform/web")
 

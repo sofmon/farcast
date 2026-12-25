@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
@@ -28,7 +29,6 @@ import (
 	"github.com/sofmon/farcast/planck/translate"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	tkube "github.com/sofmon/farcast/technocore/kube"
-	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 // rolloutTimeout bounds the wait for a translated application to come up. It
@@ -149,13 +149,14 @@ push grant, the egress credentials, storage scopes and identities it would
 mint, every document it would write, what it resets of what runs now, and
 whether the instance's spending is at its limit. Nothing but the read is
 written. Before the read is applied, the reader reads the builder's
-ServiceAccount, which the deploy plan needs. The deploy plan also reads the
-repository's IAM policy, in every mode, as the instance's reader where
-'farcast reader grant' has granted it the registry, as the writer under
---yes and after the first yes on an instance with no reader route, and not
-at all otherwise, the push grant's state then unknown; the project number
-is the record's, and on a record that holds none the printed commands read
-it into PROJNUM. Under --confirm with the fetch plan's digest those reads
+ServiceAccount and the instance's route record, which the deploy plan needs,
+so a reader that may not is refused before the read bills. The deploy plan
+also reads the repository's IAM policy, in every mode, as the instance's
+reader where 'farcast reader grant' has granted it the registry, as the
+writer under --yes and after the first yes on an instance with no reader
+route, and not at all otherwise, the push grant's state then unknown; the
+project number is the record's, and on a record that holds none the printed
+commands read it into PROJNUM. Under --confirm with the fetch plan's digest those reads
 come after the read, which has billed, so a failure there prints no deploy
 plan. With the reader on the certificate route (ADR 0024), its token is an
 mTLS exchange at Google's STS presenting the reader's leaf certificate, then
@@ -172,12 +173,12 @@ finishes.
 In a terminal, without --plan, --confirm or --yes, it shows the read's plan
 and asks before the read bills; the writer opens only after that yes, and
 applies the read. With a reader route the instance's reader, which 'farcast
-reader grant' must have verified, reads the builder's ServiceAccount before
-that question, and the deploy plan from the read; the review then asks
-again before anything is built, and the deploy refuses if the writer reached
-another cluster than the one the plan read. On an instance with no reader
-route the question says the cluster was not read, and the writer reads both
-after the first yes. Without a terminal it is refused before anything is
+reader grant' must have verified, reads the builder's ServiceAccount and the
+route record before that question, and the deploy plan from the read; the
+review then asks again before anything is built, and the deploy refuses if
+the writer reached another cluster than the one the plan read. On an instance
+with no reader route the question says the cluster was not read, and the
+writer reads both after the first yes. Without a terminal it is refused before anything is
 opened. --yes is the writer's consent: it opens the writer first, applies
 the read and reads as the writer. Unless the writer is on the
 Google-made-key or the certificate route, every run but --plan is refused
@@ -206,6 +207,22 @@ is implicit — FatLine denies every outbound host that the manifest does not
 name, so what is listed at the prompt is the whole of it. -y answers the
 question and skips nothing else: the review is still printed, to stderr, and
 the result lists every host each application may now reach and why.
+
+It also reads the instance's route record, which says what everybody on the
+internet can reach (ADR 0026). An application that was published from this
+repository and this manifest file stays public, and the review and the
+result name its addresses: new commits then go live for everybody, with -y
+too. Where an address leads into this namespace and was published from
+another repository or another manifest file, the run is refused before
+anything is built, and --replace-repository does not change that. The record
+is read again after the builds, and the run stops, with nothing deployed, if
+what is public in this namespace has changed. It is read a last time when the
+applications are deployed: a change found then is said, and the same command
+run again takes it in. An application that has the app's door while the record
+names no address for it loses that door, and the review says so, because
+somebody may be publishing it from another machine at that moment. This
+command never opens or closes an address, and no command of this farcast does
+yet.
 
 A deploy sets every application back to one replica and to the requests it
 renders, so the review says which running application it restarts or resets.
@@ -358,6 +375,9 @@ func (c *runCommand) Run(ctx context.Context, env *Env, args []string) (err erro
 	if err := recordNamed(meta, name); err != nil {
 		return err
 	}
+	if err := checkOrigin(name, repo, c.manifestPath); err != nil {
+		return err
+	}
 	// A record that names no registry: 'farcast connect' creates it on an
 	// instance not yet connected, and on a connected one, whose reconnect
 	// creates none since ADR 0024 M3b.9, the deploys that do
@@ -491,12 +511,13 @@ const msgRunPushGrantAfterFetch = "the builder's push grant is read after the fe
 //
 // With a reader route the reader's gate comes next: a reader 'reader
 // grant' has not verified is refused (msgRunNeedsReaderAsk) before anything
-// is opened; a verified one reads the builder's ServiceAccount, as
-// --confirm's reader does, before the fetch bills. Then the fetch plan,
-// which the record alone gives, is printed, and its question asked
-// (msgRunFetchQuestion); the writer opens after the yes (ConsentAnswered),
-// its preflight reading farcast-system's uid, and applies the fetch Job.
-// The read, and the deploy plan from it, are the reader's; then the review,
+// is opened; a verified one reads the builder's ServiceAccount and the route
+// record (mayReadRoutes), as --confirm's reader does, before the fetch
+// bills. Then the fetch plan, which the instance's own record alone gives, is
+// printed, and its question asked (msgRunFetchQuestion); the writer opens
+// after the yes (ConsentAnswered), its preflight reading farcast-system's uid,
+// and applies the fetch Job. The read, and the deploy plan from it, are the
+// reader's; then the review,
 // and "Deploy %q?". After that yes the uid the writer read is compared with
 // the plan's, so the deploy writes to the cluster the plan read, in an
 // interactive run's words.
@@ -523,6 +544,9 @@ func (c *runCommand) asked(ctx context.Context, env *Env, meta *config.InstanceM
 		}
 		if _, err := readServiceAccountUID(ctx, rd, kube.Reader, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
 			return fmt.Errorf("%w Nothing was written.", err)
+		}
+		if err := mayReadRoutes(ctx, rd, meta); err != nil {
+			return err
 		}
 		printFacts(env.Err, meta.Name, fb.Facts)
 	} else {
@@ -627,6 +651,9 @@ func (c *runCommand) confirmed(ctx context.Context, env *Env, meta *config.Insta
 		// Job bills, not after it (design §33, A33-22, OQ-C).
 		if _, err := readServiceAccountUID(ctx, rd, kube.Reader, meta, tcdeploy.DefaultNamespace, pbuild.ServiceAccount, plan.GrantPush); err != nil {
 			return fmt.Errorf("%w Nothing was written.", err)
+		}
+		if err := mayReadRoutes(ctx, rd, meta); err != nil {
+			return err
 		}
 		cl, err := openConfirmed(ctx, env, meta, fb, consentConfirm, writerConsent(consentConfirm, true), c.newCluster)
 		if err != nil {
@@ -884,6 +911,9 @@ type preparedDeploy struct {
 	builds []appBuild
 	// policyRV is the egress policy's resourceVersion as the plan read it.
 	policyRV string
+	// public is what of this deployment is public, as the plan read it (ADR
+	// 0026 decision 3). The deploy reads it again (recheckPublic).
+	public publicApps
 	// newScopes are the applications whose storage scope the deploy mints,
 	// in manifest order.
 	newScopes []string
@@ -922,6 +952,7 @@ func (p preparedDeploy) review(meta *config.InstanceMetadata) review {
 		Limit:           meta.CostLimit,
 		Floor:           floorNow(meta),
 		Live:            p.live,
+		Public:          p.public,
 	}
 	if p.readerWarning != "" {
 		rev.Notices = []string{p.readerWarning}
@@ -982,7 +1013,9 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 //
 // Its blocks (A23-18), each ending the computation with nothing more read: a
 // manifest that does not parse; one whose name is no namespace run deploys
-// into, or one this machine recorded under another repository; no CA key on
+// into; a namespace with an address that was published for other code (ADR
+// 0026 decision 3), read from the route record; a manifest's namespace that
+// this machine recorded under another repository; no CA key on
 // this machine while storage is wired (A28-9), in every mode; and, read as
 // the reader only (--confirm, and a terminal: ADR 0024 M3b.8), a target
 // namespace that exists and is not metered, which the reader could not read
@@ -1040,11 +1073,23 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		if err := deployableNamespace(p.namespace); err != nil {
 			return blocked(fmt.Errorf("the manifest's name: %w; %s", err, msgNothingDeployed))
 		}
-		if err := c.refuseOtherRepository(meta, name, p.namespace, p.repo, true); err != nil {
+	}
+	ns := p.namespace
+	// What is public in the namespace, before anything but the read is spent
+	// (ADR 0026 decision 3), and before refuseOtherRepository: that refusal
+	// names --replace-repository, which does not lift this one.
+	var elsewhere error
+	if p.public, elsewhere, err = readPublic(ctx, rd, as, meta, ns, p.repo, c.manifestPath, p.m); err != nil {
+		return p, plan.Bound{}, err
+	} else if elsewhere != nil {
+		return blocked(elsewhere)
+	}
+	// A --namespace was checked before the fetch (fetchRefusal).
+	if c.namespace == "" {
+		if err := c.refuseOtherRepository(meta, name, ns, p.repo, true); err != nil {
 			return blocked(err)
 		}
 	}
-	ns := p.namespace
 	p.storageWired = wiresStorage(meta)
 	// A machine without the CA key cannot give an application a storage
 	// identity. Found after the builds, they would have billed for nothing
@@ -1066,9 +1111,11 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	if p.live.NamespaceExists && as == kube.Reader && !meteredNamespace(meta, ns) {
 		return blocked(withKind(kindForbidden, fmt.Errorf(msgUnmeteredNamespace, ns, name, ns)))
 	}
-	if p.live.Apps, err = liveApps(ctx, rd, ns, p.m, p.live.Limit, p.live.NamespaceExists, as, meta); err != nil {
+	doors := watchDoors(rd)
+	if p.live.Apps, err = liveApps(ctx, doors, ns, p.m, p.live.Limit, p.live.NamespaceExists, as, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
+	p.public.live = doors.seen
 	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, as, meta)
 	if err != nil {
 		return p, plan.Bound{}, err
@@ -1170,7 +1217,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 			}
 		}
 	}
-	workloads, err := c.translate(meta, ns, p.m, images, credentials, scopes, caCertPEM, issue)
+	workloads, err := c.translate(meta, ns, p.m, images, credentials, scopes, caCertPEM, issue, p.public)
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -1200,6 +1247,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	if line := noWayOutWarning(name, p.m, meta.FatLineDeployed); line != "" {
 		p.notices = append(p.notices, line)
 	}
+	p.notices = append(p.notices, p.public.notices()...)
 	if p.readerWarning != "" {
 		p.notices = append(p.notices, p.readerWarning)
 	}
@@ -1229,9 +1277,9 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		Type: plan.TypeRun, JobUID: read.UID, FetchPlanDigest: pf.digest,
 		Commit: read.Report.Commit, ManifestDigest: read.Report.ManifestDigest,
 		Namespace: ns, ReplacesRepository: c.replacedRepository(meta, ns, p.repo),
-		Apps: runApps(p.m), OtherDeploymentsKept: others, MeteringAdded: len(added) > 0,
+		Apps: runApps(p.m, p.public), OtherDeploymentsKept: others, MeteringAdded: len(added) > 0,
 		LimitReached: p.live.Limit.Reached, LimitReason: p.live.Limit.Reason,
-	}, deployCost(meta, p.m), toolchainImageFact(meta, builderKind, p.builder, pf.builderSource), grant}
+	}, deployCost(meta, p.m, p.public), toolchainImageFact(meta, builderKind, p.builder, pf.builderSource), grant}
 	if p.storageWired {
 		for _, app := range p.m.Apps {
 			facts = append(facts, plan.MintFact{Type: plan.TypeMint, What: plan.MintAppLeaf, Subject: ns + "/" + app.Name})
@@ -1291,16 +1339,18 @@ func (c *runCommand) planBuilds(meta *config.InstanceMetadata, builder, repo, co
 }
 
 // deployCost is the deploy plan's cost fact (A23-33): each application,
-// standing, at the replicas and requests translate renders; the builds, one
+// standing, at the replicas and requests translate renders, a public one's with
+// the app's door in its Pod (appRequests); the builds, one
 // at a time, as one-off Jobs; against the instance's limit, with the floor
 // as the review states it, the instance as it stands with these
 // applications in it.
-func deployCost(meta *config.InstanceMetadata, m parser.Manifest) plan.CostFact {
-	f := floorCost(meta, withApplications(floorNow(meta), len(m.Apps)))
-	month := cents(pricing.WorkloadMonthlyUSD(appReplicas, translate.RequestCPUMilli, translate.RequestMemMiB))
+func deployCost(meta *config.InstanceMetadata, m parser.Manifest, public publicApps) plan.CostFact {
+	f := floorCost(meta, withApplications(floorNow(meta), len(m.Apps), len(public.doors)))
 	for _, app := range m.Apps {
+		_, door := public.doors[app.Name]
+		cpu, mem := appRequests(door)
 		f.Standing = append(f.Standing, plan.StandingCost{
-			What: app.Name, Replicas: appReplicas, CPUMilli: translate.RequestCPUMilli, MemMiB: translate.RequestMemMiB, MonthCents: month,
+			What: app.Name, Replicas: appReplicas, CPUMilli: int64(cpu), MemMiB: int64(mem), MonthCents: cents(appMonthlyUSD(door)),
 		})
 	}
 	f.OneOff = []plan.OneOffCost{{
@@ -1310,15 +1360,16 @@ func deployCost(meta *config.InstanceMetadata, m parser.Manifest) plan.CostFact 
 }
 
 // runApps is the manifest's applications as the run fact binds them, in
-// manifest order, each with the hosts it declares.
-func runApps(m parser.Manifest) []plan.RunApp {
+// manifest order, each with the hosts it declares and the addresses it is
+// public at.
+func runApps(m parser.Manifest, public publicApps) []plan.RunApp {
 	apps := make([]plan.RunApp, 0, len(m.Apps))
 	for _, a := range m.Apps {
 		hosts := make([]plan.RunHost, 0, len(a.External))
 		for _, e := range a.External {
 			hosts = append(hosts, plan.RunHost{Host: e.Host, Reason: e.Reason})
 		}
-		apps = append(apps, plan.RunApp{Name: a.Name, Containerfile: a.Containerfile, Context: a.Context, External: hosts})
+		apps = append(apps, plan.RunApp{Name: a.Name, Containerfile: a.Containerfile, Context: a.Context, External: hosts, Public: public.addresses[a.Name]})
 	}
 	return apps
 }
@@ -1328,7 +1379,7 @@ func runApps(m parser.Manifest) []plan.RunApp {
 // it (refuseOtherRepository), or "" when it replaces none.
 func (c *runCommand) replacedRepository(meta *config.InstanceMetadata, ns, repo string) string {
 	dep, ok := meta.Deployments[ns]
-	if !ok || !c.replaceRepository || normalisedRepository(dep.Repository) == normalisedRepository(repo) {
+	if !ok || !c.replaceRepository || sameRepository(dep.Repository, repo) {
 		return ""
 	}
 	return withoutUserinfo(dep.Repository)
@@ -1401,10 +1452,12 @@ const (
 // deploy executes the deploy plan p (design §9.4): it builds, reads the
 // ledger and the applications again, writes the egress policy, mints and
 // hands over the storage scopes, applies the workloads and meters them, from
-// p's decisions alone. cl is the writer. Under --confirm (m) every write
-// after the builds is checked against the plan first (§9.5, A23-48, A28-10),
-// and in every mode the egress policy is written at the resourceVersion read
-// just before it (A30-40).
+// p's decisions alone, but for what is public, which it reads again after the
+// builds and renders from that (recheckPublic), and once more when the
+// workloads are applied (lookAgain). cl is the writer. Under --confirm (m)
+// every write after the builds is checked against the plan first (§9.5,
+// A23-48, A28-10), and in every mode the egress policy is written at the
+// resourceVersion read just before it (A30-40).
 func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.InstanceMetadata, cl runCluster, p preparedDeploy, m consentMode) error {
 	name, namespace := meta.Name, p.namespace
 
@@ -1418,14 +1471,21 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 	// the ledger and the applications are read again before anything else
 	// is written (A23-2): the gate applies again to what is true now, and
 	// under --confirm what the plan said must still be so.
+	doors := watchDoors(cl)
 	if m == consentConfirm {
-		if err := c.recheckPlanned(ctx, env, cl, meta, p, m); err != nil {
+		if err := c.recheckPlanned(ctx, env, cl, doors, meta, p, m); err != nil {
 			return err
 		}
-	} else if ok, err := c.recheck(ctx, env, cl, meta, p.review(meta)); err != nil || !ok {
+	} else if ok, err := c.recheck(ctx, env, doors, meta, p.review(meta)); err != nil || !ok {
 		if err == nil {
 			fprintln(env.Err, "Aborted. "+msgBuildsWritten)
 		}
+		return err
+	}
+	// What is public is read again too, and here rather than after the policy
+	// (recheckPublic says why). The workloads are rendered from this reading.
+	public, err := c.recheckPublic(ctx, cl, doors.seen, p, m)
+	if err != nil {
 		return err
 	}
 
@@ -1491,7 +1551,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 			return err
 		}
 	}
-	workloads, err := c.translate(meta, namespace, p.m, images, credentials, scopes, caCertPEM, issue)
+	workloads, err := c.translate(meta, namespace, p.m, images, credentials, scopes, caCertPEM, issue, public)
 	if err != nil {
 		return err
 	}
@@ -1508,6 +1568,10 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 	}
 	if err := cl.Apply(ctx, workloads); err != nil {
 		return fmt.Errorf("deploy %q: %w", namespace, err)
+	}
+	after := public.lookAgain(ctx, cl, namespace, p.m)
+	if after.notice != "" {
+		fprintln(env.Err, terminalText(after.notice))
 	}
 
 	// 6. Meter it. An application the kernel does not count is an application
@@ -1526,6 +1590,7 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 		if err := cl.RolloutStatus(ctx, namespace, app.Name, rolloutTimeout); err != nil {
 			slow = append(slow, app.Name)
 			fprintf(env.Err, "%s did not roll out: %s\n", app.Name, terminalText(err.Error()))
+			public.sayPublicNotReady(env.Err, app.Name)
 		}
 	}
 
@@ -1533,8 +1598,9 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 		Instance: name, Repo: p.repo, Namespace: namespace,
 		Deployment: p.m.Name, Commit: p.read.Report.Commit,
 		ManifestDigest: p.read.Report.ManifestDigest,
-		Apps:           appResults(p.m, images, doc, namespace),
+		Apps:           withPublic(appResults(p.m, images, doc, namespace), public, after),
 		Egress:         summarise(doc, namespace),
+		Notices:        public.resultNotices(slow, after),
 		Metered:        metered, MeterError: errString(meterErr),
 		NotReady: slow,
 		Reader:   readerBound, ReaderBindings: readerBindingsFor(readerBound, []string{namespace}),
@@ -1548,9 +1614,10 @@ func (c *runCommand) deploy(ctx context.Context, env *Env, meta *config.Instance
 // shows no reset; the ledger may not read the limit reached unless the plan
 // said it did; and the key pin, when the plan writes it, must be at the
 // resourceVersion the plan read. Otherwise it refuses, plan_changed, with
-// only the builds written.
-func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster, meta *config.InstanceMetadata, p preparedDeploy, m consentMode) error {
-	now, err := readLive(ctx, cl, p.namespace, p.m, c.now(), kube.Writer, meta)
+// only the builds written. The applications are read through live, which is cl
+// too and keeps which of them have the app's door (watchDoors).
+func (c *runCommand) recheckPlanned(ctx context.Context, env *Env, cl runCluster, live liveReader, meta *config.InstanceMetadata, p preparedDeploy, m consentMode) error {
+	now, err := readLive(ctx, live, p.namespace, p.m, c.now(), kube.Writer, meta)
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, msgBuildsWrittenClause)
 	}
@@ -1639,15 +1706,19 @@ func (c *runCommand) buildAll(ctx context.Context, env *Env, cl jobWaiter, meta 
 // holder to wire it to: each application verifies the keyholder against
 // caCertPEM, and presents the leaf issue gives it (ADR 0018 decision 1). A
 // run that deploys issues real leaves (issueAppLeaves); a plan renders
-// placeholders, and opens no key (A23-25, A23-30).
+// placeholders, and opens no key (A23-25, A23-30). public is the origin every
+// application is labelled with and the doors of the public ones (ADR 0026
+// decisions 3 and 5).
 func (c *runCommand) translate(meta *config.InstanceMetadata, namespace string, m parser.Manifest, images, credentials map[string]string,
-	scopes map[string]datasphere.Scope, caCertPEM []byte, issue appLeafIssuer) ([]byte, error) {
+	scopes map[string]datasphere.Scope, caCertPEM []byte, issue appLeafIssuer, public publicApps) ([]byte, error) {
 	cfg := translate.Config{
 		Manifest:    m,
 		Namespace:   namespace,
 		Images:      images,
 		Instance:    meta.Name,
 		Credentials: credentials,
+		Origin:      public.origin,
+		Doors:       public.doors,
 	}
 	if wiresStorage(meta) {
 		cfg.StorageCAPEM = caCertPEM
@@ -2139,6 +2210,16 @@ func normalisedRepository(s string) string {
 	return strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(withoutUserinfo(s)), "/"), ".git")
 }
 
+// sameRepository reports whether two addresses name one repository. What
+// belongs to a public address is decided by its origin, which folds more
+// spellings than normalisedRepository: a server's name in capital letters, its
+// usual port, a needless escape. The two may not disagree, or a run would be
+// refused as another repository beside a site that is its own.
+// normalisedRepository stays for a recorded address that has no origin.
+func sameRepository(a, b string) bool {
+	return normalisedRepository(a) == normalisedRepository(b) || routes.SameRepository(a, b)
+}
+
 // refuseOtherRepository refuses a namespace this machine recorded under a
 // different repository, unless --replace-repository was given (ADR 0021
 // decision 2, amended 2026-11-12). Two repositories in one namespace is the
@@ -2149,17 +2230,20 @@ func normalisedRepository(s string) string {
 // before records existed, and any deployed from another machine.
 func (c *runCommand) refuseOtherRepository(meta *config.InstanceMetadata, instance, namespace, repo string, afterRead bool) error {
 	dep, ok := meta.Deployments[namespace]
-	if !ok || c.replaceRepository || normalisedRepository(dep.Repository) == normalisedRepository(repo) {
+	if !ok || c.replaceRepository || sameRepository(dep.Repository, repo) {
 		return nil
 	}
-	what := "Nothing was read, built or deployed."
+	// Before the read this machine cannot know what is public there, and that
+	// is what --replace-repository does not lift (publicElsewhere). After it,
+	// the deploy plan has refused that already.
+	what, replace := "Nothing was read, built or deployed.", "Pass --replace-repository to replace it, which works unless something in that namespace is public; or pass --namespace"
 	if afterRead {
-		what = "The manifest was read inside the instance; nothing was built or deployed."
+		what, replace = "The manifest was read inside the instance; nothing was built or deployed.", "Pass --replace-repository to replace it, or --namespace"
 	}
 	return fmt.Errorf("namespace %q in %q was deployed from %s, and this run is %s. One namespace holds one repository: "+
 		"deploying this one there would replace the other's egress entries and reuse its applications' storage scopes. %s "+
-		"Pass --replace-repository to replace it, or --namespace to deploy beside it",
-		namespace, instance, withoutUserinfo(dep.Repository), withoutUserinfo(repo), what)
+		"%s to deploy beside it",
+		namespace, instance, withoutUserinfo(dep.Repository), withoutUserinfo(repo), what, replace)
 }
 
 // recordProvenance writes down, on this machine, what this run deployed into
@@ -2326,6 +2410,8 @@ type runApp struct {
 	Name     string            `json:"name"`
 	Image    string            `json:"image"`
 	External []parser.External `json:"external"`
+	// Public is the addresses that lead to it, there only when it is public.
+	Public []string `json:"public,omitempty"`
 }
 
 type runResult struct {
@@ -2340,6 +2426,9 @@ type runResult struct {
 	Metered        bool          `json:"metered"`
 	MeterError     string        `json:"meter_error,omitempty"`
 	NotReady       []string      `json:"not_ready,omitempty"`
+	// Notices are what the deploy means for what is public
+	// (publicApps.resultNotices).
+	Notices []string `json:"notices,omitempty"`
 	// Reader is the reader bound in ReaderBindings, the namespace this run
 	// started metering; both are empty unless 'reader grant' recorded the
 	// metered scope.
@@ -2368,12 +2457,14 @@ func (r runResult) Human(w io.Writer) error {
 		// The manifest's text, like the review's: the parser admits only DNS
 		// labels here, and the printer should not have to know that.
 		fprintf(w, "  %s\n", terminalText(a.Name))
+		printPublic(w, a.Public)
 		printDeclared(w, a.External)
 	}
 	if r.Egress.Others > 0 {
 		fprintf(w, "%s from other deployments on this instance kept their own.\n",
 			plural(r.Egress.Others, "application", "applications"))
 	}
+	printPublicNotices(w, r.Notices)
 	if len(r.NotReady) > 0 {
 		fprintf(w, "\nNot ready yet: %s\n", strings.Join(r.NotReady, ", "))
 		fprintf(w, "They are deployed and billing. 'farcast logs %s <app>' says why.\n", r.Instance)
@@ -2393,11 +2484,6 @@ func (r runResult) Human(w io.Writer) error {
 	return nil
 }
 
-// applicationsMonthlyUSD is what a translated manifest costs standing still.
-func applicationsMonthlyUSD(apps int) float64 {
-	return float64(apps) * pricing.WorkloadMonthlyUSD(appReplicas, translate.RequestCPUMilli, translate.RequestMemMiB)
-}
-
 // deployableNamespace is the one rule for where run may put applications,
 // whether the namespace came from --namespace or from the manifest's name: a
 // DNS label, outside the provider's managed kube- namespaces, and never the
@@ -2410,6 +2496,10 @@ func deployableNamespace(ns string) error {
 		return usagef("refusing to deploy applications into %q; it holds the instance's own components, "+
 			"and mixing them makes the tier labels a cost shutdown reads harder to trust than they should be",
 			tcdeploy.DefaultNamespace)
+	}
+	// planck's own rule, asked before the fetch bills and not after it.
+	if err := translate.ValidName(ns); err != nil {
+		return usagef("namespace %q: %v", ns, err)
 	}
 	return nil
 }

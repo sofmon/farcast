@@ -38,6 +38,12 @@ This is the core metaphor for FarCast: your environment exists in the cloud, but
 
 **In the OS:** FatLine is the networking layer for an instance's applications. Instance-to-instance and instance-to-internet traffic, and the operator's tunnel, flow through it. It acts as router, proxy, and encryption boundary in one. What does not pass through it (control-plane calls, the cluster's own telemetry, image pulls) is listed in the README's FatLine section. Like the fatline in the books, it carries messages between places that are far apart. Keeping them private on the way is FarCast's own addition, not something taken from the books.
 
+### Concourse
+
+**In the books:** The Grand Concourse is a public street of shops, about a hundred kilometres long. Its pieces stand on different worlds, joined by farcasters, so that a crowd walks it as one street.
+
+**In the OS:** Concourse is the public side of an instance, specified and mostly not built yet. Visitors come in here and not through FatLine, and only to what the operator has opened. Unlike its namesake it joins no worlds: each instance has its own.
+
 ### DataSphere
 
 **In the books:** The datasphere is the planetary information network — a vast repository of all human knowledge, art, and history, accessible from any world in the Hegemony. It is the collective memory of civilisation, stored and retrieved seamlessly.

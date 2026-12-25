@@ -262,7 +262,7 @@ Why this shape:
 
 ### What it refuses
 
-A translation that guessed would deploy something other than what was built, so the refusals are the load-bearing part: an app with no image, an image carrying a tag rather than a digest, a duplicate app name, a name that is not a DNS label, and a namespace that is `farcast-system` or `kube-*` — FarCast's own components live in one and [ADR 0003](../docs/adr/0003-gke-autopilot.md) puts the others out of bounds.
+A translation that guessed would deploy something other than what was built, so the refusals are the load-bearing part: an app with no image, an image carrying a tag rather than a digest, a duplicate app name, a name that is not a DNS label, a name that YAML does not read as text (`on`, `no`, `true`, `12`), an application name that begins with `farcast-`, a missing origin, and a namespace that is `farcast-system` or `kube-*` — FarCast's own components live in one and [ADR 0003](../docs/adr/0003-gke-autopilot.md) puts the others out of bounds. The manifest parser refuses such words and the `farcast-` prefix too; a deployment and its namespace may begin with `farcast-`.
 
 ### Three labels that are not decoration
 
@@ -270,17 +270,37 @@ Every workload **and every pod template** carries `app.kubernetes.io/managed-by:
 
 Both halves matter, and the pod half is the one that is easy to miss: a controller does not copy its own labels onto the pods it creates, and TechnoCore meters *pods*. The 4.1 validation walk found exactly this failure on a live cluster — the kernel reconciled cleanly, reported `pods=0`, and would have metered `$0` for the life of the instance while every log line looked healthy. The tier label matters for the opposite reason: an unclassified workload is *protected* from a cost shutdown, so an app missing it cannot be stopped by the mechanism deployed to stop it.
 
+The third is on the pod template **alone**: `farcast.sofmon.com/origin`, a digest that says which repository the application came from ([ADR 0026](../docs/adr/0026-publishing-an-application.md) decision 3, [`concourse/routes`](../concourse/routes/)). The policy that will admit visitors to a published application selects pods by it, so different code under the same name gets none. It is never in the Deployment's selector, which cannot change once it exists, nor in a Service's.
+
 ### Deny-by-default, made real
 
-Each app gets a NetworkPolicy with both `Ingress` and `Egress` types. Ingress is its own deployment only. Egress is DNS, FatLine's forward proxy, and — when storage is wired up — the keyholder, and nothing else. An application that is given AI also gets AllThing's data port and the five `FARCAST_AI_*` variables that go with it; one that is not gets neither. Nothing gives an application AI before phase 6.3.
+Each app gets a NetworkPolicy with both `Ingress` and `Egress` types. Ingress is its own deployment only. For an application the operator publishes, a second policy will add the visitors' entrance, on the port of the app's door only (below). Whatever answers on port 8080 may then be made public by the operator. Egress is DNS, FatLine's forward proxy, and — when storage is wired up — the keyholder, and nothing else. An application that is given AI also gets AllThing's data port and the five `FARCAST_AI_*` variables that go with it; one that is not gets neither. Nothing gives an application AI before phase 6.3.
 
-That is what turns [ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md)'s boundary from advisory into structural: an application that ignores `FARCAST_FATLINE_PROXY` does not reach the internet by another route, it fails. Services are `ClusterIP` and never `LoadBalancer` for the same reason — an instance has exactly one point of presence, and a translator that published apps directly would hand each one a way around the boundary and a standing bill nobody approved.
+That is what turns [ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md)'s boundary from advisory into structural: an application that ignores `FARCAST_FATLINE_PROXY` does not reach the internet by another route, it fails. Services are `ClusterIP` and never `LoadBalancer` for the same reason — an instance has one point of presence for the operator, and will have one for the public if something is published, and a translator that published apps directly would hand each one a way around the boundary and a standing bill nobody approved.
 
 ### Where translated apps differ from FarCast's own workloads
 
 Deliberately, in three places. Applications get **no `runAsNonRoot`** (Autopilot permits root, and requiring otherwise would reject a large share of ordinary images for a property FarCast cannot supply on the operator's behalf) and **no `readOnlyRootFilesystem`** (applications write to `/tmp`). What is *not* relaxed is `allowPrivilegeEscalation: false`, dropping all capabilities, and the `RuntimeDefault` seccomp profile — none of which stops an ordinary application from running.
 
 They also get **no Kubernetes identity at all**: `automountServiceAccountToken: false` and no ServiceAccount. An app talks to FarCast's services over the network with what is in its ConfigMap; a projected token would be the difference between an application compromise and a cluster compromise.
+
+Every application is expected on **port 8080**, at every address of its Pod. Its Service leads to that port and to no other of the application's; nothing maps a low port to it.
+
+### The app's door in a published application's Pod
+
+*Built offline for [ADR 0026](../docs/adr/0026-publishing-an-application.md) P1, and only the rendering. The door's program and its image do not exist yet, the visitors' entrance does not either, and no command publishes an application. So nothing here can open an application to the internet.*
+
+`Config.Doors` names the applications that are published. Such an application is rendered as before, and gets:
+
+- **a second container, `farcast-door`,** after its own: 25m and 64 MiB, with a memory limit of 128 MiB, on port 10443. It is to end the visitor's TLS session and pass the request on to port 8080 inside the Pod. It is an ordinary container and not an init container that restarts, because the kernel would miss the cost of one;
+- **its own keys, and nobody else's.** The door alone mounts the site's certificate, its own key and its rules. It is given no egress credential, no storage identity and no Kubernetes token, and the application cannot read what it mounts. All three are required: a new Pod does not start while one is missing, so an update then leaves the old Pod serving;
+- **a readiness check,** which the door runs. No other application has one;
+- **an orderly stop:** the door waits 5 seconds and the application 20;
+- **a second port on its Service.**
+
+An application's Deployment and Service come from one template, so `run` renders the same bytes as `publish` and `redeploy` will but for the number of copies: [`translate.RenderWorkload`](translate/) renders these two alone, and can leave that number out. An application the kernel stopped should then stay stopped, which no test against a real API server has shown yet. One whose number nobody but farcast set goes to 1, which is Kubernetes' default.
+
+A published application also has objects of its own beside it. This package renders three and names all five: the policy that admits the visitors' entrance (`RenderEntrancePolicy`), a second Service that also lists Pods that are not ready (`RenderDoorService`), and the empty Secret that the certificate renewer is to fill (`RenderCertificateSecret`). The Secret with the door's key and the ConfigMap with its rules come with `publish`. Nothing applies any of them yet. Their names begin with `farcast-`, so they cannot meet an application's, and a published application's own name may have at most 50 characters.
 
 ---
 
@@ -449,6 +469,7 @@ Cluster creation costs real money and takes minutes, so the test pyramid is spli
 | 4.2 | [`translate`](translate/) — `./farcast` manifest → K8s namespace + ConfigMap/Deployment/Service/NetworkPolicy per app. Exported, not `internal/translator` as this row first said: the operator CLI has to render these workloads and Go's internal rule would put them out of its reach. Every other module's deploy package settled on the same shape. |
 | 4.2 | [`build`](build/) — the ephemeral Kaniko Job that turns an application's Containerfile into an image in the instance's own registry ([ADR 0010](../docs/adr/0010-application-image-builds.md)) |
 | 4.3 | [`fetch`](fetch/) — the ephemeral Job that reads a repository's `./farcast` inside the instance and reports the commit and manifest digest the operator approves ([ADR 0010](../docs/adr/0010-application-image-builds.md) decision 11) |
+| ADR 0026 P1 | [`translate`](translate/) — the origin label on every application's Pods, one template for an application's Deployment and Service, and the rendering of the app's door and its objects. Offline: no door image exists and nothing publishes |
 | 5+ | Optional Standard/Spot hybrid node pool as a TechnoCore cost optimization (ADR 0003) |
 | 8.1 | Second cloud provider adapter behind the same interface — including the image-registry contract on ECR |
 

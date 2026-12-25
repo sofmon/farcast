@@ -193,8 +193,26 @@ type Workload struct {
 	Desired   int
 	Ready     int
 	Images    []string
-	Labels    map[string]string
-	CreatedAt time.Time
+	// Containers is the Pod template's containers, in the Pod's order, each
+	// with what it requests: what a Pod costs is the sum of them, and a
+	// published application has two (ADR 0026 decision 5).
+	Containers []WorkloadContainer
+	Labels     map[string]string
+	CreatedAt  time.Time
+}
+
+// WorkloadContainer is one container of a listed workload's Pod template.
+type WorkloadContainer struct {
+	Name  string
+	Image string
+	// Requests is what the container requests; one that is not set is 0, and
+	// so is one that is set and does not parse.
+	Requests Requests
+	// Unreadable is true when a request is set and does not parse. A listing
+	// goes on without it, because one bad quantity must not hide a whole
+	// namespace, and says so here, because the 0 in its place would read as a
+	// container that reserves nothing.
+	Unreadable bool
 }
 
 // Workloads lists the Deployments and StatefulSets in a namespace.
@@ -221,6 +239,12 @@ type DeploymentState struct {
 	// Requests is each container's requests, by container name; a request
 	// that is not set is 0. It is nil only when the Deployment is absent.
 	Requests map[string]Requests
+	// Images is each container's image, by container name. It is nil only
+	// when the Deployment is absent.
+	Images map[string]string
+	// PartOf is the Deployment's app.kubernetes.io/part-of label: the
+	// deployment, one manifest's applications, that this one belongs to.
+	PartOf string
 	// AdaptedAt is the kernel's stamp on the Deployment, the
 	// farcast.sofmon.com/adapted-at annotation (kernel.AdaptedAtLabel), as
 	// the kernel itself reads it (kernel.Target.AdaptedAt), in UTC. It is
@@ -236,6 +260,14 @@ type DeploymentState struct {
 	LastAppliedAt time.Time
 	// ResourceVersion is metadata.resourceVersion.
 	ResourceVersion string
+}
+
+// HasDoor reports whether the Deployment carries the app's door (ADR 0026
+// decision 5): a container named doorContainer in its Pod template. An absent
+// Deployment has none.
+func (s DeploymentState) HasDoor() bool {
+	_, ok := s.Images[doorContainer]
+	return ok
 }
 
 // Requests is one container's requests: milli-CPU and MiB, each rounded up as
@@ -328,12 +360,20 @@ func (c *Client) NamespacesLabelled(ctx context.Context, selector string) ([]str
 // container's log, a negative lines all of it.
 //
 // It reads the pod kubectl logs would choose (kube.PickPod, by the
-// workload's own selector), and every container of it: init, then main, then
-// ephemeral. Without follow they are read one after another; with follow at
+// workload's own selector), and every container of it but the app's door:
+// init, then main, then ephemeral. A published application's Pod carries the
+// door beside the application (ADR 0026 decision 5), and the door's lines are
+// not the application's. With door it reads the door alone, in the pod
+// PickPod chooses among those that carry one, and a workload none of whose
+// pods does is refused with an error wrapping ErrNoDoor, no log read. No
+// other workload has a container of the door's name, so for every other one
+// nothing is left out.
+//
+// Without follow the containers are read one after another; with follow at
 // once, at most five, each written to out a whole line at a time, and a
 // cancelled ctx is the operator ending the follow, not a failure. With
 // previous, a container that has no previous instance is a note on the
-// warnings writer, never on out, which carries the application's own bytes.
-func (c *Client) Logs(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous bool) error {
-	return c.logsInProcess(ctx, out, namespace, target, lines, follow, previous)
+// warnings writer, never on out, which carries the containers' own bytes.
+func (c *Client) Logs(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous, door bool) error {
+	return c.logsInProcess(ctx, out, namespace, target, lines, follow, previous, door)
 }

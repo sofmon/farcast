@@ -19,6 +19,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
@@ -90,7 +91,12 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 		"kernel.DefaultProfilesName":    kernel.DefaultProfilesName,
 		"fldeploy.PolicyConfigMap":      fldeploy.PolicyConfigMap,
 		`dsdeploy.PinConfigMapName("")`: dsdeploy.PinConfigMapName(""),
+		"routes.ConfigMapName":          routes.ConfigMapName,
 	}
+	// The one name the role holds and nothing reads yet: ADR 0026 has 'reader
+	// grant' run once for both of its records, and the second one's reader comes
+	// with the certificate renewer in P3. Any other name nobody reads fails.
+	unread := []string{routes.CertificatesConfigMap}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -159,16 +165,23 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 	if !slices.Equal(rendered, readerConfigMaps) {
 		t.Errorf("the role names the ConfigMaps %q; readerConfigMaps is %q", rendered, readerConfigMaps)
 	}
+	for _, name := range unread {
+		if slices.Contains(sites, name) {
+			t.Errorf("%s is read now (%v): take it out of this test's list of names nobody reads", name, read[name])
+		}
+	}
 	got := slices.Clone(rendered)
 	sort.Strings(got)
-	if !slices.Equal(got, sites) {
-		t.Errorf("the role names the ConfigMaps %q, and the read sites read %q (%v)", got, sites, read)
+	want := append(slices.Clone(sites), unread...)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the role names the ConfigMaps %q; the read sites read %q (%v), and %q is for a later reader", got, sites, read, unread)
 	}
 	if slices.Contains(rendered, kernel.DefaultConfirmationsName) {
 		t.Errorf("the role names %s, which nothing reads", kernel.DefaultConfirmationsName)
 	}
-	if want := []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin"}; !slices.Equal(rendered, want) {
-		t.Errorf("the role names %q; design §7.2 names %q", rendered, want)
+	if want := []string{"technocore-namespaces", "technocore-ledger", "technocore-profiles", "fatline-egress-policy", "datasphered-pin", "farcast-routes", "farcast-certificates"}; !slices.Equal(rendered, want) {
+		t.Errorf("the role names %q; design §7.2 and ADR 0026 name %q", rendered, want)
 	}
 }
 

@@ -594,6 +594,9 @@ func runLines(f plan.RunFact) []string {
 		if len(hosts) > 0 {
 			reach = "reaches " + strings.Join(hosts, ", ")
 		}
+		if len(a.Public) > 0 {
+			reach += "; public at " + listText(a.Public)
+		}
 		lines = append(lines, fmt.Sprintf("  app %s: %s in %s; %s",
 			terminalText(a.Name), terminalText(a.Containerfile), terminalText(a.Context), reach))
 	}

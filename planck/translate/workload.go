@@ -2,7 +2,124 @@ package translate
 
 import "text/template"
 
-// workloadTemplate renders a translated deployment.
+// workloadText is one application's Deployment and Service. Render, for run,
+// and RenderWorkload, for publish and redeploy, both render this text, so an
+// application is the same object whichever command applied it, but for its
+// number of copies (ADR 0026 decision 1).
+const workloadText = `{{define "workload" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{.Name}}
+  namespace: {{.Namespace}}
+  labels:
+    app.kubernetes.io/name: {{.Name}}
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: {{.Deployment}}
+    # TechnoCore stops applications and only applications (ADR 0009 decision
+    # 6). Without this label the kernel treats the workload as unclassified
+    # and protects it, which sounds safer and means a cost shutdown cannot
+    # contain the thing it was deployed to contain.
+    farcast.sofmon.com/tier: app
+spec:
+{{- /* A caller that must not start a stopped application leaves the number
+       out. 0 would stop one that runs, and 1 start one that is stopped. What
+       leaving it out does is at Workload.Replicas. */}}
+{{- if .Replicas}}
+  replicas: {{.Replicas}}
+{{- end}}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{.Name}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{.Name}}
+        # Both labels go on the POD, not only the workload. A controller does
+        # not copy its own labels onto the pods it creates, and TechnoCore
+        # meters pods: without managed-by here the application is invisible to
+        # the cost meter, which reports $0 and looks healthy while doing it.
+        # Found on a live cluster during the 4.1 walk.
+        app.kubernetes.io/managed-by: farcast
+        app.kubernetes.io/part-of: {{.Deployment}}
+        farcast.sofmon.com/tier: app
+{{- /* Which repository these Pods came from (ADR 0026 decision 3). On the Pod
+       alone: the policy that admits visitors selects Pods by it, and the
+       Deployment's own selector can never change once it exists. */}}
+        {{.OriginLabel}}: "{{.Origin}}"
+    spec:
+      # An application is handed no Kubernetes identity. It talks to FarCast's
+      # services over the network with the credentials in its ConfigMap; it has
+      # no business reaching the API server, and a projected token is the
+      # difference between an app compromise and a cluster compromise.
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+{{- if .Door}}{{template "door grace" .Door}}{{end}}
+      containers:
+        - name: {{.Name}}
+          image: {{.Image}}
+          envFrom:
+            - configMapRef:
+                name: {{.Name}}
+            # The proxy address, with this application's egress credential in
+            # it. There is no direct-dial fallback: the NetworkPolicy above
+            # denies everything else, so an app that ignores the variable fails
+            # closed rather than quietly bypassing the boundary (ADR 0005), and
+            # one that reaches FatLine without the credential is refused
+            # because FatLine cannot tell whose declarations to enforce.
+            - secretRef:
+                name: {{.Name}}-egress
+          ports:
+            - name: http
+              containerPort: {{.Port}}
+          resources:
+            requests:
+              cpu: {{.RequestCPUMilli}}m
+              memory: {{.RequestMemMiB}}Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+{{- if .Door}}{{template "door beside" .Door}}{{end}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{.Name}}
+  namespace: {{.Namespace}}
+  labels:
+    app.kubernetes.io/name: {{.Name}}
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: {{.Deployment}}
+spec:
+{{- if .Door}}
+  # ClusterIP, never LoadBalancer. A published application gets no public
+  # address of its own either: its visitors come in through Concourse, at the
+  # one address the instance has for the public (ADR 0026 decision 4). A
+  # LoadBalancer here would be a way around it, and a standing bill nobody
+  # approved.
+{{- else}}
+  # ClusterIP, never LoadBalancer. An application does not get its own public
+  # address: the instance has exactly one point of presence and it is FatLine's
+  # (ADR 0005). A translator that emitted a LoadBalancer would hand every app a
+  # way around the boundary — and a standing bill nobody approved.
+{{- end}}
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{.Name}}
+  ports:
+    - name: http
+      port: {{.Port}}
+      targetPort: http
+{{- if .Door}}{{template "door port" .Door}}{{end}}
+{{- end}}`
+
+// workloadTemplate renders a translated deployment. Its "workload" part, in
+// workloadText, is an application's Deployment and Service, which
+// RenderWorkload executes alone.
 //
 // Three things here differ from how FarCast deploys its OWN components, and
 // each is a deliberate judgement rather than an oversight:
@@ -15,15 +132,17 @@ import "text/template"
 //     components do not.
 //   - **allowPrivilegeEscalation: false, all capabilities dropped, and the
 //     RuntimeDefault seccomp profile are NOT relaxed**, because none of them
-//     stops an ordinary application from running. An app that needs a low port
-//     publishes a high one and lets the Service map it.
+//     stops an ordinary application from running. None needs a low port
+//     either: every application is expected on port 8080 (DefaultPort), at
+//     every address of its Pod, and its Service leads to that port and to no
+//     other of the application's.
 //
 // Each application's NetworkPolicy comes before its Deployment, because a
 // stream stopped part-way (farcast interrupted, or since ADR 0023 M2.7 the
 // in-process apply at its first failing document, design D3) leaves what came
 // before it, so a policy after its workload could leave the pods running
 // without it.
-var workloadTemplate = template.Must(template.New("workloads").Parse(`apiVersion: v1
+var workloadTemplate = template.Must(template.New("workloads").Parse(workloadText + doorText + `apiVersion: v1
 kind: Namespace
 metadata:
   name: {{.Namespace}}
@@ -238,93 +357,6 @@ spec:
           port: {{$.AIPort}}
 {{- end}}
 ---
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{.Name}}
-  namespace: {{$.Namespace}}
-  labels:
-    app.kubernetes.io/name: {{.Name}}
-    app.kubernetes.io/managed-by: farcast
-    app.kubernetes.io/part-of: {{$.Deployment}}
-    # TechnoCore stops applications and only applications (ADR 0009 decision
-    # 6). Without this label the kernel treats the workload as unclassified
-    # and protects it, which sounds safer and means a cost shutdown cannot
-    # contain the thing it was deployed to contain.
-    farcast.sofmon.com/tier: app
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: {{.Name}}
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: {{.Name}}
-        # Both labels go on the POD, not only the workload. A controller does
-        # not copy its own labels onto the pods it creates, and TechnoCore
-        # meters pods: without managed-by here the application is invisible to
-        # the cost meter, which reports $0 and looks healthy while doing it.
-        # Found on a live cluster during the 4.1 walk.
-        app.kubernetes.io/managed-by: farcast
-        app.kubernetes.io/part-of: {{$.Deployment}}
-        farcast.sofmon.com/tier: app
-    spec:
-      # An application is handed no Kubernetes identity. It talks to FarCast's
-      # services over the network with the credentials in its ConfigMap; it has
-      # no business reaching the API server, and a projected token is the
-      # difference between an app compromise and a cluster compromise.
-      automountServiceAccountToken: false
-      securityContext:
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: {{.Name}}
-          image: {{.Image}}
-          envFrom:
-            - configMapRef:
-                name: {{.Name}}
-            # The proxy address, with this application's egress credential in
-            # it. There is no direct-dial fallback: the NetworkPolicy above
-            # denies everything else, so an app that ignores the variable fails
-            # closed rather than quietly bypassing the boundary (ADR 0005), and
-            # one that reaches FatLine without the credential is refused
-            # because FatLine cannot tell whose declarations to enforce.
-            - secretRef:
-                name: {{.Name}}-egress
-          ports:
-            - name: http
-              containerPort: {{$.Port}}
-          resources:
-            requests:
-              cpu: {{$.RequestCPUMilli}}m
-              memory: {{$.RequestMemMiB}}Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{.Name}}
-  namespace: {{$.Namespace}}
-  labels:
-    app.kubernetes.io/name: {{.Name}}
-    app.kubernetes.io/managed-by: farcast
-    app.kubernetes.io/part-of: {{$.Deployment}}
-spec:
-  # ClusterIP, never LoadBalancer. An application does not get its own public
-  # address: the instance has exactly one point of presence and it is FatLine's
-  # (ADR 0005). A translator that emitted a LoadBalancer would hand every app a
-  # way around the boundary — and a standing bill nobody approved.
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: {{.Name}}
-  ports:
-    - name: http
-      port: {{$.Port}}
-      targetPort: http
+{{template "workload" .Workload}}
 {{- end}}
 `))

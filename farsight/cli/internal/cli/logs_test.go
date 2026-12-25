@@ -3,14 +3,18 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/planck/translate"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
@@ -68,17 +72,114 @@ func TestLogsPassesTailFollowAndPrevious(t *testing.T) {
 	f := &fakeReader{deployments: map[string][]cluster.Workload{
 		"my-platform": {appDeployment("my-platform", "api", 1, 1, "app")},
 	}}
-	c := &logsCommand{lines: 25, follow: true, previous: true}
-	c.newCluster = func(clusterRef) (logReader, error) { return f, nil }
-	if err := c.Run(context.Background(), env, []string{"p43", "api"}); err != nil {
+	for _, door := range []bool{false, true} {
+		c := &logsCommand{lines: 25, follow: true, previous: true, door: door}
+		c.newCluster = func(clusterRef) (logReader, error) { return f, nil }
+		if err := c.Run(context.Background(), env, []string{"p43", "api"}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []any{25, true, true, door}; !slices.Equal(f.logArgs, want) {
+			t.Errorf("log args = %v, want %v", f.logArgs, want)
+		}
+	}
+}
+
+// runLogs runs 'farcast logs' with flags against dir as farcast does, through
+// its default seam, and returns what reached stdout and its error.
+func runLogs(t *testing.T, dir config.Dir, app string, flags ...string) (string, error) {
+	t.Helper()
+	cmd := &logsCommand{}
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	cmd.SetFlags(fs)
+	if err := fs.Parse(flags); err != nil {
 		t.Fatal(err)
 	}
-	want := []any{25, true, true}
-	for i := range want {
-		if f.logArgs[i] != want[i] {
-			t.Errorf("log args = %v, want %v", f.logArgs, want)
-			break
+	env, out, _ := testEnvBoth(dir, output.ModeHuman)
+	err := cmd.Run(t.Context(), env, []string{readName, app})
+	return out.String(), err
+}
+
+// ADR 0026 decision 5: the Pod of a published application carries the app's
+// door as well. logs shows the application alone, --door the app's door
+// alone, and the same after a crash.
+func TestLogsShowTheApplicationOrTheAppsDoor(t *testing.T) {
+	s := kubetest.New(t)
+	dir, _ := readCommandsInstance(t, s, true)
+	two := func(more map[string]any) []any {
+		app, door := map[string]any{"name": "site"}, map[string]any{"name": translate.DoorContainer}
+		for k, v := range more {
+			app[k], door[k] = v, v
 		}
+		return []any{app, door}
+	}
+	s.Put(map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "site", "namespace": readNamespace},
+		"spec": map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "site"}},
+			"template": map[string]any{"spec": map[string]any{"containers": two(map[string]any{"image": readImage})}},
+		},
+	})
+	s.Put(map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{
+			"name": "site-1", "namespace": readNamespace, "labels": map[string]any{"app": "site"},
+			"annotations": map[string]any{
+				kubetest.LogAnnotationPrefix + "site":                          "app now\n",
+				kubetest.PreviousLogAnnotationPrefix + "site":                  "app before\n",
+				kubetest.LogAnnotationPrefix + translate.DoorContainer:         "door now\n",
+				kubetest.PreviousLogAnnotationPrefix + translate.DoorContainer: "door before\n",
+			},
+		},
+		"spec": map[string]any{"containers": two(nil)},
+	})
+	for _, row := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, "app now\n"},
+		{[]string{"--door"}, "door now\n"},
+		{[]string{"--previous"}, "app before\n"},
+		{[]string{"--door", "--previous"}, "door before\n"},
+	} {
+		if out, err := runLogs(t, dir, "site", row.flags...); err != nil || out != row.want {
+			t.Errorf("logs %v = %q, %v; want %q alone", row.flags, out, err, row.want)
+		}
+	}
+}
+
+// ADR 0026: --door on an application that is not published says that it has
+// none and what to run instead, and reads no log, the application's included.
+func TestLogsRefuseTheAppsDoorWhereThereIsNone(t *testing.T) {
+	s := kubetest.New(t)
+	dir, _ := readCommandsInstance(t, s, true)
+	for _, flags := range [][]string{{"--door"}, {"--door", "--follow"}, {"--door", "--previous"}} {
+		out, err := runLogs(t, dir, readApp, flags...)
+		if !errors.Is(err, cluster.ErrNoDoor) || out != "" {
+			t.Fatalf("logs %v = %q, %v; want it refused", flags, out, err)
+		}
+		for _, want := range []string{readNamespace + "/" + readApp + " has no app's door", "only when the operator opens it to the internet", "without --door"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("logs %v = %v; it does not say %q", flags, err, want)
+			}
+		}
+	}
+	for _, r := range s.Requests() {
+		if strings.HasSuffix(r.Path, "/log") {
+			t.Errorf("a refused --door read a log: %s?%s", r.Path, r.RawQuery)
+		}
+	}
+}
+
+// The usage text explains --door, and calls it what ADR 0026 calls it in
+// full: FatLine and Concourse are doors too, so "the door" says nothing.
+func TestLogsUsageNamesTheAppsDoor(t *testing.T) {
+	u := strings.Join(strings.Fields((&logsCommand{}).Usage()), " ")
+	if !strings.Contains(u, "--door reads the app's door") {
+		t.Errorf("usage does not explain --door:\n%s", u)
+	}
+	if strings.Contains(u, "the door") {
+		t.Errorf("usage says \"the door\" alone:\n%s", u)
 	}
 }
 

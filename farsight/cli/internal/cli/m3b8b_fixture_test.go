@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
@@ -308,7 +309,9 @@ type m3b8t1fCountedPins struct {
 }
 
 func (p m3b8t1fCountedPins) ConfigMapData(ctx context.Context, namespace, name string) (map[string]string, string, bool, error) {
-	*p.reads++
+	if name == dsdeploy.PinConfigMapName("") {
+		*p.reads++
+	}
 	return p.pinStore.ConfigMapData(ctx, namespace, name)
 }
 

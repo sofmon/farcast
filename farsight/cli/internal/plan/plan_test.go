@@ -111,7 +111,7 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		},
 		ConfirmationFact{Type: TypeConfirmation, WindowsAfter: []ConfirmationWindow{}},
 		PinFact{Type: TypePin, Require: []string{}, Retired: []string{}, Lowering: []string{}},
-		RunFact{Type: TypeRun, Apps: []RunApp{{Name: "web", External: []RunHost{}}}, OtherDeploymentsKept: []string{}},
+		RunFact{Type: TypeRun, Apps: []RunApp{{Name: "web", External: []RunHost{}, Public: []string{}}}, OtherDeploymentsKept: []string{}},
 		ApplicationResetFact{Type: TypeApplicationReset},
 		ReaderFact{Type: TypeReader, Namespaces: []string{}, Resources: []string{}, ConfigMaps: []string{}, ServiceAccounts: []string{}},
 		GrantFact{Type: TypeGrant, Roles: []string{}},
@@ -401,7 +401,8 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
 	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 and W7 facts (its design,
-	// §5.6, §5.7 and §5.11), and §9.3's Bound and Document. A30-12's migrate fact went at ADR 0023 M2.9a.
+	// §5.6, §5.7 and §5.11), ADR 0026's public addresses of an application, and §9.3's Bound and Document.
+	// A30-12's migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
 		TypeCost: "type currency period limit_cents " +
 			"standing standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
@@ -421,7 +422,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeRotation: "type new_keys handover_replicas",
 		TypeFetch:    "type repository ref manifest job fetcher",
 		TypeRun: "type job_uid fetch_plan_digest commit manifest_digest namespace replaces_repository " +
-			"apps apps[].name apps[].containerfile apps[].context apps[].external apps[].external[].host apps[].external[].reason " +
+			"apps apps[].name apps[].containerfile apps[].context apps[].external apps[].external[].host apps[].external[].reason apps[].public " +
 			"other_deployments_kept metering_added limit_reached limit_reason",
 		TypeBuild: "type repository ref app containerfile context tag destination",
 		TypeApplicationReset: "type namespace app state stopped_by_cost_guard limit_reached replicas_live replicas_after " +

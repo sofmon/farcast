@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
@@ -359,6 +360,8 @@ var (
 type vectorRunCluster struct {
 	ledger   string
 	accounts map[string]string
+	// record is the instance's route record, none when "".
+	record string
 }
 
 func (c vectorRunCluster) GetMeta(_ context.Context, k kube.Kind, namespace, name string) (kube.Object, error) {
@@ -380,7 +383,10 @@ func (c vectorRunCluster) ConfigMapValue(_ context.Context, ns, name, key string
 	return "", false, nil
 }
 
-func (vectorRunCluster) ConfigMapData(_ context.Context, ns, name string) (map[string]string, string, bool, error) {
+func (c vectorRunCluster) ConfigMapData(_ context.Context, ns, name string) (map[string]string, string, bool, error) {
+	if ns == routes.Namespace && name == routes.ConfigMapName && c.record != "" {
+		return map[string]string{routes.Key: c.record}, "7", true, nil
+	}
 	if ns != fldeploy.DefaultNamespace || name != fldeploy.PolicyConfigMap {
 		return nil, "", false, nil
 	}
@@ -445,9 +451,23 @@ func (vectorRunWriter) RolloutStatus(context.Context, string, string, time.Durat
 // nothing but the reader; its writer, for the read alone; its clock the
 // vectors'; and every seam that would mint, push or reach the keyholder
 // refused.
-func vectorRun(t *testing.T, flags ...string) Command {
+func vectorRun(t *testing.T, flags ...string) Command { return vectorRunOver(t, "", flags...) }
+
+// vectorRunPublic is vectorRun on an instance whose route record leads two
+// addresses to shop's web, published from this same repository, and one to an
+// application of another namespace.
+func vectorRunPublic(t *testing.T, flags ...string) Command {
+	web := originOf(t, "atlas", "shop", "https://github.com/example/shop", "")
+	other := originOf(t, "atlas", "jobs", "https://github.com/example/jobs", "")
+	return vectorRunOver(t, recordOf(t, publicRoute("www.site.example", "shop", "web", web), publicRoute("site.example", "shop", "web", web),
+		publicRoute("jobs.example.org", "jobs", "worker", other)), flags...)
+}
+
+// vectorRunOver is vectorRun over a cluster that holds the route record, or
+// none when it is "".
+func vectorRunOver(t *testing.T, record string, flags ...string) Command {
 	c := withFlags(t, &runCommand{}, flags...)
-	cl := vectorRunCluster{ledger: savedCheckpoint(t, cost.LevelOK.String(), vectorNow.Add(-time.Minute)), accounts: fixtureAccounts()}
+	cl := vectorRunCluster{ledger: savedCheckpoint(t, cost.LevelOK.String(), vectorNow.Add(-time.Minute)), accounts: fixtureAccounts(), record: record}
 	c.newPlanReader = func(r clusterRef) (runPlanReader, error) {
 		if r.Identity != kube.Reader {
 			return nil, fmt.Errorf("test: a vector's plan read the cluster as %q", r.Identity)
@@ -693,6 +713,13 @@ func planVectors() []planVector {
 		// its fixture uid while the shared principal holds it, with its
 		// notice (design §33, A33-40).
 		{"run_deploy", vectorRegistryNamed, vectorRun, vectorRunArgs, vectorRunFlags, func(t *testing.T, dir config.Dir) {
+			vectorRunMaterial(t, dir)
+			vectorKey(t, dir)
+		}, true},
+		// The same deploy plan with web public at two addresses (ADR 0026
+		// decision 3): the app's door beside it, the price of both containers,
+		// the addresses in the run fact, and the notice about new commits.
+		{"run_deploy_public", vectorRegistryNamed, vectorRunPublic, vectorRunArgs, vectorRunFlags, func(t *testing.T, dir config.Dir) {
 			vectorRunMaterial(t, dir)
 			vectorKey(t, dir)
 		}, true},

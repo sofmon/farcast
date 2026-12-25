@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
@@ -334,9 +335,10 @@ func treeFiles(t *testing.T, root string) map[string]string {
 	return files
 }
 
-// The pin's ConfigMap, as the API addresses it.
+// The pin's ConfigMap and the route record's, as the API addresses them.
 var (
 	pinPath        = "/api/v1/namespaces/" + dsdeploy.DefaultNamespace + "/configmaps/" + dsdeploy.PinConfigMapName("")
+	routesPath     = "/api/v1/namespaces/" + routes.Namespace + "/configmaps/" + routes.ConfigMapName
 	configMapsPath = "/api/v1/namespaces/" + dsdeploy.DefaultNamespace + "/configmaps"
 )
 

@@ -1,0 +1,25 @@
+# A website and its server in one binary.
+#
+# The build needs no network beyond the two base images, which are the ones
+# sdk/go/examples/demo uses. main.go imports Go's standard library alone, so
+# there is no go.mod here and nothing to download: GOPROXY=off and
+# GOTOOLCHAIN=local turn a surprise fetch into a loud failure.
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY main.go ./
+COPY public ./public
+ENV CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local
+RUN go build -trimpath -o /website main.go
+
+FROM alpine:3.19
+COPY --from=build /website /usr/local/bin/website
+
+# An ordinary user and not root. Port 8080 needs no special right, and FarCast
+# drops every capability from an application's container anyway.
+USER 65532:65532
+
+EXPOSE 8080
+
+# Started directly and not through a shell, so the server is the process that
+# gets SIGTERM and can stop cleanly.
+CMD ["website"]

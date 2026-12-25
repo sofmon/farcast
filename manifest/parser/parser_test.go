@@ -2,7 +2,9 @@ package parser
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,6 +124,11 @@ apps:
 apps: "server"
 `,
 			wantAll: []string{"apps"},
+		},
+		{
+			name:    "Rule12_AppsTagged",
+			yaml:    "name: my-app\napps: !x yes\n",
+			wantAll: []string{"line 2", `"apps"`, `"!x"`, "list"},
 		},
 		// Rule 13 — apps empty list.
 		{
@@ -244,6 +251,11 @@ apps:
     external: "api.stripe.com"
 `,
 			wantAll: []string{"external"},
+		},
+		{
+			name:    "Rule24_ExternalTagged",
+			yaml:    oneApp + "    external: !x {ingress: true}\n",
+			wantAll: []string{"line 5", `"external"`, `"!x"`, "list"},
 		},
 		// Rule 25 — external entry not a mapping.
 		{
@@ -408,6 +420,51 @@ apps:
         reason: "payments\e[2K"
 `,
 			wantAll: []string{"external[0].reason", "print", "U+001B"},
+		},
+		// Rule 34 — an app name that belongs to FarCast's own parts.
+		{
+			name: "Rule34_AppNameReserved",
+			yaml: `name: my-app
+apps:
+  - name: farcast-door
+    containerfile: ./Containerfile
+`,
+			wantAll: []string{"apps[0].name", `"farcast-"`, `"farcast-door"`},
+		},
+		// Rule 35 — a second YAML document. TestParse_SecondDocument has the
+		// other shapes.
+		{
+			name: "Rule35_SecondDocument",
+			yaml: `name: my-app
+apps:
+  - name: server
+    containerfile: ./Containerfile
+---
+name: other-app
+`,
+			wantAll: []string{"second YAML document", "line 6"},
+		},
+		// Rule 36 — a key that is not text, here where it would hide another.
+		{
+			name: "Rule36_KeyNotText",
+			yaml: `name: my-app
+<<: {1: x, ingress: y}
+apps:
+  - name: server
+    containerfile: ./Containerfile
+`,
+			wantAll: []string{"line 2", `unknown field "1"`, "text"},
+		},
+		// Rule 37 — a name that YAML does not read as text.
+		// TestParse_NamesThatAreNotText has every such word.
+		{
+			name: "Rule37_NamesNotText",
+			yaml: `name: "null"
+apps:
+  - name: on
+    containerfile: ./Containerfile
+`,
+			wantAll: []string{`name: must not be "null"`, `apps[0].name: must not be "on"`, "true, false or nothing"},
 		},
 	}
 
@@ -585,6 +642,353 @@ apps:
 	}
 }
 
+// --- Tags and aliases in the place of a list ------------------------------
+
+// The YAML library panics when it finds a tag where the manifest has a list.
+// The tag is found before the library decodes, and refused with its line,
+// however the key and the tag are written and whatever the tag stands on.
+func TestParse_TagInPlaceOfAList(t *testing.T) {
+	app := "[{name: server, containerfile: ./Containerfile}]"
+	cases := []struct {
+		name, yaml, key string
+		line            int
+	}{
+		{"nothing", "name: my-app\napps: !x\n", "apps", 2},
+		{"text", "name: my-app\napps: !!str yes\n", "apps", 2},
+		{"a mapping", "name: my-app\napps: !!map {ingress: true}\n", "apps", 2},
+		{"the list itself", "name: my-app\napps: !!seq " + app + "\n", "apps", 2},
+		{"an anchored list", "name: my-app\napps: !x &a " + app + "\n", "apps", 2},
+		{"behind an anchor", "name: my-app\napps: &a !x yes\n", "apps", 2},
+		{"after a quoted key", "name: my-app\n\"apps\": !x yes\n", "apps", 2},
+		{"after an explicit key", "name: my-app\n? apps\n: !x yes\n", "apps", 3},
+		{"after a key in a block", "name: my-app\n? >-\n  apps\n: !x yes\n", "apps", 4},
+		{"after an anchored key", "name: my-app\n&k apps: !x yes\n", "apps", 2},
+		{"merged", "<<: {apps: !x yes}\nname: my-app\n", "apps", 1},
+		{"external, nothing", oneApp + "    external: !x\n", "external", 5},
+		{"external, a set", oneApp + "    external: !!set {ingress: true}\n", "external", 5},
+		{"external, null", oneApp + "    external: !!null x\n", "external", 5},
+		{"external, merged", oneApp + "    <<: {external: !x ingress}\n", "external", 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Parse([]byte(tc.yaml))
+			if err == nil || m != nil {
+				t.Fatalf("accepted: %+v", m)
+			}
+			if !errors.Is(err, ErrInvalidManifest) {
+				t.Errorf("errors.Is(err, ErrInvalidManifest) is false for %v", err)
+			}
+			if want := fmt.Sprintf("line %d: %q has the YAML tag ", tc.line, tc.key); !strings.Contains(err.Error(), want) {
+				t.Errorf("got %q, want it to say %q", err, want)
+			}
+		})
+	}
+
+	// Beside a second document both are named, and neither hides the other.
+	_, err := Parse([]byte("name: my-app\napps: !x yes\n---\ningress: true\n"))
+	if err == nil || !strings.Contains(err.Error(), "a second YAML document begins at line 4") || !strings.Contains(err.Error(), "YAML tag") {
+		t.Errorf("got %v, want the second document and the tag", err)
+	}
+}
+
+// Through an alias the tag is not seen beforehand, and the library does panic.
+// That, and any other panic of it, is a refusal like the rest. If a later
+// version of the library reads these files, this test needs another one that
+// makes it panic.
+func TestParse_LibraryPanicIsARefusal(t *testing.T) {
+	for _, doc := range []string{
+		"name: &t !x yes\napps: *t\n",
+		"name: &t !x server\napps:\n  - name: *t\n    containerfile: ./Containerfile\n    external: *t\n",
+	} {
+		m, err := Parse([]byte(doc))
+		if err == nil || m != nil {
+			t.Fatalf("accepted: %+v", m)
+		}
+		if !errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("errors.Is(err, ErrInvalidManifest) is false for %v", err)
+		}
+		if !strings.Contains(err.Error(), "YAML library failed on this file") {
+			t.Errorf("got %q, want the failure in plain words", err)
+		}
+		for _, trace := range []string{"runtime error", "nil pointer", "goroutine"} {
+			if strings.Contains(err.Error(), trace) {
+				t.Errorf("%q shows the operator Go's own words, %q", err, trace)
+			}
+		}
+	}
+}
+
+// --- Rules 34 to 37 -------------------------------------------------------
+
+// Only the applications' names are reserved: farcast-one is a deployment in
+// ADR 0026's own examples. "farcast" and a name that merely contains the
+// prefix are nobody's.
+func TestParse_ReservedPrefixIsForAppsAlone(t *testing.T) {
+	doc := func(deployment, app string) []byte {
+		return []byte("name: " + deployment + "\napps:\n  - name: " + app + "\n    containerfile: ./Containerfile\n")
+	}
+	for _, ok := range [][2]string{{"farcast-one", "web"}, {"farcast-door", "web"}, {"my-app", "farcast"}, {"my-app", "farcaster"}, {"my-app", "my-farcast-door"}} {
+		if _, err := Parse(doc(ok[0], ok[1])); err != nil {
+			t.Errorf("deployment %s, app %s: %v", ok[0], ok[1], err)
+		}
+	}
+	for _, app := range []string{"farcast-door", "farcast-x", "farcast-certificate-web"} {
+		if _, err := Parse(doc("farcast-one", app)); err == nil || !strings.Contains(err.Error(), "apps[0].name: must not begin with") {
+			t.Errorf("app %s: got %v, want the reserved prefix refused", app, err)
+		}
+	}
+}
+
+// The API server's YAML reader takes these words for true, false or nothing,
+// so neither a deployment nor an application may be called so, quoted or not.
+// A name that only contains one is a name.
+func TestParse_NamesThatAreNotText(t *testing.T) {
+	doc := func(deployment, app string) []byte {
+		return []byte("name: " + deployment + "\napps:\n  - name: " + app + "\n    containerfile: ./Containerfile\n")
+	}
+	for _, word := range []string{"true", "false", "null", "yes", "no", "on", "off", "y", "n"} {
+		want := fmt.Sprintf("name: must not be %q", word)
+		written := []string{`"` + word + `"`}
+		if word != "null" { // unquoted it is no name at all, and "is required"
+			written = append(written, word)
+		}
+		for _, name := range written {
+			if _, err := Parse(doc(name, "web")); err == nil || !strings.Contains(err.Error(), "\n"+want) {
+				t.Errorf("deployment %s: got %v, want %q", name, err, want)
+			}
+			if _, err := Parse(doc("my-app", name)); err == nil || !strings.Contains(err.Error(), "\napps[0]."+want) {
+				t.Errorf("app %s: got %v, want %q", name, err, want)
+			}
+		}
+		if _, err := Parse(doc("my-"+word, word+"-1")); err != nil {
+			t.Errorf("my-%s and %s-1: %v", word, word, err)
+		}
+	}
+	for _, name := range []string{"online", "note", "nil", "none", "t", "x", "inf", "nan"} {
+		if _, err := Parse(doc(name, name)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+const oneApp = "name: my-app\napps:\n  - name: server\n    containerfile: ./Containerfile\n"
+
+// A second document is refused whatever it holds, and at the line where it
+// begins. The YAML library reads the first and says nothing about the rest,
+// and after an empty document it does not even return the rest.
+func TestParse_SecondDocument(t *testing.T) {
+	cases := []struct {
+		name, yaml string
+		line       int
+	}{
+		{"another app", oneApp + "---\nname: other\napps:\n  - name: other\n    containerfile: ./Containerfile\n", 6},
+		{"the same again", oneApp + "---\n" + oneApp, 6},
+		{"ingress", oneApp + "---\ningress: [{host: site.example}]\n", 6},
+		{"text", oneApp + "---\nplease publish me\n", 6},
+		{"text on the separator's line", oneApp + "--- please publish me\n", 5},
+		{"a block of text", oneApp + "--- |\n  please publish me\n", 5},
+		{"a mapping on the separator's line", oneApp + "--- {ingress: true}\n", 5},
+		{"null", oneApp + "---\nnull\n", 6},
+		{"a tag alone", oneApp + "---\n!!str\n", 6},
+		{"after the first one's end", oneApp + "...\ningress: true\n", 6},
+		{"after an end and a separator", oneApp + "...\n---\ningress: true\n", 7},
+		{"after an empty document", oneApp + "---\n---\ningress: true\n", 7},
+		{"after a document of comments", oneApp + "---\n# nothing here\n---\ningress: true\n", 8},
+		{"after many empty documents", oneApp + "---\n---\n...\n---\n---\ningress: true\n", 10},
+		{"after comments", oneApp + "---\n# nothing here\n\ningress: true\n", 8},
+		{"with a version of its own", oneApp + "...\n%YAML 1.2\n---\ningress: true\n", 6},
+		{"in a file that begins with a separator", "---\n" + oneApp + "---\ningress: true\n", 7},
+		{"in a file that begins with a version", "%YAML 1.2\n---\n" + oneApp + "---\ningress: true\n", 8},
+		{"with CRLF line ends", strings.ReplaceAll(oneApp+"---\ningress: true\n", "\n", "\r\n"), 6},
+		{"with CR line ends", strings.ReplaceAll(oneApp+"---\ningress: true\n", "\n", "\r"), 6},
+		{"after a separator that cuts a reason", oneApp + "    external:\n      - host: site.example\n        reason: one\n---\ntwo\n", 9},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Parse([]byte(tc.yaml))
+			if err == nil || m != nil {
+				t.Fatalf("accepted: %+v", m)
+			}
+			if !errors.Is(err, ErrInvalidManifest) {
+				t.Errorf("errors.Is(err, ErrInvalidManifest) is false for %v", err)
+			}
+			if want := fmt.Sprintf("a second YAML document begins at line %d;", tc.line); !strings.Contains(err.Error(), want) {
+				t.Errorf("got %q, want it to say %q", err, want)
+			}
+		})
+	}
+}
+
+// A second document beside other faults is one more line of the same refusal.
+func TestParse_SecondDocumentIsAggregated(t *testing.T) {
+	_, err := Parse([]byte(strings.Replace(oneApp, "server", "farcast-door", 1) + "---\ningress: true\n"))
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, want := range []string{"a second YAML document", "apps[0].name: must not begin with"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is missing from %q", want, err)
+		}
+	}
+}
+
+// What only looks like a second document is not one: a separator or an end
+// with nothing after it but comments and blank lines, and three hyphens
+// inside a string.
+func TestParse_OneDocument(t *testing.T) {
+	external := oneApp + "    external:\n      - host: site.example\n        reason: "
+	cases := []struct{ name, yaml, reason string }{
+		{"a separator first", "---\n" + oneApp, ""},
+		{"a comment and a separator first", "# our manifest\n---\n" + oneApp, ""},
+		{"a version first", "%YAML 1.2\n---\n" + oneApp, ""},
+		{"a separator last", oneApp + "---\n", ""},
+		{"a separator last, without a line end", oneApp + "---", ""},
+		{"a separator last, with CRLF line ends", strings.ReplaceAll(oneApp+"---\n", "\n", "\r\n"), ""},
+		{"an end last", oneApp + "...\n", ""},
+		{"an end and a separator last", oneApp + "...\n---\n", ""},
+		{"separators all around", "---\n" + oneApp + "---\n---\n...\n", ""},
+		{"comments after a separator", oneApp + "---\n# ingress: true\n\n   \n# the end\n", ""},
+		{"a comment on the separator's line", oneApp + "--- # the end\n", ""},
+		{"hyphens in a comment", oneApp + "# ---\n# ingress: true\n", ""},
+		{"hyphens in a folded block", external + ">-\n          one\n          ---\n          ingress\n", "one --- ingress"},
+		{"hyphens in a double-quoted string", external + "\"one\n          ---\n          ingress\"\n", "one --- ingress"},
+		{"hyphens in a single-quoted string", external + "'one\n          ---\n          ingress'\n", "one --- ingress"},
+		{"hyphens and dots in one line", external + "\"--- one ... two ---\"\n", "--- one ... two ---"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Name != "my-app" || len(m.Apps) != 1 {
+				t.Errorf("got %+v", m)
+			}
+			if tc.reason != "" && m.Apps[0].External[0].Reason != tc.reason {
+				t.Errorf("reason = %q, want %q", m.Apps[0].External[0].Reason, tc.reason)
+			}
+		})
+	}
+}
+
+// publishKeys are the keys with which a repository might ask to be opened to
+// the internet. Only the operator does that, with a command, so none of them
+// is a key of the manifest, now or later (ADR 0026 decision 1). "host" is one
+// of external's own keys, and is refused everywhere else.
+var publishKeys = []string{
+	"ingress", "routes", "route", "hostname", "hostnames", "port", "ports", "public",
+	"publish", "expose", "domain", "tls", "certificate", "origin", "listen",
+}
+
+// Every key above is refused as an unknown one, at each of the three levels
+// where the manifest has keys, however it gets there: written out, with an
+// anchor, through an alias, or merged in. A later change that teaches the
+// parser one of them fails here first.
+func TestParse_NoKeyAsksToBePublished(t *testing.T) {
+	// Each level is a manifest with room for one more LINE. BEFORE is a value
+	// that comes before it, value unless the line needs an anchor there.
+	levels := []struct{ name, manifest, value, extraKey string }{
+		{"top level", "name: BEFORE\nLINE\napps:\n  - name: server\n    containerfile: ./Containerfile\n", "my-app", "host"},
+		{"application", "name: my-app\napps:\n  - name: BEFORE\n    LINE\n    containerfile: ./Containerfile\n", "server", "host"},
+		{"external entry", oneApp + "    external:\n      - host: site.example\n        reason: BEFORE\n        LINE\n", "for the site", ""},
+	}
+	ways := []struct {
+		name, line string
+		anchor     string // the value before the line, for the line's alias
+		hidden     bool   // the refusal names the key that hides it, not the key itself
+	}{
+		{name: "written out", line: "KEY: VALUE"},
+		{name: "quoted", line: `"KEY": VALUE`},
+		{name: "as an explicit key", line: "? KEY\nINDENT: VALUE"},
+		{name: "anchored key", line: "&k KEY: VALUE"},
+		{name: "anchored value", line: "KEY: &v VALUE"},
+		{name: "alias as the key", line: "*k : VALUE", anchor: "&k KEY"},
+		{name: "merged", line: "<<: {KEY: VALUE}"},
+		{name: "merged from an anchor", line: "<<: &m {KEY: VALUE}"},
+		{name: "merged twice over", line: "<<: {<<: {KEY: VALUE}}"},
+		{name: "merged behind a number", line: "<<: {1: x, KEY: VALUE}", hidden: true},
+		{name: "merged before a number", line: "<<: {KEY: VALUE, 1: x}", hidden: true},
+		{name: "merged behind true", line: "<<: {true: x, KEY: VALUE}", hidden: true},
+		{name: "merged behind null", line: "<<: {~: x, KEY: VALUE}", hidden: true},
+		{name: "merged behind a tagged key", line: "<<: {!!null no: x, KEY: VALUE}", hidden: true},
+		{name: "merged behind an alias of a number", line: "<<: {*k : x, KEY: VALUE}", anchor: "&k 1", hidden: true},
+		{name: "merged behind an explicit number", line: "<<: {? 1 : x, KEY: VALUE}", hidden: true},
+		{name: "merged behind an anchored number", line: "<<: {&k 1: x, KEY: VALUE}", hidden: true},
+		{name: "merged twice over behind a number", line: "<<: {<<: {1: x, KEY: VALUE}}", hidden: true},
+	}
+	values := []string{"site.example", "[{host: site.example}]", "null"}
+
+	build := func(manifest, line, before, key, value string) string {
+		at := strings.Index(manifest, "LINE")
+		indent := manifest[strings.LastIndex(manifest[:at], "\n")+1 : at]
+		fill := strings.NewReplacer("KEY", key, "VALUE", value, "INDENT", indent)
+		return strings.NewReplacer("LINE", fill.Replace(line), "BEFORE", fill.Replace(before)).Replace(manifest)
+	}
+	for _, level := range levels {
+		t.Run(level.name, func(t *testing.T) {
+			// The manifest itself is good, and so is a merge of nothing: what
+			// is refused below is refused for its key.
+			without := build(level.manifest, "<<: {}", level.value, "", "")
+			if _, err := Parse([]byte(without)); err != nil {
+				t.Fatalf("the manifest without the key is refused: %v\n%s", err, without)
+			}
+			keys := publishKeys
+			if level.extraKey != "" {
+				keys = append(slices.Clone(keys), level.extraKey)
+			}
+			for _, way := range ways {
+				for _, key := range keys {
+					for _, value := range values {
+						before := level.value
+						if way.anchor != "" {
+							before = way.anchor
+						}
+						doc := build(level.manifest, way.line, before, key, value)
+						m, err := Parse([]byte(doc))
+						if err == nil {
+							t.Fatalf("%s: accepted as %+v:\n%s", way.name, m, doc)
+						}
+						if !errors.Is(err, ErrInvalidManifest) {
+							t.Errorf("%s: errors.Is(err, ErrInvalidManifest) is false for %v", way.name, err)
+						}
+						want := fmt.Sprintf("unknown field %q", key)
+						if way.hidden {
+							want = "unknown field "
+						}
+						if !strings.Contains(err.Error(), want) {
+							t.Fatalf("%s: got %q, want %q in it:\n%s", way.name, err, want, doc)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// Beside a key that is not text, the library returns the whole mapping as
+// empty. The refusal names that key, and does not go on to call fields missing
+// that are there. A second document takes nothing away, and is named too.
+func TestParse_KeyNotTextIsNotAMissingField(t *testing.T) {
+	for name, doc := range map[string]string{
+		"top level":      strings.Replace(oneApp, "apps:", "443: open\napps:", 1),
+		"application":    oneApp + "    443: open\n",
+		"external entry": oneApp + "    external:\n      - host: site.example\n        443: open\n        reason: for the site\n",
+	} {
+		_, err := Parse([]byte(doc + "---\ningress: true\n"))
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		for _, want := range []string{`unknown field "443"`, "a second YAML document"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %q is missing from %q", name, want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "required") {
+			t.Errorf("%s: %q calls a field missing that is there", name, err)
+		}
+	}
+}
+
 // --- Edge cases -----------------------------------------------------------
 
 func TestParse_NameBoundaryLengths(t *testing.T) {
@@ -738,6 +1142,7 @@ func TestParseFile_Examples(t *testing.T) {
 		{"../examples/single-app/farcast", "my-app", 1},
 		{"../examples/single-app-with-external/farcast", "my-app", 1},
 		{"../examples/monorepo/farcast", "my-platform", 3},
+		{"../examples/website/farcast", "website", 1},
 	}
 	for _, tc := range cases {
 		t.Run(filepath.Base(filepath.Dir(tc.path)), func(t *testing.T) {

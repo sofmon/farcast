@@ -1129,3 +1129,15 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** (1) In a region Google refuses, the plan's way out is `release`, whose own look-up of the cluster is refused the same way: it fails each time, prints no teardown block, and leaves the record at `deleting`, which no command then gets past. The setup's pool and accounts stay at Google. (2) With two runs on one record, one that failed saves `error`; if the other's cluster then comes up and its registry is refused, its last save ends in config's raw conflict, the endpoint not saved, though a third run mends it. (3) On the route of a Google-made key, a cluster that failed is answered with "`--coordinates` finishes it", which it cannot. (4) Where the reader cannot be used, only `--plan` is named, not `--coordinates`, which needs the writer alone; and the plan's block then says to paste a setup block that `--setup-only` no longer shows. (5) `--abandon` on such a record names neither way on, against the README. (6) The app's prototype plays the warning `cluster_adopted` on a create gone on with, which farcast does not say there.
 - **Why it waited.** In (1) no cluster can be there and what stays costs nothing; what Google answers for such a region is not known before the walk, W8. The rest is words, or needs two runs and a refusal at once.
 - **Fix.** (1) After the walk: `release` takes a look-up refused in that way as no cluster, where a create in that region was refused the same way. (2) Load the record again and put the endpoint and the status onto it. (3) to (5) the words, each with a row. (6) with W10.
+
+## From ADR 0026's P1 (build and review, 2026-12-24)
+
+### B230. An instance can have a name that YAML reads as another value
+- **What.** `install` accepts an instance named `on`, `off`, `yes`, `no`, `y`, `n`, `true`, `false` or `null`. planck writes the instance's name into its documents without quotes (`planck/translate/workload.go`), where Kubernetes expects text and would read such a word as a truth value or as nothing. By reading, every `run` there is refused at its first document. It was not tried against an API server.
+- **Why it waited.** It predates P1 and lies outside it. P1 refuses these words as names of applications and of deployments. No data is lost, but the instance has to be released and installed again under another name.
+- **Fix.** Refuse the same words in `instanceNameShape`, with their own sentence, and quote the name in planck's templates.
+
+### B231. A manifest has no limit on its size or depth
+- **What.** The parser reads a manifest of any size and any nesting. A file made for it, with a very deep nesting, could use up the stack and end `farcast` with a crash, which the parser cannot turn into an error [inf]. Nothing is written by then but the fetch Job.
+- **Why it waited.** It predates P1. Whoever can write that file can already have its code built and run on the instance, and a crash there stops only the operator's own command.
+- **Fix.** A limit on the bytes, checked before the parser, and one on the nesting, counted in the text.

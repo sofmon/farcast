@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	pfetch "github.com/sofmon/farcast/planck/fetch"
@@ -152,6 +153,11 @@ func TestRunComparesRepositoriesByWhatTheyName(t *testing.T) {
 		{"https://github.com/example/my-platform/", true},
 		{"https://github.com/example/my-platform.git", true},
 		{"https://github.com/example/my-platform.git/", true},
+		{"https://GitHub.com/example/my-platform", true},
+		{"https://github.com:443/example/my-platform", true},
+		{"https://github.com/example/my%2Dplatform", true},
+		{"https://user:secret@github.com/example/my-platform", true},
+		{"https://github.com:8443/example/my-platform", false},
 		{"https://github.com/Example/my-platform", false},
 		{"https://gitlab.com/example/my-platform", false},
 	} {
@@ -163,6 +169,40 @@ func TestRunComparesRepositoriesByWhatTheyName(t *testing.T) {
 		if (err == nil) != tc.same {
 			t.Errorf("recorded %q: err = %v, want same=%v", tc.recorded, err, tc.same)
 		}
+	}
+}
+
+// Two rules say which addresses are one repository: this machine's record of a
+// namespace, and the origin a public address belongs to. What the record calls
+// one repository has one origin, or none in every spelling, whatever way the
+// address is written. Otherwise a run could pass here and take a site offline.
+func TestOneRepositoryIsOneOriginInEverySpelling(t *testing.T) {
+	type outcome struct {
+		origin  string
+		refused bool
+	}
+	seen, accepted := map[string]outcome{}, 0
+	for _, scheme := range []string{"https://", "HTTPS://", ""} {
+		for _, host := range []string{"git.example", "GIT.example", "git.example:443", "git.example:0443", "git.example.", "git.example:8443", "192.0.2.7", "[2001:db8::1]", "bücher.example"} {
+			for _, path := range []string{"", "/", "/team", "/team/site", "/Team/site", "/team//site", "/team/./site", "/team/../site", "/team/si%74e", "/team%2Fsite", "/team/%zz", "/team/síte", "/team/site.git/x"} {
+				for _, end := range []string{"", "/", "//", ".git", ".git/", ".git.git", "/.git", " "} {
+					repo, err := repoURL(scheme + host + path + end)
+					if err != nil {
+						continue
+					}
+					accepted++
+					origin, err := routes.Origin(stageName, "my-platform", repo, "")
+					got, same := outcome{origin, err != nil}, normalisedRepository(repo)
+					if before, ok := seen[same]; ok && before != got {
+						t.Errorf("%q is %q, whose outcome was %+v, and here it is %+v", repo, same, before, got)
+					}
+					seen[same] = got
+				}
+			}
+		}
+	}
+	if accepted < 500 {
+		t.Fatalf("only %d spellings were accepted, so this shows little", accepted)
 	}
 }
 

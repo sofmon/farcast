@@ -10,6 +10,10 @@ import (
 	"github.com/sofmon/farcast/manifest/parser"
 )
 
+// origin has the shape concourse/routes gives one: 52 characters of lower-case
+// base32.
+const origin = "abcdefg234567abcdefg234567abcdefg234567abcdefg234567"
+
 const digest = "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func sampleConfig() Config {
@@ -30,6 +34,7 @@ func sampleConfig() Config {
 			"web": "web-egress-credential",
 		},
 		Instance:          "p42",
+		Origin:            origin,
 		StorageServerName: "p42.datasphered.farcast",
 		StorageCAPEM:      []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
 		Storage: map[string]AppStorage{

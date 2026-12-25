@@ -171,7 +171,7 @@ func TestAWriterReadsInProcessAsTheWriter(t *testing.T) {
 			return logs == "manifest\n", err
 		}},
 		{"Logs", func() (bool, error) {
-			err := c.Logs(ctx, &out, "apps", "deployment/api", -1, false, false)
+			err := c.Logs(ctx, &out, "apps", "deployment/api", -1, false, false, false)
 			return out.String() == "log line\n", err
 		}},
 		{"CanI", func() (bool, error) {

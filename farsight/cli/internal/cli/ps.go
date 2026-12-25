@@ -12,7 +12,6 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
-	"github.com/sofmon/farcast/planck/translate"
 	"github.com/sofmon/farcast/technocore/deploy"
 	"github.com/sofmon/farcast/technocore/pricing"
 	"github.com/sofmon/farcast/technocore/tier"
@@ -117,6 +116,11 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 				Tier: string(t), Image: strings.Join(w.Images, ", "),
 				Age: since(w.CreatedAt),
 			})
+			usd, whole := workloadMonthlyUSD(w)
+			res.MonthlyUSD += usd
+			if !whole {
+				res.UnreadableRequests = append(res.UnreadableRequests, w.Namespace+"/"+w.Name)
+			}
 		}
 	}
 	// Nothing read at all is a failure, not an empty listing: its envelope
@@ -131,8 +135,37 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 		}
 		return res.Apps[i].Name < res.Apps[j].Name
 	})
-	res.MonthlyUSD = pricing.WorkloadMonthlyUSD(res.replicas(), translate.RequestCPUMilli, translate.RequestMemMiB)
+	sort.Strings(res.UnreadableRequests)
+	res.MonthlyPartial = len(res.UnreadableRequests) > 0 || len(res.Unreadable) > 0
 	return env.Printer.Print(res)
+}
+
+// workloadMonthlyUSD is the standing cost of a listed workload: its desired
+// copies times what one of its Pods requests, every container counted (ADR
+// 0026: a published application's Pod carries the app's door as well). The
+// containers are added up before they are priced, because the provider's floor
+// is per Pod: two small containers together may clear it, and each of them
+// raised to it would cost more than anyone is charged.
+//
+// whole is false when a request is missing from the sum, one that does not
+// parse or one that is not there at all. Every workload FarCast writes
+// carries both requests, so a 0 is not a container that is free but one whose
+// size this answer does not say. What could be read is still counted. A
+// stopped workload costs nothing whatever it requests, so it is always whole.
+func workloadMonthlyUSD(w cluster.Workload) (usd float64, whole bool) {
+	if w.Desired <= 0 {
+		return 0, true
+	}
+	var cpuMilli, memMiB int64
+	whole = len(w.Containers) > 0
+	for _, ct := range w.Containers {
+		if ct.Unreadable || ct.Requests.CPUMilli == 0 || ct.Requests.MemMiB == 0 {
+			whole = false
+		}
+		cpuMilli += ct.Requests.CPUMilli
+		memMiB += ct.Requests.MemMiB
+	}
+	return pricing.WorkloadMonthlyUSD(w.Desired, int(cpuMilli), int(memMiB)), whole
 }
 
 // namespacesOf is what to look in: the kernel's metered list, which is exactly
@@ -201,22 +234,22 @@ type psResult struct {
 	Apps       []psApp  `json:"apps"`
 	Unreadable []string `json:"unreadable,omitempty"`
 	MonthlyUSD float64  `json:"monthly_usd"`
-	Currency   string   `json:"currency"`
+	// MonthlyPartial is true when MonthlyUSD leaves something out, and the
+	// real cost may be higher: a request of a workload in UnreadableRequests,
+	// or a namespace in Unreadable.
+	MonthlyPartial bool `json:"monthly_usd_partial,omitempty"`
+	// UnreadableRequests is the running workloads, "<namespace>/<name>", whose
+	// requests could not all be read.
+	UnreadableRequests []string `json:"unreadable_requests,omitempty"`
+	Currency           string   `json:"currency"`
 }
 
-func (r psResult) replicas() int {
-	var n int
-	for _, a := range r.Apps {
-		n += a.Desired
-	}
-	return n
-}
-
-// Human is the listing for a terminal. A workload's namespace and name, and
-// each namespace it could not read, are the cluster's words, the last its
-// API server's own refusal: each goes through terminalText, as world's and
-// instances' rows do, and --json carries them as they came. The tier is a
-// closed set, and the age this machine's.
+// Human is the listing for a terminal. A workload's namespace and name, in
+// its row and where its requests could not be read, and each namespace it
+// could not read, are the cluster's words, the last its API server's own
+// refusal: each goes through terminalText, as world's and instances' rows do,
+// and --json carries them as they came. The tier is a closed set, and the age
+// this machine's.
 func (r psResult) Human(w io.Writer) error {
 	if len(r.Apps) == 0 {
 		fprintf(w, "Nothing is running in %q.\n", r.Instance)
@@ -237,6 +270,14 @@ func (r psResult) Human(w io.Writer) error {
 				plural(stopped, "application is", "applications are"))
 			fprintf(w, "bringing an application back up is not the kernel's decision to make.\n")
 		}
+	}
+	if len(r.UnreadableRequests) > 0 {
+		names := make([]string, len(r.UnreadableRequests))
+		for i, u := range r.UnreadableRequests {
+			names[i] = terminalText(u)
+		}
+		fprintf(w, "\nCould not read all CPU and memory requests of %s.\n", strings.Join(names, ", "))
+		fprintf(w, "The monthly figure in --output json is partial: the real cost may be higher.\n")
 	}
 	for _, u := range r.Unreadable {
 		fprintf(w, "\nCould not read %s\n", terminalText(u))

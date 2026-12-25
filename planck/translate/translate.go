@@ -20,9 +20,12 @@ package translate
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/fatline/policy"
 	"github.com/sofmon/farcast/manifest/parser"
 )
@@ -90,6 +93,11 @@ const (
 	// DefaultPort is the container port a translated app is assumed to serve
 	// on, and the port its Service publishes.
 	DefaultPort = 8080
+
+	// reservedPrefix begins the names of FarCast's own objects in an
+	// application's namespace, so no application may be called so. A
+	// namespace may (ADR 0026 decision 5).
+	reservedPrefix = routes.ReservedPrefix
 )
 
 // Config parameterizes a translation.
@@ -111,6 +119,20 @@ type Config struct {
 	// Instance is the instance these workloads belong to, recorded as a label
 	// so a console or a bill reads as one recognisable set of resources.
 	Instance string
+
+	// Origin is the digest that says which repository this deployment came
+	// from (routes.Origin), the same for every application of the manifest
+	// (ADR 0026 decision 3). It is required: the policy that lets visitors
+	// reach a published application selects Pods by it, so a Pod without it
+	// would be cut off, and nothing would say why.
+	Origin string
+
+	// Doors names the published applications of this manifest, each with its
+	// app's door. An application that is not here is rendered without one. A
+	// name the manifest does not have is refused, because this stream cannot
+	// give that application its door. One the manifest no longer names stays
+	// deployed as it is, and the caller leaves it out (ADR 0026 decision 1).
+	Doors map[string]Door
 
 	// Storage maps each app's name to everything that is ITS OWN about
 	// storage: the leaf it presents, and the scope and secrets subtree that
@@ -203,6 +225,9 @@ func (c *Config) withDefaults() {
 
 // Render produces the Kubernetes apply stream for a manifest: one Namespace,
 // then a Secret, ConfigMap, NetworkPolicy, Deployment and Service for each app.
+// A published application gets its app's door in the last two and no document
+// more: its own objects are RenderDoorService, RenderEntrancePolicy and
+// RenderCertificateSecret, which run does not apply.
 func Render(c Config) ([]byte, error) {
 	c.withDefaults()
 	if c.Manifest.Name == "" {
@@ -211,13 +236,11 @@ func Render(c Config) ([]byte, error) {
 	if len(c.Manifest.Apps) == 0 {
 		return nil, fmt.Errorf("translate: manifest %q declares no apps", c.Manifest.Name)
 	}
-	if err := validateName(c.Namespace); err != nil {
-		return nil, fmt.Errorf("translate: namespace %q: %w", c.Namespace, err)
+	if err := validateNamespace(c.Namespace); err != nil {
+		return nil, err
 	}
-	if c.Namespace == SystemNamespace {
-		// FarCast's own components live there, and an application namespace
-		// is deleted wholesale when its deployment is removed.
-		return nil, fmt.Errorf("translate: refusing to deploy applications into %q, which belongs to FarCast itself", SystemNamespace)
+	if err := validateOrigin(c.Origin); err != nil {
+		return nil, err
 	}
 	for app, st := range c.Storage {
 		if st.SecretsPrefix != "" && !strings.HasSuffix(st.SecretsPrefix, "/") {
@@ -227,9 +250,6 @@ func Render(c Config) ([]byte, error) {
 			// the wrong subtree.
 			return nil, fmt.Errorf("translate: secrets prefix %q for app %q must end in %q", st.SecretsPrefix, app, "/")
 		}
-	}
-	if strings.HasPrefix(c.Namespace, "kube-") {
-		return nil, fmt.Errorf("translate: refusing to deploy into the managed namespace %q (ADR 0003)", c.Namespace)
 	}
 
 	if len(c.AI) > 0 && (len(c.AICAPEM) == 0 || c.AIServerName == "") {
@@ -260,15 +280,12 @@ func Render(c Config) ([]byte, error) {
 		StorageCA:         indentPEM(c.StorageCAPEM),
 		NodeLocalDNS:      NodeLocalDNS,
 		HasStorage:        len(c.Storage) > 0 && len(c.StorageCAPEM) > 0,
-		RequestCPUMilli:   RequestCPUMilli,
-		RequestMemMiB:     RequestMemMiB,
-		Port:              DefaultPort,
 	}
 
 	seen := map[string]bool{}
 	for _, app := range c.Manifest.Apps {
-		if err := validateName(app.Name); err != nil {
-			return nil, fmt.Errorf("translate: app %q: %w", app.Name, err)
+		if err := validateAppName(app.Name); err != nil {
+			return nil, err
 		}
 		if seen[app.Name] {
 			return nil, fmt.Errorf("translate: app %q appears twice in the manifest", app.Name)
@@ -279,16 +296,24 @@ func Render(c Config) ([]byte, error) {
 		if image == "" {
 			return nil, fmt.Errorf("translate: no image for app %q; every app must be built before it is translated", app.Name)
 		}
-		if !hasDigest(image) {
-			return nil, fmt.Errorf("translate: image %q for app %q is not digest-pinned (want repo@sha256:<64 hex>)", image, app.Name)
-		}
 		credential := c.Credentials[app.Name]
 		if credential == "" {
 			return nil, fmt.Errorf("translate: no egress credential for app %q; FatLine could not tell which "+
 				"application is calling, so it would reach nothing (ADR 0013)", app.Name)
 		}
+		w := Workload{
+			Namespace: c.Namespace, Deployment: c.Manifest.Name, App: app.Name,
+			Image: image, Origin: c.Origin, Replicas: &deployReplicas,
+		}
+		if door, ok := c.Doors[app.Name]; ok {
+			w.Door = &door
+		}
+		workload, err := w.data()
+		if err != nil {
+			return nil, err
+		}
 		entry := appData{
-			Name: app.Name, Image: image,
+			Name: app.Name, Workload: workload,
 			ProxyURLB64: secretValue([]byte(policy.ProxyURL("http",
 				FatLineService+"."+SystemNamespace+".svc.cluster.local",
 				FatLineEgressPort, app.Name, credential))),
@@ -324,6 +349,11 @@ func Render(c Config) ([]byte, error) {
 			return nil, fmt.Errorf("translate: AI is wired for app %q, which the manifest does not have", app)
 		}
 	}
+	for app := range c.Doors {
+		if !seen[app] {
+			return nil, fmt.Errorf("translate: app %q is published, and the manifest does not have it", app)
+		}
+	}
 
 	var buf bytes.Buffer
 	if err := workloadTemplate.Execute(&buf, data); err != nil {
@@ -331,6 +361,181 @@ func Render(c Config) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// Workload is one application's Deployment and Service, everything they are
+// rendered from. It holds nothing an application is given by its manifest or
+// its credentials, so publish and redeploy can fill it from the running
+// application (ADR 0026 decision 1).
+type Workload struct {
+	Namespace string
+	// Deployment is the name of the deployment the application belongs to:
+	// the value of its app.kubernetes.io/part-of label.
+	Deployment string
+	App        string
+	// Image is the application's own image, by digest.
+	Image string
+	// Origin is what Config.Origin is.
+	Origin string
+
+	// CPUMilli and MemMiB are the application's own requests. 0 means
+	// RequestCPUMilli and RequestMemMiB.
+	CPUMilli int
+	MemMiB   int
+
+	// Replicas is the number of copies. nil leaves the field out of the
+	// document, which does not by itself keep the number that runs. If nobody
+	// but farcast set it, an apply without it takes it away, and Kubernetes
+	// puts its default there, 1. An application the kernel stopped should stay
+	// at 0, because the kernel's write took the field from farcast. ADR 0026
+	// decision 9 rests on that, and no test against a real API server has
+	// shown it yet.
+	Replicas *int
+
+	// Door is the app's door of a published application, and nil for any
+	// other.
+	Door *Door
+}
+
+// deployReplicas is the number of copies run deploys an application with.
+var deployReplicas = 1
+
+// RenderWorkload renders one application's Deployment and Service, and nothing
+// else. They are the bytes Render puts into its stream but for the number of
+// copies and the requests, which w states. An application's Secret, its
+// ConfigMap and its own NetworkPolicy are left alone: rendering them anew would
+// replace its credential and its approved hosts (ADR 0026 decision 1).
+func RenderWorkload(w Workload) ([]byte, error) {
+	data, err := w.data()
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := workloadTemplate.ExecuteTemplate(&buf, "workload", data); err != nil {
+		return nil, fmt.Errorf("translate: render app %q: %w", w.App, err)
+	}
+	buf.WriteByte('\n')
+	return buf.Bytes(), nil
+}
+
+// data checks a Workload and lays it out for the template. Its values may come
+// from the cluster and not from a checked manifest, so each is checked for the
+// place it is written to.
+func (w Workload) data() (*workloadData, error) {
+	if err := validateOwner(w.Namespace, w.App, w.Deployment); err != nil {
+		return nil, err
+	}
+	if w.Origin == "" {
+		// Not farcast's fault, as it is where farcast works the origin out
+		// itself (Render): this one was read from the running application, and
+		// one deployed before origins existed has none.
+		return nil, fmt.Errorf("translate: app %q does not say which repository it came from; an older farcast probably "+
+			"deployed it. Deploy it once with 'farcast run', then try again (ADR 0026 decision 3)", w.App)
+	}
+	if err := validateOrigin(w.Origin); err != nil {
+		return nil, err
+	}
+	if err := validateImage(w.Image); err != nil {
+		return nil, fmt.Errorf("translate: image %q for app %q %w", w.Image, w.App, err)
+	}
+	if w.CPUMilli < 0 || w.MemMiB < 0 {
+		return nil, fmt.Errorf("translate: app %q cannot ask for %dm of processor and %d MiB of memory", w.App, w.CPUMilli, w.MemMiB)
+	}
+	if w.Replicas != nil && *w.Replicas < 0 {
+		return nil, fmt.Errorf("translate: app %q cannot run as %d copies", w.App, *w.Replicas)
+	}
+	d := &workloadData{
+		Name: w.App, Namespace: w.Namespace, Deployment: w.Deployment,
+		Image: w.Image, OriginLabel: routes.OriginLabel, Origin: w.Origin,
+		Port:            DefaultPort,
+		RequestCPUMilli: RequestCPUMilli,
+		RequestMemMiB:   RequestMemMiB,
+		Replicas:        w.Replicas,
+	}
+	if w.CPUMilli > 0 {
+		d.RequestCPUMilli = w.CPUMilli
+	}
+	if w.MemMiB > 0 {
+		d.RequestMemMiB = w.MemMiB
+	}
+	if w.Door != nil {
+		door, err := w.Door.data(w.App)
+		if err != nil {
+			return nil, err
+		}
+		d.Door = door
+	}
+	return d, nil
+}
+
+// validateOwner checks the three names every object of an application carries.
+func validateOwner(namespace, app, deployment string) error {
+	if err := validateNamespace(namespace); err != nil {
+		return err
+	}
+	if err := validateAppName(app); err != nil {
+		return err
+	}
+	if err := validateName(deployment); err != nil {
+		return fmt.Errorf("translate: app %q: the name of its deployment, %q, %w", app, deployment, err)
+	}
+	return nil
+}
+
+func validateNamespace(namespace string) error {
+	if err := validateName(namespace); err != nil {
+		return fmt.Errorf("translate: namespace %q: %w", namespace, err)
+	}
+	if namespace == SystemNamespace {
+		// FarCast's own components live there, and an application namespace
+		// is deleted wholesale when its deployment is removed.
+		return fmt.Errorf("translate: refusing to deploy applications into %q, which belongs to FarCast itself", SystemNamespace)
+	}
+	if strings.HasPrefix(namespace, "kube-") {
+		return fmt.Errorf("translate: refusing to deploy into the managed namespace %q (ADR 0003)", namespace)
+	}
+	return nil
+}
+
+// validateAppName is validateName and the reserved prefix. The manifest parser
+// refuses the prefix too. This is the second wall: FarCast's own objects in an
+// application's namespace begin so, and an application of that name could be
+// taken for one of them (ADR 0026 decision 5).
+func validateAppName(app string) error {
+	if err := validateName(app); err != nil {
+		return fmt.Errorf("translate: app %q: %w", app, err)
+	}
+	if strings.HasPrefix(app, reservedPrefix) {
+		return fmt.Errorf("translate: app %q: names that begin with %q belong to FarCast's own parts; "+
+			"give the application another name in the manifest", app, reservedPrefix)
+	}
+	return nil
+}
+
+// validateOrigin checks that an origin is there and can be the value of a
+// label: 1 to 63 characters, letters and digits, with "-", "_" and "."
+// between them. How it is made is routes.Origin's business.
+func validateOrigin(origin string) error {
+	if origin == "" {
+		return fmt.Errorf("translate: the origin is missing, the digest that says which repository the " +
+			"applications came from (ADR 0026 decision 3); this is a fault in farcast, not in the repository")
+	}
+	alnum := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
+	ok := len(origin) <= 63 && alnum(origin[0]) && alnum(origin[len(origin)-1])
+	for i := range len(origin) {
+		ok = ok && (alnum(origin[i]) || strings.IndexByte("-_.", origin[i]) >= 0)
+	}
+	if !ok {
+		return fmt.Errorf("translate: the origin %q cannot be a Kubernetes label value "+
+			"(1 to 63 letters and digits, with -, _ and . between them)", origin)
+	}
+	return nil
+}
+
+// ValidName is the rule for a namespace that [Render] puts applications into,
+// for a caller that wants to refuse one before it starts anything.
+func ValidName(s string) error { return validateName(s) }
 
 // validateName enforces the DNS-label shape Kubernetes requires for a
 // namespace or a workload name. The manifest parser validates app names for
@@ -351,22 +556,57 @@ func validateName(s string) error {
 			return fmt.Errorf("must be a DNS label: lowercase letters, digits and interior hyphens")
 		}
 	}
+	if !readsAsText(s) {
+		return fmt.Errorf("must not be a word or a number that YAML does not read as text, such as on, no, y, true, null or 12; " +
+			"choose another name")
+	}
 	return nil
 }
 
-func hasDigest(image string) bool {
-	_, digest, ok := strings.Cut(image, "@sha256:")
-	if !ok || len(digest) != 64 {
+// readsAsText reports whether the API server's YAML reader takes a DNS label
+// for text. It takes the words below for true, false or nothing, and what
+// begins with a digit may be a number. Names are written without quotes, so
+// Kubernetes would refuse such a document, after a run had applied the ones
+// before it. Quotes would change the bytes of every application there is. The
+// manifest parser refuses these words too. This is the second wall, and the
+// only one for a namespace given by hand.
+func readsAsText(name string) bool {
+	switch name {
+	case "true", "false", "null", "yes", "no", "on", "off", "y", "n":
 		return false
 	}
+	if name[0] < '0' || name[0] > '9' {
+		return true // ParseFloat would also take inf and nan, which are text
+	}
+	_, notWhole := strconv.ParseInt(name, 0, 64) // 0: also 0x1f, 0o17 and 0b1
+	_, notFloat := strconv.ParseFloat(name, 64)
+	return notWhole != nil && notFloat != nil
+}
+
+// validateImage checks that image is repo@sha256:<64 hex>. The repository part
+// is held to the characters a reference has, because it can be read from a
+// running application (Workload) and is written into YAML as it is: after a
+// space, a "#" would make a comment of the digest, and what is left would
+// deploy whatever the registry holds under that name.
+func validateImage(image string) error {
+	repository, digest, ok := strings.Cut(image, "@sha256:")
+	ok = ok && repository != "" && len(digest) == 64
 	for i := range len(digest) {
-		switch c := digest[i]; {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+		c := digest[i]
+		ok = ok && (c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+	}
+	if !ok {
+		return errors.New("is not digest-pinned (want repo@sha256:<64 hex>)")
+	}
+	for _, c := range repository {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("-_./:", c):
 		default:
-			return false
+			return fmt.Errorf("has the character %q, which no image name has", c)
 		}
 	}
-	return true
+	return nil
 }
 
 // indentPEM lays a certificate out as a YAML block scalar body.
@@ -398,9 +638,25 @@ func secretValue(b []byte) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
+// workloadData is what the "workload" template is rendered from.
+type workloadData struct {
+	Name            string
+	Namespace       string
+	Deployment      string
+	Image           string
+	OriginLabel     string
+	Origin          string
+	Port            int
+	RequestCPUMilli int
+	RequestMemMiB   int
+	Replicas        *int
+	Door            *doorData
+}
+
 type appData struct {
-	Name  string
-	Image string
+	Name string
+	// Workload is this app's Deployment and Service.
+	Workload *workloadData
 	// ProxyURLB64 is the base64 of the app's egress address, which carries
 	// its own credential (ADR 0013 decision 2).
 	ProxyURLB64 string
@@ -440,7 +696,4 @@ type templateData struct {
 	AIServerName         string
 	AICA                 string
 	AIPort               int
-	RequestCPUMilli      int
-	RequestMemMiB        int
-	Port                 int
 }

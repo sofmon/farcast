@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	"github.com/sofmon/farcast/planck/translate"
 	"github.com/sofmon/farcast/technocore/kernel"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
@@ -437,6 +439,16 @@ func workloadOf(k kube.Kind, md kube.ObjectMeta, spec kube.WorkloadSpec, ready i
 	}
 	for _, ct := range spec.Template.Spec.Containers {
 		w.Images = append(w.Images, ct.Image)
+		// A request that does not parse is marked and never fails the
+		// listing: DeploymentState refuses one because run would act on it,
+		// and a listing only shows it.
+		cpu, cpuOK := quantity(ct.Resources.Requests.CPU, tkube.ParseCPUMilli)
+		mem, memOK := quantity(ct.Resources.Requests.Memory, tkube.ParseMemMiB)
+		w.Containers = append(w.Containers, WorkloadContainer{
+			Name: ct.Name, Image: ct.Image,
+			Requests:   Requests{CPUMilli: cpu, MemMiB: mem},
+			Unreadable: !cpuOK || !memOK,
+		})
 	}
 	return w
 }
@@ -461,6 +473,8 @@ func (c *Client) deploymentStateInProcess(ctx context.Context, namespace, name s
 		Present:         true,
 		Replicas:        d.Spec.Replicas,
 		Requests:        make(map[string]Requests, len(containers)),
+		Images:          make(map[string]string, len(containers)),
+		PartOf:          d.Metadata.Labels[partOfLabel],
 		ResourceVersion: d.Metadata.ResourceVersion,
 		LastAppliedAt:   lastAppliedAt(d.Metadata.ManagedFields),
 	}
@@ -470,6 +484,7 @@ func (c *Client) deploymentStateInProcess(ctx context.Context, namespace, name s
 			return DeploymentState{}, err
 		}
 		st.Requests[ct.Name] = r
+		st.Images[ct.Name] = ct.Image
 	}
 	// The kernel's own reading of its stamp: absent or unparseable is never
 	// adapted, so AdaptedAt stays zero.
@@ -595,6 +610,21 @@ func (c *Client) configMapDataInProcess(ctx context.Context, namespace, name str
 	return cm.Data, cm.Metadata.ResourceVersion, true, nil
 }
 
+// doorContainer is the name of the app's door, the FarCast container beside a
+// published application in its own Pod (ADR 0026 decision 5): the renderer's
+// own constant, so a door is never written under one name and read under
+// another.
+const doorContainer = translate.DoorContainer
+
+// partOfLabel names the deployment an application belongs to, as
+// planck/translate writes it on the Deployment.
+const partOfLabel = "app.kubernetes.io/part-of"
+
+// ErrNoDoor is Logs asked for the app's door of a workload that has none. It
+// is read after the workload's name.
+var ErrNoDoor = errors.New("has no app's door: FarCast puts one beside an application only when the operator opens it to the internet, " +
+	"and this farcast has no command for that yet")
+
 // maxFollowed is how many containers Logs follows at once: kubectl's own
 // default (MaxFollowConcurrency, pkg/cmd/logs/logs.go, kubectl v0.37.2).
 const maxFollowed = 5
@@ -604,8 +634,8 @@ const maxFollowed = 5
 const logPiece = 32 << 10
 
 // logsInProcess is Logs on an Open'd client (design §4 and A18-4).
-func (c *Client) logsInProcess(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous bool) error {
-	pod, containers, err := c.logPod(ctx, namespace, target)
+func (c *Client) logsInProcess(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous, door bool) error {
+	pod, containers, err := c.logPod(ctx, namespace, target, door)
 	if err != nil {
 		return err
 	}
@@ -632,11 +662,23 @@ func (c *Client) logsInProcess(ctx context.Context, out io.Writer, namespace, ta
 	return nil
 }
 
-// logPod is the pod Logs reads and its containers, init, then main, then
-// ephemeral: the workload's own selector, then the pod kubectl logs would
-// choose (kube.PickPod). The warnings of these reads are written before any
-// log is.
-func (c *Client) logPod(ctx context.Context, namespace, target string) (string, []string, error) {
+// podHasDoor reports whether a pod carries the app's door: an ordinary
+// container, never an init one (ADR 0026 decision 5).
+func podHasDoor(p kube.Pod) bool {
+	return slices.ContainsFunc(p.Spec.Containers, func(ct kube.PodContainer) bool { return ct.Name == doorContainer })
+}
+
+// logPod is the pod Logs reads and the containers it reads there: the
+// workload's own selector, then the pod kubectl logs would choose
+// (kube.PickPod). Without door the containers are init, then main, then
+// ephemeral, the app's door left out; with door they are the door alone. The
+// warnings of these reads are written before any log is.
+//
+// With door the choice is among the pods that carry one. While publishing
+// replaces an application's pod, the old one is ready and has no door, and
+// the new one is not ready yet: PickPod prefers the old one, and the door
+// that is asked for is the new one's.
+func (c *Client) logPod(ctx context.Context, namespace, target string, door bool) (string, []string, error) {
 	resource, name, _ := strings.Cut(target, "/")
 	var (
 		kind     string
@@ -669,15 +711,27 @@ func (c *Client) logPod(ctx context.Context, namespace, target string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
+	if door && len(pods) > 0 {
+		pods = slices.DeleteFunc(pods, func(p kube.Pod) bool { return !podHasDoor(p) })
+		if len(pods) == 0 {
+			return "", nil, fmt.Errorf("%s/%s %w", namespace, name, ErrNoDoor)
+		}
+	}
 	pod, ok := kube.PickPod(pods)
 	if !ok {
 		return "", nil, fmt.Errorf("no pod of %s/%s is running yet", namespace, name)
+	}
+	if door {
+		return pod.Metadata.Name, []string{doorContainer}, nil
 	}
 	var containers []string
 	for _, ct := range pod.Spec.InitContainers {
 		containers = append(containers, ct.Name)
 	}
 	for _, ct := range pod.Spec.Containers {
+		if ct.Name == doorContainer {
+			continue
+		}
 		containers = append(containers, ct.Name)
 	}
 	for _, ct := range pod.Spec.EphemeralContainers {

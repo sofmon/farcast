@@ -605,7 +605,8 @@ func answeredLog() (kubetest.Option, func() []answeredRequest) {
 // 76 and 76a), against runFixture through run's real reader and writer.
 //
 // run <F>: --confirm with the fetch plan's digest reads the builder's
-// ServiceAccount as the reader first (ADR 0023 M2.8, design §33 A33-22),
+// ServiceAccount as the reader first (ADR 0023 M2.8, design §33 A33-22) and
+// the route record, which a reader granted before ADR 0026 may not read,
 // then applies the read as the writer — its token and its preflight first,
 // before any apply — then one
 // apply per document of the fetch plan, exactly its documents, each as the
@@ -636,16 +637,18 @@ func runConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 		}
 		confirmed := seen()[planned:]
 		writes := applyWrites(decodedBound(t, fetch))
-		// The reader's read of the builder's ServiceAccount comes first,
-		// before anything bills (ADR 0023 M2.8, design §33 A33-22, OQ-C).
+		// The reader's reads of the builder's ServiceAccount and of the route
+		// record come first, before anything bills (ADR 0023 M2.8, design §33
+		// A33-22, OQ-C; ADR 0026 P1).
 		want := []answeredRequest{{"reader", http.MethodPost, "/token", 0},
 			{"reader", http.MethodGet, "/api/v1/namespaces/" + tcdeploy.DefaultNamespace + "/serviceaccounts/" + pbuild.ServiceAccount, 0},
+			{"reader", http.MethodGet, routesPath, 0},
 			{"writer", http.MethodPost, "/token", 0}, {"writer", http.MethodGet, "/api/v1/namespaces", 0}}
 		for i, w := range writes {
 			want = append(want, answeredRequest{"writer", http.MethodPatch, factPath(t, w), i})
 		}
 		if len(writes) == 0 || len(confirmed) <= len(want) || !slices.Equal(confirmed[:len(want)], want) {
-			t.Fatalf("the confirm's requests begin %+v;\nwant the reader's token and its read of the builder's account, then the writer's token, "+
+			t.Fatalf("the confirm's requests begin %+v;\nwant the reader's token, its read of the builder's account and of the route record, then the writer's token, "+
 				"then its preflight, then one apply per document of the fetch plan\n%+v", confirmed, want)
 		}
 		for _, a := range confirmed[len(want):] {
@@ -782,7 +785,7 @@ func runPlannedDocuments(t *testing.T, dir config.Dir, policyRV string) (builds 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workloads, err = c.translate(meta, runTarget, m, images, credentials, scopes, ca, placeholderAppLeaf); err != nil {
+	if workloads, err = c.translate(meta, runTarget, m, images, credentials, scopes, ca, placeholderAppLeaf, notPublic(t, writeName, runTarget)); err != nil {
 		t.Fatal(err)
 	}
 	return builds, policyDoc, workloads

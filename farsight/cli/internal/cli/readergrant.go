@@ -191,7 +191,8 @@ It applies the reader's Kubernetes RBAC:
   - in farcast-system and in every namespace the kernel meters:
     deployments and statefulsets (get, list), pods (list), their logs (get),
     jobs (get), and the ConfigMaps technocore-namespaces, technocore-ledger,
-    technocore-profiles, fatline-egress-policy and datasphered-pin (get);
+    technocore-profiles, fatline-egress-policy, datasphered-pin,
+    farcast-routes and farcast-certificates (get);
   - in farcast-system alone, the ServiceAccounts datasphered and
     farcast-builder (get), whose uid a grant names.
 It binds the reader only in farcast-system and the namespaces the kernel

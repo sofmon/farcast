@@ -35,6 +35,8 @@ type review struct {
 	// Live is what run read of the instance: the kernel's ledger and each
 	// application's live Deployment (A23-48, A28-1).
 	Live runLive
+	// Public is what of this deployment is public (ADR 0026 decision 3).
+	Public publicApps
 	// Notices are the deploy plan's lines that print once, before the
 	// question (A23-26): the reader's warning.
 	Notices []string
@@ -67,11 +69,13 @@ func (r review) print(w io.Writer) {
 			fprintf(w, "  (context %s)", terminalText(app.Context))
 		}
 		fprintln(w)
+		printPublic(w, r.Public.addresses[app.Name])
 		printDeclared(w, app.External)
 	}
 
 	fprintf(w, "\nThose hosts are the whole of what these applications may reach. FatLine denies\n")
 	fprintf(w, "every other outbound address, and Shrike reports anything that tries.\n")
+	printPublicNotices(w, r.Public.notices())
 
 	if line := noWayOutWarning(r.Instance, r.Manifest, r.FatLineDeployed); line != "" {
 		fprintf(w, "\n%s\n", line)
@@ -145,32 +149,38 @@ func printDeclared(w io.Writer, ext []parser.External) {
 // printCost says what approving this will cost, in the two ways it costs:
 // once for the builds, and every month for what is left running.
 func (r review) printCost(w io.Writer) {
-	n := len(r.Manifest.Apps)
+	n, public := len(r.Manifest.Apps), len(r.Public.doors)
 	currency := r.Limit.Currency
 	if currency == "" {
 		currency = "USD"
 	}
 
-	standing := applicationsMonthlyUSD(n)
+	standing := applicationsMonthlyUSD(n, public)
 	fprintf(w, "\nCost:\n")
 	fprintf(w, "  building   %s, one at a time, each asking %dm CPU and %dMi with a %d-minute deadline\n",
 		plural(n, "Job", "Jobs"), pbuild.RequestCPUMilli, pbuild.RequestMemMiB, pbuild.DeadlineSeconds/60)
 	fprintf(w, "  running    ~%s %.2f/mo for %s at %dm/%dMi\n",
 		currency, standing, plural(n, "application", "applications"),
 		translate.RequestCPUMilli, translate.RequestMemMiB)
+	printDoorCost(w, public)
 	fprintf(w, "  instance   ~%s %.2f/mo standing, before these\n", currency, r.Floor.Total)
 
 	// The floor check the operator already met at install time, asked again
 	// with the applications in it. This is the first moment the answer can
 	// change, because it is the first moment an instance has applications.
-	warnIfBelowFloor(w, r.Limit, withApplications(r.Floor, n), "this instance with these applications")
+	warnIfBelowFloor(w, r.Limit, withApplications(r.Floor, n, public), "this instance with these applications")
 }
 
-// withApplications is floor with n translated applications in it, standing:
-// the floor run's review and its deploy plan state.
-func withApplications(floor instanceFloor, n int) instanceFloor {
-	floor.add("applications", applicationsMonthlyUSD(n), fmt.Sprintf("%s (TechnoCore adapts these at 5.2)",
-		plural(n, "translated workload", "translated workloads")))
+// withApplications is floor with n translated applications in it, standing,
+// public of them with the app's door beside them: the floor run's review and
+// its deploy plan state.
+func withApplications(floor instanceFloor, n, public int) instanceFloor {
+	why := fmt.Sprintf("%s (TechnoCore adapts these at 5.2)", plural(n, "translated workload", "translated workloads"))
+	if public > 0 {
+		// The kernel never resizes a Pod with the app's door in it.
+		why += fmt.Sprintf(", %d of them public, with the app's door in the same Pod, which it does not adapt", public)
+	}
+	floor.add("applications", applicationsMonthlyUSD(n, public), why)
 	return floor
 }
 

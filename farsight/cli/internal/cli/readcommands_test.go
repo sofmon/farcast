@@ -22,6 +22,7 @@ import (
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	"github.com/sofmon/farcast/technocore/kernel"
 	tkube "github.com/sofmon/farcast/technocore/kube"
+	"github.com/sofmon/farcast/technocore/pricing"
 	"github.com/sofmon/farcast/technocore/usage"
 )
 
@@ -66,6 +67,9 @@ func readCommands() []readCommand {
 			}
 			if !slices.Equal(res.Apps, want) || len(res.Unreadable) != 0 {
 				t.Errorf("ps listed %+v (unreadable %q); want %+v", res.Apps, res.Unreadable, want)
+			}
+			if usd := pricing.WorkloadMonthlyUSD(2, 200, 256); res.MonthlyUSD != usd || res.MonthlyPartial {
+				t.Errorf("ps priced them at $%.4f a month (partial %v); want the seeded requests' $%.4f", res.MonthlyUSD, res.MonthlyPartial, usd)
 			}
 		}},
 		{"costs", []string{readName}, func() Command { return &costsCommand{} }, func(t *testing.T, out []byte) {
@@ -132,7 +136,10 @@ func seedReadCommands(t *testing.T, s *kubetest.Server, dir config.Dir, meta *co
 			"spec": map[string]any{
 				"replicas": 2,
 				"selector": map[string]any{"matchLabels": map[string]any{"app": name}},
-				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": image}}}},
+				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+					"name": "app", "image": image,
+					"resources": map[string]any{"requests": map[string]any{"cpu": "200m", "memory": "256Mi"}},
+				}}}},
 			},
 			"status": map[string]any{"readyReplicas": 2},
 		}

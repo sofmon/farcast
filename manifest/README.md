@@ -4,7 +4,12 @@
 
 ## Purpose
 
-The `./farcast` manifest declares **what** a repository deploys, not **how** to run it. It is deliberately minimal: a deployment identity and a per-application security contract. Everything else — base images, startup commands, resources, ports, health checks — is either expressed in a Containerfile (build + run concerns) or handled automatically by TechnoCore (resource management).
+The `./farcast` manifest declares **what** a repository deploys, not **how** to run it. It is deliberately minimal: a deployment identity and a per-application security contract. Base images and startup commands are expressed in a Containerfile (build + run concerns), and resources are handled automatically by TechnoCore (resource management). Two things are declared nowhere, because FarCast assumes them:
+
+- **The port.** Every application is expected to listen on port **8080**, at every address of its container and not only on `127.0.0.1`. Its Service leads to that port and to no other. A Containerfile's `EXPOSE` is not read.
+- **The health check.** An application gets none today. One that the operator publishes to the internet will get one readiness check from FarCast, that port 8080 accepts a connection, so that an update does not show visitors an error. Publishing is specified and not built yet ([ADR 0026](../docs/adr/0026-publishing-an-application.md), decision 11).
+
+What a website must do before it can be published is on a page of its own: [`docs/website.md`](docs/website.md).
 
 A single manifest can describe one or more applications grouped as a single deployment. Planck (see [`planck/README.md`](../planck/README.md)) translates the manifest into a Kubernetes namespace containing one workload per application. This lets a monorepo deploy its full set of services with one file.
 
@@ -15,8 +20,9 @@ See the root [README.md](../README.md#the-farcast-manifest) for the design inten
 ## File Location & Format
 
 - **Path**: repository root. `farcast run --manifest <path>` reads one from elsewhere in the repository, for a project that keeps deployment descriptors together in a directory. Everything *inside* the document stays **repository-relative** either way — a manifest describes the repository it belongs to, and moving the document must not move what it points at. See [`examples/manifest-elsewhere`](examples/manifest-elsewhere/farcast).
+- **Moving it stops the updates of an open website.** The operator publishes (specified, not built yet) an application of one repository and one manifest file, and a file that was moved counts as another one. `farcast run` refuses it, and the version that is online stays online. To go on, the operator has to close the website and publish it again ([ADR 0026](../docs/adr/0026-publishing-an-application.md), decision 3).
 - **Filename**: `farcast` (no extension). Referenced as `./farcast` in documentation.
-- **Format**: YAML 1.2, UTF-8 encoded, LF line endings.
+- **Format**: YAML 1.2, UTF-8 encoded, LF line endings. The file holds one YAML document: after a `---` or a `...` behind the manifest, only comments and blank lines may follow.
 - **Companion files**: one or more `Containerfile`s, referenced by each app's `containerfile` field. The manifest parser does **not** read or validate Containerfiles — Planck does that at build time.
 
 ---
@@ -41,6 +47,7 @@ The identifier for the deployment as a whole. Planck uses this as the Kubernetes
 - Must start with a letter.
 - Must not end with a hyphen.
 - Maximum 63 characters (DNS label limit, which K8s namespace names must satisfy).
+- Not one of the words `true`, `false`, `null`, `yes`, `no`, `on`, `off`, `y` and `n`, with or without quotes. The cluster reads these words as true, false or nothing and not as a name, so it would refuse what farcast sends it, after a part of the deployment was already there. `my-on` and `online` are fine.
 
 **Valid:**
 
@@ -58,6 +65,7 @@ name: MyApp             # uppercase
 name: 1service          # starts with a digit
 name: my_app            # underscore
 name: my-app-           # trailing hyphen
+name: on                # not text to the cluster
 ```
 
 ### `apps` entries
@@ -73,7 +81,11 @@ Each entry in `apps` is an object describing one application. The parser enforce
 
 #### App `name`
 
-Same rules as the top-level `name` (DNS label: lowercase, digits, hyphens, starts with a letter, max 63 chars). Must be unique across all entries in `apps` within a single manifest.
+Same rules as the top-level `name` (DNS label: lowercase, digits, hyphens, starts with a letter, max 63 chars, and none of the nine words such as `on` or `null`). Must be unique across all entries in `apps` within a single manifest.
+
+Must not begin with `farcast-`. FarCast gives such names to its own parts beside an application, such as the app's door in the Pod of a published one ([ADR 0026](../docs/adr/0026-publishing-an-application.md), decisions 5 and 11, not built yet). The top-level `name` may begin so: `farcast-one` is a good deployment name.
+
+An application whose name is longer than 50 characters can run, but it cannot be published. FarCast's own objects beside a published application carry its name with a prefix, and Kubernetes allows 63 characters in all (ADR 0026, decision 5). The parser accepts such a name, because most applications are never published.
 
 #### `containerfile`
 
@@ -264,6 +276,18 @@ The `api` and `worker` apps use `context: .` so their Containerfiles can `COPY .
 
 Planck will deploy this manifest as a single Kubernetes namespace called `my-platform` containing three workloads: `api`, `worker`, and `web`. Each workload has its own independent `external` allowlist, enforced by FatLine and watched by Shrike.
 
+### A website
+
+[`examples/website`](examples/website/farcast) is a few pages and a small server for them, written to be read by anyone. Its manifest looks like every other one here: whether a website is open to the internet is not something a manifest can say. What the website itself must do is in [`docs/website.md`](docs/website.md).
+
+```yaml
+name: website
+apps:
+  - name: web
+    containerfile: manifest/examples/website/Containerfile
+    context: manifest/examples/website
+```
+
 ---
 
 ## Validation Rules
@@ -272,7 +296,7 @@ The parser must reject a manifest when any of the following conditions hold. Eac
 
 ### Document-level
 
-1. **Malformed YAML** — any YAML syntax error. The parser wraps the underlying library error and preserves line/column information where available.
+1. **Malformed YAML** — any YAML syntax error. The parser wraps the underlying library error and preserves line/column information where available. A file on which the library itself fails is refused in the same way. The one exception is a file made with a very deep nesting, which can still end `farcast` with a crash ([`docs/backlog.md`](../docs/backlog.md), B231).
 2. **Empty document** — a file that is empty or contains only comments/whitespace fails because required fields are missing.
 3. **Unknown top-level key** — any key other than `name` and `apps`.
 
@@ -289,7 +313,7 @@ The parser must reject a manifest when any of the following conditions hold. Eac
 ### `apps`
 
 11. `apps` is missing.
-12. `apps` is not a list.
+12. `apps` is not a list. A YAML tag in the place of the list (`apps: !x ...`) is refused too, also when a list follows it.
 13. `apps` is an empty list.
 14. Two entries in `apps` have the same `name`.
 
@@ -307,7 +331,7 @@ The parser must reject a manifest when any of the following conditions hold. Eac
 
 ### `external` entries
 
-24. `external` is present but not a list.
+24. `external` is present but not a list. A YAML tag in its place is refused, as in rule 12.
 25. An `external` entry is not a mapping/object.
 26. An `external` entry contains an unknown key (anything other than `host`, `reason`).
 27. `host` is missing, not a string, or empty.
@@ -323,6 +347,15 @@ Added 2026-11-14. Each of these fields reaches a stream farcast applies to the c
 32. `context` is not UTF-8, holds a character that does not print, or holds a double quote or a backslash.
 33. `reason` is not UTF-8, or holds a character that does not print.
 
+### One document, text keys and reserved names
+
+Added 2026-12-24 for [ADR 0026](../docs/adr/0026-publishing-an-application.md) (decisions 1, 5 and 11). Rule 37 came with them and is about every deployment, published or not. The operator is shown what the parser read. The YAML library reads the first document of a file and says nothing about a second one, and it drops a merged mapping without a word if one of its keys is not text. So a repository could show the operator one manifest and carry another.
+
+34. App `name` begins with `farcast-`. (The top-level `name` may.)
+35. The file holds a second YAML document, whatever is in it. A document that holds only comments or blank lines counts as none.
+36. A key is not written as text, at any level or inside a merge (`<<`): a number, `true`, `null`, an alias or a tagged value. It is reported as an unknown key, as in rules 3, 16 and 26, and the rules for the values (4 to 34, and 37) are then not checked: the library returns nothing of the mapping the key stands in, so fields would be called missing that are there.
+37. The top-level `name` or an app `name` is one of `true`, `false`, `null`, `yes`, `no`, `on`, `off`, `y` and `n`. YAML readers differ about these words, and the cluster's reads all of them as true, false or nothing. farcast writes names without quotes, so the cluster would refuse them halfway through a `run`.
+
 ---
 
 ## Reserved / Not Yet Specified
@@ -330,14 +363,15 @@ Added 2026-11-14. Each of these fields reaches a stream farcast applies to the c
 The following are deliberately absent from Phase 0.1. They are listed here so readers know these concerns have been considered and intentionally deferred, not forgotten.
 
 - **Ports, protocols, or schemes on `external` hosts.** `external` declares reachable hostnames only. FatLine enforces the deny-by-default boundary at the DNS level.
-- **Inbound / ingress declarations.** How applications are exposed to users is handled by FarSight and FatLine, not the manifest.
+- **Inbound / ingress declarations.** Not deferred: the manifest will never have a key for this. How applications are exposed to users is handled by FarSight and FatLine, and only the operator can open one to the internet, with a command ([ADR 0026](../docs/adr/0026-publishing-an-application.md), decision 1). Whoever can push to a repository can change its manifest, so with such a key they could open the operator's instance to strangers. That is why `ingress`, `routes`, `hostname`, `port`, `public` and the like are unknown keys at every level, also through an anchor or a merge, and a test in `manifest/parser/parser_test.go` keeps them so. The operator may later open whatever answers on port 8080 of any application. Visitors will then reach the port of the app's door and never port 8080 itself. The command is specified and not built yet, and today nothing opens an application to the internet.
 - **Resource hints** (CPU, memory, replicas). TechnoCore observes running applications and adapts resources automatically.
 - **Environment variables and configuration.** Provided through the SDK via `farcast.Config()` (Phase 5.3).
 - **Secrets.** Provided through the SDK via `farcast.Secrets()` (Phase 5.3). Never stored in plaintext, never declared in the manifest.
 - **Storage bindings.** Applications access DataSphere through `farcast.Storage()`. There are no manifest-level volume declarations.
 - **Base images, build steps, language runtimes.** Expressed in the Containerfile.
 - **Startup command.** Expressed in the Containerfile via `CMD` / `ENTRYPOINT`.
-- **Health checks and probes.** TechnoCore monitors applications automatically.
+- **Ports.** Every application is expected on port 8080, so there is nothing to declare.
+- **Health checks and probes.** TechnoCore monitors applications automatically, and no application has a check of its own today. A published application will get one readiness check from FarCast, that port 8080 accepts a connection. Others will get none, because an application that serves nothing would never become ready.
 - **AI tasks and public models** (`ai`). Decided in [ADR 0025](../docs/adr/0025-allthing-depths-and-scheduled-windows.md) and planned for Phase 6.3: an application will declare the AI tasks it needs, each with a depth and a schedule, and whether it may use a public model. Never a model or a GPU. Until then `ai` is an unknown key and is refused.
 - **Wildcard hosts** (e.g. `*.stripe.com`) and **IP address hosts**. A future version of the specification may add these; Phase 0.1 is DNS-hostname-only to keep FatLine's Phase 2 enforcement, and Shrike's monitoring of it, simple.
 - **Schema version field.** Strict unknown-key rejection leaves room to introduce `schema_version` additively in a future version without ambiguity.
@@ -349,9 +383,12 @@ The following are deliberately absent from Phase 0.1. They are listed here so re
 A compact summary for implementers. Formal types are for illustration; YAML does not enforce them at the syntax level.
 
 ```
+File           := one YAML document that holds a Manifest
 Manifest       := { name: Name, apps: [App, ...] }
-Name           := string matching /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/  (1..63 chars)
-App            := { name: Name,
+Name           := string matching /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/  (1..63 chars);
+                  not true, false, null, yes, no, on, off, y or n
+AppName        := Name that does not begin with "farcast-"
+App            := { name: AppName,
                     containerfile: RelPath,
                     context?: RelPath,
                     external?: [External, ...] }
@@ -362,4 +399,4 @@ Hostname       := valid DNS hostname; no scheme, no port, no path, no wildcards,
 Text           := string with length >= 1; only printable characters
 ```
 
-All keys not listed above are rejected. All fields marked as required must be present; a missing required field is an error, not a default.
+All keys not listed above are rejected, and so is every key that is not text. All fields marked as required must be present; a missing required field is an error, not a default.

@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: farcast-door-web
+  namespace: my-platform
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: my-platform
+spec:
+  # The name and the origin: an application of the same name from another
+  # repository gets no visitors, whichever machine deployed it.
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+      farcast.sofmon.com/origin: "abcdefg234567abcdefg234567abcdefg234567abcdefg234567"
+  policyTypes:
+    - Ingress
+  # No "ingress" at all admits nobody. An empty list would say the same, and
+  # moved the object's generation at every apply.

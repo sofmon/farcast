@@ -1,0 +1,18 @@
+# The example website of ADR 0026: a few pages, and a small server for them.
+#
+# There is nothing in this file about the internet, and there cannot be. A
+# manifest says what a repository deploys. Whether anyone outside may read it
+# is the operator's decision alone, made with a command (ADR 0026 decision 1).
+# What the website itself must do for that is in manifest/docs/website.md.
+#
+# It declares no external host, because it asks nobody for anything.
+#
+# Paths are repository-relative, as they are in every manifest. See
+# manifest/examples/manifest-elsewhere for why that rule exists. In a
+# repository that holds only this website the file stands at the top, with
+# "containerfile: ./Containerfile" and no context.
+name: website
+apps:
+  - name: web
+    containerfile: manifest/examples/website/Containerfile
+    context: manifest/examples/website
