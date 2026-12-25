@@ -1,6 +1,6 @@
 # The macOS install wizard: design
 
-Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, and W7, release's plan, 2026-12-24 to 2026-12-25, offline; W5b, W6 and W8 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
+Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, W6, a record resumed, 2026-12-25, and W7, release's plan, 2026-12-24 to 2026-12-25, offline; W5b and W8 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
 On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs a plan farcast does not have yet, W5b (§5.14, §11).
 
@@ -1028,6 +1028,16 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 - Builds: §5.11's resume. B82 is fixed and deleted. B89's untrue line is fixed with it, since the same path meets it (BL:470-473).
 - Tests: a failed create, a quit and a create past its bound, each resumed and adopted against the fake provider, from `error` and from `provisioning`; a cluster in an error state blocking the plan; a running cluster with another node account refused.
 - For the operator: a record left by a failed, quit or bounded create can be finished, not only released.
+
+*(2026-12-25, W6 built and reviewed, offline. Where it departs from §5.11, and what it leaves to later steps:)*
+- **Two ways, as for a hand-off that stopped:** `--plan` and `--confirm` on the certificate route, and `--coordinates` with the setup's line, which works on the route of a Google-made key too, where there is no plan.
+- **The plan says first that the create did not finish,** and at which status, so the plan made before the hand-off never confirms this one. It says that the cluster may be there and bill even where the look found none, since a create may still be under way.
+- **`install --check` still answers `recorded`.** Its English says that the create did not finish and names the way on; the app reads the record's `status` from `instances`.
+- **The cluster an earlier run asked for is taken without the warning of a foreign one,** and under `--events` without `cluster_adopted`.
+- **A run whose instance was released while its cluster was being made stops there,** saves nothing more and does not say that the instance is usable (B89).
+- **A cluster of the name whose nodes run as another account is another install's,** since each install has a node account of its own. Neither the plan nor a create that met it names `release` then, which would delete it. planck says it apart, `foreign`, also where a run is stopped while it waits for one that was there before it. What GKE says of the nodes' account while a cluster is still being made is read at W8. Any other cluster that cannot be used is most likely this install's own, and `release` is the way out.
+- **A create ends once the cluster it waited for is deleted,** which until now it waited on without end.
+- **Two farcasts can still work on one record.** No lock tells one that waits from one that died (B79). Each reads the record again before its writer opens. W10 runs one `farcast` at a time.
 
 **W7, release's plan (CLI).**
 - Builds: `release --plan` and `--confirm` (§5.11).

@@ -18,7 +18,9 @@ import (
 // install --plan and --confirm (the wizard's W4,
 // docs/design/install-wizard-design.md §5.6): a verified pending install, or
 // a hand-off that stopped, planned as the instance's reader, and done only
-// if the plan has the digest the operator was shown.
+// if the plan has the digest the operator was shown. The plan of an instance
+// whose create did not finish is made here too, with what installfinish.go
+// says of it.
 //
 // The plan is computed from this machine's files and one read at the
 // provider, whether a cluster of the instance's name is there, and it writes
@@ -69,8 +71,9 @@ const (
 		"if the region is not one of its regions, %s"
 
 	// A cluster found under the name, by its name, its region and why it
-	// stands in the way. Nothing here says it is this install's: neither
-	// state a plan is made in has asked for a cluster yet.
+	// stands in the way. Nothing here says it is this install's: neither a
+	// pending install nor a hand-off that stopped has asked for a cluster yet.
+	// Of an instance that has, msgPlanClusterAsked is said (installfinish.go).
 	msgPlanClusterUnusable = "a cluster named %q, the name this install needs, is in region %s already and cannot be used: %s. " +
 		"This install did not make it and will not touch it. Look at it in the provider's console: " +
 		"if nobody needs it, delete it there and plan this install again; otherwise %s, under another name"
@@ -92,10 +95,10 @@ const (
 // The plan's failures, which are no blocks: nothing was learned, so there is
 // nothing to confirm.
 const (
-	msgPlanUnread         = "instance %q's cluster could not be looked for as its reader: %w; nothing was created: run it again"
-	msgPlanNoClusterRead  = "provider %q cannot say what a create of instance %q's cluster would meet, so farcast cannot plan this install; nothing was created"
-	msgPlanInstallChanged = "instance %q's install changed on this machine after its plan was compared, so nothing was recorded or created"
-	msgConfirmStopped     = "instance %q's install was stopped before it went on (%w): nothing was created, so confirm its plan again, or plan it again"
+	msgPlanUnread         = "instance %q's cluster could not be looked for as its reader: %w; this run created nothing: run it again"
+	msgPlanNoClusterRead  = "provider %q cannot say what a create of instance %q's cluster would meet, so farcast cannot plan this install; this run created nothing"
+	msgPlanInstallChanged = "instance %q's install changed on this machine after its plan was compared, so this run recorded and created nothing"
+	msgConfirmStopped     = "instance %q's install was stopped before it went on (%w): this run created nothing, so confirm its plan again, or plan it again"
 )
 
 // The plan's notices, which --confirm prints on stderr once its plan matched.
@@ -148,8 +151,11 @@ type installWork struct {
 	// with this machine's files once more before it acts.
 	st nameState
 	// recorded is a hand-off that stopped: there is a record, and its
-	// pending entry beside it, whole or not.
+	// pending entry beside it, whole or not. It is set too where asked is.
 	recorded bool
+	// asked is an instance whose create did not finish: there is a record and
+	// no entry, and an earlier run may have asked for its cluster.
+	asked bool
 	// meta is the record: a stopped hand-off's own, or the one the hand-off
 	// of st's entry would write, but created when the entry was. Before the
 	// entry is known to be verified it holds the target's fields alone.
@@ -206,6 +212,8 @@ func planOf(dir config.Dir, name string, st nameState) (*installWork, error) {
 			return nil, withKind(kindNameTaken, fmt.Errorf(msgInstallRecorded, name, name))
 		}
 		return &installWork{name: name, st: st, recorded: true, meta: meta, setup: setupOfRecord(meta)}, nil
+	case stateCreateUnfinished:
+		return &installWork{name: name, st: st, recorded: true, asked: true, meta: st.unfinished, setup: setupOfRecord(st.unfinished)}, nil
 	}
 	return nil, noPendingInstall(name)
 }
@@ -291,7 +299,11 @@ func (w *installWork) facts(ctx context.Context, dir config.Dir) ([]plan.Fact, e
 		plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudContainer, Action: action, Target: w.meta.Cluster},
 	}
 	facts = append(facts, registryFacts(w.meta)...)
-	facts = append(facts, plan.RegionFact{Type: plan.TypeRegion, Region: w.meta.Region, InCatalogue: listed}, noticeFact(msgPlanNodes))
+	facts = append(facts, plan.RegionFact{Type: plan.TypeRegion, Region: w.meta.Region, InCatalogue: listed})
+	if w.asked {
+		facts = append(facts, noticeFact(unfinishedNotice(w.meta.Status)))
+	}
+	facts = append(facts, noticeFact(msgPlanNodes))
 	if found != "" {
 		facts = append(facts, noticeFact(found))
 	}
@@ -389,10 +401,17 @@ func (w *installWork) cluster(ctx context.Context, keys installKeys) (action, no
 	case planck.ClusterAbsent:
 		return plan.CloudCreateCluster, "", nil
 	case planck.ClusterAdoptable:
+		if w.asked {
+			return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanAdoptAsked, name, region), nil
+		}
 		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanAdopt, name, region), nil
 	case planck.ClusterStarting:
 		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanStarting, name, region), nil
-	case planck.ClusterFailed, planck.ClusterOther:
+	case planck.ClusterFailed, planck.ClusterOther, planck.ClusterForeign:
+		// A foreign one was not asked for by an earlier run either.
+		if w.asked && found.State != planck.ClusterForeign {
+			return "", "", &planBlocked{withKind(kindClusterFailed, fmt.Errorf(msgPlanClusterAsked, name, region, why, w.name))}
+		}
 		otherwise := w.wayOut()
 		if w.recorded {
 			otherwise = handOffKept
@@ -404,6 +423,9 @@ func (w *installWork) cluster(ctx context.Context, keys installKeys) (action, no
 
 // wayOut is how this install is left for another.
 func (w *installWork) wayOut() string {
+	if w.asked {
+		return fmt.Sprintf(finishWayOut, w.name)
+	}
 	if w.recorded {
 		return fmt.Sprintf(handOffWayOut, w.name, w.name)
 	}
@@ -493,12 +515,15 @@ func (w *installWork) confirmed(ctx context.Context, env *Env, b plan.Bound) err
 	if !w.unchanged(dir) {
 		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgPlanInstallChanged, name))
 	}
-	// A stopped run hands nothing off: its create would fail at once, and
-	// leave a record that only a release and a new setup get past.
+	// A stopped run hands nothing off and asks for nothing: its create would
+	// fail at once, and leave a record of a create that did not finish.
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf(msgConfirmStopped, name, err)
 	}
 	consent, interactive := writerConsent(consentConfirm, false), isInteractive(env)
+	if w.asked {
+		return provisionAsked(ctx, env, interactive, w.meta, consent, true)
+	}
 	if w.recorded {
 		if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
 			return handOffStopped(name, err)

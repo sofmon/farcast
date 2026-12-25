@@ -29,8 +29,8 @@ type ClusterReader interface {
 // which ReadCluster returns only beside an error.
 type ClusterFinding struct {
 	State ClusterState
-	// Why says, for ClusterStopping, ClusterFailed, ClusterOther and
-	// ClusterUnknown, what stands in the way. It is a clause about the
+	// Why says, for ClusterStopping, ClusterFailed, ClusterOther,
+	// ClusterForeign and ClusterUnknown, what stands in the way. It is a clause about the
 	// cluster, as "it is being deleted", in the provider adapter's own fixed
 	// words: it quotes nothing the cloud sent, so it names no account. It is
 	// empty for the other states.
@@ -55,15 +55,25 @@ const (
 	ClusterStopping ClusterState = "stopping"
 	// ClusterFailed is a cluster in an error state: a create refuses it.
 	ClusterFailed ClusterState = "failed"
-	// ClusterOther is a cluster that runs with other logging or another node
-	// account than asked, which a create refuses, or one still being made or
-	// changed whose nodes run as another account, which a create would wait
-	// for and then refuse.
+	// ClusterOther is a cluster that runs as the node account asked for and
+	// with other logging, which a create refuses.
 	ClusterOther ClusterState = "other"
+	// ClusterForeign is a cluster whose nodes run as another account than
+	// asked, and that is neither being deleted nor in a state the adapter
+	// does not know: a create refuses it, or, while it is still being made or
+	// changed, waits for it and then refuses it. Each
+	// install asks for a node account of its own, so this one is another
+	// install's, or nobody's of FarCast, and must not be deleted as one's own.
+	ClusterForeign ClusterState = "foreign"
 	// ClusterUnknown is a cluster whose status the adapter does not know: a
 	// create waits for a status it does know.
 	ClusterUnknown ClusterState = "unknown"
 )
+
+// ErrClusterForeign is CreateCluster's refusal of a cluster under the spec's
+// name that is a ClusterForeign one, and what ended its wait for one that was
+// there before it. It is matched with errors.Is and adds no words of its own.
+var ErrClusterForeign = errors.New("planck: the cluster of that name is not this spec's")
 
 // The cloud's two refusals of ReadCluster's credential. Each is matched with
 // errors.Is and adds no words of its own to the error that wraps it.

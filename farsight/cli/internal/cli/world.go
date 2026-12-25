@@ -320,7 +320,7 @@ func loadRecord(dir config.Dir, name string) (*config.InstanceMetadata, error) {
 	meta, err := dir.LoadInstanceMetadata(name)
 	switch {
 	case errors.Is(err, config.ErrNoInstanceRecord):
-		return nil, withKind(kindNotFound, fmt.Errorf("no instance named %q on this machine; 'farcast instances' lists them", name))
+		return nil, withKind(kindNotFound, refuse(config.ErrNoInstanceRecord, "no instance named %q on this machine; 'farcast instances' lists them", name))
 	case err != nil:
 		return nil, withKind(kindRecordUnreadable, recordError(name, err))
 	}

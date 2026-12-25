@@ -353,6 +353,7 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 		answer   string
 		yes      bool
 		handOff  bool
+		finish   bool // a create that did not finish
 		consent  devicekey.ConsentKind
 		opensAny bool
 	}{
@@ -360,6 +361,8 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 		{name: "a no", answer: "n\n"},
 		{name: "under yes", yes: true, consent: devicekey.ConsentYes, opensAny: true},
 		{name: "a stopped hand-off's yes", answer: "y\n", handOff: true, consent: devicekey.ConsentAnswered, opensAny: true},
+		{name: "an unfinished create's yes", answer: "y\n", handOff: true, finish: true, consent: devicekey.ConsentAnswered, opensAny: true},
+		{name: "an unfinished create's no", answer: "n\n", handOff: true, finish: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			setInteractive(t, !row.yes)
@@ -373,9 +376,19 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 			} else {
 				pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
 			}
+			if row.finish {
+				if err := dir.ResumeAdoption("atlas"); err != nil {
+					stepFailed(t, "dir.ResumeAdoption", err)
+				}
+			}
 			answers := newM3b10cAnswers(row.answer)
 			var atAnswer []identityCall
-			answers.at = func() { atAnswer = log.Calls() }
+			// opened leaves out the look a create gone on with takes at the
+			// writer's keys before its question, which opens none.
+			opened := func() []identityCall {
+				return slices.DeleteFunc(log.Calls(), func(c identityCall) bool { return row.finish && c.Purpose == purposeState })
+			}
+			answers.at = func() { atAnswer = opened() }
 			env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
 			env.In = answers
 			if err := (&installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: row.yes}).Run(t.Context(), env, nil); err != nil {
@@ -384,7 +397,7 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 			if len(atAnswer) != 0 {
 				t.Errorf("%d calls opened the instance's store before the answer: %+v", len(atAnswer), atAnswer)
 			}
-			calls := log.Calls()
+			calls := opened()
 			if !row.opensAny {
 				if len(calls) != 0 || fp.created != nil {
 					t.Errorf("a no opened the store %d times and created %t", len(calls), fp.created != nil)

@@ -73,6 +73,9 @@ func readRows() []readRow {
 	other := func(why string) planck.ClusterFinding {
 		return planck.ClusterFinding{State: planck.ClusterOther, Why: why}
 	}
+	foreign := func(why string) planck.ClusterFinding {
+		return planck.ClusterFinding{State: planck.ClusterForeign, Why: why}
+	}
 	starting := planck.ClusterFinding{State: planck.ClusterStarting}
 	failed := planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}
 	unknown := planck.ClusterFinding{State: planck.ClusterUnknown, Why: "it is in a state FarCast does not know"}
@@ -84,16 +87,16 @@ func readRows() []readRow {
 		{name: "running, logging not reported", state: running(func(st *clusterState) { st.SystemLogsOnly, st.Logging = false, unsetLogs }),
 			want: other(whyLogs), refused: logging(unsetLogs)},
 		{name: "running, another node account", state: running(func(st *clusterState) { st.NodeServiceAccount = otherAccount }),
-			want: other(whyNodes("another account")), refused: nodes("another account")},
+			want: foreign(whyNodes("another account")), refused: nodes("another account")},
 		{name: "running, the default compute account", state: running(func(st *clusterState) { st.NodeServiceAccount = "default" }),
-			want:    other(whyNodes("the project's default compute account")),
+			want:    foreign(whyNodes("the project's default compute account")),
 			refused: nodes("the project's default compute account")},
 		{name: "running, no node account reported", state: running(func(st *clusterState) { st.NodeServiceAccount = "" }),
-			want:    other(whyNodes("no account (the cluster reports none)")),
+			want:    foreign(whyNodes("no account (the cluster reports none)")),
 			refused: nodes("no account (the cluster reports none)")},
 		{name: "running, neither as asked", state: running(func(st *clusterState) {
 			st.SystemLogsOnly, st.Logging, st.NodeServiceAccount = false, both, otherAccount
-		}), want: other(whyLogs), refused: logging(both)},
+		}), want: foreign(whyNodes("another account")), refused: nodes("another account")},
 		{name: "provisioning", state: asAsked("PROVISIONING"), want: starting},
 		{name: "reconciling", state: asAsked("RECONCILING"), want: starting},
 		// GKE reads a running cluster under maintenance as RECONCILING. One
@@ -101,10 +104,10 @@ func readRows() []readRow {
 		// create waits on it only to refuse it once it runs.
 		{name: "reconciling, another node account", state: running(func(st *clusterState) {
 			st.RawStatus, st.NodeServiceAccount = "RECONCILING", otherAccount
-		}), want: other(whyOthers("another account"))},
+		}), want: foreign(whyOthers("another account"))},
 		{name: "provisioning, the default compute account", state: running(func(st *clusterState) {
 			st.RawStatus, st.NodeServiceAccount = "PROVISIONING", "default"
-		}), want: other(whyOthers("the project's default compute account"))},
+		}), want: foreign(whyOthers("the project's default compute account"))},
 		{name: "reconciling, no node account reported", state: running(func(st *clusterState) {
 			st.RawStatus, st.NodeServiceAccount = "RECONCILING", ""
 		}), want: starting},
@@ -114,6 +117,13 @@ func readRows() []readRow {
 			want: planck.ClusterFinding{State: planck.ClusterStopping, Why: "it is being deleted"}},
 		{name: "error", state: asAsked("ERROR"), want: failed, refused: errorState},
 		{name: "degraded", state: asAsked("DEGRADED"), want: failed, refused: errorState},
+		{name: "error, another node account", state: running(func(st *clusterState) {
+			st.RawStatus, st.NodeServiceAccount = "ERROR", otherAccount
+		}), want: foreign("it is in an error state, and its nodes run as another account, not the node account asked for"),
+			refused: `gke: cluster "demo" is in an error state, and its nodes run as another account, not the node account asked for`},
+		{name: "error, no node account reported", state: running(func(st *clusterState) {
+			st.RawStatus, st.NodeServiceAccount = "ERROR", ""
+		}), want: failed, refused: errorState},
 		{name: "unspecified", state: asAsked("STATUS_UNSPECIFIED"), want: unknown},
 		// A status newer than the client reads back as its number.
 		{name: "a status the client has no name for", state: asAsked("99"), want: unknown},
@@ -136,7 +146,7 @@ func TestReadClusterSaysWhatACreateWouldMeet(t *testing.T) {
 			if api.getCalls != 1 || api.created != nil || api.deleteCalls != 0 || api.opCalls != 0 {
 				t.Errorf("ReadCluster made %d gets, create %v, %d deletes; want one get alone", api.getCalls, api.created != nil, api.deleteCalls)
 			}
-			why := map[planck.ClusterState]bool{planck.ClusterStopping: true, planck.ClusterFailed: true, planck.ClusterOther: true, planck.ClusterUnknown: true}
+			why := map[planck.ClusterState]bool{planck.ClusterStopping: true, planck.ClusterFailed: true, planck.ClusterOther: true, planck.ClusterForeign: true, planck.ClusterUnknown: true}
 			if (got.Why != "") != why[got.State] {
 				t.Errorf("a cluster that is %s has the words %q", got.State, got.Why)
 			}
@@ -153,9 +163,9 @@ func TestReadClusterSaysWhatACreateWouldMeet(t *testing.T) {
 }
 
 // CreateCluster does with each cluster what ReadCluster says of it: it makes
-// an absent one, returns an adoptable one as found, refuses a failed one and
-// an other one that runs in the words it always used, and waits on the rest,
-// asking again.
+// an absent one, returns an adoptable one as found, refuses a failed one, an
+// other one and a foreign one that is not still being made, the last by its
+// sentinel too, and waits on the rest, asking again.
 func TestCreateClusterDoesWhatReadClusterSays(t *testing.T) {
 	errAskedAgain := errors.New("the cloud was asked again")
 	for _, row := range readRows() {
@@ -177,14 +187,96 @@ func TestCreateClusterDoesWhatReadClusterSays(t *testing.T) {
 				if c != nil || err == nil || err.Error() != row.refused {
 					t.Errorf("CreateCluster = %v, %v\nwant it refused with %q", c, err, row.refused)
 				}
+				if foreign := row.want.State == planck.ClusterForeign; errors.Is(err, planck.ErrClusterForeign) != foreign {
+					t.Errorf("the refusal matches ErrClusterForeign: %t, for one that is %s", !foreign, row.want.State)
+				}
 			default:
 				if c != nil || !errors.Is(err, errAskedAgain) || api.getCalls != 3 {
 					t.Errorf("CreateCluster = %v, %v after %d gets; want it still waiting", c, err, api.getCalls)
 				}
 			}
 			starting := mapStatus(row.state.RawStatus) == planck.StatusProvisioning
-			if (row.refused != "") != (row.want.State == planck.ClusterFailed || row.want.State == planck.ClusterOther && !starting) {
+			if (row.refused != "") != (row.want.State == planck.ClusterFailed || row.want.State == planck.ClusterOther || row.want.State == planck.ClusterForeign && !starting) {
 				t.Errorf("the row's refusal %q does not fit its state, %s", row.refused, row.want.State)
+			}
+		})
+	}
+}
+
+// A cluster that was there and is gone ends the wait: nothing would bring it
+// up. One this call asked for may take a while to be seen.
+func TestCreateClusterStopsWaitingForAClusterThatWasDeleted(t *testing.T) {
+	stopping := stateResult{state: clusterState{RawStatus: "STOPPING", NodeServiceAccount: testNodeAccount}, exists: true}
+	starting := stateResult{state: clusterState{RawStatus: "PROVISIONING"}, exists: true}
+	errAskedAgain := errors.New("the cloud was asked again")
+	for name, row := range map[string]struct {
+		states []stateResult
+		gone   bool
+	}{
+		"found being deleted":                     {[]stateResult{stopping, stopping, {}, {err: errAskedAgain}}, true},
+		"found, and gone before the first poll":   {[]stateResult{starting, {}, {err: errAskedAgain}}, true},
+		"asked for, seen, and deleted by another": {[]stateResult{{}, {}, starting, {}, {err: errAskedAgain}}, true},
+		"asked for, and not seen yet":             {[]stateResult{{}, {}, {}, {err: errAskedAgain}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeClient{states: row.states}
+			c, err := newTestProvider(api).CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
+			if c != nil || err == nil || errors.Is(err, errAskedAgain) == row.gone {
+				t.Fatalf("CreateCluster = %v, %v; want it to end by itself: %t", c, err, row.gone)
+			}
+			if row.gone && err.Error() != `gke: cluster "demo" was deleted while this run waited for it` {
+				t.Errorf("it ended with %q", err)
+			}
+		})
+	}
+}
+
+// What ends a wait over a cluster that was there before it, whose nodes run as
+// another account, leaves planck's mark: whoever reads it must not take the
+// cluster for its own. One that this call asked for gets none.
+func TestCreateClusterMarksAForeignClusterItStoppedWaitingFor(t *testing.T) {
+	foreign := func(raw string) stateResult {
+		return stateResult{state: clusterState{RawStatus: raw, NodeServiceAccount: "someone@proj.iam.gserviceaccount.com"}, exists: true}
+	}
+	own := stateResult{state: clusterState{RawStatus: "PROVISIONING", NodeServiceAccount: testNodeAccount}, exists: true}
+	errCut := errors.New("the connection was lost")
+	for name, row := range map[string]struct {
+		states []stateResult
+		marked bool
+	}{
+		"being made":                             {[]stateResult{foreign("PROVISIONING"), foreign("PROVISIONING"), {err: errCut}}, true},
+		"under maintenance":                      {[]stateResult{foreign("RECONCILING"), foreign("RECONCILING"), {err: errCut}}, true},
+		"its own, there before":                  {[]stateResult{own, own, {err: errCut}}, false},
+		"foreign once and its own at last":       {[]stateResult{foreign("PROVISIONING"), foreign("PROVISIONING"), own, {err: errCut}}, false},
+		"asked for by this call, whatever it is": {[]stateResult{{}, foreign("PROVISIONING"), {err: errCut}}, false},
+	} {
+		t.Run(name+", a poll that failed", func(t *testing.T) {
+			_, err := newTestProvider(&fakeClient{states: row.states}).CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
+			if !errors.Is(err, errCut) || errors.Is(err, planck.ErrClusterForeign) != row.marked {
+				t.Errorf("CreateCluster ended with %v; want the poll's error, marked %t", err, row.marked)
+			}
+		})
+		t.Run(name+", stopped", func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			p := newTestProvider(&fakeClient{states: row.states})
+			p.pollInterval = time.Hour
+			polls := 0
+			spec := planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount, Progress: func(c planck.CreateProgress) {
+				if c.Step != planck.CreateWaiting {
+					return
+				}
+				if polls++; polls == 1 {
+					stop()
+				}
+			}}
+			_, err := p.CreateCluster(ctx, spec)
+			want := row.marked || name == "foreign once and its own at last" // it was stopped at the first look
+			if !errors.Is(err, context.Canceled) || errors.Is(err, planck.ErrClusterForeign) != want {
+				t.Errorf("CreateCluster ended with %v; want it cancelled, marked %t", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "@") {
+				t.Errorf("the words name an account: %v", err)
 			}
 		})
 	}

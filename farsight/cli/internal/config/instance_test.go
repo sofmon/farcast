@@ -354,6 +354,70 @@ func TestSaveInstanceMetadataTwiceInARow(t *testing.T) {
 	}
 }
 
+// A command that saves more than once is merged each time against what it
+// wrote itself, whatever other commands write in between: only a field both
+// moved is a conflict, and that one still is (B62).
+func TestSaveInstanceMetadataTwiceWithOthersBetween(t *testing.T) {
+	d := testDir(t)
+	if err := d.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateInstance("atlas"); err != nil {
+		t.Fatal(err)
+	}
+	first := &InstanceMetadata{Name: "atlas", Status: InstanceProvisioning}
+	if err := d.SaveInstanceMetadata("atlas", first); err != nil {
+		t.Fatal(err)
+	}
+	other := func(change func(*InstanceMetadata)) {
+		t.Helper()
+		m, err := d.LoadInstanceMetadata("atlas")
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(m)
+		if err := d.SaveInstanceMetadata("atlas", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name string
+		mine func(t *testing.T) *InstanceMetadata
+	}{
+		{"the record's first writer", func(*testing.T) *InstanceMetadata { return first }},
+		{"a command that read it", func(t *testing.T) *InstanceMetadata {
+			m, err := d.LoadInstanceMetadata("atlas")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mine := row.mine(t)
+			other(func(m *InstanceMetadata) { m.Region = "one-" + row.name })
+			mine.Status = InstanceDeleting
+			if err := d.SaveInstanceMetadata("atlas", mine); err != nil {
+				t.Fatalf("the first save: %v", err)
+			}
+			other(func(m *InstanceMetadata) { m.Region = "two-" + row.name })
+			mine.Status = InstanceError
+			if err := d.SaveInstanceMetadata("atlas", mine); err != nil {
+				t.Fatalf("the second save: %v", err)
+			}
+			got, err := d.LoadInstanceMetadata("atlas")
+			if err != nil || got.Status != InstanceError || got.Region != "two-"+row.name {
+				t.Errorf("the record holds status %q, region %q, %v; want both writers' last", got.Status, got.Region, err)
+			}
+			other(func(m *InstanceMetadata) { m.Status = InstanceRunning })
+			mine.Status = InstanceProvisioning
+			if err := d.SaveInstanceMetadata("atlas", mine); !errors.Is(err, ErrMetadataConflict) {
+				t.Errorf("a field both moved: %v; want ErrMetadataConflict", err)
+			}
+		})
+	}
+}
+
 func TestSaveInstanceMetadataIsAtomicAndPrivate(t *testing.T) {
 	d := testDir(t)
 	if err := d.Ensure(); err != nil {

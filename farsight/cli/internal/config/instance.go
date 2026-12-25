@@ -744,9 +744,12 @@ func (d Dir) SaveInstanceMetadata(name string, m *InstanceMetadata) error {
 		return err
 	}
 	// The saved bytes are now what a later read returns, so a command that
-	// saves twice does not conflict with itself.
+	// saves twice does not conflict with itself; and they are what its next
+	// save is merged against, so what this one wrote is not taken for a change
+	// of the next.
 	m.loaded = true
 	m.loadedSum = sha256.Sum256(data)
+	m.loadedRaw = data
 	return nil
 }
 

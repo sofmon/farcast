@@ -102,7 +102,8 @@ func m3b14fix2Gone(t *testing.T, dir config.Dir) {
 // finishes and removes it; another farcast's provision saves it running.
 // After the yes: msgReleaseUnfinished, kind internal, the record left at
 // deleting; loadRecord's not_found; H1's msgInstallRecorded, the record
-// left running; each with nothing opened or made. Untouched, the resume
+// left running, or, for one whose create failed there, the words that name
+// the way on; each with nothing opened or made. Untouched, the resume
 // opens the writer and creates the cluster.
 func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T) {
 	for _, row := range []struct {
@@ -118,6 +119,8 @@ func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T)
 			`no instance named "atlas" on this machine; 'farcast instances' lists them`, kindNotFound, "gone"},
 		{"provisioned by another farcast", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceRunning) },
 			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, config.InstanceRunning},
+		{"failed in another farcast", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceError) },
+			fmt.Sprintf(msgInstallUnfinished, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas"), kindNameTaken, config.InstanceError},
 		{"untouched", func(*testing.T, config.Dir) {}, "", "", config.InstanceRunning},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -204,7 +207,8 @@ func m3b14fix2HandedOff(t *testing.T, dir config.Dir, prov string, route config.
 // the record on disk at deleting, gone, or one that no longer loads. Each
 // is refused, msgReleaseUnfinished (internal), not_found or
 // record_unreadable, with nothing opened or made, and the record on disk
-// left as it was; an untouched record is provisioned.
+// left as it was; so is one another farcast moved on, install_state; an
+// untouched record is provisioned.
 func TestProvisionRechecksTheRecordOnDisk(t *testing.T) {
 	for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
 		for _, row := range []struct {
@@ -226,6 +230,12 @@ func TestProvisionRechecksTheRecordOnDisk(t *testing.T) {
 					t.Fatal(err)
 				}
 			}, "", kindRecordUnreadable, "unreadable"},
+			{"the record on disk at running", func(t *testing.T, dir config.Dir, _ *config.InstanceMetadata) {
+				m3b14fix2Mark(t, dir, config.InstanceRunning)
+			}, fmt.Sprintf(msgCreateMoved, "atlas"), kindInstallState, config.InstanceRunning},
+			{"the record on disk at error", func(t *testing.T, dir config.Dir, _ *config.InstanceMetadata) {
+				m3b14fix2Mark(t, dir, config.InstanceError)
+			}, fmt.Sprintf(msgCreateMoved, "atlas"), kindInstallState, config.InstanceError},
 			{"untouched", func(*testing.T, config.Dir, *config.InstanceMetadata) {}, "", "", config.InstanceRunning},
 		} {
 			t.Run(string(route)+" "+row.name, func(t *testing.T) {

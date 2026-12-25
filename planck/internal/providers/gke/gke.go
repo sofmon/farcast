@@ -125,7 +125,7 @@ func (p *provider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (
 			spec.Progress(planck.CreateProgress{Step: planck.CreateAsked})
 		}
 	}
-	c, err := p.waitReady(ctx, api, ref, in.NodeServiceAccount, spec.Progress)
+	c, err := p.waitReady(ctx, api, ref, in.NodeServiceAccount, exists, spec.Progress)
 	if err != nil {
 		return nil, err
 	}
@@ -157,13 +157,13 @@ func (p *provider) ReadCluster(ctx context.Context, spec planck.ClusterSpec) (pl
 	return found, nil
 }
 
-// refusedRead is a read the cloud refused the credential. It matches one of
-// planck's two sentinels and the client's own error, whose words, with every
-// account withheld (withheldStatus), are all it says.
-type refusedRead struct{ sentinel, err error }
+// marked is err with one of planck's sentinels, which it matches and does not
+// say: its words are err's alone. Of a read the cloud refused the credential
+// they are the client's own, with every account withheld (withheldStatus).
+type marked struct{ sentinel, err error }
 
-func (e *refusedRead) Error() string   { return e.err.Error() }
-func (e *refusedRead) Unwrap() []error { return []error{e.sentinel, e.err} }
+func (e *marked) Error() string   { return e.err.Error() }
+func (e *marked) Unwrap() []error { return []error{e.sentinel, e.err} }
 
 // asRefusedRead gives a failed read's error planck's sentinel where its gRPC
 // code says the cloud refused the credential. Any other error is returned as
@@ -171,9 +171,9 @@ func (e *refusedRead) Unwrap() []error { return []error{e.sentinel, e.err} }
 func asRefusedRead(err error) error {
 	switch status.Code(err) {
 	case codes.PermissionDenied:
-		return &refusedRead{sentinel: planck.ErrReadForbidden, err: err}
+		return &marked{sentinel: planck.ErrReadForbidden, err: err}
 	case codes.Unauthenticated:
-		return &refusedRead{sentinel: planck.ErrReadUnauthorized, err: err}
+		return &marked{sentinel: planck.ErrReadUnauthorized, err: err}
 	}
 	return err
 }
@@ -314,16 +314,36 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 }
 
 // waitReady polls until the cluster is one judge would adopt (returning it
-// with its DNS endpoint) or one it refuses, or ctx expires. progress, when it
-// is not nil, is told of each poll that another follows.
-func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string,
+// with its DNS endpoint) or one it refuses, or ctx expires. seen is whether
+// the cluster was there before the wait: one that was, or that a poll has
+// found, and is gone will not come up, so that ends the wait. progress, when
+// it is not nil, is told of each poll that another follows.
+//
+// A wait that ctx or a failed poll ends over a cluster that was there before
+// it, and that the last poll found to be a ClusterForeign one, says so and
+// matches planck.ErrClusterForeign too: its caller must not take it for its
+// own because it did not come to the refusal. One this call asked for is its
+// own, whatever it reads back as while it is made.
+func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string, seen bool,
 	progress func(planck.CreateProgress)) (*planck.Cluster, error) {
+	found, before := planck.ClusterFinding{}, seen
+	ended := func(err error) error {
+		if before && found.State == planck.ClusterForeign {
+			return &marked{planck.ErrClusterForeign, fmt.Errorf("gke: cluster %q was waited for, and %s: %w", ref.Name, found.Why, err)}
+		}
+		return err
+	}
 	for polls := 1; ; polls++ {
 		st, exists, err := api.get(ctx, ref)
 		if err != nil {
-			return nil, fmt.Errorf("gke: poll cluster %q: %w", ref.Name, err)
+			return nil, ended(fmt.Errorf("gke: poll cluster %q: %w", ref.Name, err))
 		}
-		found, refused := judge(ref.Name, st, exists, nodeAccount)
+		if seen && !exists {
+			return nil, fmt.Errorf("gke: cluster %q was deleted while this run waited for it", ref.Name)
+		}
+		seen = seen || exists
+		var refused error
+		found, refused = judge(ref.Name, st, exists, nodeAccount)
 		if refused != nil {
 			return nil, refused
 		}
@@ -340,14 +360,14 @@ func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.Clu
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, ended(ctx.Err())
 		case <-time.After(p.pollInterval):
 		}
 	}
 }
 
 // What stands in the way of a cluster judge does not adopt, in
-// planck.ClusterFinding.Why's words. whyNodes and whyOthers take
+// planck.ClusterFinding.Why's words. whyNodes, whyOthers and whyFailedAs take
 // describeNodeAccount's, which are fixed too.
 const (
 	whyStopping = "it is being deleted"
@@ -355,21 +375,23 @@ const (
 	whyLogging  = "it is running, but its logging config reads back as something other than system logs only"
 	whyNodes    = "it is running, but its nodes read back as running as %s, not the node account asked for"
 	whyOthers   = "it is being created or changed, and its nodes run as %s, not the node account asked for"
+	whyFailedAs = "it is in an error state, and its nodes run as %s, not the node account asked for"
 	whyUnknown  = "it is in a state FarCast does not know"
 )
 
 // judge is the one decision over a cluster read back under name: what it is
 // to a create that asked for nodeAccount, and the error a create refuses it
 // with. waitReady acts on it and ReadCluster reports it, so a plan and a
-// create cannot disagree. refused is set for a ClusterFailed one, and for a
-// ClusterOther one that runs: a create takes a ClusterAdoptable one and waits
-// on every other. It reads and sends nothing.
+// create cannot disagree. refused is set for a ClusterFailed and a
+// ClusterOther one, and for a ClusterForeign one that runs or failed: a create
+// takes a ClusterAdoptable one and waits on every other. It reads and sends
+// nothing.
 //
 // Running is not enough: the cluster must also read back as sending the
 // provider's logging nothing but system logs (ADR 0019). That holds for the
-// cluster just created and for one that already existed under this name —
-// install refuses an instance it already records, so an existing cluster here
-// is one FarCast lost track of, and it is not adopted as private on trust. A
+// cluster just created and for one that already existed under this name: one
+// an earlier run of the same install asked for and did not see finished, or
+// one FarCast lost track of. Neither is adopted as private on trust. A
 // cluster that fails the check is reported as an error and left for
 // 'farcast release'; FarCast does not reconfigure it.
 //
@@ -377,38 +399,46 @@ const (
 // by the same rule: a cluster found under the name whose nodes hold another
 // identity, or none, is not adopted (ADR 0024, D4). planCreate has refused a
 // spec that names no account, so the comparison is made every time.
+// Another account comes before the logging: whose the cluster is matters more
+// to who reads this than how it is set up.
 //
 // One still being created or changed, which is what GKE calls a running
-// cluster under maintenance too, is ClusterOther already where it reports
-// another node account: it is another install's. A create waits on it all the
-// same and refuses it once it runs, since what a cluster of its own reads
-// back as while it is made is not known.
+// cluster under maintenance too, is ClusterForeign already where it reports
+// another node account. A create waits on it all the same and refuses it once
+// it runs, since what a cluster of its own reads back as while it is made is
+// not known. One in an error state may report no account, and is then only
+// ClusterFailed.
 func judge(name string, st clusterState, exists bool, nodeAccount string) (found planck.ClusterFinding, refused error) {
 	if !exists {
 		return planck.ClusterFinding{State: planck.ClusterAbsent}, nil
 	}
+	foreign := st.NodeServiceAccount != "" && st.NodeServiceAccount != nodeAccount
+	nodes := describeNodeAccount(st.NodeServiceAccount)
 	switch mapStatus(st.RawStatus) {
 	case planck.StatusRunning:
-		if !st.SystemLogsOnly {
+		if !foreign && !st.SystemLogsOnly {
 			return planck.ClusterFinding{State: planck.ClusterOther, Why: whyLogging},
 				fmt.Errorf("gke: cluster %q is running but its logging config reads back as %s, not system logs only: "+
 					"its applications' output would be sent to the provider's logging, which FarCast refuses (ADR 0019)",
 					name, st.Logging)
 		}
-		if st.NodeServiceAccount != nodeAccount {
-			nodes := describeNodeAccount(st.NodeServiceAccount)
-			return planck.ClusterFinding{State: planck.ClusterOther, Why: fmt.Sprintf(whyNodes, nodes)},
-				fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
+		if st.NodeServiceAccount != nodeAccount { // or none is reported
+			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyNodes, nodes)},
+				&marked{planck.ErrClusterForeign, fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
 					"FarCast refuses a cluster whose nodes hold another identity (ADR 0024, D4)",
-					name, nodes)
+					name, nodes)}
 		}
 		return planck.ClusterFinding{State: planck.ClusterAdoptable}, nil
 	case planck.StatusError:
+		if foreign {
+			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyFailedAs, nodes)},
+				&marked{planck.ErrClusterForeign, fmt.Errorf("gke: cluster %q is in an error state, and its nodes run as %s, not the node account asked for", name, nodes)}
+		}
 		return planck.ClusterFinding{State: planck.ClusterFailed, Why: whyFailed},
 			fmt.Errorf("gke: cluster %q entered an error state", name)
 	case planck.StatusProvisioning:
-		if st.NodeServiceAccount != "" && st.NodeServiceAccount != nodeAccount {
-			return planck.ClusterFinding{State: planck.ClusterOther, Why: fmt.Sprintf(whyOthers, describeNodeAccount(st.NodeServiceAccount))}, nil
+		if foreign {
+			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyOthers, nodes)}, nil
 		}
 		return planck.ClusterFinding{State: planck.ClusterStarting}, nil
 	case planck.StatusDeleting:

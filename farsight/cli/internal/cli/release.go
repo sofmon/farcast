@@ -804,6 +804,8 @@ func localWords(err error) string {
 		return "the key store's directory is a symbolic link or not a directory"
 	case errors.Is(err, fs.ErrPermission):
 		return "permission denied"
+	case errors.Is(err, config.ErrMetadataConflict):
+		return "another farcast command changed the record at the same time"
 	}
 	return "the file system refused it"
 }
@@ -926,10 +928,14 @@ func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadat
 // record that finds it.
 const msgReleaseUnfinished = "instance %q is being released, so farcast creates nothing for it in the cloud: run 'farcast release %s' to finish the release"
 
+// errReleasing is what releasingRefused's refusal matches.
+var errReleasing = errors.New("cli: the instance is being released")
+
 // releasingRefused is msgReleaseUnfinished's refusal of a record at status
 // deleting, marked cloud_deleted or not, told from the record alone, and nil
-// for a record in any other status. It wraps no sentinel, so its kind is
-// internal, as connect's and redeploy's refusal of the same record is.
+// for a record in any other status. It matches errReleasing, which names no
+// kind, so its kind is internal, as connect's and redeploy's refusal of the
+// same record is.
 // Every command that can create a bucket or a registry calls it right after
 // its record is loaded and its name checked, before anything is opened,
 // read or asked, in every mode; openStorageWriter's mint and
@@ -947,7 +953,7 @@ func releasingRefused(name string, meta *config.InstanceMetadata) error {
 	if meta == nil || meta.Status != config.InstanceDeleting {
 		return nil
 	}
-	return fmt.Errorf(msgReleaseUnfinished, name, name)
+	return refuse(errReleasing, msgReleaseUnfinished, name, name)
 }
 
 // msgReaderUnprintable is what release says of a reader record that

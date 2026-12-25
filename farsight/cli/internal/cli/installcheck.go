@@ -134,6 +134,9 @@ type nameVerdict struct {
 	Verdict string       `json:"verdict"`
 	State   installState `json:"state,omitempty"`
 	Pending *namePending `json:"pending,omitempty"`
+	// unfinished is a recorded instance whose create did not finish, which
+	// the human form alone tells apart: its state is recorded.
+	unfinished bool
 }
 
 type namePending struct {
@@ -247,8 +250,11 @@ func judgeName(dir config.Dir, name string) (nameVerdict, error) {
 		return nameVerdict{}, err
 	}
 	v := nameVerdict{Verdict: verdictOK, State: st.state()}
-	if v.State == statePending {
+	switch v.State {
+	case statePending:
 		v.Pending = &namePending{State: st.p.State, Route: st.p.Route}
+	case stateCreateUnfinished:
+		v.State, v.unfinished = stateRecorded, true
 	}
 	return v, nil
 }
@@ -617,6 +623,10 @@ func (v nameVerdict) words(name string) string {
 	case statePending:
 		return fmt.Sprintf("%s has a pending install on this machine, which 'farcast install --name %s --coordinates <line>' goes on with", shown, shown)
 	case stateRecorded:
+		if v.unfinished {
+			return fmt.Sprintf("%s is an instance on this machine whose create did not finish, which 'farcast install --name %s --coordinates <line>' finishes",
+				shown, shown)
+		}
 		return shown + " is an instance on this machine already"
 	case stateHandOffUnfinished:
 		return fmt.Sprintf("%s is an install that stopped as its record was made, which 'farcast install --name %s --coordinates <line>' finishes", shown, shown)

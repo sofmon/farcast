@@ -255,11 +255,13 @@ func (r *planRig) wantInstallFacts(t *testing.T, sha, action string) []plan.Fact
 // installPlanVectorFiles are the plan vectors of an install that goes on,
 // under testdata/plan (TestInstallPlanVectors). As the abandon's, they are
 // made from a pending install, so they are not among planVectors.
-var installPlanVectorFiles = []string{"install", "install_new_project", "install_handoff_stopped", "install_cluster_running"}
+var installPlanVectorFiles = []string{"install", "install_new_project", "install_handoff_stopped", "install_cluster_running",
+	"install_create_provisioning", "install_create_error"}
 
 // The plan of a first install, in a project the operator named and in one
-// its setup makes; of a hand-off that stopped; and of an install whose
-// cluster runs already. Each is what --plan prints for an install of a fake
+// its setup makes; of a hand-off that stopped; of an install whose
+// cluster runs already; and of an instance whose create did not finish, one
+// whose cluster is still being made and one with none. Each is what --plan prints for an install of a fake
 // provider with gke's regions, but for what this machine's own keys and that
 // provider change: the provider's name, and the digest of the setup's block,
 // which is the setup vectors' own (testdata/install). None names the
@@ -291,6 +293,11 @@ func TestInstallPlanVectors(t *testing.T) {
 				r.stop(t, "unrecorded")
 			case "install_cluster_running":
 				r.fp.finding = planck.ClusterFinding{State: planck.ClusterAdoptable}
+			case "install_create_provisioning":
+				r.unfinished(t, config.InstanceProvisioning)
+				r.fp.finding = planck.ClusterFinding{State: planck.ClusterStarting}
+			case "install_create_error":
+				r.unfinished(t, config.InstanceError)
 			}
 			stdout, stderr, code := r.run(t, "--plan")
 			if code != 0 || stderr != "" {
@@ -737,6 +744,14 @@ func installBlocks() []installBlock {
 	}
 	noKey := func(p *config.Pending) { p.PlanKey = "" }
 	verify := "'farcast install --name atlas --verify-only --coordinates <line>' verifies its setup"
+	unfinished := func(finding planck.ClusterFinding, err error) func(t *testing.T) *planRig {
+		return verified(func(t *testing.T, r *planRig) {
+			r.unfinished(t, config.InstanceError)
+			r.fp.finding, r.fp.findingErr = finding, err
+		})
+	}
+	itsOwn := []string{`a cluster named "farcast-atlas" is in region us-central1 and cannot be used: it is in an error state.`,
+		"An earlier run of this install most likely made it, but farcast cannot tell", "'farcast release atlas' deletes it", "a new install can then begin"}
 	unusable := []string{`a cluster named "farcast-atlas"`, "in region us-central1 already and cannot be used: it is in an error state.",
 		"This install did not make it and will not touch it. Look at it in the provider's console", "delete it there and plan this install again"}
 	return []installBlock{
@@ -779,6 +794,9 @@ func installBlocks() []installBlock {
 		{"a region not found", readFails(leaky(status.Error(codes.NotFound, "no location"))), kindClusterRejected, []string{"region us-central1 (NotFound)"}, true},
 		{"a cluster that failed", found(planck.ClusterFailed, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
 		{"a cluster not as asked", found(planck.ClusterOther, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
+		{"another install's cluster", found(planck.ClusterForeign, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
+		{"another install's cluster, beside an instance whose own create did not finish", unfinished(planck.ClusterFinding{State: planck.ClusterForeign, Why: "it is in an error state"}, nil),
+			kindClusterFailed, append(slices.Clone(unusable), "otherwise leave this install as it is, since releasing it would delete that cluster, and begin another, under another name"), true},
 		{"a cluster that failed, a hand-off stopped", verified(func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.fp.finding = planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}
@@ -787,6 +805,33 @@ func installBlocks() []installBlock {
 			r.stop(t, "moved")
 			r.fp.findingErr = leaky(status.Error(codes.InvalidArgument, "location is not valid"))
 		}), kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast install --name atlas --coordinates <line>' at a terminal finishes this one's hand-off"}, true},
+		{"a cluster that failed, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}, nil),
+			kindClusterFailed, itsOwn, true},
+		{"a cluster not as asked, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterOther, Why: "it is in an error state"}, nil),
+			kindClusterFailed, itsOwn, true},
+		{"a cluster being deleted, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterStopping, Why: "it is being deleted"}, nil),
+			kindClusterRejected, []string{"and it is being deleted: plan this install again later"}, true},
+		{"a region refused, a create unfinished", unfinished(planck.ClusterFinding{}, leaky(status.Error(codes.InvalidArgument, "location is not valid"))),
+			kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast release atlas' releases this instance, and another can begin"}, true},
+		{"the read forbidden, a create unfinished", unfinished(planck.ClusterFinding{}, leaky(planck.ErrReadForbidden)), kindForbidden,
+			[]string{"did not let instance \"atlas\"'s reader look for its cluster"}, true},
+		{"the writer's keys gone, a create unfinished", verified(func(t *testing.T, r *planRig) {
+			r.unfinished(t, config.InstanceProvisioning)
+			r.noWriterKeys(t)
+		}), kindCredentialMissing, []string{"writer"}, false},
+		{"anchors that ended, a create unfinished", func(t *testing.T) *planRig {
+			r := emptyPlanRig(t)
+			p := vectorPending(config.PendingVerified)
+			p.Provider, p.PlanKey = r.prov, testPlanKey(t)
+			r.enrolled(t, p, vecCertNumber, time.Now().Add(-400*24*time.Hour))
+			r.unfinished(t, config.InstanceProvisioning)
+			return r
+		}, kindCredentialExpired, []string{"atlas"}, false},
+		{"fallback 3, a create unfinished", func(t *testing.T) *planRig {
+			r := emptyPlanRig(t)
+			r.unfinishedKey(t, config.InstanceError)
+			return r
+		}, kindInstallState, []string{"a Google-made key", "'farcast install --name atlas --coordinates <line>'"}, false},
 		{"a cluster being deleted", found(planck.ClusterStopping, "it is being deleted"), kindClusterRejected, []string{"and it is being deleted: plan this install again later"}, true},
 		{"a cluster in a state not known", found(planck.ClusterUnknown, "it is in a state FarCast does not know"), kindClusterRejected, []string{"plan this install again later"}, true},
 		{"a finding of a later planck", found("upgrading", ""), kindClusterRejected, []string{"and it is in a state this farcast does not know: plan this install again later"}, true},
@@ -828,7 +873,7 @@ func TestInstallPlanBlocks(t *testing.T) {
 					t.Errorf("the block does not say %q: %s", words, printable(b.Blocked[0].Message))
 				}
 			}
-			if row.kind == kindClusterFailed && strings.Contains(b.Blocked[0].Message, "farcast release") {
+			if row.kind == kindClusterFailed && !strings.Contains(row.name, "a create unfinished") && strings.Contains(b.Blocked[0].Message, "farcast release") {
 				t.Error("the block sends its reader to release, which deletes a cluster that is not known to be the install's")
 			}
 			if b.Target.Cluster != "farcast-atlas" || b.Target.Region != "us-central1" || b.Target.CreatedAt != plan.Time(r.e.p.CreatedAt) {
@@ -880,7 +925,7 @@ func TestInstallPlanUnread(t *testing.T) {
 			for _, args := range [][]string{{"--plan"}, {"--confirm", sampleDigest}} {
 				stdout, stderr, code := r.run(t, args...)
 				kind, message := envelopeOf(t, stdout)
-				if code != 1 || kind != row.kind || !strings.Contains(message, row.says) || !strings.Contains(message, "nothing was created") {
+				if code != 1 || kind != row.kind || !strings.Contains(message, row.says) || !strings.Contains(message, "this run created nothing") {
 					t.Errorf("%s exited %d, %s: %s; want %s saying %q", args[0], code, kind, printable(message), row.kind, row.says)
 				}
 				quotesNoneOf(t, args[0], stdout+stderr, m3b14cValues(r.e))
@@ -904,20 +949,13 @@ func TestInstallPlanRefusesTheNamesAResumeRefuses(t *testing.T) {
 			meta.Name = "atlas"
 			writeRecord(t, r.dir, meta)
 		}},
-		{"an instance that stopped before its cluster", func(t *testing.T, r *planRig) {
+		{"an instance that does not answer", func(t *testing.T, r *planRig) {
 			r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
-			r.stop(t, "moved")
-			if err := r.dir.ResumeAdoption("atlas"); err != nil {
-				stepFailed(t, "dir.ResumeAdoption", err)
-			}
+			r.unfinished(t, config.InstanceUnreachable)
 		}},
-		{"an instance whose create failed", func(t *testing.T, r *planRig) {
+		{"an instance being released", func(t *testing.T, r *planRig) {
 			r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
-			r.stop(t, "moved")
-			if err := r.dir.ResumeAdoption("atlas"); err != nil {
-				stepFailed(t, "dir.ResumeAdoption", err)
-			}
-			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceError })
+			r.unfinished(t, config.InstanceDeleting)
 		}},
 		{"a device add", func(t *testing.T, r *planRig) {
 			p := vectorPending(config.PendingSetupShown)
@@ -963,8 +1001,8 @@ func TestInstallPlanRefusesTheNamesAResumeRefuses(t *testing.T) {
 }
 
 // What another farcast changes after the comparison is seen before anything
-// is done: --confirm refuses it as a changed plan, in words that say nothing
-// was recorded or created, and leaves what it found.
+// is done: --confirm refuses it as a changed plan, in words that say it
+// recorded and created nothing, and leaves what it found.
 func TestInstallConfirmLooksAgainAfterTheComparison(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -995,10 +1033,28 @@ func TestInstallConfirmLooksAgainAfterTheComparison(t *testing.T) {
 				stepFailed(t, "dir.ResumeAdoption", err)
 			}
 		}},
+		{"an unfinished create, being released", config.InstanceError, func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
+		}},
+		{"an unfinished create, released", config.InstanceProvisioning, func(t *testing.T, r *planRig) { m3b14fix2Gone(t, r.dir) }},
+		{"an unfinished create, finished by another", config.InstanceProvisioning, func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceRunning })
+		}},
+		{"an unfinished create, gone on with by another", config.InstanceError, func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceProvisioning })
+		}},
+		{"an unfinished create, its limit edited", config.InstanceProvisioning, func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 60 })
+		}},
+		{"an unfinished create, an entry beside it", config.InstanceProvisioning, func(t *testing.T, r *planRig) { emptyPendingEntry(t, r.dir, "atlas") }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newPlanRig(t)
-			if row.stop != "" {
+			switch row.stop {
+			case "":
+			case config.InstanceProvisioning, config.InstanceError:
+				r.unfinished(t, row.stop)
+			default:
 				r.stop(t, row.stop)
 			}
 			_, digest := r.plan(t)
@@ -1011,7 +1067,7 @@ func TestInstallConfirmLooksAgainAfterTheComparison(t *testing.T) {
 			t.Cleanup(func() { installAfterCompare = nil })
 			stdout, stderr, code := r.run(t, "--confirm", digest)
 			kind, message := envelopeOf(t, stdout)
-			if code != 1 || kind != kindPlanChanged || !strings.Contains(message, "changed on this machine after its plan was compared, so nothing was recorded or created") {
+			if code != 1 || kind != kindPlanChanged || !strings.Contains(message, "changed on this machine after its plan was compared, so this run recorded and created nothing") {
 				t.Errorf("--confirm exited %d, %s: %s; want plan_changed", code, kind, printable(message))
 			}
 			if left == nil {
@@ -1040,7 +1096,7 @@ func TestInstallConfirmStoppedHandsNothingOff(t *testing.T) {
 		t.Cleanup(func() { installAfterCompare = nil })
 		var out, errb bytes.Buffer
 		code := run(ctx, []string{"farcast", "--config", r.dir.Path(), "-o", "json", "install", "--name", "atlas", "--confirm", digest}, strings.NewReader(""), &out, &errb)
-		if _, message := envelopeOf(t, out.String()); code != 1 || !strings.Contains(message, "was stopped before it went on (context canceled): nothing was created") {
+		if _, message := envelopeOf(t, out.String()); code != 1 || !strings.Contains(message, "was stopped before it went on (context canceled): this run created nothing") {
 			t.Errorf("%q: exit %d: %s", stop, code, printable(message))
 		}
 		r.writerIdle(t, "a stopped --confirm")
@@ -1056,7 +1112,7 @@ func TestInstallConfirmStoppedHandsNothingOff(t *testing.T) {
 // would read as its calls'; the record is left at provisioning, byte for
 // byte as it was when the create was asked for, since the create may still
 // finish; and the refusal, create_unfinished, says so whatever words the
-// client gave, and names release.
+// client gave, and names the way on and release.
 func TestInstallConfirmStopsWaitingForTheCluster(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1065,12 +1121,18 @@ func TestInstallConfirmStopsWaitingForTheCluster(t *testing.T) {
 	}{
 		{"a first install", "", nil},
 		{"a hand-off stopped", "moved", nil},
+		{"a create that failed before", config.InstanceError, nil},
+		{"a create that did not end before", config.InstanceProvisioning, nil},
 		{"the client's own words for a cancelled call", "", leaky(status.Error(codes.Canceled, "context canceled"))},
 		{"a client that calls it a deadline", "", leaky(status.Error(codes.DeadlineExceeded, "x"))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newPlanRig(t)
-			if row.stop != "" {
+			switch row.stop {
+			case "":
+			case config.InstanceProvisioning, config.InstanceError:
+				r.unfinished(t, row.stop)
+			default:
 				r.stop(t, row.stop)
 			}
 			_, digest := r.plan(t)
@@ -1083,7 +1145,7 @@ func TestInstallConfirmStopsWaitingForTheCluster(t *testing.T) {
 			if code != 1 || kind != kindCreateUnfinished {
 				t.Fatalf("--confirm exited %d, %s: %s; want create_unfinished", code, kind, printable(message))
 			}
-			for _, words := range []string{"was not ready 50ms after", "Google may still finish the cluster, which bills once it runs", "recorded as provisioning", "'farcast release atlas'"} {
+			for _, words := range []string{"was not ready 50ms after", "Google may still finish the cluster, which bills once it runs", "recorded as provisioning", "'farcast install --name atlas --plan'", "'farcast release atlas'"} {
 				if !strings.Contains(message, words) {
 					t.Errorf("the refusal does not say %q: %s", words, printable(message))
 				}

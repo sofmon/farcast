@@ -590,4 +590,8 @@ func TestInstallCheckSaysEveryState(t *testing.T) {
 		}
 		seen[said] = st
 	}
+	said := nameVerdict{Verdict: verdictOK, State: stateRecorded, unfinished: true}.words("atlas")
+	if _, twice := seen[said]; twice || !strings.Contains(said, "whose create did not finish, which 'farcast install --name atlas --coordinates <line>' finishes") {
+		t.Errorf("an instance whose create did not finish is said as %q", said)
+	}
 }

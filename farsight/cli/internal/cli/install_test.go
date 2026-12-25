@@ -441,9 +441,10 @@ func TestInstallValidateFailureRecordsNothing(t *testing.T) {
 func TestInstallCreateClusterFailureRecordsError(t *testing.T) {
 	f := &fakeProvider{createErr: errors.New("quota exceeded")}
 	r := resumeAtVerified(t, "boom", f, output.ModeHuman, nil)
-	want := fmt.Errorf(msgProvisioningFailed, errors.New("quota exceeded"), "boom").Error()
-	if r.err == nil || r.err.Error() != want || !strings.Contains(r.err.Error(), "'farcast release boom'") {
-		t.Fatalf("err = %s, want provisioning failure with release's hint", m3b9dSaid(r.err))
+	want := fmt.Errorf(msgProvisioningFailed, errors.New("quota exceeded"), fmt.Sprintf(createWayOnPlan, "boom"), "boom").Error()
+	if r.err == nil || r.err.Error() != want || !strings.Contains(r.err.Error(), "'farcast install --name boom --plan'") ||
+		!strings.Contains(r.err.Error(), "'farcast release boom'") {
+		t.Fatalf("err = %s, want provisioning failure with the resume's hint and release's", m3b9dSaid(r.err))
 	}
 	// The failed create is recorded: the metadata exists and is marked error.
 	// That install saved it before the create is TestInstallRecordsBeforeItCreates'.
@@ -728,9 +729,8 @@ type installedJSON struct {
 // or number; in human form it says the identity's routes and, on the
 // certificate route, that the reader is recorded and not granted, naming
 // reader grant after connect, and on fallback 3 that the downloaded key
-// file is to be deleted. The registry is ensured through ensureRegistryAs:
-// a record a release marked deleting on disk while the cluster was made
-// refuses the ensure, a warning, and nothing is recorded of a registry.
+// file is to be deleted. A record that is released while the cluster is made
+// is TestInstallStopsForARelease's.
 func TestInstallResult(t *testing.T) {
 	for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
 		for _, mode := range []output.Mode{output.ModeJSON, output.ModeHuman} {
@@ -776,39 +776,6 @@ func TestInstallResult(t *testing.T) {
 			})
 		}
 	}
-	t.Run("a record at deleting refuses the ensure", func(t *testing.T) {
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		mark := &markAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "atlas"}
-		prov := registerProvider(t, mark)
-		pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
-		env, _, errb := installEnvAt(dir, output.ModeJSON, nil)
-		cmd := &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
-		_ = cmd.Run(t.Context(), env, nil)
-		if len(mark.ensured) != 0 {
-			t.Errorf("the registry was ensured %d times on a record at deleting; want none", len(mark.ensured))
-		}
-		if !strings.Contains(errb.String(), "Warning: the instance's image registry could not be created: ") {
-			t.Errorf("no warning of the refused ensure:\n%s", printable(errb.String()))
-		}
-	})
-}
-
-// markAtCreate is a fakeProvider whose CreateCluster first marks the
-// instance's record on disk deleting, as a release would.
-type markAtCreate struct {
-	*fakeProvider
-	dir  config.Dir
-	name string
-}
-
-func (p *markAtCreate) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
-	if meta, err := p.dir.LoadInstanceMetadata(p.name); err == nil {
-		meta.Status = config.InstanceDeleting
-		_ = p.dir.SaveInstanceMetadata(p.name, meta)
-	}
-	return p.fakeProvider.CreateCluster(ctx, spec)
 }
 
 // T-C12: every flag rule of §3.1's steps 0a to 0e, and the resume's and

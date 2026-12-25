@@ -99,6 +99,16 @@ func TestInstallEvents(t *testing.T) {
 			r.stop(t, "moved")
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
 		}, checked, createdEvents, 0},
+		{"a create that failed, gone on with", func(t *testing.T, r *planRig) {
+			r.unfinished(t, config.InstanceError)
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
+		}, checked, createdEvents[2:], 0},
+		{"a create that did not end, gone on with under --yes", func(t *testing.T, r *planRig) {
+			r.unfinished(t, config.InstanceProvisioning)
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
+			r.fp.createSays = nil
+			r.fp.cluster = &planck.Cluster{Ref: planck.ClusterRef{Name: "farcast-atlas", Location: "us-central1"}, Endpoint: "gke-x.example", SystemLogsOnly: true}
+		}, unchecked, slices.Concat([]string{"! other"}, createdEvents[2:6], createdEvents[11:]), 0}, // that the create did not end, which no plan held
 		{"a cluster there already, and running", func(_ *testing.T, r *planRig) {
 			r.fp.createSays = nil
 			r.fp.cluster = &planck.Cluster{Ref: planck.ClusterRef{Name: "farcast-atlas", Location: "us-central1"}, Endpoint: "gke-x.example", SystemLogsOnly: true}

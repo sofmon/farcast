@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 )
@@ -90,6 +91,11 @@ func clusterlessPlans() []clusterlessPlan {
 		install("a hand-off that stopped", false, func(t *testing.T) *planRig {
 			r := newPlanRig(t)
 			r.stop(t, "moved")
+			return r
+		}),
+		install("a create that did not finish", false, func(t *testing.T) *planRig {
+			r := newPlanRig(t)
+			r.unfinished(t, config.InstanceError)
 			return r
 		}),
 		install("an abandon", true, newPlanRig),

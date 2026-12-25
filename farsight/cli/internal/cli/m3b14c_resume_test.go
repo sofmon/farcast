@@ -425,8 +425,8 @@ func TestInstallAnsweredNo(t *testing.T) {
 		if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
 			t.Fatalf("a no: %s", m3b9dSaid(err))
 		}
-		if !strings.HasSuffix(errb.String(), "Aborted.\n"+fmt.Sprintf(msgHandOffAborted, "atlas", "atlas")+"\n") {
-			t.Errorf("stderr does not end with Aborted. and release's remedy:\n%s", printable(errb.String()))
+		if !strings.HasSuffix(errb.String(), "Aborted.\n"+fmt.Sprintf(msgHandOffAborted, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas")+"\n") {
+			t.Errorf("stderr does not end with Aborted., the way on and release's remedy:\n%s", printable(errb.String()))
 		}
 		pendingGone(t, dir, "atlas")
 		recorded, err := dir.LoadInstanceMetadata("atlas")
@@ -459,7 +459,8 @@ const floorWarning = "The cost limit is below what a fully provisioned instance 
 // floor is warned of on stderr once on each path, before any key is made
 // and before any question: a fresh install at a terminal, --setup-only in
 // human output and in JSON, a resume under --yes, a stopped hand-off's
-// resume, and a fallback-3 resume at a terminal before verified.
+// resume, one of a create that did not finish, and a fallback-3 resume at a
+// terminal before verified.
 func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 	low := func(t *testing.T, dir config.Dir, p *config.Pending) {
 		t.Helper()
@@ -537,27 +538,38 @@ func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 		}
 		once(t, errb.String(), errb.String(), "the hand-off")
 	})
-	t.Run("a stopped hand-off", func(t *testing.T) {
-		setInteractive(t, true)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		prov := registerFake(t, &fakeProvider{})
-		_, meta := m3b14cStoppedHandOff(t, dir, prov, fed)
-		meta.CostLimit.Amount = 1
-		if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
-			stepFailed(t, "dir.SaveInstanceMetadata", err)
+	for _, unfinished := range []bool{false, true} {
+		name := "a stopped hand-off"
+		if unfinished {
+			name = "a create that did not finish"
 		}
-		answers := newM3b10cAnswers("y\n")
-		env, _, errb := installEnvAt(dir, output.ModeHuman, nil)
-		env.In = answers
-		var atQuestion string
-		answers.at = func() { atQuestion = errb.String() }
-		if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
-			t.Fatalf("install: %s", m3b9dSaid(err))
-		}
-		once(t, errb.String(), atQuestion, "the question")
-	})
+		t.Run(name, func(t *testing.T) {
+			setInteractive(t, true)
+			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
+			fed := kubetest.NewFederation(t)
+			useCertificateSeams(t, fed)
+			prov := registerFake(t, &fakeProvider{})
+			_, meta := m3b14cStoppedHandOff(t, dir, prov, fed)
+			meta.CostLimit.Amount = 1
+			if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
+				stepFailed(t, "dir.SaveInstanceMetadata", err)
+			}
+			if unfinished {
+				if err := dir.ResumeAdoption("atlas"); err != nil {
+					stepFailed(t, "dir.ResumeAdoption", err)
+				}
+			}
+			answers := newM3b10cAnswers("y\n")
+			env, _, errb := installEnvAt(dir, output.ModeHuman, nil)
+			env.In = answers
+			var atQuestion string
+			answers.at = func() { atQuestion = errb.String() }
+			if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
+				t.Fatalf("install: %s", m3b9dSaid(err))
+			}
+			once(t, errb.String(), atQuestion, "the question")
+		})
+	}
 	t.Run("a fallback-3 resume before verified", func(t *testing.T) {
 		setInteractive(t, true)
 		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
