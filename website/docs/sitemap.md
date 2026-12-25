@@ -8,11 +8,12 @@ Written by `go run ./website/build` from the pages themselves. Do not edit it he
 
 | Title | First page | In this part | See also |
 |---|---|---|---|
-| **What it is** | What is FarCast? | The clouds it runs on, Open to everyone, for good, Bring an idea, not the code, Conversations, Words and names, About this website | Everything on one map, Why it is built this way |
+| **What it is** | What is FarCast? | The clouds it runs on, Open to everyone, for good, Bring an idea, not the code, Words and names, About this website | Everything on one map, Why it is built this way |
 | **Privacy** | What stays private | What the cloud company still sees, When something goes wrong | How your files are locked, What gets in and out |
 | **Cost** | What it costs | Closing it down | Open to everyone, for good, The spending guard, Get your own FarCast |
 | **Apps and AI** | What you can run | Opening an app to the internet, Private AI, Everything on one map | From code to a running app, What gets in and out |
 | **How it works** | How it works | What gets in and out, How your files are locked, The spending guard, From code to a running app, The access you give it, Why it is built this way |  |
+| **Conversations** | `/board/` | a link, with no sheet | |
 | **Get started** | Get your own FarCast | What works today, How we test it | Open to everyone, for good, The clouds it runs on, The access you give it |
 
 The foot of every page lists all of them.

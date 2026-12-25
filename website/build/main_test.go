@@ -89,20 +89,35 @@ func TestFrame(t *testing.T) {
 	if !strings.Contains(frame, "<main id=\"main\">\n\n</main>") {
 		t.Error("the frame is not empty")
 	}
-	// The bar marks the board, wherever it stands there, and the title it
-	// stands behind, and no other page.
+	// The bar marks the board's own title, and nothing else.
 	if strings.Contains(frame, `aria-current="page"`) {
 		t.Error("the frame marks a page as the one a reader is on, and it serves many")
 	}
-	links := strings.Count(frame, ` href="/board/" aria-current="true"`)
-	titles := len(regexp.MustCompile(`<button[^>]* aria-current="true"`).FindAllString(frame, -1))
-	if all := strings.Count(frame, "aria-current"); links < 1 || titles != 1 || all != links+titles {
-		t.Errorf("the frame has %d marks, %d on the board's links and %d on titles of the bar", all, links, titles)
+	marked := strings.Count(frame, "\n<li><a href=\"/board/\" aria-current=\"true\"><b>"+board.title+"</b>")
+	if all := strings.Count(frame, "aria-current"); marked != 1 || all != 1 {
+		t.Errorf("the frame has %d marks and %d on the board's title in the bar, want that one alone", all, marked)
 	}
 	// It lies beside the site and not in it, or it would be served as a page.
 	for _, p := range []string{"frame.html", "board"} {
 		if _, err := os.Stat(filepath.Join(root, "site", p)); err == nil {
 			t.Errorf("site/%s is there: the board's address belongs to the program", p)
+		}
+	}
+}
+
+// The board is one click away on every page: its title in the bar is a link of
+// its own, and not a button that opens a sheet first.
+func TestBoardIsOneClickAway(t *testing.T) {
+	for name, text := range built(t) {
+		if !strings.HasSuffix(name, ".html") {
+			continue
+		}
+		menu, _, _ := strings.Cut(text, "</header>")
+		if n := strings.Count(menu, "\n<li><a href=\"/board/\""); n != 1 {
+			t.Errorf("%s: the board has %d titles in the bar, want one", name, n)
+		}
+		if n := strings.Count(menu, `href="/board/"`); n != 1 {
+			t.Errorf("%s: the bar leads to the board %d times, want once", name, n)
 		}
 	}
 }

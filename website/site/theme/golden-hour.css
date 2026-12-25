@@ -1034,11 +1034,12 @@
     background: url("logo.svg") center / contain no-repeat;
   }
 
-  /* The menu. Every title opens the pages behind it, on a sheet of the same
+  /* The menu. A title opens the pages behind it, on a sheet of the same
      glass that comes out of the bar. In a narrow window all of it waits behind
      one word, on one sheet. A sheet is a popover: the browser opens it on a
      click, a tap or Enter, and closes it on Escape or on a tap beside it. With
-     a mouse it is enough to rest on a title. */
+     a mouse it is enough to rest on a title. A title that is one page and no more
+     has no sheet. It is a link, without the arrow of the others. */
   .site-menu,
   .family {
     display: block;
@@ -1079,7 +1080,8 @@
     color: var(--sun);
   }
 
-  .family a {
+  .family a,
+  .site-menu > ul > li > a {
     display: grid;
     gap: var(--space-1);
     align-content: start;
@@ -1087,7 +1089,8 @@
     text-decoration: none;
   }
 
-  .family b {
+  .family b,
+  .site-menu > ul > li > a b {
     font-size: var(--size-card);
     font-weight: 600;
     text-decoration: underline transparent;
@@ -1106,7 +1109,8 @@
   }
 
   .family a:hover b,
-  .family a[aria-current] b {
+  .family a[aria-current] b,
+  .site-menu > ul > li > a:is(:hover, [aria-current]) b {
     color: var(--sun);
     text-decoration-color: currentColor;
   }
@@ -1165,7 +1169,8 @@
     }
   }
 
-  @media (width >= 52rem) {
+  /* From here on the seven titles stand on one line, with a little to spare. */
+  @media (width >= 64rem) {
     .site-bar .menu-button {
       display: none;
     }
@@ -1202,13 +1207,35 @@
       transform: translateY(0.1em) rotate(-135deg);
     }
 
-    .site-menu li:hover > button:not([aria-current]),
+    .site-menu > ul > li:hover > :is(button, a):not([aria-current]),
     .site-menu button:not([aria-current]):has(+ :popover-open) {
       background: rgb(255 245 222 / 0.08);
     }
 
-    @media (width < 60rem) {
-      .site-menu button {
+    .site-menu > ul > li > a {
+      align-content: center;
+      min-height: 2.75rem;
+      padding-inline: var(--space-4);
+      border-radius: 1.375rem;
+      font-size: 0.9375rem;
+    }
+
+    .site-menu > ul > li > a[aria-current] {
+      background: rgb(197 165 122 / 0.2);
+    }
+
+    .site-menu > ul > li > a b {
+      font: inherit;
+      text-decoration: none;
+    }
+
+    .site-menu > ul > li > a:not([aria-current]) b {
+      color: inherit;
+    }
+
+    @media (width < 68rem) {
+      .site-menu button,
+      .site-menu > ul > li > a {
         padding-inline: var(--space-3);
       }
     }
@@ -1292,7 +1319,7 @@
     }
   }
 
-  @media (width < 52rem) {
+  @media (width < 64rem) {
     .site-menu:not(:popover-open),
     .site-menu button,
     .family :is(small, .label),
@@ -1311,7 +1338,8 @@
       padding: var(--space-4) calc(var(--gap) + var(--inset)) var(--space-5);
     }
 
-    .family a {
+    .family a,
+    .site-menu > ul > li > a {
       align-items: center;
       min-height: 2.5rem;
     }
@@ -1347,6 +1375,12 @@
       padding: 0;
     }
 
+    .site-bar .site-menu > ul > li > a {
+      align-content: start;
+      min-height: 0;
+      padding: var(--space-2) var(--space-4);
+    }
+
     .site-bar .site-menu .family {
       display: block;
       visibility: visible;
@@ -1354,7 +1388,7 @@
       opacity: 1;
     }
 
-    .site-bar .site-menu .head b {
+    .site-bar .site-menu :is(.head, li > a) b {
       font: inherit;
       font-size: var(--size-card);
     }

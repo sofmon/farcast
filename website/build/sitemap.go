@@ -40,6 +40,10 @@ Written by `+"`go run ./website/build`"+` from the pages themselves. Do not edit
 		return strings.Join(t, ", ")
 	}
 	for _, f := range bar {
+		if f.alone() {
+			fmt.Fprintf(&b, "| **%s** | `%s` | a link, with no sheet | |\n", f.name, f.first)
+			continue
+		}
 		fmt.Fprintf(&b, "| **%s** | %s | %s | %s |\n", f.name, byPath[f.first].title, names(f.pages), names(f.also))
 	}
 	fmt.Fprintf(&b, "\nThe foot of every page lists all of them.\n\n**%s**, `%s`, is not one of the %d. The program that will serve the site writes it, from what people post. It answers: *%s*\n", board.title, board.path, len(all), board.question)

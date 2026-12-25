@@ -373,6 +373,10 @@ func menu(at string) string {
 		b.WriteString("</ul></div>\n")
 	}
 	for _, f := range bar {
+		if f.alone() {
+			fmt.Fprintf(&b, `<li><a href="%s"%s><b>%s</b></a></li>`+"\n", f.first, here(f.first, at), f.name)
+			continue
+		}
 		id, current := "menu-"+strings.Trim(f.first, "/"), ""
 		if f.holds(at) {
 			current = ` aria-current="true"`

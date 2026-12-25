@@ -36,7 +36,7 @@ To look at it:
 python3 -m http.server 8791 --bind 127.0.0.1 --directory website/site
 ```
 
-Then open `http://127.0.0.1:8791/`. *Conversations*, in the menu and in the foot, leads nowhere there: the pages at `/board/` will come from the program that serves farcast.one. Before publishing, `go run ./website/build -ready` must succeed: it fails while a page still has a blank.
+Then open `http://127.0.0.1:8791/`. *Conversations*, in the bar and in the foot, leads nowhere there: the pages at `/board/` will come from the program that serves farcast.one. Before publishing, `go run ./website/build -ready` must succeed: it fails while a page still has a blank.
 
 ### Writing a page
 
@@ -59,7 +59,7 @@ A new page needs its file, a line in `site.go`, and a place in the bar and in th
 
 The board has its line there too, `board`, and no file. The program that will serve farcast.one writes its pages, and gets its place in `sdk/go/examples/site`. What surrounds them it cuts out of a finished page, at the title, the description, the address and `<main id="main">`, so a change to one of those is a change for that program as well. A test here holds the marks in place. There are two pages to cut:
 
-- `frame.html` marks *Conversations* in the menu. It is for the addresses under `/board/`, and for nothing else.
+- `frame.html` marks *Conversations* in the bar. It is for the addresses under `/board/`, and for nothing else.
 - The first page of the site marks nothing. It is for a page that belongs to no part of the site, such as *No such page*.
 
 ## The theme
@@ -96,7 +96,9 @@ A page is a list of `<section class="section">`, and a section has up to three p
 
 - `data-parts="4"` on cards lines up their four parts across the row: the icon, the title, the words and the limit. The number must cover every part a card has, or they are printed over each other; a test checks it. A line opened in such a card gives it a whole row, with its text in columns.
 - `data-wide` on a card gives it two places in a row of three.
-- The bar has the glass of the panels. Each of its titles opens a sheet that comes out of the bar, with the first page of that part at the left, the pages behind it, and a few from other parts (`family`, with `head`, `pages` and `also`). It opens under the mouse, on a click, a tap or Enter, and closes on Escape or on a click beside it. In a window under 832 pixels everything waits behind one word, *Menu*, as one list. There is no script in it: a sheet is a popover, and an older browser shows plain links.
+- The bar has the glass of the panels. Each of its titles but *Conversations* opens a sheet that comes out of the bar, with the first page of that part at the left, the pages behind it, and a few from other parts (`family`, with `head`, `pages` and `also`). It opens under the mouse, on a click, a tap or Enter, and closes on Escape or on a click beside it. In a window under 1024 pixels, such as a phone or a tablet held upright, everything waits behind one word, *Menu*, as one list. There is no script in it: a sheet is a popover, and an older browser shows plain links.
+- *Conversations* is the one title without a sheet. It is a link, so the board is one click away on every page. Behind *Menu* it stands near the end of the list, and on a phone a reader has to scroll to it. A title in `site.go` with no other page behind it becomes such a link by itself.
+- The seven titles just fit into those 1024 pixels. If you add one or lengthen one, measure again: a title that finds no room breaks into two lines.
 - The pages of one family, such as *How it works*, have a second line under the bar (`pane kin`) that names them all.
 - Every page but the home page begins with `section masthead`. It has the glass of the bar and hangs from it, square, between the two fine lines. The title and the first words stand at the left (`words`). At the right a line of light leaves the bar, passes one stop for each section that has an `id`, and lands where the page begins (`way`). It stands on the left edge of the third of three cards. In a window under 704 pixels it runs under the words.
 - The home page begins with `section hero`, one panel low in the right half, opposite the sun, so that the picture has the first screen almost to itself.

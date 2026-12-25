@@ -75,11 +75,14 @@ var byPath = func() map[string]page {
 	return m
 }()
 
-// A family is one title of the bar, and what its sheet holds.
+// A family is one title of the bar, and what its sheet holds. A title with
+// nothing behind it but its first page has no sheet: it is a link to that page.
 type family struct {
 	name, first string
 	pages, also []string
 }
+
+func (f family) alone() bool { return len(f.pages)+len(f.also) == 0 }
 
 func (f family) holds(at string) bool {
 	if at == f.first {
@@ -94,11 +97,12 @@ func (f family) holds(at string) bool {
 }
 
 var bar = []family{
-	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/ideas/", "/board/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
+	{"What it is", "/what-it-is/", []string{"/what-it-is/clouds/", "/open-source/", "/ideas/", "/names/", "/about/"}, []string{"/map/", "/how-it-works/why/"}},
 	{"Privacy", "/privacy/", []string{"/privacy/what-the-cloud-sees/", "/trouble/"}, []string{"/how-it-works/files-and-keys/", "/how-it-works/in-and-out/"}},
 	{"Cost", "/cost/", []string{"/leaving/"}, []string{"/open-source/", "/how-it-works/spending/", "/your-own/"}},
 	{"Apps and AI", "/apps/", []string{"/apps/publishing/", "/ai/", "/map/"}, []string{"/how-it-works/running-an-app/", "/how-it-works/in-and-out/"}},
 	{"How it works", "/how-it-works/", []string{"/how-it-works/in-and-out/", "/how-it-works/files-and-keys/", "/how-it-works/spending/", "/how-it-works/running-an-app/", "/how-it-works/cloud-access/", "/how-it-works/why/"}, nil},
+	{board.title, board.path, nil, nil}, // one click away on every page
 	{"Get started", "/your-own/", []string{"/today/", "/today/how-we-test/"}, []string{"/open-source/", "/what-it-is/clouds/", "/how-it-works/cloud-access/"}},
 }
 
