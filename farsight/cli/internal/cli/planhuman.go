@@ -384,13 +384,19 @@ func costLines(f plan.CostFact) []string {
 	cur := f.Currency
 	lines := []string{fmt.Sprintf("cost, against the cost limit %s/%s:", money(cur, f.LimitCents), terminalText(f.Period))}
 	for _, s := range f.Standing {
-		line := fmt.Sprintf("  standing: %s, %d replica(s) at %dm CPU and %d MiB, %s a month",
-			terminalText(s.What), s.Replicas, s.CPUMilli, s.MemMiB, money(cur, s.MonthCents))
+		// The floor's word for it, where it is a line of the floor.
+		named := ""
+		if s.Name != "" {
+			named = " (" + terminalText(s.Name) + ")"
+		}
+		line := fmt.Sprintf("  standing%s: %s, %d replica(s) at %dm CPU and %d MiB, %s a month",
+			named, terminalText(s.What), s.Replicas, s.CPUMilli, s.MemMiB, money(cur, s.MonthCents))
 		if s.MaxMonthCents != nil {
 			line += fmt.Sprintf(", at most %s a month", money(cur, *s.MaxMonthCents))
 		}
 		lines = append(lines, line)
 	}
+	lines = append(lines, fmt.Sprintf("  standing together: %s a month", money(cur, f.StandingMonthCents)))
 	for _, o := range f.OneOff {
 		lines = append(lines, fmt.Sprintf("  one-off: %s, %d job(s) at %dm CPU and %d MiB, each stopped after %d s",
 			terminalText(o.What), o.Jobs, o.CPUMilli, o.MemMiB, o.DeadlineS))

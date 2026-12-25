@@ -58,6 +58,8 @@ import UIKit
         #expect(written == 0 || lines.contains { $0.hasPrefix("FarCast writes \(written) objects there") })
         #expect(!lines.isEmpty && Set(lines).count == lines.count, "a thing is said twice: \(lines)")
         #expect(command != .install || lines.contains("FatLine, Shrike, TechnoCore and DataSphere start in it, as this FarCast carries them."))
+        #expect(command != .install || lines.contains("FatLine, Shrike, TechnoCore and DataSphere are sent to the instance's registry."))
+        #expect(command != .install || lines.contains("This Mac may see what runs there, its logs and FarCast's own records. It may change nothing."))
         #expect(lines.allSatisfy { !$0.contains("_") && !$0.contains("sha256") }, "a code is said where words should be: \(lines)")
         // "This Mac" is what `InstallWords.here` makes another device's name
         // of, so no line names one otherwise.
@@ -94,6 +96,26 @@ import UIKit
             #expect(detail.contains(said), "\(said)")
         }
         #expect(detail.unicodeScalars.allSatisfy { $0 == "\n" || Display.isPrintable($0) })
+    }
+
+    @Test("a cluster that is there is taken, and one that is not is made: the plan says which")
+    func clusterFound() {
+        func said(_ cluster: InstallFixtures.Extent.Cluster) -> [String] {
+            PlanWords.groups(InstallFixtures.plan(.install, for: InstallFixtures.setup(), extent: .init(cluster: cluster))).flatMap(\.lines)
+        }
+        let made = "The cluster farcast-quiet-harbor is not there yet. It is created."
+        let taken = "The cluster farcast-quiet-harbor is there already, and becomes this instance's."
+        #expect(said(.absent).contains(made) && !said(.absent).contains(taken))
+        #expect(said(.asAsked).contains(taken) && !said(.asAsked).contains(made))
+        #expect(said(.asAsked).contains { $0.contains("The cluster may be there already, and bill.") })
+        // The bill of each: one line, and none that a cluster there already contradicts.
+        let bills: [InstallFixtures.Extent.Cluster: String] = [
+            .absent: "Billing starts when the cluster is created", .asAsked: "The cluster that is there bills already", .running: "This instance bills already",
+        ]
+        for (cluster, own) in bills {
+            for bill in bills.values { #expect(said(cluster).contains { $0.hasPrefix(bill) } == (bill == own), "\(cluster): \(bill)") }
+        }
+        #expect(!said(.running).contains(made) && !said(.running).contains(taken))
     }
 
     // MARK: - Words
@@ -413,8 +435,10 @@ import UIKit
         let rest = InstallFixtures.floor.lines.filter { line in !up.contains { $0.floorLine == line.name } }
         #expect(cost.standing.map(\.monthCents).sorted() == rest.map(\.monthCents).sorted())
         let detail = PlanWords.detail(plan)
-        #expect(detail.contains("the cluster, $37.00 a month") == !up.contains(.cluster) && detail.contains("the keyholder, $7.38 a month"))
-        #expect(plan.facts.contains { if case .notice(let text) = $0 { text.hasPrefix("The cluster bills already") } else { false } })
+        #expect(detail.contains("the cluster itself (modelled, not measured), $37.00 a month") == !up.contains(.cluster) && detail.contains("the keyholder, $7.38 a month"))
+        // One whose create did not finish may bill, and one that runs does.
+        #expect(detail.contains("The cluster may be there already, and bill.") == !up.contains(.cluster))
+        #expect(detail.contains("This instance bills already") == up.contains(.cluster))
         // With no offer to take the cluster's figure from, what the limit
         // leaves out is said all the same.
         #expect(journey.offer == nil)

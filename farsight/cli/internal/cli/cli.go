@@ -110,6 +110,11 @@ var routerNow = time.Now
 // that drive a whole run of a command wired to fakes of the cloud.
 var routerRegistry = defaultRegistry
 
+// goLogger is Go's own logger, which net/http writes a server's stray bytes
+// to, and which a run under --events points at its lines: a seam for the
+// tests that end a run in the middle of one.
+var goLogger = log.Default()
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	reg := routerRegistry()
 
@@ -191,9 +196,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		events = newEventLog(stderr, eventCommand(name, cmd, cmdArgs), routerNow)
 		cfs.Visit(func(f *flag.Flag) { events.confirming = events.confirming || f.Name == "confirm" })
 		defer outliveReader()()
-		// Go's own logger, which net/http writes a server's stray bytes to.
-		defer log.SetOutput(log.Writer())
-		log.SetOutput(events)
+		logger := goLogger
+		defer logger.SetOutput(logger.Writer())
+		logger.SetOutput(events)
 	}
 	printer := &output.Printer{Mode: mode, Out: stdout, Err: stderr}
 

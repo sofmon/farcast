@@ -18,18 +18,20 @@ import (
 // install --plan and --confirm (the wizard's W4,
 // docs/design/install-wizard-design.md §5.6): a verified pending install, or
 // a hand-off that stopped, planned as the instance's reader, and done only
-// if the plan has the digest the operator was shown. The plan of an instance
-// whose create did not finish is made here too, with what installfinish.go
-// says of it.
+// if the plan has the digest the operator was shown. An instance whose create
+// did not finish is planned too, with what installfinish.go says of it, and so
+// is one whose cluster is up and that lacks another part of a whole FarCast.
 //
-// The plan is computed from this machine's files and one read at the
-// provider, whether a cluster of the instance's name is there, and it writes
+// The plan is of the whole, or of what is left of it (installwholeplan.go);
+// here is what the cluster adds to it: this machine's files, and one read at
+// the provider, whether a cluster of the instance's name is there. It writes
 // nothing but the reader's renewed leaf, as every plan on the certificate
 // route may. --confirm computes it again, compares, looks at the files once
 // more, and then goes on in the functions a terminal's yes goes on in
 // (handOff, provisionRecorded), with the writer opened for the first time
-// there. The setup's line is not asked for: the plan binds it, as a keyed
-// hash, so no document of it says the project's number.
+// there, and after the cluster in the run of the whole (installwholerun.go).
+// The setup's line is not asked for: the plan binds it, as a keyed hash, so
+// no document of it says the project's number.
 //
 // This file imports no devicekey: the keys are found and read by install.go's
 // installKeys.
@@ -42,10 +44,6 @@ const installPlanCommand = "install"
 // act between --confirm's comparison and its second look at this machine's
 // files.
 var installAfterCompare func()
-
-// costWhatCluster is the cluster's standing cost, as the plan's cost fact
-// names it: emptyClusterMonthlyUSD's, a modelled figure.
-const costWhatCluster = "the cluster itself, with nothing of the instance on it yet (modelled, not measured)"
 
 // The plan's blocks. Each says what to do next, and none names an account,
 // a project's number, or what Google said beyond its status code.
@@ -151,7 +149,8 @@ type installWork struct {
 	// with this machine's files once more before it acts.
 	st nameState
 	// recorded is a hand-off that stopped: there is a record, and its
-	// pending entry beside it, whole or not. It is set too where asked is.
+	// pending entry beside it, whole or not. It is set too where asked is, and
+	// for an instance whose cluster is up (stateRecorded, wholeOf).
 	recorded bool
 	// asked is an instance whose create did not finish: there is a record and
 	// no entry, and an earlier run may have asked for its cluster.
@@ -170,22 +169,26 @@ type installWork struct {
 // planned is install --plan and --confirm <digest> on c.name, whose state
 // is st: its plan, printed, or compared and done.
 func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, digest string, st nameState) error {
-	w, err := planOf(env.ConfigDir, c.name, st)
+	w, err := wholeOf(env.ConfigDir, c.name, st)
 	if err != nil {
 		return err
 	}
+	parts := c.wholeCommands()
+	parts.prepare(env)
+	// Its steps are the install's, so the install's log tells them.
+	parts.storage.deployer.events = env.Events
 	checked := env.Events.checking(m)
-	b, err := w.plan(ctx, env.ConfigDir)
+	p, b, err := w.whole(ctx, env, parts)
 	if err != nil {
 		return err
 	}
 	if m == consentPlan {
-		return printPlan(env, b, time.Now())
+		return printWholePlan(env, b, time.Now())
 	}
 	if err := checked(confirmPlan(b, digest)); err != nil {
 		return err
 	}
-	return w.confirmed(ctx, env, b)
+	return w.confirmed(ctx, env, &wholeRun{env: env, c: parts, p: p, b: b, consent: writerConsent(consentConfirm, false)})
 }
 
 // planOf is the install st says name is. A name with nothing to go on with is
@@ -242,10 +245,11 @@ func begunAt(t time.Time) string {
 	return plan.Time(t)
 }
 
-// plan is w's plan: its facts, or the first thing found that blocks it.
-func (w *installWork) plan(ctx context.Context, dir config.Dir) (plan.Bound, error) {
-	facts, err := w.facts(ctx, dir)
-	b := newBound(installPlanCommand, w.meta, "none", "")
+// bound is w's plan of facts, made with the cluster read as identity, which
+// found uid. err is what making it met: a planBlocked is the plan's block,
+// which leaves it no facts, and any other fails it.
+func (w *installWork) bound(identity, uid string, facts []plan.Fact, err error) (plan.Bound, error) {
+	b := newBound(installPlanCommand, w.meta, identity, uid)
 	// --abandon is the one flag beside --plan and --confirm that changes
 	// what install does; its value is known here.
 	b.Options = []plan.Option{{Flag: "abandon", Value: "false"}}
@@ -254,6 +258,7 @@ func (w *installWork) plan(ctx context.Context, dir config.Dir) (plan.Bound, err
 	switch {
 	case errors.As(err, &blocked):
 		b.Blocked = []plan.Block{blockOf(blocked.err)}
+		return b, nil
 	case err != nil:
 		return plan.Bound{}, err
 	}
@@ -261,62 +266,65 @@ func (w *installWork) plan(ctx context.Context, dir config.Dir) (plan.Bound, err
 	return withIdentityRoute(b, w.meta), nil
 }
 
-// facts is w's facts in their order (§5.6): the cost, the setup, what is made
-// in the cloud, the region, and the notices, the bill's last. withIdentityRoute
-// adds the writer's route. What this machine knows is checked before
-// anything is sent. A refusal the plan carries as its block is a planBlocked.
-func (w *installWork) facts(ctx context.Context, dir config.Dir) ([]plan.Fact, error) {
+// ready checks what this machine knows of w, sends nothing, and leaves w
+// with the record its hand-off would write. It returns this machine's keys.
+func (w *installWork) ready(dir config.Dir) (installKeys, error) {
 	if err := w.stateBlocked(); err != nil {
-		return nil, err
+		return installKeys{}, err
 	}
 	keys, err := openInstallKeys(dir, w.name, w.recorded)
 	if err != nil {
-		return nil, keysBlock(err)
+		return installKeys{}, keysBlock(err)
 	}
 	if w.ends, err = keys.anchorEnds(time.Now()); err != nil {
-		return nil, keysBlock(err)
+		return installKeys{}, keysBlock(err)
 	}
 	if !w.recorded {
 		meta, err := handOffMeta(w.st.p, w.ends, w.st.p.CreatedAt)
 		if err != nil {
-			return nil, err
+			return installKeys{}, err
 		}
 		w.meta = meta
 	}
+	return keys, nil
+}
+
+// clusterFacts is what is made with the cluster: the setup, the cluster, its
+// registry and the region, and what is said of them.
+func (w *installWork) clusterFacts(ctx context.Context, keys installKeys) (facts, notices []plan.Fact, err error) {
 	setup, err := w.setupFact(keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	action, found, err := w.cluster(ctx, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cat, _ := planck.RegionsOf(w.meta.Provider)
 	_, listed := cat.Region(w.meta.Region)
-	facts := []plan.Fact{
-		clusterCost(w.meta),
+	facts = []plan.Fact{
 		setup,
 		plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudContainer, Action: action, Target: w.meta.Cluster},
 	}
 	facts = append(facts, registryFacts(w.meta)...)
 	facts = append(facts, plan.RegionFact{Type: plan.TypeRegion, Region: w.meta.Region, InCatalogue: listed})
 	if w.asked {
-		facts = append(facts, noticeFact(unfinishedNotice(w.meta.Status)))
+		notices = append(notices, noticeFact(unfinishedNotice(w.meta.Status)))
 	}
-	facts = append(facts, noticeFact(msgPlanNodes))
+	notices = append(notices, noticeFact(msgPlanNodes))
 	if found != "" {
-		facts = append(facts, noticeFact(found))
+		notices = append(notices, noticeFact(found))
 	}
 	if texts := regionTexts(w.meta.Provider, w.meta.Region); len(texts) > 0 {
 		for _, text := range texts {
-			facts = append(facts, noticeFact(text))
+			notices = append(notices, noticeFact(text))
 		}
 		if !w.recorded {
 			// An abandon takes no hand-off that stopped.
-			facts = append(facts, noticeFact(fmt.Sprintf(msgRegionKept, w.name)))
+			notices = append(notices, noticeFact(fmt.Sprintf(msgRegionKept, w.name)))
 		}
 	}
-	return append(facts, noticeFact(fmt.Sprintf(msgPlanBilling, w.name))), nil
+	return facts, notices, nil
 }
 
 // stateBlocked is the block of a plan of an install that --confirm would not
@@ -373,15 +381,6 @@ func (w *installWork) setupFact(keys installKeys) (plan.SetupFact, error) {
 		}
 	}
 	return f, nil
-}
-
-// clusterCost is the plan's cost fact: the cluster, which is all --confirm
-// makes that bills, against the instance's cost limit and its floor once it
-// is fully provisioned.
-func clusterCost(meta *config.InstanceMetadata) plan.CostFact {
-	f := fullFloorCost(meta)
-	f.Standing = []plan.StandingCost{{What: costWhatCluster, Replicas: 1, MonthCents: cents(emptyClusterMonthlyUSD)}}
-	return f
 }
 
 // cluster asks the provider, as the instance's reader, what a create of the
@@ -500,14 +499,15 @@ func (w *installWork) clusterUnread(ctx context.Context, err error) error {
 	return failed(kindInternal, fmt.Sprintf("its answer could not be used (%s)", code))
 }
 
-// confirmed does w, whose plan b is the one confirmed: the notices and the
-// floor's warning, which --plan has as facts; this machine's files once
-// more, as another farcast may have changed them since; and then the resume's
-// own steps after its yes, with --confirm as the writer's consent, which
-// bounds the wait for the cluster (provision).
-func (w *installWork) confirmed(ctx context.Context, env *Env, b plan.Bound) error {
+// confirmed does w, whose plan run was made from is the one confirmed: the
+// notices and the floor's warning, which --plan has as facts; this machine's
+// files once more, as another farcast may have changed them since; then the
+// resume's own steps after its yes, with --confirm as the writer's consent,
+// which bounds the wait for the cluster (provision); and run, the parts after
+// the cluster. Where the cluster is up already there is only run.
+func (w *installWork) confirmed(ctx context.Context, env *Env, run *wholeRun) error {
 	dir, name := env.ConfigDir, w.name
-	printNotices(env.Err, b)
+	printNotices(env.Err, run.b)
 	warnFloor(env.Err, w.meta.CostLimit.Amount)
 	if installAfterCompare != nil {
 		installAfterCompare()
@@ -520,20 +520,23 @@ func (w *installWork) confirmed(ctx context.Context, env *Env, b plan.Bound) err
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf(msgConfirmStopped, name, err)
 	}
-	consent, interactive := writerConsent(consentConfirm, false), isInteractive(env)
+	consent, interactive := run.consent, isInteractive(env)
+	if w.st.state() == stateRecorded {
+		return run.goOn(ctx)
+	}
 	if w.asked {
-		return provisionAsked(ctx, env, interactive, w.meta, consent, true)
+		return provisionAsked(ctx, env, interactive, w.meta, consent, true, run.afterCluster)
 	}
 	if w.recorded {
 		if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
-			return handOffStopped(name, err)
+			return handOffStopped(w.meta, err)
 		}
-		return provisionRecorded(ctx, env, interactive, name, consent)
+		return provisionRecorded(ctx, env, interactive, name, consent, run.afterCluster)
 	}
 	if _, err := verifiedStore(dir, name); err != nil {
 		return err
 	}
-	return handOff(ctx, env, interactive, w.st.p, w.ends, consent)
+	return handOff(ctx, env, interactive, w.st.p, w.ends, consent, run.afterCluster)
 }
 
 // unchanged reports whether this machine's files still say what w was planned

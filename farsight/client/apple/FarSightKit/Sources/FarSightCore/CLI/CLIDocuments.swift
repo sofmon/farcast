@@ -260,6 +260,7 @@ public enum CLIDocuments {
             cloudLogging: entry.cloudLogging.map(cloudLogging) ?? .unknown,
             recordedLimitCents: entry.costLimit?.cents,
             components: components,
+            missing: entry.missing,
             problem: problem,
             reader: entry.reader.map(readerState),
             identity: entry.identity.map { identity in

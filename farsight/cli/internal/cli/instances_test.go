@@ -62,6 +62,71 @@ func TestInstancesReadsOnlyTheRecords(t *testing.T) {
 	}
 }
 
+// 'instances' says each record's missing parts, in missingParts' own list,
+// under every status: always a list, never null, and never in the table. An
+// entry that could not be read says none.
+func TestInstancesSaysWhatIsMissing(t *testing.T) {
+	rows := []struct {
+		name   string
+		change func(*config.InstanceMetadata)
+		want   string // the JSON, as it is printed
+	}{
+		{"whole", func(*config.InstanceMetadata) {}, `[]`},
+		{"kernel", func(m *config.InstanceMetadata) { m.Kernel.Applied = false }, `["technocore"]`},
+		{"reader", func(m *config.InstanceMetadata) { m.Reader.Bucket = "" }, `["reader"]`},
+		{"creating", func(m *config.InstanceMetadata) {
+			m.Status, m.Endpoint, m.FatLineDeployed = config.InstanceProvisioning, "", false
+			m.Carrier, m.Registry, m.Reader, m.Kernel, m.Storage, m.Keyholder = nil, nil, nil, nil, nil, nil
+		}, `["cluster","carrier","fatline","reader","technocore","keyholder"]`},
+		// One being released says what its record says, as any other: which of
+		// it the release has deleted, no record tells.
+		{"releasing", func(m *config.InstanceMetadata) { m.Status, m.Keyholder.Applied = config.InstanceDeleting, false },
+			`["cluster","keyholder"]`},
+	}
+	dir := vectorConfigDir(t)
+	for _, row := range rows {
+		meta := vectorMeta()
+		meta.Name = row.name
+		row.change(meta)
+		writeRecord(t, dir, meta)
+	}
+	if err := dir.CreateInstance("unreadable"); err != nil { // a directory with no record in it
+		t.Fatal(err)
+	}
+	var doc struct {
+		Instances []map[string]json.RawMessage `json:"instances"`
+	}
+	out := runInstancesJSON(t, dir)
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	got := map[string]string{}
+	for _, e := range doc.Instances {
+		got[strings.Trim(string(e["name"]), `"`)] = string(e["missing"])
+	}
+	for _, row := range rows {
+		if got[row.name] != row.want {
+			t.Errorf("%s: missing %s; want %s", row.name, got[row.name], row.want)
+		}
+	}
+	if said, listed := got["unreadable"]; said != "" || !listed {
+		t.Errorf("an entry that could not be read says missing %q (listed %t); want nothing said", said, listed)
+	}
+
+	// The table is as it was: it says nothing of it.
+	var with, without bytes.Buffer
+	entry := instanceEntryOf(dir, "kernel", vectorNow)
+	for _, b := range []*bytes.Buffer{&with, &without} {
+		if err := (instancesResult{Instances: []instanceEntry{entry}}).Human(b); err != nil {
+			t.Fatal(err)
+		}
+		entry.Missing = []string{}
+	}
+	if with.String() != without.String() || with.Len() == 0 {
+		t.Errorf("the table differs by what is missing:\n%s\n%s", with.String(), without.String())
+	}
+}
+
 // An instance directory is named by whoever made it, and a name that would
 // act on the terminal is quoted in the human listing.
 func TestInstancesHumanQuotesNames(t *testing.T) {

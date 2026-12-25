@@ -40,7 +40,8 @@ enum PlanWords {
         for fact in plan.facts {
             switch fact {
             case .cloud("artifactregistry", "push_image", let target):
-                pushed.append(component(String(target.split(separator: "/").last ?? "")))
+                // The image's last word, before its digest.
+                pushed.append(component(String(target.prefix { $0 != "\u{40}" }.split(separator: "/").last ?? "")))
             case .image(let name): images.append(component(name))
             case .mint(let name): keys.append(key(name))
             case .write: written += 1
@@ -82,9 +83,11 @@ enum PlanWords {
 
     private static func cloud(_ service: String, _ action: String, _ target: String) -> String {
         switch (service, action) {
-        case ("container", "create_cluster"): "The cluster \(Display.name(target)) is created, unless it is there already."
+        // farcast looked, and says which of the two it is.
+        case ("container", "create_cluster"): "The cluster \(Display.name(target)) is not there yet. It is created."
+        case ("container", "adopt_cluster"): "The cluster \(Display.name(target)) is there already, and becomes this instance's."
         case ("container", "delete_cluster"): "The cluster \(Display.name(target)) is deleted, with everything that runs in it."
-        case ("artifactregistry", "create_repository"): "A private image registry is created for the instance."
+        case ("artifactregistry", "create_repository"): "A private image registry is created for the instance, unless it is there already."
         case ("artifactregistry", "set_pull_grant"): "The instance's machines may take images from its registry."
         case ("artifactregistry", "set_reader_repository_grant"): "This Mac may read the instance's registry, and change nothing in it."
         case ("artifactregistry", "delete_repository"): "The instance's image registry is deleted."
@@ -144,7 +147,8 @@ enum PlanWords {
     }
 
     private static let records = [
-        "configmap/technocore-", "configmap/fatline-", "configmap/datasphered-", "serviceaccount/datasphered", "serviceaccount/farcast-",
+        "configmap/technocore-", "configmap/fatline-", "configmap/datasphered-", "configmap/farcast-",
+        "serviceaccount/datasphered", "serviceaccount/farcast-",
     ]
 
     /// "a", "a and b", "a, b and c".

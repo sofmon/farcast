@@ -57,57 +57,68 @@ func consentCommands(t *testing.T) map[string]Command {
 	return found
 }
 
-// clusterlessPlan is one plan of a command that has plans and writes to no
-// cluster: its line and what builds it, as writeCommand has them; the
-// options it binds; and a machine it plans on.
+// clusterlessPlan is one plan of a command whose plans need no instance's
+// cluster: its line and what builds it, as writeCommand has them; the options
+// it binds; who it reads a cluster as; and a machine it plans on.
 type clusterlessPlan struct {
 	writeCommand
 	shape   string
 	options []plan.Option
+	reads   string // the plan's cluster identity
 	rig     func(t *testing.T) *planRig
 }
 
 func (p clusterlessPlan) String() string { return p.name + "/" + p.shape }
 
 // clusterlessPlans is every one of them. install is the one such command
-// (the install wizard's W4): what it plans is the cluster itself, asked for
-// at the provider, or an abandon, which touches this machine alone, so it
-// has no cluster of an instance to write to, and writeCommands and
-// planCommands, whose fixture is an instance's cluster, cannot hold it. The
+// (the install wizard's W4): what it plans is the whole FarCast, the cluster
+// itself first; what an instance that is up still lacks (W5b), read as its
+// reader once that is granted; or an abandon, which touches this machine
+// alone. So writeCommands and planCommands, whose fixture is an instance's
+// cluster, cannot hold it. The
 // consent tests run over these beside wiredCommands, and
 // TestClusterlessPlansKeepEveryPlansRules holds them to what the tests over
 // everyPlanShape hold the others to.
 func clusterlessPlans() []clusterlessPlan {
-	install := func(shape string, abandon bool, rig func(t *testing.T) *planRig) clusterlessPlan {
+	install := func(shape string, abandon bool, reads string, rig func(t *testing.T) *planRig) clusterlessPlan {
 		flags := []string{"--name", "atlas"}
 		if abandon {
 			flags = append(flags, "--abandon")
 		}
 		return clusterlessPlan{writeCommand{name: "install", flags: flags, cmd: func() Command { return &installCommand{} }}, shape,
-			[]plan.Option{{Flag: "abandon", Value: strconv.FormatBool(abandon)}}, rig}
+			[]plan.Option{{Flag: "abandon", Value: strconv.FormatBool(abandon)}}, reads, rig}
 	}
 	return []clusterlessPlan{
-		install("a verified pending install", false, newPlanRig),
-		install("a hand-off that stopped", false, func(t *testing.T) *planRig {
+		install("a verified pending install", false, "none", newPlanRig),
+		install("a hand-off that stopped", false, "none", func(t *testing.T) *planRig {
 			r := newPlanRig(t)
 			r.stop(t, "moved")
 			return r
 		}),
-		install("a create that did not finish", false, func(t *testing.T) *planRig {
+		install("a create that did not finish", false, "none", func(t *testing.T) *planRig {
 			r := newPlanRig(t)
 			r.unfinished(t, config.InstanceError)
 			return r
 		}),
-		install("an abandon", true, newPlanRig),
+		install("an instance that lacks its last parts", false, "reader", func(t *testing.T) *planRig {
+			r := newRunRig(t)
+			for _, step := range wholeSteps[:3] {
+				r.planAndConfirm(t, step.line...)
+			}
+			r.fp.created = nil
+			r.lookAway()
+			return r.planRig
+		}),
+		install("an abandon", true, "none", newPlanRig),
 	}
 }
 
 // clusterlessCommands is the commands of clusterlessPlans, by name. It fails
 // the test for one that is not what the list says: a command with plans that
 // farcast's router reaches, of the type it builds, that holds no seam that
-// writes to a cluster (productionWriters) and has no writeCommands row. So a
-// command that writes to a cluster never leaves the tables of those that do
-// by being listed here.
+// writes to a cluster (productionWriters), unless it is one of wholeWriters,
+// and has no writeCommands row. So a command that writes to a cluster never
+// leaves the tables of those that do by being listed here.
 func clusterlessCommands(t *testing.T) map[string]bool {
 	t.Helper()
 	planned, writers := consentCommands(t), productionWriters(t)
@@ -120,7 +131,7 @@ func clusterlessCommands(t *testing.T) map[string]bool {
 		case reflect.TypeOf(p.cmd()) != reflect.TypeOf(real):
 			t.Errorf("clusterlessPlans' %s runs a %T; farcast's router runs a %T", p.name, p.cmd(), real)
 		}
-		if seam, ok := writers[p.name]; ok {
+		if seam, ok := writers[p.name]; ok && !slices.Contains(wholeWriters, p.name) {
 			t.Errorf("clusterlessPlans' %s writes to a cluster through %s: give it a writeCommands and a planCommands row", p.name, seam)
 		}
 	}
@@ -262,8 +273,9 @@ var writeMethods = []string{"Apply", "CreateConfigMap", "ReplaceConfigMap", "Del
 // RV-3). A seam is a field of the command whose type is a func, named
 // (pinStoreOpener) or not, or such a field of a field of type
 // fatlineDeployer, embedded (connect, redeploy) or named (kernel deploy's
-// deployer); it writes when its first result is an interface whose method
-// set holds one of writeMethods.
+// deployer), or of a field that is one of the four commands install holds
+// (wholeCommands), found by its type; it writes when its first result is an
+// interface whose method set holds one of writeMethods.
 func productionWriters(t *testing.T) map[string]string {
 	t.Helper()
 	deployer := reflect.TypeFor[fatlineDeployer]()
@@ -276,11 +288,21 @@ func productionWriters(t *testing.T) map[string]string {
 			return ok
 		})
 	}
-	seamOf := func(typ reflect.Type) string {
+	var held []reflect.Type
+	for four, i := reflect.TypeFor[wholeCommands](), 0; i < four.NumField(); i++ {
+		held = append(held, four.Field(i).Type)
+	}
+	var seamOf func(typ reflect.Type) string
+	seamOf = func(typ reflect.Type) string {
 		for i := range typ.NumField() {
 			f := typ.Field(i)
 			if writing(f.Type) {
 				return f.Name
+			}
+			if slices.Contains(held, f.Type) {
+				if seam := seamOf(f.Type.Elem()); seam != "" {
+					return f.Name + "." + seam
+				}
 			}
 			if f.Type != deployer {
 				continue
@@ -321,12 +343,19 @@ func productionWriters(t *testing.T) map[string]string {
 	return found
 }
 
+// wholeWriters are the commands that write to a cluster and have no
+// writeCommands row: install, whose --confirm makes every part of a FarCast
+// (the wizard's W5b). Its plans are clusterlessPlans', since their fixture is
+// a machine and no cluster, and what it sends is held to its plan by
+// TestInstallPlanIsWhatConfirmDoes. No other command joins it.
+var wholeWriters = []string{"install"}
+
 // ADR 0023 M2.7 (A30-26, RV-3; §10.5 row 93c): every command in production
 // that can write to a cluster is a writeCommands row, so the tests over
-// writeCommands run it. The writers are derived from farcast itself
-// (productionWriters), never listed: their names must be exactly
-// writeCommands' names, thirteen since ADR 0023 M2.9a removed migrate (design
-// A37-10). The walk reaches a seam held in an embedded fatlineDeployer
+// writeCommands run it, or install (wholeWriters). The writers are derived
+// from farcast itself (productionWriters), never listed: their names must be
+// exactly writeCommands' names, thirteen since ADR 0023 M2.9a removed migrate
+// (design A37-10), and install's. The walk reaches a seam held in an embedded fatlineDeployer
 // (connect), in a named one (kernel meter's deployer), of a named func type
 // (storage key pin's pinStoreOpener), and git-credential rm's, whose writer
 // deletes (ADR 0023 M2.8, row 93d).
@@ -339,19 +368,24 @@ func TestEveryProductionWriterIsAWriteCommand(t *testing.T) {
 	for _, wc := range writeCommands() {
 		want = append(want, wc.name)
 	}
+	if len(want) != 13 || len(wholeWriters) != 1 {
+		t.Errorf("writeCommands has %d rows and wholeWriters %d; want thirteen and install alone", len(want), len(wholeWriters))
+	}
+	want = append(want, wholeWriters...)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the commands farcast's router reaches that write to a cluster are %q; writeCommands holds %q", got, want)
 	}
-	if len(got) != 13 {
-		t.Errorf("%d commands write to a cluster; ADR 0023 M2.9a has thirteen: %q", len(got), got)
+	if len(got) != 14 {
+		t.Errorf("%d commands write to a cluster; ADR 0023 M2.9a has thirteen, and install is the fourteenth: %q", len(got), got)
 	}
 	for name, seam := range map[string]string{
 		"kernel meter":      "deployer.newCluster",
 		"connect":           "fatlineDeployer.newCluster",
 		"storage key pin":   "newPinStore",
 		"git-credential rm": "newCluster",
+		"install":           "connect.fatlineDeployer.newCluster",
 	} {
 		if writers[name] != seam {
 			t.Errorf("%s writes through %q; want it found through %q", name, writers[name], seam)

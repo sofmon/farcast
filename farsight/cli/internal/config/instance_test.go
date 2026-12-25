@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -625,6 +626,37 @@ func TestLoadOperatorLeafNeedsNoCAKey(t *testing.T) {
 	}
 }
 
+// A save that is cut short leaves an instance with no identity, whatever file
+// it stopped at, and the next save writes the whole of one.
+func TestSaveInstanceMTLSWritesTheCALast(t *testing.T) {
+	m := MTLSMaterial{
+		CACertPEM: []byte("ca"), CAKeyPEM: []byte("cakey"), ClientCertPEM: []byte("leaf"),
+		ClientKeyPEM: []byte("k"), ServerCertPEM: []byte("s"), ServerKeyPEM: []byte("sk"),
+	}
+	for _, stopped := range []string{caKeyFile, clientCertFile, clientKeyFile, serverCertFile, serverKeyFile} {
+		d := testDir(t)
+		blocked := filepath.Join(d.fatlineDir("prod"), stopped)
+		if err := os.MkdirAll(blocked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SaveInstanceMTLS("prod", m); err == nil {
+			t.Fatalf("%s: a directory in the file's place was written over", stopped)
+		}
+		if exists, err := d.InstanceMTLSExists("prod"); err != nil || exists {
+			t.Errorf("%s: a save that stopped there left an identity: %t, %v", stopped, exists, err)
+		}
+		if err := os.Remove(blocked); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SaveInstanceMTLS("prod", m); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.LoadInstanceMTLS("prod"); err != nil || !reflect.DeepEqual(got, m) {
+			t.Errorf("%s: the next save is not the whole material: %v", stopped, err)
+		}
+	}
+}
+
 // ADR 0023 M2.6c (A26-2), mutation A26-2m's base: CheckInstanceMTLS finds
 // what LoadInstanceMTLS would refuse for a file that is not there, without
 // opening a file. Each missing file gives its own "read <file>: …" error,
@@ -905,6 +937,71 @@ func TestSystemImagesRoundTrip(t *testing.T) {
 	}
 	if n := strings.Count(string(raw), "built_at"); n != 2 {
 		t.Errorf("built_at written %d times, want only for the two builds:\n%s", n, raw)
+	}
+}
+
+// A deploy of the keyholder and a hand-over of keys that meet each keep what
+// they wrote, whichever saves first, and the higher generation stands. Two
+// deploys that meet are a conflict, and so one's Applied never comes to stand
+// beside the other's image.
+func TestKeyholderMergesTheGenerationApart(t *testing.T) {
+	at := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	deployed := Keyholder{Deployed: true, Image: "r/system/datasphered@sha256:" + strings.Repeat("0", 64), Replicas: 2, Scope: "apps", Generation: 3, RecordedAt: at}
+	with := func(edit func(*Keyholder)) *Keyholder {
+		k := deployed
+		edit(&k)
+		return &k
+	}
+	applied := with(func(k *Keyholder) { k.Applied = true })
+	pushed := with(func(k *Keyholder) { k.Generation = 5 })
+	other := with(func(k *Keyholder) {
+		k.Image, k.RecordedAt = "r/system/datasphered@sha256:"+strings.Repeat("a", 64), at.Add(time.Minute)
+	})
+	for name, row := range map[string]struct {
+		theirs, mine, want *Keyholder
+	}{
+		"keys pushed, then applied":        {pushed, applied, with(func(k *Keyholder) { k.Applied, k.Generation = true, 5 })},
+		"applied, then keys pushed":        {applied, pushed, with(func(k *Keyholder) { k.Applied, k.Generation = true, 5 })},
+		"two pushes, the lower one last":   {pushed, with(func(k *Keyholder) { k.Generation = 4 }), pushed},
+		"two pushes, the higher one last":  {with(func(k *Keyholder) { k.Generation = 4 }), pushed, pushed},
+		"nothing of mine":                  {pushed, &deployed, pushed},
+		"applied, and another deploy came": {other, applied, nil},
+		"deployed anew, and it is gone":    {nil, applied, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := testDir(t)
+			if err := d.CreateInstance("prod"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SaveInstanceMetadata("prod", &InstanceMetadata{Name: "prod", Keyholder: &deployed}); err != nil {
+				t.Fatal(err)
+			}
+			mine, err := d.LoadInstanceMetadata("prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.UpdateInstanceMetadata("prod", func(m *InstanceMetadata) error {
+				m.Keyholder = row.theirs
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			mine.Keyholder = row.mine
+			err = d.SaveInstanceMetadata("prod", mine)
+			got, lerr := d.LoadInstanceMetadata("prod")
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			if row.want == nil {
+				if !errors.Is(err, ErrMetadataConflict) || !reflect.DeepEqual(got.Keyholder, row.theirs) {
+					t.Errorf("the save says %v and leaves %+v; want a conflict and the other's", err, got.Keyholder)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got.Keyholder, row.want) {
+				t.Errorf("the save says %v and leaves %+v; want %+v", err, got.Keyholder, row.want)
+			}
+		})
 	}
 }
 

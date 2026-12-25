@@ -51,6 +51,9 @@ type fakeProvider struct {
 	// createSays is what CreateCluster tells the spec's Progress, before
 	// anything else it does.
 	createSays []planck.CreateProgress
+	// endpoint, when set, is where a cluster made or taken answers
+	// (planRig.behind).
+	endpoint func() string
 
 	// The cluster read (planck.ClusterReader; the wizard's W4): the finding,
 	// absent when it is unset and never a cluster that runs, an error in its
@@ -194,6 +197,16 @@ func (f *fakeProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpe
 		SystemLogsOnly: true,
 		Created:        true,
 	}, nil
+}
+
+// answering is what CreateCluster returned, with the endpoint.
+func (f *fakeProvider) answering(made *planck.Cluster, err error) (*planck.Cluster, error) {
+	if err != nil || f.endpoint == nil {
+		return made, err
+	}
+	there := *made
+	there.Endpoint = f.endpoint()
+	return &there, nil
 }
 
 // errFakeCreateUnbounded is a create that waited fakeCreateLimit for its

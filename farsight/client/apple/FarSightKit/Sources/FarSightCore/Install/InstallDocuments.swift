@@ -186,9 +186,34 @@ public struct SetupDocument: Sendable, Equatable {
     }
 }
 
-/// `install`'s own result: the instance as its record begins. What the
-/// wizard says of an instance after that comes from the listing.
+/// `install`'s own result: the instance as the run left it. What the wizard
+/// says of an instance after that comes from the listing.
 public struct ResultDocument: Sendable, Equatable {
+    /// One part of a whole FarCast, by farcast's word for it, the reader and
+    /// any newer one among them (`InstallPart.word`).
+    public struct Part: Sendable, Equatable {
+        public enum State: Sendable, Equatable {
+            case up
+            /// It was put there, and was not seen ready before the run ended.
+            case starting
+            /// Storage's key holder answers and holds no key: nothing can be
+            /// stored until the operator unseals it.
+            case sealed
+            /// Not there, or its last deploy failed.
+            case missing
+            /// A state this FarCast does not know.
+            case unknown
+        }
+
+        public var name: String
+        public var state: State
+
+        public init(name: String, state: State) {
+            self.name = name
+            self.state = state
+        }
+    }
+
     public var name: String
     public var region: String
     /// `running`: a cluster that was made and did not answer comes back as
@@ -197,12 +222,26 @@ public struct ResultDocument: Sendable, Equatable {
     /// The prices farcast's figures are for, where they are not the
     /// instance's own region's; nil where they are.
     public var pricing: PricingBasis?
+    /// In farcast's own order; empty from a farcast that did not say.
+    public var parts: [Part]
+    /// Where the instance is reached, its load balancer's; nil where it has
+    /// none, or farcast did not say.
+    public var address: String?
+    /// The parts the instance still lacks, in the words and by the rule of
+    /// `InstanceListing.missing`; nil where farcast did not say.
+    public var missing: [String]?
 
-    public init(name: String, region: String, status: Instance.Status, pricing: PricingBasis? = nil) {
+    public init(
+        name: String, region: String, status: Instance.Status, pricing: PricingBasis? = nil, parts: [Part] = [],
+        address: String? = nil, missing: [String]? = nil
+    ) {
         self.name = name
         self.region = region
         self.status = status
         self.pricing = pricing
+        self.parts = parts
+        self.address = address
+        self.missing = missing
     }
 }
 

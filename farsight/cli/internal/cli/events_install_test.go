@@ -28,15 +28,18 @@ var createSays = []planck.CreateProgress{
 }
 
 // installEvents is the events of r's install run with flags, held to say
-// nothing of the install's values, its exit code and its stdout.
+// nothing of the install's values, its exit code and its stdout. Only a run
+// under --confirm says a part, each phase of its own (wholePhases).
 func (r *planRig) installEvents(t *testing.T, flags ...string) (lines []eventLine, stdout, stderr string, code int) {
 	t.Helper()
 	setRouterNow(t, eventsAt)
 	stdout, stderr, code = r.run(t, append([]string{"--events"}, flags...)...)
 	quotesNoneOf(t, "stderr", stderr, append(m3b14cValues(r.e), "atlas", "proj-", "farcast-", "docker.pkg.dev", "test:", "@"))
 	lines = eventLines(t, stderr)
+	confirmed := slices.Contains(flags, "--confirm")
 	for _, l := range lines {
-		if l.Command != "install" || l.Instance+l.Role+l.Entry+l.Part != "" {
+		_, known := wholePartOf(l.Phase, l.Part)
+		if l.Command != "install" || l.Instance+l.Role+l.Entry != "" || !confirmed && l.Part != "" || confirmed && l.Kind == "event" && !known {
 			t.Errorf("a line of install says %+v", l)
 		}
 	}
@@ -52,6 +55,29 @@ var createdEvents = []string{
 	"registry begin", "registry end", "health begin", "health end",
 }
 
+// partsEvents are the lines of a confirmed install after its cluster, each
+// part's in the run's order, its last the wait for the storage.
+var partsEvents = []string{
+	"mint fatline begin", "mint fatline end", "registry fatline begin", "registry fatline end",
+	"push fatline begin", "push fatline end", "push shrike begin", "push shrike end",
+	"deploy fatline begin", "deploy fatline end", "rollout.wait fatline begin", "rollout.wait fatline end",
+	"lb.wait fatline begin", "lb.wait fatline end", "warm_up fatline begin", "warm_up fatline end",
+
+	"deploy reader begin", "deploy reader end", "cluster_read.wait reader begin", "cluster_read.wait reader end",
+	"read_only.check reader begin", "read_only.check reader end",
+	"grant reader begin", "grant reader end", "probe.wait reader begin", "probe.wait reader end",
+
+	"registry technocore begin", "registry technocore end", "push technocore begin", "push technocore end",
+	"deploy technocore begin", "deploy technocore end", "rollout.wait technocore begin", "rollout.wait technocore end",
+
+	"mint datasphered begin", "mint datasphered end", "grant datasphered begin", "grant datasphered end",
+	"registry datasphered begin", "registry datasphered end", "push datasphered begin", "push datasphered end",
+	"deploy datasphered begin", "deploy datasphered end",
+
+	"grant reader begin", "grant reader end", "probe.wait reader begin", "probe.wait reader end",
+	"storage.wait datasphered begin", "storage.wait datasphered end",
+}
+
 // eventsPlanRig is newPlanRig with a cost limit above the floor, so that no
 // line is about that.
 func eventsPlanRig(t *testing.T) *planRig {
@@ -61,6 +87,7 @@ func eventsPlanRig(t *testing.T) *planRig {
 	return r
 }
 
+// The vector is a whole install: one plan, confirmed, of everything.
 func TestInstallEventsVector(t *testing.T) {
 	r := eventsPlanRig(t)
 	_, digest := r.plan(t)
@@ -69,11 +96,11 @@ func TestInstallEventsVector(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--confirm exited %d: %s", code, printable(stdout))
 	}
-	if got, want := told(lines), append([]string{"plan.check begin", "plan.check end"}, createdEvents...); !slices.Equal(got, want) {
+	if got, want := told(lines), slices.Concat([]string{"plan.check begin", "plan.check end"}, createdEvents, partsEvents); !slices.Equal(got, want) {
 		t.Errorf("said\n%q\nwant\n%q", got, want)
 	}
 	for _, l := range lines {
-		if (l.Until != nil) != (l.Phase == phaseClusterWait && l.State == eventWait) {
+		if l.Kind == "event" && (l.Until != nil) != (l.Phase == phaseClusterWait && l.State == eventWait) {
 			t.Errorf("%s %s says until: %t", l.Phase, l.State, l.Until != nil)
 		} else if l.Until != nil && !time.Time(*l.Until).Equal(eventsAt.Add(30*time.Minute)) {
 			t.Errorf("the wait ends at %v; want 30 minutes after it began", time.Time(*l.Until))
@@ -98,11 +125,11 @@ func TestInstallEvents(t *testing.T) {
 		{"a hand-off that stopped", func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
-		}, checked, createdEvents, 0},
+		}, checked, slices.Concat(createdEvents, partsEvents), 0},
 		{"a create that failed, gone on with", func(t *testing.T, r *planRig) {
 			r.unfinished(t, config.InstanceError)
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
-		}, checked, createdEvents[2:], 0},
+		}, checked, slices.Concat(createdEvents[2:], partsEvents), 0},
 		{"a create that did not end, gone on with under --yes", func(t *testing.T, r *planRig) {
 			r.unfinished(t, config.InstanceProvisioning)
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 500 })
@@ -112,14 +139,15 @@ func TestInstallEvents(t *testing.T) {
 		{"a cluster there already, and running", func(_ *testing.T, r *planRig) {
 			r.fp.createSays = nil
 			r.fp.cluster = &planck.Cluster{Ref: planck.ClusterRef{Name: "farcast-atlas", Location: "us-central1"}, Endpoint: "gke-x.example", SystemLogsOnly: true}
-		}, checked, slices.Concat(createdEvents[:6], createdEvents[11:], []string{"! cluster_adopted"}), 0},
+		}, checked, slices.Concat(createdEvents[:6], createdEvents[11:], []string{"! cluster_adopted"}, partsEvents), 0},
 		{"a cluster there already, and not ready", func(_ *testing.T, r *planRig) {
 			r.fp.createSays = createSays[1:2]
 			r.fp.cluster = &planck.Cluster{Ref: planck.ClusterRef{Name: "farcast-atlas", Location: "us-central1"}, Endpoint: "gke-x.example", SystemLogsOnly: true}
-		}, checked, slices.Concat(createdEvents[:8], createdEvents[10:], []string{"! cluster_adopted"}), 0},
+		}, checked, slices.Concat(createdEvents[:8], createdEvents[10:], []string{"! cluster_adopted"}, partsEvents), 0},
 		{"no registry", func(_ *testing.T, r *planRig) { r.fp.ensureErr = refusal }, checked,
-			slices.Concat(createdEvents[:12], []string{"! registry_not_created"}, createdEvents[13:]), 0},
-		{"a provider with no registries", func(_ *testing.T, r *planRig) { r.fp.ensureErr = planck.ErrRegistryUnsupported }, checked, createdEvents, 0},
+			slices.Concat(createdEvents[:12], []string{"! registry_not_created"}, createdEvents[13:], partsEvents[:3]), 1}, // FatLine's part tries again
+		{"a provider with no registries", func(_ *testing.T, r *planRig) { r.fp.ensureErr = planck.ErrRegistryUnsupported }, checked,
+			slices.Concat(createdEvents, partsEvents[:3]), 1},
 		{"a create refused before it was asked for", func(_ *testing.T, r *planRig) { r.fp.createSays, r.fp.createErr = nil, refusal }, checked, createdEvents[:5], 1},
 		{"a create that failed at the cloud", func(_ *testing.T, r *planRig) { r.fp.createErr = refusal }, checked, createdEvents[:10], 1},
 		{"a create that reached its bound", func(t *testing.T, r *planRig) {

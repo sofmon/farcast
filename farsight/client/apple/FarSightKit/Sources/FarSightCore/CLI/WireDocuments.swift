@@ -57,13 +57,15 @@ struct WireListing: Decodable {
 /// `instanceEntry`: only the name is required. An entry with an error
 /// carries its name and its error and nothing else. `reader` is one of a
 /// closed set of words (`CLIDocuments.readerState`); `identity`'s words are
-/// mapped by tables of their own.
+/// mapped by tables of their own. `missing` is absent from an older farcast,
+/// and is taken word for word.
 struct WireListingEntry: Decodable {
     let name: String
     let status: String?
     let costLimit: WireCostLimit?
     let cloudLogging: String?
     let components: WireRecordedComponents?
+    let missing: [String]?
     let reader: String?
     let identity: WireListingIdentity?
     let error: WireProblem?
@@ -73,6 +75,7 @@ struct WireListingEntry: Decodable {
         case costLimit = "cost_limit"
         case cloudLogging = "cloud_logging"
         case components
+        case missing
         case reader
         case identity
         case error

@@ -858,7 +858,7 @@ func (c *runCommand) fetchPlan(ctx context.Context, env *Env, meta *config.Insta
 		cost.OneOff = []plan.OneOffCost{{
 			What: costWhatFetch, Jobs: 1, CPUMilli: pfetch.RequestCPUMilli, MemMiB: pfetch.RequestMemMiB, DeadlineS: pfetch.DeadlineSeconds,
 		}}
-		b.Facts = append([]plan.Fact{pf.fact, cost, toolchainImageFact(meta, fetcherKind, fetcher, fetcherSource)}, writes...)
+		b.Facts = append([]plan.Fact{pf.fact, withStanding(cost), toolchainImageFact(meta, fetcherKind, fetcher, fetcherSource)}, writes...)
 	}
 	b = withIdentityRoute(b, meta)
 	digest, err := boundDigest(b)
@@ -1348,17 +1348,19 @@ func (c *runCommand) planBuilds(meta *config.InstanceMetadata, builder, repo, co
 // applications in it.
 func deployCost(meta *config.InstanceMetadata, m parser.Manifest, public publicApps) plan.CostFact {
 	f := floorCost(meta, withApplications(floorNow(meta), len(m.Apps), len(public.doors)))
+	lines := make([]standingLine, 0, len(m.Apps))
 	for _, app := range m.Apps {
 		_, door := public.doors[app.Name]
 		cpu, mem := appRequests(door)
-		f.Standing = append(f.Standing, plan.StandingCost{
-			What: app.Name, Replicas: appReplicas, CPUMilli: int64(cpu), MemMiB: int64(mem), MonthCents: cents(appMonthlyUSD(door)),
-		})
+		// No Name: an application is no line of the instance's floor.
+		lines = append(lines, standingLine{appMonthlyUSD(door), plan.StandingCost{
+			What: app.Name, Replicas: appReplicas, CPUMilli: int64(cpu), MemMiB: int64(mem),
+		}})
 	}
 	f.OneOff = []plan.OneOffCost{{
 		What: costWhatBuilds, Jobs: len(m.Apps), CPUMilli: pbuild.RequestCPUMilli, MemMiB: pbuild.RequestMemMiB, DeadlineS: pbuild.DeadlineSeconds,
 	}}
-	return f
+	return withStanding(f, lines...)
 }
 
 // runApps is the manifest's applications as the run fact binds them, in

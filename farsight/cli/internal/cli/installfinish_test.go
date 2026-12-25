@@ -93,7 +93,7 @@ func hook(f func()) {
 
 func (p *hookedProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
 	hook(p.atCreate)
-	c, err := p.fakeProvider.CreateCluster(ctx, spec)
+	c, err := p.answering(p.fakeProvider.CreateCluster(ctx, spec))
 	hook(p.atCreated)
 	return c, err
 }
@@ -119,6 +119,7 @@ func hooked(t *testing.T) (*planRig, *hookedProvider) {
 		hook(h.atOpen)
 		return h, nil
 	})
+	r.disk(t)
 	return r, h
 }
 
@@ -826,14 +827,29 @@ func TestInstallFinishTakesNoOtherPlansDigest(t *testing.T) {
 // name. One whose create did not finish goes on with --coordinates, --plan
 // and --confirm, and is refused in words that name the way on and release
 // under every other flag: name_taken for a run that would begin an install,
-// and install_state for a step the instance is past. Every other is refused
-// name_taken as an instance, one beside a device add too. Nothing is sent or
-// written, and --check calls each recorded.
+// and install_state for a step the instance is past. One whose cluster is up
+// and that lacks another part goes on with --plan and --confirm alone, and is
+// refused name_taken elsewhere, in words that name --plan where install can
+// finish it. Every other is refused name_taken as an instance, one beside a
+// device add too. Nothing is sent or written, and --check calls each
+// recorded.
 func TestInstallOnEveryRecord(t *testing.T) {
 	unfinishedAt := func(status string) func(t *testing.T, r *planRig) {
 		return func(t *testing.T, r *planRig) {
 			r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
 			r.unfinished(t, status)
+		}
+	}
+	// upTo is an instance at status with n of wholeProgress' steps recorded.
+	upTo := func(status string, n int) func(t *testing.T, r *planRig) {
+		return func(t *testing.T, r *planRig) {
+			unfinishedAt(config.InstanceProvisioning)(t, r)
+			r.saveRecord(t, func(m *config.InstanceMetadata) {
+				for _, step := range wholeProgress[:n] {
+					step(m)
+				}
+				m.Status = status
+			})
 		}
 	}
 	spoil := func(content string) func(t *testing.T, r *planRig) {
@@ -886,23 +902,30 @@ func TestInstallOnEveryRecord(t *testing.T) {
 		// unfinished is a create that --coordinates, --plan and --confirm go
 		// on with, which other tests hold.
 		unfinished bool
+		// rest is an instance that --plan and --confirm finish, and planned is
+		// what --plan then prints: a plan, or one blocked with that kind.
+		rest    bool
+		planned string
 	}{
-		{"provisioning", unfinishedAt(config.InstanceProvisioning), true},
-		{"error", unfinishedAt(config.InstanceError), true},
-		{"error on fallback 3", func(t *testing.T, r *planRig) { r.unfinishedKey(t, config.InstanceError) }, true},
-		{"running", unfinishedAt(config.InstanceRunning), false},
-		{"unreachable", unfinishedAt(config.InstanceUnreachable), false},
-		{"deleting", unfinishedAt(config.InstanceDeleting), false},
-		{"no status", unfinishedAt(""), false},
+		{"provisioning", unfinishedAt(config.InstanceProvisioning), true, false, ""},
+		{"error", unfinishedAt(config.InstanceError), true, false, ""},
+		{"error on fallback 3", func(t *testing.T, r *planRig) { r.unfinishedKey(t, config.InstanceError) }, true, false, ""},
+		{"running", upTo(config.InstanceRunning, 1), false, true, ""},
+		{"unreachable", upTo(config.InstanceUnreachable, 1), false, true, ""},
+		{"running on fallback 3", func(t *testing.T, r *planRig) { r.unfinishedKey(t, config.InstanceRunning) }, false, true, kindInstallState},
+		{"running and whole", upTo(config.InstanceRunning, len(wholeProgress)), false, false, ""},
+		{"unreachable and whole", upTo(config.InstanceUnreachable, len(wholeProgress)), false, false, ""},
+		{"deleting", upTo(config.InstanceDeleting, 1), false, false, ""},
+		{"no status", unfinishedAt(""), false, false, ""},
 		{"a bare directory", func(t *testing.T, r *planRig) {
 			r.e = m3b14cEntry{p: &config.Pending{}}
 			if err := r.dir.CreateInstance("atlas"); err != nil {
 				stepFailed(t, "dir.CreateInstance", err)
 			}
-		}, false},
-		{"a record that does not parse", spoil("name: [\n"), false},
-		{"a record with no identity", spoil("name: atlas\nstatus: provisioning\n"), false},
-		{"a device add beside it", withAdd, false},
+		}, false, false, ""},
+		{"a record that does not parse", spoil("name: [\n"), false, false, ""},
+		{"a record with no identity", spoil("name: atlas\nstatus: provisioning\n"), false, false, ""},
+		{"a device add beside it", withAdd, false, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := emptyPlanRig(t)
@@ -914,8 +937,23 @@ func TestInstallOnEveryRecord(t *testing.T) {
 					continue
 				}
 				env, out, _ := installEnvAt(r.dir, output.ModeHuman, readsNothing{t})
-				err := withFlags(t, &installCommand{}, append([]string{"--name", "atlas"}, run.args...)...).Run(t.Context(), env, nil)
+				err := withFlags(t, installOf(t), append([]string{"--name", "atlas"}, run.args...)...).Run(t.Context(), env, nil)
+				if row.rest && run.name == "--plan" {
+					if err != nil || strings.HasPrefix(out.String(), "blocked ("+row.planned+")") != (row.planned != "") {
+						t.Errorf("--plan: %s\n%s", m3b9dSaid(err), printable(out.String()))
+					}
+					continue
+				}
+				if row.rest && run.name == "--confirm" {
+					if err == nil || kindOf(classified(err)) != kindPlanChanged || out.Len() != 0 {
+						t.Errorf("--confirm of another plan: %s (%s)", m3b9dSaid(err), kindOf(classified(err)))
+					}
+					continue
+				}
 				want, kind := fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken
+				if row.rest && row.planned == "" {
+					want = fmt.Sprintf(msgInstallPartsMissing, "atlas", "atlas", "atlas")
+				}
 				if row.unfinished {
 					wayOn := fmt.Sprintf(createWayOnPlan, "atlas")
 					if r.e.p.Route == config.RouteGoogleMadeKey {

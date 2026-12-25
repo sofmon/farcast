@@ -51,6 +51,16 @@ type floorItem struct {
 	Unmetered bool
 }
 
+// The floor's words for its lines, which a cost fact's standing lines carry
+// as their names.
+const (
+	floorCluster    = "cluster"
+	floorCarrier    = "carrier"
+	floorFatLine    = "fatline"
+	floorKeyholder  = "keyholder"
+	floorTechnoCore = "technocore"
+)
+
 func (f instanceFloor) print(w io.Writer, currency string) {
 	items := append([]floorItem(nil), f.Items...)
 	sort.SliceStable(items, func(i, j int) bool { return items[i].MonthlyUSD > items[j].MonthlyUSD })
@@ -63,21 +73,21 @@ func (f instanceFloor) print(w io.Writer, currency string) {
 // floorNow is the standing cost of what this instance actually runs today.
 func floorNow(meta *config.InstanceMetadata) instanceFloor {
 	f := instanceFloor{}
-	f.addUnmetered("cluster", emptyClusterMonthlyUSD, "Autopilot cluster (ADR 0003, modelled, unverified, not metered by TechnoCore)")
+	f.addUnmetered(floorCluster, emptyClusterMonthlyUSD, "Autopilot cluster (ADR 0003, modelled, unverified, not metered by TechnoCore)")
 	if meta.Carrier != nil && meta.Carrier.Endpoint != "" {
-		f.add("carrier", pricing.CarrierMonthlyUSD, "the public mTLS load balancer (ADR 0005), metered by TechnoCore")
+		f.add(floorCarrier, pricing.CarrierMonthlyUSD, "the public mTLS load balancer (ADR 0005), metered by TechnoCore")
 	}
 	if meta.FatLineDeployed {
-		f.add("fatline", pricing.WorkloadMonthlyUSD(fldeploy.DefaultReplicas,
+		f.add(floorFatLine, pricing.WorkloadMonthlyUSD(fldeploy.DefaultReplicas,
 			fldeploy.PodRequestCPUMilli, fldeploy.PodRequestMemMiB),
 			"the tunnel and its Shrike monitor, two replicas (ADR 0009 decision 11)")
 	}
 	if meta.Keyholder != nil && meta.Keyholder.Deployed {
-		f.add("keyholder", pricing.WorkloadMonthlyUSD(keyholderReplicas,
+		f.add(floorKeyholder, pricing.WorkloadMonthlyUSD(keyholderReplicas,
 			dsdeploy.RequestCPUMilli, dsdeploy.RequestMemMiB), "storage's key holder, two replicas (ADR 0008 decision 6)")
 	}
 	if meta.Kernel != nil && meta.Kernel.Deployed {
-		f.add("technocore", pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
+		f.add(floorTechnoCore, pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
 			tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB), "the kernel itself, one replica")
 	}
 	return f
@@ -92,14 +102,14 @@ func floorNow(meta *config.InstanceMetadata) instanceFloor {
 // guaranteed to breach two commands later.
 func floorFull(meta *config.InstanceMetadata) instanceFloor {
 	f := instanceFloor{}
-	f.addUnmetered("cluster", emptyClusterMonthlyUSD, "Autopilot cluster (ADR 0003, modelled, unverified, not metered by TechnoCore)")
-	f.add("carrier", pricing.CarrierMonthlyUSD, "the public mTLS load balancer (ADR 0005), metered by TechnoCore")
-	f.add("fatline", pricing.WorkloadMonthlyUSD(fldeploy.DefaultReplicas,
+	f.addUnmetered(floorCluster, emptyClusterMonthlyUSD, "Autopilot cluster (ADR 0003, modelled, unverified, not metered by TechnoCore)")
+	f.add(floorCarrier, pricing.CarrierMonthlyUSD, "the public mTLS load balancer (ADR 0005), metered by TechnoCore")
+	f.add(floorFatLine, pricing.WorkloadMonthlyUSD(fldeploy.DefaultReplicas,
 		fldeploy.PodRequestCPUMilli, fldeploy.PodRequestMemMiB),
 		"the tunnel and its Shrike monitor, two replicas (ADR 0009 decision 11)")
-	f.add("keyholder", pricing.WorkloadMonthlyUSD(keyholderReplicas,
+	f.add(floorKeyholder, pricing.WorkloadMonthlyUSD(keyholderReplicas,
 		dsdeploy.RequestCPUMilli, dsdeploy.RequestMemMiB), "storage's key holder, two replicas (ADR 0008 decision 6)")
-	f.add("technocore", pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
+	f.add(floorTechnoCore, pricing.WorkloadMonthlyUSD(tcdeploy.Replicas,
 		tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB), "the kernel itself, one replica")
 	return f
 }

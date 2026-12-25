@@ -143,6 +143,12 @@ func writerConsent(m consentMode, answered bool) roleConsent {
 	return devicekey.GiveConsent(k)
 }
 
+// answeredConsent reports whether c was given by someone who saw what it is
+// for: --confirm's, or a terminal's yes, and never --yes.
+func answeredConsent(c roleConsent) bool {
+	return c.Given() && c.Kind() != devicekey.ConsentYes
+}
+
 // The seams of the certificate route, package variables so the package's
 // tests refuse them (refusingdefaults_test.go) and a test that drives the
 // route sets its own. The fallback routes never call either, so no test of

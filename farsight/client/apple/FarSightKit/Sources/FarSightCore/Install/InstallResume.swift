@@ -80,7 +80,11 @@ public enum InstallResume: Sendable, Equatable {
         // Only an install writes either word, so an instance not reachable
         // at its create says so for good: what was deployed since decides.
         case .running, .unreachable:
-            let isWhole = InstallPart.up(instance).count == InstallPart.allCases.count && instance.reader == .granted
+            // farcast plans the rest by its `missing`, and none where that is
+            // empty, so a word this build has no part for counts too. An
+            // older farcast is gone by its components and its reader.
+            let isWhole = instance.missing?.isEmpty
+                ?? (InstallPart.up(instance).count == InstallPart.allCases.count && instance.reader == .granted)
             self = isWhole ? .done : .finishParts
         }
     }

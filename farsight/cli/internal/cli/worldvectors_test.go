@@ -138,7 +138,7 @@ func vectorMeta() *config.InstanceMetadata {
 		Storage:  &config.Storage{Bucket: "farcast-atlas-5f3a9c21", CreatedAt: bucketMadeAt},
 		Kernel: &config.Kernel{Deployed: true, Applied: true, Image: vecKernelImage,
 			Namespaces: []string{"farcast-system", "shop"}, Limit: 50, Currency: "USD", Period: "monthly"},
-		Keyholder: &config.Keyholder{Deployed: true, Image: vecKeyholderImage, Replicas: 2, Generation: 7},
+		Keyholder: &config.Keyholder{Deployed: true, Applied: true, Image: vecKeyholderImage, Replicas: 2, Generation: 7},
 		Keepers: []config.Keeper{{
 			Device: "phone", EnrolledAt: time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC),
 			Expires: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), LeafTokens: []string{"phone-leaf-1", "phone-leaf-2"},

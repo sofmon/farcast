@@ -41,10 +41,7 @@ func keyholderClient(ctx context.Context, env *Env, name string) (*keyholder.Cli
 func keyholderClientOver(ctx context.Context, env *Env, name string) (*keyholder.Client, *tunnel.Conn, func(), error) {
 	conn, mtls, err := instanceTunnel(ctx, env, name)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf(
-			"cannot reach %q through FatLine: %w\n"+
-				"Storage cannot be unsealed while the tunnel is down, and applications keep receiving ErrStorageSealed until it returns.\n"+
-				"Check 'farcast connect %s --status'.", name, err, name)
+		return nil, nil, nil, &tunnelDown{name: name, err: err}
 	}
 	client, err := keyholder.New(keyholder.Conn(conn), name, mtls.CACertPEM, mtls.ClientCertPEM, mtls.ClientKeyPEM)
 	if err != nil {
@@ -52,6 +49,30 @@ func keyholderClientOver(ctx context.Context, env *Env, name string) (*keyholder
 		return nil, nil, nil, err
 	}
 	return client, conn, func() { _ = conn.Close() }, nil
+}
+
+// tunnelDown is a tunnel that did not open, as the storage commands say it:
+// what it means for storage, and the command that looks at it. err is why.
+type tunnelDown struct {
+	name string
+	err  error
+}
+
+func (e *tunnelDown) Error() string {
+	return fmt.Sprintf("cannot reach %q through FatLine: %v\n"+
+		"Storage cannot be unsealed while the tunnel is down, and applications keep receiving ErrStorageSealed until it returns.\n"+
+		"Check 'farcast connect %s --status'.", e.name, e.err, e.name)
+}
+func (e *tunnelDown) Unwrap() error { return e.err }
+
+// withoutTunnelAdvice is err with only the reason of a tunnel that did not
+// open, for a caller that says its own way on.
+func withoutTunnelAdvice(err error) error {
+	var down *tunnelDown
+	if errors.As(err, &down) {
+		return down.err
+	}
+	return err
 }
 
 // partialFailure turns a fan-out result into an error unless every replica

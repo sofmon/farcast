@@ -163,14 +163,55 @@ struct CLIInstallDocumentsTests {
         }
     }
 
-    @Test("the result: the instance's status, and the prices' region where it is another")
-    func result() throws {
-        #expect(try CLIDocuments.result(Self.vector("result"), of: "atlas").document
-            == ResultDocument(name: "atlas", region: "us-central1", status: .running))
-        #expect(try CLIDocuments.result(Self.vector("result_priced_elsewhere"), of: "atlas").document
-            == ResultDocument(name: "atlas", region: "europe-west4", status: .running, pricing: InstallFixtures.pricing))
+    @Test("the result of a whole install: each part in farcast's order and how it stood, the address, and nothing missing")
+    func wholeResult() throws {
+        let result = try CLIDocuments.result(Self.vector("result"), of: "atlas").document
+        #expect(result == ResultDocument(
+            name: "atlas", region: "us-central1", status: .running,
+            parts: [
+                .init(name: "cluster", state: .up), .init(name: "carrier", state: .up), .init(name: "fatline", state: .up),
+                .init(name: "reader", state: .up), .init(name: "technocore", state: .up), .init(name: "keyholder", state: .sealed),
+            ],
+            address: "203.0.113.10:8443", missing: []
+        ))
+        // Each name is the word of a part of the app's, or the reader's.
+        #expect(Set(result.parts.map(\.name)) == Set(InstallPart.allCases.map(\.word) + ["reader"]))
         // As the listing's: a status this build does not know is unknown.
         #expect(try CLIDocuments.result(Self.edited("result", #""status":"running""#, #""status":"resting""#), of: "atlas").document.status == .unknown)
+    }
+
+    @Test("the result of an install of the cluster alone: the rest of it missing, no address, and the prices' region where it is another")
+    func clusterResult() throws {
+        let rest = ["carrier", "fatline", "reader", "technocore", "keyholder"]
+        #expect(try CLIDocuments.result(Self.vector("result_priced_elsewhere"), of: "atlas").document == ResultDocument(
+            name: "atlas", region: "europe-west4", status: .running, pricing: InstallFixtures.pricing,
+            parts: [.init(name: "cluster", state: .up)] + rest.map { .init(name: $0, state: .missing) }, missing: rest
+        ))
+    }
+
+    /// `result.json` with other words for its parts, its address and what is
+    /// missing.
+    static func saying(_ words: String) throws -> Data {
+        let parts = [("cluster", "up"), ("carrier", "up"), ("fatline", "up"), ("reader", "up"), ("technocore", "up"), ("keyholder", "sealed")]
+            .map { #"{"name":"\#($0.0)","state":"\#($0.1)"}"# }.joined(separator: ",")
+        return try edited("result", #","parts":[\#(parts)],"address":"203.0.113.10:8443","missing":[]"#, words)
+    }
+
+    @Test("a result comes after the install was done, so a part or a state this build does not know fails nothing, and is never called up")
+    func resultWords() throws {
+        let words: [(String, ResultDocument.Part.State)] = [
+            ("up", .up), ("starting", .starting), ("sealed", .sealed), ("missing", .missing), ("a_new_one", .unknown), ("Up", .unknown), ("", .unknown),
+        ]
+        for (word, state) in words { #expect(CLIDocuments.partState(word) == state, "\(word)") }
+        let newer = try CLIDocuments.result(
+            Self.saying(#","parts":[{"name":"concourse","state":"resting","why":"new"}],"missing":["concourse"]"#), of: "atlas"
+        ).document
+        #expect(newer.parts == [.init(name: "concourse", state: .unknown)] && newer.missing == ["concourse"])
+        // Not said is not known, and null is not said.
+        for unsaid in ["", #","parts":null,"address":null,"missing":null"#] {
+            let older = try CLIDocuments.result(Self.saying(unsaid), of: "atlas").document
+            #expect(older == ResultDocument(name: "atlas", region: "us-central1", status: .running), "\(unsaid)")
+        }
     }
 
     @Test("the abandon: the teardown by its digest, or why there is none; one that may leave the pool, and one with a key to delete, said so")

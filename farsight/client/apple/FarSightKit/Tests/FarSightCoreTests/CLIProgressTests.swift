@@ -87,7 +87,9 @@ struct CLIProgressTests {
         #expect(state(Self.event("wait", #","attempt":3"#)) == .waiting(attempt: 3, retryIn: nil, until: nil))
         #expect(state(Self.event("wait", #","until":"2026-12-24T21:05:00Z""#))
             == .waiting(attempt: nil, retryIn: nil, until: try Self.at("2026-12-24T21:05:00Z")))
-        let parts: [(String, ProgressEvent.Part?)] = [("fatline", .fatLine), ("shrike", .shrike), ("technocore", .technoCore), ("later", nil)]
+        let parts: [(String, ProgressEvent.Part?)] = [
+            ("fatline", .fatLine), ("shrike", .shrike), ("technocore", .technoCore), ("datasphered", .dataSphere), ("reader", .reader), ("later", nil),
+        ]
         for (word, part) in parts {
             guard case .event(let event) = CLIDocuments.progress(Self.event("begin", #","part":"\#(word)""#)) else {
                 Issue.record("\(word)")
@@ -97,7 +99,10 @@ struct CLIProgressTests {
         }
         let left = #"{"schema":1,"kind":"warning","command":"install","code":"files_left","at":"2026-12-24T21:00:00Z","left":"entry"}"#
         guard case .warning(let warning) = CLIDocuments.progress(left) else { throw ReadFailure(kind: .internal, message: "no warning") }
-        #expect(warning.code == .filesLeft && warning.left == "entry")
+        #expect(warning.code == .filesLeft && warning.left == "entry" && warning.part == nil)
+        let late = #"{"schema":1,"kind":"warning","command":"install","code":"rollout_unfinished","at":"2026-12-24T21:00:00Z","part":"datasphered"}"#
+        #expect(try CLIDocuments.progress(late)
+            == .warning(ProgressWarning(command: "install", code: .rolloutUnfinished, at: Self.at("2026-12-24T21:00:00Z"), part: .dataSphere)))
     }
 
     @Test("a phase, a state or a schema this build does not know is passed over, and a code is still a warning")
@@ -124,7 +129,7 @@ struct CLIProgressTests {
         let words = [
             "plan.check", "verify.tokens", "verify.read_back", "hand_off", "writer.open", "cluster.create", "cluster.wait", "registry", "health",
             "mint", "push", "deploy", "rollout.wait", "lb.wait", "warm_up", "cluster_read.wait", "read_only.check", "grant", "probe.wait",
-            "cluster.delete", "registry.delete", "bucket.delete", "local.erase",
+            "storage.wait", "cluster.delete", "registry.delete", "bucket.delete", "local.erase",
         ]
         let read = words.compactMap { word -> ProgressPhase? in
             if case .event(let event) = CLIDocuments.progress(Self.event("begin", phase: word)) { event.phase } else { nil }

@@ -22,9 +22,10 @@ import (
 )
 
 // ADR 0024 M3b.11, builder C, test 2 (E3): the reader's Google grants are
-// 'farcast reader grant's alone, and --yes never covers that command. No
-// other command reaches the code that makes them (the scan below), on any
-// route; under --yes the commands that ensure the registry, serve the
+// 'farcast reader grant's, and since the install wizard's W5b also those of
+// install's run of a confirmed plan; --yes never covers either. No other
+// command reaches the code that makes them (the scan below), on any route;
+// under --yes the commands that ensure the registry, serve the
 // bucket or write it, on a record whose verified reader is not granted
 // the registry or the bucket, grant it nothing and leave its record as it
 // was; and reader grant --yes is refused, a usage error, before anything
@@ -32,7 +33,8 @@ import (
 // drawn ID.
 
 // m3b11cGrantCode is what makes or probes the reader's Google grants, by
-// the function each may be referred to from, in readergrant.go: the
+// the function each may be referred to from, in readergrant.go where no file
+// is named: the
 // planck and storage calls, the probe's source, and the steps that hold
 // them.
 var m3b11cGrantCode = map[string][]string{
@@ -44,7 +46,7 @@ var m3b11cGrantCode = map[string][]string{
 	"grantReaderResources": {"grantGoogleReads"},
 	"probeReaderResource":  {"probeReaderResources"},
 	"probeReaderResources": {"grantGoogleReads"},
-	"grantGoogleReads":     {"Run"},
+	"grantGoogleReads":     {"Run", "installwholerun.go:readersGrant"},
 }
 
 // m3b11cReferences is every reference, outside its own declaration and an
@@ -103,12 +105,15 @@ func m3b11cReferences(t *testing.T, dir string, names func(string) bool) []strin
 }
 
 func TestReaderGrantsNeverUnderYes(t *testing.T) {
-	t.Run("only reader grant reaches the code that grants the reader", func(t *testing.T) {
+	t.Run("only reader grant, and install's run of a confirmed plan, reach the code that grants the reader", func(t *testing.T) {
 		got := m3b11cReferences(t, ".", func(name string) bool { _, ok := m3b11cGrantCode[name]; return ok })
 		var want []string
 		for name, callers := range m3b11cGrantCode {
 			for _, caller := range callers {
-				want = append(want, "readergrant.go:"+caller+" "+name)
+				if !strings.Contains(caller, ":") {
+					caller = "readergrant.go:" + caller
+				}
+				want = append(want, caller+" "+name)
 			}
 		}
 		slices.Sort(want)
@@ -123,6 +128,17 @@ func TestReaderGrantsNeverUnderYes(t *testing.T) {
 		}
 		if got := m3b11cReferences(t, ".", func(name string) bool { return name == "EnsureMemberGrant" }); len(got) != 0 {
 			t.Errorf("the cli refers to EnsureMemberGrant at %q; want nowhere", got)
+		}
+	})
+
+	// The run of the whole refuses every consent but --confirm's
+	// (TestTheWholeIsNeverMadeUnderYes), and install --yes never reaches it.
+	t.Run("install --yes grants the reader nothing", func(t *testing.T) {
+		r := newRunRig(t)
+		r.clusterAlone(t)
+		h := r.holdings()
+		if len(h.clusters) != 1 || h.readable(r.readerIs())+len(h.buckets) != 0 || slices.Contains(r.fp.grantCalls, "GrantRegistryRole") || len(r.server.Requests()) != 0 {
+			t.Errorf("install --yes granted something, or asked the cluster for it:\n%s", r.made())
 		}
 	})
 

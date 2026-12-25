@@ -537,6 +537,12 @@ struct VectorTests {
         #expect(lab.reader == ReaderState.none)
         #expect(lab.components == [.boundary: false, .monitor: false, .kernel: false, .storage: false])
         #expect(lab.recordedLimitCents == 1250)
+        // What each record does not show up: nothing of a whole FarCast,
+        // every part of one whose create is under way, and nothing said of
+        // one that could not be read.
+        #expect(atlas.missing == [])
+        #expect(lab.missing == ["cluster", "carrier", "fatline", "reader", "technocore", "keyholder"])
+        #expect(broken.missing == nil && blank.missing == nil)
         // The identity of the records `install` and `reader init` write; an
         // unreadable record has none.
         #expect(atlas.identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader], anchor: .noAnchor))
@@ -740,6 +746,10 @@ struct VectorTests {
         #expect(listing.instances[0].identity == InstanceIdentity(readerRoute: .certificate, writerRoute: .certificate, roles: [.reader, .writer], anchor: .expiring))
         #expect(listing.instances[1].identity == InstanceIdentity(readerRoute: .certificate, writerRoute: .noRoute, roles: [.reader], anchor: .ok))
         #expect(listing.instances.allSatisfy { $0.reader == .granted && $0.problem == nil })
+        // beacon's kernel was deployed and its apply failed, which only
+        // `missing` tells.
+        #expect(listing.instances.map(\.missing) == [[], ["technocore"]])
+        #expect(listing.instances[1].components[.kernel] == true)
         // JSONDecoder passes over a key it does not decode, so a key Go
         // added by mistake, an ID say, would never show here: the keys are
         // held to the three, and the routes to the two.

@@ -39,7 +39,8 @@ route each role is on, the roles this machine holds keys for, and how near
 its anchor is to its end (ok, expiring within 45 days, expired, or none where
 no role is on the certificate route). It also lists the pending installs and
 device adds on this machine, with their state and age, stale after 7 days,
-from each one's pending.yaml, never the keys beside it.
+from each one's pending.yaml, never the keys beside it. With -o json it also
+names the parts of a whole FarCast that each record does not show up.
 
 It opens no credential, no kubeconfig, no CA key, no reader key, no
 device key and no keyring, and touches no network: whether a role's keys are
@@ -137,6 +138,7 @@ func instanceEntryOf(dir config.Dir, name string, now time.Time) instanceEntry {
 			Kernel:    meta.Kernel != nil && meta.Kernel.Deployed,
 			Keyholder: meta.Keyholder != nil && meta.Keyholder.Deployed,
 		},
+		Missing:  missingParts(meta),
 		Reader:   reader,
 		Identity: &identityEntry{Routes: routesOf(meta), Roles: held, Anchor: anchorGrade(meta, now)},
 	}
@@ -334,6 +336,10 @@ func (e pendingEntry) MarshalJSON() ([]byte, error) {
 	return marshalJSON(plain(e))
 }
 
+// instanceEntry is one instance: what its record says, and what this machine
+// holds for it. Missing are the parts of a whole FarCast that the record does
+// not show up (missingParts), empty for a whole one: a part whose apply
+// failed is in Components, as deployed, and in Missing.
 type instanceEntry struct {
 	Name         string           `json:"name"`
 	Provider     string           `json:"provider,omitempty"`
@@ -342,6 +348,7 @@ type instanceEntry struct {
 	CostLimit    *costLimitEntry  `json:"cost_limit,omitempty"`
 	CloudLogging string           `json:"cloud_logging,omitempty"`
 	Components   *componentsEntry `json:"components,omitempty"`
+	Missing      []string         `json:"missing"`
 	Keepers      int              `json:"keepers"`
 	Reader       string           `json:"reader"`
 	Identity     *identityEntry   `json:"identity,omitempty"`

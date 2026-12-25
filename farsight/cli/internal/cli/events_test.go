@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -254,6 +255,31 @@ func TestEventsTakeStderrsPlace(t *testing.T) {
 	}
 }
 
+// Go's own logger, which net/http writes to, says its text by the one line
+// too while a run goes on, and is what it was after it.
+func TestEventsTakeGosLoggersPlace(t *testing.T) {
+	if goLogger != log.Default() {
+		t.Fatal("a run under --events points another logger at its lines than Go's own")
+	}
+	setRouterNow(t, vectorNow)
+	var own bytes.Buffer
+	logger, environment := goLogger, unsafeEnvironment
+	t.Cleanup(func() { goLogger, unsafeEnvironment = logger, environment })
+	goLogger = log.New(&own, "", 0)
+	unsafeEnvironment = func() error {
+		goLogger.Print("stray bytes of a server")
+		return environment()
+	}
+	stdout, stderr, code := eventsRun(vectorConfigDir(t), noRead{t}, "instances")
+	if code != 0 || stdout == "" || !slices.Contains(eventCodes(eventLines(t, stderr)), warnOther) || strings.Contains(stderr, "stray") {
+		t.Errorf("exit %d, stderr\n%s", code, printable(stderr))
+	}
+	goLogger.Print("after the run")
+	if own.String() != "after the run\n" {
+		t.Errorf("Go's logger wrote %q of its own; want what came after the run alone", own.String())
+	}
+}
+
 // lockedLines is a writer two goroutines may share, which holds each Write.
 type lockedLines struct {
 	mu sync.Mutex
@@ -348,6 +374,80 @@ func TestNoEventLogSaysNothing(t *testing.T) {
 	}
 	if eventsOf(io.Discard) != nil || eventsOf(nil) != nil {
 		t.Error("a writer that is no log is taken for one")
+	}
+}
+
+// A log that was told the part its run is at gives it to each line that names
+// none, a beat's and a warning's too, until it is told another.
+func TestEventsNameThePartARunIsAt(t *testing.T) {
+	l, buf := testEventLog()
+	beats, ticked := make(chan time.Time), eventTicks
+	eventTicks = func(time.Duration) (<-chan time.Time, func()) { return beats, func() {} }
+	t.Cleanup(func() { eventTicks = ticked })
+	say := func() {
+		_ = l.step(phaseRegistry, "")(nil)
+		pushed := l.beating(phasePush, partShrike, 0)
+		beats <- time.Time{}
+		_ = pushed(nil)
+		addressed := l.beating(phaseLBWait, "", time.Minute)
+		beats <- time.Time{}
+		_ = addressed(nil)
+		l.warn(warnRolloutUnfinished, warningOf{})
+	}
+	for _, part := range []string{"", partFatLine, partReader, ""} {
+		if part != "" || buf.Len() > 0 { // a log that was told nothing is at none
+			l.atPart(part)
+		}
+		buf.Reset()
+		say()
+		var got []string
+		for _, line := range eventLines(t, buf.String()) {
+			got = append(got, line.Phase+line.Code+" "+line.State+" "+line.Part)
+		}
+		want := []string{
+			"registry begin " + part, "registry end " + part, "push begin shrike", "push wait shrike", "push end shrike",
+			"lb.wait begin " + part, "lb.wait wait " + part, "lb.wait end " + part, "rollout_unfinished  " + part,
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("at the part %q it said\n%q\nwant\n%q", part, got, want)
+		}
+	}
+	(*eventLog)(nil).atPart(partReader) // a run without --events
+}
+
+// storage.wait never tells of a next try that would come after its end, as
+// the line itself says both times. The other waits say what they were given.
+func TestStorageWaitTellsOfNoTryPastItsEnd(t *testing.T) {
+	const s, ms = time.Second, time.Millisecond
+	var buf bytes.Buffer
+	now := vectorNow.Add(900 * ms)
+	l := newEventLog(&buf, "install", func() time.Time { return now })
+	for _, row := range []struct {
+		phase         string
+		retryIn, left time.Duration
+		want          int
+	}{
+		{phaseStorageWait, 10 * s, time.Minute, 10},
+		{phaseStorageWait, 9500 * ms, time.Minute, 10},
+		{phaseStorageWait, 10 * s, 10 * s, 10},
+		{phaseStorageWait, 10 * s, 3300 * ms, 3},
+		{phaseStorageWait, 3300 * ms, 3300 * ms, 3},
+		{phaseStorageWait, 400 * ms, 400 * ms, 0},
+		{phaseStorageWait, 10 * s, -time.Minute, 0},
+		{phaseWarmUp, 10 * s, 3300 * ms, 10},
+	} {
+		buf.Reset()
+		l.wait(row.phase, partDatasphered, eventWaited{attempt: 2, retryIn: row.retryIn, until: now.Add(row.left)})
+		got := eventLines(t, buf.String())[0]
+		next, until := time.Time(got.At).Add(time.Duration(got.RetryInS)*s), time.Time(*got.Until)
+		if got.RetryInS != row.want || got.Attempt != 2 || (row.want > 0 && row.phase == phaseStorageWait && next.After(until)) {
+			t.Errorf("%s with %s left and a try in %s says %s", row.phase, row.left, row.retryIn, buf.String())
+		}
+	}
+	buf.Reset()
+	l.wait(phaseStorageWait, partDatasphered, eventWaited{attempt: 1, retryIn: 10 * s})
+	if got := eventLines(t, buf.String())[0]; got.RetryInS != 10 || got.Until != nil {
+		t.Errorf("with no end it says %s", buf.String())
 	}
 }
 

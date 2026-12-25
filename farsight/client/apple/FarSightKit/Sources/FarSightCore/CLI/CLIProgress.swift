@@ -26,8 +26,10 @@ public struct ProgressEvent: Sendable, Equatable {
         case ended
     }
 
-    /// Whose Pods or image a phase is about, where the phase does not say.
-    public enum Part: Sendable, Equatable { case fatLine, shrike, technoCore }
+    /// What a phase is about, where the phase does not say: a component of
+    /// FarCast's, or the instance's reader. An install of a whole FarCast
+    /// says it wherever more than one part has the phase.
+    public enum Part: Sendable, Equatable { case fatLine, shrike, technoCore, dataSphere, reader }
 
     /// The command at work, as `reader grant`: `connect` and `kernel deploy`
     /// share phases.
@@ -46,6 +48,7 @@ public enum ProgressPhase: Sendable, Equatable, Hashable, CaseIterable {
     case handOff, writerOpen, clusterCreate, clusterWait, registry, health
     case mint, push, deploy, rolloutWait, loadBalancerWait, warmUp
     case clusterReadWait, readOnlyCheck, grant, probeWait
+    case storageWait
     case clusterDelete, registryDelete, bucketDelete, localErase
 }
 
@@ -74,6 +77,8 @@ public struct ProgressWarning: Sendable, Equatable {
     public var role: String?
     public var entry: String?
     public var left: String?
+    /// The part an install of a whole FarCast was at, nil everywhere else.
+    public var part: ProgressEvent.Part?
 }
 
 extension CLIDocuments {
@@ -101,7 +106,7 @@ extension CLIDocuments {
         case "warning":
             return .warning(ProgressWarning(
                 command: wire.command, code: warningCode(wire.code ?? ""), at: wire.at,
-                instance: wire.instance, role: wire.role, entry: wire.entry, left: wire.left
+                instance: wire.instance, role: wire.role, entry: wire.entry, left: wire.left, part: progressPart(wire.part)
             ))
         default:
             return .unknown
@@ -138,6 +143,7 @@ extension CLIDocuments {
         case "read_only.check": .readOnlyCheck
         case "grant": .grant
         case "probe.wait": .probeWait
+        case "storage.wait": .storageWait
         case "cluster.delete": .clusterDelete
         case "registry.delete": .registryDelete
         case "bucket.delete": .bucketDelete
@@ -151,6 +157,8 @@ extension CLIDocuments {
         case "fatline": .fatLine
         case "shrike": .shrike
         case "technocore": .technoCore
+        case "datasphered": .dataSphere
+        case "reader": .reader
         default: nil
         }
     }

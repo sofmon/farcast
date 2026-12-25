@@ -9,7 +9,8 @@ import Foundation
 //
 // Only what the wizard shows or rests on is decoded. Of the rest, a cluster's
 // endpoint, a registry's address and a path on this Mac have no place in the
-// app; a setup's console steps come with the console route.
+// app; a setup's console steps come with the console route. The address in a
+// result is the load balancer's, which the instance is reached at.
 
 // MARK: - farcast install --check
 
@@ -224,13 +225,25 @@ struct WireInstallVerified: Decodable {
 // MARK: - farcast install, and --abandon
 
 /// `installResult`. Its `cost_limit` is not decoded: it is dollars there,
-/// and the listing's is the record's own.
+/// and the listing's is the record's own. `parts`, `address` and `missing`
+/// are absent from a farcast before the one plan of a whole FarCast, and
+/// `address` also where there is no load balancer.
 struct WireInstallResult: Decodable {
+    /// `name` is taken word for word, as `missing`'s are; `state` is mapped
+    /// by `CLIDocuments.partState`.
+    struct Part: Decodable {
+        let name: String
+        let state: String
+    }
+
     let farcast: WireStamp
     let name: String
     let region: String
     let status: String
     let pricing: WirePricing?
+    let parts: [Part]?
+    let address: String?
+    let missing: [String]?
 }
 
 /// `installAbandonResult`.

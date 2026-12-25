@@ -82,11 +82,13 @@ enum InstallReplies {
     static let whole = Set(SystemRole.allCases)
 
     static func instance(
-        _ name: String, _ status: Instance.Status, _ components: Set<SystemRole> = [], reader: ReaderState = .notGranted
+        _ name: String, _ status: Instance.Status, _ components: Set<SystemRole> = [], missing: [String]? = nil,
+        reader: ReaderState = .notGranted
     ) -> InstanceListing {
         InstanceListing(
             name: name, status: status, recordedLimitCents: 20_000,
-            components: Dictionary(uniqueKeysWithValues: SystemRole.allCases.map { ($0, components.contains($0)) }), reader: reader
+            components: Dictionary(uniqueKeysWithValues: SystemRole.allCases.map { ($0, components.contains($0)) }), missing: missing,
+            reader: reader
         )
     }
 
@@ -333,6 +335,56 @@ struct InstallFlowTests {
         #expect(atlas.components[.boundary] == true && atlas.components[.monitor] == nil)
         #expect(InstallPart.up(atlas) == Self.everyPart)
         #expect(InstallResume(atlas) == .done)
+        // Of beacon's kernel the record says that it was deployed, before
+        // its apply failed.
+        let beacon = try #require(listed.first { $0.name == "beacon" })
+        #expect(beacon.components[.kernel] == true && beacon.reader == .granted)
+        #expect(InstallPart.up(beacon) == Self.everyPart.subtracting([.technocore]))
+        #expect(InstallResume(beacon) == .finishParts)
+    }
+
+    @Test("each part has farcast's word for it, FatLine's for Shrike too, and farcast lists every one of an instance that has nothing yet")
+    func partWords() throws {
+        #expect(InstallPart.allCases.map(\.word) == ["cluster", "carrier", "fatline", "fatline", "technocore", "keyholder"])
+        let listed = try CLIDocuments.instances(try Vectors.data("instances/unreadable.json")).instances
+        let lab = try #require(listed.first { $0.name == "lab" })
+        #expect(try Set(#require(lab.missing)) == Set(InstallPart.allCases.map(\.word) + ["reader"]))
+        #expect(InstallPart.up(lab).isEmpty && InstallResume(lab) == .finishCreate)
+        // Nothing is up before the cluster is there, whatever is listed.
+        #expect(InstallPart.up(R.instance("birch", .provisioning, missing: ["cluster"])).isEmpty)
+    }
+
+    struct Missing: CustomTestStringConvertible, Sendable {
+        var words: [String]
+        var up: Set<InstallPart>
+        var resume: InstallResume
+        var testDescription: String { words.isEmpty ? "none" : words.joined(separator: ", ") }
+    }
+
+    @Test("what farcast lists as missing decides what is up and what is left, whatever the record says was deployed", arguments: [
+        Missing(words: [], up: everyPart, resume: .done),
+        Missing(words: ["technocore"], up: [.cluster, .address, .fatline, .shrike, .datasphere], resume: .finishParts),
+        Missing(words: ["keyholder"], up: [.cluster, .address, .fatline, .shrike, .technocore], resume: .finishParts),
+        Missing(words: ["carrier", "reader", "technocore", "keyholder"], up: [.cluster, .fatline, .shrike], resume: .finishParts),
+        Missing(words: ["carrier", "fatline", "reader", "technocore", "keyholder"], up: [.cluster], resume: .finishParts),
+        // The reader has no tile, and is left to be done all the same. So is
+        // a part of a newer farcast.
+        Missing(words: ["reader"], up: everyPart, resume: .finishParts),
+        Missing(words: ["concourse"], up: everyPart, resume: .finishParts),
+    ])
+    func partsMissing(_ missing: Missing) {
+        for components in [R.whole, []] {
+            for reader in [ReaderState.granted, .notGranted] {
+                for status in [Instance.Status.running, .unreachable] {
+                    let instance = R.instance("birch", status, components, missing: missing.words, reader: reader)
+                    #expect(InstallPart.up(instance) == missing.up && InstallResume(instance) == missing.resume, "\(components) \(reader) \(status)")
+                }
+            }
+        }
+        var flow = InstallFlow.listing([R.instance("birch", .running, R.whole, missing: missing.words, reader: .granted)])
+        let run = flow.handle(.goOn("birch"))
+        #expect(run == (missing.resume == .done ? nil : .plan(.install, name: "birch")))
+        #expect(flow.up == missing.up && flow.clusterMayExist == (missing.resume != .done))
     }
 
     @Test("an instance gone on with starts with the parts its listing shows, and keeps them while the rest comes up", arguments: [

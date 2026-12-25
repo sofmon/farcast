@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,8 +27,8 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
+	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
-	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 // install --plan and --confirm (the install wizard's W4,
@@ -56,6 +57,8 @@ type planRig struct {
 	// and the tokens had come to when a test last looked away (lookAway):
 	// writerIdle counts what came after.
 	before struct{ calls, requests, tokens int }
+	// disk gives the provider prov its buckets (behind).
+	disk func(t *testing.T)
 }
 
 // newPlanRig is a planRig whose install is verified, on the certificate
@@ -67,8 +70,17 @@ func newPlanRig(t *testing.T) *planRig {
 	return r
 }
 
-// emptyPlanRig is a planRig with no pending install.
+// emptyPlanRig is a planRig with no pending install. Behind it is what the
+// parts of a whole FarCast need.
 func emptyPlanRig(t *testing.T) *planRig {
+	t.Helper()
+	r := barePlanRig(t)
+	r.behind(t)
+	return r
+}
+
+// barePlanRig is an emptyPlanRig with nothing behind it but its provider.
+func barePlanRig(t *testing.T) *planRig {
 	t.Helper()
 	setInteractive(t, false)
 	// The router warns on stderr of an entry that has waited a week, under
@@ -96,7 +108,8 @@ func (r *planRig) run(t *testing.T, args ...string) (stdout, stderr string, code
 
 // plan is the install's --plan: its bound and its digest. It fails t unless
 // the plan went to stdout alone, wrote no file, not even one again as it was,
-// opened nothing of the writer's and named none of the install's values.
+// opened nothing of the writer's and named none of the install's values but
+// the reader's account, which it grants to.
 func (r *planRig) plan(t *testing.T) (plan.Bound, string) {
 	t.Helper()
 	before, written := treeOf(t, r.dir.Path()), treeOfNames(t, r.dir)
@@ -112,7 +125,7 @@ func (r *planRig) plan(t *testing.T) (plan.Bound, string) {
 		t.Error("--plan wrote to the store")
 	}
 	r.writerIdle(t, "--plan")
-	quotesNoneOf(t, "the plan", stdout, m3b14cValues(r.e))
+	quotesNoneOf(t, "the plan", stdout, unplanned(r.e))
 	doc := printedDocument(t, []byte(stdout))
 	return decodedBound(t, doc), doc.Digest
 }
@@ -230,9 +243,9 @@ func (r *planRig) setupSHA(t *testing.T) string {
 	return doc.SHA256
 }
 
-// wantInstallFacts is the plan's facts for r's install, but for the notices
-// of what was found: a test's own list, in the order the design gives.
-func (r *planRig) wantInstallFacts(t *testing.T, sha, action string) []plan.Fact {
+// wantClusterFacts is what the plan says of r's setup and its cluster: a
+// test's own list, in the order the design gives.
+func (r *planRig) wantClusterFacts(t *testing.T, sha, action string) []plan.Fact {
 	t.Helper()
 	line := m3b14cLine(t, r.e.p, testProjectNumber)
 	mac, err := config.PlanLineHMAC(r.e.p.PlanKey, line)
@@ -240,15 +253,11 @@ func (r *planRig) wantInstallFacts(t *testing.T, sha, action string) []plan.Fact
 		stepFailed(t, "config.PlanLineHMAC", err)
 	}
 	return []plan.Fact{
-		plan.CostFact{Type: "cost", Currency: "USD", Period: "monthly", LimitCents: 5000,
-			Standing: []plan.StandingCost{{What: "the cluster itself, with nothing of the instance on it yet (modelled, not measured)", Replicas: 1, MonthCents: cents(emptyClusterMonthlyUSD)}},
-			OneOff:   []plan.OneOffCost{}, FloorMonthCents: cents(floorFull(nil).Total), BelowFloor: true, Pricing: plan.Pricing{Region: pricing.Region, AsOf: pricing.AsOf}},
 		plan.SetupFact{Type: "setup", SHA256: sha, LineHMAC: mac, ProjectOrigin: "given"},
 		plan.CloudFact{Type: "cloud", Service: "container", Action: action, Target: "farcast-atlas"},
 		plan.CloudFact{Type: "cloud", Service: "artifactregistry", Action: "create_repository", Target: "us-central1/atlas"},
 		plan.CloudFact{Type: "cloud", Service: "artifactregistry", Action: "set_pull_grant", Target: "us-central1/atlas"},
 		plan.RegionFact{Type: "region", Region: "us-central1"},
-		plan.IdentityRouteFact{Type: "identity_route", Writer: "certificate"},
 	}
 }
 
@@ -261,11 +270,13 @@ var installPlanVectorFiles = []string{"install", "install_new_project", "install
 // The plan of a first install, in a project the operator named and in one
 // its setup makes; of a hand-off that stopped; of an install whose
 // cluster runs already; and of an instance whose create did not finish, one
-// whose cluster is still being made and one with none. Each is what --plan prints for an install of a fake
-// provider with gke's regions, but for what this machine's own keys and that
-// provider change: the provider's name, and the digest of the setup's block,
-// which is the setup vectors' own (testdata/install). None names the
-// project's number or the instance's IDs.
+// whose cluster is still being made and one with none. Each is of the whole
+// FarCast, as --plan prints it for an install of a fake provider with gke's
+// regions by the vectors' farcast (vectorWhole), but for what this machine's
+// own keys and that provider change: the provider's name, and the digest of
+// the setup's block, which is the setup vectors' own (testdata/install).
+// None names the project's number, or of the instance's IDs any but the
+// reader's account, which it grants to.
 func TestInstallPlanVectors(t *testing.T) {
 	usePlanVectorStamp(t)
 	regions, ok := planck.RegionsOf("gke")
@@ -274,9 +285,15 @@ func TestInstallPlanVectors(t *testing.T) {
 	}
 	for _, name := range installPlanVectorFiles {
 		t.Run(name, func(t *testing.T) {
-			r := emptyPlanRig(t)
+			r := barePlanRig(t)
 			r.dir = vectorConfigDir(t)
 			planck.RegisterRegions(r.prov, regions)
+			t.Cleanup(storage.AddProviderForTest(r.prov, "gcs"))
+			setFor(t, &routerRegistry, func() *Registry {
+				reg := defaultRegistry()
+				vectorWhole(reg.byName["install"].(*installCommand).wholeCommands())
+				return reg
+			})
 			p := vectorPending(config.PendingVerified)
 			p.PlanKey = testPlanKey(t)
 			if name == "install_new_project" {
@@ -307,8 +324,8 @@ func TestInstallPlanVectors(t *testing.T) {
 			b := decodedBound(t, doc)
 			print := func(b plan.Bound) []byte {
 				env, out, _ := installEnvAt(r.dir, output.ModeJSON, nil)
-				if err := printPlan(env, b, vectorNow); err != nil {
-					stepFailed(t, "printPlan", err)
+				if err := printWholePlan(env, b, vectorNow); err != nil {
+					stepFailed(t, "printWholePlan", err)
 				}
 				return out.Bytes()
 			}
@@ -323,7 +340,7 @@ func TestInstallPlanVectors(t *testing.T) {
 				}
 			}
 			got := print(b)
-			quotesNoneOf(t, "the plan", string(got), append(m3b14cValues(r.e), vecCertNumber, r.dir.Path(), r.prov))
+			quotesNoneOf(t, "the plan", string(got), append(unplanned(r.e), vecCertNumber, r.dir.Path(), r.prov))
 			checkVector(t, "plan", name, got)
 		})
 	}
@@ -352,53 +369,118 @@ func (r *planRig) enrolled(t *testing.T, p *config.Pending, number string, at ti
 	}
 }
 
-// The plan of a verified install is its facts and no more, in the design's
-// order: the cost, the setup it was verified with, what is made in the
-// cloud, the region, the writer's route, and what --confirm says on stderr,
-// the bill's line last. Its target is the entry's, with its creation time,
-// and no endpoint. --confirm with its digest then installs, as --yes would:
-// the cluster as the plan's read asked for it, made as the writer, whose
-// keys open once and by --confirm's own consent; the record whole and the
-// entry gone. The provider is asked for the cluster once a plan, as the
-// reader, and nothing else before the comparison.
+// The plan of a verified install, printed as the reader and naming no
+// endpoint, is what --confirm with its digest does, fact by fact: the cost
+// first, then the setup and the cluster; the cluster as the plan's read asked
+// for it; each image pushed and no other; each object written, in the plan's
+// order and with the plan's bytes, but for what no plan can know; the grants,
+// to the one it names and with its roles; and its notices said on stderr. The
+// writer's keys open by --confirm's own consent and no other.
 func TestInstallPlanIsWhatConfirmDoes(t *testing.T) {
 	usePlanVectorStamp(t)
-	r := newPlanRig(t)
+	r := newRunRig(t)
 	_, setup := m3b14cWantSetup(t, r.dir, "atlas")
-	b, digest := r.plan(t)
+	b, digest := r.plan(t, theRest...)
 
-	want := plan.Bound{Protocol: plan.Protocol, FarCast: plan.Stamp(vectorStamp), Command: "install", Instance: "atlas",
+	frame := b
+	frame.Facts = nil
+	sameBound(t, frame, plan.Bound{Protocol: plan.Protocol, FarCast: plan.Stamp(vectorStamp), Command: "install", Instance: "atlas",
 		Options: []plan.Option{{Flag: "abandon", Value: "false"}}, ClusterIdentity: "none",
-		Target: plan.Target{Provider: r.prov, Project: m3b14cProject, Region: "us-central1", Cluster: "farcast-atlas", CreatedAt: plan.Time(r.e.p.CreatedAt)},
-		Facts: append(r.wantInstallFacts(t, setup.SHA256, "create_cluster"),
-			noticeFact("The cluster's nodes run as this instance's own node account, and the cluster is asked to send the provider its system logs only."),
-			noticeFact("Billing starts when the cluster is created and runs until 'farcast release atlas' deletes it."))}
-	sameBound(t, b, want)
+		Target: plan.Target{Provider: r.prov, Project: m3b14cProject, Region: "us-central1", Cluster: "farcast-atlas", CreatedAt: plan.Time(r.e.p.CreatedAt)}})
+	if want := r.wantClusterFacts(t, setup.SHA256, "create_cluster"); b.Facts[0].FactType() != plan.TypeCost || !reflect.DeepEqual(b.Facts[1:1+len(want)], want) {
+		t.Error("the plan does not begin with the cost, the setup and the cluster")
+	}
 
-	stdout, stderr, code := r.run(t, "--confirm", digest)
-	if code != 0 {
-		t.Fatalf("--confirm exited %d:\n%s", code, printable(stdout+stderr))
-	}
+	stdout, stderr, code := r.farcast(t, append(slices.Clone(theRest), "--confirm", digest)...)
+	wholeResult(t, stdout, stderr, code)
+	wholeFarCast(t, r)
 	r.installed(t)
-	if want := []string{"ReadCluster " + r.e.readerEmail, "ReadCluster " + r.e.readerEmail, "CreateCluster " + r.e.writerEmail}; !slices.Equal(r.calls(), want) {
-		t.Errorf("the provider was asked %d things; want a read as the reader for each plan, then the create as the writer", len(r.calls()))
-	}
-	if got := r.fp.clusterReads[1]; !reflect.DeepEqual(got, *r.fp.created) || got.NodeServiceAccount != r.e.nodeEmail {
+	if reads := r.fp.clusterReads; len(reads) != 2 || !reflect.DeepEqual(reads[1], *r.fp.created) || r.fp.created.NodeServiceAccount != r.e.nodeEmail {
 		t.Error("the plan read another cluster than --confirm created")
 	}
+	h := r.holdings()
+	meta, err := r.dir.LoadInstanceMetadata("atlas")
+	if err != nil {
+		t.Fatal("the record could not be loaded")
+	}
+
+	// The images.
+	planned := map[string]bool{}
+	for _, f := range factsOf[plan.ImageFact](b) {
+		ref := strings.Replace(f.Target, "us-central1/atlas", meta.Registry.Prefix, 1)
+		if planned[ref] = true; h.images[ref] != ref {
+			t.Errorf("the plan pushes %s, which is not in the registry", f.Component)
+		}
+	}
+	for _, pushed := range h.images {
+		if !planned[pushed] {
+			t.Error("the run pushed an image that the plan does not name")
+		}
+	}
+
+	// The objects. What two parts apply alike, the namespace and the reader's
+	// binding there, the plan states once. Four hold the certificates the run
+	// made, or their hash.
+	var sent []kubetest.Request
+	for _, q := range r.server.Requests() {
+		same := func(s kubetest.Request) bool { return s.Path == q.Path && bytes.Equal(s.Body, q.Body) }
+		if q.As == fedWriterLabel && q.Method != http.MethodGet && !strings.Contains(q.Path, "/authorization.k8s.io/") && !slices.ContainsFunc(sent, same) {
+			sent = append(sent, q)
+		}
+	}
+	writes := factsOf[plan.WriteFact](b)
+	if len(sent) != len(writes) {
+		t.Fatalf("the plan writes %d objects and the run wrote %d", len(writes), len(sent))
+	}
+	late := map[string]bool{"Secret fatline-mtls": true, "Deployment fatline": true, "Secret datasphered-mtls": true, "StatefulSet datasphered": true}
+	for i, w := range writes {
+		path, method := factPath(t, w), http.MethodPatch
+		if w.Method == plan.WriteCreate {
+			path, method = path[:strings.LastIndex(path, "/")], http.MethodPost
+		}
+		if sent[i].Path != path || sent[i].Method != method {
+			t.Errorf("write %d is %s %s; the plan says %s %s", i, sent[i].Method, sent[i].Path, method, path)
+			continue
+		}
+		if !late[w.Kind+" "+w.Name] {
+			sameSHA256(t, w.Kind+" "+w.Name, bytes.ReplaceAll(sent[i].Body, []byte(meta.Registry.Prefix), []byte("us-central1/atlas")), &w)
+		}
+	}
+
+	// The grants, and everything at Google.
+	policy := h.buckets[meta.Storage.Bucket]
+	for _, g := range factsOf[plan.ReaderGrantFact](b) {
+		held := g.Resource == plan.ReaderGrantRepository && slices.Contains(h.registries[registryRefFor(meta)].readers, g.Member) ||
+			g.Resource == plan.ReaderGrantBucket && policyHolds(policy, g.Roles, g.Member)
+		if g.Member != readerMember(r.e.readerEmail) || !held {
+			t.Errorf("the reader does not hold the plan's grant on the %s", g.Resource)
+		}
+	}
+	grants, mints := factsOf[plan.GrantFact](b), map[string]bool{}
+	if len(grants) != 1 || !slices.Equal(grants[0].Roles, bucketRoles) { // whom the policy names is wholeFarCast's to hold
+		t.Errorf("the plan's grants are %+v; want the keyholder's of the bucket", grants)
+	}
+	for role := range policy {
+		if !slices.Contains(bucketRoles, role) && !slices.Contains(readerBucketRoles, role) {
+			t.Errorf("the bucket's policy has %s, which the plan grants nobody", role)
+		}
+	}
+	for _, m := range factsOf[plan.MintFact](b) {
+		mints[m.What] = true
+	}
+	if len(mints) != 5 || len(h.cas) != 1 || len(h.keys) != 1 {
+		t.Errorf("the plan mints %d things; this machine holds %d CAs and %d keys", len(mints), len(h.cas), len(h.keys))
+	}
+
 	for _, text := range noticesOf(b) {
-		if strings.Count(stderr, text+"\n") != 1 {
-			t.Errorf("--confirm did not say %q once on stderr", text)
+		if !strings.Contains(stderr, text+"\n") {
+			t.Errorf("--confirm did not say %q on stderr", text)
 		}
 	}
 	if !strings.Contains(stderr, floorWarning) {
 		t.Error("--confirm lost the warning of a limit below the floor")
 	}
 	quotesNoneOf(t, "--confirm", stdout+stderr, m3b14cValues(r.e))
-	var result struct{ Kind, Status string }
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Kind != installResultKind || result.Status != config.InstanceRunning {
-		t.Error("--confirm did not print the install's result")
-	}
 }
 
 // installed fails t unless atlas is installed: its cluster created, its
@@ -472,7 +554,7 @@ func TestInstallPlansOwnLineConfirmsIt(t *testing.T) {
 	if want := "endpoint - (created " + plan.Time(r.e.p.CreatedAt) + ")"; !strings.Contains(stdout, want) {
 		t.Errorf("the human plan does not say %q:\n%s", want, printable(stdout))
 	}
-	quotesNoneOf(t, "the human plan", stdout, m3b14cValues(r.e))
+	quotesNoneOf(t, "the human plan", stdout, unplanned(r.e))
 	words := shellWords(t, confirmLineOf(stdout))
 	if _, stderr, code := runLine(words); code != 0 {
 		t.Fatalf("the plan's line exited %d:\n%s", code, printable(stderr))
@@ -483,7 +565,7 @@ func TestInstallPlansOwnLineConfirmsIt(t *testing.T) {
 // What the tests over everyPlanShape hold every other plan to, these are
 // held to here, each as --plan prints it: the bound's own bytes and their
 // digest, the same twice, in either mode, and at a terminal, where nothing is
-// asked; the row's options and no reading of a cluster; every value it binds
+// asked; the row's options, and who it read a cluster as; every value it binds
 // shown in its rendering, which ends with the line that confirms it; nothing
 // on stderr, no file written and nothing opened of the writer's.
 func TestClusterlessPlansKeepEveryPlansRules(t *testing.T) {
@@ -511,7 +593,7 @@ func TestClusterlessPlansKeepEveryPlansRules(t *testing.T) {
 					t.Error("the same install planned again, or at a terminal, is another plan")
 				}
 			}
-			if !slices.Equal(b.Options, p.options) || b.Command != p.name || b.Instance != "atlas" || b.ClusterIdentity != "none" || len(b.Blocked) != 0 {
+			if !slices.Equal(b.Options, p.options) || b.Command != p.name || b.Instance != "atlas" || b.ClusterIdentity != p.reads || len(b.Blocked) != 0 {
 				t.Errorf("the plan is of %s on %s with the options %v, cluster identity %s, %d blocks", b.Command, b.Instance, b.Options, b.ClusterIdentity, len(b.Blocked))
 			}
 			text := print(true)
@@ -523,6 +605,9 @@ func TestClusterlessPlansKeepEveryPlansRules(t *testing.T) {
 			}
 			for i, f := range b.Facts {
 				for _, want := range renderedValues(reflect.ValueOf(shownFact(f)), "") {
+					if _, _, ok := placeholderServiceAccount(want); ok {
+						want = principalText(want) // an account the run creates, in words
+					}
 					if !strings.Contains(text, want) {
 						t.Errorf("fact %d (%s) binds a value its rendering does not show: %s", i, f.FactType(), printable(want))
 					}
@@ -545,7 +630,7 @@ func TestInstallPlanBindsOrRefusesEveryFlag(t *testing.T) {
 		t.Run(p.String(), func(t *testing.T) {
 			r := p.rig(t)
 			fs := commandFlags(p.cmd())
-			refused := 0
+			refused, asked := 0, len(r.fed.Requests())
 			for _, name := range behaviourFlags(p.cmd()) {
 				if name == "name" || slices.ContainsFunc(p.options, func(o plan.Option) bool { return o.Flag == name }) {
 					continue
@@ -570,7 +655,7 @@ func TestInstallPlanBindsOrRefusesEveryFlag(t *testing.T) {
 			if refused < 10 {
 				t.Errorf("%d flags were refused; install has more that change what it does", refused)
 			}
-			if n := len(r.fed.Requests()); n != 0 {
+			if n := len(r.fed.Requests()) - asked; n != 0 {
 				t.Errorf("%d requests were sent", n)
 			}
 		})
@@ -937,7 +1022,8 @@ func TestInstallPlanUnread(t *testing.T) {
 }
 
 // The names a plan is refused for are the ones every run of install that
-// goes on with one refuses, in their words and before anything is sent.
+// goes on with one refuses, in their words and before anything is sent. An
+// instance that lacks a part is TestInstallOnEveryRecord's: a plan takes it.
 func TestInstallPlanRefusesTheNamesAResumeRefuses(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -949,9 +1035,15 @@ func TestInstallPlanRefusesTheNamesAResumeRefuses(t *testing.T) {
 			meta.Name = "atlas"
 			writeRecord(t, r.dir, meta)
 		}},
-		{"an instance that does not answer", func(t *testing.T, r *planRig) {
+		{"a whole instance that does not answer", func(t *testing.T, r *planRig) {
 			r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
-			r.unfinished(t, config.InstanceUnreachable)
+			r.unfinished(t, config.InstanceProvisioning)
+			r.saveRecord(t, func(m *config.InstanceMetadata) {
+				for _, step := range wholeProgress {
+					step(m)
+				}
+				m.Status = config.InstanceUnreachable
+			})
 		}},
 		{"an instance being released", func(t *testing.T, r *planRig) {
 			r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
@@ -1193,7 +1285,7 @@ func TestInstallConfirmLeavesACreatesOtherEnds(t *testing.T) {
 		cmd := &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}
 		if confirm {
 			_, digest := r.plan(t)
-			cmd = withFlags(t, &installCommand{}, "--name", "atlas", "--confirm", digest)
+			cmd = withFlags(t, installOf(t), "--name", "atlas", "--confirm", digest)
 		}
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
@@ -1331,7 +1423,11 @@ func TestInstallPlanTellsOfTheRegionAndTheCluster(t *testing.T) {
 				t.Errorf("the plan's region is %+v", got)
 			}
 			notices := noticesOf(b)
-			between := notices[1 : len(notices)-1]
+			whole := slices.IndexFunc(notices, func(n string) bool { return strings.HasPrefix(n, `Instance "atlas"'s record names no image registry`) })
+			if whole < 1 {
+				t.Fatal("the plan has no notice of the registry after its first")
+			}
+			between := notices[1:whole]
 			for _, words := range row.says {
 				if !strings.Contains(strings.Join(between, "\n"), words) {
 					t.Errorf("no notice says %q", words)
@@ -1357,8 +1453,12 @@ func TestInstallPlanTellsOfTheRegionAndTheCluster(t *testing.T) {
 				t.Fatalf("--confirm exited %d:\n%s", code, printable(stderr))
 			}
 			for _, text := range notices {
-				if strings.Count(stderr, text) != 1 {
-					t.Errorf("--confirm did not say a notice once: %s", printable(text))
+				want := 1
+				if text == msgWholeKeyLoss {
+					want = 2 // where the keyring is made, too
+				}
+				if strings.Count(stderr, text) != want {
+					t.Errorf("--confirm did not say a notice %d times: %s", want, printable(text))
 				}
 			}
 		})

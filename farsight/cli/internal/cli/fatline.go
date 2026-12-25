@@ -33,8 +33,9 @@ import (
 
 // fatlineRolloutTimeout bounds the wait for FatLine's Pods to become ready.
 // Both the first deploy and a redeploy use it, so an operator never has to
-// learn two different patience budgets for the same workload.
-const fatlineRolloutTimeout = 3 * time.Minute
+// learn two different patience budgets for the same workload. A variable, so
+// a test of Pods that never become ready need not wait it out.
+var fatlineRolloutTimeout = 3 * time.Minute
 
 // clusterApplier is the slice of the cluster client the deploying commands need
 // (injectable). WaitExternalIP belongs to the first deploy only — a redeploy
@@ -913,9 +914,11 @@ func (d *fatlineDeployer) ensurePlanned(ctx context.Context, env *Env, name stri
 // an unread registry kept as recorded, and the writer, after consent, found
 // gone (ADR 0024 M3b.11, E4): its kind (operator-built or development), the
 // image, the instance, rule 4's own remedy for its origin, and then the
-// instance again, in msgKeptBuildGoneElse's words.
+// instance again, in msgKeptBuildGoneElse's words. msgKeptBuildGoneHead is
+// it without the remedy.
 const (
-	msgKeptBuildGone     = "the %s build %s this plan kept is no longer in instance %q's registry; the registry was ensured, and nothing was pushed or deployed; %s"
+	msgKeptBuildGoneHead = "the %s build %s this plan kept is no longer in instance %q's registry; the registry was ensured, and nothing was pushed or deployed"
+	msgKeptBuildGone     = msgKeptBuildGoneHead + "; %s"
 	msgKeptBuildGoneElse = ", or run 'farcast reader grant %s' so plans read the registry, or plan with --yes, which reads it as the writer"
 )
 
@@ -949,7 +952,10 @@ func (d *fatlineDeployer) verifyUnread(ctx context.Context, env *Env, name strin
 			_, err := b.Resolve(ctx, dec.target, user, pass)
 			switch {
 			case errors.Is(err, image.ErrNotFound):
-				return changedAfterPlan(m, fmt.Sprintf(msgKeptBuildGone, keptKind(dec.prov), dec.target, name, d.keptRemedy(name, dec)))
+				return &remedied{
+					cause: changedAfterPlan(m, fmt.Sprintf(msgKeptBuildGoneHead, keptKind(dec.prov), dec.target, name)),
+					whole: changedAfterPlan(m, fmt.Sprintf(msgKeptBuildGone, keptKind(dec.prov), dec.target, name, d.keptRemedy(name, dec))),
+				}
 			case err != nil:
 				return fmt.Errorf("look up %s: %w; the registry was ensured, and nothing was pushed or deployed", dec.target, err)
 			}

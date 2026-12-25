@@ -95,13 +95,16 @@ extension CLIDocuments {
         return CLIStamp(wire.farcast)
     }
 
-    /// `farcast install -o json`, once the instance is recorded. Refuses one
-    /// about any other.
+    /// `farcast install -o json`, once the run is over. Refuses one about any
+    /// other instance. It comes after everything was done, so a part or a
+    /// state this build does not know is passed on and fails nothing.
     public static func result(_ stdout: Data, of name: String) throws(ReadFailure) -> CLIStamped<ResultDocument> {
         let wire = try installDocument(WireInstallResult.self, stdout, "install", kind: "install_result")
         try hold(wire.name, to: name)
         return CLIStamped(stamp: CLIStamp(wire.farcast), document: ResultDocument(
-            name: wire.name, region: wire.region, status: status(wire.status), pricing: wire.pricing.map(pricing)
+            name: wire.name, region: wire.region, status: status(wire.status), pricing: wire.pricing.map(pricing),
+            parts: (wire.parts ?? []).map { ResultDocument.Part(name: $0.name, state: partState($0.state)) },
+            address: wire.address, missing: wire.missing
         ))
     }
 
@@ -339,6 +342,18 @@ extension CLIDocuments {
         case "given": .given
         case "setup": .setup
         default: nil
+        }
+    }
+
+    /// How a part stood when the run ended. A word this build does not know
+    /// is unknown, never up.
+    static func partState(_ wire: String) -> ResultDocument.Part.State {
+        switch wire {
+        case "up": .up
+        case "starting": .starting
+        case "sealed": .sealed
+        case "missing": .missing
+        default: .unknown
         }
     }
 

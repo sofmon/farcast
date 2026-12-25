@@ -388,7 +388,7 @@ func configPathCases() []pathCase {
 			must(t, os.Mkdir(fl, 0o700))
 			chmodFor(t, fl, 0o500)
 			return d.SaveInstanceMTLS("prod", MTLSMaterial{})
-		}, rel: "instances/prod/fatline/ca.crt", is: []error{fs.ErrPermission}},
+		}, rel: "instances/prod/fatline/ca.key", is: []error{fs.ErrPermission}},
 		{name: "LoadInstanceCACert, no CA certificate", run: func(t *testing.T, d Dir) error {
 			inst(t, d)
 			_, err := d.LoadInstanceCACert("prod")

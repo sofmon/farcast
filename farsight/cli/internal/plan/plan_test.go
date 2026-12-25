@@ -404,14 +404,14 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
 	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 and W7 facts (its design,
-	// §5.6, §5.7 and §5.11), ADR 0026's public addresses of an application and its facts about a bill's two
-	// parts, a correction and a changed limit, and §9.3's Bound and Document. A30-12's migrate fact went at ADR
-	// 0023 M2.9a.
+	// §5.6, §5.7 and §5.11) and W5b's two fields of the cost fact, ADR 0026's public addresses of an application and
+	// its facts about a bill's two parts, a correction and a changed limit, and §9.3's Bound and Document. A30-12's
+	// migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
 		TypeCost: "type currency period limit_cents " +
-			"standing standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
+			"standing standing[].name standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
 			"one_off one_off[].what one_off[].jobs one_off[].cpu_milli one_off[].mem_mib one_off[].deadline_s " +
-			"floor_month_cents below_floor pricing pricing.region pricing.as_of",
+			"standing_month_cents floor_month_cents below_floor pricing pricing.region pricing.as_of",
 		TypeImage: "type component action target go current current.image current.origin current.farcast current.go " +
 			"replaces_other_version source source.dir source.go_path source.go_version",
 		TypeWrite:          "type api kind namespace name method force resource_version sha256",

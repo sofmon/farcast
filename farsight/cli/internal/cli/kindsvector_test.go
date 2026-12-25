@@ -49,6 +49,9 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 	for _, name := range installPlanVectorFiles { // TestInstallPlanVectors, installplan_test.go
 		produced["plan/"+name+".json"] = true
 	}
+	for _, name := range wholePlanVectorFiles { // TestWholePlanVectors, installwholeplan_test.go
+		produced["plan/"+name+".json"] = true
+	}
 	for _, name := range abandonPlanVectorFiles { // TestInstallAbandonPlanVectors, installvectors_test.go
 		produced["plan/"+name+".json"] = true
 	}

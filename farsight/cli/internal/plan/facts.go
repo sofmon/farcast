@@ -62,6 +62,11 @@ type CostFact struct {
 	// Standing and OneOff come in the order the command presents them.
 	Standing []StandingCost `json:"standing"`
 	OneOff   []OneOffCost   `json:"one_off"`
+	// StandingMonthCents is what Standing comes to a month together: what
+	// this plan's own workloads cost, where FloorMonthCents is the
+	// instance's. It is rounded once, from the amounts before rounding, so
+	// it can be a cent or so beside the sum of the lines.
+	StandingMonthCents int64 `json:"standing_month_cents"`
 	// FloorMonthCents and BelowFloor come from the command's own floor.
 	// BelowFloor is consented to by confirming the plan; it is never a block.
 	FloorMonthCents int64   `json:"floor_month_cents"`
@@ -72,6 +77,11 @@ type CostFact struct {
 // StandingCost is one workload that keeps running, and bills, after the
 // command.
 type StandingCost struct {
+	// Name is the floor's word for the workload ("cluster", "carrier",
+	// "fatline", "keyholder", "technocore"), so a reader can match a line
+	// without reading What; "" for an application, which is no part of the
+	// floor.
+	Name       string `json:"name"`
 	What       string `json:"what"`
 	Replicas   int    `json:"replicas"`
 	CPUMilli   int64  `json:"cpu_milli"`

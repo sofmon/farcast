@@ -154,8 +154,11 @@ struct InstallFixturesTests {
                 try await walk.release()
                 return
             }
-            // One that runs already is not made again.
-            #expect(walk.flow.plan?.targets(of: "create_cluster").isEmpty == (course == .clusterUnreachable))
+            // One the create left is taken, and one that runs already is not
+            // asked for again.
+            let plan = try #require(walk.flow.plan)
+            #expect(plan.targets(of: "create_cluster").isEmpty)
+            #expect(plan.targets(of: "adopt_cluster") == (course == .createUnfinished ? [plan.cluster] : []))
             #expect(walk.flow.canConfirm)
             await walk.act(.confirm)
             #expect(walk.flow.warnings == (course == .createUnfinished ? [.clusterAdopted] : []))
@@ -245,18 +248,23 @@ struct InstallFixturesTests {
 
         #expect(plan.cluster == "farcast-\(setup.name)")
         #expect(plan.targets(of: "create_cluster") == [plan.cluster])
-        let registry = "\(setup.region)-docker.pkg.dev/\(setup.project)/\(plan.cluster)"
+        // Neither is there yet, so neither has its own name: farcast's
+        // stand-ins for them.
+        let registry = "\(setup.region)/\(setup.name)", bucket = "farcast-placeholder:bucket:\(setup.name)"
         #expect(plan.targets(of: "create_repository") == [registry])
         #expect(plan.targets(of: "set_pull_grant") == [registry])
         #expect(plan.images == ["fatline", "shrike", "technocore", "datasphered"])
-        #expect(plan.targets(of: "push_image") == plan.images.map { "\(registry)/system/\($0)" })
+        #expect(plan.targets(of: "push_image").map { String($0.prefix { $0 != "\u{40}" }) } == plan.images.map { "\(registry)/system/\($0)" })
+        #expect(plan.targets(of: "push_image").allSatisfy { $0.contains(/\x40sha256:[0-9a-f]{64}$/) })
 
-        #expect(!plan.reads.isEmpty)
         #expect(plan.targets(of: "set_reader_repository_grant") == [registry])
-        let bucket = plan.targets(of: "create_bucket")
-        #expect(bucket.count == 1)
-        #expect(plan.targets(of: "set_bucket_grant") == bucket)
-        #expect(plan.targets(of: "set_reader_bucket_grant") == bucket)
+        #expect(plan.targets(of: "create_bucket") == [bucket])
+        #expect(plan.targets(of: "set_bucket_grant") == ["gs://\(bucket)"])
+        #expect(plan.targets(of: "set_reader_bucket_grant") == ["gs://\(bucket)"])
+        #expect(plan.reads.filter { $0.hasPrefix("configmap/") } == [
+            "configmap/technocore-namespaces", "configmap/technocore-ledger", "configmap/technocore-profiles",
+            "configmap/fatline-egress-policy", "configmap/datasphered-pin", "configmap/farcast-routes", "configmap/farcast-certificates",
+        ])
         #expect(plan.mints == ["instance_ca", "fatline_leaf", "operator_leaf", "keyholder_leaf", "keyring"])
 
         let floor = InstallFixtures.floor
@@ -265,7 +273,66 @@ struct InstallFixturesTests {
         #expect(plan.standingCents == 7742)
         #expect(plan.cost?.floorCents == floor.totalCents)
         #expect(plan.cost?.limitCents == setup.costLimitCents)
+        #expect(plan.cost?.standing.map(\.name) == floor.lines.map(\.name))
         #expect(Set(plan.facts.map { String(describing: $0) }).count == plan.facts.count, "a fact is stated twice")
+    }
+
+    @Test("a fresh install's plan does what farcast's does, in farcast's order")
+    func farcastsOrder() {
+        // From cli/testdata/plan/install_whole_first.json, less the facts
+        // `PlanFact` has no case for. That vector, decoded, is to take this
+        // list's place once the app decodes the plan of a whole FarCast.
+        let farcasts = """
+            create_cluster create_repository set_pull_grant region
+            image:fatline image:shrike mint:instance_ca mint:fatline_leaf mint:operator_leaf push_image push_image
+            Namespace/farcast-system Secret/fatline-mtls Deployment/fatline PodDisruptionBudget/fatline Service/fatline-egress Service/fatline
+            reader ClusterRole/farcast-reader-namespaces ClusterRoleBinding/farcast-reader-namespaces ClusterRole/farcast-reader
+            Role/farcast-reader-serviceaccounts RoleBinding/farcast-reader-serviceaccounts RoleBinding/farcast-reader
+            set_reader_repository_grant
+            image:technocore push_image ServiceAccount/farcast-builder ServiceAccount/technocore ClusterRole/technocore RoleBinding/technocore
+            Role/technocore-ledger RoleBinding/technocore-ledger Deployment/technocore ConfigMap/technocore-namespaces
+            image:datasphered push_image create_bucket mint:keyholder_leaf mint:keyring ServiceAccount/datasphered set_bucket_grant
+            ConfigMap/datasphered-pin Secret/datasphered-mtls NetworkPolicy/datasphered StatefulSet/datasphered PodDisruptionBudget/datasphered
+            Service/datasphered Service/datasphered-status Service/datasphered-unseal
+            set_reader_bucket_grant identity_route
+            """.split { $0 == " " || $0 == "\n" }.map(String.init)
+        let plan = InstallFixtures.plan(.install, for: InstallFixtures.setup())
+        #expect(plan.steps == ["cost", "setup"] + farcasts)
+        // What it says beside them comes last, and the bill last of all.
+        #expect(plan.facts.count == plan.steps.count + plan.notices.count)
+        #expect(Array(plan.facts.suffix(plan.notices.count)) == plan.notices.map(PlanFact.notice))
+        #expect(plan.notices.last?.hasPrefix("Billing starts when the cluster is created") == true)
+    }
+
+    @Test("what a plan cannot know yet it says so of, each for as long as it is so")
+    func notKnownYet() throws {
+        let setup = InstallFixtures.setup()
+        func late(_ extent: InstallFixtures.Extent) -> String? {
+            InstallFixtures.plan(.install, for: setup, extent: extent).notices.first { $0.hasPrefix("Not known yet: ") }
+        }
+        let fresh = try #require(late(.init())), connected = try #require(late(.init(cluster: .running, hasRegistry: true, isConnected: true)))
+        let isKnown = [
+            "the cluster's endpoint": true, "the load balancer's address": true, "the bucket's name": false,
+            "the ID of the keyholder's ServiceAccount": false,
+        ]
+        for (what, isKnown) in isKnown { #expect(fresh.contains(what) && connected.contains(what) != isKnown, "\(what)") }
+        #expect(late(.init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasStorage: true)) == nil)
+    }
+
+    @Test("a plan that is blocked holds why, and nothing else, as farcast's does")
+    func blockedPlan() async {
+        let block = InstallFailure(kind: .installState, message: "Not yet.")
+        for command in PlanCommand.allCases {
+            let plan = InstallFixtures.plan(command, for: InstallFixtures.setup(), blocks: [block])
+            #expect(plan.facts.isEmpty && plan.blocks == [block] && !plan.isConfirmable, "\(command)")
+        }
+        // A cluster that failed is one, wherever it is met.
+        let runner = InstallFixtureRunner(course: .unfinishedInstalls, pace: 0)
+        guard case .plan(let failed) = await runner.run(.plan(.install, name: "broken-wheel"), progress: { _ in }) else {
+            Issue.record("no plan")
+            return
+        }
+        #expect(failed.facts.isEmpty && failed.blocks.map(\.kind) == [.clusterFailed])
     }
 
     @Test("a plan for an instance gone on with leaves out what is up already, its cost too", arguments: [
@@ -274,11 +341,11 @@ struct InstallFixturesTests {
         (.init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true), [.cluster, .address, .fatline, .shrike]),
         (.init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasKernel: true), [.cluster, .address, .fatline, .shrike, .technocore]),
         (.init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasStorage: true), [.cluster, .address, .fatline, .shrike, .datasphere]),
-        (.init(cluster: .running, hasRegistry: true, isConnected: true, hasKernel: true, hasStorage: true), InstallPart.allCases),
     ])
     func leftOut(extent: InstallFixtures.Extent, up: [InstallPart]) {
         let setup = InstallFixtures.setup()
-        let fresh = InstallFixtures.plan(.install, for: setup)
+        // A registry that is there is called by its own name.
+        let fresh = InstallFixtures.plan(.install, for: setup, extent: .init(hasRegistry: true))
         let plan = InstallFixtures.plan(.install, for: setup, extent: extent)
         let lacking = InstallPart.allCases.filter { !up.contains($0) }
 
@@ -289,14 +356,20 @@ struct InstallFixturesTests {
         let images: [InstallPart: String] = [.fatline: "fatline", .shrike: "shrike", .technocore: "technocore", .datasphere: "datasphered"]
         #expect(plan.images == lacking.compactMap { images[$0] })
         #expect(plan.targets(of: "push_image").count == plan.images.count)
-        #expect(plan.targets(of: "create_cluster").isEmpty)
-        #expect(plan.targets(of: "create_repository").isEmpty)
+        #expect(plan.targets(of: "create_cluster").isEmpty && plan.targets(of: "adopt_cluster").isEmpty)
+        // Each part makes sure of the registry it sends an image to.
+        let registry = "\(setup.region)-docker.pkg.dev/\(setup.project)/\(plan.cluster)"
+        #expect(plan.targets(of: "create_repository") == [registry])
+        #expect(plan.targets(of: "push_image").allSatisfy { $0.hasPrefix("\(registry)/system/") })
+        // The setup was agreed to with the cluster.
+        #expect(!plan.steps.contains("setup") && !plan.steps.contains("region"))
         #expect(plan.reads.isEmpty == extent.mayRead)
         #expect(plan.targets(of: "create_bucket").isEmpty == up.contains(.datasphere))
         // A key made again would lock out what was made with the first.
         #expect(plan.mints == (up.contains(.fatline) ? [] : ["instance_ca", "fatline_leaf", "operator_leaf"])
             + (up.contains(.datasphere) ? [] : ["keyholder_leaf", "keyring"]))
-        #expect(plan.notices.contains { $0.hasPrefix("The cluster bills already") })
+        #expect(plan.notices.last?.hasPrefix("This instance bills already") == true)
+        #expect(plan.notices.contains { $0.contains("looked nothing up there") } == !extent.mayRead)
         for fact in plan.facts {
             switch fact {
             case .cost, .notice: continue
@@ -308,10 +381,12 @@ struct InstallFixturesTests {
     @Test("every change in what an instance has already changes its plan's digest")
     func digests() {
         let setup = InstallFixtures.setup()
-        let clusters: [InstallFixtures.Extent.Cluster] = [.absent, .asAsked, .failed, .running]
+        // A failed one is only ever blocked (`blockedPlan`).
+        let clusters: [InstallFixtures.Extent.Cluster] = [.absent, .asAsked, .running]
         var seen: Set<String> = []
         for cluster in clusters {
-            for bits in 0..<32 {
+            // An instance with every part is given no plan.
+            for bits in 0..<32 where cluster != .running || bits & 30 != 30 {
                 let extent = InstallFixtures.Extent(
                     cluster: cluster, hasRegistry: bits & 1 != 0, isConnected: bits & 2 != 0, mayRead: bits & 4 != 0,
                     hasKernel: bits & 8 != 0, hasStorage: bits & 16 != 0
@@ -321,7 +396,7 @@ struct InstallFixturesTests {
                 #expect(seen.insert(digest).inserted, "\(extent) has another's digest")
             }
         }
-        #expect(seen.count == 128)
+        #expect(seen.count == 94)
         // Whether the setup was ever shown is an abandon's to know: an
         // install is planned only once its line has come back.
         #expect(InstallFixtures.plan(.abandon, for: setup).digest != InstallFixtures.plan(.abandon, for: setup, extent: .init(wasShown: false)).digest)
@@ -476,7 +551,8 @@ struct InstallFixturesTests {
         let ids = /[a-z][a-z0-9]{29,31}/
         for reply in walk.replies {
             let text = String(describing: reply)
-            #expect(!text.contains("\u{40}"), "an address")
+            // An image is named by its digest behind the same sign.
+            #expect(!text.replacing("\u{40}sha256:", with: "").contains("\u{40}"), "an address")
             #expect(!text.contains("/Users/") && !text.contains(NSHomeDirectory()), "a home")
             guard case .setup(let setup) = reply else { continue }
             let want = setup.expect
@@ -602,6 +678,28 @@ private extension PlanDocument {
 
     var notices: [String] {
         facts.compactMap { if case .notice(let text) = $0 { text } else { nil } }
+    }
+
+    /// Every fact but the notices, by what it does and, where a plan has
+    /// several, to what.
+    var steps: [String] {
+        facts.compactMap { fact in
+            switch fact {
+            case .cost: "cost"
+            case .setup: "setup"
+            case .cloud(_, let action, _): action
+            case .region: "region"
+            case .identityRoute: "identity_route"
+            case .image(let component): "image:\(component)"
+            case .mint(let what): "mint:\(what)"
+            case .write(let kind, _, let name): "\(kind)/\(name)"
+            case .readerMayRead: "reader"
+            case .teardown: "teardown"
+            case .erases: "erases"
+            case .unreadable: "unreadable"
+            case .notice: nil
+            }
+        }
     }
 
     /// What it does `action` to at the provider.

@@ -249,7 +249,7 @@ func TestProvisionRechecksTheRecordOnDisk(t *testing.T) {
 				meta := m3b14fix2HandedOff(t, dir, prov, route, fed)
 				row.act(t, dir, meta)
 				env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
-				err := provision(t.Context(), env, false, meta, writerConsent(consentYes, false))
+				err := provision(t.Context(), env, false, meta, writerConsent(consentYes, false), printInstalled(env))
 				if row.kind == "" {
 					if err != nil {
 						t.Fatalf("provision: %s", m3b9dSaid(err))

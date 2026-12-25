@@ -343,7 +343,7 @@ func buildCost(meta *config.InstanceMetadata) plan.CostFact {
 	f.OneOff = []plan.OneOffCost{{
 		What: costWhatBuild, Jobs: 1, CPUMilli: pbuild.RequestCPUMilli, MemMiB: pbuild.RequestMemMiB, DeadlineS: pbuild.DeadlineSeconds,
 	}}
-	return f
+	return withStanding(f)
 }
 
 func (c *buildCommand) Run(ctx context.Context, env *Env, args []string) (err error) {

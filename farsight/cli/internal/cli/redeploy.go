@@ -180,7 +180,7 @@ type preparedRedeploy struct {
 func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// A 403 the writer met says whose it was, once (A20-9).
 	var meta *config.InstanceMetadata
-	defer func() { err = writerRefused(err, meta) }()
+	defer func() { err = writerRefused(inOwnWords(err), meta) }()
 	c.ensureDefaults()
 	// The image flags are opposed intents — "deploy exactly this", "build from
 	// here and deploy that", "deploy what this farcast carries" — so accepting

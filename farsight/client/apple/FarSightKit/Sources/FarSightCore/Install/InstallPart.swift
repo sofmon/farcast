@@ -26,9 +26,19 @@ public enum InstallPart: Int, Sendable, Equatable, Hashable, CaseIterable, Ident
         }
     }
 
-    /// The parts an instance's listing says it has.
+    /// farcast's word for it where a document names an instance's parts: its
+    /// floor line's, and FatLine's for Shrike, which runs in FatLine's Pod
+    /// and is there or missing with it. The reader has a word there too, and
+    /// no part here: it is a right to look, and nothing that comes up.
+    var word: String { floorLine ?? "fatline" }
+
+    /// The parts an instance's listing says it has: every one that farcast
+    /// does not list as missing. Only where farcast does not say are its
+    /// components gone by, which are recorded before they are applied and so
+    /// stand for a part whose deploy failed too.
     static func up(_ instance: InstanceListing) -> Set<InstallPart> {
         guard instance.status == .running || instance.status == .unreachable else { return [] }
+        if let missing = instance.missing { return Set(allCases.filter { !missing.contains($0.word) }) }
         var up: Set<InstallPart> = [.cluster]
         if instance.components[.boundary] == true {
             up.formUnion([.address, .fatline])

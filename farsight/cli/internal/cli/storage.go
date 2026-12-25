@@ -532,7 +532,9 @@ func noteCreatedBucket(env *Env, meta *config.InstanceMetadata, session *storage
 		return
 	}
 	created := *meta
-	created.Storage = &config.Storage{Bucket: session.Bucket, Location: session.Location}
+	// Made by the session, so created, whatever meta held before it. The
+	// stamp is the mint's to record; this copy is never saved.
+	created.Storage = &config.Storage{Bucket: session.Bucket, Location: session.Location, CreatedAt: time.Now().UTC()}
 	noteReaderBucketGrant(env, &created)
 }
 

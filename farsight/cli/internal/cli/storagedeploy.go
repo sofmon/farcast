@@ -323,7 +323,9 @@ const (
 	// msgDeployPinUnwritten is a pin the deploy could not write, or would
 	// not: the cause, and that storage key pin re-arms it, said by the
 	// writer's route (pinStep, ADR 0024 M3b.8).
-	msgDeployPinUnwritten = "the key pin could not be written, so nothing was deployed: %w. %s"
+	// msgDeployPinUnwrittenHead is it without the step.
+	msgDeployPinUnwrittenHead = "the key pin could not be written, so nothing was deployed: %w"
+	msgDeployPinUnwritten     = msgDeployPinUnwrittenHead + ". %s"
 	// msgStorageRecordChanged is --confirm's refusal of a record that
 	// changed while the deploy ran (A23-43): the instance, and what of it.
 	msgStorageRecordChanged = "instance %q's record changed while the command ran (its %s is not what the plan read); " +
@@ -384,11 +386,24 @@ const (
 	msgGrantPendingPrincipal = "the keyholder's ServiceAccount farcast-system/datasphered, by the uid it has once this deploy creates it"
 )
 
+// prepare is what Run sets before it decides anything: the command's unset
+// seams, then the deployer's component and image flag, and its unset seams.
+// The component is set first, because the deployer's ensureDefaults takes
+// none for FatLine. It sets no event log: 'farcast storage deploy' says no
+// event lines, and whoever runs it as one part of more sets
+// c.deployer.events itself.
+func (c *storageDeployCommand) prepare(_ *Env) {
+	c.ensureDefaults()
+	c.deployer.component = components.Datasphered
+	c.deployer.fatlineImage = c.image
+	c.deployer.ensureDefaults()
+}
+
 func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// A 403 the writer met says whose it was, once (A20-9); one a plan's
 	// reader met says so already (A23-22), and writerRefused leaves it.
 	var meta *config.InstanceMetadata
-	defer func() { err = writerRefused(err, meta) }()
+	defer func() { err = writerRefused(inOwnWords(err), meta) }()
 	if len(args) != 1 {
 		return usagef("storage deploy takes one instance argument")
 	}
@@ -397,7 +412,7 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		return err
 	}
 	name := args[0]
-	c.ensureDefaults()
+	c.prepare(env)
 	// --grant-bucket changes a bucket's IAM policy, so --yes never covers it,
 	// and it needs --plan, --confirm or this terminal's own question: refused
 	// otherwise (A33-2, A33-24), before anything is read and with no writer
@@ -417,9 +432,6 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 			return usagef(msgGrantBucketTerminal)
 		}
 	}
-	c.deployer.component = components.Datasphered
-	c.deployer.fatlineImage = c.image
-	c.deployer.ensureDefaults()
 	if err := c.deployer.checkImageFlags(); err != nil {
 		return err
 	}
@@ -547,13 +559,16 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	if err != nil {
 		return err
 	}
-	p, b, err := c.plan(ctx, env, meta, rd, as, g, gb)
+	// The keyholder's leaf is issued from the instance's CA, which must be
+	// whole here (A26-2): connected, so never minted.
+	p, b, err := c.plan(ctx, env, meta, rd, as, g, gb, func() (identityDecision, error) { return decideIdentity(env, name, true) })
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.deployer.embedded, err)
 		}
 		return err
 	}
+	p.ownRun = true
 	switch mode {
 	case consentPlan:
 		return printPlan(env, b, c.deployer.now())
@@ -592,9 +607,10 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		// --confirm, after the comparison, and an interactive run's plan,
 		// read as the reader and printed, after its questions: the writer,
 		// before anything irreversible (A23-23). Its preflight must read
-		// the cluster the plan read, and its read of the pin must find it
-		// where the plan did. No bucket, keyring, registry or image is
-		// touched before. The deploy writes the plan's pin, once.
+		// the cluster the plan read, and its read of the pin, the deploy's
+		// first, must find it where the plan did. No bucket, keyring,
+		// registry or image is touched before. The deploy writes the
+		// plan's pin, once.
 		if mode == consentAsk {
 			if proceed, err := c.consented(env, meta, p); err != nil || !proceed {
 				return err
@@ -607,19 +623,13 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		if ps, err = c.pinStoreOf(ref, cl); err != nil {
 			return fmt.Errorf("the key pin could not be reached, so nothing was deployed: %w", err)
 		}
-		if err := checkPlannedPin(ctx, ps, p.pin); err != nil {
-			return inAskWords(mode, err)
-		}
-		// The route record is read again with the pin: a form published since
-		// the plan refuses the keyholder as one before it does.
-		if form, err := refuseForForm(ctx, ps, name); err != nil {
-			return fmt.Errorf("%w; nothing was deployed", err)
-		} else if form != nil {
-			return form
-		}
 		planned = true
 	}
-	return c.deploy(ctx, env, meta, cl, ps, p, mode, planned)
+	r, err := c.deploy(ctx, env, meta, cl, ps, p, mode, planned)
+	if err != nil {
+		return err
+	}
+	return env.Printer.Print(r)
 }
 
 // openWriter is the writer storage deploy reads and writes the pin and the
@@ -702,11 +712,14 @@ func (c *storageDeployCommand) remainingQuestions(env *Env, p preparedStorageDep
 // deploy executes the plan's decisions, after consent or, under --confirm,
 // after the comparison and the writer's checks (A23-43, A33-26). planned is
 // a plan read as the reader and then consented to, by --confirm or by an
-// interactive run's yes (ADR 0024 M3b.8): its record is checked again after
-// the mint (sameRecord), and its pin written once, as it decided (pinOnce);
-// a plan the writer read, under --yes or on the summary path, writes the pin
-// as an interactive run always wrote it (pinOnDeploy). In this order in
-// every mode:
+// interactive run's yes (ADR 0024 M3b.8): the pin and the route record are
+// read again as the writer before anything is written (checkPlannedPin,
+// refuseForForm), its record is checked again after the mint (sameRecord),
+// and its pin written once, as it decided (pinOnce); a plan the writer read,
+// under --yes or on the summary path, writes the pin as an interactive run
+// always wrote it (pinOnDeploy). It returns the result, and its failures
+// name nothing to run (remedied): Run adds storage deploy's own. In this
+// order in every mode:
 //
 //  1. the bucket and the keyring, minted and then read back;
 //  2. the Namespace and the keyholder's ServiceAccount, applied (2a); the
@@ -721,7 +734,14 @@ func (c *storageDeployCommand) remainingQuestions(env *Env, p preparedStorageDep
 //     keyholder's server leaf, issued from the instance's CA; the pin,
 //     before the replicas exist; the record;
 //  5. the grant's lines, when it is not applied; and the rest of the
-//     stream, each document applied once.
+//     stream, each document applied once; and the record again, the
+//     keyholder applied.
+//
+// Whoever runs it as one part of more hands it the log (c.deployer.events)
+// that it says its phases in, each of partDatasphered: mint, for 1, where the
+// plan mints; grant, for 2 and 3; registry and push, for the first two of 4;
+// and deploy, from the leaf to the record's last write. A pin or a route
+// record that refuses it does so in the first of them.
 //
 // Every refusal from 2a on says what was written before it (writtenSoFar).
 // On a record that names no registry the ensure creates it here, after the
@@ -729,7 +749,8 @@ func (c *storageDeployCommand) remainingQuestions(env *Env, p preparedStorageDep
 // M3b.9): an ensure that fails leaves those in place, and its refusal names
 // them.
 func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *config.InstanceMetadata, cl clusterApplier, ps pinStore,
-	p preparedStorageDeploy, m consentMode, planned bool) error {
+	p preparedStorageDeploy, m consentMode, planned bool) (_ deployResult, err error) {
+	defer func() { err = withoutPlanAgain(err) }()
 	name := meta.Name
 	// The writer's consent, as the command's writer was opened with it: the
 	// registry ensure is the writer's (ADR 0024 M3b.9).
@@ -739,11 +760,34 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	// shown to no one, and is refused as --yes's is. m is used for nothing
 	// else here.
 	m = answeredIn(m, planned)
+	log := c.deployer.events
+	log.atPart(partDatasphered)
+	first := phaseMint
+	if !p.mintsStorage {
+		first = phaseGrant // the bucket and the keyring are there: it mints neither
+	}
+	done := log.step(first, partDatasphered)
+	if planned {
+		if err := checkPlannedPin(ctx, ps, p.pin); err != nil {
+			return deployResult{}, inAskWords(m, err)
+		}
+		// The route record is read again with the pin: a form published since
+		// the plan refuses the keyholder as one before it does.
+		if form, err := refuseForForm(ctx, ps, name); err != nil {
+			return deployResult{}, fmt.Errorf("%w; nothing was deployed", err)
+		} else if form != nil {
+			return deployResult{}, form
+		}
+	}
 	var written []string
 	// refused is a refusal from 2a on, with the clause of what was written;
 	// stopped is an apply's own failure, whose stream may be part-applied.
-	refused := func(err error) error { return withWritten(err, writtenSoFar(written, false)) }
-	stopped := func(err error) error { return withWritten(err, writtenSoFar(written, true)) }
+	refused := func(err error) (deployResult, error) {
+		return deployResult{}, withWritten(err, writtenSoFar(written, false))
+	}
+	stopped := func(err error) (deployResult, error) {
+		return deployResult{}, withWritten(err, writtenSoFar(written, true))
+	}
 
 	// Mint the bucket and the keyring here rather than sending the operator
 	// away to create them.
@@ -768,19 +812,21 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	// and keyring. The Phase 4.4 walk hit exactly that.
 	if p.mintsStorage {
 		if err := c.ensureStorage(ctx, env, name, consent); err != nil {
-			return fmt.Errorf("create storage for %q: %w", name, err)
+			return deployResult{}, fmt.Errorf("create storage for %q: %w", name, err)
 		}
 		fresh, err := env.ConfigDir.LoadInstanceMetadata(name)
 		if err != nil {
-			return fmt.Errorf("re-read instance %q after creating its storage: %w", name, err)
+			return deployResult{}, fmt.Errorf("re-read instance %q after creating its storage: %w", name, err)
 		}
 		if planned {
 			if err := p.sameRecord(name, fresh, m); err != nil {
-				return err
+				return deployResult{}, err
 			}
 		}
 		meta = fresh
 		written = append(written, "the bucket and the keyring were ensured")
+		_ = done(nil)
+		done = log.step(phaseGrant, partDatasphered)
 	}
 	bucket := meta.Storage.Bucket
 
@@ -806,7 +852,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	case uid == "":
 		return refused(fmt.Errorf("the ServiceAccount %s was applied and then not found", keyholderAccount))
 	case !p.grant.pending() && uid != p.grant.uid:
-		return changedAfterPlan(m, fmt.Sprintf(msgServiceAccountReplaced, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, uid, p.grant.uid)+
+		return deployResult{}, changedAfterPlan(m, fmt.Sprintf(msgServiceAccountReplaced, tcdeploy.DefaultNamespace, dsdeploy.DefaultName, uid, p.grant.uid)+
 			writtenSoFar(written, false))
 	}
 
@@ -819,6 +865,9 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	if err != nil {
 		return refused(err)
 	}
+	if !p.ownRun {
+		grantText = ""
+	}
 
 	// 3b. The grant, under --grant-bucket's consent: one policy write that
 	// adds the uid principal to both roles and removes the shared one, its
@@ -830,7 +879,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	if p.grant.writes() {
 		changed, err := c.applyBucketGrant(ctx, env, meta, p.grant, bucket, uid, grantText, written, m, consent)
 		if err != nil {
-			return err
+			return deployResult{}, err
 		}
 		// changed is a write sent that may have made the change, so the
 		// shared principal's removal is never left out of a later
@@ -843,6 +892,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 				bucket, bucketRoles[0], bucketRoles[1]))
 		}
 	}
+	_ = done(nil)
 
 	// The registry ensure the plan bound, then the image the plan decided
 	// (A23-34), as the ensure returned it.
@@ -860,6 +910,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	}
 	img := resolved.Ref
 
+	done = log.step(phaseDeploy, partDatasphered)
 	mtls, err := realizeIdentity(env, name, p.identity, m)
 	if err != nil {
 		return refused(err)
@@ -889,14 +940,14 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 			if kindOf(err) == kindPlanChanged {
 				return refused(inAskWords(m, err))
 			}
-			return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it")))
+			return refused(deployPinUnwritten(err, meta))
 		}
 	} else if pinned, err = pinOnDeploy(ctx, ps, env, name); err != nil {
 		var behind *pinBehind
 		if errors.As(err, &behind) {
 			return refused(fmt.Errorf("%v; nothing was deployed", behind))
 		}
-		return refused(fmt.Errorf(msgDeployPinUnwritten, err, pinStep(meta, "re-arms it")))
+		return refused(deployPinUnwritten(err, meta))
 	}
 	if pinned.Changed {
 		written = append(written, "the key pin was written")
@@ -926,7 +977,9 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	// until 'farcast reader grant' grants it (ADR 0024 M3b.11, E3): this
 	// deploy grants the reader nothing at Google, and says so, on stderr,
 	// naming no email, where a verified reader is not recorded on it.
-	noteReaderBucketGrant(env, meta)
+	if p.ownRun {
+		noteReaderBucketGrant(env, meta)
+	}
 
 	// Before the workload exists, not after: a replica that starts without
 	// this grant crash-loops, and an operator reading the fix underneath a
@@ -944,17 +997,32 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 	if err := cl.Apply(ctx, workload); err != nil {
 		return stopped(fmt.Errorf("deploy the keyholder: %w", err))
 	}
+	written = append(written, "the keyholder's workload was applied")
+	// Only now is the keyholder up as far as this machine knows: the record
+	// above is written before the apply, so a failed one can be torn down.
+	meta.Keyholder.Applied = true
+	meta.UpdatedAt = time.Now().UTC()
+	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
+		return refused(fmt.Errorf("the keyholder was applied but recording it failed: %w", err))
+	}
+	_ = done(nil)
 
 	// Deliberately NO rollout wait. Every replica comes up sealed and a sealed
 	// replica never becomes Ready, so waiting for readiness here would block
 	// until it timed out — on the happy path — and teach the operator to
 	// interrupt the tool. The next step is the unseal, and it is said plainly.
-	return env.Printer.Print(deployResult{
+	return deployResult{
 		Instance: name, Image: img, Replicas: keyholderReplicas,
 		Project: meta.Project, Bucket: bucket,
 		Namespace: dsdeploy.DefaultNamespace, ServiceAccount: dsdeploy.DefaultName,
 		BucketGrant: result, firstDeploy: p.mintsStorage,
-	})
+	}, nil
+}
+
+// deployPinUnwritten is deploy's refusal of a pin it could not write (err),
+// which storage deploy says with the command that re-arms it.
+func deployPinUnwritten(err error, meta *config.InstanceMetadata) error {
+	return withRemedy(fmt.Errorf(msgDeployPinUnwrittenHead, err), ". "+pinStep(meta, "re-arms it"))
 }
 
 // applyBucketGrant is step 3b (A33-26, A33-27): the instance's bucket IAM,
@@ -1008,19 +1076,19 @@ func (c *storageDeployCommand) applyBucketGrant(ctx context.Context, env *Env, m
 		// clause names the write sent. Checked first: what failed after it
 		// may be a 403.
 		sent := writtenSoFar(append(slices.Clone(written), "a write of gs://"+bucket+"'s IAM policy was sent"), false)
-		return false, withKind(kindInternal, fmt.Errorf("whether gs://%s's new IAM policy took effect is not known (%w); "+
-			"'farcast storage deploy %s --plan' reads it, and the printed commands finish the grant if it did not; %s", bucket, err, meta.Name, sent))
+		return false, withWritten(withRemedy(withKind(kindInternal, fmt.Errorf("whether gs://%s's new IAM policy took effect is not known (%w)", bucket, err)),
+			fmt.Sprintf("; 'farcast storage deploy %s --plan' reads it, and the printed commands finish the grant if it did not", meta.Name)), sent)
 	case errors.Is(err, datasphere.ErrPermissionDenied):
-		return false, withKind(kindForbidden, fmt.Errorf("instance %q's writer may not change gs://%s's IAM policy (%w); run the printed commands instead; %s",
-			meta.Name, bucket, err, clause))
+		return false, withWritten(withRemedy(withKind(kindForbidden, fmt.Errorf("instance %q's writer may not change gs://%s's IAM policy (%w)",
+			meta.Name, bucket, err)), "; run the printed commands instead"), clause)
 	case errors.Is(err, datasphere.ErrPolicyRejected):
-		return false, withKind(kindInternal, fmt.Errorf("Google refused the new IAM policy of gs://%s (%w); its policy is unchanged; run the printed commands, or report it; %s",
-			bucket, err, clause))
+		return false, withWritten(withRemedy(withKind(kindInternal, fmt.Errorf("Google refused the new IAM policy of gs://%s (%w); its policy is unchanged",
+			bucket, err)), "; run the printed commands, or report it"), clause)
 	}
 	// No write was sent: the read failed, or farcast would not write what
 	// it read.
-	return false, withKind(kindInternal, fmt.Errorf("the grant on gs://%s was not written (%w); its policy is unchanged; run the printed commands, or report it; %s",
-		bucket, err, clause))
+	return false, withWritten(withRemedy(withKind(kindInternal, fmt.Errorf("the grant on gs://%s was not written (%w); its policy is unchanged",
+		bucket, err)), "; run the printed commands, or report it"), clause)
 }
 
 // writtenSoFar is the clause a refusal of deploy from step 2a on ends with
@@ -1049,8 +1117,11 @@ func writtenSoFar(written []string, stopped bool) string {
 // closing "run the same command with --plan…" of a plan_changed refusal, or
 // an interactive run's "run the command again…" (msgAskAgain, ADR 0024
 // M3b.8), and at its end otherwise. err's kind and chain are kept, so whose refusal
-// it was is still found.
+// it was is still found. Of a remedied failure both texts end with it.
 func withWritten(err error, clause string) error {
+	if r, ok := err.(*remedied); ok {
+		return &remedied{cause: withWritten(r.cause, clause), whole: withWritten(r.whole, clause)}
+	}
 	msg := err.Error()
 	for _, tail := range []string{msgPlanAgain, msgAskAgain} {
 		if base, ok := strings.CutSuffix(msg, "; "+tail); ok {
@@ -1125,6 +1196,11 @@ type preparedStorageDeploy struct {
 	cost plan.CostFact
 	// grant is the keyholder's bucket grant as the plan read it (A33-25).
 	grant bucketGrant
+	// ownRun is set by Run alone: 'farcast storage deploy' itself runs this
+	// plan, so deploy prints what to run next as it goes, the grant's
+	// commands and that the reader is not yet granted the bucket. Whoever
+	// runs deploy as one part of more says its own.
+	ownRun bool
 }
 
 // refusal is how an interactive or --yes run refuses a plan it could not
@@ -1208,9 +1284,10 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // that no replica could read, and nothing more is read, Google included
 // (A23-18). Otherwise it checks the record's project and bucket, reads the
 // keyholder's ServiceAccount through rd (its uid, or the placeholder when it
-// does not exist), checks the instance's mTLS material, reading the CA
-// certificate alone (decideIdentity), reads the registry the record names
-// as g says (planRegistry; ADR 0024 M3b.11: the reader's before consent,
+// does not exist), takes the instance's CA from ca (Run's decideIdentity
+// checks this machine's mTLS material, reading the CA certificate alone),
+// reads the registry the record names as g says (planRegistry;
+// ADR 0024 M3b.11: the reader's before consent,
 // the writer's after it, or nothing, unread), or plans one to be created on
 // a record that names none (ADR 0024 M3b.9), decides the keyholder's image
 // (decideImage), and reads the bucket grant as gb says (readBucketGrant):
@@ -1233,7 +1310,7 @@ func keyholderLeafPlaceholder(instance, part string) []byte {
 // It reads no terminal and writes nothing: no plan ensures a registry (ADR
 // 0024 M3b.9).
 func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, rd keyholderPlanReader, as kube.Identity,
-	g, gb planGoogle) (preparedStorageDeploy, plan.Bound, error) {
+	g, gb planGoogle, ca func() (identityDecision, error)) (preparedStorageDeploy, plan.Bound, error) {
 	name := meta.Name
 	var p preparedStorageDeploy
 	if meta.Keyholder != nil {
@@ -1314,9 +1391,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 		return p, plan.Bound{}, err
 	}
 
-	// The keyholder's leaf is issued from the instance's CA, which must be
-	// whole here (A26-2): connected, so never minted.
-	if p.identity, err = decideIdentity(env, name, true); err != nil {
+	if p.identity, err = ca(); err != nil {
 		return p, plan.Bound{}, err
 	}
 	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta, g); err != nil {
@@ -1573,11 +1648,10 @@ const costWhatKeyholder = "the keyholder"
 // floor fully provisioned (fullFloorCost). The question and the refusal are
 // asked from it, so they say what the plan binds.
 func keyholderCost(meta *config.InstanceMetadata) plan.CostFact {
-	f := fullFloorCost(meta)
-	f.Standing = []plan.StandingCost{{What: costWhatKeyholder, Replicas: keyholderReplicas,
+	return withStanding(fullFloorCost(meta), standingLine{keyholderMonthlyUSD, plan.StandingCost{
+		Name: floorKeyholder, What: costWhatKeyholder, Replicas: keyholderReplicas,
 		CPUMilli: dsdeploy.RequestCPUMilli, MemMiB: dsdeploy.RequestMemMiB,
-		MonthCents: cents(keyholderMonthlyUSD), MaxMonthCents: ptr(cents(keyholderMonthlyUSDMax))}}
-	return f
+		MaxMonthCents: ptr(cents(keyholderMonthlyUSDMax))}})
 }
 
 // keyholderCostQuestion is the cost gate's question, from the cost fact, in

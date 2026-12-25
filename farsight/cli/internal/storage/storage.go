@@ -34,6 +34,19 @@ const maxMintAttempts = 3
 // against it.
 var storageProviders = map[string]string{"gke": "gcs"}
 
+// AddProviderForTest gives the compute provider compute, which a test
+// registered, the storage provider provider, which it registered too, until
+// remove is called. It is for the tests of the packages that open storage,
+// which cannot reach the table: only they call it, and it panics on a compute
+// provider the table already names, so it can point no real one elsewhere.
+func AddProviderForTest(compute, provider string) (remove func()) {
+	if _, ok := storageProviders[compute]; ok {
+		panic(fmt.Sprintf("storage: the compute provider %q has its storage provider", compute))
+	}
+	storageProviders[compute] = provider
+	return func() { delete(storageProviders, compute) }
+}
+
 // Session is an instance's storage, resolved and ready.
 type Session struct {
 	Instance string

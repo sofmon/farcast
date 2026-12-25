@@ -9,6 +9,7 @@ import (
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 )
 
 // roleSourceKind is which Google identity a planck provider or a storage
@@ -212,13 +213,15 @@ func readerOpens(dir config.Dir, meta *config.InstanceMetadata, kind roleSourceK
 const msgReaderBucketGrantDue = "Instance %q's reader is not yet granted gs://%s; %s."
 
 // noteReaderBucketGrant prints msgReaderBucketGrantDue on stderr when meta's
-// reader is verified and its record does not show it granted the bucket
-// meta names (readerMayRead's stateGrantedNotOn), and nothing otherwise: no
-// reader, one not yet verified, one granted the bucket, or a state that
-// cannot be told, which the next read refuses in its own words. It reads
-// the record and stats; it opens no key and sends nothing.
+// reader is verified and its record does not show it granted the created
+// bucket meta names (readerMayRead's stateGrantedNotOn), and nothing
+// otherwise: a bucket only named, which 'reader grant' passes over until it
+// is made (storage.BucketCreated), no reader, one not yet verified, one
+// granted the bucket, or a state that cannot be told, which the next read
+// refuses in its own words. It reads the record and stats; it opens no key
+// and sends nothing.
 func noteReaderBucketGrant(env *Env, meta *config.InstanceMetadata) {
-	if meta == nil || meta.Storage == nil || meta.Storage.Bucket == "" {
+	if meta == nil || !storage.BucketCreated(meta) {
 		return
 	}
 	state, err := readerMayRead(env.ConfigDir, meta, resourceBucket)

@@ -272,7 +272,7 @@ func makeLayout(root string, s Spec, tunnelAddr, clusterAddr string, now time.Ti
 			Deployed: true, Applied: true, Image: s.Images[nameKernel], Namespaces: []string{"farcast-system", shopNamespace},
 			Limit: limitUSD, Currency: "USD", Period: "monthly",
 		},
-		Keyholder: &config.Keyholder{Deployed: true, Image: s.Images[nameKeyholder], Replicas: 2},
+		Keyholder: &config.Keyholder{Deployed: true, Applied: true, Image: s.Images[nameKeyholder], Replicas: 2},
 		Keepers:   []config.Keeper{{Device: keeperDevice, EnrolledAt: now, Expires: expires, LeafTokens: []string{token}}},
 		Deployments: map[string]config.Deployment{shopNamespace: {
 			Repository: "https://git.rehearsal.invalid/shop", Ref: "refs/heads/main",

@@ -149,10 +149,10 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** It needs a hand edit of the operator's own config directory, which already holds the instance's keys. An untouched record always writes the prefix and the repository together. `release`'s use of the field predates M3b.11. *(2026-12-25: `release`'s plan, the install wizard's W7, names the repository by the prefix too, so it would show another one than `--confirm` deletes on such a record.)*
 - **Fix.** Check that the repository field names the instance's own repository (derived from the instance's name) before granting, probing or deleting, and refuse otherwise; bind the repository itself into `reader grant`'s plan and `release`'s. Rows for a record whose fields disagree.
 
-### B30. `reader grant` cannot succeed while the record names a bucket not yet created
-- **What.** A first storage write records the bucket's name before it creates the bucket. If that creation fails, the record names a bucket that does not exist. `reader grant` then fails on that bucket every time with "run 'farcast reader grant X' again", and the pure reads keep sending the operator to `reader grant`, until a storage write creates the bucket.
-- **Why it waited.** Nothing is lost or sent unasked, the error says the bucket does not exist, and the storage write the operator re-runs anyway ends it.
-- **Fix.** Leave a bucket recorded but not created out of `reader grant`'s resources and out of the reads' "not yet granted" state, and say that the bucket is created by the next storage write. A row for a recorded bucket with no creation time.
+### B30. Storage reads point at `reader grant` while the record names a bucket not yet created
+- **What.** A first storage write, and a `storage deploy` that stopped, record the bucket's name before the bucket is there. The storage reads that run as the reader then refuse, with nothing sent: the reader is not yet granted that bucket, run `farcast reader grant $INSTANCE`. That command passes over a bucket that was only named (fixed 2026-12-25), so it grants nothing there and the reads say the same again, until `storage deploy` or a storage write makes the bucket.
+- **Why it waited.** Nothing is lost or sent, and the write or the deploy the operator runs again anyway ends it.
+- **Fix.** In `readerTarget` (`googlecreds.go`) leave a bucket recorded but not created out of the reads' "not yet granted" state too, and say that `storage deploy` or the next storage write makes it. The row in `storageintent_test.go` that holds today's refusal changes with it.
 
 ### B31. The pure reads offer `--yes` on a machine that cannot open the writer
 - **What.** When the reader may not read the bucket, `storage ls`, `storage usage`, a download and `secret ls` add "or run it with --yes, which reads the bucket as the writer" whenever the record's writer route allows it. On a machine without the writer's key (no `credentials.yaml` on the Google-made-key route, or no writer keys on the certificate route), that `--yes` is then refused. The deletes check for the writer's key, by a stat that opens nothing, before they offer `--yes`.
@@ -838,10 +838,10 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Why it waited.** Not a dead end: Try again stands on the check, and the setup prints its line each time it is pasted.
 - **Fix.** Keep in `InstallFlow` that farcast holds an accepted line. With it and an empty box, let the main button check with no line, and have the box say the line is already on this Mac.
 
-### B167. An instance with no reader is offered an install it cannot finish
-- **What.** `InstallResume` gives `.finishParts` for a reader that is `none`, `key_missing`, `not_uploaded` or unknown, and `reader grant` refuses the first three, so the one plan for the rest would name a grant that always fails.
-- **Why it waited.** It takes an instance installed in a terminal with `--google-made-key`. Due before W5b, whose plan decides it.
-- **Fix.** Finish the parts where the reader is `not_granted` or a part is missing, and leave the reader's grant out of the plan for the others. Say on the instance's line that this Mac has no reader for it, and name `farcast reader init`. Add the rows to the design's §9 and the resume tests.
+### B167. An instance that farcast cannot finish is offered the rest of its install
+- **What.** `InstallResume` gives `.finishParts` wherever the listing's `missing` is not empty. farcast plans no rest for an instance whose reader or writer is not on the certificate route: its plan is blocked, `install_state`, with the four commands to run. Nor for one whose keys this machine does not hold.
+- **Why it waited.** farcast's side is settled since W5b (2026-12-25): nothing is planned there that would always fail. What stays is the app's, and it takes an instance installed in a terminal with `--google-made-key`, or one whose reader has an uploaded key. Due with W10, which asks for the first real plan.
+- **Fix.** Offer the rest only where the listing names both roles on the certificate route and this Mac's keys for them. Otherwise say on the instance's line that this Mac cannot finish it, and name the commands. Add the rows to the design's §9 and the resume tests.
 
 ### B168. The prototype cannot play a stop after the cluster, a failed removal or release, or a hand-off left unfinished
 - **What.** `InstallFixtureRunner`'s install stops at the cluster or not at all, its abandon and release cannot fail, and no listing holds one name both pending and recorded.
@@ -894,9 +894,9 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Fix.** Put the two lines under the platform they need.
 
 ### B185. One cost is called by two names
-- **What.** The Install step's tiles call a part by the wizard's name ("The way in from here · Front door"), and "Every detail…" lists the plan's costs in farcast's words ("the public mTLS load balancer"). The app already matches the two by a name on each cost line of a plan, which only the prototype's plans carry.
-- **Why it waited.** farcast's plan carries words and no name. Due with W4 and W5b: without the name, an install gone on with later shows no part's cost.
-- **Fix.** Each cost line of a plan carries the floor line's name (`cluster`, `carrier`, `fatline`, `technocore`, `keyholder`), and "Every detail…" says the wizard's own words for it, farcast's where it knows no such name.
+- **What.** The Install step's tiles call a part by the wizard's name ("The way in from here · Front door"), and "Every detail…" (`PlanWords.swift`) lists the plan's costs in farcast's words ("the public mTLS load balancer").
+- **Why it waited.** farcast's side is done: since W5b (2026-12-25) each cost line of a plan carries the floor's name for its part. The app reads no plan of farcast's before W10.
+- **Fix.** "Every detail…" says the wizard's own words for a cost line by its name, and farcast's where it knows no such name.
 
 ### B186. A record farcast cannot read stays on the first screen for good
 - **What.** For an instance whose record cannot be read, the wizard explains how to end its billing in Google's console. Afterwards the entry is still listed, and nothing says how to clear it.
@@ -1000,7 +1000,7 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Fix.** Build the list from the tests' own tables, as `worldVectors` does.
 
 ### B216. The floor's lines add up to a cent more than its total
-- **What.** Each line is rounded to cents by itself: the five add up to USD 77.43 beside a total of 77.42, and the metered ones to 40.43 beside 40.42. The prototype's fixture hides it with a line a cent lower.
+- **What.** Each line is rounded to cents by itself: the five add up to USD 77.43 beside a total of 77.42, and the metered ones to 40.43 beside 40.42. Since W5b (2026-12-25) a plan's `standing_month_cents` can differ from the sum of its lines by a cent in the same way, since it is rounded once from the unrounded sum (`withStanding`, `connect.go`). The prototype's fixture hides it with a line a cent lower.
 - **Why it waited.** Both are farcast's own figures, and nothing sums them. The app shows farcast's total.
 - **Fix.** Before W10 shows the real offer, round the lines so that they add up to the total, in the CLI's document.
 
@@ -1102,9 +1102,9 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 ## From W5 of the install wizard (its review, 2026-12-24)
 
 ### B226. Under `--events`, texts that point at what was dropped, and loggers that pass it by
-- **What.** (1) stdout can point at a text that stood on stderr and that `--events` drops: the error of a failed `build` or of a `run` whose manifest read failed says that the log's end "is printed above", and `storage deploy` without `--grant-bucket` answers `bucket_grant` "printed" while the commands, with the ServiceAccount's uid, were printed nowhere; one warning `other` is all that is said. (2) gRPC's own logger writes to the real stderr, past farcast's lines: its errors by default, and addresses where whoever starts farcast sets GRPC_GO_LOG_SEVERITY_LEVEL. Go's own logger is caught. (3) `probe.wait` counts one attempt over both of its reads, and the last `retry_in_s` of a wait can lie after its `until`.
+- **What.** (1) stdout can point at a text that stood on stderr and that `--events` drops: the error of a failed `build` or of a `run` whose manifest read failed says that the log's end "is printed above", and `storage deploy` without `--grant-bucket`, run as a command of its own, answers `bucket_grant` "printed" while the commands, with the ServiceAccount's uid, were printed nowhere; one warning `other` is all that is said. An install does not meet it: its deploy applies the grant, and a stop there names the command that prints the commands. (2) gRPC's own logger writes to the real stderr, past farcast's lines: its errors by default, and addresses where whoever starts farcast sets GRPC_GO_LOG_SEVERITY_LEVEL. Go's own logger is caught. (3) `reader grant`'s `probe.wait` counts one attempt over both of its reads, where an install counts each by itself, and the last `retry_in_s` of a wait can lie after its `until`, but not `storage.wait`'s.
 - **Why it waited.** No command that has phases today is met by (1), and the app passes `--events` to no other yet; it must take a line that is no JSON as text in any case, which covers (2).
-- **Fix.** Before the app passes the flag to `storage deploy`, which W5b does inside an install, the commands in its result; the log's end in the error envelope of `build` and `run`. Unset gRPC's two variables in `hardenEnvironment`, and point its logger at the log. The counts, with W5b's own waits.
+- **Fix.** Before the app passes the flag to `storage deploy` as a command of its own, the commands in its result; the log's end in the error envelope of `build` and `run`. Unset gRPC's two variables in `hardenEnvironment`, and point its logger at the log. The two counts.
 
 ## From W7 of the install wizard (its reviews, 2026-12-24 to 2026-12-25)
 
@@ -1192,3 +1192,83 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 - **What.** To hold an agreement only while storage has it, the helper deletes its copy and lets the fetch bring it back: once in a run for every post that was refused or taken back, however old, and at every fetch for a post that waits. Storage keeps the agreements of refused and taken-back posts for good, so their number only grows.
 - **Why it waited.** Each is one small object, the board is new, and nothing was measured. `farcast` has not carried for the helper yet (B252).
 - **Fix.** Measure first. Then ask `farcast storage ls` for the names instead, or keep a list in the folder of the agreements that storage was seen to keep after their post was gone.
+
+## From W5b of the install wizard (its reviews, 2026-12-25)
+
+### B281. Closing a tunnel closes only its idle connections
+- **What.** `Close` on an open tunnel lets go of the connections that carry nothing. One that still carries a stream stays open until that stream ends or farcast does. Since W5b a request to the keyholder ends its stream with its context; any other stream that is left open holds its connection.
+- **Where.** `Conn.Close` in `fatline/tunnel/tunnel.go`.
+- **Why it waited.** farcast ends soon after it is done with a tunnel, and the streams it opens today end with their requests. The wait for DataSphere, which opens a tunnel for each try, is covered.
+- **Fix.** End the open streams in `Close`, then close the connections, with a row for a stream left open.
+
+### B282. The wait for DataSphere reads this machine's CA key on each try
+- **What.** Each try opens the tunnel as every storage command does, which reads all six of the instance's certificate files, the CA's key among them. A dial uses three. The wait's own check, just before, reads those three alone.
+- **Where.** `askStorage` in `storagewait.go`, by way of `keyholderClientOver` in `storagekeyholder.go` to `instanceTunnel` in `usagenet.go`, which calls `LoadInstanceMTLS`.
+- **Why it waited.** Every storage command and `usage` do the same, and did before W5b. The key stays in farcast's memory, on the machine that holds it anyway.
+- **Fix.** Dial from `LoadDialIdentity` in `instanceTunnel`, whose callers use nothing else of what it reads, with a row that opens a tunnel on a machine whose CA key is gone.
+
+### B283. A plan of the whole can name flags that `install` does not have
+- **What.** `install --plan` decides each part with the code of that part's own command, and four texts of that code name a flag of it: the note that an image the operator or a development farcast built is kept (`--embedded`, `--source`), the refusal where the operator's build is gone from the registry (the same two), and the refusal of a recorded kernel interval or cooldown that is not in whole seconds (`--interval`, `--adapt-cooldown`), and the line that says how to keep the limit of a kernel that has another one than the record (`--cost-limit`). `install` has none of the first four, and refuses its own `--cost-limit` beside `--plan` and `--confirm`.
+- **Where.** `keepingNote` and `operatorBuildGone` in `fatline.go`, `wholeSecondKnobs` in `kernel.go` and `keepLimit` in `kernellimit.go`, which `installwholeplan.go` reaches.
+- **Why it waited.** It takes a record that already names such a build or such a knob, or a kernel with another limit, while a part is missing. A changed limit is stated in the plan before anybody says yes. The flags exist, on `connect`, `kernel deploy` and `storage deploy`.
+- **Fix.** Say the command with its flag in these texts, as `farcast kernel deploy $INSTANCE --interval …`, where `install` prints them.
+
+### B284. What the test rig of a whole FarCast does not notice
+- **What.** The rig that runs an install from its plan to its result passes each of these: an object sent into a namespace that is not there; a record that names another node account or another project number, since it takes the values it expects from the record it checks; a certificate of the keyholder's that this machine's CA did not sign, and one of FatLine's where no test dials the tunnel; a cluster, a registry or a bucket asked for in another project than the instance's; and a second apply of an object that the cluster refused, which it counts as what the object now is. After a create that was cut short it holds no cluster, and where a test scripts a cluster that was there before, it reports that one as created.
+- **Where.** `farsight/cli/internal/cli/wholerig_test.go`: `noteWrite`, `lacks`, the two `Register` calls of `newWholeRig`, and `rigCloud.CreateCluster`.
+- **Why it waited.** Only tests, and no run that does one of these is known.
+- **Fix.** Refuse an object whose namespace is not there; take the expected values from the pending entry the rig began with; verify both certificates against the CA; keep the project a provider was opened for, and compare it; note a write once the cluster took it; and keep a cluster that is still being made.
+
+### B285. A run that stops after its last part names `release` and not the storage
+- **What.** An `install --confirm` that is ended in its last wait, the one for DataSphere's replicas, or that hears another instance's replica, stops with every part made and recorded. Its message says so, that there is nothing left to plan, and names `farcast release $INSTANCE` alone. It does not say that the storage can still be sealed, that `farcast storage state $INSTANCE` tells, or that `farcast storage unseal $INSTANCE` comes next. A result whose keyholder is `starting` names the unseal and not how to learn that DataSphere answers. In the app an empty `missing` is an install that is done.
+- **Where.** `msgWholeNothingLeft` and `wholeRun.stopped` in `installwholerun.go`, the result's `next:` line in `install.go`, and `InstallResume.swift`.
+- **Why it waited.** Nothing is lost, the FarCast is whole, and both commands work.
+- **Fix.** Where nothing is missing, say that only the look at the storage did not end, and name `storage state` and `storage unseal` before `release`. After an install that ended without a result, or with `starting`, the app reads `farcast world` before it says that it is done (W10).
+
+### B286. The table of `farcast instances` does not say that parts are missing
+- **What.** Its columns come from what the record calls deployed, which is written before an apply. So after a stop at the keyholder's apply an instance looks as a whole one does, while `-o json` names the keyholder and the reader's read of the bucket in `missing`.
+- **Where.** `humanInstances` in `instances.go`.
+- **Why it waited.** The columns said the same before W5b, and the stop itself, `install --plan` and the JSON all name the parts.
+- **Fix.** Under the table a line for each instance that runs and lacks parts: which, and `farcast install --name $INSTANCE --plan`, or the parts' own commands where that cannot plan them.
+
+### B287. A stop at a cluster that does not answer says that the cluster is up
+- **What.** Where the look that `install --confirm` begins with finds the control plane unreachable, the message ends "The cluster is up and bills", from the record. The next plan, where no reader is granted, reads no cluster, and does not say that the last look found none. So for a cluster that somebody deleted by hand each plan looks right, and each confirm stops at the same place.
+- **Where.** `goOn` and `upAndBills` in `installwholerun.go`, and the notices of `installwholeplan.go`.
+- **Why it waited.** Only words. The run looks before it writes, so nothing is sent or spent, and the message names `release`.
+- **Fix.** Say there that the cluster did not answer and bills if it is still there. In the plan of an instance recorded `unreachable`, a notice that the run begins by asking it again.
+
+### B288. A stopped install does not say which cost limit the kernel has
+- **What.** `kernel deploy` that fails while it changes a cost limit says which limit the kernel has now. Inside `install --confirm`, whose plan can hold the same change, the stop at TechnoCore gives the cause alone. The next `install --plan` states the change again where the two still differ.
+- **Where.** The failed apply and the save after it in `kernelDeployCommand.apply` (`kernel.go`), and `limitAfterFailure` and `limitUnrecorded` in `kernellimit.go`, whose sentences also name what to run.
+- **Why it waited.** It takes a kernel in the cluster that has another limit than the record, on an instance whose record still lacks TechnoCore. Nothing is hidden: the plan said the change, and the next one says it.
+- **Fix.** Split the two sentences into what is so and what to run, and put the first into the cause (`inBothWords`).
+
+### B289. `install --yes` alone sends the owner of a half-made instance the wrong way
+- **What.** `farcast install --name $INSTANCE --yes`, with no line, is refused for want of a terminal, in words that name `--setup-only` and then `--coordinates <line> --yes`. On an instance whose cluster is up and that lacks other parts, that second command is refused too, `name_taken`, in words that name `--plan`. So it takes two refusals to reach the way that works.
+- **Where.** The refusal for want of a terminal in `install.go`, which is given before the record is looked at.
+- **Why it waited.** Nothing is made or sent, and the second refusal is right.
+- **Fix.** Look at the record first, and give the refusal that names `--plan` at once.
+
+### B290. A stop by the person can carry the kind of what it interrupted
+- **What.** A run stopped with Ctrl-C while farcast fetches a token for the cluster ends with `cluster_unreachable`. One stopped just after the cluster was made warns `registry_not_created` and records the instance `unreachable`. The next `install --plan` goes on from both.
+- **Where.** The token's mint in `kube`, whose error loses that the context ended, and `provision` in `install.go`. `TestStopWhereTheRunIsCut` holds the kinds as they are.
+- **Why it waited.** The person knows that they stopped it, and nothing is lost.
+- **Fix.** Keep the context's end in the mint's error, and give every run that was stopped one kind.
+
+### B291. An instance can stay recorded as `unreachable` though it is whole
+- **What.** `install --confirm` looks at a recorded instance's cluster first, and one failed look records `unreachable`, the person's own Ctrl-C during it too. The next look puts `running` back. But where `farcast connect`, `reader grant`, `kernel deploy` or `storage deploy` then makes the last missing part, nothing looks again: `install` refuses an instance that lacks nothing, and `instances` goes on saying `unreachable`.
+- **Where.** `recordHealth` in `install.go`, `whatIsThere` in `installwholerun.go` and `wholeOf` in `installwholeplan.go`.
+- **Why it waited.** It is what a list says and no more: every command goes on working, and only a mix of the two ways to finish an install leads there.
+- **Fix.** Record nothing where the context has ended, and let a command that reached the cluster as the writer record `running`.
+
+### B292. A stop at TechnoCore can say too much about the cost limit
+- **What.** Where the kernel's limit is not what the plan said, the run stops with `plan_changed`, in the words of `kernel deploy`: "nothing was written to the cluster", though the same run may have applied FatLine and the reader's rights before, and "changed while this command ran", though a plan made before the reader was granted never looked at the kernel.
+- **Where.** `msgLimitMoved`, `msgLimitRecordMoved` and the three `msgLimitUnsent` texts in `kernellimit.go`, as `kernel` in `installwholerun.go` meets them.
+- **Why it waited.** The stop, its kind and what the message says is up and bills are right, and the next plan states the change. It takes a kernel that another machine deployed during the install.
+- **Fix.** In the run of the whole, say that TechnoCore was not deployed, and that the plan could not look where it did not.
+
+### B293. A cluster that answers with no endpoint sends install in a circle
+- **What.** Where the provider says that the cluster runs and names no endpoint, `install --confirm` stops and names `install --plan`, which is then refused with `endpoint_refused`, in words that name `farcast install`. `release` works, and neither text names it.
+- **Where.** `missingParts` in `installwhole.go`, which counts such a cluster as missing, and `wholeOf` in `installwholeplan.go`, which does not plan it.
+- **Why it waited.** GKE gives the endpoint of every cluster that farcast makes. No walk has met this.
+- **Fix.** Go on with it as with a create that did not finish, which asks for the cluster again and records the endpoint.

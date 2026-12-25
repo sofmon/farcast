@@ -39,9 +39,10 @@ import (
 // for at a terminal and never under --yes. A pending install is resumed
 // with --coordinates, shown again with --setup-only and removed with
 // --abandon. A verified one is planned with --plan and gone on with, in the
-// same hand-off and create, with --confirm (installplan.go). An instance
-// whose create did not finish is gone on with by --coordinates, and by --plan
-// and --confirm (installfinish.go).
+// same hand-off and create, with --confirm (installplan.go), which alone goes
+// on after the cluster and makes the whole FarCast (installwholerun.go). An
+// instance whose create did not finish is gone on with by --coordinates, and
+// by --plan and --confirm (installfinish.go).
 //
 // With --new-project (2026-12-24) the project is one of the drawn IDs, and
 // the setup makes it. The pending entry and then the record keep the mark
@@ -118,9 +119,40 @@ type installCommand struct {
 	// consent is --plan and --confirm (the wizard's W4): install's own plan
 	// of a verified pending install, and, with --abandon, the abandon's.
 	consent consentFlags
+	// connect, readerGrant, kernel and storage are the commands whose steps
+	// make a whole FarCast after its cluster. ensureDefaults makes them, for
+	// --plan and --confirm alone: no other run of install has them.
+	connect     *connectCommand
+	readerGrant *readerGrantCommand
+	kernel      *kernelDeployCommand
+	storage     *storageDeployCommand
 	// nameRand is what --check draws its suggested name from: crypto/rand's
 	// reader when nil, and a test's.
 	nameRand io.Reader
+}
+
+// ensureDefaults makes the commands of the parts that a test left unset, with
+// none of their flags given.
+func (c *installCommand) ensureDefaults() {
+	whole := newWholeCommands()
+	if c.connect == nil {
+		c.connect = whole.connect
+	}
+	if c.readerGrant == nil {
+		c.readerGrant = whole.reader
+	}
+	if c.kernel == nil {
+		c.kernel = whole.kernel
+	}
+	if c.storage == nil {
+		c.storage = whole.storage
+	}
+}
+
+// wholeCommands are the commands whose steps the whole is made of.
+func (c *installCommand) wholeCommands() wholeCommands {
+	c.ensureDefaults()
+	return wholeCommands{connect: c.connect, reader: c.readerGrant, kernel: c.kernel, storage: c.storage}
 }
 
 // installGiven is the value flags a command line held.
@@ -153,7 +185,12 @@ Install a new FarCast instance from a setup you make in the cloud:
   5. only after the yes it records the instance, its keys moved into it,
      and creates its cluster, as the instance's writer.
 
-Nothing billable is made before the cost question.
+Nothing billable is made before the cost question. A yes at a terminal, --yes
+and --coordinates make the cluster and its image registry alone. Everything else
+of a whole FarCast is FatLine with its load balancer, the instance's reader,
+TechnoCore, and DataSphere's bucket and keyholder: 'farcast install --name <name>
+--plan' shows it with what it costs, and --confirm makes it. A verified setup can be
+planned at once, for one consent to the whole, the cluster included.
 
 Modes:
   (none)                 A fresh install, at a terminal: it shows the setup,
@@ -183,21 +220,28 @@ Modes:
                          question. Alone, verify it from the line that came
                          back before; one verified before is only said to be.
                          It takes the block's line, not a bare project number.
-  --plan                 Say what is left to do for a verified pending
-                         install, for one that stopped while it was handed
-                         off to its record, or for an instance whose create
-                         did not finish, and change nothing: the cost, the
-                         setup it was verified with, what it makes in the
-                         cloud, and the digest --confirm takes. Whether a
-                         cluster of its name is there already is read as the
-                         instance's reader. It needs --name, no line and no
+  --plan                 Say what is left to make of a whole FarCast, and
+                         change nothing: for a verified pending install, for
+                         one that stopped while it was handed off to its
+                         record, for an instance whose create did not finish,
+                         and for one whose cluster is up and that lacks
+                         another part. It gives the cost, while the cluster
+                         is missing the setup it was verified with, what it
+                         makes in the cloud and in the cluster, and the
+                         digest --confirm takes. What is there already is
+                         read as the instance's reader, and not at all before
+                         that one is granted. It needs --name, no line and no
                          terminal.
   --confirm <digest>     Do exactly what the plan with this digest said, and
-                         nothing where it has changed: record the instance
-                         and create its cluster, as the instance's writer.
-                         It asks nothing. It stops waiting for the cluster
-                         after 30 minutes, which undoes nothing: --plan then
-                         says what is left.
+                         nothing where it has changed: record the instance,
+                         create its cluster, and make each other part in
+                         turn, as the instance's writer. It asks nothing. A
+                         part that fails, or a cluster that is not ready
+                         after 30 minutes, ends the run and undoes nothing:
+                         --plan then says what is left. Last it waits up to
+                         15 minutes for DataSphere to answer; one that is late
+                         is a warning. The storage it leaves is sealed until
+                         'farcast storage unseal <name>'.
   --abandon              Remove a pending install: print the block that
                          tears down what its setup made, but never a
                          project, then erase this machine's keys for it and
@@ -334,7 +378,11 @@ const (
 	msgCostLimitNotFinite         = `--cost-limit must be a finite amount in USD, > 0 (no default, no "unlimited")`
 
 	msgInstallRecorded = "instance %q already exists; choose another name or run 'farcast release %s' first"
-	msgInstallPending  = "instance %q has a pending install on this machine: 'farcast install --name %s --coordinates <line>' resumes it, " +
+	// msgInstallPartsMissing is msgInstallRecorded of an instance that install
+	// can finish.
+	msgInstallPartsMissing = "instance %q already exists and is no whole FarCast yet: 'farcast install --name %s --plan' shows the rest and what it costs; " +
+		"for another instance, choose another name or run 'farcast release %s' first"
+	msgInstallPending = "instance %q has a pending install on this machine: 'farcast install --name %s --coordinates <line>' resumes it, " +
 		"'farcast install --name %s --setup-only' shows its setup again, and 'farcast install --name %s --abandon' removes it; nothing was made"
 	msgInstallPendingDeviceAdd = "instance %q has a pending device add on this machine, which 'farcast instances' lists: " +
 		"'farcast device add %s --abandon' removes it, from M3b.16; nothing was made"
@@ -404,11 +452,12 @@ const (
 		"or 'farcast install --name %s --abandon' removes it"
 	msgStillPending = "instance %q's install is pending and verified: " + installResumes
 	// msgHandOffAborted, msgProvisionUnopened, msgProvisioningFailed and
-	// msgCreateUnfinished name the way on (createWayOn) and then release.
+	// msgCreateUnfinished name the way on (createWayOn) and then release;
+	// msgHandOffStopped the way on alone.
 	msgHandOffAborted = "instance %q is recorded, and its cluster was not asked for: %s, " +
 		"and 'farcast release %s' releases it and prints the block that removes its setup"
 	msgHandOffStopped = "instance %q's hand-off to its record stopped (%v); nothing was created: " +
-		"'farcast install --name %s --coordinates <line>' finishes it"
+		"%s"
 	msgProvisionUnopened = "%w; this run asked for no cluster: once that is put right, %s, " +
 		"and 'farcast release %s' releases the instance and prints the block that removes its setup"
 	msgProvisioningFailed = "provisioning failed: %w; its cluster may be there all the same, and bill: %s, " +
@@ -420,6 +469,9 @@ const (
 		"Google may still finish the cluster, which bills once it runs. The instance stays recorded as provisioning: " +
 		"%s, and 'farcast release %s' deletes what was created and prints the block that removes the instance's setup"
 	msgInstallUnreachable = "instance %q provisioned but its control plane is not reachable (recorded 'unreachable' at instances/%s/)"
+	// msgUnreachableLeft is what follows it where nothing else does: the way
+	// on, and release.
+	msgUnreachableLeft = "; its cluster bills: %s, and 'farcast release %s' deletes what was created"
 
 	// Fallback 3's texts (--google-made-key).
 	msgGoogleMadeKeyQuestion = "Google made the key --google-made-key names: it does not expire, and it acts as this instance's writer account " +
@@ -455,7 +507,11 @@ const (
 	msgNoGrantReader = "provider %q cannot read its project's number"
 
 	// The result's lines (human).
-	msgResultReader  = "  reader:      recorded, not granted: after 'farcast connect %s', 'farcast reader grant %s' grants it"
+	msgResultRest    = "  the rest:    'farcast install --name %s --plan' shows it and what it costs"
+	msgResultRestKey = "  the rest:    'farcast connect %s', then 'farcast reader init %s' with the steps it prints, 'farcast kernel deploy %s' and 'farcast storage deploy %s'"
+	msgResultUnseal  = "  next:        'farcast storage unseal %s' opens the storage, with the keys on this machine"
+	msgResultLater   = "  next:        once DataSphere answers, 'farcast storage unseal %s' opens the storage, with the keys on this machine"
+	msgResultRun     = "  next:        'farcast run %s <repository>' reads an application and shows what it asks for"
 	msgResultKeyFile = "  writer key:  farcast keeps its own copy in this instance's credentials.yaml; delete the file you downloaded"
 )
 
@@ -758,7 +814,7 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
 	name := c.name
 	if err := nameRefused(name, st); err != nil {
-		return err
+		return namePartsMissing(env.ConfigDir, name, st, err)
 	}
 	switch st.state() {
 	case stateHandOffUnfinished:
@@ -811,6 +867,19 @@ func nameRefused(name string, st nameState) error {
 		return withKind(kindNameTaken, fmt.Errorf(msgInstallPendingDeviceAdd, name, name))
 	}
 	return nil
+}
+
+// namePartsMissing is refused, nameRefused's of name, with the way to the rest
+// where name is an instance that --plan and --confirm can finish.
+func namePartsMissing(dir config.Dir, name string, st nameState, refused error) error {
+	if st.state() != stateRecorded {
+		return refused
+	}
+	w, err := wholeOf(dir, name, st)
+	if err != nil || !certificateRoutes(w.meta) {
+		return refused
+	}
+	return withKind(kindNameTaken, fmt.Errorf(msgInstallPartsMissing, name, name, name))
 }
 
 // noPendingInstall refuses a run that goes on with a pending install of
@@ -1168,7 +1237,7 @@ func (c *installCommand) finishCertificate(ctx context.Context, env *Env, intera
 		}
 		return err
 	}
-	return handOff(ctx, env, interactive, p, ends, consent)
+	return handOff(ctx, env, interactive, p, ends, consent, printInstalled(env))
 }
 
 // providerAs is a provider opened as reader, the instance's reader, for
@@ -1188,8 +1257,8 @@ func providerAs(reader kube.Credential, provider, project, region string) (planc
 // handOff is what follows the consent on a verified entry, whichever of its
 // ways gave it, a terminal's yes, --yes or --confirm: F17, the entry handed
 // off to the instance's record with its keys (ends is their anchors' ends,
-// nil on fallback 3), and F18, the cluster.
-func handOff(ctx context.Context, env *Env, interactive bool, p *config.Pending, ends map[string]time.Time, consent roleConsent) error {
+// nil on fallback 3), and F18, the cluster and next (provision).
+func handOff(ctx context.Context, env *Env, interactive bool, p *config.Pending, ends map[string]time.Time, consent roleConsent, next afterCluster) error {
 	// F17.
 	handedOff := env.Events.step(phaseHandOff, "")
 	meta, err := handOffMeta(p, ends, time.Now().UTC())
@@ -1197,23 +1266,23 @@ func handOff(ctx context.Context, env *Env, interactive bool, p *config.Pending,
 		return err
 	}
 	if err := handedOff(env.ConfigDir.AdoptPending(p.Name, meta)); err != nil {
-		return handOffStopped(p.Name, err)
+		return handOffStopped(meta, err)
 	}
 	// F18.
-	return provision(ctx, env, interactive, meta, consent)
+	return provision(ctx, env, interactive, meta, consent, next)
 }
 
-// handOffStopped is msgHandOffStopped for err, config's refusal of a
-// hand-off. A metadata.yaml that does not parse is told in recordError's
+// handOffStopped is msgHandOffStopped for err, config's refusal of the
+// hand-off to meta. A metadata.yaml that does not parse is told in recordError's
 // words: config's error is then the YAML library's, whose text quotes the
 // lines around the fault, and those hold the project's number and the
 // accounts. A pending.yaml that does not parse is in config's own words
 // already, which quote nothing.
-func handOffStopped(name string, err error) error {
+func handOffStopped(meta *config.InstanceMetadata, err error) error {
 	if config.QuotesRecord(err) {
-		err = recordError(name, err)
+		err = recordError(meta.Name, err)
 	}
-	return fmt.Errorf(msgHandOffStopped, name, err, name)
+	return fmt.Errorf(msgHandOffStopped, meta.Name, err, createWayOn(meta))
 }
 
 // pendingAnchorEnds is each role's anchor's NotAfter, from the pending
@@ -1340,11 +1409,34 @@ func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*
 	return meta, nil
 }
 
+// afterCluster is what a run does once its instance's cluster answers and its
+// record says so: it is handed the result of the cluster alone, and its error
+// is the run's. A run that ends before that never calls it.
+type afterCluster func(context.Context, installResult) error
+
+// printInstalled is the afterCluster of a run that makes the cluster and
+// nothing more: it prints the result.
+func printInstalled(env *Env) afterCluster {
+	return func(_ context.Context, r installResult) error { return env.Printer.Print(r) }
+}
+
+// openProviderAsWriter opens the provider of the instance meta records with
+// its writer's token source, which it returns beside it.
+func openProviderAsWriter(env *Env, meta *config.InstanceMetadata, consent roleConsent) (planck.Provider, roleSource, error) {
+	opened := env.Events.step(phaseWriterOpen, "")
+	src, err := writerSource(env.ConfigDir, meta, consent)
+	if err != nil {
+		return nil, src, err
+	}
+	p, err := defaultProviderOpener(meta, src)
+	return p, src, opened(err)
+}
+
 // provision is §3.7, after the hand-off, on both routes: the writer opened
 // with the cost question's consent, the cluster created as it with the
 // instance's node account, the registry ensured through ensureRegistryAs,
-// the health check and the result. Every refusal before the create names
-// release, which prints the block that removes the instance's setup.
+// the health check, and next with the result. Every refusal before the create
+// names release, which prints the block that removes the instance's setup.
 //
 // Before the writer is opened, a release's mark is refused (ADR 0024
 // M3b.14, fix round 2), as ensureRegistryAs refuses it (M3b.13, the
@@ -1367,14 +1459,14 @@ func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*
 // --confirm's consent bounds the wait for the cluster (confirmCreateWait),
 // since nobody may be at that run to stop it; a terminal's yes and --yes
 // leave it unbounded.
-func provision(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent) error {
-	return provisionAsked(ctx, env, interactive, meta, consent, false)
+func provision(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent, next afterCluster) error {
+	return provisionAsked(ctx, env, interactive, meta, consent, false, next)
 }
 
 // provisionAsked is provision, told whether an earlier run asked for the
 // cluster already (asked): one that is there is then taken for that run's,
 // and not warned of as one farcast knows nothing of.
-func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent, asked bool) error {
+func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent, asked bool, next afterCluster) error {
 	dir, name := env.ConfigDir, meta.Name
 	wayOn := createWayOn(meta)
 	// P1.
@@ -1395,13 +1487,8 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 	if onDisk.Status != meta.Status {
 		return createMoved(name, consent)
 	}
-	opened := env.Events.step(phaseWriterOpen, "")
-	src, err := writerSource(dir, meta, consent)
+	p, src, err := openProviderAsWriter(env, meta, consent)
 	if err != nil {
-		return fmt.Errorf(msgProvisionUnopened, err, wayOn, name)
-	}
-	p, err := defaultProviderOpener(meta, src)
-	if opened(err) != nil {
 		return fmt.Errorf(msgProvisionUnopened, err, wayOn, name)
 	}
 	if err := recordProvisioning(dir, meta, consent); err != nil {
@@ -1475,19 +1562,15 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		env.Events.warn(warnRegistryNot, warningOf{})
 	default:
 		fprintf(env.Err, "Warning: the instance's image registry could not be created: %v\n", err)
-		fprintf(env.Err, "The instance is usable; 'farcast connect %s' will try again.\n", name)
+		again := fmt.Sprintf("The instance is usable; 'farcast connect %s' will try again.", name)
+		if consent.Confirmed() {
+			again = "This run tries again when it comes to FatLine."
+		}
+		fprintln(env.Err, again)
 	}
 	// P6.
-	env.Events.begin(phaseHealth, "")
-	healthy := healthCheck(ctx, p, cluster)
-	if healthy {
-		env.Events.end(phaseHealth, "")
-		meta.Status = config.InstanceRunning
-	} else {
-		meta.Status = config.InstanceUnreachable
-	}
-	meta.UpdatedAt = time.Now().UTC()
-	if err := dir.SaveInstanceMetadata(name, meta); err != nil {
+	healthy, err := recordHealth(ctx, env, p, meta)
+	if err != nil {
 		if released := createReleased(dir, meta, err); released != nil {
 			return released
 		}
@@ -1509,10 +1592,20 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 	if !healthy {
 		// The cluster is kept (it is billable and the failure may be
 		// transient); recorded as unreachable, surfaced as an error.
-		return withKind(kindClusterUnreachable, fmt.Errorf(msgInstallUnreachable, name, name))
+		unreachable := fmt.Errorf(msgInstallUnreachable, name, name)
+		if certificateRoutes(meta) {
+			unreachable = fmt.Errorf("%w"+msgUnreachableLeft, unreachable, wayOn, name)
+		}
+		return withKind(kindClusterUnreachable, unreachable)
 	}
 	// P7.
-	return env.Printer.Print(installResult{
+	return next(ctx, installResultOf(dir, meta, nil))
+}
+
+// installResultOf is the result of a run of install that left meta. seen holds
+// the state of each part of which the run learned more than the record says.
+func installResultOf(dir config.Dir, meta *config.InstanceMetadata, seen map[string]string) installResult {
+	r := installResult{
 		installDocument: installDocumentOf(installResultKind),
 
 		Name:          meta.Name,
@@ -1526,9 +1619,24 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		CloudLogging:  cloudLoggingResult(meta.CloudLogging),
 		IdentityRoute: string(routeOf(meta, config.RoleWriter)),
 		Roles:         routesOf(meta),
-		ConfigPath:    dir.InstancePath(name),
+		ConfigPath:    dir.InstancePath(meta.Name),
 		Pricing:       pricingElsewhere(meta.Region),
-	})
+		Missing:       missingParts(meta),
+	}
+	if meta.Carrier != nil {
+		r.Address = meta.Carrier.Endpoint
+	}
+	for _, name := range wholeParts {
+		state := partUp
+		switch {
+		case slices.Contains(r.Missing, name):
+			state = partNotMade
+		case seen[name] != "":
+			state = seen[name]
+		}
+		r.Parts = append(r.Parts, installPart{Name: name, State: state})
+	}
+	return r
 }
 
 // clusterSpec is the cluster of the instance meta records, as a create asks
@@ -1969,7 +2077,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 	}
 	// H4.
 	if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
-		return handOffStopped(name, err)
+		return handOffStopped(meta, err)
 	}
 	// H5.
 	warnFloor(env.Err, meta.CostLimit.Amount)
@@ -1980,7 +2088,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		}
 		return err
 	}
-	return provisionRecorded(ctx, env, interactive, name, consent)
+	return provisionRecorded(ctx, env, interactive, name, consent, printInstalled(env))
 }
 
 // provisionRecorded is §3.4's H6, what follows the consent on a finished
@@ -1991,7 +2099,7 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 // provisioning as H1 refuses it, as the record is no longer this hand-off's
 // (ADR 0024 M3b.14, fix round 2). provision holds the record on disk to the
 // same once more, before the writer opens.
-func provisionRecorded(ctx context.Context, env *Env, interactive bool, name string, consent roleConsent) error {
+func provisionRecorded(ctx context.Context, env *Env, interactive bool, name string, consent roleConsent, next afterCluster) error {
 	meta, err := loadRecord(env.ConfigDir, name)
 	if err != nil {
 		return err
@@ -2002,7 +2110,7 @@ func provisionRecorded(ctx context.Context, env *Env, interactive bool, name str
 	if meta.Status != config.InstanceProvisioning {
 		return nameRecorded(env.ConfigDir, name)
 	}
-	return provision(ctx, env, interactive, meta, consent)
+	return provision(ctx, env, interactive, meta, consent, next)
 }
 
 // resumeGoogleMadeKey is §3.5's resume of a fallback-3 entry: before
@@ -2119,7 +2227,7 @@ func (c *installCommand) handOffGoogleMadeKey(ctx context.Context, env *Env, int
 		return err
 	}
 	// G10, G11.
-	return handOff(ctx, env, interactive, p, nil, consent)
+	return handOff(ctx, env, interactive, p, nil, consent, printInstalled(env))
 }
 
 // readGoogleMadeKey is §3.5's G6: the file --google-made-key names, read
@@ -2170,15 +2278,37 @@ func instanceLabels(name string) map[string]string {
 	return map[string]string{"managed-by": "farcast", "farcast-instance": name}
 }
 
+// recordHealth is the health check of the cluster meta records, and what it
+// found, saved as meta's status: running or unreachable. A cluster it did not
+// find healthy is no error, and the phase then has no end. A save that failed
+// is returned as it is. Where the cluster is as meta recorded it, a release
+// that began meanwhile is no conflict for the save, which keeps its mark: that
+// is refused in releasingRefused's words.
+func recordHealth(ctx context.Context, env *Env, p planck.Provider, meta *config.InstanceMetadata) (healthy bool, err error) {
+	env.Events.begin(phaseHealth, "")
+	healthy = healthCheck(ctx, p, meta)
+	if healthy {
+		env.Events.end(phaseHealth, "")
+		meta.Status = config.InstanceRunning
+	} else {
+		meta.Status = config.InstanceUnreachable
+	}
+	meta.UpdatedAt = time.Now().UTC()
+	if err := env.ConfigDir.SaveInstanceMetadata(meta.Name, meta); err != nil {
+		return healthy, err
+	}
+	return healthy, releasingRefused(meta.Name, meta)
+}
+
 // healthCheck confirms the instance is alive without assuming a public control-
 // plane IP (ADR 0004): the install must have produced a DNS endpoint, and the
 // management API must still report the cluster RUNNING (ClusterStatus). A
 // deeper, in-cluster check arrives with TechnoCore.
-func healthCheck(ctx context.Context, p planck.Provider, cluster *planck.Cluster) bool {
-	if cluster.Endpoint == "" {
+func healthCheck(ctx context.Context, p planck.Provider, meta *config.InstanceMetadata) bool {
+	if meta.Endpoint == "" {
 		return false
 	}
-	st, err := p.ClusterStatus(ctx, cluster.Ref)
+	st, err := p.ClusterStatus(ctx, planck.ClusterRef{Name: meta.Cluster, Location: meta.Region})
 	return err == nil && st == planck.StatusRunning
 }
 
@@ -2273,11 +2403,32 @@ type installResult struct {
 	IdentityRoute string         `json:"identity_route"`
 	Roles         identityRoutes `json:"roles"`
 	ConfigPath    string         `json:"config_path"`
+	// Parts are a whole FarCast's six, in wholeParts' order, Missing those the
+	// record does not show up, and Address the load balancer's.
+	Parts   []installPart `json:"parts"`
+	Address string        `json:"address,omitempty"`
+	Missing []string      `json:"missing"`
 	// Pricing is the region and the day FarCast's prices are for, said only
 	// where the instance is in another region (pricedElsewhere), as the
 	// human form's caveat is.
 	Pricing *pricingBasis `json:"pricing,omitempty"`
 }
+
+// installPart is one part of a whole FarCast in install's result.
+type installPart struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// The states of a part. A part is up once its record says so. TechnoCore can
+// be recorded while its Pod still starts. A keyholder that answers is sealed,
+// or up where someone unsealed it; one that did not answer yet is starting.
+const (
+	partUp       = "up"
+	partStarting = "starting"
+	partSealed   = "sealed"
+	partNotMade  = "missing"
+)
 
 // installSchema is the schema of install's JSON documents: the check, the
 // setup, the verification, the result and the abandon's. It is 2 because
@@ -2339,10 +2490,7 @@ func (r installResult) Human(w io.Writer) error {
 	}
 	fprintf(w, "  cost limit:  %s %.2f / %s\n", r.CostLimit.Currency, r.CostLimit.Amount, r.CostLimit.Period)
 	fprintf(w, "  identity:    writer %s, reader %s\n", r.Roles.Writer, r.Roles.Reader)
-	switch config.Route(r.IdentityRoute) {
-	case config.RouteCertificate:
-		fprintf(w, msgResultReader+"\n", r.Name, r.Name)
-	case config.RouteGoogleMadeKey:
+	if config.Route(r.IdentityRoute) == config.RouteGoogleMadeKey {
 		fprintln(w, msgResultKeyFile)
 	}
 	if r.CloudLogging == config.CloudLoggingSystem {
@@ -2359,8 +2507,42 @@ func (r installResult) Human(w io.Writer) error {
 	}
 	fprintf(w, "  state:       %s\n", r.Status)
 	fprintf(w, "  config:      %s\n", r.ConfigPath)
+	r.humanParts(w)
 	// Said where the region is CHOSEN and the limit is set, which is the one
 	// moment an operator can still act on it.
 	writeRegionCaveat(w, r.Region)
 	return nil
+}
+
+// humanParts prints r's parts, the address, and the one step that comes next:
+// the parts that are missing, the storage that is still sealed, or an
+// application.
+func (r installResult) humanParts(w io.Writer) {
+	said := map[string]string{floorCluster: "the cluster", floorCarrier: "the load balancer", floorFatLine: "FatLine and Shrike", partReader: "the reader",
+		floorTechnoCore: "TechnoCore", floorKeyholder: "DataSphere's keyholder"}
+	label, keyholder := "parts:", ""
+	for _, p := range r.Parts {
+		fprintf(w, "  %-12s %s: %s\n", label, said[p.Name], p.State)
+		label = ""
+		if p.Name == floorKeyholder {
+			keyholder = p.State
+		}
+	}
+	if r.Address != "" {
+		fprintf(w, "  address:     %s\n", r.Address)
+	}
+	n := r.Name
+	switch {
+	case len(r.Parts) == 0:
+	case len(r.Missing) > 0 && config.Route(r.IdentityRoute) == config.RouteCertificate:
+		fprintf(w, msgResultRest+"\n", n)
+	case len(r.Missing) > 0:
+		fprintf(w, msgResultRestKey+"\n", n, n, n, n)
+	case keyholder == partSealed:
+		fprintf(w, msgResultUnseal+"\n", n)
+	case keyholder == partStarting:
+		fprintf(w, msgResultLater+"\n", n)
+	default:
+		fprintf(w, msgResultRun+"\n", n)
+	}
 }

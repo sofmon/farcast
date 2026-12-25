@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -63,4 +64,54 @@ func TestStorageDeployFinishesABucketAnEarlierOneOnlyNamed(t *testing.T) {
 		}
 		made(t, r)
 	})
+}
+
+// What a storage read says of such a bucket has not moved: a reader that is
+// not granted it is refused, with nothing sent. The notice that asks for
+// 'reader grant' waits for a bucket that is there, since 'reader grant'
+// passes over one that is only named.
+func TestABucketOnlyNamedIsNeitherReadNorNoticed(t *testing.T) {
+	named := func(t *testing.T, dir config.Dir) {
+		t.Helper()
+		m3b10cRecordEdit(t, dir, "prod", func(m *config.InstanceMetadata) {
+			m.Storage.CreatedAt, m.Reader.Bucket = time.Time{}, ""
+		})
+	}
+	for _, read := range m3b11aReads() {
+		t.Run(read.name, func(t *testing.T) {
+			r := newM3b11aReadRig(t, output.ModeHuman)
+			named(t, r.dir)
+			err := read.run(t, r.env, false)
+			m3b9aRefused(t, read.name, err, fmt.Sprintf(msgReaderResourceUngranted, "prod", "gs://"+dataBucket, "run 'farcast reader grant prod'")+
+				fmt.Sprintf(msgReadWithYes, "prod")+nothingSent)
+			if got := r.tokens.Resolutions(); len(got) != 0 {
+				t.Errorf("%s resolved %v; want nothing", read.name, got)
+			}
+			if got := r.cloud.sessions(); len(got) != 0 {
+				t.Errorf("%s reached the bucket's factory %v", read.name, got)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name string
+		edit func(t *testing.T, dir config.Dir)
+		want string
+	}{
+		{"a bucket only named", named, ""},
+		{"the same bucket, made", func(t *testing.T, dir config.Dir) { grantReaderOn(t, dir, "prod") },
+			fmt.Sprintf(msgReaderBucketGrantDue, "prod", dataBucket, "run 'farcast reader grant prod'") + "\n"},
+	} {
+		t.Run("the notice; "+row.name, func(t *testing.T) {
+			env, _, errb, dir, _ := newDataEnv(t, output.ModeHuman)
+			row.edit(t, dir)
+			meta, err := dir.LoadInstanceMetadata("prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			noteReaderBucketGrant(env, meta)
+			if got := errb.String(); got != row.want {
+				t.Errorf("the notice is %q; want %q", got, row.want)
+			}
+		})
+	}
 }

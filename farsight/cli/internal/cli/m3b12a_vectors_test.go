@@ -231,7 +231,8 @@ func saveInstallerKeyFile(dir config.Dir, name string) error {
 // instancesCertificateVectorDir is V2's config directory: atlas with both
 // roles on the certificate route, this machine holding both roles' keys and
 // the writer's anchor 30 days from its end; and beacon, this machine
-// holding the reader alone, its anchor far from its end. The identity seam
+// holding the reader alone, its anchor far from its end, and its kernel
+// deployed with an apply that failed. The identity seam
 // is devicekey's own, logged, for the rest of the test. roleIDs are the
 // enrolled roles' IDs, which no listing may carry.
 func instancesCertificateVectorDir(t *testing.T) (dir config.Dir, log *identityLog, roleIDs []string) {
@@ -248,6 +249,9 @@ func instancesCertificateVectorDir(t *testing.T) (dir config.Dir, log *identityL
 	} {
 		meta := vectorMeta()
 		meta.Name = v.name
+		if v.name == "beacon" {
+			meta.Kernel.Applied = false
+		}
 		if err := dir.CreateInstance(v.name); err != nil {
 			t.Fatal(err)
 		}

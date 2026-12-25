@@ -599,11 +599,12 @@ func TestInstallWarnsOnlyOfAnAdoptedCluster(t *testing.T) {
 
 // TestInstallUnreachableRecordsStatus: a cluster the health check finds not
 // running is recorded unreachable, and the error names the instance's
-// directory relative to the config directory (C22), never an absolute path.
+// directory relative to the config directory (C22), never an absolute path,
+// and then the way on.
 func TestInstallUnreachableRecordsStatus(t *testing.T) {
 	f := &fakeProvider{status: planck.StatusError} // health check sees non-running
 	r := resumeAtVerified(t, "sick", f, output.ModeHuman, nil)
-	want := fmt.Sprintf(msgInstallUnreachable, "sick", "sick")
+	want := fmt.Sprintf(msgInstallUnreachable+msgUnreachableLeft, "sick", "sick", fmt.Sprintf(createWayOnPlan, "sick"), "sick")
 	if r.err == nil || r.err.Error() != want || strings.Contains(r.err.Error(), r.dir.Path()) {
 		t.Fatalf("err = %s, want %q", m3b9dSaid(r.err), want)
 	}
@@ -726,10 +727,10 @@ type installedJSON struct {
 // T-C14: the result of a resume. In JSON, on the certificate route and on
 // fallback 3, it names the writer's route (identity_route), each role's
 // (roles), and config_path, the instance's directory (C22), and no ID, email
-// or number; in human form it says the identity's routes and, on the
-// certificate route, that the reader is recorded and not granted, naming
-// reader grant after connect, and on fallback 3 that the downloaded key
-// file is to be deleted. A record that is released while the cluster is made
+// or number; in human form it says the identity's routes and how the parts
+// after the cluster are made: on the certificate route by install's own plan,
+// and on fallback 3, whose downloaded key file is to be deleted, by the
+// commands themselves. A record that is released while the cluster is made
 // is TestInstallStopsForARelease's.
 func TestInstallResult(t *testing.T) {
 	for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
@@ -768,10 +769,11 @@ func TestInstallResult(t *testing.T) {
 				if !strings.Contains(h, fmt.Sprintf("  identity:    writer %s, reader %s\n", route, wantReader)) {
 					t.Errorf("the human result does not name the routes:\n%s", printable(h))
 				}
-				reader := strings.Contains(h, fmt.Sprintf(msgResultReader+"\n", "atlas", "atlas"))
+				rest := strings.Contains(h, fmt.Sprintf(msgResultRest+"\n", "atlas"))
+				commands := strings.Contains(h, fmt.Sprintf(msgResultRestKey+"\n", "atlas", "atlas", "atlas", "atlas"))
 				keyFile := strings.Contains(h, msgResultKeyFile+"\n")
-				if reader != (route == config.RouteCertificate) || keyFile != (route == config.RouteGoogleMadeKey) {
-					t.Errorf("the reader's line %t and the key file's %t on the %s route", reader, keyFile, route)
+				if key := route == config.RouteGoogleMadeKey; rest == key || commands != key || keyFile != key {
+					t.Errorf("the plan's line %t, the commands' %t and the key file's %t on the %s route", rest, commands, keyFile, route)
 				}
 			})
 		}

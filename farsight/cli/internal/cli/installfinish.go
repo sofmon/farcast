@@ -212,7 +212,7 @@ func (c *installCommand) finishCreate(ctx context.Context, env *Env, interactive
 	if !w.unchanged(env.ConfigDir) {
 		return createMoved(w.name, consent)
 	}
-	return provisionAsked(ctx, env, interactive, meta, consent, true)
+	return provisionAsked(ctx, env, interactive, meta, consent, true, printInstalled(env))
 }
 
 // createMoved refuses a create whose record is no longer the one consent was

@@ -333,6 +333,20 @@ struct CLIDocumentsTests {
         #expect(line.isStale == false)
     }
 
+    @Test("what is missing is taken word for word, a word this build does not know too; absent and null are not said, which is not none")
+    func missingParts() throws {
+        func missing(_ field: String) throws -> [String]? {
+            let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[{"name":"atlas","status":"running"\#(field)}]}"#.utf8)
+            let listing = try CLIDocuments.instances(data)
+            #expect(listing.instances[0].problem == nil)
+            return listing.instances[0].missing
+        }
+        #expect(try missing(#","missing":["reader","a part of tomorrow"]"#) == ["reader", "a part of tomorrow"])
+        #expect(try missing(#","missing":[]"#) == [])
+        #expect(try missing(#","missing":null"#) == nil)
+        #expect(try missing("") == nil)
+    }
+
     @Test("a listing entry carries only what it has: one omitted field never fails the listing")
     func sparseListing() throws {
         let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[{"name":"atlas"},{"name":"Bad_Name","status":"running","components":{"fatline":true,"kernel":false,"keyholder":false}},{"name":"x","error":{"kind":"record_unreadable","message":"m"}}]}"#.utf8)

@@ -275,13 +275,34 @@ func setupFields(t *testing.T, doc []byte) map[string]json.RawMessage {
 	return fields
 }
 
-// The result of a certificate-route install, in the region the prices are
-// for and in another. The instance's path is the one absolute path a
-// document has, and its provider the test's fake: both are replaced by the
-// vector's own words.
+// The result of a certificate-route install: one of the whole FarCast, by
+// --confirm, its storage sealed, in the region the prices are for; and one of
+// the cluster alone, by --yes, in another. The instance's path is the one
+// absolute path a document has, its provider the test's fake, and the whole
+// one's cluster a loopback server: each is replaced by the vector's own words.
 func TestInstallResultVectors(t *testing.T) {
 	useVectorInstallStamp(t)
-	for _, v := range []struct{ name, region string }{{"result", "us-central1"}, {"result_priced_elsewhere", "europe-west4"}} {
+	replaced := func(t *testing.T, got []byte, words ...string) []byte {
+		t.Helper()
+		for i := 0; i < len(words); i += 2 {
+			if bytes.Count(got, []byte(words[i])) != 1 {
+				t.Fatalf("the result does not hold what is %s once", words[i+1])
+			}
+			got = bytes.Replace(got, []byte(words[i]), []byte(words[i+1]), 1)
+		}
+		return got
+	}
+	t.Run("result", func(t *testing.T) {
+		r := newRunRig(t)
+		r.edit(t, func(p *config.Pending) { p.CostLimit.Amount = 100 })
+		stdout, stderr, code := r.confirm(t, nil)
+		wholeResult(t, stdout, stderr, code)
+		got := replaced(t, []byte(stdout), r.dir.InstancePath("atlas"), "/farcast/instances/atlas", r.prov, "gke",
+			r.server.Endpoint(), "gke-0a1b2c.us-central1.gke.goog")
+		quotesNoneOf(t, "the result", string(got), m3b14cValues(r.e))
+		checkVector(t, "install", "result", got)
+	})
+	for _, v := range []struct{ name, region string }{{"result_priced_elsewhere", "europe-west4"}} {
 		t.Run(v.name, func(t *testing.T) {
 			fed := kubetest.NewFederation(t)
 			useCertificateSeams(t, fed)
@@ -298,13 +319,7 @@ func TestInstallResultVectors(t *testing.T) {
 			if err := (&installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: true}).Run(t.Context(), env, nil); err != nil {
 				t.Fatalf("install: %s", m3b9dSaid(err))
 			}
-			got := out.Bytes()
-			for _, r := range []struct{ from, to string }{{dir.InstancePath("atlas"), "/farcast/instances/atlas"}, {prov, "gke"}} {
-				if bytes.Count(got, []byte(r.from)) != 1 {
-					t.Fatal("the result does not hold the path, or the provider, once")
-				}
-				got = bytes.Replace(got, []byte(r.from), []byte(r.to), 1)
-			}
+			got := replaced(t, out.Bytes(), dir.InstancePath("atlas"), "/farcast/instances/atlas", prov, "gke")
 			quotesNoneOf(t, "the result", string(got), m3b14cValues(e))
 			checkVector(t, "install", v.name, got)
 		})

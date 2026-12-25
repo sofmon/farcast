@@ -194,7 +194,12 @@ type Storage struct {
 // state has advanced, so an operator can tell what SHOULD be running from what
 // the cluster reports is running.
 type Keyholder struct {
+	// Deployed records that a keyholder may exist and must be torn down; it is
+	// written before the apply. Applied records that the apply succeeded, and
+	// is false again from a redeploy's record until its own apply, as the
+	// kernel's two are.
 	Deployed bool   `yaml:"deployed,omitempty"`
+	Applied  bool   `yaml:"applied,omitempty"`
 	Image    string `yaml:"image,omitempty"` // digest-pinned
 	Replicas int    `yaml:"replicas,omitempty"`
 
@@ -774,14 +779,16 @@ func (d Dir) SaveInstanceMetadata(name string, m *InstanceMetadata) error {
 //
 // Top-level granularity is the right grain here: each command owns a distinct
 // subtree of this struct, so two commands writing the same field at once means
-// two commands doing the same job. SystemImages and Identity are the
-// exceptions. SystemImages is a map that every deploying command writes its
+// two commands doing the same job. SystemImages, Identity and Keyholder are
+// the exceptions. SystemImages is a map that every deploying command writes its
 // own key of, so 'redeploy' and 'kernel deploy' running at once would collide
 // on the whole field while each touched only its own component. It is merged
 // per key instead, with the same three-way rule (a missing key counts as a
 // value). Identity is merged field by field, its Roles per role and its Known
 // per provider, with the same rule (mergeIdentity): a 'device known' and a
-// 'device renew' running at once each touch their own entry.
+// 'device renew' running at once each touch their own entry. Keyholder's
+// Generation is merged apart from the rest of it (mergeKeyholder): a
+// hand-over of keys writes that alone, while a deploy writes the rest.
 func mergeOntoNewer(baseRaw []byte, mine *InstanceMetadata, newerRaw []byte) (*InstanceMetadata, error) {
 	var base, newer InstanceMetadata
 	if err := yaml.Unmarshal(baseRaw, &base); err != nil {
@@ -824,6 +831,14 @@ func mergeOntoNewer(baseRaw []byte, mine *InstanceMetadata, newerRaw []byte) (*I
 			out.Identity = merged
 			continue
 		}
+		if f.Name == "Keyholder" && base.Keyholder != nil && mine.Keyholder != nil && newer.Keyholder != nil {
+			merged, err := mergeKeyholder(*base.Keyholder, *mine.Keyholder, *newer.Keyholder)
+			if err != nil {
+				return nil, err
+			}
+			out.Keyholder = &merged
+			continue
+		}
 		baseF, mineF, newerF := bv.Field(i).Interface(), mv.Field(i).Interface(), ov.Field(i).Interface()
 		switch {
 		case reflect.DeepEqual(mineF, baseF):
@@ -836,6 +851,30 @@ func mergeOntoNewer(baseRaw []byte, mine *InstanceMetadata, newerRaw []byte) (*I
 	}
 
 	return &out, nil
+}
+
+// mergeKeyholder is mergeOntoNewer's three-way rule applied to the keyholder's
+// Generation and to everything else it records, each by itself. Everything
+// else stays one value: what one deploy says of its workload, Applied among
+// it, is never joined to what another says. Where both sides moved the
+// Generation the higher one stands, since it is the highest that was pushed.
+func mergeKeyholder(base, mine, newer Keyholder) (Keyholder, error) {
+	generation := newer.Generation
+	if mine.Generation != base.Generation && (newer.Generation == base.Generation || mine.Generation > newer.Generation) {
+		generation = mine.Generation
+	}
+	base.Generation, mine.Generation, newer.Generation = 0, 0, 0
+	out := newer
+	switch {
+	case reflect.DeepEqual(mine, base):
+		// Untouched here; whatever is on disk stands.
+	case reflect.DeepEqual(newer, base), reflect.DeepEqual(newer, mine):
+		out = mine
+	default:
+		return Keyholder{}, fmt.Errorf("%w: field Keyholder was changed by this command and by something else at the same time", ErrMetadataConflict)
+	}
+	out.Generation = generation
+	return out, nil
 }
 
 // mergeSystemImages is mergeOntoNewer's three-way rule applied to each key of
@@ -1293,18 +1332,25 @@ func (d Dir) InstanceCAKeyExists(name string) (bool, error) {
 // SaveInstanceMTLS writes the per-instance mTLS material under <instance>/fatline/
 // (dir 0700, files 0600). The CA private key is included here — on the operator's
 // machine — but the caller must never push it to the cluster.
+//
+// The CA certificate, by which InstanceMTLSExists tells that there is an
+// identity, is written last and in one step. So a save cut short leaves an
+// instance with none, which is minted again, and never one with half of it.
 func (d Dir) SaveInstanceMTLS(name string, m MTLSMaterial) error {
 	dir := d.fatlineDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return d.fileErr("create %s", dir, err)
 	}
 	for _, f := range mtlsFiles(&m) {
+		if f.name == caCertFile {
+			continue
+		}
 		path := filepath.Join(dir, f.name)
 		if err := os.WriteFile(path, *f.data, 0o600); err != nil {
 			return d.fileErr("write %s", path, err)
 		}
 	}
-	return nil
+	return d.writeFileAtomic(filepath.Join(dir, caCertFile), m.CACertPEM)
 }
 
 // mtlsFile is one file of an instance's mTLS material: its name under
@@ -1314,9 +1360,9 @@ type mtlsFile struct {
 	data *[]byte
 }
 
-// mtlsFiles is m file by file, in the one order SaveInstanceMTLS writes it,
-// LoadInstanceMTLS reads it and CheckInstanceMTLS checks it: ca.crt, ca.key,
-// client.crt, client.key, server.crt, server.key.
+// mtlsFiles is m file by file, in the one order LoadInstanceMTLS reads it and
+// CheckInstanceMTLS checks it: ca.crt, ca.key, client.crt, client.key,
+// server.crt, server.key. SaveInstanceMTLS writes ca.crt last.
 func mtlsFiles(m *MTLSMaterial) []mtlsFile {
 	return []mtlsFile{
 		{caCertFile, &m.CACertPEM},

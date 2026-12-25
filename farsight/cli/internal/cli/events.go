@@ -33,12 +33,27 @@ type eventLog struct {
 	// confirming says the run does the plan --confirm names, whose notices
 	// the caller has read (planNotice).
 	confirming bool
+	// part is the part a run of more than one is at (atPart), "" in a
+	// command of its own.
+	part string
 }
 
 // newEventLog is a log on w for command, in the plan's words ("install",
 // "reader grant").
 func newEventLog(w io.Writer, command string, now func() time.Time) *eventLog {
 	return &eventLog{w: w, command: command, now: now}
+}
+
+// atPart says that the run is at part from here on. A whole install says
+// registry, mint, deploy and more once for each part it makes, so a line that
+// names no part is given this one. "" is none again.
+func (l *eventLog) atPart(part string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.part = part
 }
 
 // eventLine is one line. Kind is "event", with a phase and a state, or
@@ -71,13 +86,16 @@ const (
 
 // The parts a phase can be about, where the phase alone does not say.
 const (
-	partFatLine    = "fatline"
-	partShrike     = "shrike"
-	partTechnoCore = "technocore"
+	partFatLine     = "fatline"
+	partShrike      = "shrike"
+	partTechnoCore  = "technocore"
+	partDatasphered = "datasphered"
+	partReader      = "reader" // the instance's reader: a part of a whole FarCast, and the word for it in every document
 )
 
 // eventWaited is what is known of a wait: the try that did not pass, from 1,
 // how long until the next, and when farcast gives up. Each may be its zero.
+// The tries are counted from 1 again each time a phase begins.
 type eventWaited struct {
 	attempt int
 	retryIn time.Duration
@@ -130,7 +148,16 @@ func (l *eventLog) warn(code string, of warningOf) {
 func (l *eventLog) say(line eventLine) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	line.Schema, line.Command, line.At = eventsSchema, l.command, wireTime(l.now())
+	now := l.now()
+	line.Schema, line.Command, line.At = eventsSchema, l.command, wireTime(now)
+	if line.Part == "" {
+		line.Part = l.part
+	}
+	if line.Phase == phaseStorageWait && line.Until != nil {
+		// Whole seconds, down: no try is told of that comes after the wait.
+		left := max(0, time.Time(*line.Until).Sub(now))
+		line.RetryInS = min(line.RetryInS, int(left/time.Second))
+	}
 	b, err := json.Marshal(line)
 	if err != nil {
 		return
@@ -248,7 +275,7 @@ const (
 	phaseClusterWait    = "cluster.wait"      // install: Google makes the cluster
 	phaseRegistry       = "registry"          // the registry and its pull grant
 	phaseHealth         = "health"            // install: the cluster answers
-	phaseMint           = "mint"              // connect: the tunnel's identity
+	phaseMint           = "mint"              // the tunnel's identity, or the keyholder's bucket and keyring
 	phasePush           = "push"              // images to the registry
 	phaseDeploy         = "deploy"            // objects applied to the cluster
 	phaseRolloutWait    = "rollout.wait"      // the Pods come up
@@ -256,13 +283,70 @@ const (
 	phaseWarmUp         = "warm_up"           // connect: the tunnel answers
 	phaseClusterRead    = "cluster_read.wait" // reader grant: the reader may read
 	phaseReadOnly       = "read_only.check"   // reader grant: and nothing more
-	phaseGrant          = "grant"             // reader grant: registry and bucket
+	phaseGrant          = "grant"             // the reader's registry and bucket, or the keyholder's account and bucket
 	phaseProbe          = "probe.wait"        // reader grant: those reads answer
+	phaseStorageWait    = "storage.wait"      // the keyholder's replicas answer over the tunnel
 	phaseClusterDelete  = "cluster.delete"    // release: until the cloud has deleted it
 	phaseRegistryDelete = "registry.delete"   // release: the images
 	phaseBucketDelete   = "bucket.delete"     // release: looked at once more, then deleted
 	phaseLocalErase     = "local.erase"       // release: this machine's keys, state and record
 )
+
+// eventAt is where a run is: a phase, and the part it says it of.
+type eventAt struct{ phase, part string }
+
+// wholePhases is the one table between the two sets of words a whole install
+// uses: its lines name what is at work (partFatLine and the others), and
+// every document one of wholeParts. It holds a row for each phase a whole
+// install says, with each part it says it of: the one of wholeParts that is
+// being made there, or "" where the run only prepares.
+var wholePhases = map[eventAt]string{
+	{phasePlanCheck, ""}:  "",
+	{phaseHandOff, ""}:    "",
+	{phaseWriterOpen, ""}: "",
+
+	{phaseClusterCreate, ""}: floorCluster,
+	{phaseClusterWait, ""}:   floorCluster,
+	{phaseRegistry, ""}:      floorCluster,
+	{phaseHealth, ""}:        floorCluster,
+
+	{phaseMint, partFatLine}:        floorFatLine,
+	{phaseRegistry, partFatLine}:    floorFatLine,
+	{phasePush, partFatLine}:        floorFatLine,
+	{phasePush, partShrike}:         floorFatLine,
+	{phaseDeploy, partFatLine}:      floorFatLine,
+	{phaseRolloutWait, partFatLine}: floorFatLine,
+
+	{phaseLBWait, partFatLine}: floorCarrier,
+	{phaseWarmUp, partFatLine}: floorCarrier,
+	{phaseWarmUp, ""}:          floorCarrier, // the tunnel of an install gone on with, dialed before its first part
+
+	{phaseDeploy, partReader}:      partReader,
+	{phaseClusterRead, partReader}: partReader,
+	{phaseReadOnly, partReader}:    partReader,
+	{phaseGrant, partReader}:       partReader,
+	{phaseProbe, partReader}:       partReader,
+
+	{phaseRegistry, partTechnoCore}:    floorTechnoCore,
+	{phasePush, partTechnoCore}:        floorTechnoCore,
+	{phaseDeploy, partTechnoCore}:      floorTechnoCore,
+	{phaseRolloutWait, partTechnoCore}: floorTechnoCore,
+
+	{phaseMint, partDatasphered}:        floorKeyholder,
+	{phaseGrant, partDatasphered}:       floorKeyholder,
+	{phaseRegistry, partDatasphered}:    floorKeyholder,
+	{phasePush, partDatasphered}:        floorKeyholder,
+	{phaseDeploy, partDatasphered}:      floorKeyholder,
+	{phaseStorageWait, partDatasphered}: floorKeyholder,
+}
+
+// wholePartOf is the documents' word for the part of a FarCast that a phase
+// of a whole install is about, "" where the run only prepares, and whether a
+// whole install says that phase of that part at all.
+func wholePartOf(phase, part string) (word string, known bool) {
+	word, known = wholePhases[eventAt{phase, part}]
+	return word, known
+}
 
 // The warnings' codes (§5.8). A new one is a contract change: the app's
 // decoder takes one it does not know as a warning farcast gave.

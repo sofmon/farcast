@@ -291,6 +291,15 @@ func (c *Client) ReleaseHold(ctx context.Context, ordinal int) (State, error) {
 	return st, err
 }
 
+// endedBy is why a request over a stream failed: the end of ctx where that
+// closed the stream, and err otherwise.
+func endedBy(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
 // call runs one request over its own relayed stream.
 //
 // A stream carries exactly one request: these are rare, deliberate operations
@@ -319,6 +328,11 @@ func (c *Client) call(ctx context.Context, ordinal int, method, path, contentTyp
 		// the cloud stood up in its place.
 		return &NothingSentError{fmt.Errorf("replica %d did not present a certificate this instance's CA vouches for: %w", ordinal, err)}
 	}
+	// Nothing past the handshake looks at ctx: a stream has no deadlines, and
+	// a read of it waits for as long as the far side is silent. Closing the
+	// stream is what ends such a read.
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
 	defer func() { _ = conn.Close() }()
 
 	var reader io.Reader
@@ -337,17 +351,17 @@ func (c *Client) call(ctx context.Context, ordinal int, method, path, contentTyp
 		req.ContentLength = int64(len(body))
 	}
 	if err := req.Write(conn); err != nil {
-		return fmt.Errorf("sending to replica %d: %w", ordinal, err)
+		return fmt.Errorf("sending to replica %d: %w", ordinal, endedBy(ctx, err))
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
-		return fmt.Errorf("reading from replica %d: %w", ordinal, err)
+		return fmt.Errorf("reading from replica %d: %w", ordinal, endedBy(ctx, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("reading from replica %d: %w", ordinal, err)
+		return fmt.Errorf("reading from replica %d: %w", ordinal, endedBy(ctx, err))
 	}
 	if resp.StatusCode/100 != 2 {
 		code, reason := refusalReason(payload, resp.Status)

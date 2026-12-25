@@ -243,7 +243,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 				t.Errorf("the abandon: %s", m3b9dSaid(err))
 			}
 		}, refused: `instance "atlas"'s hand-off to its record stopped (instance "atlas": no pending install or device add by that name on this machine); ` +
-			"nothing was created: 'farcast install --name atlas --coordinates <line>' finishes it"},
+			"nothing was created: 'farcast install --name atlas --plan' says what is left to do and how to finish it"},
 		{name: "an abandon that stopped after its erase", make: func(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (*installCommand, *m3b10cAnswers) {
 			pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
 			return &installCommand{name: "atlas", coordinates: testProjectNumber}, yes()
@@ -252,7 +252,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 				stepFailed(t, "os.RemoveAll", err)
 			}
 		}, refused: `instance "atlas"'s hand-off to its record stopped (adopt instance "atlas"'s pending entry: its writer role is on the certificate route, ` +
-			"and the entry holds no identity/ with its keys); nothing was created: 'farcast install --name atlas --coordinates <line>' finishes it"},
+			"and the entry holds no identity/ with its keys); nothing was created: 'farcast install --name atlas --plan' says what is left to do and how to finish it"},
 	}
 	check := func(t *testing.T, f *verifyAtCreate, e func() m3b14cEntry) {
 		t.Helper()

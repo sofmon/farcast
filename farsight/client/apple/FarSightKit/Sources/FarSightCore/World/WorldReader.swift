@@ -41,6 +41,11 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
     /// Which of FarCast's components the local record says were deployed.
     /// A role missing here is not known either way.
     public var components: [SystemRole: Bool]
+    /// The parts of a whole FarCast that the local record does not show up,
+    /// in farcast's own words, `reader` and any newer one among them, and
+    /// none for a whole one: farcast's plan of the rest goes by the same
+    /// list. Nil when the record could not be read, or farcast did not say.
+    public var missing: [String]?
     /// Set when the record itself could not be read.
     public var problem: SectionProblem?
     /// The instance's reader identity, which `farcast world` reads the
@@ -86,6 +91,7 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         cloudLogging: Instance.CloudLogging = .unknown,
         recordedLimitCents: Int? = nil,
         components: [SystemRole: Bool] = [:],
+        missing: [String]? = nil,
         problem: SectionProblem? = nil,
         reader: ReaderState? = nil,
         identity: InstanceIdentity? = nil
@@ -95,6 +101,7 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         self.cloudLogging = cloudLogging
         self.recordedLimitCents = recordedLimitCents
         self.components = components
+        self.missing = missing
         self.problem = problem
         self.reader = reader
         self.identity = identity

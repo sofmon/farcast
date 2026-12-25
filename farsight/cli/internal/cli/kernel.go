@@ -274,6 +274,8 @@ const (
 	msgKernelBelowFloorYes = "the cost limit %s/%s is below this instance's floor of ~%s/mo; pass --yes to deploy the kernel anyway" + consentSuffix
 	// msgKernelCostYes is the kernel's monthly cost.
 	msgKernelCostYes = "deploying the kernel adds ~$%s/month of standing compute; pass --yes to confirm" + consentSuffix
+	// msgKernelNoLimit is a record that holds no cost limit.
+	msgKernelNoLimit = "instance %q has no cost limit recorded; the kernel would meter it and never act"
 	// msgNoSuchNamespace is the block of a plan that would meter namespaces
 	// the instance does not have, joined by ", ".
 	msgNoSuchNamespace = "cannot meter %s: no such namespace in this instance.\n" +
@@ -330,11 +332,21 @@ func partitionByExistence(present map[string]bool, names []string) (have, missin
 	return have, missing
 }
 
+// prepare is what Run sets before it decides anything: the deployer's
+// component and image flag, then the unset seams, and the event log. The
+// component is set first, because ensureDefaults takes none for FatLine.
+func (c *kernelDeployCommand) prepare(env *Env) {
+	c.deployer.component = components.TechnoCore
+	c.deployer.fatlineImage = c.image
+	c.ensureDefaults()
+	c.deployer.events = env.Events
+}
+
 func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// A 403 the writer met says whose it was, once (A20-9); one a plan's
 	// reader met says so already (A23-22), and writerRefused leaves it.
 	var meta *config.InstanceMetadata
-	defer func() { err = writerRefused(err, meta) }()
+	defer func() { err = writerRefused(inOwnWords(err), meta) }()
 	if len(args) != 1 {
 		return usagef("kernel deploy takes one instance argument")
 	}
@@ -343,10 +355,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		return err
 	}
 	name := args[0]
-	c.deployer.component = components.TechnoCore
-	c.deployer.fatlineImage = c.image
-	c.ensureDefaults()
-	c.deployer.events = env.Events
+	c.prepare(env)
 	if err := c.deployer.checkImageFlags(); err != nil {
 		return err
 	}
@@ -381,7 +390,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 			"there is nothing to meter yet", name, name)
 	}
 	if meta.CostLimit.Amount <= 0 {
-		return fmt.Errorf("instance %q has no cost limit recorded; the kernel would meter it and never act", name)
+		return fmt.Errorf(msgKernelNoLimit, name)
 	}
 	if err := c.checkCostLimit(env, meta, mode); err != nil {
 		return err
@@ -577,32 +586,54 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		}
 	}
 
-	// After consent: the registry ensure the plan bound, as the writer, then
-	// the image the plan decided, as the ensure returned it (rebased onto a
-	// registry the plan created, ADR 0024 M3b.9), pushed or built and never
-	// looked up again (A23-34). A registry that moved since the plan is
-	// refused in the words of who was shown the plan (answeredIn): none on
-	// the summary path.
-	reg, decs, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, answeredIn(mode, as == kube.Reader), writerConsent(mode, true), p.image)
+	// A registry that moved since the plan is refused in the words of who
+	// was shown the plan (answeredIn): none on the summary path.
+	r, _, err := c.apply(ctx, env, cl, name, meta, p, answeredIn(mode, as == kube.Reader), writerConsent(mode, true))
 	if err != nil {
-		return failed(err)
+		return err // apply says itself what became of the limit
+	}
+	return env.Printer.Print(r)
+}
+
+// apply executes the plan's decisions after its consent, through cl, the
+// writer opened with it, m being in whose words it refuses what changed
+// after the plan (changedAfterPlan): the registry ensure the plan bound, as
+// the writer, then the image the plan decided, as the ensure returned it
+// (rebased onto a registry the plan created, ADR 0024 M3b.9), pushed or
+// built and never looked up again (A23-34); a last look at the limits the
+// plan read; the record, the apply and its record; and the wait for the
+// kernel's Pod. It returns the result, and
+// whether the Pod was seen ready in time, which a kernel applied and
+// recorded need not be. Its failures name nothing to run (remedied): Run
+// adds kernel deploy's own.
+func (c *kernelDeployCommand) apply(ctx context.Context, env *Env, cl clusterApplier, name string, meta *config.InstanceMetadata, p preparedKernelDeploy,
+	m consentMode, consent roleConsent) (_ kernelDeployResult, ready bool, err error) {
+	defer func() { err = withoutPlanAgain(err) }()
+	// unsent is a failure before the apply, which says too that a cost limit
+	// that was to change did not (limitUnsent).
+	unsent := func(err error) (kernelDeployResult, bool, error) {
+		return kernelDeployResult{}, false, inBothWords(withoutPlanAgain(err), func(err error) error { return c.limitUnsent(meta, p.limit, err) })
+	}
+	reg, decs, err := c.deployer.realizeRegistry(ctx, env, name, meta, p.reg, m, consent, p.image)
+	if err != nil {
+		return unsent(err)
 	}
 	resolved, err := c.deployer.realizeAndNote(ctx, env, reg, decs[0])
 	if err != nil {
-		return failed(err)
+		return unsent(err)
 	}
 	img := resolved.Ref
 	// The questions and the push take minutes, and another deploy can have
 	// given the kernel another limit meanwhile. So the limits the plan read
 	// are compared once more, last, and before the record says anything.
-	if moved, err := c.limitStill(ctx, env, cl, name, meta, p.limit, answeredIn(mode, as == kube.Reader)); err != nil {
-		return failed(err)
+	if moved, err := c.limitStill(ctx, env, cl, name, meta, p.limit, m); err != nil {
+		return unsent(err)
 	} else if moved != nil {
-		return moved
+		return kernelDeployResult{}, false, moved
 	}
 	manifests, err := kernelManifests(p.config(c.limited(meta), img), p.reader)
 	if err != nil {
-		return failed(err)
+		return unsent(err)
 	}
 
 	// Recorded BEFORE the apply, like every other billable thing this CLI
@@ -630,7 +661,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	recordSystemImage(meta, components.TechnoCore.Name, resolved.Record)
 	meta.UpdatedAt = time.Now().UTC()
 	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
-		return failed(fmt.Errorf("record the kernel before deploying it: %w", err))
+		return unsent(fmt.Errorf("record the kernel before deploying it: %w", err))
 	}
 
 	if isInteractive(env) || env.Verbose {
@@ -638,11 +669,11 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	}
 	deployed := env.Events.step(phaseDeploy, partTechnoCore)
 	if err := cl.Apply(ctx, manifests); err != nil {
-		err = fmt.Errorf("deploy the kernel: %w — 'farcast run' and 'farcast build' stay refused until a kernel deploy applies", err)
+		said := ""
 		if p.limit.fact != nil {
-			err = fmt.Errorf("%w. %s", err, c.limitAfterFailure(ctx, cl, meta))
+			said = ". " + c.limitAfterFailure(ctx, cl, meta)
 		}
-		return err
+		return kernelDeployResult{}, false, withRemedy(fmt.Errorf("deploy the kernel: %w", err), " — 'farcast run' and 'farcast build' stay refused until a kernel deploy applies"+said)
 	}
 	// Only now may anything spend: the record above is written before the
 	// apply so a failed one can be torn down, and a gate that read it would
@@ -656,13 +687,13 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	if err := env.ConfigDir.SaveInstanceMetadata(name, meta); err != nil {
 		err = fmt.Errorf("the kernel was applied but recording it failed: %w", err)
 		if said := c.limitUnrecorded(ctx, env, cl, name, meta.CostLimit, recorded); said != "" {
-			err = fmt.Errorf("%w. %s", err, said)
+			err = withRemedy(err, ". "+said)
 		}
-		return err
+		return kernelDeployResult{}, false, err
 	}
 	_ = deployed(nil)
-	ready := env.Events.beating(phaseRolloutWait, partTechnoCore, fatlineRolloutTimeout)
-	if err := ready(cl.RolloutStatus(ctx, tcdeploy.DefaultNamespace, tcdeploy.DefaultName, fatlineRolloutTimeout)); err != nil {
+	waited := env.Events.beating(phaseRolloutWait, partTechnoCore, fatlineRolloutTimeout)
+	if err := waited(cl.RolloutStatus(ctx, tcdeploy.DefaultNamespace, tcdeploy.DefaultName, fatlineRolloutTimeout)); err != nil {
 		// The workload is applied and recorded; a rollout that has not settled
 		// yet is not a reason to make the operator think nothing happened.
 		if env.Events != nil {
@@ -670,9 +701,11 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		} else {
 			fprintf(env.Err, "Warning: the kernel did not report ready in time: %s\n", terminalText(err.Error()))
 		}
+	} else {
+		ready = true
 	}
 
-	return env.Printer.Print(kernelDeployResult{
+	return kernelDeployResult{
 		Instance: name, Image: img, Replicas: tcdeploy.Replicas,
 		Namespaces: p.namespaces, Namespace: tcdeploy.DefaultNamespace,
 		ServiceAccount: tcdeploy.DefaultName,
@@ -683,7 +716,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		AdaptCooldown:  effective(p.knobs.AdaptCooldown, kernel.DefaultCooldown),
 		Reader:         p.reader,
 		ReaderBindings: readerBindingsFor(p.reader, p.namespaces),
-	})
+	}, ready, nil
 }
 
 // knobs is what the kernel runs with beyond its limit and namespaces: each
@@ -1112,10 +1145,9 @@ const costWhatKernel = "the kernel"
 // deploys past it, never a block. The question and the refusals are asked
 // from it, so they say what the plan binds.
 func kernelCost(meta *config.InstanceMetadata) plan.CostFact {
-	f := fullFloorCost(meta)
-	f.Standing = []plan.StandingCost{{What: costWhatKernel, Replicas: tcdeploy.Replicas,
-		CPUMilli: int64(tcdeploy.RequestCPUMilli), MemMiB: int64(tcdeploy.RequestMemMiB), MonthCents: cents(kernelMonthlyUSD)}}
-	return f
+	return withStanding(fullFloorCost(meta), standingLine{kernelMonthlyUSD, plan.StandingCost{
+		Name: floorTechnoCore, What: costWhatKernel, Replicas: tcdeploy.Replicas,
+		CPUMilli: int64(tcdeploy.RequestCPUMilli), MemMiB: int64(tcdeploy.RequestMemMiB)}})
 }
 
 // kernelCostQuestion is the cost gate's question, from the cost fact, in

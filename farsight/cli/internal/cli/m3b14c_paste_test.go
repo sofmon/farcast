@@ -260,7 +260,7 @@ func (p *mintingProvider) ReadCluster(ctx context.Context, spec planck.ClusterSp
 
 func (p *mintingProvider) CreateCluster(ctx context.Context, spec planck.ClusterSpec) (*planck.Cluster, error) {
 	p.mint(ctx, "CreateCluster")
-	return p.fakeProvider.CreateCluster(ctx, spec)
+	return p.answering(p.fakeProvider.CreateCluster(ctx, spec))
 }
 
 // T-C1, TestInstallFromThePaste (PLAN:862-866; S1, S4c, R19): a fresh

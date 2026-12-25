@@ -93,14 +93,20 @@ var readerBucketRoles = []string{"roles/storage.objectViewer", "roles/storage.le
 // The failures of the reader's Google grants and of its probes (ADR 0024
 // M3b.11, E3, E9), each returned once the record says what read: the
 // instance, the resource's target, the cause, and, for the timeout, how long
-// it waited, then the instance again for the remedy. A cause in Google's
-// words quotes no email: since ADR 0024 M3b.12 (F8) the adapters withhold
-// every account at the source, on every route (readerInRefusals).
+// it waited. grantAgain adds the remedy. A cause in Google's words quotes
+// no email: since ADR 0024 M3b.12 (F8) the adapters withhold every account
+// at the source, on every route (readerInRefusals).
 const (
-	msgReaderGoogleGrantFailed = "instance %q's reader is verified and its RBAC applied, and its grant on %s failed: %w; run 'farcast reader grant %s' again"
-	msgReaderProbeTimedOut     = "instance %q's reader was granted %s and still cannot read it after %s: %w; run 'farcast reader grant %s' again"
-	msgReaderProbeFailed       = "instance %q's reader was granted %s, and its read of it failed: %w; run 'farcast reader grant %s' again"
+	msgReaderGoogleGrantFailed = "instance %q's reader is verified and its RBAC applied, and its grant on %s failed: %w"
+	msgReaderProbeTimedOut     = "instance %q's reader was granted %s and still cannot read it after %s: %w"
+	msgReaderProbeFailed       = "instance %q's reader was granted %s, and its read of it failed: %w"
 )
+
+// grantAgain is cause, which 'reader grant' says with its own way on after
+// join: to run it again for the instance name.
+func grantAgain(cause error, join, name string) error {
+	return withRemedy(cause, fmt.Sprintf("%srun 'farcast reader grant %s' again", join, name))
+}
 
 // The two reasons a review that answers yes refuses the grant.
 const (
@@ -315,6 +321,10 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// prepare is what Run sets before it decides anything: the unset seams. Its
+// event log is the env's own, which each step asks.
+func (c *readerGrantCommand) prepare(_ *Env) { c.ensureDefaults() }
+
 func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) error {
 	if len(args) != 1 {
 		return usagef("reader grant takes one instance name")
@@ -333,7 +343,7 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		}
 		return usagef(msgReaderGrantYes, shown)
 	}
-	c.ensureDefaults()
+	c.prepare(env)
 
 	// 2. The record must be one farcast renders from before anything is
 	// rendered, asked or applied; a reader on a route openRole refuses other
@@ -428,6 +438,44 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	if err != nil {
 		return err
 	}
+	recorded, err := c.grant(ctx, env, name, meta, p, v, applier, writerConsent(mode, true))
+	if err != nil {
+		return inOwnWords(err)
+	}
+	now := recorded.Reader.GrantedAt
+
+	// 8 to 10. The reader's Google grants, as the writer, with this run's
+	// consent; their probes, as the reader verified above; and the record
+	// of each that read (ADR 0024 M3b.11, E3, E9). A failure of either is
+	// returned once the record says what read.
+	recorded, err = c.grantGoogleReads(ctx, env, recorded, p.email, writerConsent(mode, true), p.grants)
+	if err != nil {
+		return inOwnWords(err)
+	}
+	return env.Printer.Print(readerGrantResult{
+		Instance: name, Email: p.email, Scope: readerScopeMetered, Namespaces: p.bound, GrantedAt: now,
+		Repository: recorded.Reader.Repository, Bucket: recorded.Reader.Bucket,
+	})
+}
+
+// errReaderGrantUnseen is a grant of the reader that nobody was shown:
+// farcast's bug (internal).
+var errReaderGrantUnseen = withKind(kindInternal, errors.New("the instance's reader is granted only once a plan or a question was answered, and never by --yes; nothing was applied"))
+
+// grant is steps 5 to 7 of 'reader grant', on meta and the plan p, whose
+// reader v verifies as and whose writer, applier, was opened after its
+// consent: the RBAC's apply, the verification, and only then the record,
+// which it returns as written. Its failures name nothing to run (remedied):
+// Run adds reader grant's own. Its phases and grantGoogleReads' name no
+// part: a whole install's log gives them the one it is at, partReader.
+//
+// consent is the one applier was opened with. --yes gives the reader nothing,
+// so it is refused here too, whoever calls.
+func (c *readerGrantCommand) grant(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, p preparedReaderGrant,
+	v readerVerifier, applier clusterApplier, consent roleConsent) (*config.InstanceMetadata, error) {
+	if !answeredConsent(consent) {
+		return nil, errReaderGrantUnseen
+	}
 	email := p.email
 	// The verification's refusals name the reader as readerInRefusals says:
 	// on the certificate route, never by its email.
@@ -438,24 +486,24 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 	// errors below are the reader's, and do not.
 	deployed := env.Events.step(phaseDeploy, "")
 	if err := deployed(applier.Apply(ctx, p.stream)); err != nil {
-		return fmt.Errorf("apply instance %q's reader RBAC: %w; nothing was recorded", name, writerRefused(err, meta))
+		return nil, fmt.Errorf("apply instance %q's reader RBAC: %w; nothing was recorded", name, writerRefused(err, meta))
 	}
 
 	// 6. The verification, as the reader opened above.
 	mayRead := env.Events.step(phaseClusterRead, "")
 	if err := mayRead(c.verifyRead(ctx, env, v, name, shown)); err != nil {
-		return err
+		return nil, err
 	}
 	noMore := env.Events.step(phaseReadOnly, "")
 	if err := noMore(c.verifyReadOnly(ctx, env, v, name, shown, meta.Reader)); err != nil {
-		return err
+		return nil, err
 	}
 
 	// 7. Recorded only now.
 	now := c.now().UTC()
 	recorded, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 		if m.Reader == nil || m.Reader.Email != email {
-			return fmt.Errorf("instance %q's reader was changed by another command while this one ran; nothing was recorded; run 'farcast reader grant %s' again", name, name)
+			return grantAgain(fmt.Errorf("instance %q's reader was changed by another command while this one ran; nothing was recorded", name), "; ", name)
 		}
 		m.Reader.GrantedAt = now
 		m.Reader.Scope = readerScopeMetered
@@ -463,21 +511,11 @@ func (c *readerGrantCommand) Run(ctx context.Context, env *Env, args []string) e
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("record instance %q's reader as verified: %w", name, err)
+		return nil, inBothWords(err, func(err error) error {
+			return fmt.Errorf("record instance %q's reader as verified: %w", name, err)
+		})
 	}
-
-	// 8 to 10. The reader's Google grants, as the writer, with this run's
-	// consent; their probes, as the reader verified above; and the record
-	// of each that read (ADR 0024 M3b.11, E3, E9). A failure of either is
-	// returned once the record says what read.
-	recorded, err = c.grantGoogleReads(ctx, env, recorded, email, writerConsent(mode, true), p.grants)
-	if err != nil {
-		return err
-	}
-	return env.Printer.Print(readerGrantResult{
-		Instance: name, Email: email, Scope: readerScopeMetered, Namespaces: p.bound, GrantedAt: now,
-		Repository: recorded.Reader.Repository, Bucket: recorded.Reader.Bucket,
-	})
+	return recorded, nil
 }
 
 // readerGrantResources are the resources 'reader grant' grants the reader
@@ -555,8 +593,8 @@ func readerGrantPromptGoogle(meta *config.InstanceMetadata, res []readerResource
 // refuses a reader whose email changed meanwhile, as step 7's does, and
 // records each probed resource that read and clears each that did not. A
 // resource whose grant failed keeps what the record held. It returns the
-// record as written, and then the grants' failure, or else the probes'.
-// With nothing in res it does nothing.
+// record as written, and then the grants' failure, or else the probes',
+// which name nothing to run (remedied). With nothing in res it does nothing.
 func (c *readerGrantCommand) grantGoogleReads(ctx context.Context, env *Env, meta *config.InstanceMetadata, email string, consent roleConsent,
 	res []readerResource) (*config.InstanceMetadata, error) {
 	if len(res) == 0 {
@@ -570,7 +608,7 @@ func (c *readerGrantCommand) grantGoogleReads(ctx context.Context, env *Env, met
 	now := c.now().UTC()
 	recorded, err := env.ConfigDir.UpdateInstanceMetadata(name, func(m *config.InstanceMetadata) error {
 		if m.Reader == nil || m.Reader.Email != email {
-			return fmt.Errorf("instance %q's reader was changed by another command while this one ran, so what it reads at Google was not recorded; run 'farcast reader grant %s' again", name, name)
+			return grantAgain(fmt.Errorf("instance %q's reader was changed by another command while this one ran, so what it reads at Google was not recorded", name), "; ", name)
 		}
 		for _, r := range granted {
 			value, _, _ := readerTarget(meta, r)
@@ -588,7 +626,9 @@ func (c *readerGrantCommand) grantGoogleReads(ctx context.Context, env *Env, met
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("record what instance %q's reader reads at Google: %w", name, err)
+		return nil, inBothWords(err, func(err error) error {
+			return fmt.Errorf("record what instance %q's reader reads at Google: %w", name, err)
+		})
 	}
 	if grantErr != nil {
 		return nil, grantErr
@@ -619,7 +659,7 @@ func grantReaderResources(ctx context.Context, env *Env, meta *config.InstanceMe
 		if err != nil {
 			if first == nil {
 				_, _, target := readerTarget(meta, r)
-				first = fmt.Errorf(msgReaderGoogleGrantFailed, meta.Name, target, err, meta.Name)
+				first = grantAgain(fmt.Errorf(msgReaderGoogleGrantFailed, meta.Name, target, err), "; ", meta.Name)
 			}
 			continue
 		}
@@ -678,10 +718,12 @@ func grantReaderResource(ctx context.Context, env *Env, meta *config.InstanceMet
 // or a 403: planck.ErrRegistryRefused, datasphere.ErrPermissionDenied) is
 // retried on verifyRead's schedule, after 5, 10, 20 and 40 seconds, then
 // every 60, until 8 minutes have passed, each attempt reading every
-// resource not yet read; the first retry says why it waits. It returns the
-// resources that read, and the first failure in res' order: a refusal that
-// outlasted the wait (msgReaderProbeTimedOut) or any other failure, which
-// is not retried (msgReaderProbeFailed).
+// resource not yet read; the first retry says why it waits. The attempts
+// are counted from 1 in each call: a whole install probes the registry, and
+// once there is one the bucket. It returns the resources that read, and the
+// first failure in res' order: a refusal that outlasted the wait
+// (msgReaderProbeTimedOut) or any other failure, which is not retried
+// (msgReaderProbeFailed).
 func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env, meta *config.InstanceMetadata, res []readerResource) ([]readerResource, error) {
 	if len(res) == 0 {
 		return nil, nil
@@ -702,9 +744,9 @@ func (c *readerGrantCommand) probeReaderResources(ctx context.Context, env *Env,
 				read = append(read, r)
 			case errors.Is(err, planck.ErrRegistryRefused), errors.Is(err, datasphere.ErrPermissionDenied):
 				refused = append(refused, r)
-				failed[r] = fmt.Errorf(msgReaderProbeTimedOut, meta.Name, target, readerPropagation, err, meta.Name)
+				failed[r] = grantAgain(fmt.Errorf(msgReaderProbeTimedOut, meta.Name, target, readerPropagation, err), "; ", meta.Name)
 			default:
-				failed[r] = fmt.Errorf(msgReaderProbeFailed, meta.Name, target, err, meta.Name)
+				failed[r] = grantAgain(fmt.Errorf(msgReaderProbeFailed, meta.Name, target, err), "; ", meta.Name)
 			}
 		}
 		pending = refused
@@ -893,9 +935,9 @@ func (c *readerGrantCommand) verifyRead(ctx context.Context, env *Env, v readerV
 		now := c.now()
 		left := deadline.Sub(now)
 		if left <= 0 {
-			return fmt.Errorf("the reader %s still cannot read instance %q's cluster after %s: %w; its RBAC is applied and nothing was recorded. "+
-				"Check that the Cloud Shell script granted it roles/container.clusterViewer, then run 'farcast reader grant %s' again",
-				reader, name, readerPropagation, err, name)
+			return grantAgain(fmt.Errorf("the reader %s still cannot read instance %q's cluster after %s: %w; its RBAC is applied and nothing was recorded. "+
+				"Check that the Cloud Shell script granted it roles/container.clusterViewer",
+				reader, name, readerPropagation, err), ", then ", name)
 		}
 		wait := min(readerBackoffAt(attempt), left)
 		sayPropagating(env, phaseClusterRead, attempt+1, wait, deadline)
@@ -937,8 +979,8 @@ func (c *readerGrantCommand) verifyReadOnly(ctx context.Context, env *Env, v rea
 			return fmt.Errorf(msgReaderNotReadOnly, reader, r.what, r.why)
 		}
 		if err := withdrawReaderGrant(env.ConfigDir, name); err != nil {
-			return fmt.Errorf("the reader %s may %s; %s, and its earlier verification could not be withdrawn (%v), "+
-				"so reads may still open it: run 'farcast reader grant %s' again", reader, r.what, r.why, err, name)
+			return grantAgain(fmt.Errorf("the reader %s may %s; %s, and its earlier verification could not be withdrawn (%v), "+
+				"so reads may still open it", reader, r.what, r.why, err), ": ", name)
 		}
 		return fmt.Errorf(msgReaderWithdrawn, reader, r.what, r.why)
 	}

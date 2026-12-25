@@ -95,8 +95,9 @@ var connectDialDefault = func(ctx context.Context, endpoint string, id tunnel.Cl
 	return conn, nil
 }
 
-// carrierAddressTimeout bounds the wait for the load balancer's address.
-const carrierAddressTimeout = 5 * time.Minute
+// carrierAddressTimeout bounds the wait for the load balancer's address. A
+// variable, so a test of a load balancer with no address need not wait it out.
+var carrierAddressTimeout = 5 * time.Minute
 
 // carrierWarmup bounds how long a freshly bound load balancer is given to
 // start forwarding. GCP usually programs one within a minute of the address
@@ -309,14 +310,24 @@ type preparedConnect struct {
 	// prints once outside a plan: before it asks anything or, under
 	// --confirm, right after the comparison (A23-26).
 	workloadImages
+	// ownRun is set by Run alone: 'farcast connect' itself runs this plan,
+	// so a warning on the way may name what to run next. Whoever runs
+	// bootstrap as one part of more says its own.
+	ownRun bool
+}
+
+// prepare is what Run sets before it decides anything: the unset seams and
+// the event log.
+func (c *connectCommand) prepare(env *Env) {
+	c.ensureDefaults()
+	c.events = env.Events
 }
 
 func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
 	// A 403 the writer met says whose it was, once (A20-9).
 	var meta *config.InstanceMetadata
-	defer func() { err = writerRefused(err, meta) }()
-	c.ensureDefaults()
-	c.events = env.Events
+	defer func() { err = writerRefused(inOwnWords(err), meta) }()
+	c.prepare(env)
 	if len(args) == 0 {
 		return usagef("connect requires an instance name")
 	}
@@ -490,6 +501,7 @@ func (c *connectCommand) Run(ctx context.Context, env *Env, args []string) (err 
 		}
 		return err
 	}
+	p.ownRun = true
 	switch mode {
 	case consentPlan:
 		return printPlan(env, b, c.now())
@@ -693,25 +705,34 @@ func (c *connectCommand) reconnect(ctx context.Context, env *Env, name string, m
 	return c.report(ctx, env, name, meta, mtls, false)
 }
 
-// report dials the bound carrier and prints the connection status. warmup
-// waits for a just-bound carrier to start forwarding (dialCarrier).
+// report prints status's answer.
 func (c *connectCommand) report(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, mtls config.MTLSMaterial, warmup bool) error {
-	id, err := clientIdentity(mtls, name)
+	r, err := c.status(ctx, env, name, meta, mtls, warmup)
 	if err != nil {
 		return err
+	}
+	return env.Printer.Print(r)
+}
+
+// status dials the bound carrier and returns the connection status. warmup
+// waits for a just-bound carrier to start forwarding (dialCarrier).
+func (c *connectCommand) status(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata, mtls config.MTLSMaterial, warmup bool) (connectResult, error) {
+	id, err := clientIdentity(mtls, name)
+	if err != nil {
+		return connectResult{}, err
 	}
 	answered := env.Events.step(phaseWarmUp, "")
 	conn, err := c.dialCarrier(ctx, env, meta.Carrier.Endpoint, id, warmup)
 	if err != nil {
-		return fmt.Errorf("connect to %q: %w", name, err)
+		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("connect to %q: %w", name, err))
 	}
 	defer func() { _ = conn.Close() }()
 	st, err := conn.Status(ctx)
 	if answered(err) != nil {
-		return fmt.Errorf("query status of %q: %w", name, err)
+		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("query status of %q: %w", name, err))
 	}
 
-	return env.Printer.Print(connectResult{
+	return connectResult{
 		Name:      name,
 		Connected: st.Connected,
 		Carrier:   meta.Carrier.Type,
@@ -723,7 +744,16 @@ func (c *connectCommand) report(ctx context.Context, env *Env, name string, meta
 		Registry:  registryPrefix(meta),
 		Image:     deployedImage(meta),
 		costLimit: meta.CostLimit,
-	})
+	}, nil
+}
+
+// tunnelFailed gives err, a tunnel that did not open or did not answer, the kind
+// world gives it (tunnelKind), unless the run itself was stopped.
+func tunnelFailed(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return withKind(tunnelKind(err), err)
 }
 
 // identityDecision is what decideIdentity found: whether the command mints
@@ -878,7 +908,9 @@ func placeholderMTLS(name string, dec identityDecision) config.MTLSMaterial {
 // carrier. It records the (billable) load balancer before waiting for its
 // IP, so an interrupted wait never strands an unrecorded cost — the same
 // cost-pillar ordering as install. It returns the material the dial uses.
-func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterApplier, name string, meta *config.InstanceMetadata, p preparedConnect, m consentMode) (config.MTLSMaterial, error) {
+// Its failures name nothing to run (remedied): Run adds connect's own.
+func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterApplier, name string, meta *config.InstanceMetadata, p preparedConnect, m consentMode) (_ config.MTLSMaterial, err error) {
+	defer func() { err = withoutPlanAgain(err) }()
 	log := env.Events
 	if !p.identity.mint {
 		log = nil // a resume that loads what this machine holds mints nothing
@@ -928,7 +960,9 @@ func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterAppl
 			env.Events.warn(warnNotRecorded, warningOf{})
 		} else {
 			fprintf(env.Err, "Warning: FatLine is deployed and its load balancer is billable, but recording that locally failed: %s\n", output.ErrorText(err.Error()))
-			fprintf(env.Err, "Re-run 'farcast connect %s' to record it; 'farcast release %s' still tears the instance down.\n", name, name)
+			if p.ownRun {
+				fprintf(env.Err, "Re-run 'farcast connect %s' to record it; 'farcast release %s' still tears the instance down.\n", name, name)
+			}
 		}
 	}
 
@@ -969,13 +1003,10 @@ const (
 // computed without printing. The question and the refusal are asked from it
 // (connectCostQuestion, msgConnectCostYes), so they say what the plan binds.
 func connectCost(meta *config.InstanceMetadata) plan.CostFact {
-	f := fullFloorCost(meta)
-	f.Standing = []plan.StandingCost{
-		{What: costWhatCarrier, Replicas: 1, MonthCents: cents(pricing.CarrierMonthlyUSD)},
-		{What: costWhatFatLine, Replicas: deploy.DefaultReplicas, CPUMilli: int64(deploy.PodRequestCPUMilli),
-			MemMiB: int64(deploy.PodRequestMemMiB), MonthCents: cents(fatlineMonthlyUSD)},
-	}
-	return f
+	return withStanding(fullFloorCost(meta),
+		standingLine{pricing.CarrierMonthlyUSD, plan.StandingCost{Name: floorCarrier, What: costWhatCarrier, Replicas: 1}},
+		standingLine{fatlineMonthlyUSD, plan.StandingCost{Name: floorFatLine, What: costWhatFatLine, Replicas: deploy.DefaultReplicas,
+			CPUMilli: int64(deploy.PodRequestCPUMilli), MemMiB: int64(deploy.PodRequestMemMiB)}})
 }
 
 // fullFloorCost is the cost fact of connect, build and kernel deploy before
@@ -985,8 +1016,9 @@ func fullFloorCost(meta *config.InstanceMetadata) plan.CostFact {
 	return floorCost(meta, floorFull(meta))
 }
 
-// floorCost is a cost fact before the command's own workloads are added: the
-// instance's cost limit, no standing and no one-off cost, the command's floor,
+// floorCost is a cost fact before the command's own workloads are added
+// (withStanding, which every one of them passes last): the instance's cost
+// limit, no standing and no one-off cost, the command's floor,
 // with whether the limit is below it (warnIfBelowFloor's condition, computed
 // without printing), and the rate card's region and date. run states its
 // floor as its review does, the instance as it stands with its applications
@@ -1001,6 +1033,30 @@ func floorCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact
 		BelowFloor:      meta.CostLimit.Amount > 0 && meta.CostLimit.Amount < floor.Total,
 		Pricing:         plan.Pricing{Region: pricing.Region, AsOf: pricing.AsOf},
 	}
+}
+
+// standingLine is one standing workload of a cost fact and what it costs a
+// month before any rounding. withStanding writes its MonthCents.
+type standingLine struct {
+	monthlyUSD float64
+	cost       plan.StandingCost
+}
+
+// withStanding is the last step of every cost fact: f with lines as its
+// standing workloads, in order, and their sum. Each line is rounded on its
+// own and the sum once, from the amounts before rounding, as the floor's
+// total is: so lines that are the whole floor add up to the floor, and the
+// rounded lines can add up to a cent or so beside it.
+func withStanding(f plan.CostFact, lines ...standingLine) plan.CostFact {
+	f.Standing = make([]plan.StandingCost, 0, len(lines))
+	sum := 0.0
+	for _, l := range lines {
+		l.cost.MonthCents = cents(l.monthlyUSD)
+		f.Standing = append(f.Standing, l.cost)
+		sum += l.monthlyUSD
+	}
+	f.StandingMonthCents = cents(sum)
+	return f
 }
 
 // connectCostQuestion is the cost gate's question, from the cost fact, in
