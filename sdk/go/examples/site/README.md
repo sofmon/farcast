@@ -103,7 +103,7 @@ One form, at one address, `/board/write`. It takes four things: a post, the form
 
 **What the program expects of the public door,** which is not built: that a form reaches it only at `/board/write`, as an ordinary web form of at most 64 KiB, from this site's own pages; and the header `Farcast-Too-Many` when the visitors' entrance counted too many forms from one internet address (`limit`) or could not ask (`unknown`). With that header the board takes posts only from people who have one on it. The program checks the kind, the size and the origin itself too, because it also runs where no door stands.
 
-**What it deletes by itself,** at most every six hours and only after it looked: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; the fingerprint of a password once neither a post nor an agreement names its mark; and a wait that has ended.
+**What it deletes by itself,** at most every six hours and only after it looked: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; the fingerprint of a password once neither a post nor an agreement names its mark, two days after it was made; and a wait that has ended. The owner's helper takes the same out of the copy in its own folder (below).
 
 ## The owner's helper
 
@@ -126,7 +126,28 @@ go -C sdk/go run ./examples/site/helper -instance one read
 - **What is shown is what was read:** the helper uploads the text from its own folder, under shown first, and deletes what waited second. If it stops in between, the next run cleans up.
 - **It looks again before it uploads.** A post that its writer took back while the owner read is left out.
 - **It believes nothing it has not read back.** `farcast` answers a no to its own question with *Aborted.* and no failure. So the helper fetches what it sent from storage before it deletes anything, and looks for what it deleted before it says that it is done.
-- **Its folder** holds a copy of the board, by default `farcast-board/<instance>` in the home folder and never in the repository. What is gone is deleted from it at every fetch, so an old copy cannot bring back a post that somebody took back.
+- **After a delete that did not happen it says what is true for what is left.** What still waits is cleaned up by another run. The text of a post that was taken off the board is hidden by its note all the same, and the program deletes it when it tidies. What the writers of a thrown-away pile agreed to is named, to be deleted by hand.
+- **A post can go in the moment of the upload,** taken back by its writer or run out. Its note beats what was sent, so nobody is shown it. The helper says how many such posts there were. What it sent of them lies in storage until the program tidies.
+- **Its folder** holds a copy of the board, by default `farcast-board/<instance>` in the home folder and never in the repository. It is the only copy outside storage, and it lies unlocked on that machine.
+- **A fetch takes out of the folder what the board has forgotten.** `read`, `remove`, `clear-new` and `copy` fetch first, `write` once its title and its words are in order, and `close` and `open` once they are carried out. A fetch deletes from the folder:
+  - what waited, and the switch. Both are fetched anew every time;
+  - the text under `shown` of a post that is gone, so an old copy cannot bring back a post that somebody took back;
+  - what a writer agreed to, unless others can read the post or could. It is deleted from the folder and asked of storage again, so it is in the folder only while storage has it. That is done at every fetch for a post that waits, and at the first fetch of a run of the helper for the others;
+  - a wait that has ended; the note of a post that was never shown, 30 days on; and the fingerprint of a password once neither a post nor an agreement names its mark, two days after it was made. These go by the rules the program tidies its storage by. The program tidies only after somebody looked at the board, so the folder can be ahead of storage, and what storage still has then comes down again at every fetch and is deleted here again;
+  - the folder that carried a writer's mark or a conversation's title, when the helper deletes the last object in it. A file that the Finder put there does not keep it, any other file does;
+  - what a run that was stopped left behind to upload, under `out`.
+- **Between two fetches the folder holds what the last one saw.** A post that waited then, and has run out or was taken back since, lies in it with its text until the helper fetches again.
+- **After a fetch the folder still has,** because the board has it:
+  - the posts that are shown, and what waits now, with its text;
+  - every note of a post that others could read; and the note of one that was never shown for 30 days, or longer while storage still has something of that post;
+  - what a writer agreed to, wherever storage still has it: with a post that waits, that is shown, that stood on the board, that was refused or that they took back. Storage keeps the last four for good;
+  - the fingerprint of every password whose mark one of these names, and for two days one that nothing names yet;
+  - a wait that has not ended, and the switch while the form is closed.
+- **A text that still lies under `waiting` in storage comes down with what waits,** also when its post is gone or shown already: a delete that was answered with no leaves it there. The next `read` offers to delete it in storage.
+- **A fetch never deletes a post from the folder because storage lacks it.** Only a note under `gone` does that, so the folder still has the board when storage has lost it. A fetch from such a storage does take out what was never public: what waited, the switch, and what the writers of posts that were never shown agreed to. The fingerprints of their passwords follow once no note names their marks any more. Whoever restores a board uploads the folder before the helper runs against the emptied storage, and closes the form again if it was closed.
+- **It goes by this machine's clock.** A clock that is ahead makes the folder forget early. What storage still has comes back with the first fetch after the clock is right.
+- **Every run asks storage again for what the writers of posts that were never shown agreed to.** That is one small object for each post that was refused or taken back, however old, so a run gets longer as those add up. How much longer was not measured.
+- **`clear-new` can leave what a writer agreed to in storage,** in two cases. One: `farcast`'s second question is answered with no. The helper then names what is left, to be deleted by hand, because another run does not find it. Two: a post came into the pile after the helper counted it. It is thrown away with the pile, and nothing deletes what its writer agreed to. What is left stays in storage for good, with the fingerprint of that writer's password, as it does for a post that was refused. **Not fixed.**
 - With `-folder` in place of `-instance` it works on a folder that stands in for storage. That is how it was tried. **It has not run against `farcast` or a FarCast.**
 
 ## What a visitor sees when storage does not answer
@@ -154,13 +175,14 @@ A locked or unreachable storage never reads as an empty board, and neither does 
 | [`render.go`](render.go), [`words.go`](words.go) | The board's pages, and every sentence the program itself says |
 | [`serve.go`](serve.go) | Which address gets which answer, and what every answer tells the browser |
 | [`folder.go`](folder.go) | A folder that stands in for storage |
-| [`internal/boardfile`](internal/boardfile) | How every object is named and written. The three sentences a writer agrees to are there too, under a version number |
+| [`internal/boardfile`](internal/boardfile) | How every object is named and written, and how long the board keeps what nobody may read. The three sentences a writer agrees to are there too, under a version number |
 | [`helper`](helper) | The owner's side |
 | [`website/one/`](../../../../website/one) | The `farcast` file and the Containerfile that make farcast.one out of this |
 
-Four things are worth knowing before changing it:
+Five things are worth knowing before changing it:
 
 - **The board's frame comes from the site's builder,** which writes it as `website/frame.html`, beside the folder of finished pages and not in it: a page with nothing in it, whose bar marks the board as the part a reader is in. The program looks for it beside the folder that `-site` names, or where `-frame` says. It cuts the file at its title, its description, its address and its `<main>`, and refuses to start if the file or one of those is not where it expects it. A page elsewhere that is not there gets the frame of the first page, `index.html`, cut the same way. A test cuts the real files, so a change in the builder is noticed there first. The board's title stands in the builder and in [`words.go`](words.go), and that test fails when the two differ.
 - **The theme has no style for a form,** because no other page has one. The board's pages load one sheet more, [`form.css`](form.css), which the program sends itself and which uses the theme's own colours and sizes.
 - **The program keeps the board below its own part of storage,** `app/<namespace>/<app>/`, which `farcast.StoragePrefix()` names. An application writes its keys in full.
+- **What the board forgets is written twice:** in [`tidy.go`](tidy.go) for storage, and in `forget` in [`helper/desk.go`](helper/desk.go) for the owner's folder. Which agreement the folder asks storage for again is in `fetchAnd`, beside it. Both sides take how long from [`internal/boardfile/keep.go`](internal/boardfile/keep.go). Nothing compares the rules of the two: each has its own tests, and a comment in each place names the other. Whoever changes one changes the other.
 - **The number in a form is good only for the copy of the program that made it,** and until that copy is started again. A form that was open across an update comes back to its writer with their text in it, to be sent once more.

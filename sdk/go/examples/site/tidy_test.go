@@ -210,7 +210,7 @@ func TestTidyingForgetsFingerprintsAndEndedWaits(t *testing.T) {
 	w.there("a wait that ends today", boardfile.QuietDir+"dddddd/2027-02-01", true)
 	w.there("a wait to come", boardfile.QuietDir+"dddddd/2027-03-01", true)
 
-	w.clock.pass(keepUnnamed)
+	w.clock.pass(boardfile.KeepUnnamed)
 	w.tidyNow()
 	w.there("the one from yesterday, two days on", young, false)
 

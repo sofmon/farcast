@@ -12,20 +12,15 @@ import (
 // the text of a post that is gone, posts that nobody read for 30 days, notes
 // of posts that were never shown after 30 more, the fingerprint of a
 // password whose mark nothing names any more, and a wait that has ended.
-const (
-	// tidyEvery is how often the board tidies its storage, at most. It
-	// does so after a look, so a board nobody visits is not tidied either.
-	tidyEvery = 6 * time.Hour
+//
+// How long each is kept stands in boardfile, as KeepUnread and KeepUnnamed.
+// The owner's helper forgets by the same rules in the copy on its own
+// machine (forget, in helper/desk.go): whoever changes a rule here changes it
+// there.
 
-	// keepUnread is how long a post waits to be read before it runs out, and
-	// how long the note of a post that was never shown is kept.
-	keepUnread = 30 * 24 * time.Hour
-
-	// keepUnnamed is how long the fingerprint of a password is kept after
-	// nothing names its mark any more. It is longer than a day, because the
-	// board counts the people who began today by these fingerprints.
-	keepUnnamed = 48 * time.Hour
-)
+// tidyEvery is how often the board tidies its storage, at most. It does so
+// after a look, so a board nobody visits is not tidied either.
+const tidyEvery = 6 * time.Hour
 
 // tidy deletes from storage what the board must not keep. It goes by one
 // reading and reads no text. Whatever it does not manage it tries again the
@@ -60,7 +55,7 @@ func (b *board) tidy(r *reading) int {
 	// first, so that a tidying that stops here is finished by the next one.
 	for id, pile := range x.waiting {
 		name, _ := boardfile.ParsePostName(id)
-		if r.at.Sub(name.Day) < keepUnread+24*time.Hour {
+		if !boardfile.RanOut(name.Day, r.at) {
 			continue
 		}
 		note := boardfile.GoneNote{Day: r.at, Reason: boardfile.GoneRunOut}
@@ -88,7 +83,7 @@ func (b *board) tidy(r *reading) int {
 		if name, _ := boardfile.ParsePostName(id); since.IsZero() {
 			since = name.Day
 		}
-		if r.at.Sub(since) < keepUnread+24*time.Hour {
+		if !boardfile.RanOut(since, r.at) {
 			continue
 		}
 		if note.Reason == boardfile.GoneRunOut && !drop(boardfile.AgreedDir+id) {
@@ -110,7 +105,7 @@ func (b *board) tidy(r *reading) int {
 			if len(m.made) == 0 || len(m.posts) > 0 || named[mark] {
 				continue
 			}
-			if last, ok := boardfile.ParseWriterName(m.made[len(m.made)-1]); !ok || r.at.Sub(last) < keepUnnamed {
+			if last, ok := boardfile.ParseWriterName(m.made[len(m.made)-1]); !ok || r.at.Sub(last) < boardfile.KeepUnnamed {
 				continue
 			}
 			// The oldest first, and no further when one cannot be deleted:

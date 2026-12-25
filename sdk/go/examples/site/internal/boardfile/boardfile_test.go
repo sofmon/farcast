@@ -384,3 +384,19 @@ func TestMarksAndUsernames(t *testing.T) {
 		}
 	}
 }
+
+// What nobody read is kept for 30 days, counted from the end of its day, and
+// the fingerprint of a password nothing names for 48 hours. The numbers are
+// the design's; the site's program and the owner's helper both go by them.
+func TestHowLongTheBoardKeeps(t *testing.T) {
+	if KeepUnread != 30*24*time.Hour || KeepUnnamed != 48*time.Hour {
+		t.Errorf("the board keeps what nobody read for %v, and a fingerprint nothing names for %v", KeepUnread, KeepUnnamed)
+	}
+	since := time.Date(2027, 1, 12, 0, 0, 0, 0, time.UTC)
+	if RanOut(since, since.Add(31*24*time.Hour-time.Second)) {
+		t.Error("it ran out a second before 30 days were over, counted from the end of its day")
+	}
+	if !RanOut(since, since.Add(31*24*time.Hour)) {
+		t.Error("it did not run out when 30 days were over, counted from the end of its day")
+	}
+}

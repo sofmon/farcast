@@ -1073,7 +1073,7 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Fix.** Try each. Where one does not offer, drop `readonly`, and make sure that a changed field cannot lose the password: the page shows both as text too.
 
 ### B256. The board's design is behind what was built
-- **What.** [`docs/design/discussion-board-design.md`](design/discussion-board-design.md) says that nothing is built. It names 16 KiB for a form and one value of `Farcast-Too-Many`, where ADR 0026 has 64 KiB and two. It does not have the places where the program departs from it: the helper's home, the form's address, taking a post back by its day, who counts as known, how new people are counted, what the board deletes by itself and when.
+- **What.** [`docs/design/discussion-board-design.md`](design/discussion-board-design.md) says that nothing is built. It names 16 KiB for a form and one value of `Farcast-Too-Many`, where ADR 0026 has 64 KiB and two. It does not have the places where the program departs from it: the helper's home, the form's address, taking a post back by its day, who counts as known, how new people are counted, what the board deletes by itself and when, and that the owner's helper deletes the same from the copy in its folder (the design has it delete only what is under `gone`).
 - **Why it waited.** The departures are in the example's README. The design holds the operator's decisions and was not rewritten at night.
 - **Fix.** Bring sections 4, 5, 7 and 9 up to date, with the operator's answers of 2026-12-24 on the SDK's call, the note's `title:` line and the shape of a mark.
 

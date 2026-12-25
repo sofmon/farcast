@@ -34,6 +34,7 @@ type recorder struct {
 	saysNo  map[string]bool  // an action the operator answers with no: farcast prints "Aborted." and reports no failure
 	fetches int
 	onFetch func(n int) // called before the nth fetch of the board
+	onSend  func()      // called before the board's part of an upload
 }
 
 func (r *recorder) note(what string) (bool, error) {
@@ -56,6 +57,9 @@ func (r *recorder) fetch(place, dir string) error {
 }
 
 func (r *recorder) send(dir, place string) error {
+	if place == "board" && r.onSend != nil {
+		r.onSend()
+	}
 	if does, err := r.note("send " + place); err != nil || !does {
 		return err
 	}
@@ -707,6 +711,10 @@ func TestFarcastsNoIsNotDone(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "answered with no") {
 			t.Errorf("%s: the helper took it for done: %v", name, err)
 		}
+		// What still waits is cleaned up by another run, and the helper says so.
+		if name == "no to the delete" && (err == nil || !strings.HasSuffix(err.Error(), "What was uploaded stands. Run this again to delete what is left.")) {
+			t.Errorf("%s: the helper does not say that another run finishes it: %v", name, err)
+		}
 		b.hasNot(name, "Done.")
 		_, waits := b.get(post)
 		_, stands := b.get(shown)
@@ -754,13 +762,31 @@ func TestFarcastsNoIsNotDone(t *testing.T) {
 		t.Errorf("a no to the pile's delete was taken for done: %v", err)
 	}
 	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb", "board/waiting/new/2027-02-02-bbbbbb"})
-	// A no to the agreements' delete is said too.
+	// A no to the agreements' delete is said too. Another run would not find
+	// what is left, because its post is gone: the helper says so, and names
+	// it for the owner to delete by hand.
 	b.carried.saysNo = map[string]bool{"remove": true}
 	b.answers("y")
-	if err := b.desk.clearNew(); err == nil {
-		t.Error("a no to the agreements' delete was taken for done")
+	err := b.desk.clearNew()
+	if err == nil {
+		t.Fatal("a no to the agreements' delete was taken for done")
+	}
+	for _, want := range []string{"1 object is still in storage", "running this again does not find it", "\n  agreed/2027-02-02-bbbbbb"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("after a no to the agreements' delete the helper does not say %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "Run this again") || strings.Contains(err.Error(), "the site's program") {
+		t.Errorf("the helper says that another run or the program deletes what is left:\n%v", err)
 	}
 	b.same("storage", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb"})
+	b.carried.saysNo = map[string]bool{}
+	b.answers("y")
+	if err := b.desk.clearNew(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("another run", "No post of somebody new waits.")
+	b.same("storage after another run", keys(t, b.storage), []string{"agreed/2027-02-02-bbbbbb"})
 
 	// The switch: a no leaves the form as it was, and the helper says so.
 	b = newBench(t)
@@ -853,4 +879,530 @@ func TestTheAgreementOfWhatWaitsIsFetchedAnew(t *testing.T) {
 	if text, ok := b.get(boardfile.ShownDir + "the-second-text/2027-02-02-bbbbbb"); !ok || !strings.Contains(text, "The second text.") {
 		t.Errorf("the post was not let through: %q", text)
 	}
+}
+
+// ---- what the folder forgets ----
+
+func day(s string) time.Time {
+	t, err := time.Parse(boardfile.DayLayout, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// on sets the day the helper runs on, at half past nine, and begins a run:
+// the helper is started anew for every command.
+func (b *bench) on(s string) {
+	at := day(s).Add(9*time.Hour + 30*time.Minute)
+	b.desk.now = func() time.Time { return at }
+	b.desk.asked = false
+	b.answers()
+}
+
+// agree puts what a writer agreed to where the site's program puts it.
+func (b *bench) agree(id string) string {
+	b.t.Helper()
+	pn, ok := boardfile.ParsePostName(id)
+	if !ok {
+		b.t.Fatalf("%q is no post's name", id)
+	}
+	key := boardfile.AgreedDir + id
+	b.put(key, string(boardfile.Agreement{Day: pn.Day, Mark: pn.Mark, Sentences: boardfile.SentencesNow, Text: boardfile.Fingerprint("Some words.")}.Format()))
+	return key
+}
+
+// made puts the fingerprint of a password where the site's program puts it.
+func (b *bench) made(mark string, at time.Time) string {
+	key := boardfile.WriterDir + mark + "/" + boardfile.WriterName(at)
+	b.put(key, string(boardfile.WriterNote{Password: "sha256:" + strings.Repeat("ab", 32)}.Format()))
+	return key
+}
+
+// went puts the note of a post that is gone.
+func (b *bench) went(id, reason, on, title string) string {
+	key := boardfile.GoneDir + id
+	b.put(key, string(boardfile.GoneNote{Day: day(on), Reason: reason, Title: title}.Format()))
+	return key
+}
+
+// del deletes from storage, as the site's program does when it tidies.
+func (b *bench) del(keys ...string) {
+	b.t.Helper()
+	for _, key := range keys {
+		if err := os.Remove(filepath.Join(b.storage, filepath.FromSlash(key))); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+}
+
+func (b *bench) fetched() {
+	b.t.Helper()
+	if err := b.desk.fetch(); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// folders lists the folders below one, by their names from there.
+func folders(t *testing.T, dir string) []string {
+	t.Helper()
+	out := []string{}
+	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, name)
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func without(all []string, gone ...string) []string {
+	out := []string{}
+	for _, key := range all {
+		keep := true
+		for _, g := range gone {
+			keep = keep && key != g
+		}
+		if keep {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// The site's program deletes from storage by itself: a post that nobody read
+// for 30 days with what its writer agreed to, the note of a post that was
+// never shown, the fingerprint of a password nothing names, a wait that has
+// ended. The copy in the helper's folder follows at the next fetch, whether
+// the owner fetched every week or was away the whole time. What the board
+// keeps, the folder keeps.
+func TestTheFolderForgetsWhatTheBoardForgot(t *testing.T) {
+	noon := func(s string) time.Time { return day(s).Add(12 * time.Hour) }
+	for _, away := range []bool{false, true} {
+		b := newBench(t)
+		// On the board, and so kept for good, with a wait that never ends.
+		b.show("kept", "2027-01-10-aaaaaa", "Ana", "It stays.")
+		b.agree("2027-01-10-aaaaaa")
+		b.made("aaaaaa", noon("2027-01-10"))
+		b.put(boardfile.QuietDir+"aaaaaa/"+forGood, "day: "+forGood+"\n")
+		// Stood on the board and was removed: one line stays, and what its
+		// writer agreed to.
+		b.went("2027-01-11-iiiiii", boardfile.GoneRemoved, "2027-01-12", "kept")
+		b.agree("2027-01-11-iiiiii")
+		b.made("iiiiii", noon("2027-01-11"))
+		// Waits to be read.
+		const waits = "board/waiting/new/2027-01-30-cccccc"
+		b.wait(boardfile.New, "2027-01-30-cccccc", "Cy", "", "Nobody will read this.")
+		cMade := b.made("cccccc", noon("2027-01-30"))
+		// Refused, and told to wait a month.
+		bNote := b.went("2027-01-25-bbbbbb", boardfile.GoneRefused, "2027-01-25", "")
+		b.agree("2027-01-25-bbbbbb")
+		b.made("bbbbbb", noon("2027-01-25"))
+		const bWait = "board/quiet/bbbbbb/2027-03-01"
+		b.put(bWait, "day: 2027-03-01\n")
+		// Taken back by its writer before anybody read it.
+		hNote := b.went("2027-01-26-hhhhhh", boardfile.GoneTakenBack, "2027-01-26", "")
+		b.agree("2027-01-26-hhhhhh")
+		b.made("hhhhhh", noon("2027-01-26"))
+		// A password that was made yesterday and wrote nothing yet.
+		fMade := b.made("ffffff", noon("2027-02-02"))
+		// What the program has not tidied away yet: a wait that ended, and a
+		// password that never wrote anything.
+		const dWait = "board/quiet/dddddd/2027-02-01"
+		b.put(dWait, "day: 2027-02-01\n")
+		gMade := b.made("gggggg", noon("2027-01-01"))
+
+		// The folder is ahead of a board that has not tidied yet.
+		b.on("2027-02-03")
+		b.fetched()
+		b.same("3 February", keys(t, b.desk.work), without(keys(t, b.storage), dWait, gMade))
+		b.del(dWait, gMade)
+
+		// By 5 March the post that waited has run out, with what its writer
+		// agreed to. The notes of the two that were never shown are forgotten,
+		// and what their writers agreed to is not. The month's wait is over,
+		// and the password that never wrote is forgotten.
+		b.del(waits, "agreed/2027-01-30-cccccc", bNote, hNote, bWait, fMade)
+		cNote := b.went("2027-01-30-cccccc", boardfile.GoneRunOut, "2027-03-02", "")
+		if !away {
+			b.on("2027-03-05")
+			b.fetched()
+			b.same("5 March", keys(t, b.desk.work), keys(t, b.storage))
+		}
+
+		// By 10 April the note of the post that ran out is forgotten, and the
+		// fingerprint of its writer's password with it.
+		b.del(cNote, cMade)
+		b.on("2027-04-10")
+		b.fetched()
+		b.same("10 April", keys(t, b.desk.work), keys(t, b.storage))
+		for _, key := range keys(t, b.desk.work) {
+			if strings.Contains(key, "cccccc") {
+				t.Errorf("away %v: the folder still has %s of a writer the board has forgotten", away, key)
+			}
+		}
+		// Not even a folder carries the mark of somebody who is forgotten.
+		for _, name := range folders(t, b.desk.work) {
+			for _, mark := range []string{"cccccc", "dddddd", "ffffff", "gggggg"} {
+				if strings.Contains(name, mark) {
+					t.Errorf("away %v: the folder %s is still there", away, name)
+				}
+			}
+		}
+		// What the board keeps is still here.
+		for _, key := range []string{
+			"agreed/2027-01-10-aaaaaa", "agreed/2027-01-11-iiiiii", "agreed/2027-01-25-bbbbbb", "agreed/2027-01-26-hhhhhh",
+			"board/gone/2027-01-11-iiiiii", "board/quiet/aaaaaa/" + forGood, "board/shown/kept/2027-01-10-aaaaaa",
+		} {
+			if _, err := os.Stat(filepath.Join(b.desk.work, filepath.FromSlash(key))); err != nil {
+				t.Errorf("away %v: the folder lost %s, which the board keeps", away, key)
+			}
+		}
+	}
+}
+
+// Each rule the folder forgets by, at its edge. They are the rules the
+// site's program tidies its storage by.
+func TestTheFolderForgetsByTheBoardsRules(t *testing.T) {
+	at := day("2027-02-03").Add(9*time.Hour + 30*time.Minute)
+	for name, c := range map[string]struct {
+		put   func(b *bench) string // puts objects into storage and names the one that is asked about
+		stays bool
+	}{
+		"a wait that ends today": {func(b *bench) string {
+			b.put("board/quiet/aaaaaa/2027-02-03", "day: 2027-02-03\n")
+			return "board/quiet/aaaaaa/2027-02-03"
+		}, true},
+		"a wait that ended yesterday": {func(b *bench) string {
+			b.put("board/quiet/aaaaaa/2027-02-02", "day: 2027-02-02\n")
+			return "board/quiet/aaaaaa/2027-02-02"
+		}, false},
+		"a refusal of 30 days ago": {func(b *bench) string {
+			return b.went("2027-01-04-aaaaaa", boardfile.GoneRefused, "2027-01-04", "")
+		}, true},
+		"a refusal of 31 days ago": {func(b *bench) string {
+			return b.went("2027-01-03-aaaaaa", boardfile.GoneRefused, "2027-01-03", "")
+		}, false},
+		"an old note whose post stood on the board": {func(b *bench) string {
+			return b.went("2026-01-03-aaaaaa", boardfile.GoneTakenBack, "2026-01-04", "kept")
+		}, true},
+		"a note without a day, of a post of 30 days ago": {func(b *bench) string {
+			b.put("board/gone/2027-01-04-aaaaaa", "reason: refused\n")
+			return "board/gone/2027-01-04-aaaaaa"
+		}, true},
+		"a note without a day, of a post of 31 days ago": {func(b *bench) string {
+			b.put("board/gone/2027-01-03-aaaaaa", "reason: refused\n")
+			return "board/gone/2027-01-03-aaaaaa"
+		}, false},
+		"an old note whose post still waits in storage": {func(b *bench) string {
+			b.wait(boardfile.New, "2026-12-01-aaaaaa", "Ana", "", "Still there.")
+			return b.went("2026-12-01-aaaaaa", boardfile.GoneTakenBack, "2026-12-02", "")
+		}, true},
+		"an old note whose text is still under shown in storage": {func(b *bench) string {
+			b.show("kept", "2026-12-01-aaaaaa", "Ana", "Still there.")
+			return b.went("2026-12-01-aaaaaa", boardfile.GoneTakenBack, "2026-12-02", "")
+		}, true},
+		"an old note of a post that ran out, with what its writer agreed to still in storage": {func(b *bench) string {
+			b.agree("2026-11-01-aaaaaa")
+			return b.went("2026-11-01-aaaaaa", boardfile.GoneRunOut, "2026-12-02", "")
+		}, true},
+		"an old note of a post that ran out": {func(b *bench) string {
+			return b.went("2026-11-01-aaaaaa", boardfile.GoneRunOut, "2026-12-02", "")
+		}, false},
+		"an old refusal, with what its writer agreed to": {func(b *bench) string {
+			b.agree("2026-11-01-aaaaaa")
+			return b.went("2026-11-01-aaaaaa", boardfile.GoneRefused, "2026-11-02", "")
+		}, false},
+		"a password nothing names, 48 hours old": {func(b *bench) string {
+			return b.made("aaaaaa", at.Add(-48*time.Hour))
+		}, false},
+		"a password nothing names, a second younger": {func(b *bench) string {
+			return b.made("aaaaaa", at.Add(-48*time.Hour+time.Second))
+		}, true},
+		"an old password, blocked yesterday": {func(b *bench) string {
+			b.put(boardfile.WriterDir+"aaaaaa/"+boardfile.WriterName(at.Add(-24*time.Hour)), string(boardfile.WriterNote{Blocked: true}.Format()))
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password that only a wait names": {func(b *bench) string {
+			b.put(boardfile.QuietDir+"aaaaaa/"+forGood, "day: "+forGood+"\n")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, false},
+		"an old password whose post is on the board": {func(b *bench) string {
+			b.show("kept", "2026-11-01-aaaaaa", "Ana", "It stays.")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password whose post waits": {func(b *bench) string {
+			b.wait(boardfile.New, "2027-02-02-aaaaaa", "Ana", "", "It waits.")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password whose post waits without what its writer agreed to": {func(b *bench) string {
+			b.wait(boardfile.New, "2027-02-02-aaaaaa", "Ana", "", "It waits.")
+			b.del("agreed/2027-02-02-aaaaaa")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password that only an agreement names": {func(b *bench) string {
+			b.agree("2026-11-01-aaaaaa")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password whose post was refused last week": {func(b *bench) string {
+			b.went("2027-01-27-aaaaaa", boardfile.GoneRefused, "2027-01-27", "")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, true},
+		"an old password whose only note is forgotten in the same fetch": {func(b *bench) string {
+			b.went("2026-11-01-aaaaaa", boardfile.GoneRefused, "2026-11-02", "")
+			return b.made("aaaaaa", at.Add(-90*24*time.Hour))
+		}, false},
+	} {
+		b := newBench(t)
+		key := c.put(b)
+		b.on("2027-02-03")
+		b.fetched()
+		if _, err := os.Stat(filepath.Join(b.desk.work, filepath.FromSlash(key))); (err == nil) != c.stays {
+			t.Errorf("%s: it stays in the folder: %v, and should: %v", name, err == nil, c.stays)
+		}
+		// The folder never forgets in storage.
+		if _, ok := b.get(key); !ok {
+			t.Errorf("%s: it was deleted from storage", name)
+		}
+		if got := b.carried.acts(); len(got) != 0 {
+			t.Errorf("%s: a fetch changed storage: %q", name, got)
+		}
+	}
+
+	// A block and the fingerprint it blocks go together, and the folder that
+	// carried the mark with them.
+	b := newBench(t)
+	b.made("aaaaaa", at.Add(-90*24*time.Hour))
+	b.put(boardfile.WriterDir+"aaaaaa/"+boardfile.WriterName(at.Add(-60*24*time.Hour)), string(boardfile.WriterNote{Blocked: true}.Format()))
+	b.made("bbbbbb", at.Add(-time.Hour))
+	b.on("2027-02-03")
+	b.fetched()
+	b.same("the folder", keys(t, b.desk.work), []string{"board/writer/bbbbbb/" + boardfile.WriterName(at.Add(-time.Hour))})
+	b.same("its folders", folders(t, filepath.Join(b.desk.work, "board", "writer")), []string{".", "bbbbbb"})
+}
+
+// What a writer agreed to stays in the folder unasked only where the post
+// is on the board or stood there. Every other agreement is asked of storage
+// anew, once in a run of the helper: the folder has it only while storage
+// has it.
+func TestWhatWasAgreedToIsAskedOfStorageAnew(t *testing.T) {
+	b := newBench(t)
+	b.show("kept", "2027-01-10-aaaaaa", "Ana", "It stays.")
+	shown := b.agree("2027-01-10-aaaaaa")
+	b.went("2027-01-11-iiiiii", boardfile.GoneRemoved, "2027-01-12", "kept")
+	stood := b.agree("2027-01-11-iiiiii")
+	b.went("2027-01-25-bbbbbb", boardfile.GoneRefused, "2027-01-25", "")
+	refused := b.agree("2027-01-25-bbbbbb")
+	nowhere := b.agree("2026-10-01-cccccc")
+	b.wait(boardfile.New, "2027-02-02-dddddd", "Di", "", "It waits.")
+	const waits = "agreed/2027-02-02-dddddd"
+	// Let through in the moment in which it ran out: its text lies under
+	// shown, and its note names no conversation. Nobody ever read it.
+	b.show("kept", "2027-01-01-eeeeee", "Eli", "Too late.")
+	b.went("2027-01-01-eeeeee", boardfile.GoneRunOut, "2027-02-01", "")
+	late := b.agree("2027-01-01-eeeeee")
+	b.on("2027-02-03")
+	b.fetched()
+	b.same("the first fetch", keys(t, filepath.Join(b.desk.work, "agreed")), keys(t, filepath.Join(b.storage, "agreed")))
+
+	// Storage loses all six. In the same run only the one of the post that
+	// waits is asked for again.
+	b.del(shown, stood, refused, nowhere, waits, late)
+	b.answers()
+	b.fetched()
+	b.same("a second fetch in the same run", keys(t, filepath.Join(b.desk.work, "agreed")),
+		[]string{"2026-10-01-cccccc", "2027-01-01-eeeeee", "2027-01-10-aaaaaa", "2027-01-11-iiiiii", "2027-01-25-bbbbbb"})
+
+	// The next run asks for every one whose post nobody else could read. The
+	// two of posts that were on the board stay: storage never deletes those,
+	// and the folder is the only other copy.
+	b.on("2027-02-03")
+	b.fetched()
+	b.same("the next run", keys(t, filepath.Join(b.desk.work, "agreed")), []string{"2027-01-10-aaaaaa", "2027-01-11-iiiiii"})
+}
+
+// The folder is the only copy of the board outside its storage. A fetch
+// from a storage that has lost everything leaves in it what was public, and
+// what belongs to it: the posts, the lines of what was removed, what their
+// writers agreed to, their passwords' fingerprints and their waits.
+func TestAFetchFromALostBoardKeepsWhatWasPublic(t *testing.T) {
+	b := newBench(t)
+	at := day("2027-02-03")
+	b.show("kept", "2027-01-10-aaaaaa", "Ana", "It stays.")
+	b.agree("2027-01-10-aaaaaa")
+	b.made("aaaaaa", at.Add(-60*24*time.Hour))
+	b.put(boardfile.QuietDir+"aaaaaa/"+forGood, "day: "+forGood+"\n")
+	b.went("2027-01-11-iiiiii", boardfile.GoneRemoved, "2027-01-12", "kept")
+	b.agree("2027-01-11-iiiiii")
+	b.made("iiiiii", at.Add(-60*24*time.Hour))
+	b.went("2027-01-25-bbbbbb", boardfile.GoneRefused, "2027-01-25", "")
+	b.agree("2027-01-25-bbbbbb")
+	b.made("bbbbbb", at.Add(-60*24*time.Hour))
+	b.wait(boardfile.New, "2027-02-02-dddddd", "Di", "", "It waits.")
+	b.made("dddddd", at.Add(-60*24*time.Hour))
+	b.on("2027-02-03")
+	b.fetched()
+	b.same("before", keys(t, b.desk.work), keys(t, b.storage))
+
+	if err := os.RemoveAll(b.storage); err != nil {
+		t.Fatal(err)
+	}
+	b.on("2027-02-04")
+	b.fetched()
+	b.same("after", keys(t, b.desk.work), []string{
+		"agreed/2027-01-10-aaaaaa", "agreed/2027-01-11-iiiiii",
+		"board/gone/2027-01-11-iiiiii", "board/gone/2027-01-25-bbbbbb",
+		"board/quiet/aaaaaa/" + forGood,
+		"board/shown/kept/2027-01-10-aaaaaa",
+		"board/writer/aaaaaa/" + boardfile.WriterName(at.Add(-60*24*time.Hour)),
+		"board/writer/bbbbbb/" + boardfile.WriterName(at.Add(-60*24*time.Hour)),
+		"board/writer/iiiiii/" + boardfile.WriterName(at.Add(-60*24*time.Hour)),
+	})
+}
+
+// A no to the delete of a post that is taken off the board is not done
+// either. Its text comes back with the fetch, and the helper sees it before
+// it deletes its own copy of what is gone.
+func TestANoToTakingAPostOffIsNotDone(t *testing.T) {
+	b := newBench(t)
+	b.show("kept", "2027-01-10-aaaaaa", "Ana", "To be removed.")
+	b.carried.saysNo["remove"] = true
+	b.answers("y")
+	err := b.desk.remove("2027-01-10-aaaaaa")
+	if err == nil || !strings.Contains(err.Error(), "still in storage") {
+		t.Fatalf("a no to the delete was taken for done: %v", err)
+	}
+	b.hasNot("a no", "Done.")
+	// Another run would find no post on the board to take off. The helper
+	// says what is so: the post is hidden, and the program deletes the text.
+	if !strings.Contains(err.Error(), "Nobody is shown the post any more") || !strings.Contains(err.Error(), "the site's program deletes it the next time it tidies") {
+		t.Errorf("the helper does not say what becomes of the text: %v", err)
+	}
+	if strings.Contains(err.Error(), "Run this again") || strings.Contains(err.Error(), "farcast storage rm") {
+		t.Errorf("the helper tells its owner to do what does not help: %v", err)
+	}
+	b.carried.saysNo = map[string]bool{}
+	b.answers("y")
+	if err := b.desk.remove("2027-01-10-aaaaaa"); err == nil || !strings.Contains(err.Error(), "stands on the board") {
+		t.Errorf("another run found the post to take off: %v", err)
+	}
+	if _, ok := b.get("board/shown/kept/2027-01-10-aaaaaa"); !ok {
+		t.Fatal("the text is not in storage: the test is wrong")
+	}
+	// The note went up, so nobody is shown the post, and the copy here does
+	// not hold its text.
+	if _, ok := b.get("board/gone/2027-01-10-aaaaaa"); !ok {
+		t.Error("the note is not in storage")
+	}
+	if _, err := os.Stat(filepath.Join(b.desk.work, "board", "shown", "kept", "2027-01-10-aaaaaa")); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the copy on this machine holds the text of a post that is gone")
+	}
+}
+
+// A run that is stopped while it uploads leaves what it was about to send in
+// the folder: the text of a post, a wait, and for a post that came by mail
+// the fingerprint of a password. The next fetch deletes it, whatever storage
+// has.
+func TestWhatAStoppedRunLeftToUploadGoesAtTheNextFetch(t *testing.T) {
+	b := newBench(t)
+	b.on("2027-02-03")
+	for _, key := range []string{"out/board/shown/my-first-words/2027-02-02-bbbbbb", "out/board/quiet/bbbbbb/2027-03-01", "out/agreed/2027-02-02-bbbbbb"} {
+		if err := writeFile(filepath.Join(b.desk.work, filepath.FromSlash(key)), []byte("left behind\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.fetched()
+	b.same("the folder", keys(t, b.desk.work), []string{})
+	for _, name := range folders(t, b.desk.work) {
+		if strings.Contains(name, "out") || strings.Contains(name, "bbbbbb") || strings.Contains(name, "my-first-words") {
+			t.Errorf("the folder %s is still there", name)
+		}
+	}
+}
+
+// A post goes in the moment between the helper's last look and its upload:
+// its writer takes it back. The note beats what was sent, so nobody is shown
+// the post, and the helper says so instead of a bare "Done.". Neither the
+// text nor a folder with the title that was made of its first words stays
+// on this machine.
+func TestTakenBackInTheMomentOfTheUpload(t *testing.T) {
+	b := newBench(t)
+	b.wait(boardfile.New, "2027-02-02-bbbbbb", "Bo", "", "My secret first words.")
+	b.wait(boardfile.New, "2027-02-02-cccccc", "Cy", "", "Still wanted.")
+	b.answers("s", "", "n", "s", "", "n", "y")
+	b.carried.onSend = func() {
+		b.put(boardfile.GoneDir+"2027-02-02-bbbbbb", "day: 2027-02-03\nreason: taken-back\n")
+		if err := os.Remove(filepath.Join(b.storage, "board", "waiting", "new", "2027-02-02-bbbbbb")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.desk.read(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("the reading", "1 post went while this was carried out", "Nobody is shown it.", "Done.")
+	b.hasNot("the reading", "2 posts went", "did not reach storage")
+	// The other post stands, and nothing waits any more.
+	if _, ok := b.get("board/shown/still-wanted/2027-02-02-cccccc"); !ok {
+		t.Error("the post that was still wanted does not stand on the board")
+	}
+	if got := keys(t, filepath.Join(b.storage, "board", "waiting")); len(got) != 0 {
+		t.Errorf("%v still waits", got)
+	}
+	for _, key := range keys(t, b.desk.work) {
+		if data, _ := os.ReadFile(filepath.Join(b.desk.work, key)); strings.Contains(string(data), "secret") {
+			t.Errorf("%s on this machine still holds the text of a post that was taken back", key)
+		}
+	}
+	for _, name := range folders(t, b.desk.work) {
+		if strings.Contains(name, "my-secret-first-words") {
+			t.Errorf("the folder %s still carries the first words of a post that was taken back", name)
+		}
+	}
+
+	// Without such a post the helper says nothing of the kind.
+	b = newBench(t)
+	b.wait(boardfile.New, "2027-02-02-cccccc", "Cy", "", "Still wanted.")
+	b.answers("s", "", "n", "y")
+	if err := b.desk.read(); err != nil {
+		t.Fatal(err)
+	}
+	b.has("an ordinary reading", "Done.")
+	b.hasNot("an ordinary reading", "went while")
+}
+
+// The Finder's own file does not keep a folder that carried a mark, and a
+// folder that still holds an object stays.
+func TestAFoldersNameGoesWithItsLastObject(t *testing.T) {
+	b := newBench(t)
+	// A password of yesterday that wrote nothing, and a wait that ends today.
+	b.made("aaaaaa", day("2027-01-31").Add(12*time.Hour))
+	b.put("board/quiet/bbbbbb/2027-02-01", "day: 2027-02-01\n")
+	b.put("board/quiet/bbbbbb/"+forGood, "day: "+forGood+"\n")
+	b.on("2027-02-01")
+	b.fetched()
+	b.same("the folder on the first day", keys(t, b.desk.work), keys(t, b.storage))
+	if err := writeFile(filepath.Join(b.desk.work, "board", "writer", "aaaaaa", finders), []byte("the Finder's")); err != nil {
+		t.Fatal(err)
+	}
+	b.on("2027-02-03")
+	b.fetched()
+	b.same("the folder", keys(t, b.desk.work), []string{"board/quiet/bbbbbb/" + forGood})
+	b.same("the folders under writer", folders(t, filepath.Join(b.desk.work, "board", "writer")), []string{"."})
+	b.same("the folders under quiet", folders(t, filepath.Join(b.desk.work, "board", "quiet")), []string{".", "bbbbbb"})
+
+	// The only post of a conversation is taken off the board: its text
+	// leaves this machine, and the folder with the conversation's title too.
+	b = newBench(t)
+	b.show("only-one", "2027-01-10-aaaaaa", "Ana", "To be removed.")
+	b.show("kept", "2027-01-11-cccccc", "Cy", "It stays.")
+	b.answers("y")
+	if err := b.desk.remove("2027-01-10-aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	b.same("the folders under shown", folders(t, filepath.Join(b.desk.work, "board", "shown")), []string{".", "kept"})
 }
