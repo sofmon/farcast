@@ -43,6 +43,12 @@ type (
 	Violation = inspector.Violation
 	// TunnelStat is one tunnel peer's use of one stream route.
 	TunnelStat = inspector.TunnelStat
+	// CallStat is one application's calls to another.
+	CallStat = inspector.CallStat
+	// Duration is the distribution of how long calls stayed open.
+	Duration = inspector.Duration
+	// Call is one declared call between two applications.
+	Call = policy.Call
 	// SlogAlerter is the default Alerter: it logs alerts via slog.
 	SlogAlerter = inspector.SlogAlerter
 )
@@ -59,6 +65,10 @@ const (
 // text and is not kept here, so naming routes cannot grow the picture.
 const UnknownRoute = inspector.UnknownRoute
 
+// UnknownApp is the CalleeApp of the one call row, per caller, that every
+// unknown_callee refusal is folded into, for the same reason.
+const UnknownApp = inspector.UnknownApp
+
 // Config configures a Monitor.
 type Config struct {
 	// Declared is the egress contract: the manifest's external declarations.
@@ -66,6 +76,9 @@ type Config struct {
 	// definition, a violation. (Public-typed so a composition root outside the
 	// shrike package can build a Monitor without reaching into internal/.)
 	Declared []parser.External
+
+	// Calls is the other half of the contract: which application may call which.
+	Calls []Call
 
 	// Alerter receives raised alerts. Nil logs via slog (denials escalate).
 	Alerter Alerter
@@ -100,7 +113,7 @@ func New(cfg Config) *Monitor {
 	// between two replicas' counts.
 	host, _ := os.Hostname()
 	return &Monitor{
-		policy:    policy.New(cfg.Declared),
+		policy:    policy.New(cfg.Declared, cfg.Calls),
 		inspector: inspector.New(cfg.Alerter, cfg.AlertWindow),
 		since:     time.Now(),
 		replica:   host,
@@ -125,10 +138,10 @@ func (m *Monitor) Emit(e event.Event) { m.inspector.Record(e) }
 // Violation detection never depended on this — that comes from FatLine's own
 // deny reasons — so the alerting was correct throughout. What was wrong was
 // the contract half of the picture.
-func (m *Monitor) ReloadDeclared(declared []parser.External) {
+func (m *Monitor) ReloadDeclared(declared []parser.External, calls []Call) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.policy = policy.New(declared)
+	m.policy = policy.New(declared, calls)
 }
 
 var _ event.Sink = (*Monitor)(nil)
@@ -152,6 +165,10 @@ type Snapshot struct {
 	// the report can never disagree about what an application did.
 	Apps []AppStat `json:"apps,omitempty"`
 
+	// Calls is what the applications asked of one another, one row per caller
+	// and callee. None of it is in the application tables above.
+	Calls []CallStat `json:"calls,omitempty"`
+
 	// Tunnel is the operator's and keepers' streams into the instance, one
 	// row per peer and route (every unknown route one UnknownRoute row), kept
 	// apart from the application tables above.
@@ -168,7 +185,8 @@ type Snapshot struct {
 
 // Snapshot returns the current security picture. Each allowed host is annotated
 // with whether it is in the declared policy: a reached-but-undeclared host means
-// FatLine and Shrike disagree on policy — a drift worth surfacing.
+// FatLine and Shrike disagree on policy — a drift worth surfacing. A call that is
+// not declared was either refused, or made before the policy changed.
 func (m *Monitor) Snapshot() Snapshot {
 	m.mu.RLock()
 	pol := m.policy
@@ -178,6 +196,10 @@ func (m *Monitor) Snapshot() Snapshot {
 	for i := range allowed {
 		_, allowed[i].Declared = pol.Declared(allowed[i].Host)
 	}
+	calls := m.inspector.Calls()
+	for i, c := range calls {
+		calls[i].Declared = pol.Calls(Call{Namespace: c.Namespace, App: c.App, CalleeNamespace: c.CalleeNamespace, CalleeApp: c.CalleeApp})
+	}
 	return Snapshot{
 		Replica:    m.replica,
 		Since:      m.since,
@@ -186,6 +208,7 @@ func (m *Monitor) Snapshot() Snapshot {
 		Allowed:    allowed,
 		Violations: m.inspector.Violations(),
 		Apps:       m.inspector.Apps(),
+		Calls:      calls,
 
 		Tunnel:          m.inspector.Tunnel(),
 		TunnelSeparated: true,

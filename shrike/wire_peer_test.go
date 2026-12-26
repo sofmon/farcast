@@ -46,6 +46,24 @@ func TestWireCarriesThePeer(t *testing.T) {
 	}
 }
 
+// Both ends of a call cross the wire, into the table of calls.
+func TestWireCarriesTheCallee(t *testing.T) {
+	m := shrike.New(shrike.Config{Alerter: nopAlerter{}})
+	d := shrike.NewDialSink(serveInto(t, m))
+	defer func() { _ = d.Close() }()
+	d.Emit(event.Event{Kind: event.Allow, Proto: event.ProtoCall, Tenant: "shop", App: "web", CalleeTenant: "blog", CalleeApp: "api", Host: "api.blog.app.farcast"})
+	for deadline := time.Now().Add(10 * time.Second); m.Snapshot().Events == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s := m.Snapshot()
+	if len(s.Calls) != 1 || len(s.Allowed) != 0 {
+		t.Fatalf("calls %+v, hosts %+v; want the one call", s.Calls, s.Allowed)
+	}
+	if c := s.Calls[0]; c.Namespace != "shop" || c.App != "web" || c.CalleeNamespace != "blog" || c.CalleeApp != "api" || c.Allows != 1 {
+		t.Errorf("the call arrived as %+v", c)
+	}
+}
+
 // eventV0 is a frozen copy of the Event a sidecar built before peer
 // attribution decodes into. It must never be updated: it IS the older sidecar.
 type eventV0 struct {

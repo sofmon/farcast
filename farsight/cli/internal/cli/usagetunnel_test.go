@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -226,5 +227,107 @@ func TestUsageTunnelQuotesWhatThePeerSent(t *testing.T) {
 		if at < 0 || utf8.RuneCountInString(l[:at]) != col {
 			t.Errorf("row %d's last-seen column is not under the header's (rune %d):\n%s\n%s", i, col, header, l)
 		}
+	}
+}
+
+// What applications asked of one another has its own section, as text and as
+// JSON, and none of it reaches the table of what went out. A monitor that knows
+// no calls gives no section.
+func TestUsageShowsCalls(t *testing.T) {
+	dir := config.Dir(t.TempDir())
+	meteringInstance(t, dir, "p51")
+	body := profilesFor(t, time.Now(), func(*usage.Store) {}, nil)
+	call := func(kind event.Kind, app, callee, reason string) event.Event {
+		return event.Event{Kind: kind, Tenant: "shop", App: app, CalleeTenant: "shop", CalleeApp: callee, Host: callee + ".shop.app.farcast", Proto: event.ProtoCall, Reason: reason}
+	}
+	d := shrikeServing(t, func(mon *shrike.Monitor) {
+		mon.ReloadDeclared(nil, []shrike.Call{{Namespace: "shop", App: "web", CalleeNamespace: "shop", CalleeApp: "api"}})
+		mon.Emit(call(event.Allow, "web", "api", ""))
+		end := call(event.Close, "web", "api", "")
+		end.BytesUp, end.BytesDown, end.DialMillis, end.DurationMillis = 2048, 1<<20, 3, 90_000
+		mon.Emit(end)
+		mon.Emit(call(event.Allow, "web", "api", ""))
+		mon.Emit(call(event.Fail, "web", "api", event.ReasonDialFailed))
+		mon.Emit(call(event.Allow, "web", "mail", "")) // before the policy changed
+		mon.Emit(call(event.Deny, "cron", "api", event.ReasonCallNotDeclared))
+		mon.Emit(event.Event{Kind: event.Deny, Tenant: "shop", App: "cron", Host: "x\x1b[2J", Proto: event.ProtoCall, Reason: event.ReasonUnknownCallee})
+	})
+	shown := runUsageWith(t, dir, body, output.ModeHuman, d)
+	t.Log("\n" + shown)
+	network, calls, ok := strings.Cut(shown, "Calls — what applications asked of one another\n")
+	if !ok {
+		t.Fatal("no section for calls")
+	}
+	if !strings.Contains(network, "No application has made an outbound connection") {
+		t.Errorf("a call is counted as going out:\n%s", network)
+	}
+	rows := map[string][]string{}
+	for _, l := range strings.Split(calls, "\n") {
+		if f := strings.Fields(l); len(f) > 1 {
+			rows[f[0]+" "+f[1]] = f[2:]
+		}
+	}
+	for key, want := range map[string]string{
+		"shop/web shop/api":  "2 1 0 2.0 KiB 1.0 MiB ≤5ms (max 3ms) ≤10m dial_failed 1",
+		"shop/web shop/mail": "* 1 0 0 0 B 0 B — —",
+		"shop/cron shop/api": "0 0 1 0 B 0 B — — call_not_declared 1",
+		"shop/cron (unknown": "app) 0 0 1 0 B 0 B — — unknown_callee 1",
+		"* FatLine":          "carried calls here that the policy does not have now.",
+	} {
+		if got := strings.Join(rows[key], " "); got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+	onlyPrintable(t, "the report", shown)
+
+	js := runUsageWith(t, dir, body, output.ModeJSON, d)
+	var doc struct {
+		Calls []struct {
+			App, Namespace  string
+			CalleeApp       string `json:"callee_app"`
+			CalleeNamespace string `json:"callee_namespace"`
+			Declared        bool
+			Allows          int64
+			Failed, Refused map[string]int64
+		}
+	}
+	if err := json.Unmarshal([]byte(js), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Calls) != 4 {
+		t.Fatalf("%d calls in the JSON, want 4:\n%s", len(doc.Calls), js)
+	}
+	for _, c := range doc.Calls {
+		if c.App == "web" && c.CalleeApp == "api" && (!c.Declared || c.Allows != 2 || c.Failed["dial_failed"] != 1 || c.Namespace != "shop" || c.CalleeNamespace != "shop") {
+			t.Errorf("the JSON says %+v", c)
+		}
+	}
+
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"since":"2026-11-10T10:00:00Z","events":0,"declared":[],"allowed":[],"violations":[],"tunnel_separated":true}`))
+	}))
+	defer old.Close()
+	od := &fakeStreamDialer{addr: strings.TrimPrefix(old.URL, "http://")}
+	if shown := runUsageWith(t, dir, body, output.ModeHuman, od); strings.Contains(shown, "Calls") {
+		t.Errorf("a monitor without calls gives a section:\n%s", shown)
+	}
+	if js := runUsageWith(t, dir, body, output.ModeJSON, od); strings.Contains(js, `"calls"`) {
+		t.Errorf("a monitor without calls gives a list:\n%s", js)
+	}
+}
+
+// The names in the calls table come by way of the monitor. Each is quoted if it
+// could do anything to a terminal, and every row stays one line.
+func TestUsageCallsQuotesWhatTheMonitorSent(t *testing.T) {
+	const evil = "x\x1b[2K\r"
+	var buf bytes.Buffer
+	usageResult{Calls: []shrike.CallStat{
+		{App: evil, CalleeApp: evil},
+		{Namespace: evil, App: "web", CalleeNamespace: evil, CalleeApp: "api", Allows: 1, Refused: map[string]int64{evil: 1}, Failed: map[string]int64{evil + "2": 1}},
+	}}.writeCalls(&buf)
+	onlyPrintable(t, "the calls table", buf.String())
+	// A blank line, the title, the header, two rows, and the notes.
+	if got := strings.Count(buf.String(), "\n"); got != 9 {
+		t.Errorf("%d lines, want 9:\n%s", got, buf.String())
 	}
 }

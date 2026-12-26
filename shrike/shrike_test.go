@@ -122,7 +122,7 @@ func TestDeclaredContractCanArriveAfterStart(t *testing.T) {
 		t.Fatalf("allowed host annotated %+v before any contract", a)
 	}
 
-	m.ReloadDeclared([]parser.External{{Host: "api.stripe.com", Reason: "payments"}})
+	m.ReloadDeclared([]parser.External{{Host: "api.stripe.com", Reason: "payments"}}, nil)
 
 	snap := m.Snapshot()
 	if len(snap.Declared) != 1 || snap.Declared[0] != "api.stripe.com" {
@@ -141,8 +141,37 @@ func TestReloadIsSafeAlongsideSnapshot(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 4 {
 		wg.Add(2)
-		go func() { defer wg.Done(); m.ReloadDeclared([]parser.External{{Host: "h.example.com"}}) }()
+		go func() { defer wg.Done(); m.ReloadDeclared([]parser.External{{Host: "h.example.com"}}, nil) }()
 		go func() { defer wg.Done(); _ = m.Snapshot(); _ = i }()
 	}
 	wg.Wait()
+}
+
+// The other half of the contract. A call is marked by the pair, never by the
+// callee alone, and by the contract of now: one that was allowed before the
+// policy changed says so.
+func TestCallsAreMarkedByTheContract(t *testing.T) {
+	call := func(kind event.Kind, app, callee, reason string) event.Event {
+		return event.Event{Kind: kind, Tenant: "shop", App: app, CalleeTenant: "shop", CalleeApp: callee, Proto: event.ProtoCall, Reason: reason}
+	}
+	declares := func(app, callee string) shrike.Call {
+		return shrike.Call{Namespace: "shop", App: app, CalleeNamespace: "shop", CalleeApp: callee}
+	}
+	m := shrike.New(shrike.Config{Alerter: nopAlerter{}, Calls: []shrike.Call{declares("web", "api")}})
+	m.Emit(call(event.Allow, "web", "api", ""))
+	m.Emit(call(event.Deny, "cron", "api", event.ReasonCallNotDeclared))
+	marks := func() map[string]bool {
+		out := map[string]bool{}
+		for _, c := range m.Snapshot().Calls {
+			out[c.App+">"+c.CalleeApp] = c.Declared
+		}
+		return out
+	}
+	if got := marks(); !got["web>api"] || got["cron>api"] || len(got) != 2 {
+		t.Errorf("declared: %v; want web>api and not cron>api", got)
+	}
+	m.ReloadDeclared(nil, []shrike.Call{declares("cron", "api")})
+	if got := marks(); got["web>api"] || !got["cron>api"] {
+		t.Errorf("after a new policy: %v; want cron>api and not web>api", got)
+	}
 }

@@ -53,14 +53,15 @@ func run(args []string) error {
 		return errors.New("--manifest and --policy both name the declared contract; pass one")
 	}
 
-	var declared []parser.External
+	var declared contract
+	var policyRead []byte
 	switch {
 	case *manifestPath != "":
 		m, err := parser.ParseFile(*manifestPath)
 		if err != nil {
 			return fmt.Errorf("parse manifest: %w", err)
 		}
-		declared = flattenExternal(m)
+		declared.hosts = flattenExternal(m)
 	case *policyPath != "":
 		// The deployed sidecar reads the same mounted ConfigMap FatLine
 		// enforces from, because in a cluster there is no manifest file: the
@@ -72,14 +73,19 @@ func run(args []string) error {
 		// FatLine's decisions and alerting on denials — does not depend on
 		// knowing the contract. Without it the picture reports no declared
 		// hosts, which is exactly true.
+		//
+		// Nor does an unreadable one stop the monitor. It shares its Pod with
+		// FatLine, and a Pod with a container that keeps ending is taken out of
+		// the tunnel's Service: the operator's way in would go with it.
 		var err error
-		if declared, err = declaredFromPolicy(*policyPath); err != nil {
-			return err
+		if declared, policyRead, err = readContract(*policyPath); err != nil {
+			slog.Error("shrike: the egress policy cannot be read; watching with nothing declared until it can", "err", err)
 		}
 	}
 
 	mon := shrike.New(shrike.Config{
-		Declared:    declared,
+		Declared:    declared.hosts,
+		Calls:       declared.calls,
 		AlertWindow: *window,
 	})
 
@@ -102,11 +108,11 @@ func run(args []string) error {
 	// what keeps the picture's contract true; FatLine has watched its copy of
 	// the same document since ADR 0013 decision 5.
 	if *policyPath != "" {
-		go watchPolicy(ctx, *policyPath, policyPollInterval, mon, nil)
+		go watchPolicy(ctx, *policyPath, policyRead, policyPollInterval, mon, nil)
 	}
 
 	fmt.Fprintf(os.Stderr, "shrike: monitoring (socket=%q, %d declared host(s), status=%q)\n",
-		*socket, len(declared), *statusListen)
+		*socket, len(declared.hosts), *statusListen)
 
 	err := shrike.Serve(ctx, *socket, mon)
 
@@ -123,7 +129,46 @@ func run(args []string) error {
 // polling faster buys nothing.
 const policyPollInterval = 10 * time.Second
 
-// watchPolicy re-reads the declared contract when the mounted document changes.
+// contract is what the applications of an instance declare: the external hosts
+// they reach and the applications they call.
+//
+// The hosts are flattened, deliberately: FatLine enforces per application and
+// reports the application on every event, so Shrike's contract is only used to
+// annotate the picture — "was this allowed host one somebody declared?" — and
+// that question has the same answer whichever application asked.
+type contract struct {
+	apps  int
+	hosts []parser.External
+	calls []shrike.Call
+}
+
+// readContract reads the policy document at path. It also returns the bytes it
+// read, once they were a policy, so that whoever watches the file goes on from
+// exactly them. A file that is not there is an empty contract.
+func readContract(path string) (contract, []byte, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return contract{}, nil, nil
+	}
+	if err != nil {
+		return contract{}, nil, fmt.Errorf("read egress policy: %w", err)
+	}
+	doc, err := policy.Parse(raw)
+	if err != nil {
+		return contract{}, nil, fmt.Errorf("parse egress policy: %w", err)
+	}
+	c := contract{apps: len(doc.Apps)}
+	for _, app := range doc.Apps {
+		c.hosts = append(c.hosts, app.External...)
+		for _, to := range app.Calls {
+			c.calls = append(c.calls, shrike.Call{Namespace: app.Namespace, App: app.Name, CalleeNamespace: to.Namespace, CalleeApp: to.App})
+		}
+	}
+	return c, raw, nil
+}
+
+// watchPolicy re-reads the declared contract when the mounted document is no
+// longer last, the bytes the caller read.
 //
 // It mirrors FatLine's watcher deliberately, including its failure behaviour:
 // an unreadable document is complained about and the previous contract kept,
@@ -131,11 +176,10 @@ const policyPollInterval = 10 * time.Second
 // complained about again rather than falling silent — and its logging: both
 // lines are timestamped slog records, so a reload can be timed against the
 // FatLine replica's beside it. A nil logger is slog.Default().
-func watchPolicy(ctx context.Context, path string, every time.Duration, mon *shrike.Monitor, log *slog.Logger) {
+func watchPolicy(ctx context.Context, path string, last []byte, every time.Duration, mon *shrike.Monitor, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
-	last, _ := os.ReadFile(path)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -144,49 +188,20 @@ func watchPolicy(ctx context.Context, path string, every time.Duration, mon *shr
 			return
 		case <-ticker.C:
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || bytes.Equal(data, last) {
+		c, raw, err := readContract(path)
+		if err != nil {
+			log.Warn("shrike: refusing an unreadable egress policy, keeping the previous one", "err", err)
 			continue
 		}
-		doc, perr := policy.Parse(data)
-		if perr != nil {
-			log.Warn("shrike: refusing an unreadable egress policy, keeping the previous one", "err", perr)
+		// No file is no news: a ConfigMap's files go and come back when it is
+		// replaced.
+		if raw == nil || bytes.Equal(raw, last) {
 			continue
 		}
-		last = data
-		var hosts []parser.External
-		for _, h := range doc.ByTenant() {
-			hosts = append(hosts, h...)
-		}
-		mon.ReloadDeclared(hosts)
-		log.Info("shrike: declared contract reloaded", "applications", len(doc.Apps), "hosts", len(hosts))
+		last = raw
+		mon.ReloadDeclared(c.hosts, c.calls)
+		log.Info("shrike: declared contract reloaded", "applications", c.apps, "hosts", len(c.hosts), "calls", len(c.calls))
 	}
-}
-
-// declaredFromPolicy reads the egress policy document and flattens every
-// application's declared hosts into the monitor's contract.
-//
-// Flattened, deliberately: FatLine enforces per application and reports the
-// application on every event, so Shrike's contract is only used to annotate
-// the picture — "was this allowed host one somebody declared?" — and that
-// question has the same answer whichever application asked.
-func declaredFromPolicy(path string) ([]parser.External, error) {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read egress policy: %w", err)
-	}
-	doc, err := policy.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("parse egress policy: %w", err)
-	}
-	var out []parser.External
-	for _, hosts := range doc.ByTenant() {
-		out = append(out, hosts...)
-	}
-	return out, nil
 }
 
 // flattenExternal collects every app's declared external hosts into one policy.

@@ -1,12 +1,12 @@
 # Calls between applications: what changed in ADR 0022, and how to build phase A
 
-Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. Nothing was tried on a cluster. **Steps A1, A2 and A3 are built, offline;** nothing else is. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
+Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. Nothing was tried on a cluster. **Steps A1 to A6 are built, offline** (A1 to A3 on 2026-12-25, A4 to A6 on 2026-12-26); nothing else is, and no application can call another yet. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
 
 ## In short
 
 - **farcast.one opens as two applications,** a public website and a private one that keeps the conversations. The website has to call the other. That is phase A of ADR 0022, and nothing in FarCast can do it today.
 - **The decisions of 2026-11-11 hold.** All ten stand. Parts of seven had to be rewritten, because the code moved and because four later decisions touch them. Only one is a real collision: an application cannot be public and called at the same time. farcast.one does not need that.
-- **Phase A is ten steps,** all of which can be built and tested offline. The first makes FatLine stronger and is worth having without any calls. The first three are built.
+- **Phase A is ten steps,** all of which can be built and tested offline. The first makes FatLine stronger and is worth having without any calls. The first six are built.
 - **The largest part nobody had counted is the SDK.** It has no way through FatLine at all today.
 - **Six questions went to the operator, and two are still open** (4 and 5). They are at the end, each with a recommendation and its price.
 
@@ -24,7 +24,7 @@ Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatlin
 | 4 | A FatLine that cannot read its policy at start exits, and the ADR lived with it (decision 5) | Still so. The operator's way in goes with it | [`fatline/cmd/fatline/main.go:122`](../../fatline/cmd/fatline/main.go) | It starts closed with the tunnel up, and keeps trying |
 | 5 | FatLine is given the cluster's address ranges at deploy (decision 6) | Nothing in farcast knows them. Google's default range for Services, `34.118.224.0/20`, is not a private one, so a check for private addresses would miss it | no place in `planck` reads them; Google's page is in the ADR's *Sources* | FatLine knows the range itself, and checks at start that it is the right one |
 | 6 | The operator reviews calls in `run`'s review (decision 1) | Since ADR 0023 an operator can confirm by digest and never see the review | [`farsight/cli/internal/cli/run.go:1369`](../../farsight/cli/internal/cli/run.go), [`plan/facts.go:527`](../../farsight/cli/internal/plan/facts.go) | The calls are a fact of the plan |
-| 7 | Caps on calls are enough until the walk (decision 10) | The listener that calls arrive on has no limits at all, and the first caller is a public website | [`fatline/fatline.go:172`](../../fatline/fatline.go), [`fatline/README.md:348`](../../fatline/README.md) | Limits on the listener, first numbers for the caps, and a speed limit from the start |
+| 7 | Caps on calls are enough until the walk (decision 10) | The listener that calls arrive on has no limits at all, and the first caller is a public website | `Serve` in [`fatline/fatline.go`](../../fatline/fatline.go), [`fatline/README.md:348`](../../fatline/README.md) | Limits on the listener, first numbers for the caps, and a speed limit from the start |
 | 8 | Nothing about when FatLine says *yes* to the caller | It says yes, then dials. A callee that is stopped looks like a cut line | [`fatline/internal/proxy/proxy.go:155,173`](../../fatline/internal/proxy/proxy.go) | For calls it dials first, and answers 403, 502 or 503 |
 | 9 | TechnoCore is untouched (*Phasing*) | It never resizes a public application, because its Pod has two containers. A private one that a public one calls has one, so with `--adapt` on, strangers could make it grow | [`technocore/kernel/adapt.go:108`](../../technocore/kernel/adapt.go), ADR 0026 decision 10 | TechnoCore resizes nothing in a namespace that has a public application (decision 10). Found by the Concourse session, checked in the code |
 
@@ -43,7 +43,7 @@ Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatlin
 | 18 | The leaf gains the server half | The one template for leaves takes one identity and one use. It needs a second shape and a new conformance vector | [`fatline/internal/crypto/crypto.go:257`](../../fatline/internal/crypto/crypto.go), ADR 0020 |
 | 19 | "The build Job already excludes the same ranges" | It excludes the private ones, and not Google's range for Services | [`planck/build/build.go:457`](../../planck/build/build.go) |
 | 20 | The SDK "supplies both halves" | `farcast.Net()` refuses everything. There is no client for FatLine to build on, only the shared TLS setup | [`sdk/go/net.go`](../../sdk/go/net.go), [`sdk/go/instancetls.go`](../../sdk/go/instancetls.go) |
-| 21 | What the provider still sees | FatLine's own log line would name both applications of a call | [`fatline/event/event.go:155`](../../fatline/event/event.go) |
+| 21 | What the provider still sees | FatLine's own log line would name both applications of a call | `SlogSink` in [`fatline/event/event.go`](../../fatline/event/event.go) |
 | 22 | No standing cost | True for calls. The second application costs $3.70 a month | [`technocore/pricing/pricing.go`](../../technocore/pricing/pricing.go) |
 | 23 | An application that is not run again loses calls and storage after 90 days | The operator agreed to a renewal with warnings on 2026-12-25. It counts applications on instances with storage only. It must also count those that call or are called | [`instance-certificates-design.md`](instance-certificates-design.md) |
 
@@ -111,6 +111,12 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 
 ### A4. The policy document, version 2
 
+*Built 2026-12-26, offline, not walked. Where the building changed the plan:*
+
+- *The parser refuses more: a call to another deployment, which phase A does not have; a call of an application to itself; the same call twice; a call to an application that has no address; and the same application twice, because a call is looked up by name.*
+- *An application has an address in the document only if another one calls it. So the document shows who can be called, which `publish add` needs.*
+- *The golden plans of `run` moved too, because the policy they bind says version 2.*
+
 - Each application's `calls`, and a callee's Service address. The parser of the document refuses a call to an application that is not in it, an address that is not the callee's own, and `farcast-system` on either end.
 - The annotation on FatLine's Deployment.
 - The record of Concourse's certificate renewer (ADR 0026 decision 8) is an ordinary entry with one external host and no calls. A test holds that.
@@ -119,6 +125,14 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 - **Moves golden files:** FatLine's Deployment is bound by its hash in the plans of `connect`, `redeploy` and `install` (`connect_first*`, `redeploy*`, `install_whole*` under `farsight/cli/internal/cli/testdata/plan/`).
 
 ### A5. The way of a call through FatLine
+
+*Built 2026-12-26, offline, not walked. Where the building changed the plan:*
+
+- *A call that FatLine ends by itself is a `Close` with a reason, `not_begun`, `idle` or `policy_changed`. The plan had no words for these.*
+- *FatLine reads at most one TLS record of a caller's greeting. Go's own code would collect up to some hundred KiB of one that is sent in crumbs, and 256 of those would fill the container. This holds on the way out too.*
+- *What a client sends together with its `CONNECT` was lost until now, on the way out as well. It no longer is.*
+- *A caller that uses its whole speed delays its own next calls with it. Another caller's are not touched.*
+- *Measured on the dev Mac: 256 open calls hold 16 to 19 MiB with both ends in the process. The tunnel's answer under 64 calls at full speed took under 1 ms at the median.*
 
 - A name under `.app.farcast` never reaches the resolver and never the list of external hosts.
 - The order: who is calling, whom, is it declared, is there room, dial, then `200`, then the first record of each side. The dial goes to the address in the policy.
@@ -130,6 +144,11 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 - **Left for a paid walk:** processor time on a real machine, and what the tunnel feels.
 
 ### A6. Shrike counts calls, and `usage` shows them
+
+*Built 2026-12-26, offline, not walked. Where the building changed the plan:*
+
+- *Shrike no longer ends on a policy it cannot read. Step A1 kept FatLine up in that case, so that the operator can come in. But Shrike sits in the same Pod, and a Pod with a container that keeps ending is taken out of the tunnel's Service. A1 had missed that.*
+- *An unknown name's alert does not repeat the name.*
 
 - The `Calls` table, one row for each caller and callee, unknown names in one row for each caller. Shrike's copy of the policy keeps the graph and not only a flat list of hosts.
 - `not declared` raises an alert, a failure never does.

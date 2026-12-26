@@ -1,6 +1,6 @@
 # Shrike
 
-> Security monitor — validates live traffic against the manifest's `external` declarations, raises alerts when an application reaches (or tries to reach) somewhere it never declared.
+> Security monitor — validates live traffic against the manifest's `external` declarations and its `calls`, raises alerts when an application reaches (or tries to reach) somewhere it never declared.
 
 > **Policeman, not wall ([AGENTS.md](../AGENTS.md#module-relationships)).** Shrike does **not** control the egress boundary — [FatLine](../fatline/README.md) does, inline and deny-by-default ([phase 2.1](../fatline/README.md), already shipped). Shrike *watches* the decisions FatLine has already made and *intervenes* on violations: it is the policeman patrolling behind the wall, not the wall. It adds **no network hop** — an application's bytes never flow through Shrike.
 
@@ -89,6 +89,8 @@ type Config struct {
     // Declared is the egress contract (manifest external). Anything not in it
     // that an app reaches is, by definition, a violation.
     Declared []parser.External
+    // Calls is which application may call which (ADR 0022).
+    Calls []Call
     // Alerter receives raised alerts. Nil logs via slog (denials escalate).
     Alerter Alerter
     // AlertWindow rate-limits repeated alerts for the same violation class
@@ -122,6 +124,7 @@ type Snapshot struct {
     Violations []Violation  // deny classes, with severity + counts + timing
     Events     int64        // events processed
     Apps       []AppStat    // per-application rollup (5.1b)
+    Calls      []CallStat   // calls between applications, per caller and callee
     Tunnel     []TunnelStat // operator/keeper streams, per peer token and route
     TunnelSeparated bool    // true from every monitor that keeps Tunnel apart
 }
@@ -135,8 +138,9 @@ package policy // internal
 // Policy is the declared egress contract: the external hosts the manifest
 // permits, with the operator-facing reason each was declared for.
 type Policy struct { /* … */ }
-func New(decls []parser.External) Policy
+func New(decls []parser.External, calls []Call) Policy
 func (p Policy) Declared(host string) (reason string, ok bool) // is this host in the contract?
+func (p Policy) Calls(c Call) bool                             // is this call?
 func (p Policy) Hosts() []string
 ```
 
@@ -163,6 +167,8 @@ func Serve(ctx context.Context, socketPath string, sink event.Sink) error
 | `sni_mismatch` | **critical** | An allowed `CONNECT` followed by a TLS handshake to a *different* name — the signature of domain-fronting or an active MITM attempt. |
 | `internal_address` | **critical** | An approved host whose name leads inside the instance or to a private network, the signature of DNS rebinding. *(Since 2026-12-25.)* When **every** host is refused this way, it is no attack: FatLine's list of internal ranges does not fit the cluster, and FatLine's log says so at its start. |
 | `not_in_allowlist` | **warning** | An app reached for a host it never declared. Routine misconfiguration *or* the first sign of a compromised dependency exfiltrating data — escalates with repetition. |
+| `call_not_declared` | **warning** | An application called another one that its manifest does not name. *(Since 2026-12-26.)* |
+| `unknown_callee` | **warning** | An application called a name that belongs to no application: a mistake, or somebody looking for neighbours. *(Since 2026-12-26.)* |
 | `cleartext_not_allowed` | **info** | The app tried plain `http://`. The manifest carries no scheme, so this is a policy nudge ("declare it / use HTTPS"), not hostile. |
 
 Burst behaviour escalates: N violations of the same class inside the alert window raise the recorded count and, past a threshold, bump the effective severity — a single stray `not_in_allowlist` is noise; a hundred in a minute is an incident.
@@ -270,3 +276,19 @@ The operator's and keepers' streams into the instance — the keyholder re-seeds
 **Every route that does not exist is one row.** A peer's `unknown_route` refusals are folded into a single `(unknown route)` row (`shrike.UnknownRoute`), and into one alert key per role. The name a peer asks for is its own text: kept per name, each new one was a new row and a new alert key that nothing evicts, so one admitted leaf could grow this picture without bound by naming routes. That the route did not exist is the finding. Which name was tried is on FatLine's own log line, quoted, and cut at 64 bytes and marked `...(cut)` when longer.
 
 **Mixed versions.** The wire is untagged `encoding/json` without `DisallowUnknownFields`, so an older sidecar ignores the two new event fields. A FatLine older than attribution sent a stream `dial_failed` as a `Deny`; this monitor reads it as the failure it is, so it is counted and raises nothing. That FatLine's stream refusals carry no peer, and their alert line still reads `tunnel stream refused`, chosen by `Proto`, not `egress policy violation`. `TunnelSeparated` is `true` from every monitor that keeps the table apart; a reader seeing it absent knows the `(unidentified)` row still includes tunnel streams. The table is per replica, like everything else here.
+
+## The call picture (2026-12-26)
+
+*(Built 2026-12-26, tested offline, not walked: step A6 of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md)'s phase A. No application can call another yet.)*
+
+What applications ask of one another is in a table of its own, `Snapshot.Calls`, one row for each caller and callee: calls allowed and closed, refused and failed by reason, bytes each way, how long reaching the callee took, how long calls stayed open, and when the first and the last was. `farcast usage` shows it.
+
+**A call is in no other table.** It is told apart by `Proto == "call"`. Among the hosts it would look like a host that nobody declared.
+
+**A refusal alerts, a failure never does.** Refusals are de-duplicated per caller, reason and callee, with the window and burst rules every violation has. A called application that is stopped, silent or full is an outage: it is counted, and nothing else.
+
+**Every name that belongs to no application is one row per caller,** `(unknown app)` (`shrike.UnknownApp`), and one alert key. The reason is the one for unknown routes: the name is the caller's own text, and kept per name it would let one application grow this picture without bound. FatLine's log line has the name, quoted and cut at 64 bytes.
+
+**`declared` is asked of the policy of now,** for the pair and not for the callee alone. A row with allowed calls that is not declared is one from before the policy changed, or Shrike's copy of the policy is not FatLine's.
+
+**An unreadable policy no longer ends the monitor.** FatLine has stayed up on one since 2026-12-25, so that the operator can come in and repair it. Shrike still exited, and a Pod with a container that keeps ending is taken out of the tunnel's Service. So the operator would have lost the way in after all. Now Shrike starts with nothing declared, says so, and tries again every 10 seconds.

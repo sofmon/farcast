@@ -5,9 +5,9 @@
 //
 // It is the "policeman" half of FarCast's deny-by-default boundary: it never
 // blocks (FatLine enforces inline, fail-closed) and it is fail-open — a crash
-// here must never affect egress. Its tables — allowed traffic, violations, and
-// the operator's and keepers' tunnel streams — are shared mutable state, so
-// they are mutex-guarded and exercised under -race.
+// here must never affect egress. Its tables — allowed traffic, violations, the
+// calls between applications, and the operator's and keepers' tunnel streams —
+// are shared mutable state, so they are mutex-guarded and exercised under -race.
 package inspector
 
 import (
@@ -66,7 +66,7 @@ func severityForReason(reason string) Severity {
 		return Critical
 	case event.ReasonCleartext:
 		return Info
-	default: // ReasonNotInAllowlist and any unknown reason
+	default: // ReasonNotInAllowlist, ReasonCallNotDeclared and any unknown reason
 		return Warning
 	}
 }
@@ -89,6 +89,10 @@ type Alert struct {
 	Port      string `json:"port,omitempty"`
 	Proto     string `json:"proto,omitempty"`
 	SNI       string `json:"sni,omitempty"`
+	// CalleeApp and CalleeNamespace are set on the alert of a refused call: the
+	// application that App called.
+	CalleeApp       string `json:"callee_app,omitempty"`
+	CalleeNamespace string `json:"callee_namespace,omitempty"`
 	// PeerRole is set on a tunnel-stream alert: which class of peer — the
 	// operator or a keeper — was refused. Never a token or a device: an alert
 	// is logged, and the log is where the provider can read it. For the same
@@ -125,8 +129,11 @@ func (a SlogAlerter) Alert(al Alert) {
 	// By Proto, not by PeerRole: an older FatLine's stream refusal names no
 	// peer, and it is still a tunnel stream, not an application's egress.
 	msg := "shrike: egress policy violation"
-	if al.Proto == event.ProtoStream {
+	switch al.Proto {
+	case event.ProtoStream:
 		msg = "shrike: tunnel stream refused"
+	case event.ProtoCall:
+		msg = "shrike: call between applications refused"
 	}
 	attrs := []slog.Attr{
 		slog.String("severity", string(al.Severity)),
@@ -141,6 +148,9 @@ func (a SlogAlerter) Alert(al Alert) {
 	// stays in the picture served over the operator's route (ADR 0015).
 	if al.PeerRole != "" {
 		attrs = append(attrs, slog.String("peer_role", al.PeerRole))
+	}
+	if al.Proto == event.ProtoCall {
+		attrs = append(attrs, slog.String("callee_namespace", al.CalleeNamespace), slog.String("callee_app", al.CalleeApp))
 	}
 	attrs = append(attrs,
 		slog.String("host", al.Host),
@@ -182,25 +192,27 @@ type Latency struct {
 }
 
 // Observe records one connection time in milliseconds.
-func (l *Latency) Observe(ms int64) {
+func (l *Latency) Observe(ms int64) { l.observe(ms, LatencyBounds) }
+
+func (l *Latency) observe(ms int64, bounds []int64) {
 	if ms < 0 {
 		ms = 0
 	}
 	if l.Buckets == nil {
-		l.Buckets = make([]int64, len(LatencyBounds)+1)
+		l.Buckets = make([]int64, len(bounds)+1)
 	}
 	l.Count++
 	l.TotalMillis += ms
 	if ms > l.MaxMillis {
 		l.MaxMillis = ms
 	}
-	for i, bound := range LatencyBounds {
+	for i, bound := range bounds {
 		if ms <= bound {
 			l.Buckets[i]++
 			return
 		}
 	}
-	l.Buckets[len(LatencyBounds)]++
+	l.Buckets[len(bounds)]++
 }
 
 // Add folds another distribution into this one.
@@ -233,7 +245,9 @@ func (l Latency) MeanMillis() float64 {
 
 // Band returns the label of the band the q-th connection falls in — the
 // bucketed answer to "how slow is the slow end". An empty distribution is "—".
-func (l Latency) Band(q float64) string {
+func (l Latency) Band(q float64) string { return l.band(q, LatencyBands) }
+
+func (l Latency) band(q float64, bands []string) string {
 	if l.Count == 0 {
 		return "—"
 	}
@@ -244,11 +258,11 @@ func (l Latency) Band(q float64) string {
 	var seen int64
 	for i, n := range l.Buckets {
 		seen += n
-		if seen >= rank {
-			return LatencyBands[i]
+		if seen >= rank && i < len(bands) {
+			return bands[i]
 		}
 	}
-	return LatencyBands[len(LatencyBands)-1]
+	return bands[len(bands)-1]
 }
 
 // HostStat is the accumulated traffic to one host FatLine allowed. Declared is
@@ -367,6 +381,12 @@ type Inspector struct {
 	// list plus UnknownRoute, and reasons FatLine's fixed set.
 	tunnel       map[string]*TunnelStat
 	tunnelAlerts map[string]*vrec
+
+	// calls is the table of calls between applications, and callAlerts the
+	// dedupe state for the refused ones. Both are bounded too: caller and callee
+	// are applications of the policy, or the callee is UnknownApp.
+	calls      map[string]*CallStat
+	callAlerts map[string]*vrec
 }
 
 // vrec is the internal violation record: the public Violation plus the last
@@ -374,6 +394,43 @@ type Inspector struct {
 type vrec struct {
 	Violation
 	lastAlertAt time.Time
+}
+
+// raises counts one more refusal into v, whose reason has the severity base, and
+// reports whether it is to be raised: on first sighting, on any severity
+// increase (e.g. a burst crossing the threshold mid-window), or once per window
+// for an ongoing class. Caller holds the lock.
+func (i *Inspector) raises(v *vrec, base Severity, now time.Time) bool {
+	v.Count++
+	v.LastSeen = now
+	prev := v.Severity
+	v.Severity = base
+	if v.Count >= burstThreshold {
+		v.Severity = escalate(base)
+	}
+	if v.Count != 1 && v.Severity.rank() <= prev.rank() && now.Sub(v.lastAlertAt) < i.window {
+		return false
+	}
+	v.lastAlertAt = now
+	return true
+}
+
+// alert is v as it is raised, with the text for the operator.
+func (v *vrec) alert(message string) Alert {
+	return Alert{
+		Severity:  v.Severity,
+		App:       v.App,
+		Namespace: v.Namespace,
+		Host:      v.Host,
+		Port:      v.Port,
+		Proto:     v.Proto,
+		SNI:       v.SNI,
+		Reason:    v.Reason,
+		Count:     v.Count,
+		FirstSeen: v.FirstSeen,
+		LastSeen:  v.LastSeen,
+		Message:   message,
+	}
 }
 
 // New builds an Inspector. A nil alerter logs via slog; a window <= 0 uses 1m.
@@ -391,6 +448,8 @@ func New(alerter Alerter, window time.Duration) *Inspector {
 		violations:   make(map[string]*vrec),
 		tunnel:       make(map[string]*TunnelStat),
 		tunnelAlerts: make(map[string]*vrec),
+		calls:        make(map[string]*CallStat),
+		callAlerts:   make(map[string]*vrec),
 	}
 }
 
@@ -401,12 +460,14 @@ func (i *Inspector) Record(e event.Event) {
 	i.mu.Lock()
 	i.events++
 	var alert *Alert
-	// A tunnel stream first, and by Proto rather than by PeerRole: an older
-	// FatLine sends stream events with no peer, and they still belong here
-	// and not in an application's row.
+	// What is not egress first. A tunnel stream by Proto rather than by
+	// PeerRole: an older FatLine sends stream events with no peer, and they
+	// still belong here and not in an application's row.
 	switch {
 	case e.Proto == event.ProtoStream:
 		alert = i.recordTunnel(e, now)
+	case e.Proto == event.ProtoCall:
+		alert = i.recordCall(e, now)
 	case e.Kind == event.Allow:
 		i.recordAllow(e, now)
 	case e.Kind == event.Close:
@@ -491,8 +552,6 @@ func (i *Inspector) recordDeny(e event.Event, now time.Time) *Alert {
 		}}
 		i.violations[key] = v
 	}
-	v.Count++
-	v.LastSeen = now
 	if e.SNI != "" {
 		v.SNI = e.SNI
 	}
@@ -500,33 +559,10 @@ func (i *Inspector) recordDeny(e event.Event, now time.Time) *Alert {
 		v.Port = e.Port
 	}
 
-	prev := v.Severity
-	base := severityForReason(e.Reason)
-	v.Severity = base
-	if v.Count >= burstThreshold {
-		v.Severity = escalate(base)
-	}
-
-	// Raise on first sighting, on any severity increase (e.g. a burst crossing
-	// the threshold mid-window), or once per window for an ongoing class.
-	if v.Count != 1 && v.Severity.rank() <= prev.rank() && now.Sub(v.lastAlertAt) < i.window {
+	if !i.raises(v, severityForReason(e.Reason), now) {
 		return nil
 	}
-	v.lastAlertAt = now
-	a := Alert{
-		Severity:  v.Severity,
-		App:       v.App,
-		Namespace: v.Namespace,
-		Host:      v.Host,
-		Port:      v.Port,
-		Proto:     v.Proto,
-		SNI:       v.SNI,
-		Reason:    v.Reason,
-		Count:     v.Count,
-		FirstSeen: v.FirstSeen,
-		LastSeen:  v.LastSeen,
-		Message:   message(v.Reason, v.Host, v.App, v.Count),
-	}
+	a := v.alert(message(v.Reason, v.Host, v.App, v.Count))
 	return &a
 }
 
@@ -609,29 +645,12 @@ func (i *Inspector) recordTunnel(e event.Event, now time.Time) *Alert {
 		v = &vrec{Violation: Violation{Host: route, Proto: e.Proto, Reason: e.Reason, FirstSeen: now}}
 		i.tunnelAlerts[akey] = v
 	}
-	v.Count++
-	v.LastSeen = now
-	prev := v.Severity
-	base := severityForTunnel(e.Reason)
-	v.Severity = base
-	if v.Count >= burstThreshold {
-		v.Severity = escalate(base)
-	}
-	if v.Count != 1 && v.Severity.rank() <= prev.rank() && now.Sub(v.lastAlertAt) < i.window {
+	if !i.raises(v, severityForTunnel(e.Reason), now) {
 		return nil
 	}
-	v.lastAlertAt = now
-	return &Alert{
-		Severity:  v.Severity,
-		PeerRole:  e.PeerRole,
-		Host:      v.Host,
-		Proto:     v.Proto,
-		Reason:    v.Reason,
-		Count:     v.Count,
-		FirstSeen: v.FirstSeen,
-		LastSeen:  v.LastSeen,
-		Message:   tunnelMessage(e.PeerRole, v.Reason, v.Host, v.Count),
-	}
+	a := v.alert(tunnelMessage(e.PeerRole, v.Reason, v.Host, v.Count))
+	a.PeerRole = e.PeerRole
+	return &a
 }
 
 // tunnelMessage renders a tunnel refusal. It names the role and the route and

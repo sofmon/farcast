@@ -68,6 +68,10 @@ The network latency is CONNECTION latency, not request latency: FatLine
 tunnels CONNECT opaquely and never terminates TLS, so what happens inside a
 connection is ciphertext by construction.
 
+The Calls section is what applications asked of one another, through FatLine.
+A caller keeps a call open and sends many requests over it, so 'open' is how
+long the connection lasted and not how long an answer took.
+
 The Tunnel section is the operator's and keepers' own streams into the
 instance, kept apart from application traffic. The monitor knows each peer
 only by an opaque token of its leaf; the device names come from this
@@ -194,6 +198,7 @@ func (c *usageCommand) addNetwork(ctx context.Context, env *Env, name string, ke
 		return
 	}
 	res.Network = snap.Apps
+	res.Calls = snap.Calls
 	res.NetworkSince = snap.Since
 	res.NetworkEvents = snap.Events
 	res.NetworkReplica = snap.Replica
@@ -269,6 +274,10 @@ type usageResult struct {
 	// NetworkSkipped records that --no-network was given, so an empty section
 	// is never mistaken for an instance that is not talking to anything.
 	NetworkSkipped bool `json:"network_skipped,omitempty"`
+
+	// Calls is what applications asked of one another, one row for each caller
+	// and callee. Empty also from a monitor older than it.
+	Calls []shrike.CallStat `json:"calls,omitempty"`
 
 	// Tunnel is the operator's and keepers' streams into the instance, each
 	// peer named from this machine's records. Device names appear here — the
@@ -470,6 +479,7 @@ func (r usageResult) writeNetwork(w io.Writer) {
 	fprintln(w)
 	r.writeReplicaCaveat(w)
 	r.writeApplicationNetwork(w)
+	r.writeCalls(w)
 	r.writeTunnel(w)
 }
 
@@ -505,6 +515,62 @@ func (r usageResult) writeApplicationNetwork(w io.Writer) {
 		// re-seed is not read as an application nobody can identify.
 		fprintln(w, "  '(unidentified)' includes the operator's and keepers' tunnel streams;")
 		fprintln(w, "  this monitor predates separating them.")
+	}
+}
+
+// writeCalls renders the calls between applications, one row per caller and
+// callee. Nothing is shown where nothing called, as for the tunnel. The names
+// are the policy's, but they come by way of the monitor, so terminalText.
+func (r usageResult) writeCalls(w io.Writer) {
+	if len(r.Calls) == 0 {
+		return
+	}
+	name := func(namespace, app string) string {
+		if namespace == "" {
+			return terminalText(app)
+		}
+		return terminalText(kernel.AppKey(namespace, app))
+	}
+	total := func(m map[string]int64) (n int64) {
+		for _, v := range m {
+			n += v
+		}
+		return n
+	}
+	fprintln(w)
+	fprintln(w, "Calls — what applications asked of one another")
+	type shown struct{ from, to string }
+	rows := make([]shown, len(r.Calls))
+	fromWidth, toWidth, undeclared := len("caller"), len("called"), false
+	for i, c := range r.Calls {
+		rows[i] = shown{name(c.Namespace, c.App), name(c.CalleeNamespace, c.CalleeApp)}
+		if c.Allows > 0 && !c.Declared {
+			rows[i].to, undeclared = rows[i].to+" *", true
+		}
+		fromWidth = max(fromWidth, utf8.RuneCountInString(rows[i].from))
+		toWidth = max(toWidth, utf8.RuneCountInString(rows[i].to))
+	}
+	fprintf(w, "  %-*s %-*s %6s %6s %7s %10s %10s  %-18s %-6s %s\n",
+		fromWidth, "caller", toWidth, "called", "calls", "failed", "refused", "out", "in", "reached in", "open", "not carried because")
+	for i, c := range r.Calls {
+		open := "—"
+		if c.Open.Count > 0 {
+			open = c.Open.Band(0.90)
+		}
+		why := maps.Clone(c.Failed)
+		if why == nil {
+			why = map[string]int64{}
+		}
+		maps.Copy(why, c.Refused) // no reason is in both
+		fprintf(w, "  %-*s %-*s %6d %6d %7d %10s %10s  %-18s %-6s %s\n",
+			fromWidth, rows[i].from, toWidth, rows[i].to, c.Allows, total(c.Failed), total(c.Refused),
+			humanBytes(c.BytesUp), humanBytes(c.BytesDown), connectTime(c.Latency), open, reasons(why))
+	}
+	fprintln(w)
+	fprintln(w, "  'reached in' and 'open' are at the 90th percentile. A call carries many")
+	fprintln(w, "  requests, so neither is how long an answer took.")
+	if undeclared {
+		fprintln(w, "  * FatLine carried calls here that the policy does not have now.")
 	}
 }
 
