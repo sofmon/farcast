@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -116,6 +117,17 @@ func anyCaller(credential string) (Caller, bool) {
 	return Caller{Tenant: "", Namespace: "ns", App: "app"}, true
 }
 
+// onTheInternet answers every lookup with one public address. What a test
+// reaches there is its own dialer's to say.
+func onTheInternet(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+}
+
+// nowhere finds no host, so that no test asks a real resolver.
+func nowhere(_ context.Context, name string) ([]netip.Addr, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
 func TestConnectDenied(t *testing.T) {
 	cp := &capture{}
 	p := New(Options{Identify: anyCaller, Allowlist: allowlist.New([]parser.External{{Host: "allowed.test"}}), Events: cp, EnforceSNI: true})
@@ -158,6 +170,7 @@ func TestConnectAllowedTunnels(t *testing.T) {
 		Allowlist:  allowlist.New([]parser.External{{Host: "upstream.test"}}),
 		Events:     cp,
 		EnforceSNI: true,
+		Resolve:    onTheInternet,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", upAddr)
 		},
@@ -188,6 +201,7 @@ func TestConnectSNIMismatch(t *testing.T) {
 		Allowlist:  allowlist.New([]parser.External{{Host: "upstream.test"}}),
 		Events:     cp,
 		EnforceSNI: true,
+		Resolve:    onTheInternet,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", upAddr)
 		},
@@ -243,7 +257,7 @@ func TestAnApplicationCannotUseAnothersDeclarations(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp := &capture{}
-			p := New(Options{Allowlist: list, Identify: identify, Events: cp})
+			p := New(Options{Allowlist: list, Identify: identify, Events: cp, Resolve: nowhere})
 			client := proxyClientWithCredential(t, p, nil, tc.credential)
 
 			_, err := client.Get("https://" + tc.host + ":443/")
@@ -267,7 +281,7 @@ func TestAnApplicationCannotUseAnothersDeclarations(t *testing.T) {
 func TestEveryDecisionNamesTheApplication(t *testing.T) {
 	list, identify := perApp()
 	cp := &capture{}
-	p := New(Options{Allowlist: list, Identify: identify, Events: cp})
+	p := New(Options{Allowlist: list, Identify: identify, Events: cp, Resolve: nowhere})
 	client := proxyClientWithCredential(t, p, nil, "alpha-credential")
 
 	_, _ = client.Get("https://beta.test:443/")
@@ -288,7 +302,7 @@ func TestEveryDecisionNamesTheApplication(t *testing.T) {
 func TestAnUnidentifiedCallerIsItsOwnReason(t *testing.T) {
 	list, identify := perApp()
 	cp := &capture{}
-	p := New(Options{Allowlist: list, Identify: identify, Events: cp})
+	p := New(Options{Allowlist: list, Identify: identify, Events: cp, Resolve: nowhere})
 	client := proxyClientWithCredential(t, p, nil, "not-a-credential")
 
 	_, _ = client.Get("https://alpha.test:443/")
@@ -354,7 +368,7 @@ func TestAnIdentifiedCallerWithNoPolicyIsDenied(t *testing.T) {
 func TestTheCredentialNeverReachesAnEvent(t *testing.T) {
 	list, identify := perApp()
 	cp := &capture{}
-	p := New(Options{Allowlist: list, Identify: identify, Events: cp})
+	p := New(Options{Allowlist: list, Identify: identify, Events: cp, Resolve: nowhere})
 	client := proxyClientWithCredential(t, p, nil, "alpha-credential")
 
 	_, _ = client.Get("https://beta.test:443/")
@@ -411,6 +425,7 @@ func TestAnAllowedConnectionThatCannotBeReachedIsReported(t *testing.T) {
 		Allowlist:  allowlist.New([]parser.External{{Host: "upstream.test"}}),
 		Events:     cp,
 		EnforceSNI: false,
+		Resolve:    onTheInternet,
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, fmt.Errorf("connection refused")
 		},
@@ -452,6 +467,7 @@ func TestACloseCarriesTheConnectionTimings(t *testing.T) {
 		Allowlist:  allowlist.New([]parser.External{{Host: "upstream.test"}}),
 		Events:     cp,
 		EnforceSNI: true,
+		Resolve:    onTheInternet,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			time.Sleep(2 * time.Millisecond)
 			return (&net.Dialer{}).DialContext(ctx, "tcp", upAddr)

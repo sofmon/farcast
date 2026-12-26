@@ -89,6 +89,13 @@ type Config struct {
 	// Node is the node this replica runs on (EnvNode), reported in status.
 	// Empty means unknown.
 	Node string
+	// ServiceAddr is the address of a Service in this cluster, as Kubernetes
+	// tells every Pod for its own API (EnvServiceAddr). It checks FatLine's
+	// list of internal ranges against the cluster it runs in: if the list does
+	// not hold this address, it does not fit, and every external host is
+	// refused (ADR 0022 decision 6). Empty means not in a cluster, and no
+	// check.
+	ServiceAddr string
 	// Logger for diagnostics. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -103,6 +110,8 @@ type Server struct {
 	events   *event.BufferedSink
 	policy   atomic.Pointer[policy.Document]
 	limits   tunnelLimits
+
+	egressLimits egressLimits
 
 	mu    sync.Mutex
 	since time.Time
@@ -144,15 +153,33 @@ func New(cfg Config) (*Server, error) {
 		sessions: router.NewTable(),
 		events:   buffered,
 		limits:   defaultTunnelLimits,
+
+		egressLimits: defaultEgressLimits,
 	}
 	s.policy.Store(cfg.Policy)
-	s.egress = proxy.New(proxy.Options{
-		Allowlist:  al,
-		Events:     buffered,
-		EnforceSNI: true, // default-on; degrades only to authority-only, never off
-		Identify:   s.identify,
-	})
+	s.egress = s.newEgress(nil, nil)
 	return s, nil
+}
+
+// newEgress builds the egress proxy. Tests give it a resolver and a dialer; nil
+// means the real ones.
+func (s *Server) newEgress(resolve proxy.ResolveFunc, dial proxy.DialFunc) Egress {
+	addr := s.cfg.ServiceAddr
+	misfit := addr != "" && !proxy.Internal(addr)
+	if misfit {
+		s.logger().Error("fatline: this cluster's Services lie outside the address ranges FatLine knows as internal, so it cannot tell an external host from one of them; refusing every external host",
+			"service_address", addr)
+	}
+	return proxy.New(proxy.Options{
+		Allowlist:      s.allow,
+		Events:         s.events,
+		EnforceSNI:     true, // default-on; degrades only to authority-only, never off
+		Identify:       s.identify,
+		RefuseExternal: misfit,
+		LetThrough:     router.LetThrough,
+		Resolve:        resolve,
+		DialContext:    dial,
+	})
 }
 
 // Serve runs both planes until ctx is cancelled, then drains gracefully. It
@@ -169,9 +196,10 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	var egressSrv *http.Server
 	if s.cfg.EgressListen != "" {
-		egressSrv = &http.Server{Addr: s.cfg.EgressListen, Handler: s.egress}
+		gate := router.NewGate(s.egressLimits.waiting, s.reportEgressCut)
+		egressSrv = s.egressServer()
 		wg.Go(func() {
-			if err := egressSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := serveEgress(egressSrv, gate, s.cfg.EgressListen); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- fmt.Errorf("fatline: egress listener: %w", err)
 			}
 		})

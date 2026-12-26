@@ -47,6 +47,7 @@ func TestSeverityByReason(t *testing.T) {
 		want   Severity
 	}{
 		{event.ReasonSNIMismatch, Critical},
+		{event.ReasonInternalAddress, Critical},
 		{event.ReasonNotInAllowlist, Warning},
 		{event.ReasonCleartext, Info},
 		{"something_unknown", Warning},
@@ -55,6 +56,20 @@ func TestSeverityByReason(t *testing.T) {
 		if got := severityForReason(c.reason); got != c.want {
 			t.Errorf("severityForReason(%q)=%v, want %v", c.reason, got, c.want)
 		}
+	}
+}
+
+// The host IS declared. Calling it undeclared would send the operator to a
+// manifest that is right.
+func TestAnInternalAddressIsNotCalledUndeclared(t *testing.T) {
+	c := &capAlerter{}
+	New(c, time.Hour).Record(event.Event{
+		Kind: event.Deny, Tenant: "shop", App: "web", Host: "api.example", Port: "443", Proto: "connect",
+		Reason: event.ReasonInternalAddress,
+	})
+	got := c.last().Message
+	if strings.Contains(got, "undeclared") || !strings.Contains(got, "api.example") || !strings.Contains(got, "inside the instance") {
+		t.Errorf("the alert reads %q", got)
 	}
 }
 

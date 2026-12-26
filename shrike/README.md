@@ -68,6 +68,7 @@ Shrike is built entirely on the contract FatLine already ships — [`fatline/eve
 - **`event.Reason*`** — stable deny-reason strings Shrike branches on without parsing prose:
   - `not_in_allowlist` — app reached for an **undeclared** host. The core violation.
   - `sni_mismatch` — `CONNECT` authority was allowed but the TLS `server_name` differed (possible domain-fronting / MITM attempt). **Highest severity.**
+  - `internal_address` — the host is declared, and its name leads to an address that is not on the internet. **Highest severity** too.
   - `cleartext_not_allowed` — app tried plain `http://`. A policy nudge, not an attack.
 
 FatLine emits the decision event **before** answering the caller, so a `Deny` Shrike receives is proof the block already happened. FatLine's `BufferedSink` already decouples emission from the hot path and **drops-and-counts** under load — so a hostile app's deny-flood can never backpressure the data plane, and Shrike never has to worry about being slow enough to matter.
@@ -160,6 +161,7 @@ func Serve(ctx context.Context, socketPath string, sink event.Sink) error
 | Reason | Severity | Why |
 |---|---|---|
 | `sni_mismatch` | **critical** | An allowed `CONNECT` followed by a TLS handshake to a *different* name — the signature of domain-fronting or an active MITM attempt. |
+| `internal_address` | **critical** | An approved host whose name leads inside the instance or to a private network, the signature of DNS rebinding. *(Since 2026-12-25.)* When **every** host is refused this way, it is no attack: FatLine's list of internal ranges does not fit the cluster, and FatLine's log says so at its start. |
 | `not_in_allowlist` | **warning** | An app reached for a host it never declared. Routine misconfiguration *or* the first sign of a compromised dependency exfiltrating data — escalates with repetition. |
 | `cleartext_not_allowed` | **info** | The app tried plain `http://`. The manifest carries no scheme, so this is a policy nudge ("declare it / use HTTPS"), not hostile. |
 
@@ -196,7 +198,7 @@ Per [AGENTS.md](../AGENTS.md) and [ADR 0002](../docs/adr/0002-backend-language-s
 2. **Built on the `event.Sink` seam, not a new tap.** 2.1 already emits exactly one structured, payload-free decision event per request through a drop-counting `BufferedSink`. Shrike *is* an `event.Sink`; no new interception, no new data path, no plaintext exposure.
 3. **In-process *and* sidecar, same `Monitor`.** The engine is a pure `event.Sink`; a thin Unix-socket NDJSON wire lets the identical `Monitor` run as its own container (ADR 0003 sidecar). The two-container Pod that co-schedules them is **Planck 4.2** — this phase builds the capability and the seam, deferring the deployment, exactly as 2.1 built the mTLS/tunnel core and deferred the paid carrier to 2.3. *(2026-11-24: it shipped on 2026-09-09 in FatLine's `deploy`, not Planck's.)*
 4. **An alert is stateful, not a log line.** De-duplicated by violation class, severity-ranked, counted with first/last-seen, rate-limited per window, and queryable in status. "Don't just log" taken literally.
-5. **Severity by reason.** `sni_mismatch` → critical (active-attack signature), `not_in_allowlist` → warning (misconfig or exfiltration, escalates on burst), `cleartext_not_allowed` → info (policy nudge).
+5. **Severity by reason.** `sni_mismatch` and, since 2026-12-25, `internal_address` → critical (active-attack signatures), `not_in_allowlist` → warning (misconfig or exfiltration, escalates on burst), `cleartext_not_allowed` → info (policy nudge).
 6. **Single-tenant now, per-app-ready.** 2.2 runs one instance-wide policy; `Event.Tenant`/`Event.App` are empty until 4.4 populates them, at which point the same violation table keys additionally on tenant. No rework — just a wider key.
 7. **Stdlib only.** `encoding/json`, `net`, `net/http`, `log/slog`, `sync`, `time` — no third-party dependency, consistent with FatLine and the supply-chain posture.
 

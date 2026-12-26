@@ -102,11 +102,37 @@ What this does not stop is a flood. Each handshake a stranger starts still costs
 
 An in-instance app's outbound traffic is a standard forward-proxy flow. FatLine is what the SDK's `farcast.Net().HTTPClient()` points at; the proxy URL is discovered from a Pod env var (`FARCAST_FATLINE_PROXY`) that **Planck injects in 4.2** — 2.1 fixes the contract, not the injection.
 
-- **HTTPS (the normal case): `CONNECT host:443`.** FatLine checks the authority host against the app's allowlist, dials the upstream, returns `200`, then does an **opaque** bidirectional `io.Copy`. It **never terminates TLS to the upstream** — end-to-end encryption to e.g. `api.stripe.com` is preserved and FatLine (and the cloud) see ciphertext only. This is what keeps the cloud *blind to content* on the egress path.
+- **HTTPS (the normal case): `CONNECT host:443`.** FatLine checks the authority host against the app's allowlist, looks the host up and checks [where it leads](#where-an-approved-name-may-lead), returns `200`, dials the address it checked, then does an **opaque** bidirectional `io.Copy`. It **never terminates TLS to the upstream** — end-to-end encryption to e.g. `api.stripe.com` is preserved and FatLine (and the cloud) see ciphertext only. This is what keeps the cloud *blind to content* on the egress path.
 - **Plain `http://` is denied by default** (reason `cleartext_not_allowed`). FatLine refuses to silently proxy cleartext it would itself see and that would cross cloud-carried network in the clear — confidentiality is part of deny-by-default, not just the hostname. The manifest declares a bare hostname with no scheme, so FarCast cannot infer `https` intent; cleartext is therefore a documented, opt-in-only exception, never the default.
 - **SNI defense-in-depth.** On an allowed `CONNECT`, FatLine peeks the TLS ClientHello to read `server_name` *without* terminating, and asserts `SNI == CONNECT authority` (case-folded); a mismatch tears the connection down (`sni_mismatch`). The peek is precise: read and **buffer** the leading record bytes, parse the ClientHello from the buffer, then `io.MultiReader(buffer, conn)` into the upstream copy so consumed bytes are replayed unchanged. The only degraded mode is authority-only matching — it **never fails open** to no check. (This is defense-in-depth, not a cryptographic guarantee — see [Known limitations](#known-limitations).)
 
 **Deny behavior.** A denied request gets a `403` (a policy denial, not a `407` proxy-auth challenge); `CONNECT`-level denials surface a sentinel `ErrDenied` so app code can `errors.Is` it. The denied host is **never dialed** — the cloud sees no connection attempt. Exactly **one** structured `Event` is emitted *before* the caller is answered, so Shrike's *block-and-alert* (2.2) is satisfiable. This mirrors the SDK's existing `deniedTransport` posture in [`sdk/go/net.go`](../sdk/go/net.go).
+
+#### Where an approved name may lead
+
+*(Built 2026-12-25, tested offline, not walked: step A1 of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md), decision 6.)* The operator approves a **name** on the internet. FatLine makes sure that the name leads there.
+
+- **It looks the host up itself, once, as an absolute name,** and dials the address it checked. A name server that answers differently a moment later changes nothing.
+- **An address that is not on the internet refuses the name,** as one `Deny` with `internal_address`, before the caller hears a yes and with nothing dialed. Private, shared, loopback, link-local, documentation, multicast and reserved ranges count, their IPv6 kinds too, and an IPv4 address written inside an IPv6 one counts as itself. One such answer among public ones is enough. The list is in [`address.go`](internal/proxy/address.go).
+- **Google's range for Services is on the list** (`34.118.224.0/20`). It looks public and is not.
+- **At start FatLine compares the list with its cluster.** Kubernetes tells every Pod the address of its own API's Service. If the list does not hold that address, it does not fit the cluster. FatLine then refuses every external host with `internal_address`, and its log says why. No real cluster has been asked yet.
+- **A name that is not found** is an `Allow` and then a `Fail` with `dial_failed`, as a host that is down is. The caller gets a `502`.
+- **The addresses of one host are tried one after another,** each with an equal share of 30 seconds. IPv4 and IPv6 are no longer tried side by side, so a dead first address costs more time than it did.
+
+#### What an application may hold
+
+*(Built 2026-12-25, tested offline, not walked.)* Only Pods of the instance reach the egress listener. But it shares its process with the operator's tunnel, and an application can be taken over. These are constants in [`limits.go`](limits.go) too.
+
+| Limit | Value | What it cuts |
+|---|---|---|
+| Request headers | 10 s from the connection's start; for a later request on it, from that request's first bytes | a silent client, and one that sends a byte at a time |
+| Size of the headers | 16 KiB, and the 4 KiB Go adds | a client that would fill the memory. It gets a `431` |
+| Connections the policy has not let through | 64 per replica, a first guess | the **oldest** waiting connection, when one more arrives |
+| Idle connection | 2 min | a client refused for plain HTTP that stays. After a refused `CONNECT` Go closes the connection itself |
+
+- **A connection stops counting when the policy lets it through,** before the host is looked up. So a flood from one application cuts nobody's lookup and nobody's open connection.
+- **Measured with Go 1.27.5 on the dev Mac,** both ends in one process: about 15 KiB for a silent connection, and about 35 KiB for one that sends as many headers as it may. So 64 hold about 2 MiB.
+- **What stays open:** connections that were let through are not capped, and neither are lookups that wait for a slow name server.
 
 ---
 
@@ -233,7 +259,7 @@ type Event struct {
 	PeerToken          string // tunnel stream only: opaque leaf token (to Shrike only; never logged)
 	Host, Port, Proto  string // proto: "connect" | "http" | "stream"
 	SNI                string
-	Reason             string // deny reason: not_in_allowlist | cleartext_not_allowed | sni_mismatch
+	Reason             string // deny reason: not_in_allowlist | cleartext_not_allowed | sni_mismatch | internal_address
 	BytesUp, BytesDown int64
 }
 ```
@@ -344,8 +370,7 @@ These are deliberately accepted-and-documented in 2.1, not oversights:
 - **Port is not matched.** The manifest declares host only (ports reserved as not-yet-specified), so any port on an allowed host is permitted; the port is recorded on the event but not enforced.
 - **No CRL/OCSP.** Revocation is short leaf lifetimes + a FatLine-side allowed-SAN/serial set + CA rotation; a leaked operator client cert stays valid until its TTL expires or the operator removes its SAN/serial.
 - **Plain-HTTP egress cannot be made confidential** — the host-only manifest carries no scheme, so cleartext is a deny-by-default exception (`cleartext_not_allowed`), a limitation of the host-only model rather than a feature.
-- **DNS-rebinding split.** FatLine allowlists the *name* but egress dials whatever the resolver returns. The recommended mitigation — FatLine resolves the name it just allowlisted and pins name→IP for the connection — is noted as a design point that interacts with the deferred [ADR 0004](../docs/adr/0004-private-control-plane.md) Cloud-NAT-vs-proxy egress decision.
-- **The egress listener has none of [the tunnel's limits](#what-a-stranger-may-hold) yet.** It needs the same header deadline and cap, less urgently: only Pods inside the cluster can reach it, but one application holding connections open there would exhaust the process that also carries the tunnel.
+- **Egress connections that were let through are not capped.** An application can open any number to a host it declares, and each holds memory in the process that also carries the tunnel. What it may hold *before* that is [limited](#what-an-application-may-hold).
 - **No public-path proof in 2.1.** The artifact is exercised loopback/in-process and optionally in-cluster; the end-to-end paid point of presence is validated only at 2.3 — the deliberate cost-pillar tradeoff.
 
 ---
@@ -375,6 +400,7 @@ Identity is something an application **holds**, not somewhere it **sits**. The a
 - **[`policy`](policy/)** is the document both sides share: `farcast run` writes it, FatLine reads it from a mounted ConfigMap and reloads on change, so deploying an application does not restart the network boundary. It carries **SHA-256 of each credential and never a credential**, which is what lets it be a ConfigMap.
 - **There is no shared allowlist to fall back on.** A caller FatLine cannot identify is refused as `unknown_app`, deliberately distinct from `not_in_allowlist`: "I do not know who is asking" and "you may not go there" have different fixes.
 - **A FatLine with no policy denies everything.** That is the state of a freshly connected instance, and it is the correct reading of "policy has not arrived".
+- **A policy FatLine cannot read never takes the tunnel down.** *(Since 2026-12-25, tested offline.)* At start it denies everything, with the tunnel up; before, it exited, and the operator's way in went with it. A running one keeps the policy it has. Either way it tries again every 10 seconds, and its log says each time that the policy is refused.
 
 What the network still does is unchanged and still load-bearing: the per-app NetworkPolicy forces every outbound byte through FatLine. It just no longer *also* separates applications from each other.
 
@@ -384,6 +410,6 @@ Every event now carries how long the upstream connection took to establish, and 
 
 **Connection latency, not request latency, and that is a refusal rather than a gap.** FatLine tunnels CONNECT opaquely and never terminates TLS to the upstream — that is the property [ADR 0005](../docs/adr/0005-fatline-data-plane-ingress.md) exists to keep, and it means the requests inside a connection are bytes this process cannot read. Measuring per-request timing would mean terminating the application's TLS here: a man-in-the-middle on the operator's own traffic, run by the one component this project treats as living on attacker-controlled bytes. An application that needs per-request timing has to measure it where the plaintext already is.
 
-**A failed dial is now an event.** An allowed CONNECT whose upstream could not be reached used to emit an `Allow` and then nothing at all — a bare `return` — so "reached its declared host" and "never got there" were indistinguishable in the log and absent from the monitor. It is `Fail` with `dial_failed`, carrying how long FatLine waited before giving up, which is what separates a refused connection from a timeout.
+**A failed dial is now an event.** An allowed CONNECT whose upstream could not be reached used to emit an `Allow` and then nothing at all — a bare `return` — so "reached its declared host" and "never got there" were indistinguishable in the log and absent from the monitor. It is `Fail` with `dial_failed`, carrying how long FatLine waited before giving up, which is what separates a refused connection from a timeout. Since 2026-12-25 a host whose name is not found is one too.
 
 It is deliberately **not** a `Deny`. The policy was satisfied and the network was not, and reporting an outage as a policy violation would send an operator to edit a manifest that is already correct.

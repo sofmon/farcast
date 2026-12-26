@@ -47,6 +47,12 @@ const (
 	// allowlisted CONNECT authority.
 	ReasonSNIMismatch = "sni_mismatch"
 
+	// ReasonInternalAddress: the host is declared, and its name leads to an
+	// address inside the instance, on the node or in a private network. The
+	// operator approved a name, and it does not lead where they were told
+	// (ADR 0022 decision 6).
+	ReasonInternalAddress = "internal_address"
+
 	// ReasonDialFailed: the connection was allowed and the upstream could not
 	// be reached. It rides Fail, never Deny — collapsing the two would report
 	// a network outage as a policy violation and send an operator to edit a

@@ -29,6 +29,10 @@ type ConnStatus struct {
 // spec.nodeName.
 const EnvNode = "FATLINE_NODE"
 
+// EnvServiceAddr is the environment variable Kubernetes sets in every container
+// to the address of its own API's Service.
+const EnvServiceAddr = "KUBERNETES_SERVICE_HOST"
+
 // Egress is the deny-by-default outbound proxy seam: an http.Handler that
 // speaks CONNECT for HTTPS and absolute-URI for plain HTTP. The hot path sits
 // behind this interface so a benchmark-gated Rust data plane (ADR 0002) can

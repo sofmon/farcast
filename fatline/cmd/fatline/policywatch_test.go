@@ -78,7 +78,7 @@ func TestPolicyReloadIsTimestamped(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		watchPolicy(ctx, path, 2*time.Millisecond, func(doc *policy.Document) {
+		watchPolicy(ctx, path, nil, 2*time.Millisecond, func(doc *policy.Document) {
 			mu.Lock()
 			got = doc
 			mu.Unlock()
@@ -102,5 +102,98 @@ func TestPolicyReloadIsTimestamped(t *testing.T) {
 	waitFor(t, buf, "refusing", nil)
 	if !regexp.MustCompile(`(?m)^time=\S+ level=WARN msg="fatline: refusing an unreadable egress policy, keeping the previous one" err=`).MatchString(buf.String()) {
 		t.Errorf("the refusal line is not a timestamped warning:\n%s", buf.String())
+	}
+}
+
+// watch runs watchPolicy over path until the test ends, and returns its log and
+// a channel of the documents it hands over.
+func watch(t *testing.T, path string, inForce []byte) (*lockedBuffer, <-chan *policy.Document) {
+	t.Helper()
+	buf := &lockedBuffer{}
+	got := make(chan *policy.Document, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchPolicy(ctx, path, inForce, 2*time.Millisecond, func(d *policy.Document) { got <- d }, slog.New(slog.NewTextHandler(buf, nil)))
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return buf, got
+}
+
+// onePolicy is a valid document with one application of this name.
+func onePolicy(t *testing.T, app string) []byte {
+	t.Helper()
+	c, err := policy.NewCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &policy.Document{Version: policy.Version, Apps: []policy.App{{Name: app, Namespace: "demo", CredentialSHA256: policy.HashCredential(c)}}}
+	data, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file that was refused at start has not been loaded. The watcher says so
+// again and again, says that nothing is allowed meanwhile, and takes the file
+// once it can be read.
+func TestAPolicyRefusedAtStartIsTriedAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	writeFile(t, path, []byte(`{"version": 99}`))
+	buf, got := watch(t, path, nil)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(buf.String(), "refusing an unreadable egress policy") < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("a policy that is still broken is not complained about again:\n%s", buf.String())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if s := buf.String(); strings.Contains(s, "keeping the previous one") || !strings.Contains(s, "no application may reach anything until it can be read") {
+		t.Errorf("there is no previous policy to keep:\n%s", s)
+	}
+
+	writeFile(t, path, onePolicy(t, "web"))
+	select {
+	case d := <-got:
+		if len(d.Apps) != 1 || d.Apps[0].Name != "web" {
+			t.Errorf("handed over %+v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the repaired policy was not taken:\n%s", buf.String())
+	}
+}
+
+// The policy in force is not loaded twice, and one that arrived between the
+// first read and the watcher's start is not missed.
+func TestTheWatcherStartsFromThePolicyInForce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	first := onePolicy(t, "first")
+	writeFile(t, path, first)
+	_, same := watch(t, path, first)
+	select {
+	case <-same:
+		t.Error("an unchanged policy was loaded again")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	writeFile(t, path, onePolicy(t, "second"))
+	_, changed := watch(t, path, first)
+	select {
+	case d := <-changed:
+		if d.Apps[0].Name != "second" {
+			t.Errorf("handed over %+v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a policy that changed before the watcher started was missed")
 	}
 }

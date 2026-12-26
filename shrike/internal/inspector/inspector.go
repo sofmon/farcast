@@ -56,12 +56,13 @@ func escalate(s Severity) Severity {
 }
 
 // severityForReason maps a FatLine deny reason to its base severity: an SNI
-// mismatch is the signature of an active attack (domain-fronting / MITM), a
+// mismatch is the signature of an active attack (domain-fronting / MITM), and so
+// is an approved name that leads inside the instance (DNS rebinding). A
 // cleartext attempt is a policy nudge, and an undeclared host (the default) is a
 // warning that escalates on repetition.
 func severityForReason(reason string) Severity {
 	switch reason {
-	case event.ReasonSNIMismatch:
+	case event.ReasonSNIMismatch, event.ReasonInternalAddress:
 		return Critical
 	case event.ReasonCleartext:
 		return Info
@@ -670,6 +671,8 @@ func message(reason, host, app string, count int64) string {
 	switch reason {
 	case event.ReasonSNIMismatch:
 		return fmt.Sprintf("%s: TLS server_name did not match the allowed CONNECT authority %q (possible domain-fronting or MITM); %d attempt(s)", who, host, count)
+	case event.ReasonInternalAddress:
+		return fmt.Sprintf("%s: the approved host %q leads to an address inside the instance or a private network, not to the internet (possible DNS rebinding); %d attempt(s)", who, host, count)
 	case event.ReasonCleartext:
 		return fmt.Sprintf("%s attempted cleartext http:// to %q, denied by default; %d attempt(s)", who, host, count)
 	case event.ReasonUnknownApp:

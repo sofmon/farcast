@@ -2,6 +2,7 @@ package router
 
 import (
 	"container/list"
+	"context"
 	"net"
 	"net/http"
 	"sync"
@@ -13,9 +14,13 @@ import (
 // would let a stranger write the log.
 const gateReportEvery = time.Minute
 
-// Gate bounds how many of the tunnel's connections may be unauthenticated at
-// once. The tunnel sits behind a public load balancer, and until a peer has
-// proved its client certificate it is a stranger holding this process's memory.
+// Gate bounds how many of a listener's connections may be waiting at once.
+//
+// On the tunnel, waiting means not authenticated. The tunnel sits behind a
+// public load balancer, and until a peer has proved its client certificate it is
+// a stranger holding this process's memory. On the egress listener it means that
+// the policy has not let the connection through yet. Only Pods of the instance
+// reach that listener, and it shares its process with the tunnel.
 //
 // At the bound a new connection is let in and the OLDEST waiting one is cut.
 // Refusing the new one instead would turn the bound into a lockout: a stranger
@@ -37,7 +42,7 @@ type Gate struct {
 	reported time.Time
 }
 
-// NewGate returns a gate that holds at most max unauthenticated connections.
+// NewGate returns a gate that holds at most max waiting connections.
 // report, when not nil, is called with the running total of cut connections, on
 // the first cut and then at most once per gateReportEvery.
 func NewGate(max int, report func(cut int64)) *Gate {
@@ -48,15 +53,15 @@ func NewGate(max int, report func(cut int64)) *Gate {
 // until the connection authenticates (ConnState) or closes.
 func (g *Gate) Guard(ln net.Listener) net.Listener { return &gatedListener{Listener: ln, gate: g} }
 
-// Waiting returns the number of connections that have not authenticated.
+// Waiting returns the number of connections that still count.
 func (g *Gate) Waiting() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.waiting.Len()
 }
 
-// ConnState is an http.Server.ConnState hook that stops counting a connection
-// once it is authenticated.
+// ConnState is the tunnel's http.Server.ConnState hook. It stops counting a
+// connection once it is authenticated.
 //
 // On a TLS listener net/http reports StateActive only after the handshake has
 // returned, and this listener's handshake returns only for a client certificate
@@ -67,11 +72,40 @@ func (g *Gate) ConnState(c net.Conn, st http.ConnState) {
 	if st != http.StateActive {
 		return
 	}
-	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
-		c = t.NetConn()
-	}
-	if gc, ok := c.(*gatedConn); ok {
+	if gc := gated(c); gc != nil {
 		g.release(gc)
+	}
+}
+
+// gated finds the gate's own connection in c, which TLS may have wrapped.
+func gated(c net.Conn) *gatedConn {
+	if gc, ok := c.(*gatedConn); ok {
+		return gc
+	}
+	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
+		gc, _ := t.NetConn().(*gatedConn)
+		return gc
+	}
+	return nil
+}
+
+// placeKey is where ConnContext puts a connection's place in the gate.
+type placeKey struct{}
+
+// ConnContext is an http.Server.ConnContext hook. It lets a handler say through
+// the request's context that its connection has been let through (LetThrough).
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	if gc := gated(c); gc != nil {
+		return context.WithValue(ctx, placeKey{}, gc)
+	}
+	return ctx
+}
+
+// LetThrough stops counting the connection that a request came on. ctx is the
+// request's.
+func LetThrough(ctx context.Context) {
+	if gc, ok := ctx.Value(placeKey{}).(*gatedConn); ok {
+		gc.gate.release(gc)
 	}
 }
 
@@ -134,8 +168,11 @@ func (l *gatedListener) Accept() (net.Conn, error) {
 type gatedConn struct {
 	net.Conn
 	gate  *Gate
-	place *list.Element // nil once authenticated, cut or closed; under gate.mu
+	place *list.Element // nil once let through, cut or closed; under gate.mu
 }
+
+// NetConn returns the connection as it was accepted.
+func (c *gatedConn) NetConn() net.Conn { return c.Conn }
 
 func (c *gatedConn) Close() error {
 	c.gate.release(c)

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -53,6 +54,18 @@ type Options struct {
 	Events      event.Sink
 	EnforceSNI  bool
 	DialContext DialFunc
+	Resolve     ResolveFunc
+
+	// RefuseExternal refuses every external host as internal_address, without
+	// looking it up. The server sets it when it has reason to think this
+	// package's list of internal ranges does not fit the cluster: a check that
+	// may be wrong must not be the one that lets a connection out.
+	RefuseExternal bool
+
+	// LetThrough is called with the request's context when the policy allows
+	// the request, before the host is looked up. The server stops counting the
+	// connection among those that have not been let through. Nil does nothing.
+	LetThrough func(context.Context)
 
 	// Identify resolves the caller. A nil Identify denies every request:
 	// per-application policy with no way to tell applications apart is not a
@@ -67,13 +80,20 @@ type Proxy struct {
 	events     event.Sink
 	enforceSNI bool
 	dial       DialFunc
+	resolve    ResolveFunc
+	refuseAll  bool
+	letThrough func(context.Context)
 	identify   IdentifyFunc
 }
 
 // New builds a Proxy. A nil Events logs via slog; a nil DialContext uses a
-// default net.Dialer.
+// default net.Dialer, and a nil Resolve the default resolver.
 func New(o Options) *Proxy {
-	p := &Proxy{allow: o.Allowlist, events: o.Events, enforceSNI: o.EnforceSNI, dial: o.DialContext, identify: o.Identify}
+	p := &Proxy{
+		allow: o.Allowlist, events: o.Events, enforceSNI: o.EnforceSNI,
+		dial: o.DialContext, resolve: o.Resolve, refuseAll: o.RefuseExternal,
+		letThrough: o.LetThrough, identify: o.Identify,
+	}
 	if p.identify == nil {
 		p.identify = func(string) (Caller, bool) { return Caller{}, false }
 	}
@@ -81,8 +101,15 @@ func New(o Options) *Proxy {
 		p.events = event.SlogSink{}
 	}
 	if p.dial == nil {
-		d := &net.Dialer{Timeout: 30 * time.Second}
-		p.dial = d.DialContext
+		p.dial = (&net.Dialer{}).DialContext // dialChecked sets the time limit
+	}
+	if p.resolve == nil {
+		p.resolve = func(ctx context.Context, name string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+		}
+	}
+	if p.letThrough == nil {
+		p.letThrough = func(context.Context) {}
 	}
 	return p
 }
@@ -111,7 +138,8 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "fatline: cleartext http egress is denied by default", http.StatusForbidden)
 }
 
-// handleConnect allowlists the CONNECT authority, then tunnels opaquely.
+// handleConnect allowlists the CONNECT authority, checks where its name leads,
+// then tunnels opaquely.
 func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	host, port := authority(r.Host, "443")
 
@@ -136,10 +164,40 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fatline: host not in allowlist", http.StatusForbidden)
 		return
 	}
+	p.letThrough(r.Context())
+
+	// The policy allows a NAME. Where the name leads is looked up and checked
+	// before the decision is reported, so a name that points inside the
+	// instance is one denial and never an Allow that is taken back
+	// (ADR 0022 decision 6).
+	lookupStart := time.Now()
+	var addrs []netip.Addr
+	inside, lookupErr := p.refuseAll, error(nil)
+	if !inside {
+		addrs, inside, lookupErr = p.lookup(r.Context(), d.Host)
+	}
+	if inside {
+		p.events.Emit(event.Event{
+			Kind: event.Deny, Tenant: caller.Namespace, App: caller.App,
+			Host: host, Port: port, Proto: "connect", Reason: event.ReasonInternalAddress,
+		})
+		http.Error(w, "fatline: this host does not lead to the internet", http.StatusForbidden)
+		return
+	}
 	p.events.Emit(event.Event{
 		Kind: event.Allow, Tenant: caller.Namespace, App: caller.App,
 		Host: host, Port: port, Proto: "connect", Reason: d.Reason,
 	})
+	if lookupErr != nil {
+		// Allowed and not reached, as a failed dial below is.
+		p.events.Emit(event.Event{
+			Kind: event.Fail, Tenant: caller.Namespace, App: caller.App,
+			Host: host, Port: port, Proto: "connect",
+			Reason: event.ReasonDialFailed, DialMillis: millisSince(lookupStart),
+		})
+		http.Error(w, "fatline: this host cannot be found", http.StatusBadGateway)
+		return
+	}
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -151,6 +209,12 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = clientConn.Close() }()
+	// The listener's own wrapper has done its work, and without it the copy
+	// below can stay in the kernel. TLS is no such wrapper: under it lies the
+	// ciphertext.
+	if t, ok := clientConn.(interface{ NetConn() net.Conn }); ok && r.TLS == nil {
+		clientConn = t.NetConn()
+	}
 
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		return
@@ -170,7 +234,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Timed, because this is the only latency the boundary can honestly
 	// report: everything after the dial is ciphertext FatLine never opens.
 	dialStart := time.Now()
-	upstream, err := p.dial(context.Background(), "tcp", net.JoinHostPort(host, port))
+	upstream, err := p.dialChecked(context.Background(), addrs, port)
 	dialMillis := millisSince(dialStart)
 	if err != nil {
 		// Previously a bare return, and the silence was the problem: FatLine

@@ -31,7 +31,7 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "fatline:", err)
 		os.Exit(1)
 	}
@@ -42,7 +42,7 @@ func main() {
 // seconds, so polling faster would only spend wakeups.
 const policyPollInterval = 10 * time.Second
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fatline", flag.ContinueOnError)
 	var (
 		tunnelListen = fs.String("tunnel-listen", "", "ingress mTLS tunnel listen address (e.g. :8443)")
@@ -80,6 +80,8 @@ func run(args []string) error {
 		Endpoint:     *endpoint,
 		// Empty from a manifest that predates it; status then omits it.
 		Node: os.Getenv(fatline.EnvNode),
+		// Empty outside a cluster; nothing is then checked against it.
+		ServiceAddr: os.Getenv(fatline.EnvServiceAddr),
 	}
 
 	if *tunnelListen != "" {
@@ -109,8 +111,9 @@ func run(args []string) error {
 			identity.OperatorURI(instance), identity.KeeperURI(instance, ""))
 	}
 
+	var inForce []byte // the policy file FatLine starts with, nil for none
 	if *policyPath != "" {
-		doc, err := loadPolicy(*policyPath)
+		doc, data, err := loadPolicy(*policyPath)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			// Expected on a freshly connected instance: FatLine is deployed
@@ -120,9 +123,14 @@ func run(args []string) error {
 			// there being something to police.
 			fmt.Fprintf(os.Stderr, "fatline: no egress policy at %s yet; starting closed\n", *policyPath)
 		case err != nil:
-			return err
+			// Start closed here too. Exiting would take the tunnel down with
+			// the egress path, and the tunnel is how the operator reaches the
+			// instance to repair it. Nothing is allowed meanwhile, and the
+			// watcher goes on trying and says so each time (ADR 0022
+			// decision 5).
+			slog.Error("fatline: the egress policy cannot be used; starting closed, with the tunnel up", "err", err)
 		default:
-			cfg.Policy = doc
+			cfg.Policy, inForce = doc, data
 		}
 	}
 
@@ -143,7 +151,7 @@ func run(args []string) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	// The policy is a mounted ConfigMap: `farcast run` writes it and the
@@ -151,7 +159,7 @@ func run(args []string) error {
 	// an application not require restarting the instance's network boundary
 	// (ADR 0013 decision 5).
 	if *policyPath != "" {
-		go watchPolicy(ctx, *policyPath, policyPollInterval, srv.ReloadPolicy, nil)
+		go watchPolicy(ctx, *policyPath, inForce, policyPollInterval, srv.ReloadPolicy, nil)
 	}
 
 	apps := 0
@@ -170,22 +178,24 @@ func run(args []string) error {
 	return err
 }
 
-// flattenExternal collects every app's declared external hosts into one
-// allowlist. Phase 2.1 is single-tenant; per-app scoping arrives in 4.4.
-// loadPolicy reads and validates the per-application egress policy.
-func loadPolicy(path string) (*policy.Document, error) {
+// loadPolicy reads and validates the per-application egress policy, and returns
+// it with the bytes it came from.
+func loadPolicy(path string) (*policy.Document, []byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read egress policy: %w", err)
+		return nil, nil, fmt.Errorf("read egress policy: %w", err)
 	}
 	doc, err := policy.Parse(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return doc, nil
+	return doc, data, nil
 }
 
-// watchPolicy re-reads the policy file and reloads on change.
+// watchPolicy re-reads the policy file and reloads on change. inForce is the
+// file as it was when the policy in force was read, or nil when there is none.
+// It is the caller's and not read again here: a file that changed between the
+// two reads, or that was refused at start, would pass for one already loaded.
 //
 // Polling rather than an inotify library, for the reason this project gives
 // everywhere: a dependency is a security decision, and the thing being watched
@@ -202,11 +212,10 @@ func loadPolicy(path string) (*policy.Document, error) {
 // they carry the same timestamp: the 2026-11-10 walk could not time a reload's
 // propagation across replicas from a line that had none. A nil logger is
 // slog.Default().
-func watchPolicy(ctx context.Context, path string, every time.Duration, reload func(*policy.Document), log *slog.Logger) {
+func watchPolicy(ctx context.Context, path string, inForce []byte, every time.Duration, reload func(*policy.Document), log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
-	last, _ := os.ReadFile(path)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -215,19 +224,22 @@ func watchPolicy(ctx context.Context, path string, every time.Duration, reload f
 			return
 		case <-ticker.C:
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || bytes.Equal(data, last) {
+		doc, data, err := loadPolicy(path)
+		if errors.Is(err, os.ErrNotExist) || err == nil && bytes.Equal(data, inForce) {
 			continue
 		}
-		doc, err := policy.Parse(data)
 		if err != nil {
-			log.Warn("fatline: refusing an unreadable egress policy, keeping the previous one", "err", err)
-			// last is deliberately NOT updated: a file that is still broken on
-			// the next tick must be complained about again, or an operator who
-			// looks a minute later sees silence and assumes it took.
+			// inForce is deliberately NOT updated: a file that is still broken
+			// on the next tick must be complained about again, or an operator
+			// who looks a minute later sees silence and assumes it took.
+			instead := "keeping the previous one"
+			if inForce == nil {
+				instead = "no application may reach anything until it can be read"
+			}
+			log.Warn("fatline: refusing an unreadable egress policy, "+instead, "err", err)
 			continue
 		}
-		last = data
+		inForce = data
 		reload(doc)
 		log.Info("fatline: egress policy reloaded", "applications", len(doc.Apps))
 	}

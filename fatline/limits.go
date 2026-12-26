@@ -47,6 +47,59 @@ var defaultTunnelLimits = tunnelLimits{
 	waiting: 64,
 }
 
+// egressLimits is what the egress listener lets an application's connection
+// hold before the policy has let it through. Constants, for tunnelLimits' reason.
+//
+// Only Pods inside the instance reach this listener. But it shares its process
+// with the tunnel, and the application may be a public website that strangers
+// have taken over (ADR 0022 decision 10).
+type egressLimits struct {
+	// header bounds a request's headers: from the connection's start for the
+	// first request on it, from its first bytes for a later one.
+	header time.Duration
+	// headerBytes bounds their size. A CONNECT carries a host and a credential,
+	// well under 1 KiB. Go's default is 1 MiB, which 64 connections could turn
+	// into half of the container's memory.
+	headerBytes int
+	// idle closes a connection that carries no new request. Go closes one after
+	// any CONNECT it refuses, so this is for those refused for plain HTTP.
+	idle time.Duration
+	// waiting caps the connections the policy has not let through.
+	waiting int
+}
+
+// defaultEgressLimits are the limits every deployment runs with. waiting is a
+// first guess, taken from the tunnel.
+var defaultEgressLimits = egressLimits{
+	header:      10 * time.Second,
+	headerBytes: 16 << 10,
+	idle:        2 * time.Minute,
+	waiting:     64,
+}
+
+// egressServer is the HTTP server behind the egress listener. It sets no
+// ReadTimeout and no WriteTimeout: a connection that is let through leaves the
+// server and lasts as long as the application's own.
+func (s *Server) egressServer() *http.Server {
+	return &http.Server{
+		Handler:           s.egress,
+		ReadHeaderTimeout: s.egressLimits.header,
+		MaxHeaderBytes:    s.egressLimits.headerBytes,
+		IdleTimeout:       s.egressLimits.idle,
+		ConnContext:       router.ConnContext,
+	}
+}
+
+// serveEgress is ListenAndServe with every accepted connection counted by gate.
+func serveEgress(srv *http.Server, gate *router.Gate, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	return srv.Serve(gate.Guard(ln))
+}
+
 // tunnelServer is the HTTP server behind the public tunnel listener.
 //
 // It sets no ReadTimeout and no WriteTimeout, and must not: on HTTP/2 both are
@@ -80,10 +133,20 @@ func serveTunnel(srv *http.Server, gate *router.Gate, addr string) error {
 // reportCut records that strangers are filling the tunnel. It names no address:
 // the one a connection arrives with may be another node's.
 func (s *Server) reportCut(cut int64) {
-	log := s.cfg.Logger
-	if log == nil {
-		log = slog.Default()
-	}
-	log.Warn("fatline: too many tunnel connections have not authenticated; cutting the oldest",
+	s.logger().Warn("fatline: too many tunnel connections have not authenticated; cutting the oldest",
 		"max", s.limits.waiting, "cut_since_start", cut)
+}
+
+// reportEgressCut records that an application is filling the egress listener. It
+// cannot say which: a connection has no name before its request is read.
+func (s *Server) reportEgressCut(cut int64) {
+	s.logger().Warn("fatline: too many egress connections have not been let through; cutting the oldest",
+		"max", s.egressLimits.waiting, "cut_since_start", cut)
+}
+
+func (s *Server) logger() *slog.Logger {
+	if s.cfg.Logger != nil {
+		return s.cfg.Logger
+	}
+	return slog.Default()
 }
