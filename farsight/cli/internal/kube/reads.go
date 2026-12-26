@@ -128,6 +128,10 @@ type StatefulSetStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration"`
 	Replicas           int32 `json:"replicas"`
 	ReadyReplicas      int32 `json:"readyReplicas"`
+	// CurrentRevision and UpdateRevision differ while a rolling update still
+	// has a replica to replace.
+	CurrentRevision string `json:"currentRevision"`
+	UpdateRevision  string `json:"updateRevision"`
 }
 
 // Pod is a core/v1 Pod, as far as the choice of a pod for logs and a Job's

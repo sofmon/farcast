@@ -1259,7 +1259,7 @@ func (c *storageRmCommand) confirm(interactive bool, env *Env, p *prompter, inst
 	}
 	fprintln(env.Err, "Deletes are immediate and final — soft delete is disabled on this bucket by design,")
 	fprintln(env.Err, "and stored data derives from nothing.")
-	answer, err := p.line(fmt.Sprintf("Type the number of objects to delete (%d)", len(targets)))
+	answer, err := p.consent(fmt.Sprintf("Type the number of objects to delete (%d)", len(targets)))
 	if err != nil {
 		return false, err
 	}

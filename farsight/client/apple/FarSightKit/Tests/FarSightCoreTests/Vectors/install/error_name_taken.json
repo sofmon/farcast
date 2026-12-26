@@ -1,1 +1,1 @@
-{"error":{"message":"instance \"atlas\" already exists; choose another name or run 'farcast release atlas' first","code":1,"kind":"name_taken"}}
+{"error":{"message":"instance \"atlas\" already exists, and no part of it is missing: if its storage is locked, 'farcast storage unseal atlas' opens it; for another instance choose another name, and 'farcast release atlas' deletes this one","code":1,"kind":"name_taken"}}

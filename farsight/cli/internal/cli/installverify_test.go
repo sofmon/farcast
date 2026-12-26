@@ -518,13 +518,13 @@ func TestInstallVerifyOnlyRefusals(t *testing.T) {
 			meta := vectorMeta()
 			meta.Name = "atlas"
 			writeRecord(t, r.dir, meta)
-		}, code: 1, kind: kindNameTaken, want: fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")},
+		}, code: 1, kind: kindNameTaken, want: fmt.Sprintf(msgInstallWhole, "atlas", "atlas", "atlas")},
 		{name: "an entry with no pending.yaml", edit: func(t *testing.T, r verifyRig, _ m3b14cEntry) {
 			emptyPendingEntry(t, r.dir, "atlas")
 		}, code: 1, kind: kindPendingUnrecorded, want: fmt.Sprintf(msgInstallPendingEmpty, "atlas", "atlas")},
 		{name: "a stopped hand-off", state: config.PendingVerified, edit: func(t *testing.T, r verifyRig, e m3b14cEntry) {
 			m3b14cStopHandOff(t, r.dir, e)
-		}, args: []string{"--coordinates", "-"}, code: 1, kind: kindInstallState, want: fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas")},
+		}, args: []string{"--coordinates", "-"}, code: 1, kind: kindInstallState, want: fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"))},
 		{name: "fallback 3", state: config.PendingSetupShown, route: config.RouteGoogleMadeKey, code: 1, kind: kindInstallState,
 			want: fmt.Sprintf(msgVerifyKeyRoute, "atlas", "atlas")},
 		{name: "fallback 3 at verified", state: config.PendingVerified, route: config.RouteGoogleMadeKey, code: 1, kind: kindInstallState,

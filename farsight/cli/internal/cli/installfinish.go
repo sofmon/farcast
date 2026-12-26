@@ -13,8 +13,10 @@ import (
 // An instance whose create did not finish (the wizard's W6,
 // docs/design/install-wizard-design.md §5.11): a record at provisioning or
 // error with no pending entry beside it, which a create that failed, was
-// stopped or reached its bound leaves, and a "no" to the cost question of a
-// hand-off that had stopped. 'install --coordinates' goes on with it here;
+// stopped or reached its bound leaves, and on a Google-made key a "no" to the
+// cost question of a hand-off that had stopped. 'install --coordinates' goes
+// on with it here, and at a terminal, on the certificate route, asks about the
+// whole; that question, which the name alone asks too (installask.go), and
 // --plan and --confirm go on with it in installplan.go, with what is said of
 // such an instance here.
 //
@@ -36,7 +38,7 @@ const (
 	msgInstallUnfinished = "instance %q already exists, and its create did not finish, unless another farcast on this machine is still waiting for its cluster: " +
 		"%s, and 'farcast release %s' deletes what was created and releases it; this run made nothing"
 	// createWayOnPlan and createWayOnLine are createWayOn's.
-	createWayOnPlan = "'farcast install --name %s --plan' says what is left to do and how to finish it"
+	createWayOnPlan = "'farcast install --name %s' goes on with it at a terminal, or with --plan and then --confirm"
 	createWayOnLine = "'farcast install --name %s --coordinates <line>' finishes it"
 
 	// msgUnfinishedProvisioning and msgUnfinishedError are what is said of
@@ -56,7 +58,7 @@ const (
 	// deletes the cluster of that name, is the way out. A foreign one
 	// (planck.ClusterForeign) is not, and keeps msgPlanClusterUnusable.
 	msgPlanAdoptAsked = "A cluster named %q runs in region %s as this install asks for one, most likely the one an earlier run of it asked for: " +
-		"--confirm takes it and makes none."
+		"this install takes it and makes none."
 	msgPlanClusterAsked = "a cluster named %q is in region %s and cannot be used: %s. " +
 		"An earlier run of this install most likely made it, but farcast cannot tell: if it may be another's, look at it in the provider's console first. " +
 		"'farcast release %s' deletes it with what else was created, and prints the block that removes the setup; a new install can then begin"
@@ -120,8 +122,8 @@ func (st nameState) withUnfinished(dir config.Dir, name string) nameState {
 	return st
 }
 
-// createWayOn is how the instance meta records is gone on with once its
-// create did not finish. A Google-made key has no plan.
+// createWayOn is how the instance meta records is gone on with where its
+// install has not finished. A Google-made key has no plan.
 func createWayOn(meta *config.InstanceMetadata) string {
 	if routeOf(meta, config.RoleWriter) == config.RouteCertificate {
 		return fmt.Sprintf(createWayOnPlan, meta.Name)
@@ -175,10 +177,11 @@ func (c *installCommand) keyNotTaken(meta *config.InstanceMetadata) error {
 }
 
 // finishCreate is --coordinates on an instance whose create did not finish,
-// on either route: the line held to the record, what this machine knows of
-// the writer, the floor, the cost question, and, if the record is still the
-// one that was read, the create. There is no hand-off left to finish, and a
-// "no" writes nothing.
+// on either route: the line held to the record; then, on the certificate
+// route at a terminal, the question of the whole (askWhole). Otherwise what
+// this machine knows of the writer, the floor, the consent, and, if the
+// record is still the one that was read, the create. There is no hand-off left
+// to finish, and a "no" writes nothing.
 func (c *installCommand) finishCreate(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
 	w, err := planOf(env.ConfigDir, c.name, st)
 	if err != nil {
@@ -196,6 +199,9 @@ func (c *installCommand) finishCreate(ctx context.Context, env *Env, interactive
 	}
 	if _, err := c.checkCoordinates(ctx, env, wantOfRecord(meta, meta.Identity)); err != nil {
 		return err
+	}
+	if c.asksWhole(interactive, routeOf(meta, config.RoleWriter)) {
+		return c.askWhole(ctx, env, prompt)
 	}
 	if err := writerHere(env.ConfigDir, meta); err != nil {
 		return err

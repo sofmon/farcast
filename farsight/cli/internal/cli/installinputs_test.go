@@ -156,12 +156,8 @@ func TestInstallWarnsOfTheRegionBeforeAnyKey(t *testing.T) {
 		})
 	}
 	t.Run("at a terminal", func(t *testing.T) {
-		setInteractive(t, true)
-		endSettle(t)
-		dir := vectorConfigDir(t)
-		useCertificateSeams(t, kubetest.NewFederation(t))
-		prov := providerWithRegions(t, &fakeProvider{})
-		run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "me-central2", costLimit: 1})
+		rig := terminalRig(t, func(r *planRig) string { return providerWithRegions(t, r.fp) })
+		run := m3b14cAtTerminal(t, rig.dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "me-central2", costLimit: 1}))
 		run.waitStderr(t, msgLinePrompt+": ")
 		_ = run.in.Close()
 		_ = run.end(t)
@@ -213,7 +209,7 @@ func TestCostQuestionSaysWhosePrices(t *testing.T) {
 	} {
 		var said bytes.Buffer
 		(&installCommand{}).printSummary(&said, installSummary{name: "atlas", provider: "gke", project: "proj-atlas", region: region,
-			cluster: "farcast-atlas", costLimit: 100, route: config.RouteCertificate})
+			cluster: "farcast-atlas", costLimit: 100})
 		if !strings.Contains(said.String(), want) || strings.Contains(said.String(), "prices:") != (region != "us-central1") {
 			t.Errorf("in %s the question says:\n%s\nwant in it:\n%s", region, said.String(), want)
 		}

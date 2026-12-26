@@ -250,17 +250,13 @@ var newProjectBilling = []gcloudtest.BillingAccount{{ID: "0A1B2C-3D4E5F-6A7B8C",
 // the fake gcloud where the project is not made yet, makes it, links it to
 // the billing account picked there and prints the line; a line that names
 // another project is refused at the prompt, naming the field alone; the
-// setup's own is taken, and the summary before the cost question says that
-// the setup made the project; and the record holds the project with its
+// setup's own is taken, and the question names the project that the setup
+// made; and the record holds the project with its
 // mark, and nothing of the billing account.
 func TestInstallNewProjectAtATerminal(t *testing.T) {
-	setInteractive(t, true)
-	endSettle(t)
-	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-	fed := kubetest.NewFederation(t)
-	useCertificateSeams(t, fed)
-	fp := &fakeProvider{}
-	run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: registerFake(t, fp), newProject: true, region: "us-central1", costLimit: 50})
+	rig := terminalRig(t, nil)
+	dir, fed, fp := rig.dir, rig.fed, rig.fp
+	run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, newProject: true, region: "us-central1", costLimit: 50}))
 	run.waitStderr(t, msgLinePrompt+": ")
 	p, err := dir.LoadPending("atlas")
 	if err != nil {
@@ -297,9 +293,9 @@ func TestInstallNewProjectAtATerminal(t *testing.T) {
 	}
 	quotesNoneOf(t, "stderr before the cost question", run.err.String(), []string{p.Project, m3b14cProject})
 	run.answer(t, line)
-	run.waitStderr(t, "Proceed with installation? [y/N]: ")
-	if !strings.Contains(run.err.String(), "\n  project:     "+p.Project+" (made by its setup)\n") {
-		t.Error("the summary does not say that the setup made the project")
+	run.waitStderr(t, msgAskPrompt+": ")
+	if !strings.Contains(run.err.String(), ", in project "+p.Project+" (") {
+		t.Error("the question does not name the project that the setup made")
 	}
 	run.answer(t, "y")
 	if err := run.end(t); err != nil {
@@ -334,7 +330,7 @@ func recordedFromSetup(t *testing.T, dir config.Dir, project string) {
 // A later run needs no flag. As --coordinates, a line that names another
 // project is refused before anything is sent or saved; and the setup's own
 // line installs, from an entry shown and from a hand-off that stopped with
-// its record written, whose summary is the record's.
+// its record written.
 func TestInstallNewProjectResumes(t *testing.T) {
 	type rig struct {
 		dir  config.Dir
@@ -382,13 +378,13 @@ func TestInstallNewProjectResumes(t *testing.T) {
 		})
 	}
 	t.Run("a hand-off that stopped", func(t *testing.T) {
-		r := newRig(t, true)
+		r := terminalRig(t, nil)
 		e := newProjectPending(t, r.dir, r.prov, config.PendingVerified, r.fed)
 		m3b14cStopHandOff(t, r.dir, e)
-		run := m3b14cAtTerminal(t, r.dir, &installCommand{name: "atlas", coordinates: m3b14cLine(t, e.p, testProjectNumber)})
-		run.waitStderr(t, "Proceed with installation? [y/N]: ")
-		if !strings.Contains(run.err.String(), "\n  project:     "+e.p.Project+" (made by its setup)\n") {
-			t.Error("the record's summary does not say that the setup made the project")
+		run := m3b14cAtTerminal(t, r.dir, withParts(t, &installCommand{name: "atlas", coordinates: m3b14cLine(t, e.p, testProjectNumber)}))
+		run.waitStderr(t, msgAskPrompt+": ")
+		if !strings.Contains(run.err.String(), ", in project "+e.p.Project+" (") {
+			t.Error("the question does not name the record's project")
 		}
 		run.answer(t, "y")
 		if err := run.end(t); err != nil {

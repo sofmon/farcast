@@ -33,6 +33,10 @@ type fakeWaitedReplicas struct {
 	state func(ctx context.Context, n, i int) (keyholder.State, error)
 	// open, when set, may refuse try n's tunnel.
 	open func(ctx context.Context, n int) error
+	// unseal, when set, takes a push in try n; a wait makes none.
+	unseal func(ctx context.Context, n, i int, bundle []byte, intent string) (keyholder.State, error)
+	// vaults, when set, are the keyholder's own behind both.
+	vaults *vaultReplicas
 
 	tries, closed int
 	asked         []string // "try/replica"
@@ -54,8 +58,11 @@ func (f *fakeWaitedReplicas) State(ctx context.Context, i int) (keyholder.State,
 	return f.state(ctx, f.tries, i)
 }
 
-func (f *fakeWaitedReplicas) Unseal(context.Context, int, []byte, string) (keyholder.State, error) {
+func (f *fakeWaitedReplicas) Unseal(ctx context.Context, i int, bundle []byte, intent string) (keyholder.State, error) {
 	f.unsealed++
+	if f.unseal != nil {
+		return f.unseal(ctx, f.tries, i, bundle, intent)
+	}
 	return keyholder.State{}, errors.New("the wait unsealed")
 }
 

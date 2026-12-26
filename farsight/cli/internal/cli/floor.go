@@ -20,6 +20,12 @@ import (
 // invoice a phase deliverable rather than a nice-to-have.
 const emptyClusterMonthlyUSD = 37
 
+// clusterFeeMonthlyUSD is Google's fee for a cluster, USD 0.10 an hour, which
+// its free tier waives for a billing account's first one (ADR 0003, finding
+// 1). It is no line of the floor: farcast cannot see whether another cluster
+// has taken the waiver.
+const clusterFeeMonthlyUSD = 73
+
 // kernelMonthlyUSD is the kernel's own standing compute, derived from the
 // requests its manifest declares so the two cannot disagree. It lives here
 // rather than beside the command because it is one line of the floor below,

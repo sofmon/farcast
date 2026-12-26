@@ -34,8 +34,8 @@ import (
 const (
 	msgAbandonNoPending = "instance %q has no pending install on this machine; nothing was removed"
 	msgAbandonRecorded  = "instance %q is recorded on this machine, and --abandon acts on a pending install alone; nothing was removed: " +
-		"where a pending entry is beside the record, its install's hand-off did not finish, and " +
-		"'farcast install --name %s --coordinates <line>' finishes it; 'farcast release %s' then releases it"
+		"'farcast release %s' at a terminal, or with --yes, releases it and deletes the cluster of its name if one is there, " +
+		"and first finishes the install's hand-off where that did not finish"
 	msgAbandonDeviceAdd  = "instance %q's pending entry is a device add; 'farcast device add %s --abandon' removes it, from M3b.16; nothing was removed"
 	msgAbandonUnreadable = "instance %q's pending install cannot be read (%v), so its teardown block cannot be printed; nothing was removed: " +
 		"restore its pending.yaml, or remove pending/%s/ under the config directory by hand, and what its setup made in Google in the console"
@@ -175,7 +175,7 @@ func (r installAbandonResult) Human(w io.Writer) error {
 // link put at pending/<name> after them, and the entry's removal is handed
 // that root (RemovePendingIn), so it removes that entry or nothing, never
 // another directory renamed to pending/<name> after them.
-func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest string) error {
+func runAbandon(ctx context.Context, env *Env, name string, m consentMode, digest string) error {
 	dir := env.ConfigDir
 	// 1. The checks.
 	if err := dir.PendingOnly(name); err != nil {
@@ -262,7 +262,7 @@ func runAbandon(_ context.Context, env *Env, name string, m consentMode, digest 
 			return usagef(msgAbandonNeedsYes)
 		}
 		fprintf(env.Err, question+"\n", name)
-		ok, err := newPrompter(env.In, env.Err).yesNo(abandonPrompt)
+		ok, err := newPrompter(env.In, env.Err).until(ctx).yesNo(abandonPrompt)
 		if err != nil {
 			return err
 		}
@@ -352,7 +352,7 @@ func abandonCheckRefused(name string, err error) error {
 	case errors.Is(err, config.ErrNoPending):
 		return withKind(kindNotFound, fmt.Errorf(msgAbandonNoPending, name))
 	case errors.Is(err, config.ErrInstanceRecorded):
-		return withKind(kindInstallState, fmt.Errorf(msgAbandonRecorded, name, name, name))
+		return withKind(kindInstallState, fmt.Errorf(msgAbandonRecorded, name, name))
 	}
 	return withKind(kindRecordUnreadable, fmt.Errorf(msgAbandonUnsafe, name, localWords(err)))
 }

@@ -516,7 +516,7 @@ func TestInstallErrorVectors(t *testing.T) {
 			// A hand-off that stopped: the entry, and the record made after it.
 			makeVectorPending(t, dir, vectorPending(config.PendingVerified), false)
 			meta := vectorMeta()
-			meta.Name = "atlas"
+			meta.Name, meta.Status = "atlas", config.InstanceProvisioning
 			writeRecord(t, dir, meta)
 			return setupOnly, nil
 		}},

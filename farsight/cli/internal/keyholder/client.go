@@ -75,6 +75,9 @@ type State struct {
 const (
 	IntentOperator = string(dskeyholder.IntentOperator)
 	IntentHandOver = string(dskeyholder.IntentHandOver)
+	// IntentReseed opens a replica that holds no keys. The keyholder refuses it
+	// on a deliberate seal and on a replica that is serving.
+	IntentReseed = string(dskeyholder.IntentReseed)
 	// IntentOperatorBelowPin is an operator unseal past the key pin. It is
 	// not an intent on the wire — Unseal sends operator-unseal with the pin
 	// override — but it is what the caller asked for, and the ledger and the

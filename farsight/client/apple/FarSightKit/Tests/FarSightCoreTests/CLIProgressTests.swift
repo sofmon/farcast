@@ -103,6 +103,9 @@ struct CLIProgressTests {
         let late = #"{"schema":1,"kind":"warning","command":"install","code":"rollout_unfinished","at":"2026-12-24T21:00:00Z","part":"datasphered"}"#
         #expect(try CLIDocuments.progress(late)
             == .warning(ProgressWarning(command: "install", code: .rolloutUnfinished, at: Self.at("2026-12-24T21:00:00Z"), part: .dataSphere)))
+        let locked = late.replacing("rollout_unfinished", with: "storage_not_opened")
+        #expect(try CLIDocuments.progress(locked)
+            == .warning(ProgressWarning(command: "install", code: .storageNotOpened, at: Self.at("2026-12-24T21:00:00Z"), part: .dataSphere)))
     }
 
     @Test("a phase, a state or a schema this build does not know is passed over, and a code is still a warning")
@@ -129,11 +132,13 @@ struct CLIProgressTests {
         let words = [
             "plan.check", "verify.tokens", "verify.read_back", "hand_off", "writer.open", "cluster.create", "cluster.wait", "registry", "health",
             "mint", "push", "deploy", "rollout.wait", "lb.wait", "warm_up", "cluster_read.wait", "read_only.check", "grant", "probe.wait",
-            "storage.wait", "cluster.delete", "registry.delete", "bucket.delete", "local.erase",
+            "storage.wait", "storage.unseal", "cluster.delete", "registry.delete", "bucket.delete", "local.erase",
         ]
         let read = words.compactMap { word -> ProgressPhase? in
             if case .event(let event) = CLIDocuments.progress(Self.event("begin", phase: word)) { event.phase } else { nil }
         }
         #expect(read == ProgressPhase.allCases)
+        // The wizard's own steps go by the same words.
+        #expect(Set(words).isSuperset(of: InstallPhase.allCases.map(\.rawValue)))
     }
 }

@@ -103,8 +103,13 @@ extension InstallFixtures {
         if !extent.mayRead { add(reading(registry)) }
         if !extent.hasKernel { add(kernel(registry)) }
         if !extent.hasStorage {
-            // The reader's read of the bucket comes last, once it is there.
-            add(storage(registry, bucket) + [.cloud(service: "storage", action: "set_reader_bucket_grant", target: "gs://\(bucket)")])
+            // The reader's read of the bucket comes once it is there, and the
+            // opening last of all. The keyring is new, so it holds no
+            // application's keys.
+            add(storage(registry, bucket) + [
+                .cloud(service: "storage", action: "set_reader_bucket_grant", target: "gs://\(bucket)"),
+                .unseal(component: "datasphered", replicas: 2, applications: []),
+            ])
         }
         add([.identityRoute(.certificate)])
         add(notices(setup, extent, cluster).map(PlanFact.notice))
@@ -140,6 +145,9 @@ extension InstallFixtures {
         if !extent.hasStorage {
             said.append("The bucket keeps no deleted objects, by design: a delete there is immediate and final.")
             said.append("The master storage keys are made on this Mac, and stay there. Without them, or a copy of them, nobody can read again what is stored.")
+            said.append("Opening the storage: the working keys go from this Mac, over the instance's own tunnel, into the memory of DataSphere's key holder in the cluster, and are written nowhere there. The provider runs the machines that memory is in. The master keys, which the working keys are made from, stay on this Mac.")
+            said.append("A new FarCast has no application yet, so no working key is sent now: the key holder is opened empty, and an application's keys go to it when you first run that application.")
+            said.append("A copy of the key holder that restarts is locked again, until you open it from this Mac.")
         }
         let late = (isMade ? [] : ["the cluster's endpoint"]) + (extent.isConnected ? [] : ["the load balancer's address"])
             + (extent.hasStorage ? [] : ["the bucket's name", "the ID of the keyholder's ServiceAccount"])

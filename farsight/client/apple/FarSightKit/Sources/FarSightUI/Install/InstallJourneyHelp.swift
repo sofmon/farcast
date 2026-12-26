@@ -65,7 +65,7 @@ extension InstallJourney {
             case .held: isGoingOn ? "Its cluster may be there, and bill." : "Nothing was made, and nothing bills."
             case .working: InstallWords.isTouch ? "About 12 minutes. Keep FarCast open." : "About 12 minutes. You may close this window, but keep FarCast running."
             case .stopped: flow.up.isEmpty ? "Its cluster may be there already, and bill." : "What is up stays up, and bills."
-            case .ready: "All of it is up."
+            case .ready: isLocked ? "All of it is made. Its storage is still locked." : "All of it is up."
             }
         case .removal: return removalAbout
         }
@@ -100,7 +100,7 @@ extension InstallJourney {
             return InstallHelp(
                 symbol: "arrow.uturn.forward", title: name,
                 text: [
-                    isReady ? "All of it is up, and bills until you remove it."
+                    isReady ? "All of it is \(isLocked ? "made" : "up"), and bills until you remove it."
                         : flow.screen == .creating || isGoingOn
                         ? "This \(InstallWords.device) keeps it as far as it got. Its cluster may be there, and bills until you remove it."
                         : "This \(InstallWords.device) keeps it as far as it got. Go on now, or another day.",
@@ -342,6 +342,11 @@ extension InstallJourney {
             return InstallHelp(symbol: term.symbol, title: term.title, text: term.text(offer?.floor))
         }
         switch state {
+        case .ready where isLocked:
+            return InstallHelp(symbol: "lock", title: "Its storage is locked", text: [
+                "Until it is opened, your applications can store nothing.",
+                "Once DataSphere runs, open it in Terminal on this \(InstallWords.device), with “farcast storage unseal \(name)”.",
+            ], notice: met)
         case .ready:
             return InstallHelp(symbol: "checkmark.seal", title: "It is yours", text: [
                 "Its address lets only this \(InstallWords.device) in.",
@@ -377,7 +382,7 @@ extension InstallJourney {
 
     /// What the run met on its way and went on from.
     private var met: InstallHelp.Notice? {
-        flow.warnings.isEmpty ? nil : (.information, flow.warnings.map(InstallWords.warning).joined(separator: " "))
+        flow.warnings.isEmpty ? nil : (isLocked ? .warning : .information, flow.warnings.map(InstallWords.warning).joined(separator: " "))
     }
 
     /// Whose figures they are.

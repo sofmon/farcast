@@ -30,7 +30,8 @@ import (
 // pending.yaml does not parse, an entry with nothing in it, and an instance
 // directory with no record, install with no mode flag (at a terminal in
 // human output, and in JSON) and with --setup-only (but on a pending
-// install, which --setup-only shows again, H4) makes no key, prints
+// install, which --setup-only shows again, H4, and at a terminal on a
+// hand-off that stopped, which install goes on with) makes no key, prints
 // nothing on stdout, and leaves pending/ and instances/ as they were. Each
 // refusal has its kind, and --check, which decides the name's state by the
 // same function, gives it as an answer, naming no other value of the entry.
@@ -75,11 +76,11 @@ func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, stateRecorded},
 		{"a record and an entry", func(t *testing.T, dir config.Dir, prov string) {
 			m3b14cStoppedHandOff(t, dir, prov, nil)
-		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas"), kindInstallState, stateHandOffUnfinished},
-		{"a record and an entry with no pending.yaml", func(t *testing.T, dir config.Dir, _ string) {
-			record(t, dir)
-			entry(t, dir, "")
-		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", "atlas"), kindInstallState, stateHandOffUnfinished},
+		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", fmt.Sprintf(createWayOnPlan, "atlas")), kindInstallState, stateHandOffUnfinished},
+		{"a record and an entry with no pending.yaml", func(t *testing.T, dir config.Dir, prov string) {
+			m3b14cStoppedHandOff(t, dir, prov, nil)
+			m3b14cBareEntry(t, dir)
+		}, fmt.Sprintf(msgInstallHandOffUnfinished, "atlas", fmt.Sprintf(createWayOnPlan, "atlas")), kindInstallState, stateHandOffUnfinished},
 		{"a pending install", func(t *testing.T, dir config.Dir, prov string) {
 			m3b14cPending(t, dir, "atlas", prov, config.RouteCertificate, config.PendingSetupShown, nil)
 		}, fmt.Sprintf(msgInstallPending, "atlas", "atlas", "atlas", "atlas"), kindInstallPending, statePending},
@@ -118,8 +119,8 @@ func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 			{"setup-only", output.ModeHuman, false, true},
 			{"setup-only in json", output.ModeJSON, false, true},
 		} {
-			if n.name == "a pending install" && run.setupOnly {
-				continue
+			if n.name == "a pending install" && run.setupOnly || n.state == stateHandOffUnfinished && run.interactive {
+				continue // shown again, and gone on with after a question (installask_test.go)
 			}
 			t.Run(n.name+" "+run.name, func(t *testing.T) {
 				setInteractive(t, run.interactive)
@@ -182,16 +183,14 @@ func TestInstallMakesNoKeyForARecordedOrPendingName(t *testing.T) {
 // (its IDs, the number, the node account and the routes), the keys are in
 // the instance, and no pending entry is left: on a fresh install; on a
 // stopped hand-off (a record and its entry, identity/ still in the entry)
-// resumed with --coordinates, whose entry is gone, ResumeAdoption having
-// run, by the time the cost question is read; on a record beside an entry
-// with no pending.yaml (the hand-off's last step stopped), finished the
-// same way; and on an empty instance directory beside a verified entry
-// (the hand-off stopped after its first step). A stopped hand-off whose
-// answer is refused is refused before ResumeAdoption, the keys still in the
-// entry. And H5's two interleavings: an abandon that finished while the
-// cost question waited makes the hand-off refuse, the entry gone; one that
-// stopped after its erase makes it refuse at the certificate role with no
-// keys. In both, no cluster is made.
+// resumed with --coordinates, whose entry is as it was while the question
+// waits; on a record beside an entry with no pending.yaml (the hand-off's
+// last step stopped), finished the same way; and on an empty instance
+// directory beside a verified entry (the hand-off stopped after its first
+// step). A stopped hand-off whose answer is refused is refused before
+// ResumeAdoption, the keys still in the entry. And H5's two interleavings: an abandon that finished while the
+// question waited, and one that stopped after its erase, are met by the look
+// after the answer. In both, no cluster is made.
 func TestInstallRecordsBeforeItCreates(t *testing.T) {
 	type window struct {
 		name string
@@ -206,23 +205,23 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 		e, _ := m3b14cStoppedHandOff(t, dir, prov, fed)
 		return e
 	}
+	untouched := func(t *testing.T, dir config.Dir) {
+		t.Helper()
+		if _, err := os.Lstat(filepath.Join(dir.PendingDir(), "atlas")); err != nil {
+			t.Error("the hand-off was gone on with before the question was answered")
+		}
+	}
 	yes := func() *m3b10cAnswers { return newM3b10cAnswers("y\n") }
 	windows := []window{
 		{name: "a stopped hand-off", make: func(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (*installCommand, *m3b10cAnswers) {
 			stopped(t, dir, prov, fed)
 			return &installCommand{name: "atlas", coordinates: testProjectNumber}, yes()
-		}, atQuestion: func(t *testing.T, dir config.Dir) { pendingGone(t, dir, "atlas") }},
+		}, atQuestion: untouched},
 		{name: "a record beside an entry with no pending.yaml", make: func(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (*installCommand, *m3b10cAnswers) {
 			stopped(t, dir, prov, fed)
-			entry := filepath.Join(dir.PendingDir(), "atlas")
-			if err := os.Rename(filepath.Join(entry, "identity"), filepath.Join(dir.InstancePath("atlas"), "identity")); err != nil {
-				stepFailed(t, "os.Rename", err)
-			}
-			if err := os.Remove(filepath.Join(entry, "pending.yaml")); err != nil {
-				stepFailed(t, "os.Remove", err)
-			}
+			m3b14cBareEntry(t, dir)
 			return &installCommand{name: "atlas", coordinates: testProjectNumber}, yes()
-		}, atQuestion: func(t *testing.T, dir config.Dir) { pendingGone(t, dir, "atlas") }},
+		}, atQuestion: untouched},
 		{name: "an empty instance directory beside a verified entry", make: func(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (*installCommand, *m3b10cAnswers) {
 			pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
 			if err := dir.CreateInstance("atlas"); err != nil {
@@ -242,8 +241,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 			if err := runAbandon(context.Background(), env, "atlas", consentYes, ""); err != nil {
 				t.Errorf("the abandon: %s", m3b9dSaid(err))
 			}
-		}, refused: `instance "atlas"'s hand-off to its record stopped (instance "atlas": no pending install or device add by that name on this machine); ` +
-			"nothing was created: 'farcast install --name atlas --plan' says what is left to do and how to finish it"},
+		}, refused: `instance "atlas" has no pending install on this machine; 'farcast install --name atlas' begins one`},
 		{name: "an abandon that stopped after its erase", make: func(t *testing.T, dir config.Dir, prov string, fed *kubetest.Federation) (*installCommand, *m3b10cAnswers) {
 			pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
 			return &installCommand{name: "atlas", coordinates: testProjectNumber}, yes()
@@ -251,8 +249,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 			if err := os.RemoveAll(filepath.Join(dir.PendingDir(), "atlas", "identity")); err != nil {
 				stepFailed(t, "os.RemoveAll", err)
 			}
-		}, refused: `instance "atlas"'s hand-off to its record stopped (adopt instance "atlas"'s pending entry: its writer role is on the certificate route, ` +
-			"and the entry holds no identity/ with its keys); nothing was created: 'farcast install --name atlas --plan' says what is left to do and how to finish it"},
+		}, refused: `instance "atlas"'s pending keys could not be opened on this machine (this machine holds no reader keys for it); nothing was sent`},
 	}
 	check := func(t *testing.T, f *verifyAtCreate, e func() m3b14cEntry) {
 		t.Helper()
@@ -271,18 +268,17 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 		}
 	}
 	t.Run("a fresh install", func(t *testing.T) {
-		setInteractive(t, true)
-		endSettle(t)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		f := &verifyAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "atlas"}
-		prov := registerProvider(t, f)
-		run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50})
+		var f *verifyAtCreate
+		rig := terminalRig(t, func(r *planRig) string {
+			f = &verifyAtCreate{fakeProvider: r.fp, dir: r.dir, name: "atlas"}
+			return registerProvider(t, f)
+		})
+		dir, fed := rig.dir, rig.fed
+		run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "us-central1", costLimit: 50}))
 		run.waitStderr(t, msgLinePrompt+": ")
 		p := m3b14cPasteFromStore(t, fed, dir, "atlas")
 		run.answer(t, m3b14cLine(t, p, testProjectNumber))
-		run.waitStderr(t, "Proceed with installation? [y/N]: ")
+		run.waitStderr(t, msgAskPrompt+": ")
 		run.answer(t, "y")
 		if err := run.end(t); err != nil {
 			t.Fatalf("install: %s", m3b9dSaid(err))
@@ -291,13 +287,13 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 	})
 	for _, w := range windows {
 		t.Run(w.name, func(t *testing.T) {
-			setInteractive(t, true)
-			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-			fed := kubetest.NewFederation(t)
-			useCertificateSeams(t, fed)
-			f := &verifyAtCreate{fakeProvider: &fakeProvider{}, dir: dir, name: "atlas"}
-			prov := registerProvider(t, f)
-			cmd, answers := w.make(t, dir, prov, fed)
+			var f *verifyAtCreate
+			rig := terminalRig(t, func(r *planRig) string {
+				f = &verifyAtCreate{fakeProvider: r.fp, dir: r.dir, name: "atlas"}
+				return registerProvider(t, f)
+			})
+			dir := rig.dir
+			cmd, answers := w.make(t, dir, rig.prov, rig.fed)
 			p, _ := dir.LoadPending("atlas")
 			env, _, errb := installEnvAt(dir, output.ModeHuman, nil)
 			env.In = answers
@@ -306,7 +302,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 					w.atQuestion(t, dir)
 				}
 			}
-			err := cmd.Run(t.Context(), env, nil)
+			err := withParts(t, cmd).Run(t.Context(), env, nil)
 			if w.refused != "" {
 				if err == nil || err.Error() != w.refused {
 					t.Errorf("%s; want %q", m3b9dSaid(err), w.refused)
@@ -321,10 +317,7 @@ func TestInstallRecordsBeforeItCreates(t *testing.T) {
 			}
 			check(t, f, func() m3b14cEntry {
 				if p == nil {
-					meta, _ := dir.LoadInstanceMetadata("atlas")
-					return m3b14cEntry{p: &config.Pending{ProjectNumber: meta.Identity.ProjectNumber, Draw: config.PendingDraw{
-						Pool: meta.Identity.Pool, ReaderAccount: meta.Identity.ReaderAccount, WriterAccount: meta.Identity.WriterAccount,
-						NodeAccount: meta.Identity.NodeAccount}}}
+					return recordedEntry(t, dir)
 				}
 				return m3b14cEntry{p: p}
 			})
@@ -365,12 +358,9 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 		{name: "an unfinished create's no", answer: "n\n", handOff: true, finish: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			rig := terminalRig(t, nil)
 			setInteractive(t, !row.yes)
-			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-			fed := kubetest.NewFederation(t)
-			log := useCertificateSeams(t, fed)
-			fp := &fakeProvider{}
-			prov := registerProvider(t, fp)
+			dir, fed, log, fp, prov := rig.dir, rig.fed, rig.log, rig.fp, rig.prov
 			if row.handOff {
 				m3b14cStoppedHandOff(t, dir, prov, fed)
 			} else {
@@ -383,24 +373,24 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 			}
 			answers := newM3b10cAnswers(row.answer)
 			var atAnswer []identityCall
-			// opened leaves out the look a create gone on with takes at the
-			// writer's keys before its question, which opens none.
+			// opened is the calls for the writer, but for the look a create
+			// gone on with takes at its keys, which opens none.
 			opened := func() []identityCall {
-				return slices.DeleteFunc(log.Calls(), func(c identityCall) bool { return row.finish && c.Purpose == purposeState })
+				return slices.DeleteFunc(log.Calls(), func(c identityCall) bool { return c.Role != kube.Writer || c.Purpose == purposeState })
 			}
 			answers.at = func() { atAnswer = opened() }
 			env, _, _ := installEnvAt(dir, output.ModeHuman, nil)
 			env.In = answers
-			if err := (&installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: row.yes}).Run(t.Context(), env, nil); err != nil {
+			if err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber, assumeYes: row.yes}).Run(t.Context(), env, nil); err != nil {
 				t.Fatalf("install: %s", m3b9dSaid(err))
 			}
 			if len(atAnswer) != 0 {
-				t.Errorf("%d calls opened the instance's store before the answer: %+v", len(atAnswer), atAnswer)
+				t.Errorf("%d calls opened the writer's keys before the answer: %+v", len(atAnswer), atAnswer)
 			}
 			calls := opened()
 			if !row.opensAny {
 				if len(calls) != 0 || fp.created != nil {
-					t.Errorf("a no opened the store %d times and created %t", len(calls), fp.created != nil)
+					t.Errorf("a no opened the writer's keys %d times and created %t", len(calls), fp.created != nil)
 				}
 				return
 			}
@@ -409,8 +399,8 @@ func TestInstallWriterOpensOnlyAfterConsent(t *testing.T) {
 				t.Errorf("the writer was opened %d times, with %+v; want once, for a write, with consent %v", len(writes), writes, row.consent)
 			}
 			for _, c := range calls {
-				if c.Role != kube.Writer || c.Purpose != purposeWrite {
-					t.Errorf("the store was opened for %s and %s; want the writer's write alone", c.Role, c.Purpose)
+				if c.Purpose != purposeWrite {
+					t.Errorf("the writer's keys were opened for %s; want a write alone", c.Purpose)
 				}
 			}
 		})
@@ -438,12 +428,8 @@ func TestInstallNamesNoIDOutsideTheSetup(t *testing.T) {
 		return append(m3b14cValues(e), dir.Path(), "kubetest-")
 	}
 	t.Run("a fresh install", func(t *testing.T) {
-		setInteractive(t, true)
-		endSettle(t)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		prov := registerFake(t, &fakeProvider{})
+		rig := terminalRig(t, nil)
+		dir, fed, prov := rig.dir, rig.fed, rig.prov
 		pr, pw := io.Pipe()
 		done := make(chan outcome, 1)
 		var out, errb m3b13bOut
@@ -459,13 +445,14 @@ func TestInstallNamesNoIDOutsideTheSetup(t *testing.T) {
 		e := entryOf(t, p)
 		doc := out.String()
 		term.answer(t, m3b14cLine(t, p, testProjectNumber))
-		term.waitStderr(t, "Proceed with installation? [y/N]: ")
+		term.waitStderr(t, msgAskPrompt+": ")
 		term.answer(t, "y")
 		res := <-done
 		if res.code != 0 {
 			t.Fatalf("install exited %d", res.code)
 		}
-		quotesNoneOf(t, "stderr", res.stderr, secrets(dir, e))
+		// The operator is told where the storage's keys are, to copy them.
+		quotesNoneOf(t, "stderr", strings.ReplaceAll(res.stderr, dir.InstancePath("atlas"), ""), secrets(dir, e))
 		rest := strings.Replace(res.stdout, doc, "", 1)
 		quotesNoneOf(t, "stdout beside the setup", strings.ReplaceAll(rest, dir.Path(), ""), m3b14cValues(e))
 		if !strings.HasPrefix(res.stdout, doc) {

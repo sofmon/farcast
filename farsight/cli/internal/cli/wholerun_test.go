@@ -10,16 +10,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
+	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/image"
 	"github.com/sofmon/farcast/farsight/cli/internal/keyholder"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/fatline/tunnel"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 )
@@ -30,14 +34,29 @@ import (
 // it stopped and what is up, and the next plan goes on from there.
 
 // answers puts replicas of the keyholder behind the rig's tunnel, which
-// answer in phase once the cluster has them. A wait for them never sleeps.
+// start in phase once the cluster has them, with the pin it has then. A wait
+// for them never sleeps.
 func (r *wholeRig) answers(t *testing.T, phase string) *fakeWaitedReplicas {
 	t.Helper()
-	f := &fakeWaitedReplicas{state: func(context.Context, int, int) (keyholder.State, error) {
+	v := &vaultReplicas{name: "atlas", pin: func() string {
+		cm, err := r.peek.GetConfigMap(t.Context(), tcdeploy.DefaultNamespace, dsdeploy.PinConfigMapName(""))
+		if err != nil {
+			t.Errorf("a replica started before its pin was written: %v", err)
+		}
+		return cm.Data[dsdeploy.PinKey]
+	}, starts: func(_ int, vault *dskeyholder.Vault) {
+		switch phase {
+		case string(dskeyholder.PhaseUnsealed):
+			openVault(t, vault, "atlas", liveKeyring(t, r.dir, "atlas"))
+		case string(dskeyholder.PhaseOperatorHold):
+			vault.Seal(true, "the machines move")
+		}
+	}}
+	f := &fakeWaitedReplicas{vaults: v, unseal: v.unseal, state: func(ctx context.Context, n, i int) (keyholder.State, error) {
 		if !r.holds(objectPath("StatefulSet", tcdeploy.DefaultNamespace, "datasphered")) {
 			return keyholder.State{}, errNoReplica
 		}
-		return keyholder.State{Instance: "atlas", Phase: phase}, nil
+		return v.state(ctx, n, i)
 	}}
 	setFor(t, &openKeyholderDefault, f.opener)
 	setFor(t, &storageWaitClock, (&fakeSettleClock{t: r.now()}).clock)
@@ -130,20 +149,20 @@ func (r *wholeRig) partsMissingNow(t *testing.T) []string {
 func (r *wholeRig) taken(t *testing.T) {
 	t.Helper()
 	stdout, _, code := r.farcast(t, append(slices.Clone(theRest), "--plan")...)
-	if kind, message := envelopeOf(t, stdout); code != 1 || kind != kindNameTaken || message != fmt.Sprintf(msgInstallRecorded, "atlas", "atlas") {
+	if kind, message := envelopeOf(t, stdout); code != 1 || kind != kindNameTaken || message != fmt.Sprintf(msgInstallWhole, "atlas", "atlas", "atlas") {
 		t.Errorf("a plan of a whole FarCast exited %d, %s: %s", code, kind, message)
 	}
 }
 
 // One plan and one confirm of a verified setup make a whole FarCast, whose
-// result says of each part that it is up and of the storage that it is
-// sealed; nothing is left to plan.
+// result says of each part that it is up, the storage open among them;
+// nothing is left to plan.
 func TestInstallMakesTheWhole(t *testing.T) {
 	r := newRunRig(t)
 	stdout, stderr, code := r.confirm(t, nil)
 	got := wholeResult(t, stdout, stderr, code)
 	wholeFarCast(t, r)
-	want := []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", "keyholder sealed"}
+	want := []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", "keyholder up"}
 	if !slices.Equal(states(got), want) || got.Missing == nil || len(got.Missing) != 0 || !strings.HasPrefix(got.Address, "203.0.113.10:") {
 		t.Errorf("the result says %q, missing %q, at %q", states(got), got.Missing, got.Address)
 	}
@@ -179,7 +198,11 @@ func TestInstallMakesTheRest(t *testing.T) {
 			stdout, stderr, code := r.confirm(t, nil)
 			got := wholeResult(t, stdout, stderr, code)
 			wholeFarCast(t, r)
-			if len(got.Missing) != 0 || states(got)[5] != "keyholder sealed" {
+			keyholder := "keyholder up"
+			if !slices.Contains(row.missing, floorKeyholder) {
+				keyholder = "keyholder sealed" // which another run left so, and only 'storage unseal' opens
+			}
+			if len(got.Missing) != 0 || states(got)[5] != keyholder {
 				t.Errorf("the result says %q, missing %q", states(got), got.Missing)
 			}
 			if after := len(r.holdings().images); row.name == "the reader's read of the bucket" && after != pushed {
@@ -231,7 +254,7 @@ func TestInstallGoesOnAfterAStop(t *testing.T) {
 			if !strings.HasPrefix(message, `instance "atlas"'s install stopped at `+row.at+": ") {
 				t.Errorf("the stop does not say where: %s", message)
 			}
-			for _, want := range append([]string{row.up + ". ", "'farcast install --name atlas --plan'", "'farcast release atlas'"}, row.says...) {
+			for _, want := range append([]string{row.up + ". ", "'farcast install --name atlas'", "'farcast release atlas'"}, row.says...) {
 				if strings.Count(message, want) != 1 {
 					t.Errorf("the stop says %d times %q:\n%s", strings.Count(message, want), want, message)
 				}
@@ -251,23 +274,24 @@ func TestInstallGoesOnAfterAStop(t *testing.T) {
 	}
 }
 
-// Under --yes and after a terminal's yes, install makes the cluster and its
-// registry and nothing else: no request reaches the cluster's API, nobody is
-// granted anything, no bucket is made. The result names the parts that are
-// missing, and the way to them.
+// Under --yes, in a script and at a terminal, install asks nothing and makes
+// the cluster and its registry and nothing else: no request reaches the
+// cluster's API, nobody is granted anything, no bucket is made and no replica
+// is given a key. The result names the parts that are missing, and the way to
+// them.
 func TestInstallYesMakesTheClusterAlone(t *testing.T) {
-	for _, way := range []string{"--yes", "a terminal's yes"} {
+	for _, way := range []string{"in a script", "at a terminal"} {
 		t.Run(way, func(t *testing.T) {
 			r := newRunRig(t)
 			line := m3b14cLine(t, r.e.p, testProjectNumber)
 			var got installResult
-			if way == "--yes" {
+			if way == "in a script" {
 				stdout, stderr := r.clusterAlone(t)
 				got = wholeResult(t, stdout, stderr, 0)
 			} else {
 				setInteractive(t, true)
-				stdout, stderr, code := routerInstall(t, r.dir, strings.NewReader("y\n"), "install", "--name", "atlas", "--coordinates", line)
-				if code != 0 || !strings.Contains(stdout, "'farcast install --name atlas --plan'") || !strings.Contains(stdout, "the reader: missing") {
+				stdout, stderr, code := routerInstall(t, r.dir, strings.NewReader(""), "install", "--name", "atlas", "--coordinates", line, "--yes")
+				if code != 0 || strings.Contains(stderr, "[y/N") || !strings.Contains(stdout, fmt.Sprintf(msgResultRest+"\n", "atlas")) || !strings.Contains(stdout, "the reader: missing") {
 					t.Fatalf("exited %d:\n%s", code, printable(stdout+stderr))
 				}
 				meta, err := r.dir.LoadInstanceMetadata("atlas")
@@ -291,11 +315,11 @@ func TestInstallYesMakesTheClusterAlone(t *testing.T) {
 	}
 }
 
-// A run that no confirmed plan began stops at its first part, whoever calls
-// it, and so does the reader's grant.
+// A run that nobody agreed to after its plan was shown stops at its first
+// part, whoever calls it, and so does the reader's grant.
 func TestTheWholeIsNeverMadeUnderYes(t *testing.T) {
-	for _, m := range []consentMode{consentYes, consentAsk} {
-		run := &wholeRun{consent: writerConsent(m, true), p: preparedWhole{work: &installWork{name: "atlas", meta: &config.InstanceMetadata{Name: "atlas"}}, connect: &preparedConnect{}}}
+	for _, m := range []consentMode{consentYes, consentAsk, consentPlan} {
+		run := &wholeRun{mode: m, consent: writerConsent(m, m == consentYes), p: preparedWhole{work: &installWork{name: "atlas", meta: &config.InstanceMetadata{Name: "atlas"}}, connect: &preparedConnect{}}}
 		for name, begin := range map[string]func(context.Context) error{"the rest": run.rest, "an instance that is up": run.goOn} {
 			if err := begin(t.Context()); err == nil || kindOf(classified(err)) != kindInternal || err.Error() != msgWholeNoPlan {
 				t.Errorf("mode %v, %s: %v", m, name, err)
@@ -309,6 +333,39 @@ func TestTheWholeIsNeverMadeUnderYes(t *testing.T) {
 	}
 }
 
+// The one yes opens the storage too: the plan names the applications whose
+// keys this machine's keyring holds, and the run gives each replica those keys
+// as the keys of a storage that never was open.
+func TestInstallOpensTheStorage(t *testing.T) {
+	r := newWholeRig(t)
+	f := r.answers(t, "restart-sealed")
+	for _, step := range wholeSteps[:4] {
+		r.planAndConfirm(t, step.line...)
+	}
+	keys := scopedKeyring(t, r.dir, "atlas", "shop", "web", "board")
+	b, digest := r.plan(t, theRest...)
+	want := plan.UnsealFact{Type: plan.TypeUnseal, Component: partDatasphered, Replicas: 2, Applications: []string{"shop/board", "shop/web"}}
+	if got := factsOf[plan.UnsealFact](b); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("the plan's opening is %+v; want %+v", got, want)
+	}
+	if f.unsealed != 0 {
+		t.Fatal("the storage was opened before the yes")
+	}
+	stdout, stderr, code := r.farcast(t, append(slices.Clone(theRest), "--confirm", digest)...)
+	if got := wholeResult(t, stdout, stderr, code); states(got)[5] != "keyholder up" {
+		t.Errorf("the result says %q", states(got))
+	}
+	if want := []string{"0 restart-reseed", "1 restart-reseed"}; !slices.Equal(f.vaults.pushes, want) {
+		t.Errorf("pushed %q; want %q", f.vaults.pushes, want)
+	}
+	for i := range 2 {
+		if st := f.vaults.says(i); st.Sealed() || !sameKeys(st.Keys, heldKeys(keys)) {
+			t.Errorf("replica %d is %s with the keys of %d applications", i, st.Phase, len(st.Keys))
+		}
+	}
+	quotesNoneOf(t, "the run", stdout+stderr, []string{"shop", "board"})
+}
+
 // What is made and does not answer yet is no failure: the run ends well, says
 // once that the replicas are late, and its result has the part's state.
 func TestInstallSaysWhatIsNotReadyYet(t *testing.T) {
@@ -320,9 +377,10 @@ func TestInstallSaysWhatIsNotReadyYet(t *testing.T) {
 		want  []string
 		next  string // the one next step a person is given
 	}{
-		{"the replicas are late", "", false, []string{"technocore up", "keyholder starting"}, fmt.Sprintf(msgResultLater, "atlas")},
+		{"the replicas are late", "", false, []string{"technocore up", "keyholder starting"},
+			"  next:        'farcast storage unseal atlas' opens what is still locked, once DataSphere answers; 'farcast storage state atlas' says whether it does"},
 		{"somebody unsealed them", "unsealed", false, []string{"technocore up", "keyholder up"}, fmt.Sprintf(msgResultRun, "atlas")},
-		{"TechnoCore is late", "restart-sealed", true, []string{"technocore starting", "keyholder sealed"}, fmt.Sprintf(msgResultUnseal, "atlas")},
+		{"TechnoCore is late", "restart-sealed", true, []string{"technocore starting", "keyholder up"}, fmt.Sprintf(msgResultRun, "atlas")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			late := row.phase == ""

@@ -196,7 +196,8 @@ enum InstallTerm: Int, CaseIterable, Identifiable {
         case .billing: ["The cluster bills from the moment it is made. Removing FarCast deletes it, and takes one more paste in Google."]
         case .limit: [CostWords.notCounted(floor), "At the limit, your applications stop. FarCast's own parts never do."]
         case .keys: [
-            "They are made on this \(InstallWords.device). Your FarCast gets working keys from them, and holds those in memory only.",
+            "The master keys stay on this \(InstallWords.device).",
+            "To open the storage, working keys made from them go to DataSphere's key holder in the cluster. It keeps them in memory only, on Google's machines. A new FarCast has no application yet, so none goes now.",
             "Keep a copy: at the end FarCast offers to save one. Without them, what you stored cannot be read again, by anyone.",
             "When Google restarts its machines, storage can lock. Your applications then wait until you unlock it from this \(InstallWords.device).",
         ]

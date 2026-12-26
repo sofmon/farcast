@@ -194,10 +194,11 @@ public struct ResultDocument: Sendable, Equatable {
     public struct Part: Sendable, Equatable {
         public enum State: Sendable, Equatable {
             case up
-            /// It was put there, and was not seen ready before the run ended.
+            /// It was put there, and was not seen ready before the run ended;
+            /// or storage is open on a part of its key holder alone.
             case starting
-            /// Storage's key holder answers and holds no key: nothing can be
-            /// stored until the operator unseals it.
+            /// Storage's key holder answers and none of it is open: nothing
+            /// can be stored until the operator unseals it.
             case sealed
             /// Not there, or its last deploy failed.
             case missing
@@ -343,6 +344,11 @@ public enum PlanFact: Sendable, Equatable {
     case write(kind: String, namespace: String, name: String)
     /// What the instance's reader may do.
     case readerMayRead([String])
+    /// The storage is opened: the working keys of `applications`, as
+    /// "<namespace>/<application>", go from this Mac into the memory of
+    /// `component`'s copies in the cluster. None where there is no
+    /// application yet.
+    case unseal(component: String, replicas: Int, applications: [String])
     case teardown(Teardown)
     /// What it erases from this Mac.
     case erases([String])

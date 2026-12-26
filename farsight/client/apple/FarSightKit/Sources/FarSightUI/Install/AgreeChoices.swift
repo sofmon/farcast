@@ -85,7 +85,7 @@ struct AgreeChoices: View {
             }
         }
         .opacity(isComing ? 0.72 : 1)
-        .accessibilityValue(isUp ? "Up" : isNow ? "Coming up" : isComing ? journey.state == .working ? "To come" : "Not up" : "")
+        .accessibilityValue(isUp ? "Up" : isNow ? "Coming up" : isComing ? journey.state == .working ? "To come" : "Not up" : journey.isLocked && part == .datasphere ? "Locked" : "")
     }
 
     @ViewBuilder private func mark(_ isUp: Bool) -> some View {

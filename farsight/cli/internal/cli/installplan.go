@@ -55,14 +55,14 @@ const (
 	msgPlanNoKey = "instance %q's pending install holds no plan key, so no plan can bind the line it was verified with: " +
 		"'farcast install --name %s --abandon' removes it, to begin again"
 	msgPlanNoKeyHandOff = "instance %q's pending install holds no plan key, so no plan can bind the line it was verified with: " +
-		"'farcast install --name %s --coordinates <line>' finishes its hand-off without one"
+		"'farcast install --name %s --coordinates <line> --yes' makes its cluster and image registry alone, without one"
 
 	// msgPlanReaderRefused is a reader Google gave no token: kube's words,
 	// which name a step and a status.
 	msgPlanReaderRefused = "instance %q's reader was refused before it could look for its cluster: %w"
 	msgPlanReadForbidden = "Google did not let instance %q's reader look for its cluster, which the setup grants it: " +
-		"a grant can take minutes to take effect, so plan it again, and if it is refused still, paste the setup's block again"
-	msgPlanReadUnauthorized = "Google gave instance %q's reader a token and did not accept it when the reader looked for its cluster: plan it again"
+		"a grant can take minutes to take effect, so try again in a few minutes, and if it is refused still, paste the setup's block again"
+	msgPlanReadUnauthorized = "Google gave instance %q's reader a token and did not accept it when the reader looked for its cluster: try again"
 	// msgPlanReadRefused is Google's refusal of what was asked for, which a
 	// create would ask for too: the region, a code and the way out.
 	msgPlanReadRefused = "Google refused to look for instance %q's cluster in region %s (%s), so it would not make one there either: " +
@@ -74,20 +74,19 @@ const (
 	// Of an instance that has, msgPlanClusterAsked is said (installfinish.go).
 	msgPlanClusterUnusable = "a cluster named %q, the name this install needs, is in region %s already and cannot be used: %s. " +
 		"This install did not make it and will not touch it. Look at it in the provider's console: " +
-		"if nobody needs it, delete it there and plan this install again; otherwise %s, under another name"
+		"if nobody needs it, delete it there and try this install again; otherwise %s, under another name"
 	msgPlanClusterLater = "a cluster named %q, the name this install needs, is in region %s already, and %s: " +
-		"plan this install again later, and look at the cluster in the provider's console if that does not change"
+		"try this install again later, and look at the cluster in the provider's console if that does not change"
 
 	// The ways out of an install, as msgPlanReadRefused and
 	// msgPlanClusterUnusable end: a pending install is abandoned; one that
-	// stopped in its hand-off is taken by neither --abandon nor release
-	// before a terminal has finished that. Beside a cluster that is in the
-	// way such an install is kept (handOffKept): a release would delete the
-	// cluster of the record's name, which is not known to be its own.
+	// stopped in its hand-off is released, which finishes the hand-off first.
+	// Beside a cluster that is in the way such an install is kept
+	// (handOffKept): a release would delete the cluster of the record's name,
+	// which is not known to be its own.
 	installWayOut = "'farcast install --name %s --abandon' removes this install, and another can begin"
-	handOffWayOut = "'farcast install --name %s --coordinates <line>' at a terminal finishes this one's hand-off, " +
-		"a no to its question leaves it for 'farcast release %s', and another can begin"
-	handOffKept = "leave this install as it is, since releasing it would delete that cluster, and begin another"
+	handOffWayOut = "'farcast release %s' at a terminal, or with --yes, releases this install, and another can begin"
+	handOffKept   = "leave this install as it is, since releasing it would delete that cluster, and begin another"
 )
 
 // The plan's failures, which are no blocks: nothing was learned, so there is
@@ -102,9 +101,9 @@ const (
 // The plan's notices, which --confirm prints on stderr once its plan matched.
 const (
 	msgPlanNodes = "The cluster's nodes run as this instance's own node account, and the cluster is asked to send the provider its system logs only."
-	msgPlanAdopt = "A cluster named %q already runs in region %s as this install asks for one: --confirm takes it and makes none. " +
+	msgPlanAdopt = "A cluster named %q already runs in region %s as this install asks for one: this install takes it and makes none. " +
 		"This farcast cannot tell what else wrote to it."
-	msgPlanStarting = "A cluster named %q is in region %s already and is still being created or changed: --confirm waits for it, " +
+	msgPlanStarting = "A cluster named %q is in region %s already and is still being created or changed: this install waits for it, " +
 		"and takes it only if it then runs as this install asks for one."
 	msgPlanBilling = "Billing starts when the cluster is created and runs until 'farcast release %s' deletes it."
 )
@@ -173,10 +172,7 @@ func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, d
 	if err != nil {
 		return err
 	}
-	parts := c.wholeCommands()
-	parts.prepare(env)
-	// Its steps are the install's, so the install's log tells them.
-	parts.storage.deployer.events = env.Events
+	parts := c.preparedParts(env)
 	checked := env.Events.checking(m)
 	p, b, err := w.whole(ctx, env, parts)
 	if err != nil {
@@ -188,7 +184,7 @@ func (c *installCommand) planned(ctx context.Context, env *Env, m consentMode, d
 	if err := checked(confirmPlan(b, digest)); err != nil {
 		return err
 	}
-	return w.confirmed(ctx, env, &wholeRun{env: env, c: parts, p: p, b: b, consent: writerConsent(consentConfirm, false)})
+	return w.confirmed(ctx, env, &wholeRun{env: env, c: parts, p: p, b: b, mode: m, consent: writerConsent(m, false)})
 }
 
 // planOf is the install st says name is. A name with nothing to go on with is
@@ -426,7 +422,7 @@ func (w *installWork) wayOut() string {
 		return fmt.Sprintf(finishWayOut, w.name)
 	}
 	if w.recorded {
-		return fmt.Sprintf(handOffWayOut, w.name, w.name)
+		return fmt.Sprintf(handOffWayOut, w.name)
 	}
 	return fmt.Sprintf(installWayOut, w.name)
 }
@@ -499,25 +495,33 @@ func (w *installWork) clusterUnread(ctx context.Context, err error) error {
 	return failed(kindInternal, fmt.Sprintf("its answer could not be used (%s)", code))
 }
 
-// confirmed does w, whose plan run was made from is the one confirmed: the
-// notices and the floor's warning, which --plan has as facts; this machine's
+// confirmed does w, whose plan run was made from is the one agreed to, by
+// --confirm or at a terminal: under --confirm the notices and the floor's
+// warning, which --plan has as facts and a question said; this machine's
 // files once more, as another farcast may have changed them since; then the
-// resume's own steps after its yes, with --confirm as the writer's consent,
-// which bounds the wait for the cluster (provision); and run, the parts after
-// the cluster. Where the cluster is up already there is only run.
+// resume's own steps after its consent; and run, the parts after the cluster.
+// Where the cluster is up already there is only run.
 func (w *installWork) confirmed(ctx context.Context, env *Env, run *wholeRun) error {
 	dir, name := env.ConfigDir, w.name
-	printNotices(env.Err, run.b)
-	warnFloor(env.Err, w.meta.CostLimit.Amount)
+	if run.mode == consentConfirm {
+		printNotices(env.Err, run.b)
+		warnFloor(env.Err, w.meta.CostLimit.Amount)
+	}
 	if installAfterCompare != nil {
 		installAfterCompare()
 	}
 	if !w.unchanged(dir) {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgPlanInstallChanged, name))
+		if run.mode == consentAsk {
+			return askChanged(dir, name)
+		}
+		return changedAfterPlan(run.mode, fmt.Sprintf(msgPlanInstallChanged, name))
 	}
 	// A stopped run hands nothing off and asks for nothing: its create would
 	// fail at once, and leave a record of a create that did not finish.
 	if err := ctx.Err(); err != nil {
+		if run.mode == consentAsk {
+			return fmt.Errorf(msgAskStopped, name, err, name)
+		}
 		return fmt.Errorf(msgConfirmStopped, name, err)
 	}
 	consent, interactive := run.consent, isInteractive(env)
@@ -525,18 +529,18 @@ func (w *installWork) confirmed(ctx context.Context, env *Env, run *wholeRun) er
 		return run.goOn(ctx)
 	}
 	if w.asked {
-		return provisionAsked(ctx, env, interactive, w.meta, consent, true, run.afterCluster)
+		return provisionAsked(ctx, env, interactive, w.meta, consent, true, run.afterCluster())
 	}
 	if w.recorded {
 		if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
 			return handOffStopped(w.meta, err)
 		}
-		return provisionRecorded(ctx, env, interactive, name, consent, run.afterCluster)
+		return provisionRecorded(ctx, env, interactive, name, consent, run.afterCluster())
 	}
 	if _, err := verifiedStore(dir, name); err != nil {
 		return err
 	}
-	return handOff(ctx, env, interactive, w.st.p, w.ends, consent, run.afterCluster)
+	return handOff(ctx, env, interactive, w.st.p, w.ends, consent, run.afterCluster())
 }
 
 // unchanged reports whether this machine's files still say what w was planned

@@ -39,6 +39,7 @@ public enum InstallCommand: Sendable, Equatable {
         case .confirm(.install, _, _): [
             .handOff, .writerOpen, .clusterCreate, .clusterWait, .registry, .health,
             .mint, .push, .deploy, .loadBalancerWait, .warmUp, .clusterReadWait, .grant, .probeWait, .rolloutWait, .storageWait,
+            .storageUnseal,
         ]
         case .listing, .offer, .check, .setup, .show, .plan, .confirm: []
         }
@@ -78,6 +79,7 @@ public enum InstallPhase: String, Sendable, Equatable, Hashable, CaseIterable {
     case probeWait = "probe.wait"
     case rolloutWait = "rollout.wait"
     case storageWait = "storage.wait"
+    case storageUnseal = "storage.unseal"
 }
 
 /// One line of farcast's progress (§5.8). None names a project, an account,
@@ -96,6 +98,19 @@ public enum InstallWarning: Sendable, Equatable, Hashable, CaseIterable {
     case registryNotCreated
     /// The cluster was already there, and is the one asked for.
     case clusterAdopted
+    /// DataSphere did not answer in time, so nothing opened its storage.
+    case storageLate
+    /// DataSphere answered, and its storage was not opened.
+    case storageNotOpened
+
+    /// The part that is there and not open when a run that said so is done.
+    /// farcast made every part by then, and calls the run no failure.
+    var leavesLocked: InstallPart? {
+        switch self {
+        case .storageLate, .storageNotOpened: .datasphere
+        case .registryNotCreated, .clusterAdopted: nil
+        }
+    }
 }
 
 /// Runs the wizard's steps, one at a time. `progress` is called in order,

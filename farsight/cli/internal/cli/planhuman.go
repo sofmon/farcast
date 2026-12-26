@@ -194,6 +194,11 @@ func factLines(f plan.Fact, keys map[string]string, minted, instance string) []s
 		return []string{"correction: " + correctionText("", f)}
 	case plan.CostLimitFact:
 		return costLimitLines(f)
+	case plan.UnsealFact:
+		return []string{
+			fmt.Sprintf("unseal %s: %d replicas, in their memory only", terminalText(f.Component), f.Replicas),
+			"  applications whose working keys are sent: " + listText(f.Applications),
+		}
 	}
 	return fallbackLines(f)
 }

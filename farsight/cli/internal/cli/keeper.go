@@ -1631,7 +1631,7 @@ func (c *keeperRevokeCommand) Run(_ context.Context, env *Env, args []string) er
 			return usagef("refusing to revoke %q without confirmation; pass --yes", device)
 		}
 		fprintf(env.Err, "Revoking %q leaves %q with %d active keeper(s).\n", device, name, remaining)
-		answer, perr := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the device name to confirm (%s)", device))
+		answer, perr := newPrompter(env.In, env.Err).consent(fmt.Sprintf("Type the device name to confirm (%s)", device))
 		if perr != nil {
 			return perr
 		}
@@ -1872,7 +1872,7 @@ func (c *keeperUninstallCommand) Run(_ context.Context, env *Env, args []string)
 		if !interactive {
 			return usagef("refusing to uninstall %q's keeper without confirmation; pass --yes", name)
 		}
-		answer, perr := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the instance name to wipe this device's bundle and key for it (%s)", name))
+		answer, perr := newPrompter(env.In, env.Err).consent(fmt.Sprintf("Type the instance name to wipe this device's bundle and key for it (%s)", name))
 		if perr != nil {
 			return perr
 		}

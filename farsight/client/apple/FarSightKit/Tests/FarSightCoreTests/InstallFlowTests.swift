@@ -289,7 +289,9 @@ struct InstallFlowTests {
         var flow = InstallFlow.creating()
         let run = try #require(flow.running)
         let brings: [InstallPhase: Set<InstallPart>] = [
-            .health: [.cluster], .loadBalancerWait: [.address], .warmUp: [.fatline, .shrike], .rolloutWait: [.technocore], .storageWait: [.datasphere],
+            .health: [.cluster], .loadBalancerWait: [.address], .warmUp: [.fatline, .shrike], .rolloutWait: [.technocore],
+            // DataSphere answers before it is opened, and is up once it is.
+            .storageUnseal: [.datasphere],
         ]
         var up: Set<InstallPart> = []
         for phase in run.phases {
@@ -307,10 +309,22 @@ struct InstallFlowTests {
         #expect(flow.screen == .ready && flow.up == Self.everyPart)
     }
 
+    @Test("a storage that was not opened stops nothing: the install is done, and DataSphere alone is not called up", arguments: [InstallWarning.storageLate, .storageNotOpened])
+    func storageLocked(_ warning: InstallWarning) throws {
+        var flow = InstallFlow.creating()
+        let run = try #require(flow.running)
+        flow.go(through: warning == .storageLate ? .rolloutWait : .storageWait)
+        flow.progress(.began(warning == .storageLate ? .storageWait : .storageUnseal), of: run)
+        flow.progress(.warning(warning), of: run)
+        #expect(flow.reply(.done) == nil)
+        #expect(flow.screen == .ready && flow.failure == nil && !flow.clusterMayExist && flow.warnings == [warning])
+        #expect(flow.up == Self.everyPart.subtracting([.datasphere]))
+    }
+
     @Test("a part whose step farcast passed over is up once a later step begins, and another run's steps bring nothing")
     func partsPassedOver() throws {
         var flow = InstallFlow.creating()
-        flow.progress(.ended(.storageWait), of: .confirm(.install, name: "birch", digest: "another"))
+        flow.progress(.ended(.storageUnseal), of: .confirm(.install, name: "birch", digest: "another"))
         #expect(flow.up.isEmpty)
         flow.progress(.began(.rolloutWait), of: try #require(flow.running))
         #expect(flow.up == [.cluster, .address, .fatline, .shrike])
@@ -405,7 +419,7 @@ struct InstallFlowTests {
         #expect(flow.up == found.up)
         flow.go(through: .health)
         #expect(flow.up == found.up.union([.cluster]))
-        flow.go(through: .storageWait)
+        flow.go(through: .storageUnseal)
         #expect(flow.up == Self.everyPart)
         #expect(flow.reply(.done) == nil)
         #expect(flow.screen == .ready && !flow.clusterMayExist)
@@ -683,7 +697,7 @@ struct InstallFlowTests {
         #expect(stopped.warnings.isEmpty)
 
         flow.reply(.done)
-        #expect(flow.screen == .ready && flow.warnings == [.registryNotCreated])
+        #expect(flow.screen == .ready && flow.warnings == [.registryNotCreated] && flow.up == Self.everyPart)
         _ = flow.handle(.home)
         #expect(flow.warnings.isEmpty)
     }

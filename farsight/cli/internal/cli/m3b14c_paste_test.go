@@ -266,34 +266,31 @@ func (p *mintingProvider) CreateCluster(ctx context.Context, spec planck.Cluster
 // T-C1, TestInstallFromThePaste (PLAN:862-866; S1, S4c, R19): a fresh
 // install at a terminal prints its setup, whose block is setupblock's own
 // at column 0; that block, run under the fake gcloud, prints the line; the
-// line at install's prompt, then a yes at the cost question, verify the
-// enrolment against what the paste made and install the instance. Both of
-// planck's opens hand it a token source and no key; Validate's token is the
-// reader account's and CreateCluster's the writer account's; the cluster
-// is made with the node account. The record holds §3.6's identity and the
-// reader under its email, not granted; identity/ is 0700 in the instance,
+// line at install's prompt, then a yes at the question, verify the
+// enrolment against what the paste made and make the whole FarCast. Every
+// open of planck's hands it a token source and no key; its calls up to
+// CreateCluster are the reader account's and that is the writer account's;
+// the cluster is made with the node account. The record holds §3.6's identity
+// and the reader under its email, granted; identity/ is 0700 in the instance,
 // with no credentials.yaml and no pending entry left; one Enrol made the
 // keys, and msgVerified is said.
 func TestInstallFromThePaste(t *testing.T) {
-	setInteractive(t, true)
-	endSettle(t)
 	made := countEnrols(t)
-	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-	fed := kubetest.NewFederation(t)
-	useCertificateSeams(t, fed)
-	fp := &fakeProvider{}
-	var mu sync.Mutex
 	var configs []planck.Config
-	var seen []string
-	prov := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
-	planck.Register(prov, func(c planck.Config) (planck.Provider, error) {
-		mu.Lock()
-		configs = append(configs, c)
-		mu.Unlock()
-		return &mintingProvider{fakeProvider: fp, cfg: c, fed: fed, mu: &mu, seen: &seen}, nil
+	rig := terminalRig(t, func(r *planRig) string {
+		prov := fmt.Sprintf("fake-%s-%d", strings.ReplaceAll(t.Name(), "/", "-"), providerSeq.Add(1))
+		since := map[string]int{}
+		planck.Register(prov, func(c planck.Config) (planck.Provider, error) {
+			r.mu.Lock()
+			configs = append(configs, c)
+			r.mu.Unlock()
+			return &mintingProvider{fakeProvider: r.fp, cfg: c, fed: r.fed, mu: r.mu, seen: r.seen, since: &since}, nil
+		})
+		return prov
 	})
+	dir, fed, fp := rig.dir, rig.fed, rig.fp
 
-	run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50})
+	run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "us-central1", costLimit: 50}))
 	run.waitStderr(t, msgLinePrompt+": ")
 	p, block := m3b14cWantSetup(t, dir, "atlas")
 	out := run.out.String()
@@ -303,7 +300,7 @@ func TestInstallFromThePaste(t *testing.T) {
 	f, line := m3b14cPastedLine(t, block.Text, p)
 	loadPaste(t, fed, f.State().World, p.Draw.Pool, pasteLoad{})
 	run.answer(t, line)
-	run.waitStderr(t, "Proceed with installation? [y/N]: ")
+	run.waitStderr(t, msgAskPrompt+": ")
 	run.answer(t, "y")
 	if err := run.end(t); err != nil {
 		t.Fatalf("install: %s", m3b9dSaid(err))
@@ -312,16 +309,15 @@ func TestInstallFromThePaste(t *testing.T) {
 	readerEmail, _ := config.ServiceAccountEmail(p.Draw.ReaderAccount, p.Project)
 	writerEmail, _ := config.ServiceAccountEmail(p.Draw.WriterAccount, p.Project)
 	nodeEmail, _ := config.ServiceAccountEmail(p.Draw.NodeAccount, p.Project)
-	if len(configs) != 2 {
-		t.Errorf("planck was opened %d times; want the reader's and the writer's", len(configs))
-	}
 	for _, c := range configs {
 		if c.Tokens == nil || len(c.Credentials) != 0 || c.Ambient {
 			t.Error("planck was opened with something other than a token source alone")
 		}
 	}
-	if want := []string{"Validate " + readerEmail, "CreateCluster " + writerEmail}; !slices.Equal(seen, want) {
-		t.Errorf("the tokens were minted for %d accounts in the wrong order or for the wrong ones (%d calls)", len(seen), len(seen))
+	calls := rig.calls()
+	create := slices.Index(calls, "CreateCluster "+writerEmail)
+	if create < 1 || slices.ContainsFunc(calls[:create], func(c string) bool { return !strings.HasSuffix(c, " "+readerEmail) }) {
+		t.Errorf("planck was not asked as the reader up to the cluster's create, and for that as the writer (%d calls)", len(calls))
 	}
 	if fp.created == nil || fp.created.NodeServiceAccount != nodeEmail {
 		t.Error("the cluster was not created with the instance's node account")
@@ -335,8 +331,8 @@ func TestInstallFromThePaste(t *testing.T) {
 		rolesOf(id)[0] != "reader=certificate" || rolesOf(id)[1] != "writer=certificate" {
 		t.Error("the record does not hold the pending install's identity on the certificate route")
 	}
-	if meta.Reader == nil || meta.Reader.Email != readerEmail || !meta.Reader.GrantedAt.IsZero() {
-		t.Error("the reader is not recorded under its email, not granted")
+	if meta.Reader == nil || meta.Reader.Email != readerEmail || meta.Reader.GrantedAt.IsZero() || len(missingParts(meta)) != 0 {
+		t.Error("the reader is not recorded under its email and granted, or a part of the FarCast is missing")
 	}
 	assertPerm(t, filepath.Join(dir.InstancePath("atlas"), "identity"), 0o700)
 	if _, err := os.Lstat(filepath.Join(dir.InstancePath("atlas"), "credentials.yaml")); !errors.Is(err, os.ErrNotExist) {
@@ -577,12 +573,9 @@ func TestInstallRefusesAForeignLine(t *testing.T) {
 		}
 	})
 	t.Run("at the prompt", func(t *testing.T) {
-		setInteractive(t, true)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		prov := registerFake(t, &fakeProvider{})
-		run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50})
+		rig := terminalRig(t, nil)
+		dir, fed := rig.dir, rig.fed
+		run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "us-central1", costLimit: 50}))
 		run.waitStderr(t, msgLinePrompt+": ")
 		p, err := dir.LoadPending("atlas")
 		if err != nil {

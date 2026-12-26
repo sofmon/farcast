@@ -11,6 +11,7 @@ public enum InstallCourse: String, Sendable, Equatable, Hashable, CaseIterable, 
     case createUnfinished
     case createFails
     case clusterUnreachable
+    case storageLate
     case unfinishedInstalls
     /// The app has not been told yet which copy of farcast to use, and shows
     /// what it found on a made-up Mac.
@@ -30,6 +31,7 @@ public enum InstallCourse: String, Sendable, Equatable, Hashable, CaseIterable, 
         case .createUnfinished: "The cluster is not ready in time"
         case .createFails: "The cluster fails"
         case .clusterUnreachable: "The cluster is made but cannot be reached"
+        case .storageLate: "DataSphere does not answer in time"
         case .unfinishedInstalls: "Unfinished installs are on this Mac"
         case .noFarcast: "FarCast must first be shown where farcast is"
         }

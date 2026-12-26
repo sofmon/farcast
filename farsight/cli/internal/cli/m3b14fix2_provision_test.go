@@ -19,9 +19,8 @@ import (
 )
 
 // ADR 0024 M3b.14, fix round 2 (K-2): install creates no cluster for an
-// instance being released. A stopped hand-off's resume removes its entry
-// before its cost question, so a release can mark the record deleting, or
-// finish and remove it, while the question waits; after the yes the record
+// instance being released. A release can mark the record deleting, or finish
+// and remove it, while a question waits; after the yes the record
 // reloaded is refused, deleting in msgReleaseUnfinished's words (kind
 // internal), gone as loadRecord refuses it (not_found), and in any other
 // status but provisioning as H1 refuses it, each with the writer never
@@ -97,13 +96,13 @@ func m3b14fix2Gone(t *testing.T, dir config.Dir) {
 	}
 }
 
-// A stopped hand-off resumed at a terminal (§3.4): while its cost question
-// waits, a release marks the record deleting, cloud_deleted too; a release
-// finishes and removes it; another farcast's provision saves it running.
-// After the yes: msgReleaseUnfinished, kind internal, the record left at
-// deleting; loadRecord's not_found; H1's msgInstallRecorded, the record
-// left running, or, for one whose create failed there, the words that name
-// the way on; each with nothing opened or made. Untouched, the resume
+// A stopped hand-off resumed at a terminal (§3.4): while its question waits,
+// a release marks the record deleting, cloud_deleted too; a release finishes
+// and removes it; another farcast's provision saves it running. After the
+// yes: msgReleaseUnfinished, the record left at deleting; that nothing by the
+// name is pending; H1's msgInstallRecorded, the record left running, or, for
+// one whose create failed there, that the plan changed (msgAskChanged); each
+// with nothing opened for the writer and nothing made. Untouched, the resume
 // opens the writer and creates the cluster.
 func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T) {
 	for _, row := range []struct {
@@ -114,25 +113,23 @@ func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T)
 		status string
 	}{
 		{"marked deleting", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceDeleting) },
-			fmt.Sprintf(msgReleaseUnfinished, "atlas", "atlas"), kindInternal, config.InstanceDeleting},
-		{"removed", m3b14fix2Gone,
-			`no instance named "atlas" on this machine; 'farcast instances' lists them`, kindNotFound, "gone"},
+			fmt.Sprintf(msgReleaseUnfinished, "atlas", "atlas"), kindInstallState, config.InstanceDeleting},
+		{"removed", func(t *testing.T, dir config.Dir) {
+			resumeAdoption(t, dir)
+			m3b14fix2Gone(t, dir)
+		}, `instance "atlas" has no pending install on this machine; 'farcast install --name atlas' begins one`, kindNotFound, "gone"},
 		{"provisioned by another farcast", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceRunning) },
 			fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken, config.InstanceRunning},
-		{"failed in another farcast", func(t *testing.T, dir config.Dir) { m3b14fix2Mark(t, dir, config.InstanceError) },
-			fmt.Sprintf(msgInstallUnfinished, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas"), kindNameTaken, config.InstanceError},
+		{"failed in another farcast", func(t *testing.T, dir config.Dir) {
+			resumeAdoption(t, dir)
+			m3b14fix2Mark(t, dir, config.InstanceError)
+		}, fmt.Sprintf(msgAskChanged, "atlas", "atlas"), kindPlanChanged, config.InstanceError},
 		{"untouched", func(*testing.T, config.Dir) {}, "", "", config.InstanceRunning},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			setInteractive(t, true)
-			endSettle(t)
-			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-			fed := kubetest.NewFederation(t)
-			log := useCertificateSeams(t, fed)
-			fp := &fakeProvider{}
-			var opens atomic.Int64
-			prov := m3b14fix2Provider(t, fp, &opens)
-			m3b14cStoppedHandOff(t, dir, prov, fed)
+			r := terminalRig(t, nil)
+			dir, log, fp := r.dir, r.log, r.fp
+			r.e, _ = m3b14cStoppedHandOff(t, dir, r.prov, r.fed)
 			asked := false
 			answers := newM3b10cAnswers("y\n")
 			answers.at = func() {
@@ -140,17 +137,17 @@ func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T)
 				row.act(t, dir)
 			}
 			env, _, _ := installEnvAt(dir, output.ModeHuman, answers)
-			err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil)
+			err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil)
 			if !asked {
-				t.Fatal("the cost question was not asked")
+				t.Fatal("the question was not asked")
 			}
 			if row.want == "" {
 				if err != nil {
 					t.Fatalf("install: %s", m3b9dSaid(err))
 				}
-				if fp.created == nil || opens.Load() != 1 || len(m3b13bLogOps(log, "OpenForWrite")) != 1 {
-					t.Errorf("the resume created %t, opened the provider %d times and the writer %d; want one each",
-						fp.created != nil, opens.Load(), len(m3b13bLogOps(log, "OpenForWrite")))
+				if fp.created == nil || len(m3b13bLogOps(log, "OpenForWrite")) != 1 {
+					t.Errorf("the resume created %t, and opened the writer %d times; want one each",
+						fp.created != nil, len(m3b13bLogOps(log, "OpenForWrite")))
 				}
 			} else {
 				if err == nil || err.Error() != row.want {
@@ -159,12 +156,23 @@ func TestInstallHandOffResumeCreatesNothingForARecordBeingReleased(t *testing.T)
 				if k := kindOf(classified(err)); k != row.kind || exitCodeOf(err) != 1 {
 					t.Errorf("it is kind %s, exit %d; want %s, 1", k, exitCodeOf(err), row.kind)
 				}
-				m3b14fix2NothingMade(t, log, &opens, fp)
+				r.writerIdle(t, "a run after its record changed")
+				if fp.created != nil || len(fp.ensured) != 0 {
+					t.Error("a cluster or a registry was made")
+				}
 			}
 			if got := m3b14fix2Status(t, dir); got != row.status {
 				t.Errorf("the record after install is %s; want %s", got, row.status)
 			}
 		})
+	}
+}
+
+// resumeAdoption finishes atlas's stopped hand-off, as another farcast does.
+func resumeAdoption(t *testing.T, dir config.Dir) {
+	t.Helper()
+	if err := dir.ResumeAdoption("atlas"); err != nil {
+		stepFailed(t, "dir.ResumeAdoption", err)
 	}
 }
 

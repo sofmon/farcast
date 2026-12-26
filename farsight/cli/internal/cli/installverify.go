@@ -31,7 +31,7 @@ const (
 
 	msgVerifiedNow    = "✓ instance %q's setup is verified"
 	msgVerifiedBefore = "✓ instance %q's setup was verified before; nothing was sent"
-	msgVerifiedNext   = "  Nothing is created yet. Next, with the cost question: farcast install --name %s --coordinates '<the line>'"
+	msgVerifiedNext   = "  Nothing is created yet. Next: 'farcast install --name %s' at a terminal shows the whole FarCast and what it costs, and asks; without one, --plan and --confirm"
 )
 
 // verifySetup is --verify-only on p, a pending install: with --coordinates

@@ -19,15 +19,17 @@ import (
 )
 
 // The run of the whole FarCast (the wizard's W5b,
-// docs/design/install-wizard-design.md §5.14): what 'install --confirm' does
-// after the cluster, or on an instance whose cluster is up. It does the
+// docs/design/install-wizard-design.md §5.14): what 'install --confirm', or a
+// terminal's yes to the same plan (installask.go), does after the cluster, or
+// on an instance whose cluster is up. It does the
 // decisions its plan prepared (installwholeplan.go), in this order: FatLine
 // with its address, the reader, TechnoCore, DataSphere, the reader's read of
-// the bucket. Then it waits for DataSphere's replicas to answer.
+// the bucket. Then it waits for DataSphere's replicas to answer, and opens the
+// storage where the plan holds that (storageopen.go).
 //
 // It asks nothing and plans no part a second time. Each part is handed the
 // record as this machine has it then, never a copy of the plan's, and begins
-// only with the consent of a confirmed plan. A stop undoes nothing: the
+// only with the consent to a plan that was shown. A stop undoes nothing: the
 // record says what is up, and the next plan is of the rest.
 //
 // This file imports no devicekey, as installplan.go does not.
@@ -42,7 +44,8 @@ const (
 	atDataSphere   = "DataSphere"
 	atReadersRead  = "the reader's read of the bucket"
 	atStorageWait  = "the wait for DataSphere to answer"
-	msgWholeNoPlan = "a part of the whole FarCast was begun without a confirmed plan"
+	atStorageOpen  = "the opening of the storage"
+	msgWholeNoPlan = "a part of the whole FarCast was begun without a plan that somebody saw and agreed to"
 )
 
 // A stop, in the one place that words it (stopped): where it stopped and
@@ -51,9 +54,10 @@ const (
 	msgWholeStopped = "instance %q's install stopped at %s: %w. %s"
 	msgWholeLeft    = "%s. What this run had begun may bill too. %s%s, and " + msgWholeGiveUp
 	// msgWholeNothingLeft is a stop once every part is recorded: a plan would
-	// have nothing to say.
-	msgWholeNothingLeft = "Every part is made and recorded, and bills, so there is nothing left to plan; " + msgWholeGiveUp
-	msgWholeGiveUp      = "'farcast release %s' deletes what was created and prints the block that removes the instance's setup"
+	// have nothing to say, and the storage may still be to open.
+	msgWholeNothingLeft = "Every part is made and recorded, and bills, so there is nothing left to plan: " +
+		"'farcast storage unseal %s' opens the storage if it is sealed, and to give the instance up " + msgWholeGiveUp
+	msgWholeGiveUp = "'farcast release %s' deletes what was created and prints the block that removes the instance's setup"
 	// msgWholeBucketPolicy comes before the way on where the bucket's policy
 	// was refused, which a person can write in the run's place.
 	msgWholeBucketPolicy = "A project Owner can make the keyholder's grant on the bucket: 'farcast storage deploy %s --plan' prints the commands. After it, "
@@ -78,10 +82,12 @@ const msgWholeStorageLate = "Warning: DataSphere is deployed, and its replicas d
 type wholeRun struct {
 	env *Env
 	c   wholeCommands
-	// p is what the plan b prepared, and consent the writer's, which
-	// --confirm gave once b's digest was the one the operator was shown.
+	// p is what the plan b prepared, and consent the writer's, which mode
+	// gave once b's digest was the one the operator was shown: --confirm, or
+	// a terminal's yes.
 	p       preparedWhole
 	b       plan.Bound
+	mode    consentMode
 	consent roleConsent
 
 	// region and endpoint are the cluster's, as the run made it or found it
@@ -93,6 +99,9 @@ type wholeRun struct {
 	// ca is the CA certificate that FatLine's part deployed; nil where that
 	// part is none of the run's.
 	ca []byte
+	// keyholder is DataSphere's keyholder as the result says it (partUp and
+	// its like), from the wait for it on.
+	keyholder string
 }
 
 // wholePart is one part of the run: whether the plan holds it, its name in
@@ -105,9 +114,11 @@ type wholePart struct {
 
 // afterCluster is the afterCluster of a run that has just made the cluster,
 // or taken the one there: the parts after it.
-func (r *wholeRun) afterCluster(ctx context.Context, got installResult) error {
-	r.region, r.endpoint = got.Region, got.Endpoint
-	return r.rest(ctx)
+func (r *wholeRun) afterCluster() afterCluster {
+	return afterCluster{whole: true, do: func(ctx context.Context, got installResult) error {
+		r.region, r.endpoint = got.Region, got.Endpoint
+		return r.rest(ctx)
+	}}
 }
 
 // goOn is the run on an instance whose cluster is up. Before its first part
@@ -123,8 +134,8 @@ func (r *wholeRun) goOn(ctx context.Context) error {
 	return r.rest(ctx)
 }
 
-// rest does the plan's parts after the cluster, then waits for DataSphere's
-// replicas, and prints the result.
+// rest does the plan's parts after the cluster, waits for DataSphere's
+// replicas, opens the storage, and prints the result.
 func (r *wholeRun) rest(ctx context.Context) error {
 	for _, part := range []wholePart{
 		{r.p.connect != nil, partFatLine, atFatLine, r.fatline},
@@ -134,14 +145,18 @@ func (r *wholeRun) rest(ctx context.Context) error {
 		{r.p.readBucket, partReader, atReadersRead, func(ctx context.Context, meta *config.InstanceMetadata) error {
 			return r.readersGrant(ctx, meta, resourceBucket)
 		}},
-		{true, partDatasphered, atStorageWait, r.finish},
+		{true, partDatasphered, atStorageWait, r.wait},
 	} {
 		if err := r.part(ctx, part); err != nil {
 			return err
 		}
 	}
-	return nil
+	return r.part(ctx, wholePart{r.opens(), partDatasphered, atStorageOpen, r.open})
 }
+
+// opens reports, once the replicas were waited for, whether the run opens the
+// storage: its plan holds that, and every replica answered.
+func (r *wholeRun) opens() bool { return r.p.opens && r.keyholder != partStarting }
 
 // part does p where the plan holds it, on the record as it is now, and
 // words its stop.
@@ -149,8 +164,7 @@ func (r *wholeRun) part(ctx context.Context, p wholePart) error {
 	if !p.planned {
 		return nil
 	}
-	// Given() would let --yes through, which made no plan.
-	if !r.consent.Confirmed() {
+	if !answeredConsent(r.consent) {
 		return withKind(kindInternal, errors.New(msgWholeNoPlan))
 	}
 	r.env.Events.atPart(p.line)
@@ -191,15 +205,15 @@ func (r *wholeRun) record() (*config.InstanceMetadata, error) {
 	}
 	if meta.Name != was.Name || meta.Project != was.Project || meta.Cluster != was.Cluster || number(meta) != number(was) ||
 		meta.Region != r.region || meta.Endpoint != r.endpoint {
-		return nil, changedAfterPlan(consentConfirm, fmt.Sprintf(msgWholeRecordMoved, was.Name))
+		return nil, changedAfterPlan(r.mode, fmt.Sprintf(msgWholeRecordMoved, was.Name))
 	}
 	return meta, nil
 }
 
 // stopped is err, p's failure on the record meta, as a run of the whole says
 // it. The kind is the cause's own, and the cause stands without what its own
-// command would have said to run next: a stop has one way on, a plan of the
-// rest, and release to give up.
+// command would have said to run next: whichever part stopped, the way on is
+// the install itself (createWayOn), and release gives up.
 func (r *wholeRun) stopped(p wholePart, meta *config.InstanceMetadata, err error) error {
 	dir, name := r.env.ConfigDir, r.p.work.name
 	if released := releasedMeanwhile(dir, r.p.work.meta, err, msgWholeReleased); released != nil {
@@ -214,7 +228,7 @@ func (r *wholeRun) stopped(p wholePart, meta *config.InstanceMetadata, err error
 		now = r.p.work.meta // the cluster was up when it was written, at least
 	}
 	if len(missingParts(now)) == 0 {
-		return fmt.Errorf(msgWholeStopped, name, p.at, err, fmt.Sprintf(msgWholeNothingLeft, name))
+		return fmt.Errorf(msgWholeStopped, name, p.at, err, fmt.Sprintf(msgWholeNothingLeft, name, name))
 	}
 	first := ""
 	if p.line == partDatasphered && storage.BucketCreated(now) && bucketPolicyRefused(err) {
@@ -245,8 +259,16 @@ func upAndBills(meta *config.InstanceMetadata) string {
 	if len(up) == 1 {
 		return up[0] + " is up and bills"
 	}
-	last := len(up) - 1
-	return strings.Join(up[:last], ", ") + " and " + up[last] + " are up and bill"
+	return andWords(up) + " are up and bill"
+}
+
+// andWords is one or more words as a sentence lists them.
+func andWords(words []string) string {
+	last := len(words) - 1
+	if last == 0 {
+		return words[0]
+	}
+	return strings.Join(words[:last], ", ") + " and " + words[last]
 }
 
 // writer opens the instance's writer in the cluster for one part, with open,
@@ -263,7 +285,7 @@ func (r *wholeRun) writer(ctx context.Context, meta *config.InstanceMetadata, op
 // refuses any other from then on.
 func (r *wholeRun) inCluster(uid string) error {
 	if r.uid != "" && r.uid != uid {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgWholeClusterMoved, tcdeploy.DefaultNamespace, r.p.work.name))
+		return changedAfterPlan(r.mode, fmt.Sprintf(msgWholeClusterMoved, tcdeploy.DefaultNamespace, r.p.work.name))
 	}
 	r.uid = uid
 	return nil
@@ -283,7 +305,7 @@ func (r *wholeRun) whatIsThere(ctx context.Context, meta *config.InstanceMetadat
 		return withKind(kindClusterUnreachable, fmt.Errorf(msgInstallUnreachable, name, name))
 	}
 	if r.p.clusterRead {
-		if _, err := openConfirmed(ctx, env, meta, r.b, consentConfirm, r.consent, r.c.connect.newCluster); err != nil {
+		if _, err := openConfirmed(ctx, env, meta, r.b, r.mode, r.consent, r.c.connect.newCluster); err != nil {
 			return err
 		}
 		if err := r.inCluster(r.p.systemUID); err != nil {
@@ -318,7 +340,7 @@ func (r *wholeRun) fatline(ctx context.Context, meta *config.InstanceMetadata) e
 	if err != nil {
 		return err
 	}
-	mtls, err := r.c.connect.bootstrap(ctx, r.env, cl, name, meta, *r.p.connect, consentConfirm)
+	mtls, err := r.c.connect.bootstrap(ctx, r.env, cl, name, meta, *r.p.connect, r.mode)
 	if err != nil {
 		return err
 	}
@@ -377,7 +399,7 @@ func (r *wholeRun) kernel(ctx context.Context, meta *config.InstanceMetadata) er
 	if err != nil {
 		return err
 	}
-	_, _, err = r.c.kernel.apply(ctx, r.env, cl, meta.Name, meta, *r.p.kernel, consentConfirm, r.consent)
+	_, _, err = r.c.kernel.apply(ctx, r.env, cl, meta.Name, meta, *r.p.kernel, r.mode, r.consent)
 	return err
 }
 
@@ -395,7 +417,7 @@ func (r *wholeRun) storage(ctx context.Context, meta *config.InstanceMetadata) e
 		return err
 	}
 	if !bytes.Equal(id.caCertPEM, want) {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgWholeCAMoved, meta.Name))
+		return changedAfterPlan(r.mode, fmt.Sprintf(msgWholeCAMoved, meta.Name))
 	}
 	p.identity = id
 
@@ -415,7 +437,7 @@ func (r *wholeRun) storage(ctx context.Context, meta *config.InstanceMetadata) e
 			return mint(ctx, &quiet, instance, consent)
 		}
 	}
-	_, err = r.c.storage.deploy(ctx, r.env, meta, cl, ps, p, consentConfirm, true)
+	_, err = r.c.storage.deploy(ctx, r.env, meta, cl, ps, p, r.mode, true)
 	return err
 }
 
@@ -431,17 +453,16 @@ func (w planSaidIt) Write(text []byte) (int, error) {
 	return len(text), nil
 }
 
-// finish waits for DataSphere's replicas, looks at TechnoCore once more, and
-// prints the result. It is a part of every run: each leaves a keyholder, and
-// one that an earlier run left was never seen to answer. Replicas that are
-// late are a warning and no failure, since nothing is left to make.
-func (r *wholeRun) finish(ctx context.Context, meta *config.InstanceMetadata) error {
+// wait waits for DataSphere's replicas to answer. It is a part of every run:
+// each leaves a keyholder, and one that an earlier run left was never seen to
+// answer. Replicas that are late are a warning and no failure, since nothing
+// is left to make. It ends a run that opens no storage.
+func (r *wholeRun) wait(ctx context.Context, meta *config.InstanceMetadata) error {
 	answer, err := waitForStorage(ctx, r.env, meta.Name, nil)
 	if err != nil {
 		return err
 	}
-	seen := map[string]string{floorKeyholder: map[storageSeen]string{
-		storageNotSeen: partStarting, storageSealed: partSealed, storageUnsealed: partUp}[answer.seen]}
+	r.keyholder = map[storageSeen]string{storageNotSeen: partStarting, storageSealed: partSealed, storageUnsealed: partUp}[answer.seen]
 	switch {
 	case answer.seen != storageNotSeen:
 	case r.env.Events != nil:
@@ -449,10 +470,20 @@ func (r *wholeRun) finish(ctx context.Context, meta *config.InstanceMetadata) er
 	default:
 		fprintf(r.env.Err, msgWholeStorageLate, waitWords(storageWaitBound), terminalText(answer.cause.Error()))
 	}
+	if r.opens() {
+		return nil
+	}
+	return r.finish(ctx, meta)
+}
+
+// finish looks at TechnoCore once more and prints the result.
+func (r *wholeRun) finish(ctx context.Context, meta *config.InstanceMetadata) error {
+	seen := map[string]string{floorKeyholder: r.keyholder}
 	if !r.kernelUp(ctx, meta) {
 		seen[floorTechnoCore] = partStarting
 	}
-	if meta, err = r.record(); err != nil {
+	meta, err := r.record()
+	if err != nil {
 		return err
 	}
 	return r.env.Printer.Print(installResultOf(r.env.ConfigDir, meta, seen))

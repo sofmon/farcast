@@ -459,7 +459,7 @@ func TestInstallAbandonRefusals(t *testing.T) {
 		{"a record", func(t *testing.T, dir config.Dir) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingVerified, true)
 			m3b14bRecord(t, dir)
-		}, fmt.Sprintf(msgAbandonRecorded, "atlas", "atlas", "atlas"), false, "", output.ModeHuman, false, kindInstallState},
+		}, fmt.Sprintf(msgAbandonRecorded, "atlas", "atlas"), false, "", output.ModeHuman, false, kindInstallState},
 		{"a device add", func(t *testing.T, dir config.Dir) {
 			p := m3b14bPending(t, "atlas", config.RouteCertificate, config.PendingSetupShown)
 			p.Kind = config.PendingDeviceAdd

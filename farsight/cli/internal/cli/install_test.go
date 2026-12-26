@@ -442,7 +442,7 @@ func TestInstallCreateClusterFailureRecordsError(t *testing.T) {
 	f := &fakeProvider{createErr: errors.New("quota exceeded")}
 	r := resumeAtVerified(t, "boom", f, output.ModeHuman, nil)
 	want := fmt.Errorf(msgProvisioningFailed, errors.New("quota exceeded"), fmt.Sprintf(createWayOnPlan, "boom"), "boom").Error()
-	if r.err == nil || r.err.Error() != want || !strings.Contains(r.err.Error(), "'farcast install --name boom --plan'") ||
+	if r.err == nil || r.err.Error() != want || !strings.Contains(r.err.Error(), "'farcast install --name boom'") ||
 		!strings.Contains(r.err.Error(), "'farcast release boom'") {
 		t.Fatalf("err = %s, want provisioning failure with the resume's hint and release's", m3b9dSaid(r.err))
 	}
@@ -483,7 +483,7 @@ func (p *verifyAtCreate) CreateCluster(ctx context.Context, spec planck.ClusterS
 	p.identityHere = err == nil
 	_, err = os.Lstat(filepath.Join(p.dir.PendingDir(), p.name))
 	p.pendingHere = !errors.Is(err, fs.ErrNotExist)
-	return p.fakeProvider.CreateCluster(ctx, spec)
+	return p.answering(p.fakeProvider.CreateCluster(ctx, spec))
 }
 
 // TestInstallRecordsSystemOnlyLogging: the instance records, and the operator

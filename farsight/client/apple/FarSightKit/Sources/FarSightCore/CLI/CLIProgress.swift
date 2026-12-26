@@ -48,7 +48,7 @@ public enum ProgressPhase: Sendable, Equatable, Hashable, CaseIterable {
     case handOff, writerOpen, clusterCreate, clusterWait, registry, health
     case mint, push, deploy, rolloutWait, loadBalancerWait, warmUp
     case clusterReadWait, readOnlyCheck, grant, probeWait
-    case storageWait
+    case storageWait, storageUnseal
     case clusterDelete, registryDelete, bucketDelete, localErase
 }
 
@@ -57,7 +57,7 @@ public struct ProgressWarning: Sendable, Equatable {
     public enum Code: Sendable, Equatable {
         case belowFloor
         case regionNotInCatalogue, regionRestricted, regionNotShaped
-        case registryNotCreated, clusterAdopted, rolloutUnfinished, notRecorded
+        case registryNotCreated, clusterAdopted, rolloutUnfinished, storageNotOpened, notRecorded
         /// An abandon that could not remove all it was to: `left` says what.
         case filesLeft
         case anchorExpired, anchorExpiring, pendingStale
@@ -144,6 +144,7 @@ extension CLIDocuments {
         case "grant": .grant
         case "probe.wait": .probeWait
         case "storage.wait": .storageWait
+        case "storage.unseal": .storageUnseal
         case "cluster.delete": .clusterDelete
         case "registry.delete": .registryDelete
         case "bucket.delete": .bucketDelete
@@ -172,6 +173,7 @@ extension CLIDocuments {
         case "registry_not_created": .registryNotCreated
         case "cluster_adopted": .clusterAdopted
         case "rollout_unfinished": .rolloutUnfinished
+        case "storage_not_opened": .storageNotOpened
         case "not_recorded": .notRecorded
         case "files_left": .filesLeft
         case "anchor_expired": .anchorExpired

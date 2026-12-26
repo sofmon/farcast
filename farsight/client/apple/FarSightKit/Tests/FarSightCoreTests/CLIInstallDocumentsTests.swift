@@ -170,7 +170,7 @@ struct CLIInstallDocumentsTests {
             name: "atlas", region: "us-central1", status: .running,
             parts: [
                 .init(name: "cluster", state: .up), .init(name: "carrier", state: .up), .init(name: "fatline", state: .up),
-                .init(name: "reader", state: .up), .init(name: "technocore", state: .up), .init(name: "keyholder", state: .sealed),
+                .init(name: "reader", state: .up), .init(name: "technocore", state: .up), .init(name: "keyholder", state: .up),
             ],
             address: "203.0.113.10:8443", missing: []
         ))
@@ -192,7 +192,7 @@ struct CLIInstallDocumentsTests {
     /// `result.json` with other words for its parts, its address and what is
     /// missing.
     static func saying(_ words: String) throws -> Data {
-        let parts = [("cluster", "up"), ("carrier", "up"), ("fatline", "up"), ("reader", "up"), ("technocore", "up"), ("keyholder", "sealed")]
+        let parts = [("cluster", "up"), ("carrier", "up"), ("fatline", "up"), ("reader", "up"), ("technocore", "up"), ("keyholder", "up")]
             .map { #"{"name":"\#($0.0)","state":"\#($0.1)"}"# }.joined(separator: ",")
         return try edited("result", #","parts":[\#(parts)],"address":"203.0.113.10:8443","missing":[]"#, words)
     }

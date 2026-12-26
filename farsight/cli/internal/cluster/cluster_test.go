@@ -489,6 +489,40 @@ func TestRolloutStatusArgs(t *testing.T) {
 	}
 }
 
+// A StatefulSet has settled once its controller has seen its last change and
+// no replica of an older revision is left to replace.
+func TestStatefulSetSettled(t *testing.T) {
+	const path = "/apis/apps/v1/namespaces/farcast-system/statefulsets/datasphered"
+	state := func(generation, observed int, current, update string) map[string]any {
+		return object("apps/v1", "StatefulSet", "farcast-system", "datasphered", map[string]any{
+			"metadata": map[string]any{"generation": generation},
+			"status":   map[string]any{"observedGeneration": observed, "currentRevision": current, "updateRevision": update},
+		})
+	}
+	for _, row := range []struct {
+		name string
+		says map[string]any
+		want bool
+	}{
+		{"replaced", state(3, 3, "b", "b"), true},
+		{"its change not seen yet", state(3, 2, "b", "b"), false},
+		{"one replica still of the last revision", state(3, 3, "a", "b"), false},
+	} {
+		s := kubetest.New(t)
+		s.Script(path, row.says)
+		got, err := openReader(t, s, nil).StatefulSetSettled(t.Context(), "farcast-system", "datasphered")
+		if err != nil || got != row.want {
+			t.Errorf("%s: settled = %t, %v; want %t", row.name, got, err, row.want)
+		}
+		if n := len(apiRequests(s)); n != 1 {
+			t.Errorf("%s: %d requests; want one", row.name, n)
+		}
+	}
+	if got, err := openReader(t, kubetest.New(t), nil).StatefulSetSettled(t.Context(), "farcast-system", "datasphered"); got || err == nil {
+		t.Errorf("no StatefulSet: settled = %t, %v", got, err)
+	}
+}
+
 // A rollout past its progress deadline is stalled, not a timeout; one still
 // waiting at the deadline says what it was waiting for, wrapping
 // kube.ErrTimedOut; an absent Deployment is an error; and a context that ends

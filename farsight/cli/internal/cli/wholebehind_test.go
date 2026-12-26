@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/datasphere"
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/storage"
 	"github.com/sofmon/farcast/planck"
 )
@@ -43,7 +44,12 @@ func (r *planRig) behind(t *testing.T) {
 	r.disk(t)
 	var started sync.Once
 	r.fp.endpoint = func() string {
-		started.Do(func() { w.start(t) })
+		started.Do(func() {
+			if r.e.p == nil { // drawn by install itself
+				r.e = recordedEntry(t, r.dir)
+			}
+			w.start(t)
+		})
 		if _, err := os.Stat(r.dir.InstancePath("atlas")); err != nil {
 			return w.server.Endpoint() // released meanwhile
 		}
@@ -52,6 +58,45 @@ func (r *planRig) behind(t *testing.T) {
 		}
 		return w.server.Endpoint()
 	}
+}
+
+// terminalRig is a machine at a terminal, with no pending install and with
+// what the parts of a whole FarCast need behind it, whose setups settle at
+// once. provider, when it is not nil, registers what stands for the
+// provider's cluster API in the place of planRig's, around r.fp.
+func terminalRig(t *testing.T, provider func(r *planRig) string) *planRig {
+	t.Helper()
+	r := barePlanRig(t)
+	if provider != nil {
+		r.prov = provider(r)
+	}
+	r.behind(t)
+	setInteractive(t, true)
+	endSettle(t)
+	return r
+}
+
+// withParts gives c, for a test that runs it without the router, the
+// commands of a FarCast's parts as the rig's machine has them.
+func withParts(t *testing.T, c *installCommand) *installCommand {
+	t.Helper()
+	parts := installOf(t).wholeCommands()
+	c.connect, c.readerGrant, c.kernel, c.storage = parts.connect, parts.reader, parts.kernel, parts.storage
+	return c
+}
+
+// recordedEntry is the entry that atlas's record was handed off from, as far
+// as the record keeps it.
+func recordedEntry(t *testing.T, dir config.Dir) m3b14cEntry {
+	t.Helper()
+	meta, err := dir.LoadInstanceMetadata("atlas")
+	if err != nil {
+		t.Error("the record could not be loaded")
+		return m3b14cEntry{}
+	}
+	id := meta.Identity
+	return entryOf(t, &config.Pending{Project: meta.Project, ProjectNumber: id.ProjectNumber,
+		Draw: config.PendingDraw{Pool: id.Pool, ReaderAccount: id.ReaderAccount, WriterAccount: id.WriterAccount, NodeAccount: id.NodeAccount}})
 }
 
 // unplanned is what of e's values the plan of a whole FarCast may not name:

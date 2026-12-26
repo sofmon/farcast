@@ -78,7 +78,7 @@ func TestWhatFollowsTheClusterIsHandedIn(t *testing.T) {
 			env.Events = newEventLog(errb, "install", vectorClock)
 			ctx := context.WithValue(t.Context(), key{}, "the run's")
 			var results []installResult
-			err := way.to(t, r, ctx, env, func(ctx context.Context, got installResult) error {
+			err := way.to(t, r, ctx, env, afterCluster{do: func(ctx context.Context, got installResult) error {
 				if ctx.Value(key{}) != "the run's" {
 					t.Error("what follows is not handed the run's context")
 				}
@@ -91,7 +91,7 @@ func TestWhatFollowsTheClusterIsHandedIn(t *testing.T) {
 				}
 				results = append(results, got)
 				return failed
-			})
+			}})
 			if err != failed {
 				t.Errorf("the run's error is %v; want what followed's, as it is", err)
 			}
@@ -125,10 +125,10 @@ func TestWhatFollowsTheClusterIsHandedIn(t *testing.T) {
 				r := keyRig(t)
 				row.fail(r.fp)
 				env, out, _ := installEnvAt(r.dir, output.ModeJSON, nil)
-				err := way.to(t, r, t.Context(), env, func(context.Context, installResult) error {
+				err := way.to(t, r, t.Context(), env, afterCluster{do: func(context.Context, installResult) error {
 					t.Errorf("%s: what follows was called", row.name)
 					return nil
-				})
+				}})
 				if err == nil || out.Len() != 0 {
 					t.Errorf("%s: error %v, stdout %q", row.name, err, out.String())
 				}

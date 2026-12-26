@@ -5,12 +5,10 @@ import (
 	crand "crypto/rand"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
-	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/setupblock"
 )
 
@@ -380,23 +378,18 @@ func TestAskLineChecksAJoinedLineAsAnAnswer(t *testing.T) {
 
 // End to end: install at a terminal, given at its prompt the line its
 // setup's paste printed broken across two lines, as Cloud Shell's copy
-// broke it in the walk, verifies the setup and asks its cost question,
+// broke it in the walk, verifies the setup and asks its question,
 // having refused nothing; answered no, the entry is at verified.
 func TestInstallTakesALineTheTerminalBroke(t *testing.T) {
-	setInteractive(t, true)
-	endSettle(t)
-	dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-	fed := kubetest.NewFederation(t)
-	useCertificateSeams(t, fed)
-	fp := &fakeProvider{}
-	prov := registerProvider(t, fp)
-	run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50})
+	rig := terminalRig(t, nil)
+	dir, fed, fp := rig.dir, rig.fed, rig.fp
+	run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "us-central1", costLimit: 50}))
 	run.waitStderr(t, msgLinePrompt+": ")
 	p := m3b14cPasteFromStore(t, fed, dir, "atlas")
 	line := m3b14cLine(t, p, testProjectNumber)
 	run.answer(t, line[:182]+"  ")
 	run.answer(t, line[182:])
-	run.waitStderr(t, "Proceed with installation? [y/N]: ")
+	run.waitStderr(t, msgAskPrompt+": ")
 	run.answer(t, "n")
 	if err := run.end(t); err != nil {
 		t.Fatalf("install: %s", m3b9dSaid(err))

@@ -26,8 +26,8 @@ func missingParts(meta *config.InstanceMetadata) []string {
 		floorFatLine:    meta.FatLineDeployed,
 		partReader:      readerWhole(meta),
 		floorTechnoCore: meta.Kernel != nil && meta.Kernel.Applied,
-		// Not that it is unsealed: that is the operator's own act, and the
-		// record cannot say that it still is.
+		// Not that it is unsealed: a replica that restarts is sealed again,
+		// and the record cannot say that it still is open.
 		floorKeyholder: storage.BucketCreated(meta) && meta.Keyholder != nil && meta.Keyholder.Applied,
 	}
 	missing := []string{}

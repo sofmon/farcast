@@ -477,6 +477,7 @@ func wholeRules(t *testing.T, p preparedWhole, b plan.Bound) {
 		"the reader":      (p.reader != nil) == (len(factsOf[plan.ReaderFact](b)) == 1) && (p.reader != nil) == !p.clusterRead,
 		"the reader's":    (p.reader != nil || p.readRepository || p.readBucket) == (p.readerEmail != ""),
 		"the route":       len(factsOf[plan.IdentityRouteFact](b)) == 1,
+		"the opening":     p.opens == (len(factsOf[plan.UnsealFact](b)) == 1) && (keyholder || !p.opens),
 		"the bucket's":    p.readBucket == (keyholder && meta.Reader.Bucket == "" || has(partReader) && meta.Storage != nil),
 		"the clusterRead": p.clusterRead == (b.ClusterIdentity == "reader") && p.systemUID == b.Target.SystemNamespaceUID,
 	} {
@@ -502,7 +503,7 @@ func wholeRules(t *testing.T, p preparedWhole, b plan.Bound) {
 	}
 
 	// The bill's notice last, and none that sends anybody to another command
-	// but release.
+	// but release, and what opens the storage where this run does not.
 	last, ok := b.Facts[len(b.Facts)-1].(plan.NoticeFact)
 	bill := fmt.Sprintf(msgWholeBills, "atlas")
 	if has(floorCluster) {
@@ -514,7 +515,11 @@ func wholeRules(t *testing.T, p preparedWhole, b plan.Bound) {
 	if !ok || last.Text != bill {
 		t.Errorf("the last fact is %+v; want the bill's notice", b.Facts[len(b.Facts)-1])
 	}
+	opens := []string{fmt.Sprintf(msgWholeRelock, "atlas"), fmt.Sprintf(msgWholeKeysElsewhere, "atlas", "atlas")}
 	for _, n := range factsOf[plan.NoticeFact](b) {
+		if slices.Contains(opens, n.Text) {
+			continue
+		}
 		for _, cmd := range []string{"farcast reader", "farcast connect", "farcast kernel", "farcast storage"} {
 			if strings.Contains(n.Text, cmd) {
 				t.Errorf("a notice names %q: %s", cmd, n.Text)
@@ -587,7 +592,7 @@ func TestWholePlanIsTheCommandsPlans(t *testing.T) {
 	}
 	done := func(f plan.Fact) bool {
 		switch f.(type) {
-		case plan.CostFact, plan.NoticeFact, plan.IdentityRouteFact:
+		case plan.CostFact, plan.NoticeFact, plan.IdentityRouteFact, plan.UnsealFact: // the opening is no command's of the four
 			return true
 		}
 		return false
@@ -819,8 +824,17 @@ func TestWholePlanRefusals(t *testing.T) {
 			if kind != row.kind || block != row.block {
 				t.Errorf("refused %q, blocked %q (%v %v); want %q, %q", kind, block, err, b.Blocked, row.kind, row.block)
 			}
-			if kind == kindNameTaken && err.Error() != fmt.Sprintf(msgInstallRecorded, "atlas", "atlas") {
-				t.Errorf("the refusal reads %q; want the name's as it always was", err)
+			if kind == kindNameTaken {
+				want := fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")
+				if row.name == "a whole FarCast" || row.name == "a whole FarCast on another route" {
+					want = fmt.Sprintf(msgInstallWhole, "atlas", "atlas", "atlas")
+				}
+				if err.Error() != want {
+					t.Errorf("the refusal reads %q; want %q", err, want)
+				}
+			}
+			if kind == "not a release" && (strings.Contains(err.Error(), "--source") || !strings.HasSuffix(err.Error(), "; this run made nothing")) {
+				t.Errorf("the refusal names a flag that install does not take, or does not say that nothing was made: %v", err)
 			}
 			if row.name == "no cost limit" && err.Error() != fmt.Sprintf(msgKernelNoLimit, "atlas") {
 				t.Errorf("the refusal reads %q; want the kernel's", err)
@@ -914,6 +928,56 @@ func TestWholePlanOfOnePart(t *testing.T) {
 	}
 }
 
+// The plan opens the storage where it deploys the keyholder, with the keys
+// on this machine, and says whose; where they are on another machine it
+// says that instead, and where the keyholder is up already nothing.
+func TestWholePlanOpensTheStorage(t *testing.T) {
+	unseal := func(apps ...string) []plan.UnsealFact {
+		return []plan.UnsealFact{{Type: "unseal", Component: "datasphered", Replicas: 2, Applications: apps}}
+	}
+	relock := fmt.Sprintf(msgWholeRelock, "atlas")
+	for _, row := range []struct {
+		name, state string
+		edit        func(t *testing.T, dir config.Dir)
+		want        []plan.UnsealFact
+		notices     []string
+	}{
+		{"no keyring yet", "first", nil, unseal(), []string{msgWholeUnseal, msgWholeUnsealNone, relock}},
+		{"no keyring yet, and a cluster", "no_fatline", nil, unseal(), []string{msgWholeUnseal, msgWholeUnsealLate, relock}},
+		{"an application's keys", "no_keyholder", nil, unseal("shop/web"), []string{msgWholeUnseal, relock}},
+		{"two applications' keys", "no_keyholder", func(t *testing.T, dir config.Dir) {
+			scopedKeyring(t, dir, "atlas", "shop", "web", "api")
+		}, unseal("shop/api", "shop/web"), []string{msgWholeUnseal, relock}},
+		{"the keys on another machine", "no_keyholder", func(t *testing.T, dir config.Dir) {
+			if err := os.Remove(dir.InstanceKeyringPath("atlas")); err != nil {
+				t.Fatal("the keyring could not be removed")
+			}
+		}, nil, []string{fmt.Sprintf(msgWholeKeysElsewhere, "atlas", "atlas")}},
+		{"the keyholder up already", "reader_bucket", nil, nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, c := wholeAt(t, wholeStates[slices.IndexFunc(wholeStates, func(s wholeState) bool { return s.name == row.state })])
+			if row.edit != nil {
+				row.edit(t, r.dir)
+			}
+			p, b := mustWhole(t, r.dir, c)
+			wholeRules(t, p, b)
+			if got := factsOf[plan.UnsealFact](b); !reflect.DeepEqual(got, row.want) || p.opens != (row.want != nil) {
+				t.Errorf("the plan's openings are %+v (%t); want %+v", got, p.opens, row.want)
+			}
+			var said []string
+			for _, n := range factsOf[plan.NoticeFact](b) {
+				if strings.Contains(n.Text, "unseal") || slices.Contains([]string{msgWholeUnseal, msgWholeUnsealNone, msgWholeUnsealLate}, n.Text) {
+					said = append(said, n.Text)
+				}
+			}
+			if !slices.Equal(said, row.notices) {
+				t.Errorf("of the opening the plan says %q; want %q", said, row.notices)
+			}
+		})
+	}
+}
+
 // The four commands are prepared as each one's own run prepares it: every
 // image under its own component, and the keyholder's grant to be made.
 func TestWholeCommandsPrepared(t *testing.T) {
@@ -934,41 +998,47 @@ func TestWholeCommandsPrepared(t *testing.T) {
 // person reads first.
 var wholeHeads = map[string]string{
 	"first": `The cluster, which everything else runs on: USD 37.00 a month
-The load balancer, the address the instance is reached at: USD 18.25 a month
-FatLine, the private door, and its monitor Shrike: USD 11.09 a month
+The load balancer, the public address the instance is reached at: USD 18.25 a month
+FatLine, the private door at that address, which opens only to this instance's certificates, and its monitor Shrike: USD 11.09 a month, at most USD 19.82 a month
 The reader, an identity that looks and changes nothing: costs nothing
-TechnoCore, which watches the spending: USD 3.70 a month
+TechnoCore, which watches the spending: USD 3.70 a month, at most USD 9.91 a month
 DataSphere's keyholder, which the storage is opened with: USD 7.39 a month, at most USD 19.82 a month
-These parts together: USD 77.42 a month
-The whole FarCast, with no application on it: USD 77.42 a month
+Opening the storage, with keys from this machine: costs nothing
+The whole FarCast, with no application on it: USD 77.42 a month, at most USD 104.80 a month
+These are estimates from published prices, not a bill. If this billing account also runs another cluster, Google adds its fee, about USD 73 a month.
 Your cost limit: USD 100.00/monthly
 `,
 	"reader_repository": `The reader's reads of the image registry and of the bucket: costs nothing
-TechnoCore, which watches the spending: USD 3.70 a month
+TechnoCore, which watches the spending: USD 3.70 a month, at most USD 9.91 a month
 DataSphere's keyholder, which the storage is opened with: USD 7.39 a month, at most USD 19.82 a month
-These parts together: USD 11.09 a month
-The whole FarCast, with no application on it: USD 77.42 a month
+Opening the storage, with keys from this machine: costs nothing
+These parts together: USD 11.09 a month, at most USD 29.73 a month
+The whole FarCast, with no application on it: USD 77.42 a month, at most USD 104.80 a month
+These are estimates from published prices, not a bill. If this billing account also runs another cluster, Google adds its fee, about USD 73 a month.
 Your cost limit: USD 100.00/monthly
 `,
 	"no_keyholder": `The reader's read of the bucket: costs nothing
 DataSphere's keyholder, which the storage is opened with: USD 7.39 a month, at most USD 19.82 a month
-These parts together: USD 7.39 a month
-The whole FarCast, with no application on it: USD 77.42 a month
+Opening the storage, with keys from this machine: costs nothing
+These parts together: USD 7.39 a month, at most USD 19.82 a month
+The whole FarCast, with no application on it: USD 77.42 a month, at most USD 104.80 a month
+These are estimates from published prices, not a bill. If this billing account also runs another cluster, Google adds its fee, about USD 73 a month.
 Your cost limit: USD 100.00/monthly
 `,
 	"reader_bucket": `The reader's read of the bucket: costs nothing
 These parts together: USD 0.00 a month
-The whole FarCast, with no application on it: USD 77.42 a month
+The whole FarCast, with no application on it: USD 77.42 a month, at most USD 104.80 a month
+These are estimates from published prices, not a bill. If this billing account also runs another cluster, Google adds its fee, about USD 73 a month.
 Your cost limit: USD 100.00/monthly
 `,
 }
 
 // wholeHeadings are the headings of the printed plans, in order.
 var wholeHeadings = map[string][]string{
-	"first":             {"The cluster:", "FatLine and its load balancer:", "The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "The whole run:"},
-	"no_address":        {"FatLine and its load balancer:", "The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "The whole run:"},
-	"reader_repository": {"The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "The whole run:"},
-	"no_keyholder":      {"DataSphere:", "The reader's read of the bucket:", "The whole run:"},
+	"first":             {"The cluster:", "FatLine and its load balancer:", "The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "Opening the storage:", "The whole run:"},
+	"no_address":        {"FatLine and its load balancer:", "The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "Opening the storage:", "The whole run:"},
+	"reader_repository": {"The reader:", "TechnoCore:", "DataSphere:", "The reader's read of the bucket:", "Opening the storage:", "The whole run:"},
+	"no_keyholder":      {"DataSphere:", "The reader's read of the bucket:", "Opening the storage:", "The whole run:"},
 	"reader_bucket":     {"The reader's read of the bucket:", "The whole run:"},
 }
 
@@ -1004,8 +1074,8 @@ func TestWholePlanHeadSaysOtherPrices(t *testing.T) {
 		}
 		_, b := mustWhole(t, r.dir, c)
 		head := wholeHead(b)
-		if got, want := head[len(head)-2], "These amounts are "+regionCaveat("europe-west1"); got != want {
-			t.Errorf("at %d the head says %q above the limit; want %q", state.up, got, want)
+		if got, want := head[len(head)-3], "These amounts are "+regionCaveat("europe-west1"); got != want {
+			t.Errorf("at %d the head says %q under the sums; want %q", state.up, got, want)
 		}
 	}
 }
@@ -1054,7 +1124,7 @@ func TestWholePlanPrinted(t *testing.T) {
 				return
 			}
 			head, detail, ok := strings.Cut(whole, "\nEvery detail:\n")
-			if !ok || s.up < 0 && strings.Count(head, "\n") > 9 {
+			if !ok || s.up < 0 && strings.Count(head, "\n") > 10 {
 				t.Fatalf("the plan is printed with no short head:\n%s", printable(whole))
 			}
 			if want, ok := wholeHeads[s.name]; ok && head != want {

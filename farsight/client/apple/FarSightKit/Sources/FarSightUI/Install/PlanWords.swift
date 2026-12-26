@@ -69,6 +69,9 @@ enum PlanWords {
                 if written > 0 { said.append((.cluster, "FarCast writes \(Plural.count(written, "object", "objects")) there, each named below.")) }
                 written = 0
             case .readerMayRead(let items): said += reads(items).map { (.cluster, $0) }
+            case .unseal(let name, _, let applications):
+                let sent = applications.isEmpty ? "No working key is sent, since there is no application yet." : "The working keys of \(list(applications.map(Display.name))) are sent."
+                said.append((.cluster, "\(component(name))'s storage is opened from this Mac. \(sent)"))
             case .erases(let items): said += items.map { (.mac, "Erased: \(Display.message($0)).") }
             case .notice(let text): said.append((.note, Display.message(text)))
             }
@@ -188,6 +191,8 @@ enum PlanWords {
         case .mint(let name): ["mint      \(name)"]
         case .write(let kind, let namespace, let name): ["write     \(kind) \(namespace.isEmpty ? "" : namespace + "/")\(name)"]
         case .readerMayRead(let items): items.map { "may read  \($0)" }
+        case .unseal(let component, let replicas, let applications):
+            ["unseal    \(component), \(replicas) replicas, working keys of \(applications.isEmpty ? "no application" : list(applications))"]
         case .teardown(.block(_, let sha256)): ["teardown  \(sha256)"]
         case .teardown(.neverShown(let reason)), .teardown(.idsGone(let reason)): ["teardown  none: \(reason)"]
         case .erases(let items): items.map { "erases    \($0)" }

@@ -1291,7 +1291,7 @@ func TestM3b10eTexts(t *testing.T) {
 				"kube: the token source has no usable service account; nothing was sent; it must be a JSON key of the writer account " +
 				"the block's last steps name, with its RSA private key, Google's token endpoint and Google's universe"},
 		{"writerYesUsage", writerYesUsage, "the writer's consent: skip the question, as a script does"},
-		{"installYesUsage", installYesUsage, "the writer's consent: skip the cost question, as a script does; never taken with --google-made-key"},
+		{"installYesUsage", installYesUsage, "the writer's consent, as a script gives it: makes the cluster and its image registry alone, and asks nothing; never taken with --google-made-key"},
 		{"storageReadUsage", storageReadUsage,
 			"It reads the bucket as the instance's reader, once 'farcast reader grant' has\n" +
 				"verified it and granted it the bucket: reader.key on the uploaded-key route,\n" +

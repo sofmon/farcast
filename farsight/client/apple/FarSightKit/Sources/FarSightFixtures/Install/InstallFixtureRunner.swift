@@ -380,11 +380,16 @@ public actor InstallFixtureRunner: InstallRunner {
         records[name]?.listing.components[.kernel] = true
     }
 
+    /// The last part, and the opening of what it stores. One that is late is
+    /// made all the same: it stays locked, and the install is done.
     private func startStorage(_ name: String, _ say: Say) async {
-        say(.began(.storageWait))
-        await wait(.storageWait, [2, 2], say)
-        say(.ended(.storageWait))
         records[name]?.listing.components[.storage] = true
+        let isLate = meets(.storageLate, name)
+        say(.began(.storageWait))
+        await wait(.storageWait, Array(repeating: 2, count: isLate ? 5 : 2), say)
+        if isLate { return say(.warning(.storageLate)) }
+        say(.ended(.storageWait))
+        await step(.storageUnseal, 1.2, say)
     }
 
     // MARK: - The course

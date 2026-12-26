@@ -124,7 +124,7 @@ struct InstallFixturesTests {
             await walk.act(.confirm)
             #expect(walk.flow.note == .planChanged)
             #expect(walk.flow.plan?.digest != reviewed?.digest)
-        case .createUnfinished, .createFails, .clusterUnreachable:
+        case .createUnfinished, .createFails, .clusterUnreachable, .storageLate:
             break
         }
 
@@ -139,7 +139,7 @@ struct InstallFixturesTests {
         case .createUnfinished: .createUnfinished
         case .createFails: .clusterFailed
         case .clusterUnreachable: .clusterUnreachable
-        case .smooth, .slowCertificates, .neverSettles, .anotherSetup, .readerRefused, .planChanges, .unfinishedInstalls, .noFarcast: nil
+        case .smooth, .slowCertificates, .neverSettles, .anotherSetup, .readerRefused, .planChanges, .storageLate, .unfinishedInstalls, .noFarcast: nil
         }
         #expect(walk.flow.failure?.kind == stopped)
         #expect(walk.flow.clusterMayExist == (stopped != nil))
@@ -169,6 +169,13 @@ struct InstallFixturesTests {
         #expect(walk.flow.note == nil)
         #expect(!walk.flow.clusterMayExist)
         #expect(walk.yeses == (stopped != nil || course == .planChanges ? 2 : 1), "one yes is asked for, and another only after a stop or a change")
+        // The same yes opens the storage, last of all. One that is late stops
+        // nothing, and is left locked.
+        let isLate = course == .storageLate
+        #expect(walk.flow.up == Set(InstallPart.allCases).subtracting(isLate ? [.datasphere] : []))
+        #expect(walk.flow.warnings.contains(.storageLate) == isLate)
+        #expect(walk.events.suffix(2) == (isLate
+            ? [.waiting(.storageWait, attempt: 5, retryIn: 2), .warning(.storageLate)] : [.began(.storageUnseal), .ended(.storageUnseal)]))
 
         let name = try #require(walk.flow.name)
         await walk.act(.home)
@@ -279,7 +286,7 @@ struct InstallFixturesTests {
 
     @Test("a fresh install's plan does what farcast's does, in farcast's order")
     func farcastsOrder() {
-        // From cli/testdata/plan/install_whole_first.json, less the facts
+        // From cli/testdata/plan/install.json, less the facts
         // `PlanFact` has no case for. That vector, decoded, is to take this
         // list's place once the app decodes the plan of a whole FarCast.
         let farcasts = """
@@ -294,7 +301,7 @@ struct InstallFixturesTests {
             image:datasphered push_image create_bucket mint:keyholder_leaf mint:keyring ServiceAccount/datasphered set_bucket_grant
             ConfigMap/datasphered-pin Secret/datasphered-mtls NetworkPolicy/datasphered StatefulSet/datasphered PodDisruptionBudget/datasphered
             Service/datasphered Service/datasphered-status Service/datasphered-unseal
-            set_reader_bucket_grant identity_route
+            set_reader_bucket_grant unseal identity_route
             """.split { $0 == " " || $0 == "\n" }.map(String.init)
         let plan = InstallFixtures.plan(.install, for: InstallFixtures.setup())
         #expect(plan.steps == ["cost", "setup"] + farcasts)
@@ -365,6 +372,8 @@ struct InstallFixturesTests {
         #expect(!plan.steps.contains("setup") && !plan.steps.contains("region"))
         #expect(plan.reads.isEmpty == extent.mayRead)
         #expect(plan.targets(of: "create_bucket").isEmpty == up.contains(.datasphere))
+        // It opens only storage that it makes.
+        #expect(plan.steps.contains("unseal") != up.contains(.datasphere))
         // A key made again would lock out what was made with the first.
         #expect(plan.mints == (up.contains(.fatline) ? [] : ["instance_ca", "fatline_leaf", "operator_leaf"])
             + (up.contains(.datasphere) ? [] : ["keyholder_leaf", "keyring"]))
@@ -416,6 +425,30 @@ struct InstallFixturesTests {
         // They are made once: a plan that makes none does not say it does.
         let kept = InstallFixtures.plan(.install, for: setup, extent: .init(cluster: .running, hasRegistry: true, isConnected: true, hasStorage: true))
         #expect(!kept.notices.contains { $0.contains("master storage keys") })
+    }
+
+    @Test("a plan that makes the storage opens it: it says where the working keys go, that none goes now, and what a restart does; no other plan says any of it")
+    func opening() {
+        func said(_ extent: InstallFixtures.Extent) -> (opens: [PlanFact], notices: [String]) {
+            let plan = InstallFixtures.plan(.install, for: InstallFixtures.setup(), extent: extent)
+            return (
+                plan.facts.filter { if case .unseal = $0 { true } else { false } },
+                plan.notices.filter { $0.contains("working key") || $0.contains("locked again") }
+            )
+        }
+        for extent in [InstallFixtures.Extent(), .init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasKernel: true)] {
+            let (opens, notices) = said(extent)
+            #expect(opens == [.unseal(component: "datasphered", replicas: 2, applications: [])])
+            #expect(notices.count == 3)
+            for words in [
+                "go from this Mac", "into the memory of DataSphere's key holder in the cluster", "The provider runs the machines that memory is in",
+                "stay on this Mac", "has no application yet, so no working key is sent now", "restarts is locked again",
+            ] {
+                #expect(notices.contains { $0.contains(words) }, "\(words)")
+            }
+        }
+        let kept = said(.init(cluster: .running, hasRegistry: true, isConnected: true, hasStorage: true))
+        #expect(kept.opens.isEmpty && kept.notices.isEmpty)
     }
 
     // MARK: - What farcast refuses
@@ -584,13 +617,18 @@ private struct Walk {
             ran.append(command)
             let (reply, said) = await run(command)
             for event in said { flow.progress(event, of: command) }
-            // Every step a run that ended well has is marked off.
+            // Every step a run that ended well has is marked off, but those
+            // of a storage that was late.
+            let isLate = said.contains(.warning(.storageLate))
             switch reply {
-            case .verified, .done: #expect(flow.phases.allSatisfy { $0.state == .done }, "\(command) left a step open")
+            case .verified, .done:
+                #expect(flow.phases.filter { $0.state != .done }.map(\.phase) == (isLate ? [.storageWait, .storageUnseal] : []), "\(command) left a step open")
             default: break
             }
-            // Its steps brought every part up, before the wizard says so.
-            if reply == .done, case .confirm(.install, _, _) = command { #expect(flow.up == Set(InstallPart.allCases)) }
+            // Its steps brought every other part up, before the wizard says so.
+            if reply == .done, case .confirm(.install, _, _) = command {
+                #expect(flow.up == Set(InstallPart.allCases).subtracting(isLate ? [.datasphere] : []))
+            }
             next = flow.receive(reply, to: command)
         }
     }
@@ -694,6 +732,7 @@ private extension PlanDocument {
             case .mint(let what): "mint:\(what)"
             case .write(let kind, _, let name): "\(kind)/\(name)"
             case .readerMayRead: "reader"
+            case .unseal: "unseal"
             case .teardown: "teardown"
             case .erases: "erases"
             case .unreadable: "unreadable"

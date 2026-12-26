@@ -41,6 +41,7 @@ enum InstallWords {
         case .probeWait: "This Mac reads the instance"
         case .rolloutWait: "TechnoCore runs"
         case .storageWait: "DataSphere answers"
+        case .storageUnseal: "The storage is opened from this Mac"
         }
         return here(words)
     }
@@ -64,6 +65,7 @@ enum InstallWords {
         case .probeWait: "Taking a first look"
         case .rolloutWait: "Starting TechnoCore"
         case .storageWait: "Starting DataSphere"
+        case .storageUnseal: "Opening the storage"
         }
     }
 
@@ -71,6 +73,8 @@ enum InstallWords {
         switch warning {
         case .registryNotCreated: "Google did not make the image registry at first. FarCast makes it before it needs it."
         case .clusterAdopted: "The cluster was already there, set up as asked, and is now this instance's."
+        case .storageLate: "DataSphere is there, and did not answer in time."
+        case .storageNotOpened: "DataSphere answers, and its storage was not opened."
         }
     }
 

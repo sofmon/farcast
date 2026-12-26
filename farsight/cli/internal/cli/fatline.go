@@ -51,6 +51,9 @@ type clusterApplier interface {
 	// error. kernel deploy makes its two records with it.
 	CreateMissingConfigMap(ctx context.Context, manifest []byte) error
 	RolloutStatus(ctx context.Context, namespace, name string, timeout time.Duration) error
+	// StatefulSetSettled is asked of a keyholder that was deployed again, whose
+	// replicas are replaced one after another.
+	StatefulSetSettled(ctx context.Context, namespace, name string) (bool, error)
 	WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error)
 	// Namespaces is here so a command can check what it is about to render
 	// into before it builds anything (see kernel deploy).
@@ -524,6 +527,10 @@ type notReleaseError struct{ msg string }
 func (e *notReleaseError) Error() string { return e.msg }
 func (e *notReleaseError) Unwrap() error { return buildinfo.ErrNotRelease }
 
+// msgOrSource ends checkCarried's refusal of a version that is no release
+// with the flag that goes around it, which install does not take.
+const msgOrSource = ", or pass --source <dir> to build the components from a checkout"
+
 // checkCarried refuses carried components that this farcast must not push
 // (ADR 0023 decision 4): a version that is not a release, components assembled
 // against another base, or components built at another revision than the
@@ -539,7 +546,7 @@ func checkCarried(carried carriedComponents, build func() buildinfo.Info) error 
 			reason = nr.Reason
 		}
 		return &notReleaseError{fmt.Sprintf("this farcast is version %s, which is not a release (%s): its components are only pushed under a release's tag. "+
-			"Build farcast with farcast-release from a clean commit, or pass --source <dir> to build the components from a checkout", info.Version, reason)}
+			"Build farcast with farcast-release from a clean commit"+msgOrSource, info.Version, reason)}
 	}
 	if base := carried.Base(); base != image.BaseImage {
 		return &notReleaseError{fmt.Sprintf("this farcast's components were assembled against %s, but it pulls %s; it was not built by farcast-release", base, image.BaseImage)}
@@ -1344,7 +1351,7 @@ func (dec imageDecision) said() []string {
 
 // msgSourceBuildNotice is a source build's plan notice (A23-13): the plan
 // binds the checkout's directory and Go, not what the checkout holds.
-const msgSourceBuildNotice = "the build compiles whatever %s holds when --confirm runs; this plan binds the directory, not its content"
+const msgSourceBuildNotice = "the build compiles whatever %s holds when it runs; this plan binds the directory, not its content"
 
 // sourceNotices are a plan's notices for its source builds (A23-13): one
 // per checkout the decisions build from, in their order.
@@ -1625,6 +1632,13 @@ func (dec imageDecision) foreignTagWarning(t string) string {
 		dec.tagRef, found, dec.component.Name, dec.art.Manifest)
 }
 
+// noCheckoutError is decideBuild's refusal where no checkout was found and
+// none was named. Its text names --source, so install, which does not take
+// that flag, says it in words of its own.
+type noCheckoutError struct{ error }
+
+func (e noCheckoutError) Unwrap() error { return e.error }
+
 // decideBuild is rules 3 and 6: the checkout to compile the component from,
 // and the Go this machine compiles it with.
 func (d *fatlineDeployer) decideBuild(ctx context.Context, dec imageDecision, origin string) (imageDecision, error) {
@@ -1641,8 +1655,8 @@ func (d *fatlineDeployer) decideBuild(ctx context.Context, dec imageDecision, or
 		if dec.unregistered {
 			where = "is in no registry yet (the instance's registry is created after the yes),"
 		}
-		return dec, fmt.Errorf("%s's image %s and there is no farcast checkout to build it from "+
-			"(run the command from a farcast checkout, or pass --source <dir>; a release farcast needs no checkout: it carries its components): %w", c.Name, where, err)
+		return dec, noCheckoutError{fmt.Errorf("%s's image %s and there is no farcast checkout to build it from "+
+			"(run the command from a farcast checkout, or pass --source <dir>; a release farcast needs no checkout: it carries its components): %w", c.Name, where, err)}
 	}
 	dec.action = plan.ImageBuildDevelopment
 	if origin == config.OriginOperator {

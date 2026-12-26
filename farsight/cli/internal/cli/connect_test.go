@@ -48,6 +48,8 @@ type fakeCluster struct {
 	ipErr      error
 	applyErr   error
 	rolloutErr error
+	// settled answers whether the keyholder's StatefulSet has settled.
+	settled func() (bool, error)
 	// onApply runs once each apply has landed.
 	onApply func()
 
@@ -250,6 +252,13 @@ const appliedAccountUID = "00000000-0000-4000-8000-0000000000ff"
 func (f *fakeCluster) RolloutStatus(_ context.Context, _, _ string, _ time.Duration) error {
 	f.rollouts++
 	return f.rolloutErr
+}
+
+func (f *fakeCluster) StatefulSetSettled(_ context.Context, namespace, name string) (bool, error) {
+	if f.settled == nil || namespace+"/"+name != "farcast-system/datasphered" {
+		return false, errors.New("test: no such StatefulSet is behind this cluster")
+	}
+	return f.settled()
 }
 
 func (f *fakeCluster) Namespaces(context.Context) ([]string, error) {

@@ -236,6 +236,11 @@ func renderRows() []renderRow {
 
 		factRow("restart", plan.RestartFact{Type: plan.TypeRestart, Component: "f-rcomp", Because: "f-because"},
 			map[string][]string{"type": {"restart f-rcomp"}, "component": {"restart f-rcomp: "}, "because": {": f-because\n"}}),
+		factRow("unseal", plan.UnsealFact{Type: plan.TypeUnseal, Component: "f-ucomp", Replicas: 7, Applications: []string{"f-uapp1", "f-uapp2"}},
+			map[string][]string{"type": {"unseal f-ucomp"}, "component": {"unseal f-ucomp: "}, "replicas": {": 7 replicas, "},
+				"applications[]": {"are sent: f-uapp1, f-uapp2\n"}}),
+		factRow("unseal, with no application", plan.UnsealFact{Type: plan.TypeUnseal, Component: "f-ucomp", Replicas: 2},
+			map[string][]string{"applications[]": {"are sent: none\n"}}),
 		factRow("cloud", plan.CloudFact{Type: plan.TypeCloud, Service: "f-service", Action: "f-caction", Target: "f-ctarget"},
 			map[string][]string{"type": {"cloud f-service"}, "service": {"cloud f-service: "}, "action": {": f-caction f-ctarget"}, "target": {" f-ctarget\n"}}),
 
@@ -768,8 +773,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 30 {
-		t.Errorf("the plan package has %d fact types, %v; the install wizard's W7 and ADR 0026 P2 have 30", len(names), names)
+	if len(names) != 31 {
+		t.Errorf("the plan package has %d fact types, %v; want 31", len(names), names)
 	}
 	for _, n := range names {
 		typ, ok := planTypes[n]

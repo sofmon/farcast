@@ -79,6 +79,11 @@ Usage: farcast release <instance> [--delete-data] [--plan | --confirm <digest>]
 Destroy a FarCast instance: tear down its cloud cluster through Planck and
 remove its local state. Destructive and irreversible.
 
+An install that stopped before it was done is given up here too, once it has
+a record. Where it stopped while it handed off to that record, release first
+finishes the hand-off, on this machine alone, after the retyped name or --yes;
+--plan and --confirm refuse such an instance.
+
 Provider, project and region come from the recorded instance — release
 takes no cloud flags, only the instance name. It destroys as the instance's
 writer, opened only after the retyped name or --yes: on an instance installed
@@ -186,7 +191,8 @@ func (c *releaseCommand) ensureDefaults() {
 
 // Run's order (ADR 0024 M3b.10, M3b.11, M3b.13), each step before anything
 // the next one does: the record, its identity and its name; an install's
-// hand-off that did not finish (handOffUnfinished); the writer's route,
+// hand-off that did not finish (handOffUnfinished), which destroy finishes
+// right after the consent; the writer's route,
 // from the record alone; the writer's key, by a stat; the teardown block,
 // rendered from the record (releaseTeardownOf), which reads no key and
 // sends nothing; the gate before the question (gateOnStoredData), which,
@@ -253,10 +259,11 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		return err
 	}
 	// An install whose hand-off stopped after its record was written is
-	// refused before anything is opened, read or sent (ADR 0024 M3b.13, G4):
-	// its resume is install's, 'farcast install --coordinates', which runs
-	// config's ResumeAdoption (ADR 0024 M3b.14).
-	if err := handOffUnfinished(env.ConfigDir, name, meta); err != nil {
+	// finished by this run, on this machine alone, once it is agreed to
+	// (destroy). Where it cannot be, it is refused here, before anything is
+	// opened, read or sent (ADR 0024 M3b.13, G4).
+	handOff, err := handOffUnfinished(env.ConfigDir, name, meta, mode)
+	if err != nil {
 		return err
 	}
 	if planAnswer(mode) {
@@ -280,7 +287,9 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 	// writer role's state is asked, and no key is opened. Not
 	// writerReadyHere, whose first step needs a cluster endpoint: release
 	// calls no Kubernetes API, and releases a record that names none.
-	if !finishing {
+	// The keys of a hand-off that stopped can still be in its pending entry,
+	// so the writer's source says it if they are gone.
+	if !finishing && !handOff {
 		if err := writerKeyHere(env.ConfigDir, name, meta); err != nil {
 			return err
 		}
@@ -331,7 +340,7 @@ func (c *releaseCommand) Run(ctx context.Context, env *Env, args []string) error
 		fprintln(env.Err, "Aborted.")
 		return nil
 	}
-	return c.destroy(ctx, env, mode, name, meta, releaseStep{stored: stored, plan: plan, reader: reader, teardown: teardown, finishing: finishing})
+	return c.destroy(ctx, env, mode, name, meta, releaseStep{stored: stored, plan: plan, reader: reader, teardown: teardown, finishing: finishing, handOff: handOff})
 }
 
 // destroy is Run after its consent: the retyped name, --yes, or --confirm's
@@ -364,6 +373,15 @@ func (c *releaseCommand) destroy(ctx context.Context, env *Env, mode consentMode
 			Teardown:  teardown,
 			Status:    "released",
 		})
+	}
+
+	if step.handOff {
+		if err := env.ConfigDir.ResumeAdoption(name); err != nil {
+			if config.QuotesRecord(err) {
+				err = recordError(name, err)
+			}
+			return releaseNothingDeleted(name, meta, err)
+		}
 	}
 
 	// The writer, only now: the retyped name (ConsentAnswered) or --yes
@@ -824,20 +842,19 @@ const (
 
 // The refusals of a record whose install's hand-off did not finish (ADR
 // 0024 M3b.13, G4), before anything is opened, read or sent, kind install_state:
-// a pending install beside it, and an entry that cannot be read beside a
-// record at provisioning, which only an install's hand-off leaves. Each
-// names install's resume, which finishes the hand-off (ADR 0024 M3b.14):
-// an entry that holds no pending.yaml beside a record is the hand-off's
-// last step stopped inside RemovePending, which that resume finishes
-// through config's finishRemoval.
+// a pending install beside it that this run does not finish, an entry that
+// cannot be read beside a record at provisioning, which only an install's
+// hand-off leaves, and, under --plan and --confirm, one that a plan does not
+// show and only a release with its own consent finishes.
 const (
+	msgHandOffPlanned = "instance %q's install stopped while it handed off to its record, which no plan of a release shows; release deleted nothing: " +
+		"'farcast release %s' at a terminal, or with --yes, finishes that on this machine and then releases it"
 	msgHandOffInstall = "instance %q's record has a pending install beside it, so its hand-off did not finish; release deleted nothing, " +
 		"and cluster %q, if the install created it, was not deleted: 'farcast install --name %s --coordinates <line>' resumes the install, " +
 		"and 'farcast release %s' then releases it"
 	msgHandOffUnreadable = "instance %q's record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off " +
 		"did not finish; release deleted nothing, and cluster %q, if an install created it, was not deleted: " +
-		"where the entry holds no pending.yaml, 'farcast install --name %s --coordinates <line>' finishes the hand-off, " +
-		"and 'farcast release %s' then releases it"
+		"restore the entry's pending.yaml, and 'farcast release %s' then releases it"
 )
 
 // pendingHere is name's pending entry: ok when there is one, readable when
@@ -898,23 +915,36 @@ func releaseRecordRefused(name string, mode consentMode, err error) error {
 	return withKind(kindRecordUnreadable, fmt.Errorf("load instance %q: %w", name, err))
 }
 
-// handOffUnfinished refuses a record whose install's hand-off did not
-// finish (G4): a pending install beside it, or an entry that cannot be read
-// beside a record at provisioning. A pending device add, an unreadable
-// entry beside a record in any other status, and no entry stop nothing: a
-// device add's record is one whose cluster already runs and bills, and
-// release's rule is that such state never keeps a billing cluster up.
-func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadata) error {
+// handOffUnfinished reports whether the hand-off of the install that recorded
+// name did not finish and a release in mode finishes it, by config's
+// ResumeAdoption: beside a record at provisioning, a pending install that was
+// verified, or an entry whose pending.yaml is gone, which is the hand-off's
+// last step stopped inside RemovePending. It is how such an install is given
+// up, since only a yes to install's question finishes it there. It refuses
+// what no release finishes (G4): any other pending install beside a record,
+// and an entry that cannot be read beside one at provisioning. A pending
+// device add, an unreadable entry beside a record in any other status, and no
+// entry stop nothing: a device add's record is one whose cluster already runs
+// and bills, and release's rule is that such state never keeps a billing
+// cluster up.
+func handOffUnfinished(dir config.Dir, name string, meta *config.InstanceMetadata, mode consentMode) (bool, error) {
 	kind, ok, readable := pendingHere(dir, name)
-	switch {
-	case !ok:
-		return nil
-	case readable && kind == config.PendingInstall:
-		return withKind(kindInstallState, fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name))
-	case !readable && meta.Status == config.InstanceProvisioning:
-		return withKind(kindInstallState, fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster, name, name))
+	if !ok {
+		return false, nil
 	}
-	return nil
+	p, err := dir.LoadPending(name)
+	switch provisioning := meta.Status == config.InstanceProvisioning; {
+	case provisioning && (pendingUnrecorded(err) || err == nil && kind == config.PendingInstall && p.State == config.PendingVerified):
+		if planAnswer(mode) {
+			return false, withKind(kindInstallState, fmt.Errorf(msgHandOffPlanned, name, name))
+		}
+		return true, nil
+	case readable && kind == config.PendingInstall:
+		return false, withKind(kindInstallState, fmt.Errorf(msgHandOffInstall, name, meta.Cluster, name, name))
+	case !readable && provisioning:
+		return false, withKind(kindInstallState, fmt.Errorf(msgHandOffUnreadable, name, meta.Cluster, name))
+	}
+	return false, nil
 }
 
 // msgReleaseUnfinished refuses a command that can create the instance's
@@ -1453,7 +1483,7 @@ func (c *releaseCommand) confirm(interactive bool, p *prompter, errw io.Writer, 
 	if teardown != nil {
 		fprintf(errw, "  teardown:    %s\n", teardown.gateLine(meta.Name))
 	}
-	typed, err := p.line(fmt.Sprintf("Retype the instance name %q to confirm destruction", meta.Name))
+	typed, err := p.consent(fmt.Sprintf("Retype the instance name %q to confirm destruction", meta.Name))
 	if err != nil {
 		return false, err
 	}

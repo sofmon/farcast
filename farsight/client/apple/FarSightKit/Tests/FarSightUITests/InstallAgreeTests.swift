@@ -51,6 +51,9 @@ import UIKit
             case .readerMayRead(let items):
                 #expect(lines.contains { $0.hasPrefix("This Mac may see") && $0.hasSuffix("It may change nothing.") })
                 for item in items { #expect(detail.contains("may read  \(item)\n")) }
+            case .unseal(let component, let replicas, _):
+                #expect(lines.contains("DataSphere's storage is opened from this Mac. No working key is sent, since there is no application yet."))
+                #expect(detail.contains("unseal    \(component), \(replicas) replicas, working keys of no application\n"))
             case .erases(let items): for item in items { #expect(lines.contains("Erased: \(item).") && detail.contains("erases    \(item)\n")) }
             case .notice(let text): #expect(lines.contains(text) && detail.contains(text))
             }
@@ -76,6 +79,7 @@ import UIKit
             .readerMayRead(["pods", "secrets", "configmap/somebody-elses"]),
             .mint("another_key"),
             .image(component: "newcomer"),
+            .unseal(component: "datasphered", replicas: 2, applications: ["shop/till", "shop/web\u{202E}"]),
             .notice("As it is\u{200F}."),
         ]
         plan.blocks = [InstallFailure(kind: .forbidden, message: "Google said no\u{202E}.")]
@@ -83,6 +87,7 @@ import UIKit
             "dns: create_zone example\\u202e",
             "This Mac may see what runs there, secrets and configmap/somebody-elses. It may change nothing.",
             "newcomer starts in it, as this FarCast carries it.",
+            "DataSphere's storage is opened from this Mac. The working keys of shop/till and shop/web\\u202e are sent.",
             "Google lets this Mac in by a way this FarCast does not know.",
             "New keys are made for another_key.",
             "FarCast does not know the region moon-east1, and could not check it.",
@@ -91,6 +96,7 @@ import UIKit
         let detail = PlanWords.detail(plan)
         for said in [
             "dns create_zone example\\u202e\n", "moon-east1, not in farcast's catalogue", "configmap/somebody-elses", "As it is\\u200f.",
+            "unseal    datasphered, 2 replicas, working keys of shop/till and shop/web\\u202e\n",
             "blocked   Google said no\\u202e.",
         ] {
             #expect(detail.contains(said), "\(said)")
@@ -509,6 +515,37 @@ import UIKit
         #expect(Set(apps.compactMap(\.system)) == Set(SystemRole.allCases) && apps.allSatisfy { $0.state == .running })
         #expect(try hosted.says("quiet-harbor") && !hosted.says("Open your FarCast"))
         #expect(await walked.farcast.asked == asked, "the end sends nothing")
+        #endif
+    }
+
+    @Test(
+        "a finished FarCast whose storage was not opened says so and what opens it, and its map shows it locked",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [InstallWarning.storageLate, .storageNotOpened]
+    )
+    func locked(_ warning: InstallWarning) async throws {
+        #if os(macOS)
+        let walked = try await Walked.asked(warning == .storageLate ? .storageLate : .smooth)
+        if warning == .storageNotOpened { await walked.farcast.hold([.ended(.storageWait), .began(.storageUnseal), .warning(warning)]) }
+        walked.journey.agree()
+        if warning == .storageNotOpened {
+            try await Walked.wait { await walked.farcast.isHeld }
+            await walked.farcast.end(.done)
+        }
+        try await walked.settle()
+        let hosted = try await InstallHosted(walked.model), journey = hosted.journey
+        #expect(try journey.state == .ready && hosted.says("quiet-harbor is ready") && hosted.says("All of it is made. Its storage is still locked."))
+        #expect(try !hosted.says("All of it is up."))
+        #expect(journey.help(.welcome).text == ["All of it is made, and bills until you remove it."])
+        #expect(try hosted.says(InstallWords.warning(warning)) && hosted.says("farcast storage unseal quiet-harbor"))
+        #expect(journey.help(.install).notice?.tone == .warning)
+        let states = try hosted.states()
+        #expect(states[.datasphere] == "Locked" && states.values.filter { $0 == "Up" }.count == InstallPart.allCases.count - 1)
+        #expect(try Set(hosted.acts()) == ["Save a copy…", "Open your FarCast"])
+
+        journey.enter()
+        let world = try #require(journey.world?.world), farcast = try #require(world.instances.first)
+        #expect(SystemGlance(instanceID: farcast.id, world: world, index: WorldIndex(world)).components.first { $0.role == .storage }?.word == "storage sealed")
+        #expect(farcast.groups.flatMap(\.apps).filter { $0.state != .running }.map(\.system) == [.storage])
         #endif
     }
 }

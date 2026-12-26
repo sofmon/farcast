@@ -130,6 +130,17 @@ func (c *Client) RolloutStatus(ctx context.Context, namespace, name string, time
 	return c.rolloutInProcess(ctx, namespace, name, timeout)
 }
 
+// StatefulSetSettled reports, from one read, whether the named StatefulSet has
+// replaced every replica that its last change replaces.
+func (c *Client) StatefulSetSettled(ctx context.Context, namespace, name string) (bool, error) {
+	s, err := c.kube.GetStatefulSet(ctx, namespace, name)
+	c.flushWarnings()
+	if err != nil {
+		return false, err
+	}
+	return s.Status.ObservedGeneration >= s.Metadata.Generation && s.Status.CurrentRevision == s.Status.UpdateRevision, nil
+}
+
 // WaitExternalIP reads the named Service every 3 s until its load-balancer
 // ingress IP is assigned or the timeout elapses.
 func (c *Client) WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error) {

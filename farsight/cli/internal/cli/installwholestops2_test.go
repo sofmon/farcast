@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"regexp"
 	"slices"
@@ -440,7 +442,11 @@ func (r *lateRig) goesOn(t *testing.T, stage lateStage) {
 		r.ofTheRest(t, b, stage)
 		second := r.goes(t, digest)
 		got := wholeResult(t, second.stdout, "", second.code)
-		if want := []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", "keyholder sealed"}; !slices.Equal(states(got), want) || len(got.Missing) != 0 {
+		keyholder := "keyholder sealed"
+		if slices.Contains(stage.missing, floorKeyholder) {
+			keyholder = "keyholder up"
+		}
+		if want := []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", keyholder}; !slices.Equal(states(got), want) || len(got.Missing) != 0 {
 			t.Errorf("the second run's result says %q, missing %q", states(got), got.Missing)
 		}
 		pins := btoi(strings.Contains(stage.holds, "pin"))
@@ -590,7 +596,7 @@ func TestLateStopsGoOn(t *testing.T) {
 			if strings.Contains(cause, "'farcast ") || strings.Contains(cause, "--plan") {
 				t.Errorf("the cause names a way on of its own: %s", cause)
 			}
-			commands := []string{"'farcast install --name atlas --plan'", "'farcast release atlas'"}
+			commands := []string{"'farcast install --name atlas'", "'farcast release atlas'"}
 			if row.first != "" {
 				commands = slices.Insert(commands, 0, row.first)
 			}
@@ -733,6 +739,8 @@ func TestLateKillsGoOn(t *testing.T) {
 		{"probe.wait reader end again", lateHolder},
 		{"storage.wait datasphered begin", lateWhole},
 		{"storage.wait datasphered end", lateWhole},
+		{"storage.unseal datasphered begin", lateWhole},
+		{"storage.unseal datasphered end", lateWhole},
 	}
 	for i, row := range rows {
 		t.Run(row.point, func(t *testing.T) {
@@ -765,7 +773,7 @@ func TestLatePodsStopNothing(t *testing.T) {
 		states   []string
 		warns    []string
 	}{
-		{"TechnoCore's Pod", false, []string{"technocore starting", "keyholder sealed"}, []string{partTechnoCore}},
+		{"TechnoCore's Pod", false, []string{"technocore starting", "keyholder up"}, []string{partTechnoCore}},
 		{"TechnoCore's Pod and DataSphere's replicas", true, []string{"technocore starting", "keyholder starting"}, []string{partTechnoCore, partDatasphered}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -799,27 +807,48 @@ func TestLatePodsStopNothing(t *testing.T) {
 	}
 }
 
-// ^C while the replicas are waited for stops a run that has nothing left to
-// make: it says so, and names no plan, which would be refused.
+// ^C while the replicas are waited for or opened stops a run that has nothing
+// left to make, and so does a certificate that a replica refuses: it says so,
+// names what opens the storage first, and no plan, which would be refused.
 func TestLateWaitCutShort(t *testing.T) {
-	r := newLateRig(t)
-	r.answers(t, "").state = func(context.Context, int, int) (keyholder.State, error) {
-		r.cancel()
-		return keyholder.State{}, errNoReplica
+	refused := &net.OpError{Op: "remote error", Err: errors.New("tls: unknown certificate authority")}
+	for _, row := range []struct {
+		name, at, phase string
+		answers         string // the replicas' phase, "" for a wait that is cut
+		cut             func(r *lateRig) error
+	}{
+		{"^C in the wait", atStorageWait, "storage.wait datasphered", "", func(r *lateRig) error { r.cancel(); return errNoReplica }},
+		{"^C in the opening", atStorageOpen, "storage.unseal datasphered", "restart-sealed", func(r *lateRig) error { r.cancel(); return context.Canceled }},
+		{"a refused certificate in the opening", atStorageOpen, "storage.unseal datasphered", "restart-sealed", func(*lateRig) error { return refused }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newLateRig(t)
+			f := r.answers(t, row.answers)
+			if row.answers == "" {
+				f.state = func(context.Context, int, int) (keyholder.State, error) { return keyholder.State{}, row.cut(r) }
+			} else {
+				f.vaults.asked = func(_ context.Context, n, _ int) error {
+					if n == 1 {
+						return nil // the wait
+					}
+					return row.cut(r)
+				}
+			}
+			_, digest := r.plan(t, theRest...)
+			did := r.goes(t, digest)
+			_, message := envelopeOf(t, did.stdout)
+			if did.code != 1 || !strings.Contains(message, " stopped at "+row.at+": ") || !strings.Contains(message, "Every part is made and recorded, and bills") {
+				t.Errorf("exited %d: %s", did.code, message)
+			}
+			if got := lateCommands.FindAllString(message, -1); !slices.Equal(got, []string{"'farcast storage unseal atlas'", "'farcast release atlas'"}) {
+				t.Errorf("the stop names %q", got)
+			}
+			if got := did.open(); !slices.Equal(got, []string{row.phase}) {
+				t.Errorf("the phases with no end are %q", got)
+			}
+			r.goesOn(t, lateWhole)
+		})
 	}
-	_, digest := r.plan(t, theRest...)
-	did := r.goes(t, digest)
-	_, message := envelopeOf(t, did.stdout)
-	if did.code != 1 || !strings.Contains(message, " stopped at "+atStorageWait+": ") || !strings.Contains(message, "Every part is made and recorded, and bills") {
-		t.Errorf("exited %d: %s", did.code, message)
-	}
-	if got := lateCommands.FindAllString(message, -1); !slices.Equal(got, []string{"'farcast release atlas'"}) {
-		t.Errorf("the stop names %q", got)
-	}
-	if got := did.open(); !slices.Equal(got, []string{"storage.wait datasphered"}) {
-		t.Errorf("the phases with no end are %q", got)
-	}
-	r.goesOn(t, lateWhole)
 }
 
 // A pin of keys this machine has not is no stop that a run can go on from:
@@ -906,11 +935,11 @@ func TestLateDigestBindsEveryPart(t *testing.T) {
 	}
 }
 
-// --yes and a terminal's yes make no more than the cluster and its registry,
-// on an instance whose create failed as on a new one, and on one whose
-// cluster is up they make nothing. The cluster's API hears of neither.
+// --yes, in a script and at a terminal, makes no more than the cluster and its
+// registry, on an instance whose create failed as on a new one, and on one
+// whose cluster is up it makes nothing. The cluster's API hears of neither.
 func TestLateYesCoversNoMore(t *testing.T) {
-	// yes is install with a yes of one kind: what it printed, and its exit.
+	// yes is install with --yes, in one way: what it printed, and its exit.
 	yes := func(t *testing.T, r *lateRig, kind string) (string, int) {
 		line := m3b14cLine(t, r.e.p, testProjectNumber)
 		switch kind {
@@ -922,10 +951,10 @@ func TestLateYesCoversNoMore(t *testing.T) {
 			return stdout + stderr, code
 		}
 		setInteractive(t, true)
-		stdout, stderr, code := routerInstall(t, r.dir, strings.NewReader("y\n"), "install", "--name", "atlas", "--coordinates", line)
+		stdout, stderr, code := routerInstall(t, r.dir, nil, "install", "--name", "atlas", "--coordinates", line, "--yes")
 		return stdout + stderr, code
 	}
-	for _, kind := range []string{"--coordinates --yes", "a terminal's yes"} {
+	for _, kind := range []string{"--coordinates --yes", "at a terminal, --coordinates --yes"} {
 		t.Run("a create that failed, "+kind, func(t *testing.T) {
 			r := newLateRig(t)
 			_, digest := r.plan(t, theRest...)
@@ -969,9 +998,9 @@ func TestLateYesCoversNoMore(t *testing.T) {
 		t.Fatalf("exited %d with %s", did.code, r.stage(t))
 	}
 	t.Run("half made, --yes", func(t *testing.T) { refuses(t, "--yes", 2, "--coordinates") })
-	for _, kind := range []string{"--coordinates --yes", "a terminal's yes"} {
+	for _, kind := range []string{"--coordinates --yes", "at a terminal, --coordinates --yes"} {
 		t.Run("half made, "+kind, func(t *testing.T) {
-			refuses(t, kind, 1, "is no whole FarCast yet: 'farcast install --name atlas --plan'")
+			refuses(t, kind, 1, "is not finished: "+fmt.Sprintf(createWayOnPlan, "atlas"))
 		})
 	}
 }

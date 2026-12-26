@@ -327,10 +327,11 @@ func m3b13cKeysPending(t *testing.T, dir config.Dir) {
 // called, under --yes and in a terminal that would consent, never asked,
 // with nothing printed and the tree as it was: a pending install whose keys
 // are still in its entry, one whose keys moved, and an entry that cannot be
-// read beside a record at provisioning. Four are not refused by G4: a
+// read beside a record at provisioning. Five are not refused by G4: a
 // pending device add beside a record at running, whose keys did not move,
 // meets the writer's stat (step 7) and its refusal; an entry that cannot be
-// read beside a record at running, a pending/ that is a symbolic link (to a
+// read, or that holds no pending.yaml, beside a record at running, which is no
+// hand-off's and is not finished, a pending/ that is a symbolic link (to a
 // pending install's) beside a record at provisioning, and no entry, each
 // release under --yes, printing the block, and leave the pending state as
 // it was.
@@ -338,12 +339,9 @@ func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
 	const handOffInstall = `instance "atlas"'s record has a pending install beside it, so its hand-off did not finish; release deleted nothing, ` +
 		`and cluster "farcast-atlas", if the install created it, was not deleted: 'farcast install --name atlas --coordinates <line>' resumes the install, ` +
 		`and 'farcast release atlas' then releases it`
-	// T-D2 (ADR 0024 M3b.14): the unreadable entry's refusal names the
-	// resume that finishes a hand-off whose entry holds no pending.yaml.
 	const handOffUnreadable = `instance "atlas"'s record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off ` +
 		`did not finish; release deleted nothing, and cluster "farcast-atlas", if an install created it, was not deleted: ` +
-		`where the entry holds no pending.yaml, 'farcast install --name atlas --coordinates <line>' finishes the hand-off, ` +
-		`and 'farcast release atlas' then releases it`
+		`restore the entry's pending.yaml, and 'farcast release atlas' then releases it`
 	const writerStat = `instance "atlas"'s writer on the certificate route was not opened at `
 	provisioning := func(r *m3b13bRig) {
 		r.edit(func(m *config.InstanceMetadata) { m.Status = config.InstanceProvisioning })
@@ -373,6 +371,9 @@ func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
 		}, "", true},
 		{"an unreadable entry beside a record at running", func(t *testing.T, r *m3b13bRig) {
 			m3b13cUnparsable(t, r.dir, "atlas", m3b13cPending(t, r.dir, "atlas", config.PendingInstall))
+		}, "", false},
+		{"an entry with no pending.yaml beside a record at running", func(t *testing.T, r *m3b13bRig) {
+			emptyPendingEntry(t, r.dir, "atlas")
 		}, "", false},
 		{"a pending directory that is a symbolic link beside a record at provisioning", func(t *testing.T, r *m3b13bRig) {
 			provisioning(r)

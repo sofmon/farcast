@@ -281,30 +281,40 @@ func m3b14cStopHandOff(t *testing.T, dir config.Dir, e m3b14cEntry) *config.Inst
 	return meta
 }
 
-// T-C10, TestInstallAnsweredNo: "no" at the cost question of a fresh
-// install and of a resume is "Aborted." and msgStillPending, exit 0, with
+// m3b14cBareEntry is the last step of atlas's stopped hand-off not done: the
+// keys moved into the instance, and an entry left with no pending.yaml.
+func m3b14cBareEntry(t *testing.T, dir config.Dir) {
+	t.Helper()
+	entry := filepath.Join(dir.PendingDir(), "atlas")
+	if err := os.Rename(filepath.Join(entry, "identity"), filepath.Join(dir.InstancePath("atlas"), "identity")); err != nil {
+		stepFailed(t, "os.Rename", err)
+	}
+	if err := os.Remove(filepath.Join(entry, "pending.yaml")); err != nil {
+		stepFailed(t, "os.Remove", err)
+	}
+}
+
+// T-C10, TestInstallAnsweredNo: "no" at the question of a fresh install and
+// of a resume says what waits and the ways on from there, exit 0, with
 // nothing made after Validate and the entry at verified, which a rerun
-// finishes; "no" at fallback 3's question is "Aborted." and its resume
-// clause, with nothing read or staged, which a rerun answering yes
-// finishes; and "no" at a stopped hand-off's cost question is "Aborted."
-// and msgHandOffAborted, the record at provisioning and no entry, which
-// release then releases, printing the generator's block and leaving no
+// finishes; so it is, as "Aborted." and msgStillPending, at a fallback-3
+// resume's cost question; "no" at fallback 3's own question is "Aborted." and
+// its resume clause, with nothing read or staged, which a rerun answering yes
+// finishes; and "no" at a stopped hand-off's question writes nothing, and
+// release then releases it, printing the generator's block and leaving no
 // instances/atlas/ and no pending/atlas/.
 func TestInstallAnsweredNo(t *testing.T) {
-	setup := func(t *testing.T, interactive bool) (config.Dir, *kubetest.Federation, *identityLog, *fakeProvider, string) {
+	setup := func(t *testing.T) (config.Dir, *kubetest.Federation, *identityLog, *fakeProvider, string) {
 		t.Helper()
-		setInteractive(t, interactive)
-		endSettle(t)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		log := useCertificateSeams(t, fed)
-		fp := &fakeProvider{}
-		return dir, fed, log, fp, registerProvider(t, fp)
+		r := terminalRig(t, nil)
+		return r.dir, r.fed, r.log, r.fp, r.prov
 	}
-	stillPending := func(t *testing.T, dir config.Dir, fp *fakeProvider, stderr string) {
+	// stillPending fails t unless stderr ends with said and the entry is at
+	// verified, with nothing made.
+	stillPending := func(t *testing.T, dir config.Dir, fp *fakeProvider, stderr, said string) {
 		t.Helper()
-		if !strings.Contains(stderr, "Aborted.\n"+fmt.Sprintf(msgStillPending, "atlas", "atlas", "atlas")+"\n") {
-			t.Errorf("stderr does not say Aborted. and what is pending:\n%s", printable(stderr))
+		if !strings.HasSuffix(stderr, said) {
+			t.Errorf("stderr does not end with what is pending:\n%s", printable(stderr))
 		}
 		if fp.created != nil || len(fp.ensured) != 0 {
 			t.Error("something was made after Validate")
@@ -331,7 +341,7 @@ func TestInstallAnsweredNo(t *testing.T) {
 				cmd.coordinates = strings.TrimPrefix(a, "--coordinates=")
 			}
 		}
-		if err := cmd.Run(t.Context(), env, nil); err != nil {
+		if err := withParts(t, cmd).Run(t.Context(), env, nil); err != nil {
 			t.Fatalf("the rerun: %s\n%s", m3b9dSaid(err), printable(errb.String()))
 		}
 		if fp.created == nil {
@@ -340,35 +350,34 @@ func TestInstallAnsweredNo(t *testing.T) {
 		pendingGone(t, dir, "atlas")
 	}
 
-	t.Run("the cost question of a fresh install", func(t *testing.T) {
-		dir, fed, _, fp, prov := setup(t, true)
-		run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50})
+	aborted := "Aborted.\n" + fmt.Sprintf(msgStillPending, "atlas", "atlas", "atlas") + "\n"
+	noSetup := fmt.Sprintf(msgAskNoSetup+"\n"+msgAskAgainLine+"\n"+msgAskAloneLine+"\n"+msgAskAbandon+"\n", "atlas", "atlas", "atlas", "atlas")
+	t.Run("the question of a fresh install", func(t *testing.T) {
+		dir, fed, _, fp, prov := setup(t)
+		run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 50}))
 		run.waitStderr(t, msgLinePrompt+": ")
 		p := m3b14cPasteFromStore(t, fed, dir, "atlas")
 		run.answer(t, m3b14cLine(t, p, testProjectNumber))
-		run.waitStderr(t, "Proceed with installation? [y/N]: ")
+		run.waitStderr(t, msgAskPrompt+": ")
 		run.answer(t, "n")
 		if err := run.end(t); err != nil || exitCodeOf(err) != 0 {
 			t.Fatalf("a no: %s; want no error, exit 0", m3b9dSaid(err))
 		}
-		stillPending(t, dir, fp, run.err.String())
+		stillPending(t, dir, fp, run.err.String(), noSetup)
 		finishes(t, dir, fp, "", "--yes")
 	})
-	t.Run("the cost question of a resume", func(t *testing.T) {
-		dir, fed, _, fp, prov := setup(t, true)
+	t.Run("the question of a resume", func(t *testing.T) {
+		dir, fed, _, fp, prov := setup(t)
 		pendingAtVerified(t, dir, "atlas", prov, config.RouteCertificate, fed)
 		env, _, errb := installEnvAt(dir, output.ModeHuman, strings.NewReader("n\n"))
-		if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
+		if err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
 			t.Fatalf("a no: %s", m3b9dSaid(err))
 		}
-		stillPending(t, dir, fp, errb.String())
-		if !strings.Contains(errb.String(), "  identity:    certificate route, this machine's keys\n") {
-			t.Errorf("the summary does not name the certificate route:\n%s", printable(errb.String()))
-		}
+		stillPending(t, dir, fp, errb.String(), noSetup)
 		finishes(t, dir, fp, "y\n")
 	})
 	t.Run("fallback 3's question", func(t *testing.T) {
-		dir, _, _, fp, prov := setup(t, true)
+		dir, _, _, fp, prov := setup(t)
 		fp.projectNumber = testProjectNumberInt(t)
 		e := m3b14cPending(t, dir, "atlas", prov, config.RouteGoogleMadeKey, config.PendingSetupShown, nil)
 		keyFile := m3b14cKeyFile(t, serviceAccountKeyJSON(t, e.writerEmail))
@@ -406,35 +415,32 @@ func TestInstallAnsweredNo(t *testing.T) {
 		finishes(t, dir, fp, "y\ny\n", "--google-made-key="+keyFile, "--coordinates="+line)
 	})
 	t.Run("the cost question of a fallback-3 resume at verified", func(t *testing.T) {
-		dir, _, _, fp, prov := setup(t, true)
+		dir, _, _, fp, prov := setup(t)
 		pendingAtVerified(t, dir, "atlas", prov, config.RouteGoogleMadeKey, nil)
 		env, _, errb := installEnvAt(dir, output.ModeHuman, strings.NewReader("n\n"))
 		if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
 			t.Fatalf("a no: %s", m3b9dSaid(err))
 		}
-		stillPending(t, dir, fp, errb.String())
+		stillPending(t, dir, fp, errb.String(), aborted)
 		if !strings.Contains(errb.String(), "  writer:      a key Google made (fallback 3)\n") {
 			t.Errorf("the summary does not name fallback 3's writer:\n%s", printable(errb.String()))
 		}
 		finishes(t, dir, fp, "y\n")
 	})
-	t.Run("a stopped hand-off's cost question", func(t *testing.T) {
-		dir, fed, log, fp, prov := setup(t, true)
+	t.Run("a stopped hand-off's question", func(t *testing.T) {
+		dir, fed, log, fp, prov := setup(t)
 		_, meta := m3b14cStoppedHandOff(t, dir, prov, fed)
+		before := treeOf(t, dir.Path())
 		env, _, errb := installEnvAt(dir, output.ModeHuman, strings.NewReader("n\n"))
-		if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
+		if err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
 			t.Fatalf("a no: %s", m3b9dSaid(err))
 		}
-		if !strings.HasSuffix(errb.String(), "Aborted.\n"+fmt.Sprintf(msgHandOffAborted, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas")+"\n") {
-			t.Errorf("stderr does not end with Aborted., the way on and release's remedy:\n%s", printable(errb.String()))
+		if !strings.HasSuffix(errb.String(), fmt.Sprintf(msgAskNoHandOff+"\n"+msgAskAgainLine+"\n"+msgAskAloneLine+"\n"+msgAskRelease+"\n", "atlas", "atlas", "atlas", "atlas")) {
+			t.Errorf("stderr does not end with the ways on and release's remedy:\n%s", printable(errb.String()))
 		}
-		pendingGone(t, dir, "atlas")
-		recorded, err := dir.LoadInstanceMetadata("atlas")
-		if err != nil || recorded.Status != config.InstanceProvisioning || fp.created != nil {
-			t.Fatal("the record is not at provisioning with no cluster")
-		}
-		if _, err := os.Lstat(filepath.Join(dir.InstancePath("atlas"), "identity")); err != nil {
-			t.Error("the keys did not move into the instance")
+		sameTree(t, "a no at a stopped hand-off", before, treeOf(t, dir.Path()))
+		if fp.created != nil {
+			t.Fatal("a cluster was created after a no")
 		}
 		rig := &m3b13bRig{t: t, dir: dir, fp: &fakeProvider{}, journal: &teardownJournal{}, fake: fed, log: log}
 		want := m3b13bWant(t, meta)
@@ -458,9 +464,10 @@ const floorWarning = "The cost limit is below what a fully provisioned instance 
 // T-C11, TestInstallWarnsOfTheFloorOnEveryPath (C4): a limit below the
 // floor is warned of on stderr once on each path, before any key is made
 // and before any question: a fresh install at a terminal, --setup-only in
-// human output and in JSON, a resume under --yes, a stopped hand-off's
-// resume, one of a create that did not finish, and a fallback-3 resume at a
-// terminal before verified.
+// human output and in JSON, a resume under --yes, and a fallback-3 resume at
+// a terminal before verified. At a terminal a stopped hand-off's resume, and
+// one of a create that did not finish, say it in their question instead,
+// beside the limit.
 func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 	low := func(t *testing.T, dir config.Dir, p *config.Pending) {
 		t.Helper()
@@ -492,18 +499,14 @@ func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 		return &seen
 	}
 	t.Run("a fresh install at a terminal", func(t *testing.T) {
-		setInteractive(t, true)
-		endSettle(t)
-		dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-		fed := kubetest.NewFederation(t)
-		useCertificateSeams(t, fed)
-		prov := registerFake(t, &fakeProvider{})
-		run := m3b14cAtTerminal(t, dir, &installCommand{name: "atlas", provider: prov, project: m3b14cProject, region: "us-central1", costLimit: 1})
+		rig := terminalRig(t, nil)
+		dir, fed := rig.dir, rig.fed
+		run := m3b14cAtTerminal(t, dir, withParts(t, &installCommand{name: "atlas", provider: rig.prov, project: m3b14cProject, region: "us-central1", costLimit: 1}))
 		seen := atEnrol(t, run.err)
 		run.waitStderr(t, msgLinePrompt+": ")
 		p := m3b14cPasteFromStore(t, fed, dir, "atlas")
 		run.answer(t, m3b14cLine(t, p, testProjectNumber))
-		run.waitStderr(t, "Proceed with installation? [y/N]: ")
+		run.waitStderr(t, msgAskPrompt+": ")
 		run.answer(t, "y")
 		if err := run.end(t); err != nil {
 			t.Fatalf("install: %s", m3b9dSaid(err))
@@ -544,12 +547,9 @@ func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 			name = "a create that did not finish"
 		}
 		t.Run(name, func(t *testing.T) {
-			setInteractive(t, true)
-			dir := config.Dir(filepath.Join(t.TempDir(), "cfg"))
-			fed := kubetest.NewFederation(t)
-			useCertificateSeams(t, fed)
-			prov := registerFake(t, &fakeProvider{})
-			_, meta := m3b14cStoppedHandOff(t, dir, prov, fed)
+			rig := terminalRig(t, nil)
+			dir := rig.dir
+			_, meta := m3b14cStoppedHandOff(t, dir, rig.prov, rig.fed)
 			meta.CostLimit.Amount = 1
 			if err := dir.SaveInstanceMetadata("atlas", meta); err != nil {
 				stepFailed(t, "dir.SaveInstanceMetadata", err)
@@ -564,10 +564,13 @@ func TestInstallWarnsOfTheFloorOnEveryPath(t *testing.T) {
 			env.In = answers
 			var atQuestion string
 			answers.at = func() { atQuestion = errb.String() }
-			if err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
+			if err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil); err != nil {
 				t.Fatalf("install: %s", m3b9dSaid(err))
 			}
-			once(t, errb.String(), atQuestion, "the question")
+			const low = "Your cost limit: USD 1.00/monthly, which is less than the whole costs, and so low that it can be reached before the month ends with no application running."
+			if strings.Count(atQuestion, low) != 1 || strings.Contains(errb.String(), floorWarning) {
+				t.Errorf("the question does not say once, with the limit, that the whole costs more:\n%s", printable(atQuestion))
+			}
 		})
 	}
 	t.Run("a fallback-3 resume before verified", func(t *testing.T) {

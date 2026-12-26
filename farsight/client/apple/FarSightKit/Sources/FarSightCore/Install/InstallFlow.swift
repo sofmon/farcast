@@ -476,7 +476,7 @@ public struct InstallFlow: Sendable, Equatable {
         switch command {
         case .install:
             clusterMayExist = false
-            up = Set(InstallPart.allCases)
+            up = Set(InstallPart.allCases).subtracting(warnings.compactMap(\.leavesLocked))
             plan = nil
             screen = .ready
             return nil

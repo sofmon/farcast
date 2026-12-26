@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/manifest/parser"
+	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 // Each command that puts up a part of the instance names its standing line
@@ -45,6 +47,24 @@ func TestStandingLinesCarryTheFloorsNames(t *testing.T) {
 	slices.Sort(named)
 	if !slices.Equal(named, names) {
 		t.Errorf("the commands' lines are named %q; the floor's are %q", named, names)
+	}
+
+	// On a cluster without bursting support every part that runs Pods costs
+	// more, and install's plan says how much for each. connect's and kernel
+	// deploy's own plans do not.
+	for _, s := range wholeCost(meta, wholeParts).Standing {
+		var most *int64
+		if s.CPUMilli > 0 {
+			most = ptr(cents(float64(s.Replicas) * pricing.PodMonthlyUSDNoBursting(int(s.CPUMilli), int(s.MemMiB))))
+		}
+		if !reflect.DeepEqual(s.MaxMonthCents, most) {
+			t.Errorf("the most of install's line %s is not that of its Pods on such a cluster", s.Name)
+		}
+	}
+	for _, s := range append(connectCost(meta).Standing, kernelCost(meta).Standing...) {
+		if s.MaxMonthCents != nil {
+			t.Errorf("the line %s of its own command says a most", s.Name)
+		}
 	}
 
 	apps := parser.Manifest{Apps: []parser.App{{Name: "web"}, {Name: "api"}, {Name: "fatline"}}}

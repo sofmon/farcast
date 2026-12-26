@@ -188,7 +188,7 @@ func TestInstallFinishesWhatAnEarlierRunLeft(t *testing.T) {
 			r.fp.createErr = refused
 			stdout, stderr, code := r.run(t, append(line(r), "--yes")...)
 			if kind, message := envelopeOf(t, stdout); code != 1 || !strings.Contains(message, "its cluster may be there all the same, and bill") ||
-				!strings.Contains(message, "'farcast install --name atlas --") || !strings.Contains(message, "'farcast release atlas'") {
+				!strings.Contains(message, "'farcast install --name atlas") || !strings.Contains(message, "'farcast release atlas'") {
 				t.Errorf("a failed create exits %d, %s: %s", code, kind, printable(message))
 			}
 			quotesNoneOf(t, "a failed create", stdout+stderr, m3b14cValues(r.e))
@@ -323,20 +323,23 @@ func TestInstallFinishStandsOverAnEarlierRunsFailure(t *testing.T) {
 	r.finishedOnce(t, stdout, stderr, code)
 }
 
-// A "no" at the cost question leaves the record byte for byte as it was, at
-// either status and on either route, with nothing opened or asked for, and
-// says that the cluster may be there, how to go on and how to release. The
-// question comes after the notice, and nothing is sent before it.
+// A "no" at the question leaves the record byte for byte as it was, at either
+// status and on either route, with nothing of the writer opened and nothing
+// made, and says that the cluster may be there, how to go on and how to
+// release. The question comes after the notice. On fallback 3, whose question
+// is of the cluster alone, nothing is sent before it.
 func TestInstallFinishAnsweredNo(t *testing.T) {
 	for _, status := range []string{config.InstanceProvisioning, config.InstanceError} {
 		for _, route := range []config.Route{config.RouteCertificate, config.RouteGoogleMadeKey} {
 			t.Run(status+" "+string(route), func(t *testing.T) {
 				r := emptyPlanRig(t)
-				wayOn := fmt.Sprintf(createWayOnLine, "atlas")
+				declined := "Aborted.\n" + fmt.Sprintf(msgFinishDeclined, "atlas", fmt.Sprintf(createWayOnLine, "atlas"), "atlas") + "\n"
+				asks := "Proceed with installation?"
 				if route == config.RouteCertificate {
 					r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, route, r.fed)
 					r.unfinished(t, status)
-					wayOn = fmt.Sprintf(createWayOnPlan, "atlas")
+					asks = msgAskPrompt
+					declined = fmt.Sprintf(strings.Join([]string{msgAskNoCreate, msgAskAgainLine, msgAskAloneLine, msgAskReleaseAll}, "\n"), "atlas", "atlas", "atlas", "atlas") + "\n"
 				} else {
 					r.unfinishedKey(t, status)
 				}
@@ -346,10 +349,10 @@ func TestInstallFinishAnsweredNo(t *testing.T) {
 				if code != 0 || stdout != "" {
 					t.Fatalf("a no exited %d with %d bytes on stdout: %s", code, len(stdout), printable(stderr))
 				}
-				if !strings.HasSuffix(stderr, "Aborted.\n"+fmt.Sprintf(msgFinishDeclined, "atlas", wayOn, "atlas")+"\n") {
-					t.Errorf("stderr does not end with Aborted., the way on and release:\n%s", printable(stderr))
+				if !strings.HasSuffix(stderr, declined) {
+					t.Errorf("stderr does not end with the way on and release:\n%s", printable(stderr))
 				}
-				notice, question := strings.Index(stderr, unfinishedNotice(status)), strings.Index(stderr, "Proceed with installation?")
+				notice, question := strings.Index(stderr, unfinishedNotice(status)), strings.Index(stderr, asks)
 				if notice < 0 || question < notice {
 					t.Error("the question came before what is to be known of the instance")
 				}
@@ -358,8 +361,11 @@ func TestInstallFinishAnsweredNo(t *testing.T) {
 					t.Error("a no wrote a file again")
 				}
 				r.writerIdle(t, "a no")
-				if n := len(r.fed.Requests()); n != 0 || len(r.calls()) != 0 {
+				if n := len(r.fed.Requests()); route == config.RouteGoogleMadeKey && (n != 0 || len(r.calls()) != 0) {
 					t.Errorf("a no sent %d requests and asked the provider %d things", n, len(r.calls()))
+				}
+				if r.fp.created != nil || len(r.fp.ensured) != 0 {
+					t.Error("a no made something")
 				}
 				quotesNoneOf(t, "a no", stderr, m3b14cValues(r.e))
 			})
@@ -436,8 +442,9 @@ func TestInstallFinishRefusesBeforeItAsks(t *testing.T) {
 			if row.kind != "" && kindOf(classified(err)) != row.kind {
 				t.Errorf("it is kind %s; want %s", kindOf(classified(err)), row.kind)
 			}
-			if out.Len()+errb.Len() != 0 {
-				t.Errorf("it said %d bytes before it was refused:\n%s", out.Len()+errb.Len(), printable(errb.String()))
+			// The keys are looked at as the plan is made.
+			if said := strings.TrimPrefix(errb.String(), msgAskPlanning+"\n"); out.Len()+len(said) != 0 {
+				t.Errorf("it said %d bytes before it was refused:\n%s", out.Len()+len(said), printable(said))
 			}
 			r.writerIdle(t, "a refused run")
 			if n := len(r.fed.Requests()); n != 0 {
@@ -457,35 +464,43 @@ func (r readsNothing) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-// What another farcast does while the cost question waits is seen before the
-// writer opens: released or being released, finished, gone on with, edited,
-// or with an entry beside it. The run refuses, install_state, having asked
-// for nothing, and leaves what it found.
+// What another farcast does while the question waits is seen before the
+// writer opens, and refused: as a plan that changed where install can still go
+// on, and where it cannot in the words of what is there. The run has asked for
+// nothing, and leaves what it found.
 func TestInstallFinishLooksAgainAfterTheAnswer(t *testing.T) {
 	at := func(status string) func(t *testing.T, r *planRig) {
 		return func(t *testing.T, r *planRig) {
-			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = status })
+			r.saveRecord(t, func(m *config.InstanceMetadata) {
+				m.Status = status
+				if status == config.InstanceRunning || status == config.InstanceUnreachable {
+					wholeProgress[0](m)
+					m.Status = status
+				}
+			})
 		}
 	}
 	for _, row := range []struct {
 		name, status string
 		then         func(t *testing.T, r *planRig)
+		// kind and says are the refusal, "" for the plan's that changed.
+		kind, says string
 	}{
-		{"being released", config.InstanceError, at(config.InstanceDeleting)},
-		{"released", config.InstanceProvisioning, func(t *testing.T, r *planRig) { m3b14fix2Gone(t, r.dir) }},
-		{"finished", config.InstanceProvisioning, at(config.InstanceRunning)},
-		{"not answering", config.InstanceProvisioning, at(config.InstanceUnreachable)},
-		{"gone on with", config.InstanceError, at(config.InstanceProvisioning)},
-		{"failed since", config.InstanceProvisioning, at(config.InstanceError)},
+		{"being released", config.InstanceError, at(config.InstanceDeleting), kindNameTaken, fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")},
+		{"released", config.InstanceProvisioning, func(t *testing.T, r *planRig) { m3b14fix2Gone(t, r.dir) }, kindNotFound, fmt.Sprintf(msgNoPendingInstall, "atlas", "atlas")},
+		{"finished", config.InstanceProvisioning, at(config.InstanceRunning), "", ""},
+		{"not answering", config.InstanceProvisioning, at(config.InstanceUnreachable), "", ""},
+		{"gone on with", config.InstanceError, at(config.InstanceProvisioning), "", ""},
+		{"failed since", config.InstanceProvisioning, at(config.InstanceError), "", ""},
 		{"edited", config.InstanceProvisioning, func(t *testing.T, r *planRig) {
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.CostLimit.Amount = 60 })
-		}},
+		}, "", ""},
 		{"unreadable", config.InstanceProvisioning, func(t *testing.T, r *planRig) {
 			if err := os.WriteFile(filepath.Join(r.dir.InstancePath("atlas"), "metadata.yaml"), []byte("name: [\n"), 0o600); err != nil {
 				t.Fatal("the record could not be written")
 			}
-		}},
-		{"an entry beside it", config.InstanceProvisioning, func(t *testing.T, r *planRig) { emptyPendingEntry(t, r.dir, "atlas") }},
+		}, kindNameTaken, fmt.Sprintf(msgInstallRecorded, "atlas", "atlas")},
+		{"an entry beside it", config.InstanceProvisioning, func(t *testing.T, r *planRig) { emptyPendingEntry(t, r.dir, "atlas") }, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newPlanRig(t)
@@ -497,13 +512,17 @@ func TestInstallFinishLooksAgainAfterTheAnswer(t *testing.T) {
 				row.then(t, r)
 				left = treeOf(t, r.dir.Path())
 			}
-			env, _, _ := installEnvAt(r.dir, output.ModeHuman, answers)
-			err := (&installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil)
+			env, _, errb := installEnvAt(r.dir, output.ModeHuman, answers)
+			err := withParts(t, &installCommand{name: "atlas", coordinates: testProjectNumber}).Run(t.Context(), env, nil)
 			if left == nil {
 				t.Fatal("the question was not asked")
 			}
-			if err == nil || err.Error() != fmt.Sprintf(msgCreateMoved, "atlas") || kindOf(classified(err)) != kindInstallState {
-				t.Errorf("install = %s, %s; want install_state and that the record changed", m3b9dSaid(err), kindOf(classified(err)))
+			kind, says := row.kind, row.says
+			if kind == "" {
+				kind, says = kindPlanChanged, fmt.Sprintf(msgAskChanged, "atlas", "atlas")
+			}
+			if asked := strings.Count(errb.String(), msgAskPrompt); err == nil || err.Error() != says || kindOf(classified(err)) != kind || asked != 1 {
+				t.Errorf("install = %s, %s, after %d questions; want %s: %s", m3b9dSaid(err), kindOf(classified(err)), asked, kind, says)
 			}
 			r.writerIdle(t, "a run whose record moved")
 			sameTree(t, "a run whose record moved", left, treeOf(t, r.dir.Path()))
@@ -823,14 +842,16 @@ func TestInstallFinishTakesNoOtherPlansDigest(t *testing.T) {
 	}
 }
 
-// Every status and shape a record can have, under every flag that takes a
-// name. One whose create did not finish goes on with --coordinates, --plan
-// and --confirm, and is refused in words that name the way on and release
-// under every other flag: name_taken for a run that would begin an install,
-// and install_state for a step the instance is past. One whose cluster is up
-// and that lacks another part goes on with --plan and --confirm alone, and is
-// refused name_taken elsewhere, in words that name --plan where install can
-// finish it. Every other is refused name_taken as an instance, one beside a
+// Every status and shape a record can have, at a terminal, under every flag
+// that takes a name. One whose create did not finish goes on with
+// --coordinates, --plan and --confirm, and is refused in words that name the
+// way on and release under every other flag: name_taken for a run that would
+// begin an install, and install_state for a step the instance is past. One
+// whose cluster is up and that lacks another part goes on with --plan and
+// --confirm, and is refused name_taken elsewhere, in words that name the way
+// on where install can finish it. Either is asked about with no flag at all
+// (installask_test.go) on the certificate route, and with a value it keeps is
+// told so. Every other is refused name_taken as an instance, one beside a
 // device add too. Nothing is sent or written, and --check calls each
 // recorded.
 func TestInstallOnEveryRecord(t *testing.T) {
@@ -882,19 +903,21 @@ func TestInstallOnEveryRecord(t *testing.T) {
 		goesOn bool
 		// past is a step such an instance is past.
 		past bool
+		// kept is the value flag that an instance install asks about refuses.
+		kept string
 	}
 	runs := []refusal{
-		{"no flag", nil, false, false},
-		{"--yes", []string{"--yes"}, false, false},
-		{"values", []string{"--project", m3b14cProject, "--cost-limit", "50"}, false, false},
-		{"--new-project", []string{"--new-project", "--cost-limit", "50"}, false, true},
-		{"--setup-only", []string{"--setup-only"}, false, true},
-		{"--google-made-key", []string{"--google-made-key", "k.json"}, false, true},
-		{"--verify-only", []string{"--verify-only"}, false, true},
-		{"--verify-only with the line", []string{"--verify-only", "--coordinates", testProjectNumber}, false, true},
-		{"--coordinates", []string{"--coordinates", testProjectNumber, "--yes"}, true, false},
-		{"--plan", []string{"--plan"}, true, false},
-		{"--confirm", []string{"--confirm", sampleDigest}, true, false},
+		{"no flag", nil, false, false, ""},
+		{"--yes", []string{"--yes"}, false, false, ""},
+		{"values", []string{"--project", m3b14cProject, "--cost-limit", "50"}, false, false, "project"},
+		{"--new-project", []string{"--new-project", "--cost-limit", "50"}, false, true, "new-project"},
+		{"--setup-only", []string{"--setup-only"}, false, true, ""},
+		{"--google-made-key", []string{"--google-made-key", "k.json"}, false, true, ""},
+		{"--verify-only", []string{"--verify-only"}, false, true, ""},
+		{"--verify-only with the line", []string{"--verify-only", "--coordinates", testProjectNumber}, false, true, ""},
+		{"--coordinates", []string{"--coordinates", testProjectNumber, "--yes"}, true, false, ""},
+		{"--plan", []string{"--plan"}, true, false, ""},
+		{"--confirm", []string{"--confirm", sampleDigest}, true, false, ""},
 	}
 	for _, row := range []struct {
 		name string
@@ -936,6 +959,11 @@ func TestInstallOnEveryRecord(t *testing.T) {
 				if row.unfinished && run.goesOn {
 					continue
 				}
+				// install asks about it, and planned "" says that it can.
+				asks := (row.unfinished || row.rest && row.planned == "") && r.e.p.Route == config.RouteCertificate
+				if asks && run.name == "no flag" {
+					continue
+				}
 				env, out, _ := installEnvAt(r.dir, output.ModeHuman, readsNothing{t})
 				err := withFlags(t, installOf(t), append([]string{"--name", "atlas"}, run.args...)...).Run(t.Context(), env, nil)
 				if row.rest && run.name == "--plan" {
@@ -951,8 +979,11 @@ func TestInstallOnEveryRecord(t *testing.T) {
 					continue
 				}
 				want, kind := fmt.Sprintf(msgInstallRecorded, "atlas", "atlas"), kindNameTaken
+				if strings.HasSuffix(row.name, "and whole") {
+					want = fmt.Sprintf(msgInstallWhole, "atlas", "atlas", "atlas")
+				}
 				if row.rest && row.planned == "" {
-					want = fmt.Sprintf(msgInstallPartsMissing, "atlas", "atlas", "atlas")
+					want = fmt.Sprintf(msgInstallPartsMissing, "atlas", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas")
 				}
 				if row.unfinished {
 					wayOn := fmt.Sprintf(createWayOnPlan, "atlas")
@@ -964,7 +995,11 @@ func TestInstallOnEveryRecord(t *testing.T) {
 						kind = kindInstallState
 					}
 				}
-				if err == nil || err.Error() != want || kindOf(classified(err)) != kind || exitCodeOf(err) != 1 {
+				code := 1
+				if asks && run.kept != "" {
+					want, kind, code = fmt.Sprintf(msgInstallKeepsValues, run.kept, "atlas", "atlas"), kindOf(classified(usagef("x"))), 2
+				}
+				if err == nil || err.Error() != want || kindOf(classified(err)) != kind || exitCodeOf(err) != code {
 					t.Errorf("%s: install = %s (%s); want %s: %s", run.name, m3b9dSaid(err), kindOf(classified(err)), kind, want)
 				}
 				if out.Len() != 0 || len(r.fed.Requests()) != 0 || r.fp.created != nil {

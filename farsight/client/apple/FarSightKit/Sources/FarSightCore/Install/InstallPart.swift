@@ -60,9 +60,10 @@ extension InstallPhase {
         case .loadBalancerWait: [.address]
         case .warmUp: [.fatline, .shrike]
         case .rolloutWait: [.technocore]
-        case .storageWait: [.datasphere]
+        // One that only answers holds no key yet, and stores nothing.
+        case .storageUnseal: [.datasphere]
         case .verifyTokens, .verifyReadBack, .handOff, .writerOpen, .clusterCreate, .clusterWait, .registry, .mint, .push, .deploy,
-             .clusterReadWait, .grant, .probeWait: []
+             .clusterReadWait, .grant, .probeWait, .storageWait: []
         }
     }
 }

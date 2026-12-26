@@ -17,8 +17,8 @@ import (
 // after a first deploy, replicas that answer show that DataSphere's part of an
 // install works. After a later one they may be the replicas of the deploy
 // before it, still up while the new ones start: an answer says that they
-// answer, and not which deploy made them. They answer sealed: to unseal is the
-// operator's own act, and nothing here holds a key.
+// answer, and not which deploy made them. They answer sealed, and nothing here
+// holds a key: the opening comes after it (storageopen.go).
 
 // Variables for the package's tests.
 var (

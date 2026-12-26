@@ -11,7 +11,8 @@ package plan
 // (design §33, A33-11) and GitCredentialFact (A33-29); ADR 0024 M3b.8 added
 // IdentityRouteFact, and M3b.11 ReaderGrantFact; the install wizard's step W4
 // (its design, §5.6 and §5.7) added SetupFact and RegionFact, for install's
-// plan, and TeardownFact and EraseFact, for install --abandon's.
+// plan, and TeardownFact and EraseFact, for install --abandon's. UnsealFact is
+// the plan of a whole FarCast's, whose one yes opens the storage too.
 // ADR 0026 P2 added PublicCostFact, CorrectionFact and CostLimitFact. Each is
 // bound only where it says something, so the plan of an instance that never
 // published, never corrects a figure and never changes its limit holds none of
@@ -47,6 +48,7 @@ const (
 	TypePublicCost       = "public_cost"
 	TypeCorrection       = "correction"
 	TypeCostLimit        = "cost_limit"
+	TypeUnseal           = "unseal"
 )
 
 // ------------------------------------------------------------------ cost
@@ -87,7 +89,9 @@ type StandingCost struct {
 	CPUMilli   int64  `json:"cpu_milli"`
 	MemMiB     int64  `json:"mem_mib"`
 	MonthCents int64  `json:"month_cents"`
-	// MaxMonthCents is null except for the keyholder's figure.
+	// MaxMonthCents is what the workload costs on a cluster where Autopilot
+	// raises small Pods to a higher floor. install's plan has it for each part
+	// that runs Pods, storage deploy's for the keyholder; it is null elsewhere.
 	MaxMonthCents *int64 `json:"max_month_cents"`
 }
 
@@ -472,6 +476,22 @@ type RotationFact struct {
 }
 
 func (RotationFact) FactType() string { return TypeRotation }
+
+// ------------------------------------------------------------------ unseal
+
+// UnsealFact is the opening of the instance's storage: the applications'
+// working keys go from this machine into the memory of the keyholder's
+// replicas. It names no key and no key's ID.
+type UnsealFact struct {
+	Type      string `json:"type"`
+	Component string `json:"component"`
+	Replicas  int    `json:"replicas"`
+	// Applications are those whose keys go, as <namespace>/<application>,
+	// sorted; [] where the instance has none, whose keyholder is opened empty.
+	Applications []string `json:"applications"`
+}
+
+func (UnsealFact) FactType() string { return TypeUnseal }
 
 // ------------------------------------------------------------------ fetch
 

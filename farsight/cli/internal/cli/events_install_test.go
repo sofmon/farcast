@@ -56,7 +56,7 @@ var createdEvents = []string{
 }
 
 // partsEvents are the lines of a confirmed install after its cluster, each
-// part's in the run's order, its last the wait for the storage.
+// part's in the run's order, its last the opening of the storage.
 var partsEvents = []string{
 	"mint fatline begin", "mint fatline end", "registry fatline begin", "registry fatline end",
 	"push fatline begin", "push fatline end", "push shrike begin", "push shrike end",
@@ -76,6 +76,7 @@ var partsEvents = []string{
 
 	"grant reader begin", "grant reader end", "probe.wait reader begin", "probe.wait reader end",
 	"storage.wait datasphered begin", "storage.wait datasphered end",
+	"storage.unseal datasphered begin", "storage.unseal datasphered end",
 }
 
 // eventsPlanRig is newPlanRig with a cost limit above the floor, so that no

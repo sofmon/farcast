@@ -144,6 +144,8 @@ public final class InstallJourney {
     /// Its keys are made: the choices before them stay as they are.
     var isFixed: Bool { flow.name != nil }
     var isReady: Bool { flow.screen == .ready }
+    /// The install is done, and its storage was not opened.
+    var isLocked: Bool { isReady && !flow.up.contains(.datasphere) }
     /// An install began for it before, and may have made its cluster.
     var isGoingOn: Bool { flow.clusterMayExist || flow.up.contains(.cluster) }
     /// Whether a removal is on screen instead of a step.
@@ -519,7 +521,12 @@ public final class InstallJourney {
         let space = Instance.systemNamespace
         let system = AppGroup(id: "\(id)/\(space)", namespace: space, source: "", isSystem: true, apps: InstallPart.allCases.compactMap { part in
             part.role.map { role in
-                Application(id: SystemComponent.appID(role, in: id), name: part.name, role: part.brief, state: .running, system: role, ready: 1, desired: 1)
+                // One that is locked is not ready.
+                let isUp = flow.up.contains(part)
+                return Application(
+                    id: SystemComponent.appID(role, in: id), name: part.name, role: part.brief, state: isUp ? .running : .starting, system: role,
+                    ready: isUp ? 1 : 0, desired: 1
+                )
             }
         })
         let limit = limitCents ?? flow.listing?.instances.first { $0.name == id }?.drawableLimitCents
@@ -541,7 +548,10 @@ public final class InstallJourney {
                     evidence: .observed, label: ""
                 ),
             ],
-            alerts: [], source: .fixture
+            alerts: flow.up.contains(.datasphere) ? [] : [WorldAlert(
+                id: "sealed", kind: .sealed, severity: .critical, title: "Storage is sealed", subject: .app(SystemComponent.appID(.storage, in: id))
+            )],
+            source: .fixture
         )
     }
 }

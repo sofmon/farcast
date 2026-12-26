@@ -1,8 +1,8 @@
 # The macOS install wizard: design
 
-Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, W6, a record resumed, 2026-12-25, W7, release's plan, 2026-12-24 to 2026-12-25, and W5b, one plan for the whole FarCast, 2026-12-25, offline, and W9, the records that let the app run the install, 2026-12-25; W8 and W10 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
+Status: proposed 2026-12-21. Its first step, W1, a prototype that plays against fixtures, was built 2026-12-22 (§11), and W2, farcast's documents, kinds and `install --check`, 2026-12-23 to 2026-12-24, offline, W2b, the block that makes the project, W3, the line on stdin and `--verify-only`, W4, install's and the abandon's plans, and W5, progress events, 2026-12-24, W6, a record resumed, 2026-12-25, W7, release's plan, 2026-12-24 to 2026-12-25, and W5b, one plan for the whole FarCast, and W5c, the one yes that also opens the storage and a terminal's yes to the whole, 2026-12-25, offline, and W9, the records that let the app run the install, 2026-12-25; W8 and W10 to W13 are not built. All thirteen of its questions (§12) are answered, each with the recommended answer: Q1 to Q10 on 2026-12-21, when the operator added a rule, and Q11 to Q13, which the amendments for that rule raised, on 2026-12-22. The rule: the wizard is user first, so the user chooses what the app can offer, the region on a map among them, and never types it (§3).
 
-On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs one plan for the whole, which farcast has since W5b, built 2026-12-25, offline (§5.14, §11), and the app does not use yet.
+On 2026-12-22 and 2026-12-23, having tried W1, the operator decided three more things: one yes installs the whole FarCast; the wizard is one window that shows the install and nothing else, a few panes at a time; and it asks first which cloud, so that FarCast is not taken for Google's. W1's screens were made again for the three on 2026-12-23. **§4's *The screens since 2026-12-23* says how they are, and governs wherever another part of this document still tells of the first ones.** The yes needs one plan for the whole, which farcast has since W5b, built 2026-12-25, offline (§5.14, §11), and the app does not use yet. Since W5c, built the same day, offline, that yes also opens the storage, and a yes at a terminal is to the same whole.
 
 *Kept in the repository 2026-12-21. Read at 64899e3. Every cited file that origin/main changed or added was read at bbbe4b5, and its line numbers are bbbe4b5's: `check.sh`, `docs/backlog.md`, `farsight/client/apple/README.md`, `UI/HUD/Minimap.swift`, `UI/WorldModel.swift`, and `HitTestTests.swift` and `WidgetFoldTests.swift` under `farsight/client/apple/FarSightKit/Tests/FarSightUITests/`. Paths are relative to the repository root. Nothing was run, built or tested for this document. [inferred] marks reasoning, as against something read in a file. [platform report] marks a fact about Apple or Google that came from one of the platform reports and could not be checked here, since nothing here reached the network.*
 
@@ -248,7 +248,7 @@ So the wizard is one window with the wallpaper over all of it, a title pane, a h
 - **For whoever wants all of it:** "Read it first…" shows the setup with its SHA-256, both certificates and what Google learns; "Every detail…" shows every fact of the plan and its digest. Each opens over the panes.
 - **While it installs** the screen says that the window may be closed and that FarCast must keep running. That sentence is the only guard until W11's.
 - **A stop** keeps what is up and says that it bills, or, with nothing up yet, that the cluster may be there and bill. Look again plans what is missing and asks again; a cluster in an error state can only be removed.
-- **At the end** the app offers a copy of the storage keys, as `farcast storage key export` makes one. In the prototype the button saves nothing and says so.
+- **At the end** the app offers a copy of the storage keys, as `farcast storage key export` makes one. In the prototype the button saves nothing and says so. *(2026-12-25, the operator's answer: the app may run that line, ADR 0021 decision 9 as added to that day. The operator picks the place in the system's save panel and types a passphrase, twice [proposed], which reaches farcast on stdin alone. W10 and W11 build it.)*
 
 The process model below the screens is as designed: S0 to S10 and SA stay the states of `InstallFlow`, but for S9's three, which are gone.
 
@@ -492,7 +492,7 @@ The app also joins in Swift (B152; BL:811-814), so its local check agrees with f
 - **The create's bound.** `--confirm` stops waiting for the cluster 30 minutes after it asks for the create, five times the walked 6 minutes (RB:1075) [inferred]. Today the wait polls until the cluster runs, reads an error state or the context ends, with no bound of its own (gke/gke.go:279-311).
   - At the bound farcast leaves the record at `provisioning`, since the create may still finish [inferred], and exits with a kind of its own, `create_unfinished` (§5.9). Today a failed or cancelled create records `error` (cli/install.go:1006-1011).
   - The record then waits for W6's resume, which adopts the cluster once it runs with the asked configuration, or for `release` (Q8).
-- `--yes` and the terminal question stay as they are, for scripts.
+- `--yes` and the terminal question stay as they are, for scripts. *(2026-12-25, W5c: `--yes` alone stays. On the certificate route a terminal's question is of the whole, §5.14.)*
 
 ### 5.7 `install --abandon --plan` and `--confirm` (new)
 
@@ -515,6 +515,7 @@ The app also joins in Swift (B152; BL:811-814), so its local check agrees with f
   - reader grant: `cluster_read.wait`, `grant`, `probe.wait`;
   - kernel deploy: `push`, `deploy`, `rollout.wait`, after its registry ensure and image push, its apply and its rollout wait (cli/kernel.go:516, :561, :572).
   - *(2026-12-25, W5b built, offline: two more parts, `reader` and `datasphered`, and one more phase, `storage.wait`, the wait for DataSphere's replicas to answer, which counts its tries and gives its bound as `until`. In an install every line after the cluster's phases names its part, but for the look at what is there with which a run on an instance that is up begins. A phase can come again for another part, and its tries count anew; the reader's `grant` and `probe.wait` come once for the registry and once for the bucket. For DataSphere `mint` is the bucket and the keyring, `grant` its account and the bucket's policy, and `deploy` its certificate, its key pin, its workload and the record.)*
+  - *(2026-12-25, W5c built, offline: a last phase, `storage.unseal`, for the part `datasphered`: the opening of the storage, with its tries and its bound of 5 minutes as `until`. A storage that was not opened gives it no `end` and the new warning code `storage_not_opened`, which says no reason, and the run still ends with exit 0.)*
 - Why stderr (Q5): Foundation's `Process` gives three standard streams. A fourth descriptor needs `posix_spawn` with pointer code, which the source gate refuses (check.sh:429-451) [inferred].
 
 ### 5.9 Error kinds
@@ -533,7 +534,7 @@ The app also joins in Swift (B152; BL:811-814), so its local check agrees with f
 
 ### 5.10 The argv contract
 
-- `cli/testdata/app/argv.json` gains the wizard's lines: the check alone, which carries the region catalogue to the app (§5.12); the check with inputs and the setup, each in two forms, one with `--new-project` (§5.13) and one with `--project <project>`; the re-show and the verify; install's and the abandon's plans and confirms; the plans and confirms of `connect`, `reader grant` and `kernel deploy`; the record resume's (Q8); and release's (Q9). The Go test runs every pinned line through farcast (cli/appargv_test.go:70), so each line's flags must exist first. So W10, which writes the file, waits for W2b, W6 and W7.
+- `cli/testdata/app/argv.json` gains the wizard's lines: the check alone, which carries the region catalogue to the app (§5.12); the check with inputs and the setup, each in two forms, one with `--new-project` (§5.13) and one with `--project <project>`; the re-show and the verify; install's and the abandon's plans and confirms; the plans and confirms of `connect`, `reader grant` and `kernel deploy`; the record resume's (Q8); and release's (Q9). The Go test runs every pinned line through farcast (cli/appargv_test.go:70), so each line's flags must exist first. So W10, which writes the file, waits for W2b, W6 and W7. *(2026-12-25: since the one yes, §5.14, there are no lines of `connect`, `reader grant` or `kernel deploy`; and there is one of `storage key export`, with `--passphrase-file -`, by the operator's answer of that day.)*
   - *(2026-12-23: install's own plan and confirm carry all six parts (§5.14, W5b). The app's argv has no line for `connect`, `reader grant` or `kernel deploy`, and W10 waits for W5b too.)* *(2026-12-25: farcast has that plan and confirm, W5b, built offline.)*
 - The placeholders are `<name>`, `<project>`, `<region>`, `<cost_limit>` and `<digest>`, beside the file's own `<config>` and `<instance>` (cli/testdata/app/argv.json).
   - `<name>` is a pending install's name, in install's lines.
@@ -621,12 +622,18 @@ Today a FarCast is five commands: `install`, which has no plan before W4, and `c
 - **First:** `storage deploy` after a failed first one (B17), since a resumed install meets it. *(Fixed 2026-12-25: a bucket is created unless the record says it was, and `reader grant` leaves out one that was only named.)*
 
 *(2026-12-25, W5b built, offline, never run against Google. `farcast install --name $INSTANCE --plan` is of every part still missing: for a verified pending install, for a hand-off or a create that stopped, and for an instance that runs and lacks parts. `--confirm <digest>` makes them in this order: the cluster with its registry, FatLine with Shrike and the load balancer, the reader with its read of the registry, TechnoCore, DataSphere, and the reader's read of the bucket. Then it waits up to 15 minutes for DataSphere's replicas to answer. Where it departs from the above:)*
-- **It does not unseal the storage it has made.** The result says `sealed`, or `starting` where the replicas did not all answer in time, and names `farcast storage unseal $INSTANCE` as the next step. It says `up` only of a keyholder that somebody had unsealed before.
+- **It does not unseal the storage it has made.** The result says `sealed`, or `starting` where the replicas did not all answer in time, and names `farcast storage unseal $INSTANCE` as the next step. It says `up` only of a keyholder that somebody had unsealed before. *(Since W5c, below, it does.)*
 - **The project's number is one more value the plan does not have.** This machine keeps it, the plan shows a placeholder for it and says so, and the run uses the number kept. The bucket's name is another: farcast draws it in the run.
 - **The reader's own account is shown,** since the plan grants to it.
 - **`storage deploy` says its phases only inside an install.** As a command of its own it still has none.
 - **What is not planned.** An instance whose reader or writer is not on the certificate route is refused with the four commands to run. One to which FatLine was deployed, whose record names a kernel, a bucket or a keyholder, and shows no granted reader that could look at them, needs `farcast reader grant $INSTANCE --plan` first. A bucket that `farcast storage cp` made before FatLine was there asks for no reader: nothing of FarCast's can be in that cluster yet. One whose keys this machine lacks, or whose anchor has ended, is refused as before. Where nothing is missing the answer is `name_taken`.
-- **Two questions wait for the operator, and neither is built:** whether the one yes also unseals the storage it has just made, and whether a terminal's yes to `farcast install` covers the whole too.
+- **Two questions waited for the operator:** whether the one yes also unseals the storage it has just made, and whether a terminal's yes to `farcast install` covers the whole too. Both were answered yes on 2026-12-25, and both are built.
+
+*(2026-12-25, W5c built, offline, never run against Google:)*
+- **The one yes opens the storage.** The plan has it as a fact of its own, `unseal`, with the replicas and the applications whose working keys are sent, and in words: where the keys go, that the provider runs the machines they are in, that the master keys stay on this machine, and that a replica that restarts is locked again. A first install has no application, so its keyholder is opened empty. The run opens it last, once every replica answers, for at most 5 minutes.
+- **It opens only what is sealed and on no hold.** It sends the keys as a restart's re-seed. So a storage that somebody sealed on purpose stays sealed, and a replica that serves is given no other keys. It sends nothing where the applications in this machine's keyring are not those of the plan. Where the storage was not opened, the run warns, names `farcast storage unseal $INSTANCE`, and is no failure.
+- **A yes at a terminal covers the whole.** On the certificate route `farcast install` shows the same plan there as a question in plain words, with what it costs right above the prompt, and `d` shows every detail. Until the yes nothing is written but the reader's renewed leaf, and the writer is not opened. The plan is made again after the yes, and one that has changed is refused, `plan_changed`, with nothing made: `farcast install --name $INSTANCE` shows it as it is now and asks. A yes that was typed before its question was on the screen is dropped on macOS and Linux, at every question that a yes answers.
+- **What stays as it was.** `--yes` makes the cluster and its registry alone, for scripts. The route of a Google-made key keeps the cost question of the cluster, since it has no plan.
 
 ---
 
@@ -635,7 +642,7 @@ Today a FarCast is five commands: `install`, which has no plan before W4, and `c
 All of this is proposed.
 
 - **The executor** (App/ProcessExecutor.swift):
-  - an optional stdin payload, a pipe written once and closed, for the verify alone;
+  - an optional stdin payload, a pipe written once and closed, for the verify alone; *(2026-12-25: and for the copy of the storage keys, whose passphrase it carries)*
   - stderr read line by line and handed on as it comes;
   - limits per command: the reads keep theirs; the verify has a deadline above the 10-minute settle bound; the create's bound is farcast's own (§5.6); the app sets none for the create, connect, reader grant or kernel deploy, and "no word from farcast for 2 minutes" is shown without killing anything;
   - no stdout cap that stops the child of a write run. Today stdout past its limit stops the child (App/ProcessExecutor.swift:13). A write run's stdout past its limit is marked too large, and the child is left to finish.
@@ -737,7 +744,7 @@ All of this is proposed.
 - **S6:** STS, IAM Credentials and IAM's API, for both roles (cli/enrolverify.go:176-212).
 - **S7:** STS and IAM Credentials as the reader, then one cluster list (gke/client.go:192-201) and the named cluster's read in the asked region (§5.6, fact 3). A separate run cannot reuse the reader that verification minted, which today is handed on in the same process (cli/enrolverify.go:104-111; cli/install.go:795-805), so it opens the pending reader key again, as a resume does (cli/install.go:1215-1237).
 - **S8:** the plan's reads again as the reader (STS, IAM Credentials, the two cluster reads), then STS and IAM Credentials as the writer, the container API's create and a poll every 15 seconds (gke/gke.go:23) up to the create's bound (§5.6), and Artifact Registry.
-- **S9:** connect's, reader grant's and kernel deploy's own calls, as their plans state. *(2026-12-23: the one yes makes them, and adds DataSphere's: the bucket and its grants at Cloud Storage, and the working storage keys, sent from this Mac to the keyholder in the cluster, which holds them in memory only. The master keys stay on the Mac.)* *(2026-12-25, W5b built, offline: the one yes sends no storage key. The keyholder comes up sealed, and the working keys go to it only with `farcast storage unseal $INSTANCE`. Whether the yes is to cover that too waits for the operator, §5.14.)*
+- **S9:** connect's, reader grant's and kernel deploy's own calls, as their plans state. *(2026-12-23: the one yes makes them, and adds DataSphere's: the bucket and its grants at Cloud Storage, and the working storage keys, sent from this Mac to the keyholder in the cluster, which holds them in memory only. The master keys stay on the Mac.)* *(2026-12-25, W5b built, offline: the one yes sends no storage key. The keyholder comes up sealed, and the working keys go to it only with `farcast storage unseal $INSTANCE`. Whether the yes is to cover that too waits for the operator, §5.14.)* *(2026-12-25, W5c built, offline: it covers that too. The working keys of the applications in this Mac's keyring go to the keyholder at the end of the run, and on a first install there are none.)*
 
 ### What Google sees
 
@@ -888,11 +895,12 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 | W4 | CLI: install's and the abandon's plans | W3, Q4 | L |
 | W5 | CLI: progress events | W4, Q5 | M |
 | W5b | CLI: one plan for the whole FarCast (§5.14) | W5, W6, B17 | L |
+| W5c | CLI: the one yes also opens the storage, and a terminal's yes covers the whole (§5.14) | W5b, the two answers of 2026-12-25 | L |
 | W6 | CLI: a record resumed (B82) | W4, Q8 | M |
 | W7 | CLI: release's plan | W4, Q9 | M |
 | W8 | The terminal walk, its free part | W2 to W5, W2b, W5b's plan | S |
 | W9 | Records: decision 9 amended, the finder's note | Q1, Q12 | S |
-| W10 | App: the core | W2b, W5, W5b, W6, W7, W9 | L |
+| W10 | App: the core | W2b, W5, W5b, W5c, W6, W7, W9 | L |
 | W11 | App: the live window | W10, Q2; W8 for S4's address | L |
 | W12 | The stand-in and the hand check | W11 | S |
 | W13 | The billable walk, its runbook, the records | all; G0a, G0b | M |
@@ -931,7 +939,7 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 *(2026-12-23, W1's screens made again for the operator's decisions; how they are is §4's *The screens since 2026-12-23*. This list replaces the one above where the two differ.)*
 - **Built:** `InstallFlow` with one plan and one confirm for all six parts, S9 and its skips gone; the one window, its panes, bar and help; the removal and the finished install in the same look. `InstallJourney` holds what is looked at, and never what is so: that is `InstallFlow`'s.
 - **The cloud step**, added last. The draft holds the cloud, and nothing is checked or made without one that is ready. farcast is not told of it yet: W10's command lines carry it as `--provider`, which `install` takes already (`gke` unless said otherwise), and what a second cloud needs of the steps after it is not designed.
-- **Opening it.** As before. The strip over the window picks a course of events, eleven now, one of them with no `farcast` picked.
+- **Opening it.** As before. The strip over the window picks a course of events, eleven now, one of them with no `farcast` picked. *(2026-12-25: twelve, with one where DataSphere does not answer in time.)*
 - **Where it departs from the first design, for the operator to accept or change:**
   - The four nearest regions stand as cards under the map, and the list is behind a button in the map's corner. The map's one button, "Whole world", undoes a zoom.
   - Nothing says "never a work account", nor that the limit does nothing before the kernel is there, since it is there with the rest.
@@ -1035,8 +1043,8 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 
 *(2026-12-25, W5b built and reviewed, offline. Where it departs from §5.14, and what it leaves to later steps:)*
 - **Nothing was run against Google.** The load balancer's warm-up, the time a grant takes to spread, DataSphere's Pods that start again until they may read the bucket, and what a real cluster's admission does to the workloads ran against fakes or not at all; W13, the billable walk, meets them. W8 makes no cluster, and walks only this step's plan.
-- **§5.14's own note** says that nothing is unsealed, what the plan does not show, what is not planned, and which two questions wait for the operator.
-- **Without a plan nothing widens.** `--yes`, a terminal's yes and `--coordinates` make the cluster and its registry alone, and the result says which parts are missing and how to go on. On an instance that runs and lacks parts they are refused, `name_taken`, in words that name `--plan`.
+- **§5.14's own note** says that nothing is unsealed, what the plan does not show, what is not planned, and which two questions wait for the operator. *(Both are answered and built, W5c.)*
+- **Without a plan nothing widens.** `--yes`, a terminal's yes and `--coordinates` make the cluster and its registry alone, and the result says which parts are missing and how to go on. On an instance that runs and lacks parts they are refused, `name_taken`, in words that name `--plan`. *(Since W5c this is so of `--yes` alone; a terminal is asked about the whole.)*
 - **What is missing is read from the record alone,** in six words: `cluster`, `carrier`, `fatline`, `reader`, `technocore` and `keyholder`. The plan, the run, the result and `instances` read it the same way. The record gained `keyholder.applied` for it, written once DataSphere's apply went through.
 - **One cost fact.** Each line has the floor's name for its part, and `standing_month_cents` is their sum, rounded once, so it can stand a cent beside the lines (B216). The reader has no line, since it bills nothing. The cost facts of `connect`, `kernel deploy`, `storage deploy`, `build` and `run` have both fields too, so those plans' digests changed.
 - **A stop is one error, with the kind of its cause.** It names the part, what is up and bills, and one way on: plan again, or `release`. Where Google refused the bucket's policy it also names `farcast storage deploy $INSTANCE --plan`, which prints the commands for a project Owner.
@@ -1044,6 +1052,20 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
 - **Pods that are late are no failure.** TechnoCore's and DataSphere's give the warning `rollout_unfinished`, and `starting` in the result, with exit 0. That DataSphere's replicas answer does not say which deploy made them.
 - **For the app (W10):** Swift decodes the result's `parts`, `address` and `missing`, the listing's `missing`, and the new words of the events, and goes by `missing` for what is up. It decodes no plan yet, and it offers the rest also to an instance that farcast refuses to plan (B167).
 - **What the reviews left** is in `docs/backlog.md`, under W5b.
+
+**W5c, the one yes opens the storage, and covers the whole at a terminal (CLI; added 2026-12-25).**
+- Builds: the operator's two answers of that day, §5.14's last note; in the app the words, the fixtures and the decoders that go with them, and nothing that runs.
+- Tests: the opening of a sealed, a held, a serving and a partly open keyholder, its bound and its stops; the question's text and its `d`; a no from each state in which it is asked; a yes that makes the whole; a plan that changed while it waited; `--yes` covering no more than it did.
+- For the operator: `farcast install --name $INSTANCE --cost-limit <amount>` at a terminal, one paste, one yes, and a FarCast whose storage is open.
+
+*(2026-12-25, W5c built, offline. Where it goes past the two answers, and what it leaves to later steps:)*
+- **Nothing was run against Google,** and the question was not seen at a real terminal. W13 meets the opening; W8 can walk the question and a no to it, at no cost [proposed].
+- **An install goes on by its name alone at a terminal:** `farcast install --name $INSTANCE`, for a verified setup, a hand-off or a create that stopped, and an instance that runs and lacks parts. The setup's line is not asked for again.
+- **A copy that cannot make a FarCast is refused first.** At a terminal `install` looks before it makes a key whether it carries FarCast's parts, or finds a checkout to build them from.
+- **The yes to the whole bounds the create too,** at 30 minutes, as `--confirm` does.
+- **`release` finishes a hand-off that stopped,** on this machine alone and after its own consent, and then releases the instance. Until now it refused one. `release --plan` and `--confirm` still do.
+- **Ctrl-C ends a question of `install`,** where it waited for Enter before (B221, in part).
+- **What was left** is in `docs/backlog.md`, under W5c.
 
 **W6, a record resumed (CLI).**
 - Builds: §5.11's resume. B82 is fixed and deleted. B89's untrue line is fixed with it, since the same path meets it (BL:470-473).
@@ -1087,15 +1109,21 @@ Each step passes `./check.sh` alone and is committed only when the operator asks
   - By Q12's answer, a dated note on decision 9's "absolute path the operator confirms in Settings" (A21:283) and on decision 6's planting surface (A21:223): the app offers what it finds in a fixed set of places, and never chooses or runs one for the operator.
 - Tests: none; the argv test that enforces it changes in W10.
 - For the operator: the app's limit changes in the record before it changes in code.
-- *(2026-12-25, written: ADR 0021 decision 9 has the amendment, with a note on decision 6 and on Verification 5. It pins the lines as they are since the one yes: install's, the abandon's and release's plans and confirms, and none of `connect`, `reader grant` or `kernel deploy`. The app may pass `release --delete-data`, by the operator's answer of that day: only after they have read in the plan that the bucket holds data, and have retyped the instance's name.)*
+- *(2026-12-25, written: ADR 0021 decision 9 has the amendment, with a note on decision 6 and on Verification 5. It pins the lines as they are since the one yes: install's, the abandon's and release's plans and confirms, and none of `connect`, `reader grant` or `kernel deploy`. The app may pass `release --delete-data`, by the operator's answer of that day: only after they have read in the plan that the bucket holds data, and have retyped the instance's name. By another answer of that day it may also save the copy of the storage keys, which the list had left out.)*
 
 **W10, the app's core.**
 - Builds: the executor's stdin and streaming; `CLIOperator`, with its commit check before each run that makes keys or sends anything; the plans' decoders; `InstallFlow`; the Swift join (B152, deleted); the pasteboard writer; the address opener; the map fed from W2's check document in place of W1's fixture; the finder's candidates and verdicts as values; `plan` added to check.sh:417's list, a reviewed change (§5.1); `argv.json` and the Go test, in one commit with `CLICommand`.
+- *(2026-12-25, four things to add, found by reading and in W5c.)*
+  - **The copy of the storage keys:** the line of `storage key export`, its passphrase on stdin, and its result's decoder. Before the app uses it, farcast says so when the copy could not be written whole (B294).
+  - **A storage that was not opened** (W5c). `keyholder` in the result's `parts` says how it ended, `up`, `sealed` or `starting`, and is what the app goes by: the warning `storage_not_opened` says only that it was not opened in this run, and `rollout_unfinished` for `datasphered` can stand beside an open storage. Once the wizard is left, `instances` does not say that a storage is sealed, so the start list calls such an install finished (B285).
+  - **A `farcast` that cannot install.** One made with a plain `go build` carries none of FarCast's own parts and compiles them from a checkout, which it looks for from the directory it runs in. The app runs it in `/`, so it finds none, and the plan of the whole is refused, after the paste at Google. So the app refuses such a copy for an install before any key is made, and says how one is built that can. `version` says whether a farcast carries them, in `embedded`. Whether they may be deployed is farcast's own rule, on its version and its commit, so `install --check` is to give that answer, by the rule the plan uses [proposed]. For reading an instance such a copy stays as good as it is today.
+  - **The most a part may cost.** The app has one figure for each part. On a cluster without bursting support the parts that run Pods cost more, USD 104.80 a month in all for the USD 77.42, and the plan says so for each, in `max_month_cents`.
 - Tests: §10's Swift list.
 - For the operator: nothing visible yet.
 
 **W11, the live window.**
 - Builds: S0 to S10 and SA on the live CLI, the region map on S2 among them; the finder on S0 and in Settings, statting its fixed places, by Q12's answer, with its comments reworded; the quit guard as a command group, with no `check.sh` change (Q8); keeping the Mac awake; SetupView's and Settings' text; VoiceOver and Dynamic Type.
+- *(2026-12-25: also the copy of the storage keys at the end, with the save panel and the passphrase; and on S0, that a `farcast` which cannot install is shown as such and is not picked for one, W10.)*
 - Tests: the flow on the scripted executor; the quit guard's decision as a value; the run ownership rule's decisions, a closed window and a second write run among them (§6); the accessibility labels, the map's elements and the list among them.
 - For the operator: FarCast can install an instance.
 

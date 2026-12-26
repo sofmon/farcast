@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,8 +11,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/output"
 )
 
 // controllingTerminalChild marks the child run of
@@ -85,4 +90,88 @@ func openControllingTerminalChild(t *testing.T) {
 	if hasControllingTerminal() {
 		t.Fatal("openControllingTerminal gave the child a controlling terminal")
 	}
+}
+
+// typedAhead is the end of a pseudo-terminal that a run reads, at which typed
+// was typed before the run reads anything, and what types there.
+func typedAhead(t *testing.T, typed string) (in *os.File, typeIn func(string)) {
+	t.Helper()
+	keys, terminal := openPseudoTerminal(t)
+	in, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatalf("open the pseudo-terminal's other end: %s", printable(err.Error()))
+	}
+	t.Cleanup(func() { _ = in.Close() })
+	typeIn = func(s string) {
+		if _, err := keys.WriteString(s); err != nil {
+			t.Errorf("type at the pseudo-terminal: %s", printable(err.Error()))
+		}
+	}
+	typeIn(typed)
+	waitTyped(t, in, len(typed))
+	return in, typeIn
+}
+
+// waitTyped waits until the terminal in holds n bytes that nobody has read.
+func waitTyped(t *testing.T, in *os.File, n int) {
+	t.Helper()
+	const fionread = 0x4004667f // <sys/filio.h>: _IOR('f', 127, int)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		held := -1
+		ptyControl(t, in, "count what is typed", func(fd int) (err error) {
+			held, err = unix.IoctlGetInt(fd, fionread)
+			return err
+		})
+		if held == n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the terminal holds %d bytes; want %d", held, n)
+		}
+	}
+}
+
+// A yes that was typed before its question is on the screen answers nothing:
+// a yes-or-no question waits for the next line, and so does the question of
+// the whole FarCast. The setup's line, which a paste can bring in pieces, is
+// read on.
+func TestConsentDropsWhatWasTypedBefore(t *testing.T) {
+	t.Run("yes or no", func(t *testing.T) {
+		in, typeIn := typedAhead(t, "y\n")
+		answered := make(chan bool, 1)
+		go func() {
+			yes, err := newPrompter(in, &bytes.Buffer{}).yesNo("Go on?")
+			answered <- yes || err != nil
+		}()
+		waitTyped(t, in, 0)
+		typeIn("n\n")
+		if <-answered {
+			t.Error("a yes from before the question was taken")
+		}
+	})
+	t.Run("the whole", func(t *testing.T) {
+		r := terminalRig(t, nil)
+		r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
+		in, typeIn := typedAhead(t, "y\n")
+		env, _, errb := installEnvAt(r.dir, output.ModeHuman, in)
+		done := make(chan error, 1)
+		go func() { done <- withParts(t, &installCommand{name: "atlas"}).Run(t.Context(), env, nil) }()
+		waitTyped(t, in, 0)
+		typeIn("n\n")
+		if err := <-done; err != nil || !strings.Contains(errb.String(), "Nothing was made. ") || r.fp.created != nil {
+			t.Errorf("a yes from before the question was taken: %s\n%s", m3b9dSaid(err), printable(errb.String()))
+		}
+		r.writerIdle(t, "a yes from before the question")
+	})
+	t.Run("a line", func(t *testing.T) {
+		in, _ := typedAhead(t, "first\nsecond\n")
+		ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+		defer stop()
+		p := newPrompter(in, &bytes.Buffer{}).until(ctx)
+		for _, want := range []string{"first", "second"} {
+			if got, err := p.line("Line"); err != nil || got != want {
+				t.Fatalf("line = %q, %v; want %q", got, err, want)
+			}
+		}
+	})
 }

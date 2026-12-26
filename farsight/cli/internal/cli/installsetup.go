@@ -657,7 +657,7 @@ const maxStdinAnswer = 4 << 10
 func (c *installCommand) checkCoordinates(ctx context.Context, env *Env, w setupWant) (number string, err error) {
 	answer := c.coordinates
 	if c.readsStdin() {
-		read, err := readUnlessStopped(ctx, io.LimitReader(env.In, maxStdinAnswer+1))
+		read, err := unlessStopped(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(env.In, maxStdinAnswer+1)) })
 		if ctx.Err() != nil {
 			return "", fmt.Errorf(msgStdinStopped, c.name, ctx.Err())
 		}
@@ -673,28 +673,6 @@ func (c *installCommand) checkCoordinates(ctx context.Context, env *Env, w setup
 		return "", answerRefused(c.name, err)
 	}
 	return number, nil
-}
-
-// readUnlessStopped is io.ReadAll of in, given up when ctx is done, as an
-// interrupt makes it: a pipe whose writer never closes it would otherwise
-// keep the run waiting. The read goes on in its goroutine, and its answer is
-// dropped.
-func readUnlessStopped(ctx context.Context, in io.Reader) ([]byte, error) {
-	type answer struct {
-		raw []byte
-		err error
-	}
-	got := make(chan answer, 1)
-	go func() {
-		raw, err := io.ReadAll(in)
-		got <- answer{raw: raw, err: err}
-	}()
-	select {
-	case r := <-got:
-		return r.raw, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // checkWholeAnswer is checkAnswer of an answer that arrived whole, the

@@ -38,11 +38,13 @@ import (
 // key Google made for the drawn writer account in place of the keys, asked
 // for at a terminal and never under --yes. A pending install is resumed
 // with --coordinates, shown again with --setup-only and removed with
-// --abandon. A verified one is planned with --plan and gone on with, in the
-// same hand-off and create, with --confirm (installplan.go), which alone goes
-// on after the cluster and makes the whole FarCast (installwholerun.go). An
-// instance whose create did not finish is gone on with by --coordinates, and
-// by --plan and --confirm (installfinish.go).
+// --abandon. On the certificate route a terminal is asked about the whole
+// FarCast instead (installask.go), and a verified install is planned with
+// --plan and gone on with, in the same hand-off and create, with --confirm
+// (installplan.go). That yes and --confirm go on after the cluster and make
+// the whole (installwholerun.go); --yes makes the cluster and its image
+// registry alone. An instance whose create did not finish is gone on with in
+// the same ways (installfinish.go).
 //
 // With --new-project (2026-12-24) the project is one of the drawn IDs, and
 // the setup makes it. The pending entry and then the record keep the mark
@@ -120,8 +122,9 @@ type installCommand struct {
 	// of a verified pending install, and, with --abandon, the abandon's.
 	consent consentFlags
 	// connect, readerGrant, kernel and storage are the commands whose steps
-	// make a whole FarCast after its cluster. ensureDefaults makes them, for
-	// --plan and --confirm alone: no other run of install has them.
+	// make a whole FarCast after its cluster. ensureDefaults makes them for
+	// the runs that plan the whole, a terminal's question among them, and for
+	// a new install's look at whether this farcast can make it (canMake).
 	connect     *connectCommand
 	readerGrant *readerGrantCommand
 	kernel      *kernelDeployCommand
@@ -155,6 +158,16 @@ func (c *installCommand) wholeCommands() wholeCommands {
 	return wholeCommands{connect: c.connect, reader: c.readerGrant, kernel: c.kernel, storage: c.storage}
 }
 
+// preparedParts are wholeCommands with their defaults, as every plan of the
+// whole is made with them.
+func (c *installCommand) preparedParts(env *Env) wholeCommands {
+	parts := c.wholeCommands()
+	parts.prepare(env)
+	// Its steps are the install's, so the install's log tells them.
+	parts.storage.deployer.events = env.Events
+	return parts
+}
+
 // installGiven is the value flags a command line held.
 type installGiven struct {
 	name, provider, project, region, costLimit bool
@@ -168,7 +181,8 @@ func (*installCommand) Usage() string {
 Usage: farcast install [flags]
        farcast install --name <name> [--abandon] [--plan | --confirm <digest>]
 
-Install a new FarCast instance from a setup you make in the cloud:
+Install a new FarCast instance from a setup you make in the cloud, or go on
+with one that an earlier run left unfinished ('farcast install --name <name>'):
 
   1. install draws the instance's IDs and makes this machine's keys, then
      shows the setup: a block to paste into Cloud Shell as a project Owner,
@@ -180,21 +194,24 @@ Install a new FarCast instance from a setup you make in the cloud:
      console steps end with);
   3. install verifies the setup: each key's exchange and token, and each
      provider read back, waiting up to 10 minutes for Google's IAM;
-  4. it reads the project's clusters as the instance's reader, then asks
-     the cost question;
+  4. at a terminal it shows the whole FarCast, every part and what they
+     cost a month, and asks once;
   5. only after the yes it records the instance, its keys moved into it,
-     and creates its cluster, as the instance's writer.
+     and makes the parts in turn, as the instance's writer.
 
-Nothing billable is made before the cost question. A yes at a terminal, --yes
-and --coordinates make the cluster and its image registry alone. Everything else
-of a whole FarCast is FatLine with its load balancer, the instance's reader,
-TechnoCore, and DataSphere's bucket and keyholder: 'farcast install --name <name>
---plan' shows it with what it costs, and --confirm makes it. A verified setup can be
-planned at once, for one consent to the whole, the cluster included.
+Nothing billable is made before the question. A yes at a terminal, and
+--confirm, make the whole FarCast: the cluster with its image registry, FatLine
+with its load balancer, the instance's reader, TechnoCore, and DataSphere, whose
+storage they open: the working keys go from this machine into the keyholder's
+memory in the cluster, and the master keys stay here. --yes makes the cluster
+and its image registry alone, and so does --google-made-key.
 
 Modes:
-  (none)                 A fresh install, at a terminal: it shows the setup,
-                         then waits for the line its block prints.
+  (none)                 At a terminal, with a name that is free: a new
+                         install, which shows the setup, waits for the line
+                         its block prints, and asks. With the --name of an
+                         install that was verified, that stopped, or that
+                         lacks a part: it asks about what is still missing.
   --check                Say what an install can be given, and make nothing:
                          the regions farcast knows, what an instance costs
                          standing still, cost limits and a name to choose,
@@ -212,14 +229,15 @@ Modes:
                          it is read from a pipe or a file on stdin, and never
                          sits in the process list; nothing can be asked then,
                          so it goes with --verify-only or --yes. It also
-                         finishes an instance whose create did not finish: it
-                         asks the cost question again and asks for the
-                         cluster, or takes the one an earlier run made.
+                         finishes an instance whose create did not finish. At
+                         a terminal it then asks about the whole FarCast; with
+                         --yes it makes the cluster alone, or takes the one an
+                         earlier run made.
   --verify-only          With --coordinates, take the line, verify the setup
-                         and stop: nothing is created, and there is no cost
-                         question. Alone, verify it from the line that came
-                         back before; one verified before is only said to be.
-                         It takes the block's line, not a bare project number.
+                         and stop: nothing is created, and nothing is asked.
+                         Alone, verify it from the line that came back
+                         before; one verified before is only said to be. It
+                         takes the block's line, not a bare project number.
   --plan                 Say what is left to make of a whole FarCast, and
                          change nothing: for a verified pending install, for
                          one that stopped while it was handed off to its
@@ -239,9 +257,10 @@ Modes:
                          part that fails, or a cluster that is not ready
                          after 30 minutes, ends the run and undoes nothing:
                          --plan then says what is left. Last it waits up to
-                         15 minutes for DataSphere to answer; one that is late
-                         is a warning. The storage it leaves is sealed until
-                         'farcast storage unseal <name>'.
+                         15 minutes for DataSphere to answer, and opens the
+                         storage with the keys on this machine. One that is
+                         late, or that somebody sealed on purpose, is a
+                         warning, and 'farcast storage unseal <name>' opens it.
   --abandon              Remove a pending install: print the block that
                          tears down what its setup made, but never a
                          project, then erase this machine's keys for it and
@@ -260,12 +279,14 @@ Flags:
   --google-made-key <file>  Fallback 3: the writer account's key, which Google made and which
                             does not expire, used as the writer only after a yes at a
                             terminal; never under --yes, never with --output json
-  -y, --yes                 The writer's consent: skip the cost question, as a script does;
-                            never taken with --google-made-key
+  -y, --yes                 The writer's consent, as a script gives it: makes the cluster and
+                            its image registry alone, and asks nothing; never taken with
+                            --google-made-key
 
 An instance whose create failed, was stopped or reached its bound stays
-recorded, and its cluster may be there and bill. --plan and --confirm finish
-it, and so does --coordinates; 'farcast release <name>' removes it. Where
+recorded, and its cluster may be there and bill. 'farcast install --name <name>'
+goes on with it at a terminal, and --plan and --confirm do without one;
+'farcast release <name>' removes it. Where
 another farcast on this machine is still waiting for that cluster, let that
 one finish.
 
@@ -285,7 +306,7 @@ const installNewProjectUsage = "have the setup make a new project for this insta
 
 // installYesUsage is install's --yes (ADR 0024 M3b.14, C23): the writer's
 // consent, which never chooses fallback 3.
-const installYesUsage = "the writer's consent: skip the cost question, as a script does; never taken with --google-made-key"
+const installYesUsage = "the writer's consent, as a script gives it: makes the cluster and its image registry alone, and asks nothing; never taken with --google-made-key"
 
 func (c *installCommand) SetFlags(fs *flag.FlagSet) {
 	c.name, c.provider, c.project, c.region, c.costLimit = "", "", "", "", 0
@@ -365,23 +386,29 @@ func (c *installCommand) hasKey() bool { return c.googleMadeKeyGiven || c.google
 // account or role ID, a principal, a key ID, a token or an absolute path:
 // those are in the setup alone, which goes to stdout.
 const (
-	msgInstallNeedsTerminal = "install shows a setup to paste and then waits for the line it prints, which needs a terminal; " +
-		"without one, or with --output json, run 'farcast install --setup-only …' to show the setup, " +
-		"then 'farcast install --name <name> --coordinates <line> --yes'"
+	msgInstallNeedsTerminal = "install shows a setup to paste, waits for the line it prints, and asks before it makes anything, which needs a terminal. " +
+		"Without one, or with --output json: 'farcast install --name <name> … --setup-only' shows the setup, " +
+		"'farcast install --name <name> --coordinates <line> --verify-only' verifies it, " +
+		"and 'farcast install --name <name> --plan', then --confirm, makes the whole FarCast, or what an install already begun still lacks"
 	msgFlagsConflict              = "--%s does not go with --%s"
 	msgResumeKeepsValues          = "--%s is not given with --%s: the pending install keeps the values it began with"
+	msgInstallKeepsValues         = "--%s is not given for %q, whose install keeps the values it began with: 'farcast install --name %s' goes on with it, and another name begins another"
 	msgUnknownProvider            = "--provider %q is not a provider this farcast has"
 	msgGoogleMadeKeyNeverYes      = "--google-made-key is never taken under --yes: Google made that key, it does not expire, and only a yes at a terminal chooses it"
 	msgGoogleMadeKeyNeedsTerminal = "--google-made-key asks its question at a terminal, never with --output json or --setup-only"
 	msgPlanNeedsName              = "--%s needs --name: a plan is of one pending install, and is confirmed by the command it prints"
-	msgProvisionNeedsYes          = "refusing to provision without confirmation; pass --yes"
-	msgCostLimitNotFinite         = `--cost-limit must be a finite amount in USD, > 0 (no default, no "unlimited")`
+	msgProvisionNeedsYes          = "refusing to make anything without an answer: --yes makes the cluster and its image registry alone; " +
+		"for the whole FarCast, --verify-only in the place of --yes verifies the setup, and then --plan and --confirm make it"
+	msgCostLimitNotFinite = `--cost-limit must be a finite amount in USD, > 0 (no default, no "unlimited")`
 
 	msgInstallRecorded = "instance %q already exists; choose another name or run 'farcast release %s' first"
+	// msgInstallWhole is msgInstallRecorded of an instance that lacks no part.
+	msgInstallWhole = "instance %q already exists, and no part of it is missing: if its storage is locked, 'farcast storage unseal %s' opens it; " +
+		"for another instance choose another name, and 'farcast release %s' deletes this one"
 	// msgInstallPartsMissing is msgInstallRecorded of an instance that install
 	// can finish.
-	msgInstallPartsMissing = "instance %q already exists and is no whole FarCast yet: 'farcast install --name %s --plan' shows the rest and what it costs; " +
-		"for another instance, choose another name or run 'farcast release %s' first"
+	msgInstallPartsMissing = "instance %q already exists and is not finished: %s; " +
+		"for another instance choose another name, and 'farcast release %s' deletes this one"
 	msgInstallPending = "instance %q has a pending install on this machine: 'farcast install --name %s --coordinates <line>' resumes it, " +
 		"'farcast install --name %s --setup-only' shows its setup again, and 'farcast install --name %s --abandon' removes it; nothing was made"
 	msgInstallPendingDeviceAdd = "instance %q has a pending device add on this machine, which 'farcast instances' lists: " +
@@ -391,9 +418,12 @@ const (
 	msgInstallPendingUnreadable = "instance %q has a pending entry on this machine whose pending.yaml cannot be read (%v); nothing was made: " +
 		"it holds the only copy of the IDs its setup's teardown needs, so farcast neither resumes nor removes it; " +
 		"restore it, or remove pending/%s/ under the config directory by hand, and what its setup made in Google in the console"
-	msgInstallHandOffUnfinished = "instance %q's install stopped while it handed off to its record: " +
-		"'farcast install --name %s --coordinates <line>' finishes it; nothing was made"
-	msgNoPendingInstall = "instance %q has no pending install on this machine; 'farcast install --name %s' begins one"
+	// msgInstallPendingVerified is msgInstallPending of one that is asked
+	// about, or planned, as it is.
+	msgInstallPendingVerified = "instance %q has a pending install on this machine, and it is verified: " + createWayOnPlan +
+		"; 'farcast install --name %s --abandon' removes it; nothing was made"
+	msgInstallHandOffUnfinished = "instance %q's install stopped while it handed off to its record: %s; nothing was made"
+	msgNoPendingInstall         = "instance %q has no pending install on this machine; 'farcast install --name %s' begins one"
 	// msgInstallDirUnsafe and msgInstallPendingUnsafe are the name's state
 	// that cannot be read safely (§3.1 step 2): its instance directory or
 	// record file, in localWords; its pending entry, in pendingStoreWords.
@@ -462,7 +492,7 @@ const (
 		"and 'farcast release %s' releases the instance and prints the block that removes its setup"
 	msgProvisioningFailed = "provisioning failed: %w; its cluster may be there all the same, and bill: %s, " +
 		"and 'farcast release %s' deletes what was created and prints the block that removes the instance's setup"
-	// msgCreateUnfinished is --confirm's bound on its wait for the cluster
+	// msgCreateUnfinished is a run of the whole's bound on its wait for the cluster
 	// (confirmCreateWait): the wait, the way on, and release. The create is
 	// not undone, so it claims neither a failure nor a cluster.
 	msgCreateUnfinished = "instance %q's cluster was not ready %s after this run asked for it, so it stopped waiting: " +
@@ -507,10 +537,10 @@ const (
 	msgNoGrantReader = "provider %q cannot read its project's number"
 
 	// The result's lines (human).
-	msgResultRest    = "  the rest:    'farcast install --name %s --plan' shows it and what it costs"
+	msgResultRest    = "  the rest:    'farcast install --name %s' shows it at a terminal, with what it costs, and asks; without one, --plan and --confirm"
 	msgResultRestKey = "  the rest:    'farcast connect %s', then 'farcast reader init %s' with the steps it prints, 'farcast kernel deploy %s' and 'farcast storage deploy %s'"
 	msgResultUnseal  = "  next:        'farcast storage unseal %s' opens the storage, with the keys on this machine"
-	msgResultLater   = "  next:        once DataSphere answers, 'farcast storage unseal %s' opens the storage, with the keys on this machine"
+	msgResultLater   = "  next:        'farcast storage unseal %s' opens what is still locked, once DataSphere answers; 'farcast storage state %s' says whether it does"
 	msgResultRun     = "  next:        'farcast run %s <repository>' reads an application and shows what it asks for"
 	msgResultKeyFile = "  writer key:  farcast keeps its own copy in this instance's credentials.yaml; delete the file you downloaded"
 )
@@ -570,6 +600,14 @@ func (c *installCommand) flagConflicts(m consentMode) error {
 // --region, --provider and --cost-limit; and --new-project, which its entry
 // keeps too.
 func (c *installCommand) keptValues(mode string) error {
+	if value := c.keptValue(); value != "" {
+		return usagef(msgResumeKeepsValues, value, mode)
+	}
+	return nil
+}
+
+// keptValue is the first of those values that was given, and "" for none.
+func (c *installCommand) keptValue() string {
 	for _, f := range []struct {
 		name  string
 		given bool
@@ -581,10 +619,10 @@ func (c *installCommand) keptValues(mode string) error {
 		{"cost-limit", c.hasCostLimit()},
 	} {
 		if f.given {
-			return usagef(msgResumeKeepsValues, f.name, mode)
+			return f.name
 		}
 	}
-	return nil
+	return ""
 }
 
 // resumeMode is the flag a run that keeps a pending install's values was
@@ -652,7 +690,7 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 			return err
 		}
 	}
-	prompt := newPrompter(env.In, env.Err)
+	prompt := newPrompter(env.In, env.Err).until(ctx)
 	// 1: the name, before every other input (C3).
 	if err := c.resolveName(interactive, prompt); err != nil {
 		return err
@@ -716,21 +754,25 @@ type nameState struct {
 
 // installState is what a name is on this machine, in one of a closed set
 // of words, which --check's document carries (check.name.state).
+//
+// A verified install at statePending, and one at stateHandOffUnfinished or
+// stateCreateUnfinished, is gone on with by its name alone at a terminal, by
+// --plan and --confirm, and by --coordinates, the one way on a Google-made
+// key. --abandon gives up the first, and release the other two.
 type installState string
 
 const (
 	stateFree              installState = "free"                // nothing here: an install can begin
-	statePending           installState = "pending"             // a pending install, which --coordinates goes on with
+	statePending           installState = "pending"             // a pending install
 	stateRecorded          installState = "recorded"            // an instance, or its directory
-	stateHandOffUnfinished installState = "hand_off_unfinished" // a record beside its pending entry, which --coordinates finishes
+	stateHandOffUnfinished installState = "hand_off_unfinished" // a record beside its pending entry
 	stateNoPendingYaml     installState = "no_pending_yaml"     // a pending entry with no pending.yaml, which --abandon removes
 	statePendingUnreadable installState = "pending_unreadable"  // a pending entry whose pending.yaml is refused
 	stateDeviceAdd         installState = "device_add"          // a pending device add
 
-	// stateCreateUnfinished is an instance whose create did not finish, which
-	// --coordinates, --plan and --confirm go on with. --check's document says
-	// recorded for it: its set of words is closed, and its reader refuses a
-	// new one.
+	// stateCreateUnfinished is an instance whose create did not finish.
+	// --check's document says recorded for it: its set of words is closed, and
+	// its reader refuses a new one.
 	stateCreateUnfinished installState = "create_unfinished"
 )
 
@@ -813,6 +855,12 @@ func readNameState(dir config.Dir, name string) (nameState, error) {
 // is drawn, made or written before it passes.
 func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive bool, prompt *prompter, st nameState) error {
 	name := c.name
+	if c.goesOn(env.ConfigDir, st, interactive) {
+		if value := c.keptValue(); value != "" {
+			return usagef(msgInstallKeepsValues, value, name, name)
+		}
+		return c.askWhole(ctx, env, prompt)
+	}
 	if err := nameRefused(name, st); err != nil {
 		return namePartsMissing(env.ConfigDir, name, st, err)
 	}
@@ -822,7 +870,11 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 		if c.hasCoordinates() && !c.verifyOnly {
 			return c.resumeHandOff(ctx, env, interactive, prompt)
 		}
-		return withKind(kindInstallState, fmt.Errorf(msgInstallHandOffUnfinished, name, name))
+		w, err := planOf(env.ConfigDir, name, st)
+		if err != nil {
+			return err
+		}
+		return withKind(kindInstallState, fmt.Errorf(msgInstallHandOffUnfinished, name, createWayOn(w.meta)))
 	case stateCreateUnfinished:
 		if c.hasCoordinates() && !c.verifyOnly {
 			return c.finishCreate(ctx, env, interactive, prompt, st)
@@ -840,6 +892,9 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 			}
 			return c.reshow(env, st.p)
 		}
+		if st.p.State == config.PendingVerified && st.p.Route == config.RouteCertificate {
+			return withKind(kindInstallPending, fmt.Errorf(msgInstallPendingVerified, name, name, name))
+		}
 		return withKind(kindInstallPending, fmt.Errorf(msgInstallPending, name, name, name, name))
 	}
 	if c.verifyOnly || c.hasCoordinates() {
@@ -850,6 +905,21 @@ func (c *installCommand) dispatch(ctx context.Context, env *Env, interactive boo
 		route = config.RouteGoogleMadeKey
 	}
 	return c.fresh(ctx, env, interactive, prompt, route)
+}
+
+// goesOn reports whether a run with no flag that says how goes on with name,
+// whose state is st, by asking about what it still lacks (askWhole): a setup
+// that is verified, or an instance that is not finished, on the certificate
+// route. Every other state is what dispatch says of it.
+func (c *installCommand) goesOn(dir config.Dir, st nameState, interactive bool) bool {
+	if c.setupOnly || c.verifyOnly || c.hasCoordinates() || c.hasKey() {
+		return false
+	}
+	if p := st.p; st.state() == statePending {
+		return p.State == config.PendingVerified && c.asksWhole(interactive, p.Route)
+	}
+	w, err := wholeOf(dir, c.name, st)
+	return err == nil && certificateRoutes(w.meta) && c.asksWhole(interactive, config.RouteCertificate)
 }
 
 // nameRefused is install's refusal of a name in a state no run of it goes
@@ -870,16 +940,20 @@ func nameRefused(name string, st nameState) error {
 }
 
 // namePartsMissing is refused, nameRefused's of name, with the way to the rest
-// where name is an instance that --plan and --confirm can finish.
+// where name is an instance that install can finish, and wholeOf's where
+// name lacks nothing.
 func namePartsMissing(dir config.Dir, name string, st nameState, refused error) error {
 	if st.state() != stateRecorded {
 		return refused
 	}
 	w, err := wholeOf(dir, name, st)
-	if err != nil || !certificateRoutes(w.meta) {
+	switch {
+	case err != nil:
+		return err
+	case !certificateRoutes(w.meta):
 		return refused
 	}
-	return withKind(kindNameTaken, fmt.Errorf(msgInstallPartsMissing, name, name, name))
+	return withKind(kindNameTaken, fmt.Errorf(msgInstallPartsMissing, name, createWayOn(w.meta), name))
 }
 
 // noPendingInstall refuses a run that goes on with a pending install of
@@ -976,6 +1050,12 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err := c.resolveInputs(interactive, prompt); err != nil {
 		return err
 	}
+	whole := c.asksWhole(interactive, route)
+	if whole && !c.setupOnly {
+		if err := c.preparedParts(env).canMake(ctx); err != nil {
+			return err
+		}
+	}
 	warnFloor(env.Err, c.costLimit)
 	warnRegion(env.Err, c.name, c.provider, c.region)
 	// F3, F4.
@@ -1052,7 +1132,10 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err := markVerified(env, interactive, p, store, v); err != nil {
 		return err
 	}
-	return c.finishCertificate(ctx, env, interactive, prompt, p, store, v.reader, false)
+	if whole {
+		return c.askWhole(ctx, env, prompt)
+	}
+	return c.finishCertificate(ctx, env, interactive, p, store, v.reader, false)
 }
 
 // show renders p's setup from roles, prints it (stdout; JSON with -o
@@ -1205,13 +1288,16 @@ func closeEnrolment(name string, store *devicekey.Store) error {
 	return nil
 }
 
-// finishCertificate is §3.2's F15 to F18 on the certificate route, from a
-// verified entry: the project's clusters read as the reader (Validate), the
-// floor warning on a resume, the cost question, the hand-off and the
-// cluster.
-func (c *installCommand) finishCertificate(ctx context.Context, env *Env, interactive bool, prompt *prompter,
+// finishCertificate is §3.2's F15 to F18 on the certificate route under
+// --yes, from a verified entry: the project's clusters read as the reader
+// (Validate), the floor warning on a resume, the hand-off and the cluster
+// alone. A terminal is asked about the whole instead (askWhole).
+func (c *installCommand) finishCertificate(ctx context.Context, env *Env, interactive bool,
 	p *config.Pending, store *devicekey.Store, reader kube.Credential, resume bool) error {
 	name := p.Name
+	if !c.assumeYes { // no caller comes here without it
+		return usagef("%s", msgProvisionNeedsYes)
+	}
 	// F15.
 	prov, _, err := providerAs(reader, p.Provider, p.Project, p.Region)
 	if err != nil {
@@ -1220,8 +1306,8 @@ func (c *installCommand) finishCertificate(ctx context.Context, env *Env, intera
 	if err := prov.Validate(ctx); err != nil {
 		return fmt.Errorf(msgReaderNotValidated, name, err, name, name)
 	}
-	// The anchors' ends the record keeps, read from their certificates
-	// before the question, which open no key.
+	// The anchors' ends the record keeps, read from their certificates,
+	// which opens no key.
 	ends, err := pendingAnchorEnds(name, store)
 	if err != nil {
 		return err
@@ -1230,14 +1316,7 @@ func (c *installCommand) finishCertificate(ctx context.Context, env *Env, intera
 		warnFloor(env.Err, p.CostLimit.Amount)
 	}
 	// F16.
-	consent, ok, err := c.costGate(env, interactive, prompt, summaryOfPending(p))
-	if err != nil || !ok {
-		if err == nil {
-			fprintf(env.Err, msgStillPending+"\n", name, name, name)
-		}
-		return err
-	}
-	return handOff(ctx, env, interactive, p, ends, consent, printInstalled(env))
+	return handOff(ctx, env, interactive, p, ends, writerConsent(consentYes, true), printInstalled(env))
 }
 
 // providerAs is a provider opened as reader, the instance's reader, for
@@ -1299,24 +1378,23 @@ func pendingAnchorEnds(name string, store *devicekey.Store) (map[string]time.Tim
 	return ends, nil
 }
 
-// installSummary is what the cost question's summary names.
+// installSummary is what the cost question's summary names. Only fallback 3
+// is asked it: the certificate route is asked about the whole (askWhole).
 type installSummary struct {
 	name, provider, project, region, cluster string
-	origin                                   config.ProjectOrigin // project's
 	costLimit                                float64
-	route                                    config.Route // the writer's
 }
 
 // summaryOfPending is p's summary.
 func summaryOfPending(p *config.Pending) installSummary {
-	return installSummary{name: p.Name, provider: p.Provider, project: p.Project, origin: p.ProjectOrigin, region: p.Region,
-		cluster: clusterPrefix + p.Name, costLimit: p.CostLimit.Amount, route: p.Route}
+	return installSummary{name: p.Name, provider: p.Provider, project: p.Project, region: p.Region,
+		cluster: clusterPrefix + p.Name, costLimit: p.CostLimit.Amount}
 }
 
 // summaryOfRecord is meta's summary, a stopped hand-off's.
 func summaryOfRecord(meta *config.InstanceMetadata) installSummary {
-	return installSummary{name: meta.Name, provider: meta.Provider, project: meta.Project, origin: meta.ProjectOrigin, region: meta.Region,
-		cluster: meta.Cluster, costLimit: meta.CostLimit.Amount, route: routeOf(meta, config.RoleWriter)}
+	return installSummary{name: meta.Name, provider: meta.Provider, project: meta.Project, region: meta.Region,
+		cluster: meta.Cluster, costLimit: meta.CostLimit.Amount}
 }
 
 // costGate is the cost question (F16): under --yes no question, the
@@ -1347,11 +1425,7 @@ func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 	fprintln(w, "About to install a FarCast instance:")
 	fprintf(w, "  name:        %s\n", s.name)
 	fprintf(w, "  provider:    %s\n", s.provider)
-	if s.origin == config.ProjectFromSetup {
-		fprintf(w, "  project:     %s (made by its setup)\n", s.project)
-	} else {
-		fprintf(w, "  project:     %s\n", s.project)
-	}
+	fprintf(w, "  project:     %s\n", s.project)
 	fprintf(w, "  region:      %s\n", s.region)
 	if pricedElsewhere(s.region) {
 		// Beside the limit it bears on, and before the yes: the floor and
@@ -1360,11 +1434,7 @@ func (c *installCommand) printSummary(w io.Writer, s installSummary) {
 	}
 	fprintf(w, "  cluster:     %s\n", s.cluster)
 	fprintf(w, "  cost limit:  %s %.2f / %s\n", costCurrency, s.costLimit, costPeriod)
-	if s.route == config.RouteGoogleMadeKey {
-		fprintln(w, "  writer:      a key Google made (fallback 3)")
-	} else {
-		fprintln(w, "  identity:    certificate route, this machine's keys")
-	}
+	fprintln(w, "  writer:      a key Google made (fallback 3)")
 	fprintln(w, "This creates billable cloud resources.")
 }
 
@@ -1410,14 +1480,18 @@ func handOffMeta(p *config.Pending, ends map[string]time.Time, now time.Time) (*
 }
 
 // afterCluster is what a run does once its instance's cluster answers and its
-// record says so: it is handed the result of the cluster alone, and its error
-// is the run's. A run that ends before that never calls it.
-type afterCluster func(context.Context, installResult) error
+// record says so: do is handed the result of the cluster alone, and its error
+// is the run's. A run that ends before that never calls it. whole says that
+// the parts after the cluster are made too (wholeRun).
+type afterCluster struct {
+	whole bool
+	do    func(context.Context, installResult) error
+}
 
 // printInstalled is the afterCluster of a run that makes the cluster and
 // nothing more: it prints the result.
 func printInstalled(env *Env) afterCluster {
-	return func(_ context.Context, r installResult) error { return env.Printer.Print(r) }
+	return afterCluster{do: func(_ context.Context, r installResult) error { return env.Printer.Print(r) }}
 }
 
 // openProviderAsWriter opens the provider of the instance meta records with
@@ -1444,21 +1518,19 @@ func openProviderAsWriter(env *Env, meta *config.InstanceMetadata, consent roleC
 // deleting by releasingRefused, and then the record as it is on disk, one
 // that no longer loads as loadRecord refuses it, not_found when it is
 // gone, and one at status deleting by releasingRefused. A release can mark
-// or remove the record while a question waits, a stopped hand-off's cost
-// question among them, whose ResumeAdoption has removed the entry that
-// keeps release off; so every caller is held to the record on disk at the
-// point of creation, and creates no cluster for an instance being
-// released. These refusals are returned as they are: no cluster was
-// created, and release is already what they name, or there is no record
-// to release.
+// or remove the record while a question waits, or while a plan is made again;
+// so every caller is held to the record on disk at the point of creation, and
+// creates no cluster for an instance being released. These refusals are
+// returned as they are: no cluster was created, and release is already what
+// they name, or there is no record to release.
 //
 // So is a record whose status is no longer the one meta was read with: another
 // farcast has gone on with it, and a second create is not asked for
 // (createMoved).
 //
-// --confirm's consent bounds the wait for the cluster (confirmCreateWait),
-// since nobody may be at that run to stop it; a terminal's yes and --yes
-// leave it unbounded.
+// A run of the whole bounds the wait for the cluster (confirmCreateWait),
+// since nobody may be at it to stop it; one that makes the cluster alone,
+// after a terminal's yes or --yes, leaves it unbounded.
 func provision(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent, next afterCluster) error {
 	return provisionAsked(ctx, env, interactive, meta, consent, false, next)
 }
@@ -1499,7 +1571,7 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		fprintf(env.Err, "Provisioning %s in %s — this can take several minutes…\n", meta.Cluster, meta.Region)
 	}
 	wait := time.Duration(0)
-	if consent.Confirmed() {
+	if next.whole {
 		wait = confirmCreateWait
 	}
 	created := env.Events.creating(&spec, wait)
@@ -1563,7 +1635,7 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 	default:
 		fprintf(env.Err, "Warning: the instance's image registry could not be created: %v\n", err)
 		again := fmt.Sprintf("The instance is usable; 'farcast connect %s' will try again.", name)
-		if consent.Confirmed() {
+		if next.whole {
 			again = "This run tries again when it comes to FatLine."
 		}
 		fprintln(env.Err, again)
@@ -1599,7 +1671,7 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		return withKind(kindClusterUnreachable, unreachable)
 	}
 	// P7.
-	return next(ctx, installResultOf(dir, meta, nil))
+	return next.do(ctx, installResultOf(dir, meta, nil))
 }
 
 // installResultOf is the result of a run of install that left meta. seen holds
@@ -1658,8 +1730,8 @@ func clusterSpec(meta *config.InstanceMetadata) (planck.ClusterSpec, error) {
 	}, nil
 }
 
-// confirmCreateWait is how long --confirm waits for the cluster it asked
-// for (docs/design/install-wizard-design.md §5.6). It is a variable for the
+// confirmCreateWait is how long a run of the whole waits for the cluster it
+// asked for (docs/design/install-wizard-design.md §5.6). It is a variable for the
 // package's tests.
 var confirmCreateWait = 30 * time.Minute
 
@@ -1761,6 +1833,10 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 	if err != nil {
 		return err
 	}
+	whole := c.asksWhole(interactive, p.Route)
+	if whole && p.State == config.PendingVerified {
+		return c.askWhole(ctx, env, prompt)
+	}
 	var reader kube.Credential
 	var store *devicekey.Store
 	if p.State != config.PendingVerified {
@@ -1768,6 +1844,9 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		var v enrolmentVerified
 		if store, v, err = verifyAnswered(ctx, env, interactive, interactive, p, number); err != nil {
 			return err
+		}
+		if whole {
+			return c.askWhole(ctx, env, prompt)
 		}
 		reader = v.reader
 	} else {
@@ -1780,7 +1859,7 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		}
 	}
 	// R7.
-	return c.finishCertificate(ctx, env, interactive, prompt, p, store, reader, true)
+	return c.finishCertificate(ctx, env, interactive, p, store, reader, true)
 }
 
 // verifyAnswered is §3.3's R4 and R5, from an entry that is not verified
@@ -2048,10 +2127,12 @@ func federatedReader(fed *kube.Federation, aud string, ident devicekey.Identity,
 
 // resumeHandOff is §3.4: a record beside its pending entry, a hand-off that
 // stopped, finished by --coordinates: the line checked against the record,
-// then ResumeAdoption, which is local, then the floor warning and the cost
-// question, then the writer. There is no Validate: it passed before that
-// hand-off began. A "no" leaves the record without its entry, which
-// finishCreate goes on with.
+// and then, on the certificate route at a terminal, the question of the whole
+// (askWhole). Otherwise ResumeAdoption, which is local, then the floor warning
+// and the consent, then the writer: under --yes, or on fallback 3 after the
+// cost question, whose "no" leaves the record without its entry, which
+// finishCreate goes on with. There is no Validate: it passed before that
+// hand-off began.
 func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactive bool, prompt *prompter) error {
 	dir, name := env.ConfigDir, c.name
 	// H1.
@@ -2075,6 +2156,9 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 	if _, err := c.checkCoordinates(ctx, env, wantOfRecord(meta, meta.Identity)); err != nil {
 		return err
 	}
+	if c.asksWhole(interactive, routeOf(meta, config.RoleWriter)) {
+		return c.askWhole(ctx, env, prompt)
+	}
 	// H4.
 	if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
 		return handOffStopped(meta, err)
@@ -2093,12 +2177,11 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 
 // provisionRecorded is §3.4's H6, what follows the consent on a finished
 // hand-off, whichever of its ways gave it: the record reloaded, and its
-// cluster. ResumeAdoption removed the entry that keeps release off, so a
-// release may have marked the record while a question waited: that is
-// refused in releasingRefused's words, and any other status but
-// provisioning as H1 refuses it, as the record is no longer this hand-off's
-// (ADR 0024 M3b.14, fix round 2). provision holds the record on disk to the
-// same once more, before the writer opens.
+// cluster. A release may have marked the record since it was read: that is
+// refused in releasingRefused's words, and any other status but provisioning as
+// H1 refuses it, as the record is no longer this hand-off's (ADR 0024 M3b.14,
+// fix round 2). provision holds the record on disk to the same once more,
+// before the writer opens.
 func provisionRecorded(ctx context.Context, env *Env, interactive bool, name string, consent roleConsent, next afterCluster) error {
 	meta, err := loadRecord(env.ConfigDir, name)
 	if err != nil {
@@ -2421,8 +2504,9 @@ type installPart struct {
 }
 
 // The states of a part. A part is up once its record says so. TechnoCore can
-// be recorded while its Pod still starts. A keyholder that answers is sealed,
-// or up where someone unsealed it; one that did not answer yet is starting.
+// be recorded while its Pod still starts. A keyholder is up once it is open,
+// and sealed where it answers and none of its replicas is open. It is
+// starting while it was not seen to answer, or only a part of it is open.
 const (
 	partUp       = "up"
 	partStarting = "starting"
@@ -2515,7 +2599,7 @@ func (r installResult) Human(w io.Writer) error {
 }
 
 // humanParts prints r's parts, the address, and the one step that comes next:
-// the parts that are missing, the storage that is still sealed, or an
+// the parts that are missing, the storage where it is not open, or an
 // application.
 func (r installResult) humanParts(w io.Writer) {
 	said := map[string]string{floorCluster: "the cluster", floorCarrier: "the load balancer", floorFatLine: "FatLine and Shrike", partReader: "the reader",
@@ -2541,7 +2625,7 @@ func (r installResult) humanParts(w io.Writer) {
 	case keyholder == partSealed:
 		fprintf(w, msgResultUnseal+"\n", n)
 	case keyholder == partStarting:
-		fprintf(w, msgResultLater+"\n", n)
+		fprintf(w, msgResultLater+"\n", n, n)
 	default:
 		fprintf(w, msgResultRun+"\n", n)
 	}

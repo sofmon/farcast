@@ -838,7 +838,7 @@ func installBlocks() []installBlock {
 	itsOwn := []string{`a cluster named "farcast-atlas" is in region us-central1 and cannot be used: it is in an error state.`,
 		"An earlier run of this install most likely made it, but farcast cannot tell", "'farcast release atlas' deletes it", "a new install can then begin"}
 	unusable := []string{`a cluster named "farcast-atlas"`, "in region us-central1 already and cannot be used: it is in an error state.",
-		"This install did not make it and will not touch it. Look at it in the provider's console", "delete it there and plan this install again"}
+		"This install did not make it and will not touch it. Look at it in the provider's console", "delete it there and try this install again"}
 	return []installBlock{
 		{"keys_made", at(config.RouteCertificate, config.PendingKeysMade), kindInstallState, []string{verify}, false},
 		{"setup_shown", at(config.RouteCertificate, config.PendingSetupShown), kindInstallState, []string{verify}, false},
@@ -846,7 +846,7 @@ func installBlocks() []installBlock {
 		{"fallback 3", at(config.RouteGoogleMadeKey, config.PendingVerified), kindInstallState, []string{"a Google-made key", "--coordinates <line>'"}, false},
 		{"no plan key", verified(func(t *testing.T, r *planRig) { r.edit(t, noKey) }), kindInstallState, []string{"'farcast install --name atlas --abandon'"}, false},
 		{"a stopped hand-off with no plan key", verified(func(t *testing.T, r *planRig) { r.edit(t, noKey); r.e.p.PlanKey = ""; r.stop(t, "kept") }),
-			kindInstallState, []string{"'farcast install --name atlas --coordinates <line>' finishes its hand-off"}, false},
+			kindInstallState, []string{"'farcast install --name atlas --coordinates <line> --yes' makes its cluster and image registry alone"}, false},
 		{"a record being released", verified(func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
@@ -889,13 +889,13 @@ func installBlocks() []installBlock {
 		{"a region refused, a hand-off stopped", verified(func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.fp.findingErr = leaky(status.Error(codes.InvalidArgument, "location is not valid"))
-		}), kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast install --name atlas --coordinates <line>' at a terminal finishes this one's hand-off"}, true},
+		}), kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast release atlas' at a terminal, or with --yes, releases this install"}, true},
 		{"a cluster that failed, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}, nil),
 			kindClusterFailed, itsOwn, true},
 		{"a cluster not as asked, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterOther, Why: "it is in an error state"}, nil),
 			kindClusterFailed, itsOwn, true},
 		{"a cluster being deleted, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterStopping, Why: "it is being deleted"}, nil),
-			kindClusterRejected, []string{"and it is being deleted: plan this install again later"}, true},
+			kindClusterRejected, []string{"and it is being deleted: try this install again later"}, true},
 		{"a region refused, a create unfinished", unfinished(planck.ClusterFinding{}, leaky(status.Error(codes.InvalidArgument, "location is not valid"))),
 			kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast release atlas' releases this instance, and another can begin"}, true},
 		{"the read forbidden, a create unfinished", unfinished(planck.ClusterFinding{}, leaky(planck.ErrReadForbidden)), kindForbidden,
@@ -917,9 +917,9 @@ func installBlocks() []installBlock {
 			r.unfinishedKey(t, config.InstanceError)
 			return r
 		}, kindInstallState, []string{"a Google-made key", "'farcast install --name atlas --coordinates <line>'"}, false},
-		{"a cluster being deleted", found(planck.ClusterStopping, "it is being deleted"), kindClusterRejected, []string{"and it is being deleted: plan this install again later"}, true},
-		{"a cluster in a state not known", found(planck.ClusterUnknown, "it is in a state FarCast does not know"), kindClusterRejected, []string{"plan this install again later"}, true},
-		{"a finding of a later planck", found("upgrading", ""), kindClusterRejected, []string{"and it is in a state this farcast does not know: plan this install again later"}, true},
+		{"a cluster being deleted", found(planck.ClusterStopping, "it is being deleted"), kindClusterRejected, []string{"and it is being deleted: try this install again later"}, true},
+		{"a cluster in a state not known", found(planck.ClusterUnknown, "it is in a state FarCast does not know"), kindClusterRejected, []string{"try this install again later"}, true},
+		{"a finding of a later planck", found("upgrading", ""), kindClusterRejected, []string{"and it is in a state this farcast does not know: try this install again later"}, true},
 		{"a finding of no known state", found("mended", ""), kindClusterRejected, []string{"it is in a state this farcast does not know"}, true},
 	}
 }
@@ -1237,7 +1237,7 @@ func TestInstallConfirmStopsWaitingForTheCluster(t *testing.T) {
 			if code != 1 || kind != kindCreateUnfinished {
 				t.Fatalf("--confirm exited %d, %s: %s; want create_unfinished", code, kind, printable(message))
 			}
-			for _, words := range []string{"was not ready 50ms after", "Google may still finish the cluster, which bills once it runs", "recorded as provisioning", "'farcast install --name atlas --plan'", "'farcast release atlas'"} {
+			for _, words := range []string{"was not ready 50ms after", "Google may still finish the cluster, which bills once it runs", "recorded as provisioning", "'farcast install --name atlas'", "'farcast release atlas'"} {
 				if !strings.Contains(message, words) {
 					t.Errorf("the refusal does not say %q: %s", words, printable(message))
 				}
@@ -1404,8 +1404,8 @@ func TestInstallPlanTellsOfTheRegionAndTheCluster(t *testing.T) {
 		{"a region not in the catalogue", "europe-west99", planck.ClusterAbsent, "", false, "create_cluster", []string{"europe-west99", "'farcast install --name atlas --abandon'"}},
 		{"a region not in the catalogue, a hand-off stopped", "europe-west99", planck.ClusterAbsent, "moved", false, "create_cluster", []string{"europe-west99"}},
 		{"a cluster that runs", "europe-west4", planck.ClusterAdoptable, "", true, "adopt_cluster",
-			[]string{`A cluster named "farcast-atlas" already runs in region europe-west4 as this install asks for one: --confirm takes it and makes none.`}},
-		{"a cluster being made", "europe-west4", planck.ClusterStarting, "", true, "adopt_cluster", []string{"is still being created or changed: --confirm waits for it"}},
+			[]string{`A cluster named "farcast-atlas" already runs in region europe-west4 as this install asks for one: this install takes it and makes none.`}},
+		{"a cluster being made", "europe-west4", planck.ClusterStarting, "", true, "adopt_cluster", []string{"is still being created or changed: this install waits for it"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newPlanRig(t)

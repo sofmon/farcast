@@ -76,6 +76,9 @@ type releaseStep struct {
 	reader    *releaseReader
 	teardown  *releaseTeardown
 	finishing bool
+	// handOff is that destroy first finishes the hand-off of the install
+	// that recorded the instance (handOffUnfinished).
+	handOff bool
 	// unchanged, under --confirm alone, refuses just before the status write
 	// if the confirmed plan is no longer the instance's, given what the writer
 	// found in its bucket. nil otherwise.

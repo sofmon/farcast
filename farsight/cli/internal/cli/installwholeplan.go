@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -18,8 +19,10 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
+	"github.com/sofmon/farcast/fatline/deploy"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	tkube "github.com/sofmon/farcast/technocore/kube"
+	"github.com/sofmon/farcast/technocore/pricing"
 )
 
 // One plan of the whole FarCast (the wizard's W5b,
@@ -28,8 +31,9 @@ import (
 // the instance's record does not show up yet (installwhole.go). It is the
 // four commands' own plans, each made from a copy of the record as the parts
 // before it will leave it, and joined into one list of facts under one
-// digest. The run (installwholerun.go) executes the decisions prepared here and
-// plans no part a second time.
+// digest; and, where it deploys the keyholder, the opening of the storage. The
+// run (installwholerun.go) executes the decisions prepared here and plans no
+// part a second time.
 //
 // No plan here names the project's number, as none of install's does. This
 // file imports no devicekey, as installplan.go does not.
@@ -50,9 +54,9 @@ const (
 	// msgWholeReaderFirst is an instance whose cluster may hold what only a
 	// reader can tell, and that has none granted.
 	msgWholeReaderFirst = "instance %q's record names a kernel, a bucket or a keyholder, and shows no reader granted that could look at them, " +
-		"so install cannot plan what is still missing: 'farcast reader grant %s --plan' plans the reader's grant, " +
-		"and after it 'farcast install --name %s --plan' plans the rest"
-	msgWholeNamespaceMoved = "the namespace %s of instance %q was replaced while its plan was made; this run changed nothing: plan it again"
+		"so install cannot plan what is still missing: 'farcast reader grant %s' grants one, " +
+		"and after it 'farcast install --name %s' plans the rest; without a terminal both take --plan and then --confirm"
+	msgWholeNamespaceMoved = "the namespace %s of instance %q was replaced while its plan was made; this run changed nothing: try again"
 )
 
 // The whole plan's notices.
@@ -71,6 +75,25 @@ const (
 	msgWholeKeyring = "The keyring that opens the storage is made on this machine alone, as keys.yaml in the instance's directory. " +
 		"Once it is there, copy that directory somewhere offline, as for the instance's CA key."
 	msgWholeKeyLoss = "WARNING: " + datasphere.KeyLossWarning
+	// What is said of the opening of the storage: where the keys go and who
+	// runs the machines there, that a new FarCast has none to send, and that a
+	// restart locks a replica again.
+	msgWholeUnseal = "Opening the storage: the working keys go from this machine, over the instance's own tunnel, " +
+		"into the memory of DataSphere's keyholder in the cluster, and are written nowhere there. " +
+		"The provider runs the machines that memory is in. " +
+		"The master keys, which the working keys are made from, are not sent."
+	msgWholeUnsealNone = "A new FarCast has no application yet, so no working key is sent now: " +
+		"the keyholder is opened empty, and 'farcast run' sends it each application's."
+	// msgWholeUnsealLate is msgWholeUnsealNone where the cluster is up already:
+	// an application that ran before there was a keyholder has no identity in
+	// the storage.
+	msgWholeUnsealLate = "No application has working keys yet, so none is sent now: " +
+		"the keyholder is opened empty, and 'farcast run' sends it each application's. " +
+		"An application that runs already needs 'farcast run' once more before it can use the storage."
+	msgWholeRelock = "A replica that restarts is locked again. 'farcast storage unseal %s' opens it."
+	// msgWholeKeysElsewhere is a keyholder that this machine cannot open.
+	msgWholeKeysElsewhere = "The storage keys of %q are not on this machine, so this install cannot open the storage. " +
+		"'farcast storage key import' brings them from the machine that has them, and then 'farcast storage unseal %s' opens it."
 )
 
 // wholeCommands are the four commands whose plans the whole is made of, with
@@ -101,8 +124,35 @@ func (c wholeCommands) prepare(env *Env) {
 func (c wholeCommands) precheck() error {
 	for _, d := range []*fatlineDeployer{&c.connect.fatlineDeployer, &c.kernel.deployer, &c.storage.deployer} {
 		if err := d.precheck(); err != nil {
-			return err
+			return &notReleaseError{strings.TrimSuffix(err.Error(), msgOrSource) + "; this run made nothing"}
 		}
+	}
+	return nil
+}
+
+// What a farcast that carries no components lacks to build them.
+const (
+	msgInstallNoSource = "this farcast was built from source and carries no images of FarCast's parts, and there is no farcast checkout here to build them from; " +
+		"this run made nothing: run it from a checkout, or use a release farcast"
+	msgInstallNoGo = "this farcast was built from source and must compile FarCast's parts, and it found no Go here that it can use%s; " +
+		"this run made nothing: install Go, or use a release farcast"
+)
+
+// canMake refuses a farcast that cannot make FarCast's parts: one that
+// precheck refuses, or one that carries none and has no checkout or no Go to
+// build them with. A new install asks before it makes a key, since its plan
+// comes only once the setup is made and pasted.
+func (c wholeCommands) canMake(ctx context.Context) error {
+	d := &c.connect.fatlineDeployer
+	if d.carried.Embedded() {
+		return c.precheck()
+	}
+	source, err := d.findSource("")
+	if err != nil {
+		return errors.New(msgInstallNoSource)
+	}
+	if _, err := d.findToolchain(ctx, os.Environ(), source); err != nil {
+		return fmt.Errorf(msgInstallNoGo, " ("+terminalText(err.Error())+")")
 	}
 	return nil
 }
@@ -144,12 +194,17 @@ type preparedWhole struct {
 	// readerEmail is the reader that every grant above is made to; "" where
 	// there is none.
 	readerEmail string
+	// opens is the opening of the storage, the run's last step, and
+	// applications those whose keys go with it. Only a plan that deploys the
+	// keyholder holds it: to open any other is 'storage unseal'.
+	opens        bool
+	applications []string
 }
 
 // wholeOf is the install of name that its whole plan is of: what planOf
 // knows, and an instance whose cluster is up and that lacks another part. A
-// name with nothing missing is refused as it always was, whatever its
-// identities' routes, and so is a record that is no running instance's.
+// name with nothing missing is refused, whatever its identities' routes, and
+// so is a record that is no running instance's.
 func wholeOf(dir config.Dir, name string, st nameState) (*installWork, error) {
 	if st.state() != stateRecorded {
 		return planOf(dir, name, st)
@@ -162,8 +217,11 @@ func wholeOf(dir config.Dir, name string, st nameState) (*installWork, error) {
 	if recordNamed(meta, name) != nil {
 		return nil, taken
 	}
-	if meta.Status != config.InstanceRunning && meta.Status != config.InstanceUnreachable || len(missingParts(meta)) == 0 {
+	switch {
+	case meta.Status != config.InstanceRunning && meta.Status != config.InstanceUnreachable:
 		return nil, taken
+	case len(missingParts(meta)) == 0:
+		return nil, withKind(kindNameTaken, fmt.Errorf(msgInstallWhole, name, name, name))
 	}
 	return &installWork{name: name, st: st, recorded: true, meta: meta, setup: setupOfRecord(meta)}, nil
 }
@@ -267,8 +325,8 @@ func (u *wholeBuild) lacks(parts ...string) bool {
 }
 
 // build prepares each missing part in the run's order: the cluster, FatLine
-// with its address, the reader, TechnoCore, DataSphere, and the reader's read
-// of the bucket.
+// with its address, the reader, TechnoCore, DataSphere, the reader's read of
+// the bucket, and the opening of the storage.
 func (u *wholeBuild) build(ctx context.Context) error {
 	w := u.p.work
 	keys, err := w.wholeReady(u.env)
@@ -307,6 +365,9 @@ func (u *wholeBuild) build(ctx context.Context) error {
 		}
 	}
 	if err := u.readersBucket(); err != nil {
+		return err
+	}
+	if err := u.opening(); err != nil {
 		return err
 	}
 	u.lastNotices()
@@ -462,6 +523,53 @@ func (u *wholeBuild) readersBucket() error {
 	return u.grants(&ahead, resourceBucket)
 }
 
+// opening prepares the opening of a storage that this plan deploys, with the
+// keys that are on this machine, or that DataSphere's part makes here. A
+// plan with neither holds none, and says so.
+func (u *wholeBuild) opening() error {
+	if u.p.storage == nil {
+		return nil
+	}
+	if !u.mintsKeyring() {
+		name := u.p.work.name
+		if held, err := instanceKeyringExists(u.env, name); err != nil || !held {
+			return err
+		}
+		keys, err := keyringOf(u.env, name)
+		if err != nil {
+			return err
+		}
+		u.p.applications = keyringApplications(keys)
+	}
+	u.p.opens = true
+	u.add(plan.UnsealFact{Type: plan.TypeUnseal, Component: components.Datasphered.Name, Replicas: keyholderReplicas, Applications: u.p.applications})
+	return nil
+}
+
+// keyringApplications names each application that keys has working keys for,
+// sorted, as 'farcast secret' names it. A scope that is no application's goes
+// by its own name.
+func keyringApplications(keys datasphere.Keyring) []string {
+	var names []string
+	for _, s := range keys.Scopes() {
+		name := s.Name
+		if ns, app, ok := datasphere.ParseAppScopePrefix(s.Prefix); ok {
+			name = appRef{ns, app}.String()
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// mintsKeyring reports whether DataSphere's part makes the instance's keyring.
+func (u *wholeBuild) mintsKeyring() bool {
+	return slices.ContainsFunc(u.facts, func(f plan.Fact) bool {
+		mint, ok := factValue(f).(plan.MintFact)
+		return ok && mint.What == plan.MintKeyring
+	})
+}
+
 // grants adds the reader's grant on what ahead names as res.
 func (u *wholeBuild) grants(ahead *config.InstanceMetadata, res readerResource) error {
 	if u.p.readerEmail == "" {
@@ -479,7 +587,10 @@ func (u *wholeBuild) grants(ahead *config.InstanceMetadata, res readerResource) 
 // block or its error, err. reg is the registry it read, whose notice is said
 // without the remedy: this plan grants the reader that read itself.
 func (u *wholeBuild) join(b plan.Bound, err error, reg *registryAccess, ahead *config.InstanceMetadata) error {
+	var noCheckout noCheckoutError
 	switch {
+	case errors.As(err, &noCheckout):
+		return errors.New(msgInstallNoSource)
 	case err != nil:
 		return keysBlock(err)
 	case len(b.Blocked) > 0:
@@ -488,9 +599,18 @@ func (u *wholeBuild) join(b plan.Bound, err error, reg *registryAccess, ahead *c
 		return fmt.Errorf(msgWholeNamespaceMoved, tcdeploy.DefaultNamespace, u.p.work.name)
 	}
 	for _, f := range b.Facts {
-		if n, ok := factValue(f).(plan.NoticeFact); ok && reg != nil && reg.unread {
-			n.Text = strings.TrimSuffix(n.Text, fmt.Sprintf(msgRegistryUnreadRemedy, unreadRemedy(reg.unreadState, ahead)))
-			f = n
+		switch v := factValue(f).(type) {
+		case plan.NoticeFact:
+			if reg != nil && reg.unread {
+				v.Text = strings.TrimSuffix(v.Text, fmt.Sprintf(msgRegistryUnreadRemedy, unreadRemedy(reg.unreadState, ahead)))
+				f = v
+			}
+		case plan.ImageFact:
+			// The part's own command says so when it builds, which would be
+			// after the cluster was made.
+			if v.Source != nil && v.Source.GoPath == "" {
+				return fmt.Errorf(msgInstallNoGo, "")
+			}
 		}
 		u.add(f)
 	}
@@ -531,17 +651,28 @@ func (u *wholeBuild) withoutNumber(principal string) string {
 }
 
 // lastNotices adds what is said of the whole: the bucket and the keyring
-// where they are made, the values that come late, the project's number, what
-// no figure counts, and the bill.
+// where they are made, the opening of the storage, the values that come late,
+// the project's number, what no figure counts, and the bill.
 func (u *wholeBuild) lastNotices() {
 	if s := u.p.storage; s != nil && s.mintsStorage {
 		u.add(noticeFact(msgWholeBucket))
 	}
-	if slices.ContainsFunc(u.facts, func(f plan.Fact) bool {
-		mint, ok := factValue(f).(plan.MintFact)
-		return ok && mint.What == plan.MintKeyring
-	}) {
+	if u.mintsKeyring() {
 		u.add(noticeFact(msgWholeKeyring), noticeFact(msgWholeKeyLoss))
+	}
+	switch name := u.p.work.name; {
+	case u.p.opens:
+		u.add(noticeFact(msgWholeUnseal))
+		switch {
+		case len(u.p.applications) > 0:
+		case u.lacks(floorCluster):
+			u.add(noticeFact(msgWholeUnsealNone))
+		default:
+			u.add(noticeFact(msgWholeUnsealLate))
+		}
+		u.add(noticeFact(fmt.Sprintf(msgWholeRelock, name)))
+	case u.p.storage != nil:
+		u.add(noticeFact(fmt.Sprintf(msgWholeKeysElsewhere, name, name)))
 	}
 	var late []string
 	if u.lacks(floorCluster) {
@@ -564,21 +695,58 @@ func (u *wholeBuild) lastNotices() {
 	}
 	u.add(noticeFact(msgWholeNotCounted))
 	bill := msgWholeBills
-	if u.lacks(floorCluster) {
+	switch clusterAction(u.facts) {
+	case plan.CloudCreateCluster:
 		bill = msgPlanBilling
-		if slices.ContainsFunc(u.facts, func(f plan.Fact) bool {
-			c, ok := factValue(f).(plan.CloudFact)
-			return ok && c.Action == plan.CloudAdoptCluster
-		}) {
-			bill = msgWholeAdopted
-		}
+	case plan.CloudAdoptCluster:
+		bill = msgWholeAdopted
 	}
 	u.add(noticeFact(fmt.Sprintf(bill, u.p.work.name)))
 }
 
+// clusterAction is what a plan of facts does about the cluster:
+// plan.CloudCreateCluster, plan.CloudAdoptCluster, or "" for one that is up.
+func clusterAction(facts []plan.Fact) string {
+	for _, f := range facts {
+		if c, ok := factValue(f).(plan.CloudFact); ok && (c.Action == plan.CloudCreateCluster || c.Action == plan.CloudAdoptCluster) {
+			return c.Action
+		}
+	}
+	return ""
+}
+
+// podsMost is the most that the Pods of a part cost a month: what they cost
+// on a cluster without bursting support, where Autopilot raises every small
+// Pod to a higher floor. That is a property of the cluster, so it holds for
+// all of them or for none.
+var podsMost = map[string]float64{
+	floorFatLine:    deploy.DefaultReplicas * pricing.PodMonthlyUSDNoBursting(deploy.PodRequestCPUMilli, deploy.PodRequestMemMiB),
+	floorKeyholder:  keyholderMonthlyUSDMax,
+	floorTechnoCore: tcdeploy.Replicas * pricing.PodMonthlyUSDNoBursting(tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB),
+}
+
+// mostOf is the most that those of names that bill cost a month together,
+// rounded once from the amounts before rounding, as their sum is
+// (withStanding). A part that runs none of FarCast's Pods costs what it costs.
+func mostOf(names []string) int64 {
+	sum := 0.0
+	for _, it := range floorFull(nil).Items {
+		if !slices.Contains(names, it.Name) {
+			continue
+		}
+		if most, ok := podsMost[it.Name]; ok {
+			sum += most
+		} else {
+			sum += it.MonthlyUSD
+		}
+	}
+	return cents(sum)
+}
+
 // wholeCost is the plan's one cost fact: a line for each of missing that
-// bills, as its own command's plan words it, against the limit and the floor
-// of the whole FarCast. The reader has none, as it bills nothing.
+// bills, as its own command's plan words it, and with the most it may cost
+// where it runs Pods, against the limit and the floor of the whole FarCast.
+// The reader has none, as it bills nothing.
 func wholeCost(meta *config.InstanceMetadata, missing []string) plan.CostFact {
 	worded := map[string]plan.StandingCost{floorCluster: {Name: floorCluster, What: costWhatWholeCluster, Replicas: 1}}
 	for _, f := range []plan.CostFact{connectCost(meta), kernelCost(meta), keyholderCost(meta)} {
@@ -590,7 +758,11 @@ func wholeCost(meta *config.InstanceMetadata, missing []string) plan.CostFact {
 	var lines []standingLine
 	for _, it := range floor.Items {
 		if slices.Contains(missing, it.Name) {
-			lines = append(lines, standingLine{it.MonthlyUSD, worded[it.Name]})
+			line := worded[it.Name]
+			if most, ok := podsMost[it.Name]; ok {
+				line.MaxMonthCents = ptr(cents(most))
+			}
+			lines = append(lines, standingLine{it.MonthlyUSD, line})
 		}
 	}
 	return withStanding(floorCost(meta, floor), lines...)
@@ -646,8 +818,8 @@ func (firstDeploys) GetMeta(_ context.Context, k kube.Kind, namespace, name stri
 
 // wholePlanResult is a plan of the whole as it is printed: planResult's
 // document, and for a human a head in plain words before the facts, which
-// stand under headings. The head is made from the facts and says nothing
-// they do not.
+// stand under headings. The head is made from the facts, and adds to them only
+// what the whole may cost at most and what no plan can know of the bill.
 type wholePlanResult struct{ planResult }
 
 // printWholePlan prints the plan b of the whole, as printPlan prints any
@@ -665,8 +837,17 @@ func (r wholePlanResult) Human(w io.Writer) error {
 	if len(b.Blocked) > 0 {
 		return r.planResult.Human(w)
 	}
-	lines := append(wholeHead(b), "", "Every detail:")
-	lines = append(append(lines, planHeader(b)...), "")
+	lines := append(wholeHead(b), "")
+	lines = append(lines, wholeDetail(b)...)
+	for _, l := range append(lines, "", "digest: "+r.Digest, r.confirm) {
+		fprintln(w, l)
+	}
+	return nil
+}
+
+// wholeDetail is every fact of the plan b of the whole, under headings.
+func wholeDetail(b plan.Bound) []string {
+	lines := append(append([]string{"Every detail:"}, planHeader(b)...), "")
 	keys, minted := placeholderKeyLabels(b.Facts)
 	said := ""
 	for i, f := range b.Facts {
@@ -676,10 +857,7 @@ func (r wholePlanResult) Human(w io.Writer) error {
 		}
 		lines = append(lines, planFactLines(b, f, keys, minted[i])...)
 	}
-	for _, l := range append(lines, "", "digest: "+r.Digest, r.confirm) {
-		fprintln(w, l)
-	}
-	return nil
+	return lines
 }
 
 // wholeHeading is the heading f stands under when it is a part's first fact,
@@ -708,31 +886,37 @@ func wholeHeading(f plan.Fact) string {
 			return "The reader's read of the bucket:"
 		}
 		return "The reader:"
+	case plan.UnsealFact:
+		return "Opening the storage:"
 	case plan.IdentityRouteFact:
 		return "The whole run:"
 	}
 	return ""
 }
 
-// wholeHead is the head of the plan b of the whole, from its facts alone: a
-// line for each part it holds, with what the part costs a month; what these
-// add up to; what the whole costs; whose prices they are, when not the
-// region's own; and the limit.
+// wholeHead is the head of the plan b of the whole: its parts, what they cost,
+// and the limit.
 func wholeHead(b plan.Bound) []string {
+	return append(append(wholePartLines(b), wholeCostLines(b)...), wholeLimitLine(b))
+}
+
+// wholePartLines is a line for each part that the plan b of the whole holds,
+// with what the part costs a month.
+func wholePartLines(b plan.Bound) []string {
 	const registryRead = "The reader's read of the image registry"
 	said := map[string]string{
 		floorCluster:    "The cluster, which everything else runs on",
-		floorCarrier:    "The load balancer, the address the instance is reached at",
-		floorFatLine:    "FatLine, the private door, and its monitor Shrike",
+		floorCarrier:    "The load balancer, the public address the instance is reached at",
+		floorFatLine:    "FatLine, the private door at that address, which opens only to this instance's certificates, and its monitor Shrike",
 		partReader:      "",
 		floorTechnoCore: "TechnoCore, which watches the spending",
 		floorKeyholder:  "DataSphere's keyholder, which the storage is opened with",
 	}
-	var cost plan.CostFact
+	opens := false
 	for _, f := range b.Facts {
 		switch f := factValue(f).(type) {
-		case plan.CostFact:
-			cost = f
+		case plan.UnsealFact:
+			opens = true
 		case plan.CloudFact:
 			if f.Action == plan.CloudAdoptCluster {
 				said[floorCluster] = "The cluster, one that is there already"
@@ -750,13 +934,14 @@ func wholeHead(b plan.Bound) []string {
 			}
 		}
 	}
-	month := func(cents int64) string { return money(cost.Currency, cents) + " a month" }
+	cost := costOf(b)
 	price := map[string]string{partReader: "costs nothing"}
 	for _, line := range cost.Standing {
-		price[line.Name] = month(line.MonthCents)
+		most := line.MonthCents
 		if line.MaxMonthCents != nil {
-			price[line.Name] += ", at most " + month(*line.MaxMonthCents)
+			most = *line.MaxMonthCents
 		}
+		price[line.Name] = monthly(cost, line.MonthCents, most)
 	}
 	var lines []string
 	for _, part := range wholeParts {
@@ -764,15 +949,68 @@ func wholeHead(b plan.Bound) []string {
 			lines = append(lines, said[part]+": "+price[part])
 		}
 	}
+	if opens { // after the keyholder's, the last of the parts
+		lines = append(lines, "Opening the storage, with keys from this machine: costs nothing")
+	}
+	return lines
+}
+
+// costOf is b's cost fact.
+func costOf(b plan.Bound) plan.CostFact {
+	var cost plan.CostFact
+	for _, f := range b.Facts {
+		if f, ok := factValue(f).(plan.CostFact); ok {
+			cost = f
+		}
+	}
+	return cost
+}
+
+// monthly is cents a month in cost's currency, and most where that is more.
+func monthly(cost plan.CostFact, cents, most int64) string {
+	s := money(cost.Currency, cents) + " a month"
+	if most > cents {
+		s += ", at most " + money(cost.Currency, most) + " a month"
+	}
+	return s
+}
+
+// msgWholeEstimates is said under the sums, with clusterFeeMonthlyUSD.
+const msgWholeEstimates = "These are estimates from published prices, not a bill. " +
+	"If this billing account also runs another cluster, Google adds its fee, about USD %d a month."
+
+// wholeCostLines is what the parts of the plan b of the whole add up to, where
+// they are not all of it; what the whole costs, and at most, whatever of it is
+// up already; whose prices they are, when not the region's own; and that they
+// are estimates.
+func wholeCostLines(b plan.Bound) []string {
+	cost := costOf(b)
+	var parts, lines []string
+	for _, line := range cost.Standing {
+		parts = append(parts, line.Name)
+	}
+	if len(parts) < len(floorFull(nil).Items) {
+		lines = append(lines, "These parts together: "+monthly(cost, cost.StandingMonthCents, mostOf(parts)))
+	}
+	lines = append(lines, "The whole FarCast, with no application on it: "+monthly(cost, cost.FloorMonthCents, mostOf(wholeParts)))
+	if elsewhere := regionCaveat(b.Target.Region); elsewhere != "" {
+		lines = append(lines, "These amounts are "+elsewhere)
+	}
+	return append(lines, fmt.Sprintf(msgWholeEstimates, clusterFeeMonthlyUSD))
+}
+
+// wholeLimitLine is the cost limit that the plan b of the whole is held to,
+// and what a low one means.
+func wholeLimitLine(b plan.Bound) string {
+	cost := costOf(b)
 	limit := "Your cost limit: " + money(cost.Currency, cost.LimitCents) + "/" + terminalText(cost.Period)
 	if cost.BelowFloor {
 		limit += ", which is less than the whole costs"
 	}
-	lines = append(lines,
-		"These parts together: "+month(cost.StandingMonthCents),
-		"The whole FarCast, with no application on it: "+month(cost.FloorMonthCents))
-	if elsewhere := regionCaveat(b.Target.Region); elsewhere != "" {
-		lines = append(lines, "These amounts are "+elsewhere)
+	// TechnoCore compares what the month has cost so far, so it is reached
+	// some days before the month's end, and not at once.
+	if cost.LimitCents < cents(floorFull(nil).Metered) {
+		limit += ", and so low that it can be reached before the month ends with no application running"
 	}
-	return append(lines, limit)
+	return limit
 }

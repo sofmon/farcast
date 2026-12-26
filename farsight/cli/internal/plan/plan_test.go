@@ -260,6 +260,7 @@ func factSamples() map[string]Fact {
 		"PublicCostFact":       PublicCostFact{},
 		"CorrectionFact":       CorrectionFact{},
 		"CostLimitFact":        CostLimitFact{},
+		"UnsealFact":           UnsealFact{},
 	}
 }
 
@@ -348,8 +349,8 @@ func TestFactTypesAreCanonical(t *testing.T) {
 	if declared := factTypesDeclared(t); !reflect.DeepEqual(declared, sampled) {
 		t.Fatalf("the fact types declared are\n  %v\nbut the samples are\n  %v", declared, sampled)
 	}
-	if len(sampled) != 30 {
-		t.Errorf("the install wizard's W7 and ADR 0026 P2 have 30 fact types, not %d", len(sampled))
+	if len(sampled) != 31 {
+		t.Errorf("there are 31 fact types, not %d", len(sampled))
 	}
 
 	seen := map[reflect.Type]bool{}
@@ -404,7 +405,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 	// §9.4's fact table as A23-33 amends it, with A33-11's grant fact,
 	// A33-16's service_accounts and A33-29's git_credential fact, ADR 0024
 	// M3b.8's identity_route fact, M3b.11's reader_grant fact, the install wizard's W4 and W7 facts (its design,
-	// §5.6, §5.7 and §5.11) and W5b's two fields of the cost fact, ADR 0026's public addresses of an application and
+	// §5.6, §5.7 and §5.11), W5b's two fields of the cost fact and its unseal fact, ADR 0026's public addresses of an application and
 	// its facts about a bill's two parts, a correction and a changed limit, and §9.3's Bound and Document. A30-12's
 	// migrate fact went at ADR 0023 M2.9a.
 	want := map[string]string{
@@ -447,6 +448,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeCorrection:    "type from to old_amount_cents old_public_cents old_entered_at",
 		TypeCostLimit: "type currency period kernel old_amount new_amount recorded_amount counted looked_at level apps_level " +
 			"closes_public public_stays_closed stops_applications",
+		TypeUnseal: "type component replicas applications",
 	}
 	samples := factSamples()
 	if len(samples) != len(want) {

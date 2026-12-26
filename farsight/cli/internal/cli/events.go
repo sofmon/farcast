@@ -286,6 +286,7 @@ const (
 	phaseGrant          = "grant"             // the reader's registry and bucket, or the keyholder's account and bucket
 	phaseProbe          = "probe.wait"        // reader grant: those reads answer
 	phaseStorageWait    = "storage.wait"      // the keyholder's replicas answer over the tunnel
+	phaseStorageUnseal  = "storage.unseal"    // install: the working keys go to those replicas
 	phaseClusterDelete  = "cluster.delete"    // release: until the cloud has deleted it
 	phaseRegistryDelete = "registry.delete"   // release: the images
 	phaseBucketDelete   = "bucket.delete"     // release: looked at once more, then deleted
@@ -338,6 +339,8 @@ var wholePhases = map[eventAt]string{
 	{phasePush, partDatasphered}:        floorKeyholder,
 	{phaseDeploy, partDatasphered}:      floorKeyholder,
 	{phaseStorageWait, partDatasphered}: floorKeyholder,
+
+	{phaseStorageUnseal, partDatasphered}: floorKeyholder,
 }
 
 // wholePartOf is the documents' word for the part of a FarCast that a phase
@@ -358,6 +361,7 @@ const (
 	warnRegistryNot       = "registry_not_created"
 	warnClusterAdopted    = "cluster_adopted"
 	warnRolloutUnfinished = "rollout_unfinished"
+	warnStorageNotOpened  = "storage_not_opened"
 	warnNotRecorded       = "not_recorded"
 	warnFilesLeft         = "files_left"
 	warnAnchorExpired     = "anchor_expired"

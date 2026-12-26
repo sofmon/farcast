@@ -734,7 +734,7 @@ func (c *secretRmCommand) Run(ctx context.Context, env *Env, args []string) erro
 // is false with no error.
 func (c *secretRmCommand) typedName(env *Env, ref appRef, name string) (bool, error) {
 	fprintf(env.Err, "Deleting %s's %q is immediate and final, and it will fail to start without it.\n", ref, name)
-	answer, err := newPrompter(env.In, env.Err).line(fmt.Sprintf("Type the secret's name to confirm (%s)", name))
+	answer, err := newPrompter(env.In, env.Err).consent(fmt.Sprintf("Type the secret's name to confirm (%s)", name))
 	if err != nil {
 		return false, err
 	}

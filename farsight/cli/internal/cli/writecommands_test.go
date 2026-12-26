@@ -2393,7 +2393,7 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeErase: reflect.TypeFor[plan.EraseFact](), plan.TypeStoredData: reflect.TypeFor[plan.StoredDataFact](),
 	plan.TypeKeepers:    reflect.TypeFor[plan.KeepersFact](),
 	plan.TypePublicCost: reflect.TypeFor[plan.PublicCostFact](), plan.TypeCorrection: reflect.TypeFor[plan.CorrectionFact](),
-	plan.TypeCostLimit: reflect.TypeFor[plan.CostLimitFact](),
+	plan.TypeCostLimit: reflect.TypeFor[plan.CostLimitFact](), plan.TypeUnseal: reflect.TypeFor[plan.UnsealFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.

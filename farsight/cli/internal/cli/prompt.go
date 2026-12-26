@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -64,12 +66,22 @@ func terminalAt(path string) (io.ReadWriteCloser, error) {
 // prompter reads interactive answers from in and writes prompts to out (which
 // is stderr, so stdout carries only command results).
 type prompter struct {
+	in  io.Reader
 	r   *bufio.Reader
 	out io.Writer
+	// ctx, where it is not nil, ends a prompt that is waiting (until).
+	ctx context.Context
 }
 
 func newPrompter(in io.Reader, out io.Writer) *prompter {
-	return &prompter{r: bufio.NewReader(in), out: out}
+	return &prompter{in: in, r: bufio.NewReader(in), out: out}
+}
+
+// until is p whose prompts end with ctx: an interrupt ends its context and
+// not the read of a terminal, which would leave the run waiting for an answer.
+func (p *prompter) until(ctx context.Context) *prompter {
+	p.ctx = ctx
+	return p
 }
 
 // line asks for a required value.
@@ -95,10 +107,24 @@ func (p *prompter) lineDefault(label, def string) (string, error) {
 	return s, nil
 }
 
-// yesNo asks a yes/no question defaulting to no.
+// consent asks a question that a yes answers, or a name or a number typed to
+// confirm a delete. An answer to a question nobody
+// has read is none, so what a terminal still holds when the prompt is on the
+// screen is dropped: a "y" typed while the run was still working, or the rest
+// of a paste. Anything but a terminal has nobody who reads, and is read as it
+// comes.
+func (p *prompter) consent(label string) (string, error) {
+	fprintf(p.out, "%s: ", label)
+	if f, ok := p.in.(*os.File); ok && isTerminal(f) {
+		dropTyped(f)
+		_, _ = p.r.Discard(p.r.Buffered())
+	}
+	return p.read()
+}
+
+// yesNo asks a yes/no question defaulting to no (consent).
 func (p *prompter) yesNo(label string) (bool, error) {
-	fprintf(p.out, "%s [y/N]: ", label)
-	s, err := p.read()
+	s, err := p.consent(label + " [y/N]")
 	if err != nil {
 		return false, err
 	}
@@ -123,9 +149,30 @@ func (p *prompter) positiveFloat(label string) (float64, error) {
 	}
 }
 
-// read returns the next line with the trailing newline trimmed. A closed input
-// with no pending content is an error, so an interactive loop cannot spin.
+// msgStoppedAtPrompt is a prompt that its context ended.
+const msgStoppedAtPrompt = "the run was stopped while it waited for an answer: %w"
+
+// read returns the next line (next), or, once p's context is done, that. An
+// answer that came with the end of the context is not taken.
 func (p *prompter) read() (string, error) {
+	if p.ctx == nil {
+		return p.next()
+	}
+	var s string
+	err := p.ctx.Err()
+	if err == nil {
+		s, err = unlessStopped(p.ctx, p.next)
+	}
+	if p.ctx.Err() != nil {
+		fprintln(p.out) // the prompt's own line is still open
+		return "", fmt.Errorf(msgStoppedAtPrompt, p.ctx.Err())
+	}
+	return s, err
+}
+
+// next returns the next line with the trailing newline trimmed. A closed input
+// with no pending content is an error, so an interactive loop cannot spin.
+func (p *prompter) next() (string, error) {
 	s, err := p.r.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
@@ -135,4 +182,27 @@ func (p *prompter) read() (string, error) {
 		return "", errors.New("input closed")
 	}
 	return s, nil
+}
+
+// unlessStopped is what read gives, given up when ctx is done, as an
+// interrupt makes it: a read of a terminal, or of a pipe whose writer never
+// closes it, would otherwise keep the run waiting. The read goes on in its
+// goroutine, and its answer is dropped.
+func unlessStopped[T any](ctx context.Context, read func() (T, error)) (T, error) {
+	type answer struct {
+		got T
+		err error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		got, err := read()
+		answered <- answer{got: got, err: err}
+	}()
+	select {
+	case a := <-answered:
+		return a.got, a.err
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	}
 }

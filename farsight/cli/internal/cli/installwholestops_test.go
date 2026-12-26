@@ -141,7 +141,7 @@ func (left stopLeft) facts(adopts bool) []string {
 	}
 	add("technocore", "image technocore", "cloud push_image", "kernel_settings")
 	add("datasphered", "image datasphered", "cloud push_image", "cloud create_bucket", "mint keyholder_leaf", "mint keyring",
-		"grant", "cloud set_bucket_grant", "pin", "reader_grant bucket", "cloud set_reader_bucket_grant")
+		"grant", "cloud set_bucket_grant", "pin", "reader_grant bucket", "cloud set_reader_bucket_grant", "unseal")
 	for _, o := range wholeObjects {
 		if write := "write " + o.kind + " " + o.name; part[o.part] && !slices.Contains(want, write) {
 			want = append(want, write)
@@ -352,7 +352,7 @@ func (row stopRow) test(t *testing.T) {
 	b, digest := r.plan(t, theRest...)
 	row.left.plansTheRest(t, b, row.adopts)
 	stdout, stderr, code = r.farcast(t, append(slices.Clone(theRest), "--confirm", digest)...)
-	if got := states(wholeResult(t, stdout, stderr, code)); !slices.Equal(got, []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", "keyholder sealed"}) {
+	if got := states(wholeResult(t, stdout, stderr, code)); !slices.Equal(got, []string{"cluster up", "carrier up", "fatline up", "reader up", "technocore up", "keyholder up"}) {
 		t.Errorf("the result says %q", got)
 	}
 	wholeFarCast(t, r) // one cluster, one registry, one bucket, one CA, one keyring
@@ -396,8 +396,8 @@ func (row stopRow) words(t *testing.T, stdout string, code int) {
 			t.Errorf("the stop says %q:\n%s", not, message)
 		}
 	}
-	commands := []string{"'farcast install --name atlas --plan'"}
-	if !row.left.entry { // release refuses what is not handed off
+	commands := []string{"'farcast install --name atlas'"}
+	if !row.left.entry { // nothing was created yet: the way on alone
 		commands = append(commands, "'farcast release atlas'")
 	}
 	rest := message

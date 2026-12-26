@@ -823,7 +823,8 @@ type handOverStep struct {
 	Waiting []int
 	// Unreached did not answer.
 	Unreached []int
-	// Refused declined the push, or accepted it without installing the keys.
+	// Refused declined the push, or accepted it without installing the keys;
+	// under fresh, also those that serve other keys, which were not pushed.
 	Refused []int
 	// Rows is each replica's line, for a command that prints them.
 	Rows []replicaState
@@ -887,6 +888,10 @@ type handOverResult struct {
 	// after this hand-over read them. Unlike Problem, earlier replicas may
 	// already hold this keyring; nothing further was pushed from it.
 	Behind string
+	// Declined is the first refusal that a replica answered a push with and
+	// that another try would meet again. A push that failed on its way is
+	// none, nor is one that a replica serving already would not take.
+	Declined error
 }
 
 // Why a hand-over that held its new keys back did not go on to use them.
@@ -962,7 +967,19 @@ type handOverOptions struct {
 	// belowPin lets an unseal push past the instance's key pin: the operator's
 	// way past a pin no keyring can meet any more. Never a hand-over's.
 	belowPin bool
+	// fresh keeps an unseal to what an install may open: a replica that holds
+	// no keys, being new or restarted. It clears no deliberate seal and changes
+	// no keys that a replica serves; and it pushes to no replica unless each
+	// one that answered enforces a key pin. Never with unchecked or belowPin.
+	fresh bool
 }
+
+// Why a fresh unseal pushes nothing to any replica.
+const (
+	msgFreshHeld    = "replica %d is sealed on purpose, so no key was sent"
+	msgFreshNoPin   = "replica %d enforces no key pin that it can read, so no key was sent"
+	msgFreshServing = "a replica serves already, with older keys than this machine's, and an install changes no keys that are in use"
+)
 
 // handOverKeys gives the keyholder fleet a keyring without ever leaving one
 // replica writing under a key another cannot read.
@@ -1009,13 +1026,22 @@ func handOverKeys(ctx context.Context, env *Env, meta *config.InstanceMetadata, 
 	h := &handOver{ctx: ctx, env: env, meta: meta, client: client, opts: opts, total: res.Total,
 		highest: meta.Keyholder.Generation}
 	defer h.record(&res)
-	defer func() { res.LeftSealed, res.Behind = h.leftSealed, h.behind }()
+	defer func() { res.LeftSealed, res.Behind, res.Declined = h.leftSealed, h.behind, h.declined }()
 
 	states := h.read()
+	if opts.fresh {
+		if res.Problem = notFresh(states); res.Problem != "" {
+			return res
+		}
+	}
 	plan, err := planHandOver(meta, keys, states, opts.rotated)
 	if err != nil {
 		var fc foreignCopy
 		res.Problem, res.Unsafe, res.ForeignCopy = err.Error(), true, errors.As(err, &fc)
+		return res
+	}
+	if opts.fresh && plan.held != nil {
+		res.Problem = msgFreshServing
 		return res
 	}
 	// The key pin, as each replica reported it. A keyring a replica's pin
@@ -1215,6 +1241,25 @@ type handOver struct {
 	// skipped were not pushed at all, after a replica said this keyring is
 	// behind; there is no lost answer of theirs to confirm.
 	skipped map[int]bool
+	// declined is the result's Declined.
+	declined error
+}
+
+// notFresh is why no replica may be opened as one that never was: somebody
+// sealed one on purpose, or one enforces no key pin, which would refuse a
+// keyring older than the instance's. "" where nothing says so.
+func notFresh(states []*keyholder.State) string {
+	for i, st := range states {
+		if st != nil && st.Phase == string(dskeyholder.PhaseOperatorHold) {
+			return fmt.Sprintf(msgFreshHeld, i)
+		}
+	}
+	for i, st := range states {
+		if st != nil && (st.Pin == nil || st.Pin.Status != dskeyholder.PinValid) {
+			return fmt.Sprintf(msgFreshNoPin, i)
+		}
+	}
+	return ""
 }
 
 // confirmRefused asks each replica that refused the keyring itself what it
@@ -1304,8 +1349,11 @@ func (h *handOver) push(keys datasphere.Keyring, states []*keyholder.State) (han
 	intent := keyholder.IntentHandOver
 	if h.opts.unseal {
 		intent = keyholder.IntentOperator
-		if h.opts.belowPin {
+		switch {
+		case h.opts.belowPin:
 			intent = keyholder.IntentOperatorBelowPin
+		case h.opts.fresh:
+			intent = keyholder.IntentReseed
 		}
 	}
 
@@ -1361,6 +1409,17 @@ func (h *handOver) push(keys datasphere.Keyring, states []*keyholder.State) (han
 				Error: fmt.Sprintf("did not say what it holds (%v), so it was not pushed", h.unanswered[i])})
 			continue
 		}
+		if h.opts.fresh && !st.Sealed() {
+			row := replicaState{Ordinal: i, Phase: st.Phase, Generation: st.Generation, Scopes: st.Scopes}
+			if sameKeys(st.Keys, want) {
+				step.Loaded = append(step.Loaded, i)
+			} else {
+				row = replicaState{Ordinal: i, Error: "not pushed: " + msgFreshServing}
+				step.Refused = append(step.Refused, i)
+			}
+			step.Rows = append(step.Rows, row)
+			continue
+		}
 		// A hand-over pushes only what it saw serving; an unseal, every
 		// replica that answered — unless one did not.
 		if st.Sealed() && (!h.opts.unseal || h.leaveSealed) {
@@ -1413,6 +1472,10 @@ func (h *handOver) push(keys datasphere.Keyring, states []*keyholder.State) (han
 			step.Refused = append(step.Refused, i)
 			step.Rows = append(step.Rows, replicaState{Ordinal: i, Error: h.behind})
 		case perr != nil:
+			var r *keyholder.Refusal
+			if h.declined == nil && errors.As(perr, &r) && !keyholder.AlreadyServing(perr) {
+				h.declined = perr
+			}
 			entry.Result = "refused"
 			h.warn("warning: keyholder replica %d refused the keys: %s\n", i, terminalText(perr.Error()))
 			step.Refused = append(step.Refused, i)
