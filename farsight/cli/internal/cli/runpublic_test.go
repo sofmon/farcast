@@ -598,6 +598,34 @@ func TestAnUnreadableRouteRecordRefusesTheRun(t *testing.T) {
 	}
 }
 
+// ADR 0022, step A2: a declaration that nothing carries yet is refused in every
+// mode, before anything is built. Step A8 replaces this test.
+func TestAManifestWithCallsIsRefused(t *testing.T) {
+	manifest := twoAppManifest + "    calls:\n      - app: api\n        reason: Reads orders\n"
+	m, err := parser.Parse([]byte(manifest))
+	if err != nil {
+		t.Fatalf("the parser refuses the manifest itself: %v", err)
+	}
+	caller := m.Apps[len(m.Apps)-1].Name
+	for _, mode := range publicModes() {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newFakeRun(manifest)
+			_, err := mode.run(t, f)
+			if err == nil || exitCodeOf(err) != 1 {
+				t.Fatalf("run = %v, want a refusal", err)
+			}
+			for _, want := range []string{fmt.Sprintf("application %q calls %q", caller, "api"), "ADR 0022", msgNothingDeployed} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal does not say %q:\n%v", want, err)
+				}
+			}
+			if builtAnything(t, f) || len(appliedAfterTheBuilds(t, f)) != 0 {
+				t.Errorf("the refused run applied %v", appliedKinds(t, f))
+			}
+		})
+	}
+}
+
 // A read of the record that fails is the plan's read error, as the reader's,
 // and never "nothing is public".
 func TestAFailedReadOfTheRouteRecordIsThePlansReadError(t *testing.T) {

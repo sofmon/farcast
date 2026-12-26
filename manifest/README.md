@@ -78,6 +78,7 @@ Each entry in `apps` is an object describing one application. The parser enforce
 | `containerfile` | string | yes      | Relative path to the Containerfile that builds this app's image. |
 | `context`       | string | no       | Relative path to the build context directory. Defaults to the directory containing `containerfile`. |
 | `external`      | list   | no       | Declared outbound network allowlist. Absent or empty means no external access. |
+| `calls`         | list   | no       | The other applications of this manifest that this one calls. Absent or empty means none. **`farcast run` refuses a manifest that has any, for now.** |
 
 #### App `name`
 
@@ -161,6 +162,7 @@ Each entry is an object:
 - Non-empty.
 - Valid DNS hostname syntax.
 - **No** scheme (`https://`), **no** port, **no** path, **no** wildcards (`*.example.com`), **no** IP addresses. These may be added in a future version of the specification.
+- **No** name that leads inside a network: a single word without a dot (`localhost`, `api`), or a name that ends in `.local`, `.internal` or `.farcast`. `external` is for hosts on the internet, and another application of the same manifest belongs in `calls`. This tells an author early. The check that counts is FatLine's: it looks at where a name really leads, at every connection ([`fatline/README.md`](../fatline/README.md#where-an-approved-name-may-lead)).
 
 **`reason` rules:**
 
@@ -176,6 +178,42 @@ external:
     reason: Payment processing
   - host: smtp.mailgun.org
     reason: Transactional email delivery
+```
+
+#### `calls`
+
+*(Since 2026-12-25, [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md), decision 1.)* **The parser reads this list, and nothing carries a call yet.** So `farcast run` refuses a manifest that has one, before anything is built. It will accept it once FatLine carries calls.
+
+A list of the applications of the **same manifest** that this one calls. Applications cannot reach each other by default. The caller declares the call, because its code is what reaches out. The operator will review it at `farcast run` time beside `external`.
+
+Each entry is an object:
+
+| Field    | Type   | Required | Description |
+|----------|--------|----------|-------------|
+| `app`    | string | yes      | The `name` of another application in this manifest. |
+| `reason` | string | yes      | Human-readable justification shown to the operator. |
+
+**Rules:**
+
+- `app` names an application that this manifest declares, and not the application itself.
+- An application names another one once.
+- Two applications may call each other, if both declare it.
+- `reason` follows the rules of the `reason` in `external`.
+- No port, protocol, path or address. An application has one port, and what it is asked there is between the two.
+- An application of another deployment cannot be named. The keys that this will need, `deployment` in a call and `accepts` in an application, are refused with a sentence that says so.
+
+**Example:**
+
+```yaml
+name: shop
+apps:
+  - name: web
+    containerfile: ./web/Containerfile
+    calls:
+      - app: api
+        reason: Renders pages from the order API
+  - name: api
+    containerfile: ./api/Containerfile
 ```
 
 ---
@@ -320,7 +358,7 @@ The parser must reject a manifest when any of the following conditions hold. Eac
 ### Per-app fields
 
 15. An app entry is not a mapping/object.
-16. An app entry contains an unknown key (anything other than `name`, `containerfile`, `context`, `external`).
+16. An app entry contains an unknown key (anything other than `name`, `containerfile`, `context`, `external`, `calls`).
 17. App `name` is missing, not a string, empty, or violates the DNS-label rules (same rules 6–10 as the top-level `name`).
 18. `containerfile` is missing, not a string, or empty.
 19. `containerfile` is an absolute path.
@@ -356,6 +394,21 @@ Added 2026-12-24 for [ADR 0026](../docs/adr/0026-publishing-an-application.md) (
 36. A key is not written as text, at any level or inside a merge (`<<`): a number, `true`, `null`, an alias or a tagged value. It is reported as an unknown key, as in rules 3, 16 and 26, and the rules for the values (4 to 34, and 37) are then not checked: the library returns nothing of the mapping the key stands in, so fields would be called missing that are there.
 37. The top-level `name` or an app `name` is one of `true`, `false`, `null`, `yes`, `no`, `on`, `off`, `y` and `n`. YAML readers differ about these words, and the cluster's reads all of them as true, false or nothing. farcast writes names without quotes, so the cluster would refuse them halfway through a `run`.
 
+### `calls` entries, and hosts inside a network
+
+Added 2026-12-25 for [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md) (decisions 1, 2 and 6).
+
+38. `calls` is present but not a list. A YAML tag in its place is refused, as in rule 12.
+39. A `calls` entry is not a mapping/object, or contains an unknown key (anything other than `app`, `reason`).
+40. `app` is missing, not a string, or empty.
+41. `app` names no application of this manifest.
+42. `app` names the application that the entry stands in.
+43. Two entries in the same app's `calls` list have the same `app`.
+44. The `reason` of a call is missing, not a string, or empty, is not UTF-8, or holds a character that does not print.
+45. An `external` `host` is a single word without a dot, or ends in `.local`, `.internal` or `.farcast`, in capitals or not.
+
+A manifest that passes all of these and has a call is a good manifest. That `farcast run` refuses it for now is `run`'s rule and not the parser's.
+
 ---
 
 ## Reserved / Not Yet Specified
@@ -364,6 +417,7 @@ The following are deliberately absent from Phase 0.1. They are listed here so re
 
 - **Ports, protocols, or schemes on `external` hosts.** `external` declares reachable hostnames only. FatLine enforces the deny-by-default boundary at the DNS level.
 - **Inbound / ingress declarations.** Not deferred: the manifest will never have a key for this. How applications are exposed to users is handled by FarSight and FatLine, and only the operator can open one to the internet, with a command ([ADR 0026](../docs/adr/0026-publishing-an-application.md), decision 1). Whoever can push to a repository can change its manifest, so with such a key they could open the operator's instance to strangers. That is why `ingress`, `routes`, `hostname`, `port`, `public` and the like are unknown keys at every level, also through an anchor or a merge, and a test in `manifest/parser/parser_test.go` keeps them so. The operator may later open whatever answers on port 8080 of any application. Visitors will then reach the port of the app's door and never port 8080 itself. The command is specified and not built yet, and today nothing opens an application to the internet.
+- **Calls to an application of another deployment.** Both sides will have to declare one: the caller with `deployment` in its call, the other with `accepts`. That is phase B of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md) and not built. Until then both are unknown keys and are refused.
 - **Resource hints** (CPU, memory, replicas). TechnoCore observes running applications and adapts resources automatically.
 - **Environment variables and configuration.** Provided through the SDK via `farcast.Config()` (Phase 5.3).
 - **Secrets.** Provided through the SDK via `farcast.Secrets()` (Phase 5.3). Never stored in plaintext, never declared in the manifest.
@@ -391,11 +445,14 @@ AppName        := Name that does not begin with "farcast-"
 App            := { name: AppName,
                     containerfile: RelPath,
                     context?: RelPath,
-                    external?: [External, ...] }
+                    external?: [External, ...],
+                    calls?: [Call, ...] }
 External       := { host: Hostname, reason: Text }
+Call           := { app: AppName of another App in this Manifest, reason: Text }
 RelPath        := non-empty relative path; no leading '/'; no '..' segments;
                   only printable characters; no '"' and no '\'
-Hostname       := valid DNS hostname; no scheme, no port, no path, no wildcards, no IPs
+Hostname       := valid DNS hostname with at least one dot; no scheme, no port, no path, no wildcards, no IPs;
+                  not under .local, .internal or .farcast
 Text           := string with length >= 1; only printable characters
 ```
 

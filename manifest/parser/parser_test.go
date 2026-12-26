@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -466,6 +467,74 @@ apps:
 `,
 			wantAll: []string{`name: must not be "null"`, `apps[0].name: must not be "on"`, "true, false or nothing"},
 		},
+		// Rule 38 — calls not a list. TestParse_TagInPlaceOfAList has the tags.
+		{
+			name:    "Rule38_CallsNotList",
+			yaml:    twoApps + "    calls: api\n",
+			wantAll: []string{"yaml:"},
+		},
+		// Rule 39 — a call that is no mapping, or has an unknown key.
+		{
+			name:    "Rule39_CallNotMapping",
+			yaml:    twoApps + "    calls:\n      - api\n",
+			wantAll: []string{"yaml:"},
+		},
+		{
+			name:    "Rule39_CallUnknownKey",
+			yaml:    twoApps + "    calls:\n      - app: api\n        reason: Reads orders\n        path: /orders\n",
+			wantAll: []string{`unknown field "path"`},
+		},
+		// Rule 40 — app missing or empty.
+		{
+			name:    "Rule40_CallAppMissing",
+			yaml:    twoApps + "    calls:\n      - reason: Reads orders\n",
+			wantAll: []string{"apps[1].calls[0].app", "required"},
+		},
+		{
+			name:    "Rule40_CallAppEmpty",
+			yaml:    twoApps + "    calls:\n      - app: \"\"\n        reason: Reads orders\n",
+			wantAll: []string{"apps[1].calls[0].app", "empty"},
+		},
+		// Rule 41 — an application the manifest does not declare.
+		{
+			name:    "Rule41_CallUndeclaredApp",
+			yaml:    twoApps + "    calls:\n      - app: billing\n        reason: Reads orders\n",
+			wantAll: []string{"apps[1].calls[0].app", `declares no application "billing"`, "applications of its own manifest"},
+		},
+		// The refusal quotes what it names, and nothing in it reaches a terminal.
+		{
+			name:    "Rule41_CallUnprintableApp",
+			yaml:    twoApps + "    calls:\n      - app: \"api\\e[2K\"\n        reason: Reads orders\n",
+			wantAll: []string{"apps[1].calls[0].app", `"api\x1b[2K"`},
+		},
+		// Rule 42 — an application that calls itself.
+		{
+			name:    "Rule42_CallItself",
+			yaml:    twoApps + "    calls:\n      - app: web\n        reason: Reads orders\n",
+			wantAll: []string{"apps[1].calls[0].app", `the application itself ("web")`},
+		},
+		// Rule 43 — the same application twice.
+		{
+			name:    "Rule43_DuplicateCall",
+			yaml:    twoApps + "    calls:\n      - app: api\n        reason: Reads orders\n      - app: api\n        reason: Writes orders\n",
+			wantAll: []string{"apps[1].calls[1].app", `duplicate call to "api"`, "apps[1].calls[0]"},
+		},
+		// Rule 44 — reason missing, empty, or not printing.
+		{
+			name:    "Rule44_CallReasonMissing",
+			yaml:    twoApps + "    calls:\n      - app: api\n",
+			wantAll: []string{"apps[1].calls[0].reason", "required"},
+		},
+		{
+			name:    "Rule44_CallReasonEmpty",
+			yaml:    twoApps + "    calls:\n      - app: api\n        reason: \"\"\n",
+			wantAll: []string{"apps[1].calls[0].reason", "empty"},
+		},
+		{
+			name:    "Rule44_CallReasonEscape",
+			yaml:    twoApps + "    calls:\n      - app: api\n        reason: \"orders\\e[2K\"\n",
+			wantAll: []string{"apps[1].calls[0].reason", "print", "U+001B"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -668,6 +737,9 @@ func TestParse_TagInPlaceOfAList(t *testing.T) {
 		{"external, a set", oneApp + "    external: !!set {ingress: true}\n", "external", 5},
 		{"external, null", oneApp + "    external: !!null x\n", "external", 5},
 		{"external, merged", oneApp + "    <<: {external: !x ingress}\n", "external", 5},
+		{"calls, nothing", oneApp + "    calls: !x\n", "calls", 5},
+		{"calls, a list", oneApp + "    calls: !!seq [{app: api, reason: Reads orders}]\n", "calls", 5},
+		{"calls, merged", oneApp + "    <<: {calls: !x ingress}\n", "calls", 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -772,6 +844,10 @@ func TestParse_NamesThatAreNotText(t *testing.T) {
 }
 
 const oneApp = "name: my-app\napps:\n  - name: server\n    containerfile: ./Containerfile\n"
+
+// twoApps ends inside its second application, web, which may go on to call the
+// first, api.
+const twoApps = "name: shop\napps:\n  - name: api\n    containerfile: ./api/Containerfile\n  - name: web\n    containerfile: ./web/Containerfile\n"
 
 // A second document is refused whatever it holds, and at the line where it
 // begins. The YAML library reads the first and says nothing about the rest,
@@ -880,7 +956,7 @@ var publishKeys = []string{
 	"publish", "expose", "domain", "tls", "certificate", "origin", "listen",
 }
 
-// Every key above is refused as an unknown one, at each of the three levels
+// Every key above is refused as an unknown one, at each of the four levels
 // where the manifest has keys, however it gets there: written out, with an
 // anchor, through an alias, or merged in. A later change that teaches the
 // parser one of them fails here first.
@@ -891,6 +967,7 @@ func TestParse_NoKeyAsksToBePublished(t *testing.T) {
 		{"top level", "name: BEFORE\nLINE\napps:\n  - name: server\n    containerfile: ./Containerfile\n", "my-app", "host"},
 		{"application", "name: my-app\napps:\n  - name: BEFORE\n    LINE\n    containerfile: ./Containerfile\n", "server", "host"},
 		{"external entry", oneApp + "    external:\n      - host: site.example\n        reason: BEFORE\n        LINE\n", "for the site", ""},
+		{"call", twoApps + "    calls:\n      - app: api\n        reason: BEFORE\n        LINE\n", "for the site", "host"},
 	}
 	ways := []struct {
 		name, line string
@@ -1088,17 +1165,111 @@ apps:
 	}
 }
 
-func TestParse_HostLocalhost(t *testing.T) {
-	y := `name: my-app
+// Rule 45: a name that leads inside a network is no external host, and the
+// refusal says what to write instead. The check is on whole labels at the end.
+func TestParse_HostInsideANetwork(t *testing.T) {
+	parse := func(host string) error {
+		_, err := Parse([]byte(oneApp + "    external:\n      - host: " + host + "\n        reason: Orders\n"))
+		return err
+	}
+	for _, host := range []string{
+		"localhost", "datasphered", "api",
+		"api.shop.svc.cluster.local", "API.Shop.svc.Cluster.LOCAL", "printer.local",
+		"metadata.google.internal", "api.shop.app.farcast", "prod.fatline.farcast",
+	} {
+		err := parse(host)
+		if err == nil {
+			t.Errorf("%s: accepted", host)
+			continue
+		}
+		for _, want := range []string{"apps[0].external[0].host", host, "hosts on the internet", "declare it in calls"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %q does not say %q", host, err, want)
+			}
+		}
+	}
+	for _, host := range []string{"farcast.one", "local.example", "notlocal.net", "internal.example.com", "mylocal.dev", "printer.notlocal"} {
+		if err := parse(host); err != nil {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
+}
+
+// --- Calls between applications (ADR 0022) --------------------------------
+
+// Two applications may call each other, if both say so. What an author wrote is
+// what comes out, in order.
+func TestParse_CallsBothWays(t *testing.T) {
+	m, err := Parse([]byte(`name: shop
 apps:
-  - name: server
-    containerfile: ./Containerfile
-    external:
-      - host: localhost
-        reason: Local
-`
-	if _, err := Parse([]byte(y)); err != nil {
-		t.Errorf("localhost should be a valid hostname, got %v", err)
+  - name: web
+    containerfile: ./web/Containerfile
+    calls:
+      - app: api
+        reason: Renders pages from the order API
+      - app: farcast
+        reason: "says \"hello\" — 你好"
+  - name: api
+    containerfile: ./api/Containerfile
+    calls:
+      - app: web
+        reason: Tells the site that an order changed
+  - name: farcast
+    containerfile: ./farcast/Containerfile
+    calls: []
+  - name: idle
+    containerfile: ./idle/Containerfile
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]Call{
+		{{App: "api", Reason: "Renders pages from the order API"}, {App: "farcast", Reason: `says "hello" — 你好`}},
+		{{App: "web", Reason: "Tells the site that an order changed"}},
+		{},
+		nil,
+	}
+	for i, app := range m.Apps {
+		if !reflect.DeepEqual(app.Calls, want[i]) {
+			t.Errorf("%s calls %#v, want %#v", app.Name, app.Calls, want[i])
+		}
+	}
+}
+
+// An application whose own entry is faulty is still declared: the fault is
+// named once, and a call to that application is not called a second one.
+func TestParse_ACallToAFaultyAppIsNotASecondFault(t *testing.T) {
+	_, err := Parse([]byte(strings.Replace(twoApps, "./api/Containerfile", "/api/Containerfile", 1) +
+		"    calls:\n      - app: api\n        reason: Reads orders\n"))
+	if err == nil || !strings.Contains(err.Error(), "apps[0].containerfile") || strings.Contains(err.Error(), "calls") {
+		t.Errorf("got %v, want the containerfile alone", err)
+	}
+}
+
+// What calls between deployments will need is an unknown key like any other,
+// wherever it stands, and the refusal adds that it is early and not misspelt.
+func TestParse_CallsBetweenDeploymentsComeLater(t *testing.T) {
+	call := twoApps + "    calls:\n      - app: api\n        reason: Reads orders\n"
+	for name, tc := range map[string]struct{ doc, key string }{
+		"deployment in a call":  {call + "        deployment: other-shop\n", "deployment"},
+		"deployment, merged":    {call + "        <<: {deployment: other-shop}\n", "deployment"},
+		"accepts":               {twoApps + "    accepts:\n      - app: web\n        reason: Reads orders\n", "accepts"},
+		"accepts, for the file": {twoApps + "accepts: []\n", "accepts"},
+	} {
+		_, err := Parse([]byte(tc.doc))
+		if err == nil || !errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("%s: got %v, want a refusal", name, err)
+			continue
+		}
+		for _, want := range []string{fmt.Sprintf("unknown field %q", tc.key), "not built yet (ADR 0022)"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %q does not say %q", name, err, want)
+			}
+		}
+	}
+	// Any other unknown key gets no such sentence.
+	if _, err := Parse([]byte(call + "        port: 443\n")); err == nil || strings.Contains(err.Error(), "ADR 0022") {
+		t.Errorf("port: got %v", err)
 	}
 }
 

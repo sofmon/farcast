@@ -1063,6 +1063,9 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	if err != nil {
 		return blocked(fmt.Errorf("the manifest at %s in %s is not valid: %w", read.Report.Commit, p.repo, err))
 	}
+	if err := refuseCalls(*parsed); err != nil {
+		return blocked(err)
+	}
 	p.m = *parsed
 	p.namespace = c.namespace
 	if p.namespace == "" {
@@ -2485,6 +2488,20 @@ func (r runResult) Human(w io.Writer) error {
 	// worth telling the operator how to use rather than only printing.
 	fprintf(w, "\nTo verify out of band, from any machine that can reach the repository:\n")
 	fprintf(w, "  git ls-remote %s | grep %s\n", r.Repo, shortCommit(r.Commit))
+	return nil
+}
+
+// refuseCalls refuses a manifest in which one application calls another.
+// Nothing enforces or carries such a call yet, so deploying it would accept a
+// declaration that does nothing. ADR 0022's step A8 makes run carry calls, and
+// removes this.
+func refuseCalls(m parser.Manifest) error {
+	for _, app := range m.Apps {
+		if len(app.Calls) > 0 {
+			return fmt.Errorf("the manifest declares that application %q calls %q, and farcast cannot connect applications to each other yet (ADR 0022); %s",
+				app.Name, app.Calls[0].App, msgNothingDeployed)
+		}
+	}
 	return nil
 }
 

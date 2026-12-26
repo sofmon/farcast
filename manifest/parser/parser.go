@@ -40,6 +40,7 @@ type App struct {
 	Containerfile string
 	Context       string     // empty when omitted
 	External      []External // nil when omitted
+	Calls         []Call     // nil when omitted
 }
 
 // External is one declared outbound endpoint for an app.
@@ -50,6 +51,14 @@ type App struct {
 // like somebody else's format.
 type External struct {
 	Host   string `json:"host"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Call is one application of the same manifest that an app calls (ADR 0022
+// decision 1). It says which and why, and never a port, a protocol or an
+// address. The JSON tags are there for External's reason.
+type Call struct {
+	App    string `json:"app"`
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -96,12 +105,29 @@ type rawApp struct {
 	Containerfile *string        `yaml:"containerfile"`
 	Context       *string        `yaml:"context"`
 	External      *[]rawExternal `yaml:"external"`
+	Calls         *[]rawCall     `yaml:"calls"`
 }
 
 type rawExternal struct {
 	Host   *string `yaml:"host"`
 	Reason *string `yaml:"reason"`
 }
+
+type rawCall struct {
+	App    *string `yaml:"app"`
+	Reason *string `yaml:"reason"`
+}
+
+// laterKeys are keys that calls between deployments will bring (ADR 0022
+// decision 2, phase B). The parser does not know them, so they are refused like
+// any unknown key. The sentence is added to that refusal and replaces no part
+// of it, so an author learns that the key is early and not misspelt.
+var laterKeys = []struct{ key, sentence string }{
+	{"accepts", `"accepts" would let applications of another deployment call this one. ` + callsStayInside},
+	{"deployment", `"deployment" in a call would name an application of another deployment. ` + callsStayInside},
+}
+
+const callsStayInside = "Calls between deployments are not built yet (ADR 0022): an application can call only applications of its own manifest"
 
 // --- Public API -----------------------------------------------------------
 
@@ -207,11 +233,17 @@ func read(data []byte) (raw *rawManifest, second, errs []error) {
 	}
 
 	// Strict() rejects unknown keys at every level in a single pass —
-	// covers rules 3 (top-level), 16 (per-app), and 26 (per-external). These
-	// too keep the library's own words, so found.keys comes after them.
+	// covers rules 3 (top-level), 16 (per-app), 26 (per-external) and 39
+	// (per-call). These too keep the library's own words, so found.keys comes after them.
 	raw = &rawManifest{}
 	if err := yaml.UnmarshalWithOptions(data, raw, yaml.Strict()); err != nil {
-		return nil, nil, []error{newFieldError("", "yaml: %v", err)}
+		errs := []error{newFieldError("", "yaml: %v", err)}
+		for _, later := range laterKeys {
+			if strings.Contains(err.Error(), fmt.Sprintf("unknown field %q", later.key)) {
+				errs = append(errs, newFieldError("", "%s", later.sentence))
+			}
+		}
+		return nil, nil, errs
 	}
 	return raw, second, found.keys
 }
@@ -263,7 +295,7 @@ type visitor struct {
 	// with everything else in it, such as an ingress (ADR 0026 decision 1).
 	keys []error
 
-	// tags has every YAML tag in the place of a list (rules 12 and 24). The
+	// tags has every YAML tag in the place of a list (rules 12, 24 and 38). The
 	// library takes the tag itself for the list, and panics when it asks how
 	// long that list is.
 	tags []error
@@ -279,7 +311,7 @@ func (v *visitor) Visit(n ast.Node) ast.Visitor {
 		v.keys = append(v.keys, newFieldError("",
 			"line %d: unknown field %q: a key in a manifest is written as text", kv.Key.GetToken().Position.Line, kv.Key.String()))
 	}
-	if key == "apps" || key == "external" {
+	if key == "apps" || key == "external" || key == "calls" {
 		value := kv.Value
 		if anchor, ok := value.(*ast.AnchorNode); ok {
 			value = anchor.Value
@@ -338,11 +370,20 @@ func validate(raw *rawManifest) (*Manifest, []error) {
 		return nil, errs
 	}
 
+	// Every name the manifest gives an application, a faulty one too: its own
+	// fault is listed, and a call to it is not a second one.
+	declared := make(map[string]bool, len(*raw.Apps))
+	for _, rawApp := range *raw.Apps {
+		if rawApp.Name != nil {
+			declared[*rawApp.Name] = true
+		}
+	}
+
 	seenAppNames := make(map[string]int, len(*raw.Apps))
 	m.Apps = make([]App, 0, len(*raw.Apps))
 	for i, rawApp := range *raw.Apps {
 		path := fmt.Sprintf("apps[%d]", i)
-		app, appErrs := validateApp(&rawApp, path)
+		app, appErrs := validateApp(&rawApp, path, declared)
 		errs = append(errs, appErrs...)
 
 		// Duplicate app-name detection (rule 14). Only meaningful if the
@@ -369,7 +410,9 @@ func validate(raw *rawManifest) (*Manifest, []error) {
 	return m, nil
 }
 
-func validateApp(raw *rawApp, path string) (*App, []error) {
+// validateApp validates one entry of apps. declared is every application name in
+// the manifest.
+func validateApp(raw *rawApp, path string, declared map[string]bool) (*App, []error) {
 	var errs []error
 	app := &App{}
 
@@ -429,44 +472,116 @@ func validateApp(raw *rawApp, path string) (*App, []error) {
 		}
 	}
 
+	// calls (rules 38–44). Optional.
+	if raw.Calls != nil {
+		seenCalls := make(map[string]int, len(*raw.Calls))
+		app.Calls = make([]Call, 0, len(*raw.Calls))
+		for i, rawCall := range *raw.Calls {
+			callPath := fmt.Sprintf("%s.calls[%d]", path, i)
+			call, callErrs := validateCall(&rawCall, callPath, raw.Name, declared)
+			errs = append(errs, callErrs...)
+
+			if rawCall.App != nil && *rawCall.App != "" {
+				if prev, ok := seenCalls[*rawCall.App]; ok {
+					errs = append(errs, newFieldError(
+						callPath+".app",
+						"duplicate call to %q within this app (first declared at %s.calls[%d])",
+						*rawCall.App, path, prev,
+					))
+				} else {
+					seenCalls[*rawCall.App] = i
+				}
+			}
+			if call != nil {
+				app.Calls = append(app.Calls, *call)
+			}
+		}
+	}
+
 	if len(errs) > 0 {
 		return nil, errs
 	}
 	return app, nil
 }
 
+// validateCall validates one entry of calls. caller is the name of the
+// application it stands in, nil when that is missing.
+func validateCall(raw *rawCall, path string, caller *string, declared map[string]bool) (*Call, []error) {
+	var errs []error
+	call := &Call{}
+
+	// app (rules 40–42).
+	switch {
+	case raw.App == nil:
+		errs = append(errs, newFieldError(path+".app", "is required"))
+	case *raw.App == "":
+		errs = append(errs, newFieldError(path+".app", "must not be empty"))
+	case caller != nil && *raw.App == *caller:
+		errs = append(errs, newFieldError(path+".app", "names the application itself (%q), and an application needs no permission to reach itself", *raw.App))
+	case !declared[*raw.App]:
+		errs = append(errs, newFieldError(path+".app", "this manifest declares no application %q. %s", *raw.App, callsStayInside))
+	default:
+		call.App = *raw.App
+	}
+
+	// reason (rule 44).
+	reason, err := validateReason(raw.Reason, path+".reason")
+	if err != nil {
+		errs = append(errs, err)
+	}
+	call.Reason = reason
+
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	return call, nil
+}
+
 func validateExternal(raw *rawExternal, path string) (*External, []error) {
 	var errs []error
 	ext := &External{}
 
-	// host (rules 27–28).
+	// host (rules 27, 28 and 45).
 	if raw.Host == nil {
 		errs = append(errs, newFieldError(path+".host", "is required"))
 	} else if err := validateHostname(*raw.Host, path+".host"); err != nil {
+		errs = append(errs, err)
+	} else if err := onTheInternet(*raw.Host, path+".host"); err != nil {
 		errs = append(errs, err)
 	} else {
 		ext.Host = *raw.Host
 	}
 
 	// reason (rules 29, 33).
-	if raw.Reason == nil {
-		errs = append(errs, newFieldError(path+".reason", "is required"))
-	} else if *raw.Reason == "" {
-		errs = append(errs, newFieldError(path+".reason", "must not be empty"))
-	} else if err := printableText(*raw.Reason, path+".reason"); err != nil {
-		// Rule 33. The reason is shown to the operator as written, and it
-		// is carried in the egress policy's JSON, which leaves U+0085 and
-		// U+FEFF unescaped (fatline/policy), so the policy stream would be
-		// refused at apply time, after the builds had billed.
+	reason, err := validateReason(raw.Reason, path+".reason")
+	if err != nil {
 		errs = append(errs, err)
-	} else {
-		ext.Reason = *raw.Reason
 	}
+	ext.Reason = reason
 
 	if len(errs) > 0 {
 		return nil, errs
 	}
 	return ext, nil
+}
+
+// validateReason returns the reason of an external host or of a call: text that
+// is there, is not empty, and prints (rules 29, 33 and 44).
+//
+// It is shown to the operator as written, and it is carried in the egress
+// policy's JSON, which leaves U+0085 and U+FEFF unescaped (fatline/policy), so
+// the policy stream would be refused at apply time, after the builds had billed.
+func validateReason(raw *string, path string) (string, error) {
+	if raw == nil {
+		return "", newFieldError(path, "is required")
+	}
+	if *raw == "" {
+		return "", newFieldError(path, "must not be empty")
+	}
+	if err := printableText(*raw, path); err != nil {
+		return "", err
+	}
+	return *raw, nil
 }
 
 // --- Scalar validators ----------------------------------------------------
@@ -604,6 +719,29 @@ func validateHostname(s, path string) error {
 	for _, label := range strings.Split(s, ".") {
 		if err := validateHostnameLabel(label, path); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// insideSuffixes end names that lead inside a network and never to a host on the
+// internet: a cluster's own names and home networks (.local), Google's names
+// inside a project (.internal), and the names FarCast gives its own parts and
+// applications (.farcast).
+var insideSuffixes = []string{".local", ".internal", ".farcast"}
+
+// onTheInternet refuses a host that cannot be one on the internet by its name
+// alone (rule 45): one label, or a name under insideSuffixes. It tells an author
+// early. What a name really leads to, FatLine checks at every connection
+// (ADR 0022 decision 6), because a public name can point anywhere.
+func onTheInternet(s, path string) error {
+	const instead = "external is for hosts on the internet. To reach another application of this manifest, declare it in calls"
+	if !strings.Contains(s, ".") {
+		return newFieldError(path, "%q is one word without a dot, which is no name on the internet; %s", s, instead)
+	}
+	for _, suffix := range insideSuffixes {
+		if strings.HasSuffix(strings.ToLower(s), suffix) {
+			return newFieldError(path, "%q ends in %q, which is a name inside a network; %s", s, suffix, instead)
 		}
 	}
 	return nil

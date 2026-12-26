@@ -1,12 +1,12 @@
 # Calls between applications: what changed in ADR 0022, and how to build phase A
 
-Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. Nothing was tried on a cluster. **Step A1 is built, offline;** nothing else is. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
+Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. Nothing was tried on a cluster. **Steps A1 and A2 are built, offline;** nothing else is. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
 
 ## In short
 
 - **farcast.one opens as two applications,** a public website and a private one that keeps the conversations. The website has to call the other. That is phase A of ADR 0022, and nothing in FarCast can do it today.
 - **The decisions of 2026-11-11 hold.** All ten stand. Parts of seven had to be rewritten, because the code moved and because four later decisions touch them. Only one is a real collision: an application cannot be public and called at the same time. farcast.one does not need that.
-- **Phase A is ten steps,** all of which can be built and tested offline. The first makes FatLine stronger and is worth having without any calls. It is built.
+- **Phase A is ten steps,** all of which can be built and tested offline. The first makes FatLine stronger and is worth having without any calls. The first two are built.
 - **The largest part nobody had counted is the SDK.** It has no way through FatLine at all today.
 - **Six questions went to the operator, and two are still open** (4 and 5). They are at the end, each with a recommendation and its price.
 
@@ -87,6 +87,8 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 - **Left for a paid walk:** whether the range is the one a real cluster uses.
 
 ### A2. `calls` in the manifest
+
+*Built 2026-12-25, offline, not walked. `accepts` and `deployment` stay unknown keys to the parser, and the refusal gains a sentence. So nothing about them can be accepted by accident. `localhost` was a good `external` host until now and is refused too.*
 
 - The list, its four refusals, the printing rule and the YAML tag rule. The guard on `external`: no single label, nothing under `.local`, `.internal` or `.farcast`.
 - `accepts` and `deployment:` are refused with a sentence that says they come later.

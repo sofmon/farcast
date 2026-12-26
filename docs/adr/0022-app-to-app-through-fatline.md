@@ -1,6 +1,6 @@
 # ADR 0022 — Application-to-Application Traffic Goes Through FatLine
 
-**Status:** Accepted (2026-12-25) by the operator, as amended that day, so that phase A can be built. Proposed 2026-11-11. Phase B is not to be built yet. **One part is still a proposal:** that `run --yes` does not cover a new call from a public application (decision 1), because it narrows an earlier answer of the operator. **Built so far, offline and not walked,** by the steps of [the phase A plan](../design/app-to-app-phase-a-design.md): A1 (2026-12-25), which is decision 6, the limits on the egress listener in decision 10, and the start on an unreadable policy in decision 5. No application can call another yet.
+**Status:** Accepted (2026-12-25) by the operator, as amended that day, so that phase A can be built. Proposed 2026-11-11. Phase B is not to be built yet. **One part is still a proposal:** that `run --yes` does not cover a new call from a public application (decision 1), because it narrows an earlier answer of the operator. **Built so far, offline and not walked,** by the steps of [the phase A plan](../design/app-to-app-phase-a-design.md) (all 2026-12-25): A1, which is decision 6, the limits on the egress listener in decision 10, and the start on an unreadable policy in decision 5; and A2, the `calls` list of decision 1 in the parser, which `run` refuses until calls work. No application can call another yet.
 
 **Date:** 2026-11-11, amended and accepted 2026-12-25
 
