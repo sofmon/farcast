@@ -66,9 +66,7 @@ func TestPolicyReloadIsTimestamped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, path, data)
 	}
 
 	buf := &lockedBuffer{}
@@ -96,9 +94,7 @@ func TestPolicyReloadIsTimestamped(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, path, []byte("not json"))
 	waitFor(t, buf, "refusing", nil)
 	if !regexp.MustCompile(`(?m)^time=\S+ level=WARN msg="fatline: refusing an unreadable egress policy, keeping the previous one" err=`).MatchString(buf.String()) {
 		t.Errorf("the refusal line is not a timestamped warning:\n%s", buf.String())
@@ -136,9 +132,16 @@ func onePolicy(t *testing.T, app string) []byte {
 	return data
 }
 
+// writeFile puts data at path in one piece, as Kubernetes changes a mounted
+// file. Written in place, the file is empty for a moment, and a watcher that
+// looks just then refuses a policy that no test wrote.
 func writeFile(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	next := path + ".next"
+	if err := os.WriteFile(next, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, path); err != nil {
 		t.Fatal(err)
 	}
 }
