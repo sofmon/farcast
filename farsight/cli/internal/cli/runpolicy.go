@@ -57,6 +57,13 @@ func egressPolicy(existing *policy.Document, namespace string, m parser.Manifest
 		}
 	}
 
+	called := map[string]bool{}
+	for _, app := range m.Apps {
+		for _, c := range app.Calls {
+			called[c.App] = true
+		}
+	}
+
 	credentials := make(map[string]string, len(m.Apps))
 	for _, app := range m.Apps {
 		credential, err := mint(namespace, app.Name)
@@ -64,12 +71,21 @@ func egressPolicy(existing *policy.Document, namespace string, m parser.Manifest
 			return nil, nil, err
 		}
 		credentials[app.Name] = credential
-		doc.Apps = append(doc.Apps, policy.App{
+		entry := policy.App{
 			Name:             app.Name,
 			Namespace:        namespace,
 			CredentialSHA256: policy.HashCredential(credential),
 			External:         app.External,
-		})
+		}
+		// The manifest names an application of its own; the document also says
+		// in which namespace, because it holds every deployment's.
+		for _, c := range app.Calls {
+			entry.Calls = append(entry.Calls, policy.Call{Namespace: namespace, App: c.App, Reason: c.Reason})
+		}
+		if called[app.Name] {
+			entry.Service = policy.ServiceAddr(namespace, app.Name)
+		}
+		doc.Apps = append(doc.Apps, entry)
 	}
 	return doc, credentials, nil
 }

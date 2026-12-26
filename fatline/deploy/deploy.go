@@ -52,6 +52,12 @@ const (
 	PolicyConfigMap = "fatline-egress-policy"
 	PolicyKey       = "policy.json"
 	policyMountPath = "/etc/fatline/policy"
+
+	// PolicyVersionAnnotation is where FatLine's Deployment says which version
+	// of the policy document its FatLine reads. `farcast run` reads it before it
+	// writes a policy, because a FatLine that is older than the document would
+	// refuse the whole of it (ADR 0022 decision 5).
+	PolicyVersionAnnotation = "farcast.sofmon.com/policy-version"
 	// envNode is fatline.EnvNode; a test pins the two together without the
 	// manifest renderer importing the data plane.
 	envNode = "FATLINE_NODE"
@@ -229,13 +235,16 @@ func Render(c Config) ([]byte, error) {
 		PolicyMountPath: policyMountPath,
 		PolicyConfigMap: PolicyConfigMap,
 		PolicyKey:       PolicyKey,
+		PolicyVersion:   policy.Version,
 		EnvNode:         envNode,
-		CACert:          base64.StdEncoding.EncodeToString(c.CACertPEM),
-		ServerCert:      base64.StdEncoding.EncodeToString(c.ServerCertPEM),
-		ServerKey:       base64.StdEncoding.EncodeToString(c.ServerKeyPEM),
-		StreamRoutes:    c.StreamRoutes,
-		KeeperRoutes:    c.KeeperRoutes,
-		MTLSHash:        mtlsHash(c.CACertPEM, c.ServerCertPEM, c.ServerKeyPEM),
+
+		PolicyVersionAnnotation: PolicyVersionAnnotation,
+		CACert:                  base64.StdEncoding.EncodeToString(c.CACertPEM),
+		ServerCert:              base64.StdEncoding.EncodeToString(c.ServerCertPEM),
+		ServerKey:               base64.StdEncoding.EncodeToString(c.ServerKeyPEM),
+		StreamRoutes:            c.StreamRoutes,
+		KeeperRoutes:            c.KeeperRoutes,
+		MTLSHash:                mtlsHash(c.CACertPEM, c.ServerCertPEM, c.ServerKeyPEM),
 
 		ShrikeImage:           c.ShrikeImage,
 		ShrikeName:            ShrikeName,
@@ -286,11 +295,14 @@ type templateData struct {
 	PolicyMountPath string
 	PolicyConfigMap string
 	PolicyKey       string
+	PolicyVersion   int
 	EnvNode         string
 	MTLSHash        string
 	CACert          string
 	ServerCert      string
 	ServerKey       string
+
+	PolicyVersionAnnotation string
 
 	// Rendered from the exported constants rather than written into the
 	// template, so the cost estimate and the manifest quote one number.
@@ -343,6 +355,9 @@ metadata:
     # cost shutdown stops applications only: stopping the tunnel would leave
     # storage impossible to unseal while the instance carried on billing.
     farcast.sofmon.com/tier: system
+  annotations:
+    # Which version of the policy document this FatLine reads.
+    {{.PolicyVersionAnnotation}}: "{{.PolicyVersion}}"
 spec:
   replicas: {{.Replicas}}
   # Two by default (ADR 0009 decision 11). maxUnavailable defaults to 25%,

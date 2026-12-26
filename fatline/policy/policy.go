@@ -1,6 +1,6 @@
-// Package policy is the per-application egress policy an instance's FatLine
-// enforces: which applications exist, what each may reach, and the credential
-// that identifies each one.
+// Package policy is the per-application policy an instance's FatLine enforces:
+// which applications exist, which external hosts each may reach, which other
+// applications it may call, and the credential that identifies each one.
 //
 // It is the document [ADR 0013] decision 5 puts in a ConfigMap. The operator's
 // machine writes it at `farcast run`; FatLine reads it from a mounted file and
@@ -11,7 +11,10 @@
 // It carries hashes, never credentials ([ADR 0013] decision 3), so the document
 // itself holds no secret material and may be a ConfigMap rather than a Secret.
 //
+// The calls are [ADR 0022]'s, decision 5.
+//
 // [ADR 0013]: ../../docs/adr/0013-per-application-egress-identity.md
+// [ADR 0022]: ../../docs/adr/0022-app-to-app-through-fatline.md
 package policy
 
 import (
@@ -21,6 +24,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,7 +34,21 @@ import (
 // Version is the shape of the document. A FatLine that reads a version it does
 // not know refuses the whole document rather than enforcing part of one: a
 // partially understood egress policy is a policy nobody can reason about.
-const Version = 1
+//
+// Version 2 added the calls between applications (2026-12-26). It replaced
+// version 1, which no instance holds any more. FatLine's Deployment says which
+// version its FatLine reads (deploy.PolicyVersionAnnotation).
+const Version = 2
+
+// CallPort is the one port an application is called on. It is the port planck
+// gives every application (translate.DefaultPort); a test in the CLI, which
+// imports both, holds the two together.
+const CallPort = 8080
+
+// SystemNamespace is where FarCast's own components run. Nothing in it calls or
+// is called: what may reach the keyholder is the keyholder's own decision, and
+// a call would be a second way there.
+const SystemNamespace = "farcast-system"
 
 // CredentialBytes is the size of an application's egress credential.
 //
@@ -62,6 +80,33 @@ type App struct {
 	// reach. An empty list means it reaches nothing outside the instance,
 	// which is a real and common answer rather than a missing one.
 	External []parser.External `json:"external,omitempty"`
+
+	// Calls is what this application declared of the applications it calls, and
+	// the whole of what it may call.
+	Calls []Call `json:"calls,omitempty"`
+
+	// Service is where FatLine reaches this application, ServiceAddr of it. It
+	// is there when another application calls this one.
+	Service string `json:"service,omitempty"`
+}
+
+// Call is one application that another one declared it calls.
+type Call struct {
+	Namespace string `json:"namespace"`
+	App       string `json:"app"`
+	Reason    string `json:"reason"`
+}
+
+// ServiceAddr is where the application name of namespace is reached inside the
+// cluster. The name is absolute, so no search path applies to it.
+func ServiceAddr(namespace, name string) string {
+	return fmt.Sprintf("%s.%s.svc.cluster.local.:%d", name, namespace, CallPort)
+}
+
+// MayCall reports whether a declared a call to the application name of
+// namespace.
+func (a App) MayCall(namespace, name string) bool {
+	return slices.ContainsFunc(a.Calls, func(c Call) bool { return c.Namespace == namespace && c.App == name })
 }
 
 // Tenant is the key an App is enforced under.
@@ -110,6 +155,16 @@ func (d *Document) Identify(credential string) (App, bool) {
 		}
 	}
 	return found, ok
+}
+
+// Find returns the application name of namespace.
+func (d *Document) Find(namespace, name string) (App, bool) {
+	for _, app := range d.Apps {
+		if app.Namespace == namespace && app.Name == name {
+			return app, true
+		}
+	}
+	return App{}, false
 }
 
 // ByTenant is the per-tenant declaration map FatLine's allowlist is built from.
@@ -163,7 +218,59 @@ func Parse(data []byte) (*Document, error) {
 		}
 		seen[app.CredentialSHA256] = app.Tenant()
 	}
+	if err := d.checkCalls(); err != nil {
+		return nil, err
+	}
 	return &d, nil
+}
+
+// checkCalls refuses a document whose calls FatLine could not enforce as they
+// are written. `farcast run` writes a deployment's applications together, so
+// none of these is a state a document passes through.
+func (d *Document) checkCalls() error {
+	apps := make(map[[2]string]App, len(d.Apps))
+	for _, app := range d.Apps {
+		// Whether a call is allowed is looked up by name, so a name has to mean
+		// one application.
+		key := [2]string{app.Namespace, app.Name}
+		if _, dup := apps[key]; dup {
+			return fmt.Errorf("policy: %q is there twice", app.Tenant())
+		}
+		apps[key] = app
+		if want := ServiceAddr(app.Namespace, app.Name); app.Service != "" && app.Service != want {
+			return fmt.Errorf("policy: %q is to be reached at %q, which is not its own address %q", app.Tenant(), app.Service, want)
+		}
+	}
+	for _, app := range d.Apps {
+		called := make(map[Call]bool, len(app.Calls))
+		for _, c := range app.Calls {
+			callee, there := apps[[2]string{c.Namespace, c.App}]
+			name := c.Namespace + "/" + c.App
+			key := Call{Namespace: c.Namespace, App: c.App}
+			var fault string
+			switch {
+			case app.Namespace == SystemNamespace || c.Namespace == SystemNamespace:
+				fault = "nothing in " + SystemNamespace + " calls or is called"
+			case c.Namespace != app.Namespace:
+				// The other side has to agree to such a call, and this document
+				// has no place yet to say that it does (ADR 0022, phase B).
+				fault = "calls between two deployments are not built yet"
+			case c.App == app.Name:
+				fault = "it is the application itself"
+			case !there:
+				fault = "there is no such application"
+			case callee.Service == "":
+				fault = "that application has no address"
+			case called[key]:
+				fault = "it is there twice"
+			default:
+				called[key] = true
+				continue
+			}
+			return fmt.Errorf("policy: the call of %q to %q: %s", app.Tenant(), name, fault)
+		}
+	}
+	return nil
 }
 
 func isSHA256Hex(s string) bool {

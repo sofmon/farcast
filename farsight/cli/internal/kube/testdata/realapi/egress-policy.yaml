@@ -25,7 +25,7 @@ metadata:
 data:
   policy.json: |
     {
-      "version": 1,
+      "version": 2,
       "apps": [
         {
           "name": "api",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -666,4 +667,32 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// `farcast run` reads from the Deployment which policy document its FatLine
+// understands. It is a string to Kubernetes, and it is on the Deployment and
+// not on the Pod.
+func TestTheDeploymentSaysWhichPolicyItReads(t *testing.T) {
+	out, err := Render(sampleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+		var m struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Annotations map[string]any `yaml:"annotations"`
+			} `yaml:"metadata"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatal(err)
+		}
+		got, there := m.Metadata.Annotations[PolicyVersionAnnotation]
+		if m.Kind == "Deployment" && got != strconv.Itoa(policy.Version) || m.Kind != "Deployment" && there {
+			t.Errorf("%s: %s = %#v", m.Kind, PolicyVersionAnnotation, got)
+		}
+	}
+	if policy.SystemNamespace != DefaultNamespace {
+		t.Errorf("the policy keeps %q out of calls, and FarCast runs in %q", policy.SystemNamespace, DefaultNamespace)
+	}
 }

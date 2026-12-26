@@ -10,6 +10,7 @@ import (
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
 	"github.com/sofmon/farcast/fatline/policy"
 	"github.com/sofmon/farcast/manifest/parser"
+	"github.com/sofmon/farcast/planck/translate"
 )
 
 // valueView is a ConfigMap reader's ConfigMapValue over another's
@@ -62,7 +63,7 @@ func TestRunReadsTheEgressPolicyWithItsResourceVersion(t *testing.T) {
 			text: fmt.Sprintf("the egress policy in %s/%s has no %q; refusing to replace it, because "+
 				"rewriting it from scratch would revoke every application already running", ns, name, key)},
 		{name: "a policy that does not parse", data: map[string]string{key: "{ not json"}, kind: kindDocumentUnreadable},
-		{name: "another version", data: map[string]string{key: `{"version":2,"apps":[]}`}, kind: kindVersionSkew},
+		{name: "another version", data: map[string]string{key: fmt.Sprintf(`{"version":%d,"apps":[]}`, policy.Version+1)}, kind: kindVersionSkew},
 		{name: "a failed read", readErr: refused, kind: kindInternal,
 			text: "read the instance's egress policy: the API server said no"},
 	} {
@@ -134,5 +135,64 @@ func TestEgressPolicyMintsThroughItsMinter(t *testing.T) {
 		return "", failed
 	}); !errors.Is(err, failed) {
 		t.Errorf("a failed mint = %v; want it returned", err)
+	}
+}
+
+// ADR 0022 decision 5: a deployment's calls go into the document with the
+// namespace it runs in, which the manifest does not know, and an application
+// that is called gets its address. Everybody else's records stay as they were.
+// What comes out is a document FatLine reads.
+func TestEgressPolicyCarriesTheCalls(t *testing.T) {
+	existing := &policy.Document{Version: policy.Version}
+	for _, namespace := range []string{"shop", "blog"} {
+		web := policy.App{Name: "web", Namespace: namespace, CredentialSHA256: policy.HashCredential(namespace + "/web"),
+			Calls: []policy.Call{{Namespace: namespace, App: "old", Reason: "r"}}}
+		old := policy.App{Name: "old", Namespace: namespace, CredentialSHA256: policy.HashCredential(namespace + "/old"),
+			Service: policy.ServiceAddr(namespace, "old")}
+		existing.Apps = append(existing.Apps, web, old)
+	}
+	m := parser.Manifest{Name: "shop", Apps: []parser.App{
+		{Name: "web", Calls: []parser.Call{{App: "api", Reason: "orders"}, {App: "mail", Reason: "receipts"}}},
+		{Name: "api", Calls: []parser.Call{{App: "mail", Reason: "news"}}},
+		{Name: "mail"},
+		{Name: "idle"},
+	}}
+	doc, _, err := egressPolicy(existing, "shop", m, mintEgressCredential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := doc.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc, err = policy.Parse(body); err != nil {
+		t.Fatalf("FatLine would refuse what run writes: %v", err)
+	}
+	for _, want := range []struct {
+		namespace, name, service string
+		calls                    []policy.Call
+	}{
+		{"shop", "web", "", []policy.Call{{Namespace: "shop", App: "api", Reason: "orders"}, {Namespace: "shop", App: "mail", Reason: "receipts"}}},
+		{"shop", "api", "api.shop.svc.cluster.local.:8080", []policy.Call{{Namespace: "shop", App: "mail", Reason: "news"}}},
+		{"shop", "mail", "mail.shop.svc.cluster.local.:8080", nil},
+		{"shop", "idle", "", nil},
+		{"blog", "web", "", []policy.Call{{Namespace: "blog", App: "old", Reason: "r"}}},
+		{"blog", "old", "old.blog.svc.cluster.local.:8080", nil},
+	} {
+		app, ok := doc.Find(want.namespace, want.name)
+		if !ok || app.Service != want.service || !reflect.DeepEqual(app.Calls, want.calls) {
+			t.Errorf("%s/%s: calls %v at %q (there: %t); want %v at %q", want.namespace, want.name, app.Calls, app.Service, ok, want.calls, want.service)
+		}
+	}
+	if _, ok := doc.Find("shop", "old"); ok {
+		t.Error("an application the manifest no longer names is still in the policy")
+	}
+}
+
+// Two packages name the port an application is called on, because neither may
+// import the other.
+func TestAnApplicationIsCalledOnThePortItServes(t *testing.T) {
+	if policy.CallPort != translate.DefaultPort {
+		t.Errorf("FatLine calls port %d, and planck gives an application %d", policy.CallPort, translate.DefaultPort)
 	}
 }

@@ -1,6 +1,8 @@
 package policy
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,24 +133,121 @@ func TestParseRoundTrip(t *testing.T) {
 	}
 }
 
+// entry writes one application of a document as JSON, with more after its hash.
+func entry(namespace, name, more string) string {
+	return `{"name":"` + name + `","namespace":"` + namespace + `","credential_sha256":"` + HashCredential(namespace+"/"+name) + `"` + more + `}`
+}
+
+// document writes a document of this version holding the applications.
+func document(apps ...string) []byte {
+	return fmt.Appendf(nil, `{"version":%d,"apps":[%s]}`, Version, strings.Join(apps, ","))
+}
+
+func calls(namespace, name string) string {
+	return `,"calls":[{"namespace":"` + namespace + `","app":"` + name + `","reason":"r"}]`
+}
+
+func service(addr string) string { return `,"service":"` + addr + `"` }
+
 func TestParseRefuses(t *testing.T) {
 	valid := HashCredential("x")
-	for name, body := range map[string]string{
-		"a version it cannot enforce": `{"version":99,"apps":[]}`,
-		"not JSON at all":             `{`,
-		"an app with no name":         `{"version":1,"apps":[{"namespace":"n","credential_sha256":"` + valid + `"}]}`,
-		"an app with no namespace":    `{"version":1,"apps":[{"name":"a","credential_sha256":"` + valid + `"}]}`,
-		"no credential hash":          `{"version":1,"apps":[{"name":"a","namespace":"n"}]}`,
-		"a truncated hash":            `{"version":1,"apps":[{"name":"a","namespace":"n","credential_sha256":"abc"}]}`,
-		"two apps sharing a credential": `{"version":1,"apps":[` +
-			`{"name":"a","namespace":"n","credential_sha256":"` + valid + `"},` +
-			`{"name":"b","namespace":"n","credential_sha256":"` + valid + `"}]}`,
+	api := entry("shop", "api", service(ServiceAddr("shop", "api")))
+	for name, tc := range map[string]struct {
+		body []byte
+		want string
+	}{
+		"a version it cannot enforce": {[]byte(`{"version":99,"apps":[]}`), "version 99"},
+		"the version before calls":    {[]byte(`{"version":1,"apps":[]}`), "version 1"},
+		"not JSON at all":             {[]byte(`{`), "decode"},
+		"an app with no name":         {document(`{"namespace":"n","credential_sha256":"` + valid + `"}`), "no name"},
+		"an app with no namespace":    {document(`{"name":"a","credential_sha256":"` + valid + `"}`), "no namespace"},
+		"no credential hash":          {document(`{"name":"a","namespace":"n"}`), "no usable credential hash"},
+		"a truncated hash":            {document(`{"name":"a","namespace":"n","credential_sha256":"abc"}`), "no usable credential hash"},
+		"two apps sharing a credential": {document(
+			`{"name":"a","namespace":"n","credential_sha256":"`+valid+`"}`,
+			`{"name":"b","namespace":"n","credential_sha256":"`+valid+`"}`), "share a credential"},
+		"one app twice": {document(entry("n", "a", ""), `{"name":"a","namespace":"n","credential_sha256":"`+valid+`"}`), `"n/a" is there twice`},
+
+		"a call to nobody":                {document(api, entry("shop", "web", calls("shop", "billing"))), `"shop/web" to "shop/billing": there is no such application`},
+		"a call to an app of another":     {document(api, entry("blog", "web", calls("shop", "api"))), "between two deployments are not built"},
+		"a call to itself":                {document(entry("shop", "api", calls("shop", "api")+service(ServiceAddr("shop", "api")))), "it is the application itself"},
+		"a call to an app without a way":  {document(entry("shop", "api", ""), entry("shop", "web", calls("shop", "api"))), "that application has no address"},
+		"one call twice":                  {document(api, entry("shop", "web", `,"calls":[{"namespace":"shop","app":"api","reason":"a"},{"namespace":"shop","app":"api","reason":"b"}]`)), "it is there twice"},
+		"a call within farcast-system":    {document(entry(SystemNamespace, "api", service(ServiceAddr(SystemNamespace, "api"))), entry(SystemNamespace, "web", calls(SystemNamespace, "api"))), "nothing in farcast-system calls or is called"},
+		"a call into farcast-system":      {document(entry("shop", "web", calls(SystemNamespace, "datasphered"))), "nothing in farcast-system calls or is called"},
+		"a call out of farcast-system":    {document(api, entry(SystemNamespace, "web", calls("shop", "api"))), "nothing in farcast-system calls or is called"},
+		"another application's address":   {document(entry("shop", "api", service(ServiceAddr("shop", "web")))), "not its own address"},
+		"another namespace's address":     {document(entry("shop", "api", service(ServiceAddr(SystemNamespace, "api")))), "not its own address"},
+		"another port":                    {document(entry("shop", "api", service("api.shop.svc.cluster.local.:9443"))), "not its own address"},
+		"an address the search path uses": {document(entry("shop", "api", service("api.shop.svc.cluster.local:8080"))), "not its own address"},
+		"an address outside":              {document(entry("shop", "api", service("example.com:8080"))), "not its own address"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Parse([]byte(body)); err == nil {
-				t.Fatalf("Parse accepted %s", name)
+			if _, err := Parse(tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse = %v, want a refusal that says %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Three deployments in one document, two of them with calls: what was written
+// is what comes back, and it answers who may call whom.
+func TestCallsRoundTrip(t *testing.T) {
+	app := func(namespace, name string) App {
+		return App{Name: name, Namespace: namespace, CredentialSHA256: HashCredential(namespace + "/" + name)}
+	}
+	called := func(a App) App { a.Service = ServiceAddr(a.Namespace, a.Name); return a }
+	calling := func(a App, names ...string) App {
+		for _, n := range names {
+			a.Calls = append(a.Calls, Call{Namespace: a.Namespace, App: n, Reason: "why " + n})
+		}
+		return a
+	}
+	renewer := app(SystemNamespace, "concourse-renewer")
+	renewer.External = []parser.External{{Host: "dv.acme-v02.api.pki.goog", Reason: "certificates"}}
+	d := &Document{Version: Version, Apps: []App{
+		calling(app("shop", "web"), "api", "mail"),
+		calling(called(app("shop", "api")), "mail"),
+		calling(called(app("shop", "mail")), "api"), // each calls the other
+		calling(app("blog", "web"), "api"),
+		called(app("blog", "api")),
+		app("tools", "cron"),
+		renewer, // ADR 0026 decision 8: an ordinary entry, one host and no calls
+	}}
+	body, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range d.Apps {
+		if have, ok := got.Find(want.Namespace, want.Name); !ok || !reflect.DeepEqual(have, want) {
+			t.Errorf("%s came back as %+v, want %+v", want.Tenant(), have, want)
+		}
+	}
+	if _, ok := got.Find("tools", "web"); ok {
+		t.Error("found an application that is not there")
+	}
+	for _, tc := range []struct {
+		from, namespace, name string
+		want                  bool
+	}{
+		{"shop/web", "shop", "api", true},
+		{"shop/web", "shop", "mail", true},
+		{"shop/web", "blog", "api", false}, // the same name, in another deployment
+		{"shop/web", "shop", "web", false},
+		{"shop/api", "shop", "web", false}, // a call is one way
+		{"blog/web", "blog", "api", true},
+		{"blog/web", "shop", "api", false},
+		{"tools/cron", "shop", "api", false},
+	} {
+		namespace, name, _ := strings.Cut(tc.from, "/")
+		from, _ := got.Find(namespace, name)
+		if from.MayCall(tc.namespace, tc.name) != tc.want {
+			t.Errorf("%s may call %s/%s = %v, want %v", tc.from, tc.namespace, tc.name, !tc.want, tc.want)
+		}
 	}
 }
 

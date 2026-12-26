@@ -423,13 +423,13 @@ func TestWorldSkipsTheSealWithNoKeyholder(t *testing.T) {
 func TestWorldVersionSkew(t *testing.T) {
 	t.Run("policy", func(t *testing.T) {
 		f := newWorldFixture(t)
-		f.cl.configMaps[fldeploy.DefaultNamespace+"/"+fldeploy.PolicyConfigMap+"/"+fldeploy.PolicyKey] = `{"version":2,"apps":[]}`
+		f.cl.configMaps[fldeploy.DefaultNamespace+"/"+fldeploy.PolicyConfigMap+"/"+fldeploy.PolicyKey] = fmt.Sprintf(`{"version":%d,"apps":[]}`, policy.Version+1)
 		doc, _ := f.run(t)
 		wantSections(t, doc.Sections, map[string]string{"policy": kindVersionSkew})
 	})
 	t.Run("policy broken", func(t *testing.T) {
 		f := newWorldFixture(t)
-		f.cl.configMaps[fldeploy.DefaultNamespace+"/"+fldeploy.PolicyConfigMap+"/"+fldeploy.PolicyKey] = `{"version":1,"apps":[{"name":"x"}]}`
+		f.cl.configMaps[fldeploy.DefaultNamespace+"/"+fldeploy.PolicyConfigMap+"/"+fldeploy.PolicyKey] = fmt.Sprintf(`{"version":%d,"apps":[{"name":"x"}]}`, policy.Version)
 		doc, _ := f.run(t)
 		wantSections(t, doc.Sections, map[string]string{"policy": kindDocumentUnreadable})
 	})
