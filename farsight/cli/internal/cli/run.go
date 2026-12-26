@@ -1778,7 +1778,7 @@ func issueAppLeaves(dir config.Dir, meta *config.InstanceMetadata) ([]byte, appL
 		return nil, nil, noCAKey(meta.Name)
 	}
 	return mtls.CACertPEM, func(namespace, app string) ([]byte, []byte, error) {
-		return identity.IssueAppClient(mtls.CACertPEM, mtls.CAKeyPEM, meta.Name, namespace, app)
+		return identity.IssueApp(mtls.CACertPEM, mtls.CAKeyPEM, meta.Name, namespace, app)
 	}, nil
 }
 

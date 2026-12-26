@@ -3,8 +3,8 @@
 //
 // The trust root is one per-instance, self-signed CA — the instance's sovereign
 // identity, with no public CA, ACME, or cert-manager in the path (zero central
-// dependency, ADR 0005). The CA issues a server leaf (ServerAuth) and an
-// operator client leaf (ClientAuth). FatLine is shipped the CA *certificate*
+// dependency, ADR 0005). The CA issues server leaves (ServerAuth), client leaves
+// (ClientAuth), and for an application one leaf that is both (IssuePeer). FatLine is shipped the CA *certificate*
 // (to verify clients) plus its own server leaf+key — never the CA private key —
 // so a compromise of the in-cluster Secret can read only the rotatable leaf,
 // never mint new identities.
@@ -164,6 +164,19 @@ func (ca *CA) IssueClient(identity string) (Leaf, error) {
 	return ca.issue(identity, x509.ExtKeyUsageClientAuth)
 }
 
+// IssuePeer issues one leaf for both directions: a client's (ClientAuth) whose
+// identity is the URI, and a server's (ServerAuth) that answers to serverName
+// and to no other name. An application calls and is called with it (ADR 0022
+// decision 4).
+func (ca *CA) IssuePeer(uri, serverName string) (Leaf, error) {
+	// Anything else would become a DNS name of the certificate, and it would
+	// answer to two.
+	if u, err := url.Parse(uri); err != nil || u.Scheme == "" || u.Host == "" || serverName == "" {
+		return Leaf{}, errors.New("fatline: a leaf for both directions needs a URI and a server name")
+	}
+	return ca.mint(func(in issuance) *x509.Certificate { return peerTemplate(uri, serverName, in) })
+}
+
 // IssueClientFromRequest certifies the public key a PKCS#10 request carries,
 // and nothing else in it (ADR 0020 decision 3).
 //
@@ -199,9 +212,11 @@ func (ca *CA) IssueClientFromRequest(requestDER []byte, identity string, eku x50
 }
 
 func (ca *CA) issue(identity string, eku x509.ExtKeyUsage) (Leaf, error) {
-	if identity == "" {
-		return Leaf{}, errors.New("fatline: empty certificate identity")
-	}
+	return ca.mint(func(in issuance) *x509.Certificate { return leafTemplate(identity, eku, nil, in) })
+}
+
+// mint makes a key and has the CA certify it by the template it is given.
+func (ca *CA) mint(template func(issuance) *x509.Certificate) (Leaf, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return Leaf{}, fmt.Errorf("fatline: generate leaf key: %w", err)
@@ -210,7 +225,7 @@ func (ca *CA) issue(identity string, eku x509.ExtKeyUsage) (Leaf, error) {
 	if err != nil {
 		return Leaf{}, err
 	}
-	der, err := ca.issueFor(&key.PublicKey, identity, eku, nil, in)
+	der, err := ca.sign(&key.PublicKey, template(in), in)
 	if err != nil {
 		return Leaf{}, err
 	}
@@ -221,17 +236,23 @@ func (ca *CA) issue(identity string, eku x509.ExtKeyUsage) (Leaf, error) {
 	return Leaf{CertPEM: pemEncode("CERTIFICATE", der), KeyPEM: pemEncode("PRIVATE KEY", keyDER)}, nil
 }
 
-// issueFor is the one leaf template: every leaf this CA signs, operator-minted
-// or by request, is this certificate over pub. The conformance vectors reach
-// it through this seam with a fixed issuance.
+// issueFor signs a leaf for one direction over pub, operator-minted or by
+// request. The conformance vectors reach it through this seam with a fixed
+// issuance.
 func (ca *CA) issueFor(pub *ecdsa.PublicKey, identity string, eku x509.ExtKeyUsage, bindings []*url.URL, in issuance) (der []byte, err error) {
-	if identity == "" {
+	return ca.sign(pub, leafTemplate(identity, eku, bindings, in), in)
+}
+
+// sign is where every leaf this CA issues is signed. The template's subject is
+// the leaf's identity.
+func (ca *CA) sign(pub *ecdsa.PublicKey, tmpl *x509.Certificate, in issuance) (der []byte, err error) {
+	if tmpl.Subject.CommonName == "" {
 		return nil, errors.New("fatline: empty certificate identity")
 	}
 	if pub == nil || !IsP256(pub) {
 		return nil, fmt.Errorf("fatline: a leaf's key must be ECDSA P-256: %w", ErrRetiredAlgorithm)
 	}
-	der, err = x509.CreateCertificate(in.rand, leafTemplate(identity, eku, bindings, in), ca.Cert, pub, ca.key)
+	der, err = x509.CreateCertificate(in.rand, tmpl, ca.Cert, pub, ca.key)
 	if err != nil {
 		return nil, fmt.Errorf("fatline: create leaf cert: %w", err)
 	}
@@ -266,6 +287,15 @@ func leafTemplate(identity string, eku x509.ExtKeyUsage, bindings []*url.URL, in
 	}
 	applyIdentitySAN(tmpl, identity)
 	tmpl.URIs = append(tmpl.URIs, bindings...)
+	return tmpl
+}
+
+// peerTemplate is the template of a leaf for both directions: the client leaf of
+// this URI, which also may serve, under one DNS name.
+func peerTemplate(uri, serverName string, in issuance) *x509.Certificate {
+	tmpl := leafTemplate(uri, x509.ExtKeyUsageClientAuth, nil, in)
+	tmpl.ExtKeyUsage = append(tmpl.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+	tmpl.DNSNames = append(tmpl.DNSNames, serverName)
 	return tmpl
 }
 

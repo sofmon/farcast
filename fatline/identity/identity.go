@@ -6,8 +6,9 @@
 // data-plane identity, with no public CA, ACME, or Google IAM in the path
 // (ADR 0005). The CA issues an operator client leaf (URI SAN
 // farcast://<instance>/operator), a FatLine server leaf (DNS SAN
-// <instance>.fatline.farcast, the pinned server name), and later keeper and
-// application client leaves. FatLine's public tunnel admits the operator's
+// <instance>.fatline.farcast, the pinned server name), and later keepers'
+// client leaves and one leaf for each application, which it both calls and is
+// called with. FatLine's public tunnel admits the operator's
 // and the keepers' and nothing else. The CA private key is the crown jewel:
 // the operator holds it and it is NEVER shipped to the cluster — only the CA
 // certificate and the server leaf+key are.
@@ -154,6 +155,15 @@ func AppURI(instance, namespace, app string) string {
 	return "farcast://" + instance + "/app/" + namespace + "/" + app
 }
 
+// AppServerName is the name an application answers to when another one calls it
+// (a DNS SAN; ADR 0022 decisions 3 and 4). It is synthetic like ServerName:
+// FatLine looks it up in its policy, and no name server ever sees it.
+func AppServerName(namespace, app string) string {
+	return app + "." + namespace + appServerNameSuffix
+}
+
+const appServerNameSuffix = ".app.farcast"
+
 // DeviceURI is the identity a thin device presents to the data path (ADR 0018
 // decision 2): a leaf and no keyring, served storage and never the control
 // surface.
@@ -161,26 +171,45 @@ func DeviceURI(instance, device string) string {
 	return "farcast://" + instance + "/device/" + device
 }
 
-// IssueAppClient issues one application's client leaf from an already-minted
-// CA.
+// IssueApp issues one application's leaf from an already-minted CA. The same
+// leaf calls and is called: a client's under AppURI, a server's under
+// AppServerName and no other name.
+//
+// The keyholder decides from the URI alone, so the server half changes nothing
+// about what the leaf opens there. And it can stand in for no other server of
+// the instance: every client pins the name it expects, and FatLine's and the
+// keyholder's lie under other suffixes.
 //
 // It is minted at `farcast run`, delivered beside the application's egress
 // credential, and rotates by redeploying — the transport-credential class of
 // ADR 0010 decision 4 and ADR 0013 decision 8, not the keyring's. The CA key
 // is an argument and is never retained.
-func IssueAppClient(caCertPEM, caKeyPEM []byte, instance, namespace, app string) (certPEM, keyPEM []byte, err error) {
+func IssueApp(caCertPEM, caKeyPEM []byte, instance, namespace, app string) (certPEM, keyPEM []byte, err error) {
 	if instance == "" || namespace == "" || app == "" {
 		return nil, nil, errors.New("identity: an application identity needs an instance, a namespace and a name")
+	}
+	// Each is one label of the server name. A dot in one of them would make the
+	// leaf answer for an application of another namespace.
+	if !isLabel(namespace) || !isLabel(app) {
+		return nil, nil, errors.New("identity: an application's namespace and name must each be one DNS label: lowercase letters, digits and hyphens")
 	}
 	ca, err := fcrypto.LoadCA(caCertPEM, caKeyPEM)
 	if err != nil {
 		return nil, nil, err
 	}
-	leaf, err := ca.IssueClient(AppURI(instance, namespace, app))
+	leaf, err := ca.IssuePeer(AppURI(instance, namespace, app), AppServerName(namespace, app))
 	if err != nil {
-		return nil, nil, fmt.Errorf("identity: issue application client cert: %w", err)
+		return nil, nil, fmt.Errorf("identity: issue application cert: %w", err)
 	}
 	return leaf.CertPEM, leaf.KeyPEM, nil
+}
+
+// isLabel reports whether s is one DNS label as Kubernetes writes them.
+func isLabel(s string) bool {
+	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	return strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 }
 
 // IssueKeyholderServer issues a server leaf for the in-cluster keyholder from

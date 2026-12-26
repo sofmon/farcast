@@ -3,8 +3,10 @@ package keyholder
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -553,5 +555,69 @@ func TestStateDecodingToleratesUnknownFields(t *testing.T) {
 	}
 	if st.Phase != "unsealed" || st.Generation != 3 {
 		t.Errorf("state = %+v", st)
+	}
+}
+
+// An application's leaf can also serve since ADR 0022 (decision 4). To the real
+// key holder that changes nothing: the leaf opens the data path as the
+// application it names, does not open the control surface, and cannot pass for
+// the key holder in front of the operator.
+func TestAnApplicationsTwoWayLeafAtTheKeyholder(t *testing.T) {
+	m, err := identity.Mint("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := func(certPEM, keyPEM []byte, err error) tls.Certificate {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := dskeyholder.LoadTLS(certPEM, keyPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	app := pair(identity.IssueApp(m.CACertPEM, m.CAKeyPEM, "prod", "shop", "web"))
+	holder := pair(identity.IssueKeyholderServer(m.CACertPEM, m.CAKeyPEM, "prod"))
+	pool, err := dskeyholder.LoadCAPool(m.CACertPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(cfg *tls.Config) string {
+		l, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprint(w, r.TLS.PeerCertificates[0].URIs[0])
+		})}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return l.Addr().String()
+	}
+	asApp := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{app}, ServerName: identity.KeyholderServerName("prod"),
+	}}}
+
+	res, err := asApp.Get("https://" + serve(dskeyholder.DataTLS(holder, pool, dskeyholder.AllowData("prod"))))
+	if err != nil {
+		t.Fatalf("the data path refused the application: %v", err)
+	}
+	seen, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil || string(seen) != identity.AppURI("prod", "shop", "web") {
+		t.Errorf("the data path saw %q (%v)", seen, err)
+	}
+	if res, err := asApp.Get("https://" + serve(dskeyholder.ControlTLS(holder, pool, dskeyholder.AllowPusher("prod")))); err == nil {
+		_ = res.Body.Close()
+		t.Error("an application opened the control surface")
+	}
+
+	impostor := serve(dskeyholder.ControlTLS(app, pool, nil))
+	_, err = newClient(t, "prod", m, impostor).State(t.Context(), 0)
+	var wrongName x509.HostnameError
+	if !errors.As(err, &wrongName) {
+		t.Errorf("an application serving in the key holder's place: %v, want a refusal of its name", err)
 	}
 }

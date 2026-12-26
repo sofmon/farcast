@@ -11,6 +11,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"net"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -446,6 +448,52 @@ func TestServerTLSConfigRefusesANonP256PeerLeaf(t *testing.T) {
 				t.Errorf("a P-256 client leaf with the same identity was refused: client=%v server=%v", cerr, serr)
 			}
 		})
+	}
+}
+
+// A leaf for both directions is the client leaf of its URI and one server name
+// more: nothing else about it differs.
+func TestPeerLeafIsTheClientLeafThatMayServe(t *testing.T) {
+	const uri, name = "farcast://test/app/shop/api", "api.shop.app.farcast"
+	in := vectorIssuance(7)
+	client, peer := leafTemplate(uri, x509.ExtKeyUsageClientAuth, nil, in), peerTemplate(uri, name, in)
+	if !slices.Equal(peer.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}) || !slices.Equal(peer.DNSNames, []string{name}) {
+		t.Errorf("usages %v, names %v", peer.ExtKeyUsage, peer.DNSNames)
+	}
+	peer.ExtKeyUsage, peer.DNSNames = client.ExtKeyUsage, client.DNSNames
+	if !reflect.DeepEqual(peer, client) {
+		t.Errorf("the two templates differ elsewhere:\n%+v\n%+v", peer, client)
+	}
+}
+
+// Two applications under one CA, each with its one leaf: either may call the
+// other, by name.
+func TestPeerLeavesCallBothWays(t *testing.T) {
+	ca, err := NewCA("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := func(app string) tls.Certificate {
+		l, err := ca.IssuePeer("farcast://test/app/shop/"+app, app+".shop.app.farcast")
+		c := tlsCert(t, l, err)
+		requireP256SHA256(t, app, c.Leaf)
+		return c
+	}
+	leaves := map[string]tls.Certificate{"api": peer("api"), "web": peer("web")}
+	for caller, callee := range map[string]string{"web": "api", "api": "web"} {
+		admit := func(uri string) bool { return uri == "farcast://test/app/shop/"+caller }
+		server := ServerTLSConfig(leaves[callee], ca.CertPool(), admit)
+		if cerr, serr := handshake(t, server, ClientTLSConfig(leaves[caller], ca.CertPool(), callee+".shop.app.farcast")); cerr != nil || serr != nil {
+			t.Errorf("%s calls %s: client=%v server=%v", caller, callee, cerr, serr)
+		}
+		if cerr, _ := handshake(t, server, ClientTLSConfig(leaves[caller], ca.CertPool(), caller+".shop.app.farcast")); cerr == nil {
+			t.Errorf("%s answered for %s", callee, caller)
+		}
+	}
+	for _, bad := range [][2]string{{"", "a.b.app.farcast"}, {"farcast://test/app/shop/api", ""}, {"api.shop.app.farcast", "a.b.app.farcast"}} {
+		if _, err := ca.IssuePeer(bad[0], bad[1]); err == nil {
+			t.Errorf("IssuePeer(%q, %q) succeeded", bad[0], bad[1])
+		}
 	}
 }
 

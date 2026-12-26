@@ -15,6 +15,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -181,14 +182,17 @@ func TestDataPathURIs(t *testing.T) {
 	}
 }
 
-func TestIssueAppClientChainsToCAWithItsOwnURI(t *testing.T) {
+// One leaf for each application, for both directions (ADR 0022 decision 4). It is
+// exactly its own URI and its own name, and stands in for no other server of the
+// instance.
+func TestIssueApp(t *testing.T) {
 	m, err := Mint("prod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM, keyPEM, err := IssueAppClient(m.CACertPEM, m.CAKeyPEM, "prod", "shop", "api")
+	certPEM, keyPEM, err := IssueApp(m.CACertPEM, m.CAKeyPEM, "prod", "shop", "api")
 	if err != nil {
-		t.Fatalf("IssueAppClient: %v", err)
+		t.Fatalf("IssueApp: %v", err)
 	}
 	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 		t.Fatalf("the issued leaf and key do not pair: %v", err)
@@ -198,23 +202,62 @@ func TestIssueAppClientChainsToCAWithItsOwnURI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != AppURI("prod", "shop", "api") {
+		t.Errorf("URIs = %v, want the application's own alone", leaf.URIs)
+	}
+	if !slices.Equal(leaf.DNSNames, []string{"api.shop.app.farcast"}) || len(leaf.IPAddresses)+len(leaf.EmailAddresses) != 0 {
+		t.Errorf("names = %v %v %v, want api.shop.app.farcast alone", leaf.DNSNames, leaf.IPAddresses, leaf.EmailAddresses)
+	}
+	if got := AppServerName("shop", "api"); got != "api.shop.app.farcast" {
+		t.Errorf("AppServerName = %q", got)
+	}
+
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(m.CACertPEM)
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		t.Errorf("the application leaf does not chain to the instance CA as a client: %v", err)
+	verify := func(name string, usage x509.ExtKeyUsage) error {
+		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name, KeyUsages: []x509.ExtKeyUsage{usage}})
+		return err
 	}
-	found := false
-	for _, u := range leaf.URIs {
-		if u.String() == "farcast://prod/app/shop/api" {
-			found = true
+	if err := verify("", x509.ExtKeyUsageClientAuth); err != nil {
+		t.Errorf("as a client: %v", err)
+	}
+	if err := verify(AppServerName("shop", "api"), x509.ExtKeyUsageServerAuth); err != nil {
+		t.Errorf("as its own server: %v", err)
+	}
+	if verify("", x509.ExtKeyUsageCodeSigning) == nil {
+		t.Error("the leaf is good for more than TLS")
+	}
+	for _, name := range []string{
+		ServerName("prod"), KeyholderServerName("prod"), "prod.allthing.farcast",
+		AppServerName("shop", "web"), AppServerName("other", "api"), "shop.app.farcast", "app.farcast", "api.shop.svc.cluster.local",
+	} {
+		if verify(name, x509.ExtKeyUsageServerAuth) == nil {
+			t.Errorf("an application's leaf passes for the server %s", name)
 		}
 	}
-	if !found {
-		t.Errorf("leaf URIs = %v, want the application's own", leaf.URIs)
+}
+
+// A dot in a namespace or a name would make a leaf answer for somebody else's
+// application: "api.shop" in "x" and "api" in "shop.x" are one name.
+func TestIssueAppRefusesWhatIsNotOneLabel(t *testing.T) {
+	m, err := Mint("prod")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, bad := range [][3]string{{"", "shop", "api"}, {"prod", "", "api"}, {"prod", "shop", ""}} {
-		if _, _, err := IssueAppClient(m.CACertPEM, m.CAKeyPEM, bad[0], bad[1], bad[2]); err == nil {
-			t.Errorf("IssueAppClient(%q, %q, %q) succeeded with a blank", bad[0], bad[1], bad[2])
+	long := strings.Repeat("a", 64)
+	for _, bad := range [][3]string{
+		{"", "shop", "api"}, {"prod", "", "api"}, {"prod", "shop", ""},
+		{"prod", "shop.x", "api"}, {"prod", "x", "api.shop"}, {"prod", "shop", "*"}, {"prod", "shop", "a/b"},
+		{"prod", "Shop", "api"}, {"prod", "shop", "-api"}, {"prod", "shop-", "api"}, {"prod", "shop", "a pi"},
+		{"prod", long, "api"}, {"prod", "shop", long},
+	} {
+		if _, _, err := IssueApp(m.CACertPEM, m.CAKeyPEM, bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("IssueApp(%q, %q, %q) succeeded", bad[0], bad[1], bad[2])
+		}
+	}
+	for _, good := range [][2]string{{"a", "b"}, {"2nd-shop", "api-2"}, {long[1:], long[1:]}} {
+		if _, _, err := IssueApp(m.CACertPEM, m.CAKeyPEM, "prod", good[0], good[1]); err != nil {
+			t.Errorf("IssueApp(%q, %q): %v", good[0], good[1], err)
 		}
 	}
 }
