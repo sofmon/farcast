@@ -191,6 +191,33 @@ func TestConnectAllowedTunnels(t *testing.T) {
 	}
 }
 
+// A client may send its first bytes together with the CONNECT, and FatLine then
+// has read them before it takes the connection over. They reach the host.
+func TestEarlyBytesReachTheHost(t *testing.T) {
+	here, there := net.Pipe()
+	defer func() { _ = there.Close() }()
+	srv := httptest.NewServer(New(Options{
+		Identify: anyCaller, Allowlist: allowlist.New([]parser.External{{Host: "upstream.test"}}),
+		Events: &capture{}, EnforceSNI: true, Resolve: onTheInternet,
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return here, nil },
+	}))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	const early = "these bytes came with the request"
+	if _, err := io.WriteString(conn, "CONNECT upstream.test:443 HTTP/1.1\r\nHost: upstream.test:443\r\n\r\n"+early); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(early))
+	_ = there.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.ReadFull(there, got); err != nil || string(got) != early {
+		t.Errorf("the host got %q, %v; want %q", got, err, early)
+	}
+}
+
 func TestConnectSNIMismatch(t *testing.T) {
 	upAddr, clientTLS := tlsUpstream(t, "upstream.test")
 	// Force the inner TLS SNI to a different name than the CONNECT authority.

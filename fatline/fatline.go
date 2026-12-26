@@ -4,7 +4,8 @@
 //   - the ingress mTLS tunnel — the operator (and later the FarSight GUI) dials
 //     into the instance over one mutually-authenticated, multiplexed session;
 //   - the egress proxy — an in-instance application reaches only the external
-//     hosts its ./farcast manifest declares, deny-by-default.
+//     hosts its ./farcast manifest declares, deny-by-default, and calls only the
+//     other applications it declares (ADR 0022).
 //
 // This is the Phase 2.1 artifact. The external point of presence (the carrier
 // that makes the tunnel reachable across the internet) and the `farcast
@@ -109,6 +110,7 @@ type Server struct {
 	sessions *router.Table
 	events   *event.BufferedSink
 	policy   atomic.Pointer[policy.Document]
+	calls    *proxy.Calls
 	limits   tunnelLimits
 
 	egressLimits egressLimits
@@ -157,6 +159,7 @@ func New(cfg Config) (*Server, error) {
 		egressLimits: defaultEgressLimits,
 	}
 	s.policy.Store(cfg.Policy)
+	s.calls = proxy.NewCalls(defaultCallLimits, s.mayCall)
 	s.egress = s.newEgress(nil, nil)
 	return s, nil
 }
@@ -179,6 +182,7 @@ func (s *Server) newEgress(resolve proxy.ResolveFunc, dial proxy.DialFunc) Egres
 		LetThrough:     router.LetThrough,
 		Resolve:        resolve,
 		DialContext:    dial,
+		Calls:          s.calls,
 	})
 }
 
@@ -277,7 +281,13 @@ func (s *Server) ReloadAllowlist(decls []parser.External) {
 // window in which an application is identified and its policy is not yet
 // there, and the honest behaviour in that window is a denial the operator
 // never asked for.
+//
+// Open calls that the new policy does not allow are closed. Applications keep a
+// connection and use it for many requests, so an old one could otherwise
+// outlive the declaration it was opened under. Connections to external hosts
+// are left to end by themselves.
 func (s *Server) ReloadPolicy(doc *policy.Document) {
+	defer s.calls.Recheck()
 	s.policy.Store(doc)
 	if doc == nil {
 		s.allow.ReloadPerApp(nil)
@@ -302,6 +312,17 @@ func (s *Server) identify(credential string) (proxy.Caller, bool) {
 		return proxy.Caller{}, false
 	}
 	return proxy.Caller{Tenant: app.Tenant(), Namespace: app.Namespace, App: app.Name}, true
+}
+
+// mayCall is the policy in force as proxy.CallPolicy asks it.
+func (s *Server) mayCall(caller, callee proxy.App) (addr string, exists, allowed bool) {
+	doc := s.policy.Load()
+	if doc == nil {
+		return "", false, false
+	}
+	to, exists := doc.Find(callee.Namespace, callee.Name)
+	from, _ := doc.Find(caller.Namespace, caller.Name)
+	return to.Service, exists, exists && from.MayCall(callee.Namespace, callee.Name)
 }
 
 // Applications lists the tenants this FatLine holds policy for, for status.

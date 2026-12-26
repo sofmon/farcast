@@ -9,6 +9,8 @@
 // cloud and FatLine see ciphertext only. Plain http:// is denied by default
 // (confidentiality is part of deny-by-default). On an allowed CONNECT it peeks
 // the TLS ClientHello as defense-in-depth, asserting SNI == authority.
+//
+// The same listener carries the calls between applications (call.go).
 package proxy
 
 import (
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/fatline/event"
+	"github.com/sofmon/farcast/fatline/identity"
 	"github.com/sofmon/farcast/fatline/internal/allowlist"
 	"github.com/sofmon/farcast/fatline/internal/netcopy"
 )
@@ -72,6 +75,10 @@ type Options struct {
 	// weaker policy, it is no policy, and failing closed is the only safe
 	// reading of a misconfiguration here.
 	Identify IdentifyFunc
+
+	// Calls carries the calls between applications. Nil knows no application,
+	// so it refuses every call.
+	Calls *Calls
 }
 
 // Proxy is the egress forward proxy.
@@ -84,6 +91,7 @@ type Proxy struct {
 	refuseAll  bool
 	letThrough func(context.Context)
 	identify   IdentifyFunc
+	calls      *Calls
 }
 
 // New builds a Proxy. A nil Events logs via slog; a nil DialContext uses a
@@ -92,7 +100,10 @@ func New(o Options) *Proxy {
 	p := &Proxy{
 		allow: o.Allowlist, events: o.Events, enforceSNI: o.EnforceSNI,
 		dial: o.DialContext, resolve: o.Resolve, refuseAll: o.RefuseExternal,
-		letThrough: o.LetThrough, identify: o.Identify,
+		letThrough: o.LetThrough, identify: o.Identify, calls: o.Calls,
+	}
+	if p.calls == nil {
+		p.calls = NewCalls(CallLimits{}, func(App, App) (string, bool, bool) { return "", false, false })
 	}
 	if p.identify == nil {
 		p.identify = func(string) (Caller, bool) { return Caller{}, false }
@@ -155,6 +166,14 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Another application, and not an external host. Everything under that
+	// suffix goes this way, what names no application too, so no resolver is
+	// ever asked for such a name.
+	if name := strings.ToLower(strings.TrimSuffix(host, ".")); identity.IsAppName(name) {
+		p.handleCall(w, r, caller, name, port)
+		return
+	}
+
 	d := p.allow.Allow(caller.Tenant, host)
 	if !d.Allowed {
 		p.events.Emit(event.Event{
@@ -199,30 +218,19 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "fatline: connection hijack unsupported", http.StatusInternalServerError)
-		return
-	}
-	clientConn, _, err := hj.Hijack()
+	clientConn, err := hijack(w, r)
 	if err != nil {
 		return
 	}
 	defer func() { _ = clientConn.Close() }()
-	// The listener's own wrapper has done its work, and without it the copy
-	// below can stay in the kernel. TLS is no such wrapper: under it lies the
-	// ciphertext.
-	if t, ok := clientConn.(interface{ NetConn() net.Conn }); ok && r.TLS == nil {
-		clientConn = t.NetConn()
-	}
-
-	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+	if _, err := clientConn.Write(established); err != nil {
 		return
 	}
 
 	// SNI defense-in-depth: peek the ClientHello without terminating, buffer the
 	// consumed bytes so they can be replayed unchanged into the upstream copy.
-	sni, buffered := peekSNI(clientConn)
+	hello := peekHello(clientConn, helloTimeout)
+	sni := hello.sni
 	if p.enforceSNI && sni != "" && !strings.EqualFold(sni, host) {
 		p.events.Emit(event.Event{
 			Kind: event.Deny, Tenant: caller.Namespace, App: caller.App,
@@ -253,7 +261,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = upstream.Close() }()
 
 	openedAt := time.Now()
-	clientSrc := io.MultiReader(bytes.NewReader(buffered), clientConn)
+	clientSrc := io.MultiReader(bytes.NewReader(hello.read), clientConn)
 	up, down := netcopy.Duplex(upstream, clientConn, clientSrc)
 	p.events.Emit(event.Event{
 		Kind: event.Close, Tenant: caller.Namespace, App: caller.App,
@@ -272,27 +280,57 @@ func millisSince(start time.Time) int64 {
 	return int64((d + time.Millisecond - 1) / time.Millisecond)
 }
 
-// splice copies bidirectionally between the client and the upstream, returning
-// bytes sent up (client→upstream) and down (upstream→client). It waits for both
-// directions, so the byte counts are safely published through the channel.
+const (
+	// helloTimeout bounds the wait for a client's first record on the way out.
+	helloTimeout = 10 * time.Second
+	// maxHello is how much of a client's first bytes FatLine reads to find its
+	// ClientHello: one TLS record, which holds the largest any client sends in
+	// one piece. crypto/tls alone would collect some hundred KiB of one sent in
+	// crumbs.
+	maxHello = recordHeader + 1<<14
+)
 
-// peekSNI reads the TLS ClientHello off conn, returns the SNI and the exact
-// bytes consumed (to be replayed). It never terminates the handshake: it aborts
-// from GetConfigForClient once the ServerName is parsed. A read or parse failure
-// returns an empty SNI (the caller degrades to authority-only — never fail-open).
-func peekSNI(conn net.Conn) (sni string, buffered []byte) {
-	var buf bytes.Buffer
-	tee := io.TeeReader(conn, &buf)
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+// clientHello is what a client's first bytes said, and the bytes.
+type clientHello struct {
+	sni string
+	// isTLS is that they were a ClientHello.
+	isTLS bool
+	// unfinished is that the client went away or said no more before it was
+	// clear what they are.
+	unfinished bool
+	// read is what was taken off the connection, to be passed on unchanged.
+	read []byte
+}
+
+// peekHello reads the TLS ClientHello off conn, within limit. It never
+// terminates the handshake: it stops once the ServerName is parsed.
+func peekHello(conn net.Conn, limit time.Duration) (hello clientHello) {
+	_ = conn.SetReadDeadline(time.Now().Add(limit))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 
-	_ = tls.Server(readOnlyConn{r: tee}, &tls.Config{
+	src := &watchedReader{r: conn}
+	var buf bytes.Buffer
+	_ = tls.Server(readOnlyConn{r: io.TeeReader(io.LimitReader(src, maxHello), &buf)}, &tls.Config{
 		GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
-			sni = hi.ServerName
+			hello.sni, hello.isTLS = hi.ServerName, true
 			return nil, errStopHandshake
 		},
 	}).Handshake()
-	return sni, buf.Bytes()
+	hello.unfinished = !hello.isTLS && src.failed
+	hello.read = buf.Bytes()
+	return hello
+}
+
+// watchedReader remembers whether reading from r failed, an end included.
+type watchedReader struct {
+	r      io.Reader
+	failed bool
+}
+
+func (w *watchedReader) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	w.failed = w.failed || err != nil
+	return n, err
 }
 
 var errStopHandshake = errors.New("fatline: stop after ClientHello")

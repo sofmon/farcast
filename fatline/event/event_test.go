@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type capture struct {
@@ -31,6 +32,25 @@ func (c *capture) len() int {
 func TestSlogSinkEmitDoesNotPanic(t *testing.T) {
 	SlogSink{}.Emit(Event{Kind: Deny, Host: "x", Reason: ReasonNotInAllowlist})
 	SlogSink{}.Emit(Event{Kind: Allow, Host: "y"})
+}
+
+// A call's line names both applications, and no other line has room for a
+// second one.
+func TestSlogSinkNamesBothEndsOfACall(t *testing.T) {
+	line := func(e Event) string {
+		var buf bytes.Buffer
+		SlogSink{Logger: slog.New(slog.NewTextHandler(&buf, nil))}.Emit(e)
+		return buf.String()
+	}
+	call := line(Event{Kind: Deny, Tenant: "shop", App: "web", CalleeTenant: "blog", CalleeApp: "api", Proto: ProtoCall, Reason: ReasonCallNotDeclared})
+	for _, want := range []string{"tenant=shop", "app=web", "callee_tenant=blog", "callee_app=api", "proto=call", "reason=call_not_declared"} {
+		if !strings.Contains(call, want) {
+			t.Errorf("%q is not in %s", want, call)
+		}
+	}
+	if other := line(Event{Kind: Allow, Tenant: "shop", App: "web", Proto: "connect"}); strings.Contains(other, "callee") {
+		t.Errorf("a connection to an external host speaks of a callee: %s", other)
+	}
 }
 
 // TestSlogSinkNamesTheApplication asserts on the RENDERED line rather than on
@@ -172,5 +192,43 @@ func TestSlogSinkQuotesControlBytesOnTheDefaultLogger(t *testing.T) {
 	}
 	if !strings.Contains(line, `host="\x1b[8m\r`) {
 		t.Errorf("the host is not quoted: %q", line)
+	}
+}
+
+// A name that belongs to nothing is a peer's own text, and the record of it is
+// bounded: cut to maxRecorded bytes, never inside a character, and
+// marked so a reader knows it was cut.
+func TestCutBoundsAPeersText(t *testing.T) {
+	for _, name := range []string{"", "keyholder", "\x1b[8m", strings.Repeat("a", maxRecorded)} {
+		if got := Cut(name); got != name {
+			t.Errorf("Cut(%q) = %q; a name within the bound is recorded as sent", name, got)
+		}
+	}
+
+	for _, tc := range []struct {
+		what, name string
+		keep       int // bytes of the name kept
+	}{
+		{"one byte over", strings.Repeat("a", maxRecorded+1), maxRecorded},
+		{"a megabyte of control text", strings.Repeat("\x1b[2J", 1<<18), maxRecorded},
+		// 3-byte characters: the bound falls inside the 22nd, which is dropped.
+		{"multibyte", strings.Repeat("€", 30), 63},
+		// 2-byte characters ending exactly on the bound.
+		{"on the bound", strings.Repeat("é", 40), maxRecorded},
+		// Invalid bytes are each their own rune; cutting between them is fine.
+		{"invalid UTF-8", strings.Repeat("\xff", 100), maxRecorded},
+	} {
+		got := Cut(tc.name)
+		kept, marked := strings.CutSuffix(got, cutMarker)
+		if !marked {
+			t.Errorf("%s: %q is not marked as cut", tc.what, got)
+			continue
+		}
+		if len(kept) != tc.keep || !strings.HasPrefix(tc.name, kept) {
+			t.Errorf("%s: kept %d bytes %q, want the first %d", tc.what, len(kept), kept, tc.keep)
+		}
+		if utf8.ValidString(tc.name) && !utf8.ValidString(kept) {
+			t.Errorf("%s: the cut split a character: %q", tc.what, kept)
+		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"github.com/sofmon/farcast/fatline/internal/proxy"
 )
 
 // SetTunnelLimits shortens s's limits on the public tunnel, for package
@@ -30,3 +32,6 @@ func DefaultTunnelLimits() (header, idle time.Duration, waiting int) {
 	l := defaultTunnelLimits
 	return l.header, l.idle, l.waiting
 }
+
+// CallLimits are the limits on calls that a deployment runs with.
+func CallLimits() proxy.CallLimits { return defaultCallLimits }

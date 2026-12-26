@@ -32,7 +32,7 @@ Throughout, the framing is strict: 2.1 either **delivers** a thing or **defines 
 ```
 fatline/
 ├── README.md                       ← this file
-├── docs/                           ← deeper protocol/crypto notes
+├── docs/                           ← call.md, how one application calls another, and its fixtures
 ├── fatline.go (+ types.go, limits.go) ← PUBLIC: Server, Config, New, Serve, Status, ReloadAllowlist, ConnStatus, Egress, ErrDenied
 ├── event/                          ← PUBLIC leaf: Event, Kind, Sink, SlogSink, BufferedSink (the Shrike seam)
 ├── tunnel/                         ← PUBLIC: client tunnel library (the 2.3 `connect` import surface)
@@ -45,7 +45,8 @@ fatline/
 │   └── fatline/
 │       └── main.go                 ← thin server entry: load mTLS + allowlist, Serve until SIGINT
 └── internal/
-    ├── proxy/                      ← egress forward/CONNECT proxy; hot loop behind the Egress seam
+    ├── proxy/                      ← egress forward/CONNECT proxy; hot loop behind the Egress seam.
+    │                                 call.go carries the calls between applications
     ├── router/                     ← session table + connection lifecycle, and the gate on
     │                                 connections that have not authenticated           (race-tested)
     ├── crypto/                     ← mTLS *tls.Config builders + per-instance CA mint/load helpers
@@ -132,7 +133,43 @@ An in-instance app's outbound traffic is a standard forward-proxy flow. FatLine 
 
 - **A connection stops counting when the policy lets it through,** before the host is looked up. So a flood from one application cuts nobody's lookup and nobody's open connection.
 - **Measured with Go 1.27.5 on the dev Mac,** both ends in one process: about 15 KiB for a silent connection, and about 35 KiB for one that sends as many headers as it may. So 64 hold about 2 MiB.
-- **What stays open:** connections that were let through are not capped, and neither are lookups that wait for a slow name server.
+- **What stays open:** connections that were let through are not capped, and neither are lookups that wait for a slow name server. [Calls](#calls-between-applications) are.
+
+*(2026-12-26:)* FatLine reads at most one TLS record, 16 KiB, to find the server name in a client's first bytes. And what a client sends together with its `CONNECT` now reaches the host. Before, those bytes were lost.
+
+### Calls between applications
+
+*(Built 2026-12-26, tested offline, not walked: steps A4 and A5 of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md)'s phase A. Nothing uses it yet, because `farcast run` still refuses a manifest with `calls`.)*
+
+One application calls another with a `CONNECT` to `<app>.<namespace>.app.farcast`, on the same listener and with the same credential. [`docs/call.md`](docs/call.md) is the contract with callers. This is how FatLine decides:
+
+1. **Who asks,** from the credential.
+2. **Whom,** from the policy document, never from a name server.
+3. **Whether the caller declares it.**
+4. **Whether there is room.**
+5. It connects to the address in the policy.
+6. Only then it says yes.
+
+After that it looks at how each side begins, which has to be TLS, and the caller's for the name it asked for. Then it copies. It holds no application's key, so it can neither read a call nor pretend to be a caller.
+
+**Every call is one `Allow` or one `Deny`, and an allowed one ends with exactly one more event.** All carry `Proto` `call` and both applications.
+
+| Event | Reason | What happened | The caller got |
+|---|---|---|---|
+| `Deny` | `call_not_declared` | the application exists, and the caller does not declare the call | `403` |
+| `Deny` | `unknown_callee` | no application has the name. The name is the caller's own text, so it is cut to 64 bytes | the same `403` |
+| `Deny` | `cleartext_not_allowed`, `sni_mismatch` | the caller did not begin TLS, or began it for another name | a closed connection |
+| `Fail` | `capacity` | too many open calls | `503` |
+| `Fail` | `dial_failed` | the application was not reached | `502` |
+| `Fail` | `callee_silent`, `callee_not_tls` | it took the connection and said nothing, or something that is not TLS | a closed connection |
+| `Close` | none | one of the two ended the call | |
+| `Close` | `not_begun` | the caller opened the call and said nothing, or went away | a closed connection |
+| `Close` | `idle` | nothing moved for 5 minutes | a closed connection |
+| `Close` | `policy_changed` | a new policy does not allow it any more | a closed connection |
+
+- **A new policy ends the open calls that it does not allow,** at once. It goes by the names of the two applications and not by the credential, so an ordinary `farcast run` ends none. An open connection to an external host is left alone, as before.
+- **The limits** are constants in [`limits.go`](limits.go), and [`docs/call.md`](docs/call.md#while-it-is-open) lists them. The tunnel is under none of them. One application's calls share its speed, however many it opens.
+- **Measured with Go 1.27.5 on the dev Mac,** both ends in one process: 256 open calls hold 16 to 19 MiB, of the container's 128. With 64 calls sending as fast as they may, the operator's status request through the tunnel took under 1 ms at the median and 7 ms at the longest. Processor time on a real machine is not measured, and an application that opens and closes calls as fast as it can is held back by nothing.
 
 ---
 
@@ -255,11 +292,12 @@ type Sink interface{ Emit(Event) }
 type Event struct {
 	Kind               Kind   // allow | deny | close | fail
 	Tenant, App        string // app identity — filled since 4.4; empty on a tunnel stream
+	CalleeTenant, CalleeApp string // a call only: the application that is called
 	PeerRole           string // tunnel stream only: "operator" | "keeper" (logged)
 	PeerToken          string // tunnel stream only: opaque leaf token (to Shrike only; never logged)
-	Host, Port, Proto  string // proto: "connect" | "http" | "stream"
+	Host, Port, Proto  string // proto: "connect" | "http" | "stream" | "call"
 	SNI                string
-	Reason             string // deny reason: not_in_allowlist | cleartext_not_allowed | sni_mismatch | internal_address
+	Reason             string // deny reason: not_in_allowlist | cleartext_not_allowed | sni_mismatch | internal_address; a call's are above
 	BytesUp, BytesDown int64
 }
 ```
@@ -325,6 +363,7 @@ Per [AGENTS.md](../AGENTS.md) and [ADR 0002](../docs/adr/0002-backend-language-s
 - **Race tests on the two named paths** — the **allowlist** (concurrent `Allowed()` reads interleaved with `Reload()` atomic swaps, asserting no torn read and deny-by-default *during and after* a swap) and the **session table** (concurrent establish/lookup/teardown under `Serve`), plus race-clean `GetCertificate`/`GetConfigForClient` during cert/SAN-set rotation.
 - **mTLS** over `net.Pipe` with an in-test ephemeral CA: a good client connects; a wrong-CA or no-client-cert peer is rejected at the handshake.
 - **Egress** against `httptest`: a declared host is proxied; an undeclared host and an empty allowlist are denied; table-driven coverage of case-fold / trailing-dot / IP-literal-deny, `CONNECT` vs absolute-URI, the **fragmented-ClientHello SNI buffer/replay**, the `403`/`ErrDenied` deny behavior, and exactly-one-event-per-decision.
+- **Calls** — every refusal and every failure with its one event; the two `403`s byte for byte the same; a caller with no TLS, another name or half a greeting; a callee that answers in cleartext, or not at all; the caps, the speed, the silence; a policy that changes at the worst moment, under `-race`; fuzzed first records; the memory of 256 open calls; and the tunnel under a caller at full speed.
 - **Tunnel limits** — with the limits shortened: silent, slow and unfinished handshakes are cut at the limit; the cap holds, with the oldest cut and the operator let in while strangers hold every place; and one open stream survives past every limit, both busy and silent.
 - **Lifecycle** — `ctx`-cancellation drains cleanly (the Go-side analogue of the cancellation-safety tests ADR 0002 mandates for any future Rust data plane).
 - **Secret-safety** — TLS keys never appear in any log or `String()` output (the same guard Planck applies to its registry token).
@@ -398,7 +437,7 @@ An instance's egress policy is **one allowlist per application**, not one per in
 
 Identity is something an application **holds**, not somewhere it **sits**. The alternative was a port per application with the NetworkPolicy enforcing it, and it was rejected on portability: NetworkPolicy is always on under GKE Autopilot, **off by default on EKS**, and fixed at cluster creation on AKS. Where it is not enforced, a position-based identity fails *silently* — the wrong application is named in every log and alert — while a credential fails closed.
 
-- **[`policy`](policy/)** is the document both sides share: `farcast run` writes it, FatLine reads it from a mounted ConfigMap and reloads on change, so deploying an application does not restart the network boundary. It carries **SHA-256 of each credential and never a credential**, which is what lets it be a ConfigMap.
+- **[`policy`](policy/)** is the document both sides share: `farcast run` writes it, FatLine reads it from a mounted ConfigMap and reloads on change, so deploying an application does not restart the network boundary. It carries **SHA-256 of each credential and never a credential**, which is what lets it be a ConfigMap. *(2026-12-26: version 2. An application's record also holds the [calls](#calls-between-applications) it declares and, if another one calls it, the address FatLine reaches it at. A document is refused whole if a call in it leads nowhere, to another deployment, or to `farcast-system`, or if an address is not the application's own. FatLine's Deployment says in the annotation `farcast.sofmon.com/policy-version` which version its FatLine reads. Version 1 is not read any more: no instance has one.)*
 - **There is no shared allowlist to fall back on.** A caller FatLine cannot identify is refused as `unknown_app`, deliberately distinct from `not_in_allowlist`: "I do not know who is asking" and "you may not go there" have different fixes.
 - **A FatLine with no policy denies everything.** That is the state of a freshly connected instance, and it is the correct reading of "policy has not arrived".
 - **A policy FatLine cannot read never takes the tunnel down.** *(Since 2026-12-25, tested offline.)* At start it denies everything, with the tunnel up; before, it exited, and the operator's way in went with it. A running one keeps the policy it has. Either way it tries again every 10 seconds, and its log says each time that the policy is refused.

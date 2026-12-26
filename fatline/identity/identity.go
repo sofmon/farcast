@@ -165,6 +165,27 @@ func AppServerName(namespace, app string) string {
 
 const appServerNameSuffix = ".app.farcast"
 
+// AppFromServerName is AppServerName's inverse. It accepts exactly two DNS
+// labels before the suffix, in lower case: anything looser would give one
+// application two names.
+func AppFromServerName(name string) (namespace, app string, ok bool) {
+	labels, ok := strings.CutSuffix(name, appServerNameSuffix)
+	if !ok {
+		return "", "", false
+	}
+	app, namespace, ok = strings.Cut(labels, ".")
+	if !ok || !isLabel(app) || !isLabel(namespace) {
+		return "", "", false
+	}
+	return namespace, app, true
+}
+
+// IsAppName reports whether name, in lower case, lies where applications call
+// each other, whether or not it names one.
+func IsAppName(name string) bool {
+	return strings.HasSuffix("."+name, appServerNameSuffix)
+}
+
 // DeviceURI is the identity a thin device presents to the data path (ADR 0018
 // decision 2): a leaf and no keyring, served storage and never the control
 // surface.

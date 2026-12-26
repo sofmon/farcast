@@ -1,0 +1,31 @@
+{
+  "about": "What a client of the call path must agree with. docs/call.md says it in words. FatLine's tests hold FatLine to this file.",
+  "names": [
+    { "name": "api.shop.app.farcast", "namespace": "shop", "app": "api" },
+    { "name": "2nd-api.shop-2.app.farcast", "namespace": "shop-2", "app": "2nd-api" },
+    { "name": "app.farcast", "none": true },
+    { "name": "api.app.farcast", "none": true },
+    { "name": "v2.api.shop.app.farcast", "none": true },
+    { "name": ".shop.app.farcast", "none": true },
+    { "name": "api..app.farcast", "none": true },
+    { "name": "-api.shop.app.farcast", "none": true },
+    { "name": "api_v2.shop.app.farcast", "none": true },
+    { "name": "*.shop.app.farcast", "none": true }
+  ],
+  "answers": [
+    { "when": "the call is open", "status": 200 },
+    { "when": "the caller does not declare the call", "status": 403, "body": "fatline: this application may not call that name\n" },
+    { "when": "no application has the name", "status": 403, "body": "fatline: this application may not call that name\n" },
+    { "when": "the caller presents no credential that FatLine knows", "status": 407, "body": "fatline: unidentified application\n" },
+    { "when": "the called application cannot be reached", "status": 502, "body": "fatline: the called application is not there\n" },
+    { "when": "too many calls are open", "status": 503, "body": "fatline: too many open calls\n" }
+  ],
+  "limits": {
+    "open_calls_per_caller": 64,
+    "open_calls": 256,
+    "reach_seconds": 5,
+    "first_record_seconds": 10,
+    "idle_seconds": 300,
+    "bytes_per_second_per_caller": 10485760
+  }
+}

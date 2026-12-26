@@ -129,7 +129,7 @@ func (s *Server) streamHandler(w http.ResponseWriter, r *http.Request) {
 		// The refusal names nothing it was not given: an unknown route is
 		// reported as unknown, never with the list of known ones. The name
 		// is the peer's own text, so it is recorded cut to a bound.
-		s.emitStream(role, token, recordedRoute(name), event.ReasonUnknownRoute, 0, 0)
+		s.emitStream(role, token, event.Cut(name), event.ReasonUnknownRoute, 0, 0)
 		http.Error(w, "unknown route", http.StatusNotFound)
 		return
 	}
@@ -172,39 +172,6 @@ func (s *Server) streamHandler(w http.ResponseWriter, r *http.Request) {
 	// Shrike still witnesses that a relay happened, and how much moved — the
 	// route name and byte counts only. No payload byte is ever recorded.
 	emit(event.ReasonRelayed, up, down)
-}
-
-// maxRecordedRoute is how many bytes of an unknown route's name FatLine
-// records. Configured names are a handful of bytes; this is room to read what
-// a confused client asked for, and no more.
-const maxRecordedRoute = 64
-
-// routeCutMarker ends a recorded route name that was cut.
-const routeCutMarker = "...(cut)"
-
-// recordedRoute is an unknown route's name as its event carries it.
-//
-// The name is whatever the peer sent, percent-decoded: an admitted leaf could
-// otherwise write text of any length into every log line that records the
-// refusal, once per request. It is cut to maxRecordedRoute bytes on a rune
-// boundary and marked, so the record says it was cut. Control bytes are kept
-// as sent; the log's text handler quotes them, and a reader that renders the
-// name must do the same.
-func recordedRoute(name string) string {
-	if len(name) <= maxRecordedRoute {
-		return name
-	}
-	// Ranging over a string visits rune starts (each invalid byte its own),
-	// so the last one at or before the bound is the longest cut that splits
-	// no character.
-	cut := 0
-	for i := range name {
-		if i > maxRecordedRoute {
-			break
-		}
-		cut = i
-	}
-	return name[:cut] + routeCutMarker
 }
 
 // route looks up a configured route by name.

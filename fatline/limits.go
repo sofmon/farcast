@@ -7,6 +7,7 @@ import (
 	"time"
 
 	fcrypto "github.com/sofmon/farcast/fatline/internal/crypto"
+	"github.com/sofmon/farcast/fatline/internal/proxy"
 	"github.com/sofmon/farcast/fatline/internal/router"
 )
 
@@ -75,6 +76,25 @@ var defaultEgressLimits = egressLimits{
 	headerBytes: 16 << 10,
 	idle:        2 * time.Minute,
 	waiting:     64,
+}
+
+// defaultCallLimits bound the calls between applications, for each replica (ADR
+// 0022 decision 10). They are constants for tunnelLimits' reason, and all first
+// guesses; a walk is to measure them.
+//
+// A call goes through the process that carries the operator's own way in, and
+// the application that calls may be a public website that strangers have taken
+// over. The tunnel is subject to none of these.
+//
+// Callers rely on Idle: a client gives a connection up a minute before FatLine
+// would (docs/call.md), so that no request goes out on one that is just closed.
+var defaultCallLimits = proxy.CallLimits{
+	PerCaller:      64,
+	Total:          256,
+	Reach:          5 * time.Second,
+	FirstRecord:    10 * time.Second,
+	Idle:           5 * time.Minute,
+	BytesPerSecond: 10 << 20,
 }
 
 // egressServer is the HTTP server behind the egress listener. It sets no

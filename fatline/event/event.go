@@ -69,6 +69,38 @@ const (
 	ReasonUnknownApp = "unknown_app"
 )
 
+// The reasons of a call from one application to another (ProtoCall, ADR 0022).
+// A call can also be refused for ReasonCleartext or ReasonSNIMismatch, if the
+// caller does not begin TLS for the name it asked for, and fail with
+// ReasonDialFailed.
+const (
+	// ReasonCallNotDeclared: the called application exists, and the caller does
+	// not declare that it calls it. Rides Deny.
+	ReasonCallNotDeclared = "call_not_declared"
+	// ReasonUnknownCallee: the name belongs to no application. Rides Deny. The
+	// caller is told the same as for ReasonCallNotDeclared.
+	ReasonUnknownCallee = "unknown_callee"
+
+	// ReasonCapacity: the caller, or all callers together, have as many calls
+	// open as this replica carries. Rides Fail, as the next two do.
+	ReasonCapacity = "capacity"
+	// ReasonCalleeSilent: the called application took the connection and did not
+	// answer the caller's greeting.
+	ReasonCalleeSilent = "callee_silent"
+	// ReasonCalleeNotTLS: it answered with something that is not TLS.
+	ReasonCalleeNotTLS = "callee_not_tls"
+
+	// ReasonNotBegun: the caller opened the call and went away, or said nothing.
+	// Rides Close, as the next two do. Without a reason, a Close is the end that
+	// one of the two applications made.
+	ReasonNotBegun = "not_begun"
+	// ReasonIdle: nothing moved for too long, and FatLine closed the call.
+	ReasonIdle = "idle"
+	// ReasonPolicyChanged: a new policy does not allow the call any more, and
+	// FatLine closed it.
+	ReasonPolicyChanged = "policy_changed"
+)
+
 // Tunnel-stream reasons. A stream event (Proto "stream") is the operator or a
 // keeper reaching an in-instance service through the public tunnel, not an
 // application's egress, and these are its outcomes. Stable strings, for the
@@ -90,6 +122,43 @@ const (
 // from application egress by it does so for an older FatLine too.
 const ProtoStream = "stream"
 
+// ProtoCall marks the event of one application calling another. It is neither
+// egress nor a tunnel stream, and a consumer keeps it apart from both.
+const ProtoCall = "call"
+
+// maxRecorded is how many bytes of a name that is a peer's own text an event
+// carries. Configured names are a handful of bytes; this is room to read what a
+// confused client asked for, and no more.
+const maxRecorded = 64
+
+// cutMarker ends a recorded name that was cut.
+const cutMarker = "...(cut)"
+
+// Cut is a peer's own text as an event carries it: a tunnel route or an
+// application that does not exist.
+//
+// A peer could otherwise write text of any length into every log line that
+// records the refusal, once per request. The text is cut to maxRecorded bytes on
+// a rune boundary and marked, so the record says it was cut. Control bytes are
+// kept as sent; the log's text handler quotes them, and a reader that renders
+// the text must do the same.
+func Cut(name string) string {
+	if len(name) <= maxRecorded {
+		return name
+	}
+	// Ranging over a string visits rune starts (each invalid byte its own), so
+	// the last one at or before the bound is the longest cut that splits no
+	// character.
+	cut := 0
+	for i := range name {
+		if i > maxRecorded {
+			break
+		}
+		cut = i
+	}
+	return name[:cut] + cutMarker
+}
+
 // Peer roles: which class of tunnel peer a stream event is about. A role names
 // a class, never a device, and it is the only peer attribution FatLine's own
 // log carries.
@@ -101,7 +170,9 @@ const (
 // Event is one structured egress decision. FatLine emits exactly one decision
 // Event (Allow or Deny) per egress request, before the caller is answered, so
 // Shrike's block-and-alert is satisfiable; a successful connection also emits a
-// Close event with byte counts when it finishes.
+// Close event with byte counts when it finishes. An allowed call between two
+// applications always emits exactly one more: Close, Fail, or Deny when the
+// caller did not begin TLS for the name it asked for.
 //
 // Tenant and App attribute application egress (filled since phase 4.4); they
 // are empty on a tunnel-stream event, which PeerRole and PeerToken attribute
@@ -125,9 +196,14 @@ type Event struct {
 	// provider follow one device for the leaf's life and count the fleet.
 	PeerToken string
 
+	// CalleeTenant and CalleeApp are the application a call is for. Empty on
+	// any other event, and on a call for a name that belongs to no application.
+	CalleeTenant string
+	CalleeApp    string
+
 	Host      string
 	Port      string
-	Proto     string // "connect" | "http" | "stream"
+	Proto     string // "connect" | "http" | "stream" | "call"
 	SNI       string
 	Reason    string
 	BytesUp   int64
@@ -144,7 +220,8 @@ type Event struct {
 	// is the one thing this component exists not to do.
 	DialMillis int64
 	// DurationMillis is how long the established connection stayed open. It
-	// rides Close only.
+	// rides Close, and for a call every event that ends one the caller was told
+	// is open.
 	DurationMillis int64
 }
 
@@ -184,6 +261,9 @@ func (s SlogSink) Emit(e Event) {
 	// operator's own machine (ADR 0015).
 	if e.PeerRole != "" {
 		attrs = append(attrs, slog.String("peer_role", e.PeerRole))
+	}
+	if e.Proto == ProtoCall {
+		attrs = append(attrs, slog.String("callee_tenant", e.CalleeTenant), slog.String("callee_app", e.CalleeApp))
 	}
 	attrs = append(attrs,
 		slog.String("host", e.Host),
