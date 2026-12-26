@@ -1830,7 +1830,9 @@ func settledImage(ctx context.Context, env *Env, d *fatlineDeployer, reg *regist
 // The version command.
 
 // versionDigit is the hex digit of each component's manifest in carriedVersion.
-var versionDigit = map[string]string{"datasphered": "d", "fatline": "f", "shrike": "5", "technocore": "7"}
+var versionDigit = map[string]string{
+	"concourse-door": "1", "concourse-entrance": "2", "concourse-renewer": "3", "datasphered": "d", "fatline": "f", "shrike": "5", "technocore": "7",
+}
 
 func carriedVersion() (bool, string, []components.Artifact) {
 	c := newFakeCarried()
@@ -1870,10 +1872,10 @@ func TestVersionPrintsCarriedComponents(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("%v\n%s", err, raw)
 	}
-	if !doc.Embedded || doc.Base != image.BaseImage || len(doc.Components) != 4 {
+	if !doc.Embedded || doc.Base != image.BaseImage || len(doc.Components) != 7 {
 		t.Fatalf("version printed %s", raw)
 	}
-	for i, name := range []string{"datasphered", "fatline", "shrike", "technocore"} {
+	for i, name := range []string{"concourse-door", "concourse-entrance", "concourse-renewer", "datasphered", "fatline", "shrike", "technocore"} {
 		c := doc.Components[i]
 		if c.Name != name || c.Go != carriedGo || c.Manifest != sha(versionDigit[name]) || c.DiffID == "" || c.Layer == "" || c.Config == "" || len(c.BinarySHA256) != 64 {
 			t.Errorf("component %d = %+v, want %s with its Go and digests", i, c, name)
@@ -1882,13 +1884,16 @@ func TestVersionPrintsCarriedComponents(t *testing.T) {
 
 	human := versionOf(t, output.ModeHuman, carriedVersion)
 	lines := strings.Split(strings.TrimRight(human, "\n"), "\n")
-	tail := lines[len(lines)-5:]
+	tail := lines[len(lines)-8:]
 	wantTail := []string{
 		"  components (linux/amd64, on " + image.BaseImage + "):",
-		"    datasphered  go1.27.4  " + sha("d"),
-		"    fatline      go1.27.4  " + sha("f"),
-		"    shrike       go1.27.4  " + sha("5"),
-		"    technocore   go1.27.4  " + sha("7"),
+		"    concourse-door      go1.27.4  " + sha("1"),
+		"    concourse-entrance  go1.27.4  " + sha("2"),
+		"    concourse-renewer   go1.27.4  " + sha("3"),
+		"    datasphered         go1.27.4  " + sha("d"),
+		"    fatline             go1.27.4  " + sha("f"),
+		"    shrike              go1.27.4  " + sha("5"),
+		"    technocore          go1.27.4  " + sha("7"),
 	}
 	if strings.Join(tail, "\n") != strings.Join(wantTail, "\n") {
 		t.Errorf("the human form ends\n%s\nwant\n%s", strings.Join(tail, "\n"), strings.Join(wantTail, "\n"))

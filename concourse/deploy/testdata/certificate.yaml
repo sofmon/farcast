@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: farcast-certificate-web
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: store
+# The certificate renewer writes the content. farcast never does, so an apply of
+# this document leaves a certificate that is there alone.
+type: Opaque
+---
+# The certificate renewer may read this one Secret and change it, and nothing else
+# in this namespace. It has no right to create, list or delete.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: farcast-certificate-web
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: store
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["farcast-certificate-web"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: farcast-certificate-web
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: store
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: farcast-certificate-web
+subjects:
+  - kind: ServiceAccount
+    name: concourse-renewer
+    namespace: farcast-system

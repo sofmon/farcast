@@ -180,7 +180,7 @@ func publicPlan(doc *routes.Document, namespace, origin string, m parser.Manifes
 		case !slices.ContainsFunc(m.Apps, func(a parser.App) bool { return a.Name == r.Application }):
 			p.left = append(p.left, r)
 		default:
-			p.doors[r.Application] = translate.Door{Image: doc.DoorImage}
+			p.doors[r.Application] = translate.Door{Image: doc.DoorImage, Replaced: doc.Replaced}
 			p.addresses[r.Application] = append(p.addresses[r.Application], r.URL)
 		}
 	}
@@ -310,10 +310,16 @@ func (p publicApps) changedTo(now publicApps) []string {
 			said = append(said, r.URL+" was closed")
 		}
 	}
-	if len(said) == 0 && !maps.Equal(p.doors, now.doors) {
-		said = append(said, "the app's door has another image")
+	if len(said) > 0 || maps.Equal(p.doors, now.doors) {
+		return said
 	}
-	return said
+	// The addresses are the same here, and so are the applications behind them.
+	for app, door := range now.doors {
+		if door.Image != p.doors[app].Image {
+			return append(said, "the app's door has another image")
+		}
+	}
+	return append(said, "`farcast redeploy` has replaced the public parts")
 }
 
 // doorsChangedTo says which applications got or lost the app's door since the

@@ -420,7 +420,7 @@ Each module folder contains its own `README.md` with:
 | TechnoCore | 🟡 In progress | 🟡 Kernel, two-signal cost ledger, protective shutdown, per-application usage profiles, and right-sizing of application reservations (off by default) |
 | Planck | 🟡 In progress | 🟡 GKE Autopilot provider, instance image registry, manifest→workload translator (each application gets its own storage identity and key space), in-instance build and manifest read |
 | FatLine | 🟡 In progress | 🟡 Core proxy: mTLS tunnel, deny-by-default egress, per-application egress policy |
-| Concourse | 🟡 In progress | 🟡 The route record, the shape of a published application's Pod, and the kernel's cost guard for public traffic ([ADR 0026](docs/adr/0026-publishing-an-application.md) P1 and P2, offline). No entrance, no door, no `farcast publish` |
+| Concourse | 🟡 In progress | 🟡 The route record, the shape of a published application's Pod, and the kernel's cost guard for public traffic ([ADR 0026](docs/adr/0026-publishing-an-application.md) P1 and P2, offline). The programs of the visitors' entrance, the app's door and the certificate renewer are built too, offline (P3), but nothing starts them, and there is no `farcast publish` |
 | DataSphere | 🟡 In progress | 🟡 Encrypting store, blob formats v1+v2, keyring, GCS adapter, in-cluster keyholder with a mutually-authenticated data path, one key space per application, operator-only secrets subtree |
 | Shrike | 🟡 In progress | 🟡 Policy engine, with violations *and* allowed traffic attributed to the application that caused them; deployed as a sidecar beside FatLine |
 | AllThing | 🟡 In progress | 🟡 The contract: the wire format, its fixtures, and the reading of a request. No gateway, no model |

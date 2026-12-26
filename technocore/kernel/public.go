@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -108,7 +109,59 @@ type meterCaller interface {
 type leaseKeys struct {
 	own             lease.KeyPair
 	entrance, meter lease.Certificate
+
+	sum [sha256.Size]byte // of the four files, to tell two sets apart
 }
+
+// keyring is what the kernel remembers of the sets it has read. `redeploy` makes
+// new keys, and they arrive here before the running entrance is replaced. That
+// one read its own keys when it started and never reads them again. Without this
+// it would get no lease from that moment on, and when the command stopped there,
+// the site would close.
+//
+// It is not in the checkpoint: a kernel that starts again knows only the set
+// that lies there.
+type keyring struct {
+	last *leaseKeys         // the last whole set
+	pods map[string]podKeys // by the Pod's UID
+}
+
+// podKeys are the sets that the two programs of a Pod answered to last. They
+// differ when one of them has started again in between.
+type podKeys struct{ entrance, meter *leaseKeys }
+
+// read reads the set that lies there now. One that is remembered already stays
+// the same one, also when somebody puts an earlier Secret back: sets are
+// compared by their pointers.
+func (k *keyring) read(dir string) error {
+	set, err := readLeaseKeys(dir)
+	if err != nil {
+		return err
+	}
+	known := []*leaseKeys{k.last}
+	for _, p := range k.pods {
+		known = append(known, p.entrance, p.meter)
+	}
+	if i := slices.IndexFunc(known, func(old *leaseKeys) bool { return old != nil && old.sum == set.sum }); i >= 0 {
+		set = known[i]
+	}
+	k.last = set
+	return nil
+}
+
+// sets are those that a Pod may know, the likeliest first. A Pod that has never
+// answered gets the last one alone: an older one may be known to somebody who
+// should not have it.
+func (k *keyring) sets(uid string) (all []*leaseKeys) {
+	for _, set := range []*leaseKeys{k.pods[uid].entrance, k.pods[uid].meter, k.last} {
+		if set != nil && !slices.Contains(all, set) {
+			all = append(all, set)
+		}
+	}
+	return all
+}
+
+const oldLeaseKeys = "TechnoCore cannot use the keys for the visitors' entrance that it has now, and goes on with the last ones. New keys need about a minute to arrive. If this stays, `farcast redeploy` makes new ones for all parts. A TechnoCore that starts again would have none, and the site would close"
 
 var errNoLeaseKeys = errors.New("TechnoCore has no usable set of keys for the visitors' entrance, so it gives no new lease and the site closes by itself. New keys need about a minute to arrive. If this stays, `farcast redeploy` makes new ones for all parts")
 
@@ -134,7 +187,7 @@ func readLeaseKeys(dir string) (*leaseKeys, error) {
 	if bytes.Equal(files["entrance.crt"], files["meter.crt"]) {
 		return nil, errNoLeaseKeys
 	}
-	var k leaseKeys
+	k := leaseKeys{sum: sha256.Sum256(slices.Concat(files["tls.crt"], files["tls.key"], files["entrance.crt"], files["meter.crt"]))}
 	var err error
 	if k.own, err = lease.ParseKeyPair(files["tls.crt"], files["tls.key"]); err != nil {
 		return nil, errNoLeaseKeys
@@ -187,7 +240,8 @@ type PublicObservation struct {
 
 	// Revision and Raised are what the kernel last read in the route record.
 	// EntranceRevision is the lowest that a running entrance says it works with,
-	// 0 while one has not read any.
+	// 0 while one has not read any or does not answer. One that is ending counts
+	// until its time is over, because it still has visitors.
 	Revision         int64  `json:"revision,omitempty"`
 	Raised           int64  `json:"raised,omitempty"`
 	EntranceRevision uint64 `json:"entrance_revision,omitempty"`
@@ -202,6 +256,12 @@ type PublicObservation struct {
 	MonthBytes uint64  `json:"month_bytes,omitempty"`
 	Day        string  `json:"day,omitempty"`
 	DayUSD     float64 `json:"day_spent,omitempty"`
+
+	// Connections and Refused are visitors' connections that the running
+	// entrances accepted and turned away, each since it started. They are only
+	// shown. Nothing checks them, so they may be any number.
+	Connections uint64 `json:"connections,omitempty"`
+	Refused     uint64 `json:"connections_refused,omitempty"`
 
 	// Pods is how many Pods of the entrance run, and Leased how many of them
 	// may send now. Meter is "answers" or "silent", and empty while there is
@@ -227,9 +287,13 @@ type publicLook struct {
 	elapsed time.Duration
 
 	record  *routes.Document // nil when there is none, or none that can be read
-	keys    *leaseKeys
+	keys    *keyring
 	pods    []*entrancePod // by UID
 	changed bool           // the checkpoint must carry this soon
+
+	// was is what the look before published. `farcast publish` waits for the two
+	// revisions in it, so a change of one of them is written down at once.
+	was PublicObservation
 
 	problems []string
 }
@@ -237,9 +301,11 @@ type publicLook struct {
 // entrancePod is one running Pod of the entrance, at one look.
 type entrancePod struct {
 	kube.Pod
-	book     *PublicPod
-	entrance entranceCaller
-	meter    meterCaller
+	book *PublicPod
+
+	ways     []way          // how to call it, by the sets of keys that it may know
+	knows    podKeys        // those that its programs answered to at this look
+	entrance entranceCaller // the one that answered, or the last one tried
 
 	report    lease.Report
 	reportErr error
@@ -249,6 +315,19 @@ type entrancePod struct {
 	reported, metered bool   // the two answers are usable
 	wrong             *claim // a number that cannot be true
 	silent            bool   // its meter did not answer, and that is not the kernel's own doing
+}
+
+// way is a Pod's two programs, called with one set of keys.
+type way struct {
+	keys     *leaseKeys
+	entrance entranceCaller
+	meter    meterCaller
+}
+
+// stranger is a call that one of the two sides ended because it does not know
+// the other's certificate.
+func stranger(err error) bool {
+	return errors.Is(err, lease.ErrCertificate) || errors.Is(err, lease.ErrOwnCertificate)
 }
 
 // ending is a Pod on its way out. It is asked until it is gone, and gets no new
@@ -276,6 +355,9 @@ func (r *Reconciler) lookAtPublic(ctx context.Context, rep *Report, pods []kube.
 		return nil
 	}
 	l := &publicLook{side: r.Public, at: rep.At, now: r.Public.clock}
+	if r.Observed.Public != nil {
+		l.was = *r.Observed.Public
+	}
 	if l.now == nil {
 		began := time.Now()
 		l.now = func() time.Time { return l.at.Add(time.Since(began)) }
@@ -302,16 +384,19 @@ func (r *Reconciler) lookAtPublic(ctx context.Context, rep *Report, pods []kube.
 		l.takeRecord()
 	}
 
+	l.keys = &r.keys
 	if l.Published || len(running) > 0 {
-		var err error
-		if l.keys, err = readLeaseKeys(l.side.Keys); err != nil {
+		if err := l.keys.read(l.side.Keys); err != nil && l.keys.last == nil {
 			l.problem(err.Error())
+		} else if err != nil {
+			l.problem(oldLeaseKeys)
 		}
 	}
 	switch {
 	case seen:
 		l.open(running)
 		l.ask(ctx)
+		l.remember(held)
 		spent := l.settle()
 		spent.add(l.settleGone(held))
 		r.Ledger.AccrueTraffic(rep.At, spent.covered, spent.above)
@@ -402,7 +487,8 @@ func (l *publicLook) open(running []*entrancePod) {
 			l.Pods = append(l.Pods, p.book)
 		}
 		p.book.Gone = time.Time{}
-		if l.keys == nil {
+		sets := l.keys.sets(p.Metadata.UID)
+		if len(sets) == 0 {
 			continue
 		}
 		if i >= maxEntrances {
@@ -420,10 +506,13 @@ func (l *publicLook) open(running []*entrancePod) {
 		if dial == nil {
 			dial = dialLease
 		}
-		var err error
-		if p.entrance, p.meter, err = dial(ip, *l.keys); err != nil {
-			p.entrance, p.meter = nil, nil
-			l.problem(err.Error())
+		for _, set := range sets {
+			entrance, meter, err := dial(ip, *set)
+			if err != nil {
+				l.problem(err.Error())
+				continue
+			}
+			p.ways = append(p.ways, way{set, entrance, meter})
 		}
 	}
 	slices.SortFunc(l.Pods, func(a, b *PublicPod) int { return cmp.Compare(a.UID, b.UID) })
@@ -440,16 +529,37 @@ func podAddress(s string) (netip.Addr, bool) {
 }
 
 // ask puts the two questions to every Pod at the same time. The lease package
-// ends each call after 5 seconds.
+// ends each call after 5 seconds, and a Pod has at most three sets, so this
+// needs 15 seconds at most. A program that does not know the keys says so
+// at once, and is asked again with the next set.
 func (l *publicLook) ask(ctx context.Context) {
 	var calls sync.WaitGroup
 	asked := l.now()
 	for _, p := range l.pods {
-		if p.entrance == nil {
+		if len(p.ways) == 0 {
 			continue
 		}
-		calls.Go(func() { p.report, p.reportErr = p.entrance.Report(ctx) })
-		calls.Go(func() { p.count, p.countErr = p.meter.Meter(ctx) })
+		calls.Go(func() {
+			for _, w := range p.ways {
+				p.entrance = w.entrance
+				if p.report, p.reportErr = w.entrance.Report(ctx); p.reportErr == nil {
+					p.knows.entrance = w.keys
+				}
+				if !stranger(p.reportErr) {
+					return
+				}
+			}
+		})
+		calls.Go(func() {
+			for _, w := range p.ways {
+				if p.count, p.countErr = w.meter.Meter(ctx); p.countErr == nil {
+					p.knows.meter = w.keys
+				}
+				if !stranger(p.countErr) {
+					return
+				}
+			}
+		})
 	}
 	calls.Wait()
 	answered := l.now()
@@ -480,6 +590,29 @@ func (l *publicLook) ask(ctx context.Context) {
 		p.silent = !p.metered && !errors.Is(p.countErr, context.Canceled)
 		l.explain(p)
 	}
+}
+
+// remember keeps which keys the programs of each Pod know, for as long as the
+// Pod is there.
+func (l *publicLook) remember(held map[string]bool) {
+	known := map[string]podKeys{}
+	for uid, was := range l.keys.pods {
+		if held[uid] {
+			known[uid] = was
+		}
+	}
+	for _, p := range l.pods {
+		is := known[p.Metadata.UID]
+		is.entrance, is.meter = cmp.Or(p.knows.entrance, is.entrance), cmp.Or(p.knows.meter, is.meter)
+		if is == (podKeys{}) {
+			continue
+		}
+		known[p.Metadata.UID] = is
+		if !p.ending() && (p.knows.entrance != nil && p.knows.entrance != l.keys.last || p.knows.meter != nil && p.knows.meter != l.keys.last) {
+			l.problem(fmt.Sprintf("Pod %s still has the keys from before the last `farcast redeploy`, and TechnoCore goes on with them for this Pod alone. If this stays for more than ten minutes, that command did not end: run it again", p.Metadata.Name))
+		}
+	}
+	l.keys.pods = known
 }
 
 // speed is the site's, in Mbps, from the route record that this look has read.
@@ -825,12 +958,13 @@ func (l *publicLook) observation() *PublicObservation {
 		} else if p.metered && o.Meter == "" {
 			o.Meter = "answers"
 		}
-		if p.ending() {
-			continue
-		}
 		var revision uint64
 		if p.reported {
 			revision = p.report.Revision
+			o.Connections, o.Refused = plus(o.Connections, p.report.Connections), plus(o.Refused, p.report.Refused)
+		}
+		if p.overdue(l.at) {
+			continue
 		}
 		if first || revision < o.EntranceRevision {
 			o.EntranceRevision, first = revision, false
@@ -852,6 +986,9 @@ func (r *Reconciler) finishPublic(ctx context.Context, rep *Report, l *publicLoo
 	if l.PublicLedger != nil {
 		l.decide(rep.Assessment.Level)
 		r.explainEntrance(*rep, l)
+		if is := l.observation(); is.Revision != l.was.Revision || is.EntranceRevision != l.was.EntranceRevision {
+			l.changed = true
+		}
 		l.grant(ctx, func(ctx context.Context) error {
 			publish()
 			if l.side.Save == nil {

@@ -11,16 +11,19 @@ import (
 // Public keys of pairs that were made for these tests. Their private halves were
 // never written down.
 const (
-	keyWeb  = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnQDMbVsDvjzuKW1+YClYd6fCfTCBjmkK8xzUnzMQDywC3lvl55n4Ij8P7RExmF38uyf8w2I8dxdasgQH0TwMhg=="
-	keyDocs = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgHHO72bBEHKoH9OOjt01yJ6+g4zBnALAs22yjTomJRWpkgHdAQAXjgmnz91ihk+ah4zDVHx3mn1VzxDe4Mc9Jg=="
-	key384  = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEtR05J+jz3IegINcGW0v+Aaz89JCoLtDb1w0QXVa8Qam8oubvdAD4tqJwNwfNtsEg7xVaSO/55TryO6ZOBGJ0Nd1t0xg6OgtVGY4dK6OW3P+dKB4zJSlfOvSs3WObYKWR"
+	keyWeb      = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnQDMbVsDvjzuKW1+YClYd6fCfTCBjmkK8xzUnzMQDywC3lvl55n4Ij8P7RExmF38uyf8w2I8dxdasgQH0TwMhg=="
+	keyDocs     = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgHHO72bBEHKoH9OOjt01yJ6+g4zBnALAs22yjTomJRWpkgHdAQAXjgmnz91ihk+ah4zDVHx3mn1VzxDe4Mc9Jg=="
+	keyEntrance = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7YYIc17t2m+IbjzUjavCQkmOPmJOEcbbAEOvG2aWhEsG9pvQZkcaRVRSfvrObQn1adn368xxUQCcjKxRqMqykA=="
+	key384      = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEtR05J+jz3IegINcGW0v+Aaz89JCoLtDb1w0QXVa8Qam8oubvdAD4tqJwNwfNtsEg7xVaSO/55TryO6ZOBGJ0Nd1t0xg6OgtVGY4dK6OW3P+dKB4zJSlfOvSs3WObYKWR"
 )
 
 const (
 	originSite = "7mk7zqcijpef5kzjpebywdxwqrxdenchn7zbalbxricu66w3a47a"
 	originShop = "b3mgnl54hczymu2tv7jiwlsci7ykr62622ozwhb6hhwbfjzo4jkq"
 	testImage  = "registry.example/farcast/concourse-door@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	testACME   = "https://ca.example/acme/acct/1234"
+	testACME   = "https://dv.acme-v02.api.pki.goog/account/1234"
+	testIP     = "203.0.113.7"
+	testIPName = "farcast-site-4k2m"
 	testSince  = "2026-12-24"
 )
 
@@ -44,11 +47,17 @@ func testDocument() *Document {
 		Speed:       Speed{TotalMbps: 10},
 		DoorImage:   testImage,
 		ACMEAccount: testACME,
+		Address:     testIP,
+		AddressName: testIPName,
+		EntranceKey: keyEntrance,
+		Rekey:       2,
+		Replaced:    5,
 		Routes: []Route{
 			routeFor("docs.example.org", shop),
 			routeFor("site.example", webPath()),
 			routeFor("www.site.example", webPath()),
 		},
+		Former: []string{"blog.site.example", "old.example"},
 	}
 }
 
@@ -64,7 +73,12 @@ const goldenRecord = `{
     "total_mbps": 10
   },
   "door_image": "registry.example/farcast/concourse-door@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "acme_account": "https://ca.example/acme/acct/1234",
+  "acme_account": "https://dv.acme-v02.api.pki.goog/account/1234",
+  "address": "203.0.113.7",
+  "address_name": "farcast-site-4k2m",
+  "entrance_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7YYIc17t2m+IbjzUjavCQkmOPmJOEcbbAEOvG2aWhEsG9pvQZkcaRVRSfvrObQn1adn368xxUQCcjKxRqMqykA==",
+  "rekey": 2,
+  "replaced": 5,
   "routes": [
     {
       "protocol": "https",
@@ -84,6 +98,10 @@ const goldenRecord = `{
         }
       ]
     }
+  ],
+  "former": [
+    "blog.site.example",
+    "old.example"
   ]
 }
 `
@@ -101,7 +119,13 @@ const goldenEmpty = `{
   },
   "door_image": "",
   "acme_account": "",
-  "routes": []
+  "address": "",
+  "address_name": "",
+  "entrance_key": "",
+  "rekey": 0,
+  "replaced": 0,
+  "routes": [],
+  "former": []
 }
 `
 
@@ -142,6 +166,7 @@ func TestTheOrderOfRoutesIsAlwaysTheSame(t *testing.T) {
 	}
 	d := testDocument()
 	d.Routes[0], d.Routes[2] = d.Routes[2], d.Routes[0]
+	d.Former[0], d.Former[1] = d.Former[1], d.Former[0]
 	got, err := d.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -149,15 +174,19 @@ func TestTheOrderOfRoutesIsAlwaysTheSame(t *testing.T) {
 	if string(got) != string(want) {
 		t.Errorf("the same routes in another order are written differently:\n%s", got)
 	}
-	if d.Routes[0].Hostname != "www.site.example" {
+	if d.Routes[0].Hostname != "www.site.example" || d.Former[0] != "old.example" {
 		t.Error("Marshal changed the order in the caller's own document")
 	}
 
 	// A record in another order than Marshal's is still the same record.
 	swapped := strings.Replace(string(want), `"docs.example.org"`, `"zoo.example.org"`, 1)
+	swapped = strings.Replace(swapped, `"blog.site.example"`, `"zoo.example"`, 1)
 	back, err := Parse([]byte(swapped))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if back.Former[1] != "zoo.example" {
+		t.Errorf("Parse keeps the order of the file: %q", back.Former)
 	}
 	if back.Routes[2].Hostname != "zoo.example.org" {
 		t.Errorf("Parse keeps the order of the file: %+v", back.Routes)
@@ -321,14 +350,44 @@ func TestValidateRefuses(t *testing.T) {
 		{"no account", func(d *Document) { d.ACMEAccount = "" }, "account at the certificate authority"},
 		{"an account over http", func(d *Document) { d.ACMEAccount = "http://ca.example/acct/1" }, "https address"},
 		{"an account that is only a name", func(d *Document) { d.ACMEAccount = "1234" }, "https address"},
-		{"an authority without an account", func(d *Document) { d.ACMEAccount = "https://ca.example/" }, "https address"},
-		{"an account with a password", func(d *Document) { d.ACMEAccount = "https://u:p@ca.example/acct/1" }, "https address"},
-		{"an account that would end a CAA parameter", func(d *Document) { d.ACMEAccount = "https://ca.example/acct/1;policy=wildcard" }, "https address"},
+		{"an authority without an account", func(d *Document) { d.ACMEAccount = "https://dv.acme-v02.api.pki.goog/" }, "https address"},
+		{"an account with a password", func(d *Document) { d.ACMEAccount = "https://u:p@dv.acme-v02.api.pki.goog/acct/1" }, "https address"},
+		{"an account that would end a CAA parameter", func(d *Document) { d.ACMEAccount = "https://dv.acme-v02.api.pki.goog/acct/1;policy=wildcard" }, "https address"},
 		{"an account without a server", func(d *Document) { d.ACMEAccount = "https:///acct/1" }, "https address"},
-		{"an account with a quote", func(d *Document) { d.ACMEAccount = `https://ca.example/acct/"1` }, "https address"},
-		{"an account with a backslash", func(d *Document) { d.ACMEAccount = `https://ca.example/acct/\1` }, "https address"},
-		{"an account with a space", func(d *Document) { d.ACMEAccount = "https://ca.example/acct/1 2" }, "https address"},
-		{"an account with a fragment", func(d *Document) { d.ACMEAccount = "https://ca.example/acct/1#" }, "https address"},
+		{"an account with a quote", func(d *Document) { d.ACMEAccount = `https://dv.acme-v02.api.pki.goog/acct/"1` }, "https address"},
+		{"an account with a backslash", func(d *Document) { d.ACMEAccount = `https://dv.acme-v02.api.pki.goog/acct/\1` }, "https address"},
+		{"an account with a space", func(d *Document) { d.ACMEAccount = "https://dv.acme-v02.api.pki.goog/acct/1 2" }, "https address"},
+		{"an account with a fragment", func(d *Document) { d.ACMEAccount = "https://dv.acme-v02.api.pki.goog/acct/1#" }, "https address"},
+
+		{"an account at another authority", func(d *Document) { d.ACMEAccount = "https://ca.example/acct/1" }, "not at a certificate authority"},
+		{"an account at another port", func(d *Document) { d.ACMEAccount = "https://dv.acme-v02.api.pki.goog:444/acct/1" }, "not at a certificate authority"},
+
+		{"no address", func(d *Document) { d.Address, d.AddressName = "", "" }, "public address that visitors come to"},
+		{"an address without a name", func(d *Document) { d.AddressName = "" }, "only one of"},
+		{"a name without an address", func(d *Document) { d.Address = "" }, "only one of"},
+		{"an address of a private network", func(d *Document) { d.Address = "10.0.0.7" }, "public IPv4 address"},
+		{"an address of the machine itself", func(d *Document) { d.Address = "127.0.0.1" }, "public IPv4 address"},
+		{"an address of the newer kind", func(d *Document) { d.Address = "2001:db8::7" }, "public IPv4 address"},
+		{"an address inside one of the newer kind", func(d *Document) { d.Address = "::ffff:203.0.113.7" }, "public IPv4 address"},
+		{"an address with a zero in front", func(d *Document) { d.Address = "203.0.113.07" }, "public IPv4 address"},
+		{"a hostname for an address", func(d *Document) { d.Address = "site.example" }, "public IPv4 address"},
+		{"an address's name with a command in it", func(d *Document) { d.AddressName = "a$(id)" }, "name of an address"},
+		{"an address's name that begins with a digit", func(d *Document) { d.AddressName = "4a" }, "name of an address"},
+		{"an address's name with 64 characters", func(d *Document) { d.AddressName = strings.Repeat("a", 64) }, "name of an address"},
+
+		{"no key of the entrance", func(d *Document) { d.EntranceKey = "" }, "public key of the visitors' entrance"},
+		{"a P-384 key of the entrance", func(d *Document) { d.EntranceKey = key384 }, "public key of the visitors' entrance"},
+		{"rekey below zero", func(d *Document) { d.Rekey = -1 }, "below zero"},
+		{"replaced below zero", func(d *Document) { d.Replaced = -1 }, "below zero"},
+
+		{"a former hostname that is open", func(d *Document) { d.Former[0] = "site.example" }, "is open, and also"},
+		{"a former hostname twice", func(d *Document) { d.Former[0] = "old.example" }, "is twice"},
+		{"a former hostname in capitals", func(d *Document) { d.Former[0] = "Blog.site.example" }, "lower case"},
+		{"too many hostnames, open and former", func(d *Document) {
+			for i := range MaxRoutes - 4 {
+				d.Former = append(d.Former, fmt.Sprintf("n%d.example", i))
+			}
+		}, "65 hostnames are open or were open before"},
 
 		{"no protocol", func(d *Document) { d.Routes[1].Protocol = "" }, "protocol"},
 		{"no port", func(d *Document) { d.Routes[1].Port = 0 }, "port 0"},
@@ -389,6 +448,7 @@ func TestValidateAcceptsTheLargestValues(t *testing.T) {
 	d.Budget.MonthlyUSDCents, d.Speed.TotalMbps = 100_000_000, 10_000
 	d.DoorImage = "registry.example:5000/a/b_c/door@sha256:" + strings.Repeat("0", 64)
 	d.Routes[0].Paths[0].Application = strings.Repeat("a", 50)
+	d.Former = nil
 	for i := len(d.Routes); i < 64; i++ {
 		d.Routes = append(d.Routes, routeFor(fmt.Sprintf("n%d.example", i), webPath()))
 	}
@@ -401,12 +461,22 @@ func TestValidateAcceptsTheLargestValues(t *testing.T) {
 	}
 }
 
+func many(n int) (hostnames []string) {
+	for i := range n {
+		hostnames = append(hostnames, fmt.Sprintf("n%d.example", i))
+	}
+	return hostnames
+}
+
 // `publish rm` of the last route leaves the record. What is still in it has to
 // be right all the same.
 func TestARecordWithoutARoute(t *testing.T) {
 	for name, d := range map[string]*Document{
 		"with nothing in it": {Version: Version, Revision: 1, Since: testSince},
-		"as rm leaves it":    {Version: Version, Revision: 9, Since: testSince, Budget: Budget{1000, 4}, Speed: Speed{10}, DoorImage: testImage, ACMEAccount: testACME},
+		"as rm leaves it": {Version: Version, Revision: 9, Since: testSince, Budget: Budget{1000, 4}, Speed: Speed{10}, DoorImage: testImage, ACMEAccount: testACME,
+			Address: testIP, AddressName: testIPName, EntranceKey: keyEntrance, Rekey: 1, Replaced: 2, Former: []string{"site.example"}},
+		"after the first of the two writes of the first publish": {Version: Version, Revision: 1, Since: testSince, Address: testIP, AddressName: testIPName},
+		"after everything was open":                              {Version: Version, Revision: 900, Since: testSince, Former: many(MaxRoutes)},
 	} {
 		if err := d.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -416,11 +486,14 @@ func TestARecordWithoutARoute(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]*Document{
-		"a wrong image":   {Version: Version, Revision: 1, Since: testSince, DoorImage: "concourse-door:latest"},
-		"a wrong account": {Version: Version, Revision: 1, Since: testSince, ACMEAccount: "1234"},
-		"a wrong budget":  {Version: Version, Revision: 1, Since: testSince, Budget: Budget{MonthlyUSDCents: -5}},
-		"no revision":     {Version: Version, Since: testSince},
-		"no first day":    {Version: Version, Revision: 1},
+		"a wrong image":     {Version: Version, Revision: 1, Since: testSince, DoorImage: "concourse-door:latest"},
+		"a wrong account":   {Version: Version, Revision: 1, Since: testSince, ACMEAccount: "1234"},
+		"one name too many": {Version: Version, Revision: 1, Since: testSince, Former: many(MaxRoutes + 1)},
+		"a wrong address":   {Version: Version, Revision: 1, Since: testSince, Address: "10.0.0.7", AddressName: testIPName},
+		"a wrong key":       {Version: Version, Revision: 1, Since: testSince, EntranceKey: "x"},
+		"a wrong budget":    {Version: Version, Revision: 1, Since: testSince, Budget: Budget{MonthlyUSDCents: -5}},
+		"no revision":       {Version: Version, Since: testSince},
+		"no first day":      {Version: Version, Revision: 1},
 	} {
 		if err := d.Validate(); err == nil {
 			t.Errorf("%s is accepted because there is no route", name)
@@ -445,7 +518,13 @@ func TestTheEmptyRecord(t *testing.T) {
   },
   "door_image": "",
   "acme_account": "",
-  "routes": []
+  "address": "",
+  "address_name": "",
+  "entrance_key": "",
+  "rekey": 0,
+  "replaced": 0,
+  "routes": [],
+  "former": []
 }
 `
 	raw, err := (&Document{Version: Version}).Marshal()
@@ -457,14 +536,19 @@ func TestTheEmptyRecord(t *testing.T) {
 		t.Fatalf("it reads back as %+v, %v", d, err)
 	}
 	for name, change := range map[string]func(*Document){
-		"a first day": func(d *Document) { d.Since = testSince },
-		"a budget":    func(d *Document) { d.Budget.MonthlyUSDCents = 1000 },
-		"a raise":     func(d *Document) { d.Budget.Raised = 1 },
-		"a speed":     func(d *Document) { d.Speed.TotalMbps = 10 },
-		"an image":    func(d *Document) { d.DoorImage = testImage },
-		"an account":  func(d *Document) { d.ACMEAccount = testACME },
-		"a route":     func(d *Document) { d.Routes = testDocument().Routes },
-		"no revision": func(d *Document) { d.Revision = -1 },
+		"a first day":       func(d *Document) { d.Since = testSince },
+		"a budget":          func(d *Document) { d.Budget.MonthlyUSDCents = 1000 },
+		"a raise":           func(d *Document) { d.Budget.Raised = 1 },
+		"a speed":           func(d *Document) { d.Speed.TotalMbps = 10 },
+		"an image":          func(d *Document) { d.DoorImage = testImage },
+		"an account":        func(d *Document) { d.ACMEAccount = testACME },
+		"an address":        func(d *Document) { d.Address, d.AddressName = testIP, testIPName },
+		"an entrance's key": func(d *Document) { d.EntranceKey = keyEntrance },
+		"a rekey":           func(d *Document) { d.Rekey = 1 },
+		"a redeploy":        func(d *Document) { d.Replaced = 1 },
+		"a former hostname": func(d *Document) { d.Former = []string{"site.example"} },
+		"a route":           func(d *Document) { d.Routes = testDocument().Routes },
+		"no revision":       func(d *Document) { d.Revision = -1 },
 	} {
 		d := &Document{Version: Version}
 		change(d)

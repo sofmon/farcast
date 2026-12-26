@@ -345,7 +345,7 @@ func TestEveryModelledVerbIsOneABlockCalls(t *testing.T) {
 	f := gcloudtest.New(t, deletedModes[0].state(gcloudtest.NewUnmadeWorld(tb.inst.Project, testNumber,
 		gcloudtest.BillingAccount{ID: "01ABCD-2EF345-6789AB", Name: "One", Open: true})))
 	called := map[string]bool{}
-	for _, name := range []string{"setup-new", "setup", "add-device", "renew", "device-rm", "release"} {
+	for _, name := range []string{"setup-new", "setup", "add-device", "renew", "device-rm", "reserve-address", "return-address", "release"} {
 		if res := f.Run(tb.blocks[name].Text, "y"); res.Code != 0 {
 			t.Fatalf("%s: exit %d\n%s", name, res.Code, res.Stdout)
 		}

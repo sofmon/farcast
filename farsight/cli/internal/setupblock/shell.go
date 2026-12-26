@@ -42,10 +42,11 @@ const (
 	tagStep      = "END_OF_STEP"
 	tagAnchor    = "END_OF_ANCHOR"
 	tagCondition = "END_OF_CONDITION"
+	tagNames     = "END_OF_NAMES" // ReturnAddress's hostnames
 )
 
 // hereDocTags are every tag a block uses.
-var hereDocTags = []string{tagSetup, tagStep, tagAnchor, tagCondition}
+var hereDocTags = []string{tagSetup, tagStep, tagAnchor, tagCondition, tagNames}
 
 // quoteAlphabet is every byte a quoted value may hold. It cannot carry the
 // storage condition's "()!|, which goes through a here-document file.
@@ -319,11 +320,17 @@ func (s *script) complete(what string, then ...string) {
 // name, after defaultAPIs in a project the block makes. A refusal stops the
 // block: nothing has been created yet, but for that project.
 func (s *script) enableAPIs() {
-	apis := setupAPIs
 	if s.made {
-		apis = append([]string{defaultAPIs}, setupAPIs...)
 		s.line(`echo 'APIs: each that is not on yet is being enabled, which takes some minutes in a new project'`)
+		s.enable(append([]string{defaultAPIs}, setupAPIs...))
+		return
 	}
+	s.enable(setupAPIs)
+}
+
+// enable enables each of apis that the project's enabled list does not name. A
+// refusal stops the block.
+func (s *script) enable(apis []string) {
 	s.line(`gcloud services list --enabled --project="$PROJECT" --format='value(config.name)' --quiet </dev/null >"$APIS" 2>/dev/null || : >"$APIS"`)
 	for _, api := range apis {
 		label := s.fixed("API " + api)

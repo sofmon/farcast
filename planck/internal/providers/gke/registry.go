@@ -127,6 +127,9 @@ type registryAPI interface {
 	projectNumber(ctx context.Context) (int64, error)
 	// token mints a short-lived registry credential.
 	token(ctx context.Context) (planck.RegistryToken, error)
+	// certificateAccountSecret makes a one-time secret at Google's public
+	// certificate authority (certaccount.go).
+	certificateAccountSecret(ctx context.Context, staging bool) (planck.CertificateAccountSecret, error)
 }
 
 // repositoryInput is the neutral, defaults-resolved description of the
@@ -629,6 +632,8 @@ type gkeRegistryClient struct {
 	project string
 	arBase  string // Artifact Registry v1 base URL, trailing slash included
 	crmBase string // Resource Manager v1 base URL, trailing slash included
+
+	caBase, caStagingBase string // the Public CA's, the same way
 }
 
 var _ registryAPI = (*gkeRegistryClient)(nil)
@@ -658,14 +663,23 @@ var newRegistryClient = func(cfg planck.Config) (registryAPI, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gke: build registry HTTP client: %w", err)
 	}
+	hc.CheckRedirect = noRedirect
 	return &gkeRegistryClient{
 		http:    hc,
 		tokens:  creds,
 		project: cfg.Project,
 		arBase:  artifactRegistryBase,
 		crmBase: resourceManagerBase,
+
+		caBase:        publicCABase,
+		caStagingBase: publicCAStagingBase,
 	}, nil
 }
+
+// noRedirect makes an answer that sends the client elsewhere a failure like any
+// other. The auth stack gives the token to every host it is sent to, and an
+// answer from another host is not Google's.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // registryCredentials resolves the credential that authenticates the admin
 // calls and mints registry tokens, from the one credential cfg names. A token

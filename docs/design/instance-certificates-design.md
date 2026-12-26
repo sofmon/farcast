@@ -1,10 +1,10 @@
 # Renewing an instance's own certificates: a proposal
 
-Status: **proposed 2026-12-24, agreed by the operator 2026-12-25. Nothing of it is built.** [ADR 0026](../adr/0026-publishing-an-application.md) needs all of it before farcast.one opens (*What must be true first*, 3), and steps 1 and 2 before the first walk with a test website. Read from the code at `b83db85`. The two failures in *What happens on day 91* were tried in a small throwaway program on one Mac, not on a cluster. Marked [inf] where it is a conclusion and not a reading.
+Status: **proposed 2026-12-24, agreed by the operator 2026-12-25. Steps 1 and 2 are built (2026-12-25, offline, not walked). Steps 3 and 4 are not.** [ADR 0026](../adr/0026-publishing-an-application.md) needs all of it before farcast.one opens (*What must be true first*, 3), and steps 1 and 2 before the first walk with a test website. Read from the code at `b83db85`. The two failures in *What happens on day 91* were tried in a small throwaway program on one Mac, not on a cluster. Marked [inf] where it is a conclusion and not a reading.
 
 ## In short
 
-An instance has certificates of its own, for its private side. They last 90 days, and today no command renews the two that carry the operator's tunnel. An instance that stays needs a way.
+An instance has certificates of its own, for its private side. They last 90 days, and until step 1 no command renewed the two that carry the operator's tunnel. An instance that stays needs a way.
 
 The proposal: **`farcast redeploy` makes those two new every time, and every command warns 21 days before an end.** That is about 300 lines and no new part in the cluster. For an instance with storage there is also a fixed order of commands to write down and to try once.
 
@@ -14,8 +14,8 @@ The operator decided three things on 2026-12-25. They are at the end.
 
 | Certificate | Who shows it to whom | Renewed today by |
 |---|---|---|
-| FatLine's | FatLine to the operator's Mac | **nothing** |
-| the operator's | the operator's Mac to FatLine | **nothing** |
+| FatLine's | FatLine to the operator's Mac | each `redeploy`, since step 1 |
+| the operator's | the operator's Mac to FatLine | each `redeploy`, since step 1 |
 | the keyholder's | storage's keyholder to applications and to the operator | each `storage deploy` |
 | an application's | the application to the keyholder | each `run`, if the instance has storage |
 | a keeper device's | a device that unlocks storage by itself, to FatLine | enrolling that device again |
@@ -30,7 +30,7 @@ If nothing was renewed:
 - **`run`, `redeploy`, `ps`, `logs`, `costs`, `release` and the future `publish` go on.** They use Google's API and not the tunnel.
 - **Everything through the tunnel fails:** `connect`, `usage`, part of `world`, and unlocking storage.
 - **With storage it gets worse with time.** When Google moves the keyholder to another machine, it comes back locked, and neither the operator nor a keeper device can unlock it any more [inf]. The data is not lost: `farcast storage cp` reads the bucket directly with the operator's own keys [inf].
-- **The only cure today is to release the instance and install a new one.**
+- **Before step 1 the only cure was to release the instance and install a new one.** Now it is `farcast redeploy`.
 
 ## The proposal
 
@@ -69,7 +69,7 @@ Then the order is walked once, in ADR 0026's second walk, while somebody uses th
 ## What this does not solve
 
 - **The operator's access at Google ends after 390 days** on the default route. Its renewal, `farcast device renew`, is planned (ADR 0024, M3b.16) and not built. Without it `run`, `redeploy` and `publish` stop working from that Mac. It must exist before about day 345 of an instance that stays, when the warnings begin.
-- **The instance's own authority ends after two years,** and there is no way to change it. Today that means a new installation.
+- **The instance's own authority ends after two years,** and there is no way to change it. Today that means a new installation. Since step 1 it is also felt 90 days earlier: `redeploy` then refuses, and with it a security update of FatLine (B242 in [the backlog](../backlog.md)).
 - **The authority's key is on one Mac.** If that Mac is lost, nobody can renew anything.
 
 ## Size and order

@@ -517,7 +517,7 @@ spec:
       # outgoing calls must name both, or every site closes within minutes.
       #
       # No PodDisruptionBudget either, deliberately. A single-replica workload
-      # behind minAvailable: 1 makes every node drain hang forever, which
-      # would block the auto-upgrades ADR 0003 accepts. The checkpoint is what
+      # behind minAvailable: 1 only delays each upgrade of a node by up to an
+      # hour, and then GKE removes the Pod all the same. The checkpoint is what
       # makes the kernel's own reschedule survivable, so it does not need one.
 `))

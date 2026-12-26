@@ -37,9 +37,17 @@
 //   - GoogleMadeKey, fallback 3: InstancePart, then the console steps that
 //     make the writer's key, which the block never makes;
 //   - ConsoleGuide, the console route beside Setup, as structured steps, and
-//     ConsoleGuideNewProject, the same beside SetupNewProject.
+//     ConsoleGuideNewProject, the same beside SetupNewProject;
+//   - ReserveAddress and ReturnAddress (address.go, ADR 0026 P3, 2026-12-25):
+//     the public address of an instance that publishes something, with the
+//     right to open an account at Google's certificate authority, and the
+//     address given back. No command calls them yet. Instance.CertificateGrant
+//     has Abandon and Release take that right back.
 //
-// The three lines (lines.go, M3b.6) are the non-secret values a human
+// ReserveAddress's block prints a line of its own (AddressLineTag), which
+// CheckAddressLine reads and holds to the name that was drawn.
+//
+// The three others (lines.go, M3b.6) are the non-secret values a human
 // carries back by hand, each a neutral, versioned tag, then fields
 // separated by single spaces: the setup line the creating blocks print
 // (SetupLineTag); the device-coordinates line (DeviceCoordinatesTag), which

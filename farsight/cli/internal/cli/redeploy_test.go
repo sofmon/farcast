@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/image"
@@ -455,7 +456,7 @@ func TestRedeployAsksBeforeItPushes(t *testing.T) {
 		pushes func(r *deployRig) int
 	}{
 		{"the carried images, pushed", nil,
-			"this replaces the image \"prod\" runs: " + previous + " → " + carriedRef("fatline") + ".\nRe-apply FatLine's workload now? [y/N]: ",
+			"this replaces the image \"prod\" runs: " + previous + " → " + carriedRef("fatline") + ".\n" + msgRenewal + "\nRe-apply FatLine's workload now? [y/N]: ",
 			func(r *deployRig) int { return len(r.fb.embedded) }},
 		{"a source build", []string{"--source", "/work/farcast"},
 			"fatline's image would be compiled from /work/farcast by /usr/local/go/bin/go (go1.27.5), with no container engine,\n",
@@ -522,6 +523,7 @@ func TestRedeployJSONOutput(t *testing.T) {
 		PreviousImage string `json:"previous_image"`
 		Image         string `json:"image"`
 		ImageChanged  bool   `json:"image_changed"`
+		Until         string `json:"certificates_until"`
 		Status        string `json:"status"`
 	}
 	if err := dec.Decode(&res); err != nil {
@@ -536,6 +538,9 @@ func TestRedeployJSONOutput(t *testing.T) {
 	if res.Registry != "us-central1-docker.pkg.dev/proj-1/farcast-prod" ||
 		res.PreviousImage != previous || res.Image != pinnedRef(instanceImageRef(name), tagDigest) || !res.ImageChanged {
 		t.Fatalf("images not reported: %+v", res)
+	}
+	if want := time.Now().UTC().AddDate(0, 0, 90).Format(time.DateOnly); res.Until != want {
+		t.Errorf("certificates_until is %q, not %q", res.Until, want)
 	}
 	if errb := env.Err.(*bytes.Buffer).String(); strings.Contains(errb, "[y/N]") {
 		t.Errorf("JSON mode prompted:\n%s", errb)

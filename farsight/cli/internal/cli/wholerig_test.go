@@ -164,7 +164,7 @@ func newWholeRig(t *testing.T) *wholeRig {
 	r.dial = r.dialTunnel
 	for i, c := range components.All() {
 		a := r.carried.arts[c.Name]
-		a.Manifest = sha(string(rune('a' + i)))
+		a.Manifest = sha(string("123abcd"[i]))
 		r.carried.arts[c.Name] = a
 	}
 

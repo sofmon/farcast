@@ -87,6 +87,10 @@ public enum ProblemText {
             return "the reader on the certificate route is not usable on this Mac; Check in Settings says what is left"
         case (_, .credentialRefused, .certificate?):
             return "check this Mac's clock; then that the reader's provider is still enabled in the instance's pool"
+        // These two are read through the private tunnel, with its certificates
+        // and not with the reader's enrolment.
+        case (.network, .credentialExpired, _), (.seal, .credentialExpired, _):
+            return "a certificate of the private tunnel has ended; farcast redeploy <instance> makes both new"
         case (_, .credentialExpired, _):
             return "this Mac's enrolment has ended; a human paste renews it, with farcast device renew from a later FarCast"
         case (.identity, .forbidden, _):

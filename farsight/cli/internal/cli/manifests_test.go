@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"maps"
@@ -17,6 +20,9 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	cdeploy "github.com/sofmon/farcast/concourse/deploy"
+	"github.com/sofmon/farcast/concourse/doorrules"
+	"github.com/sofmon/farcast/concourse/order"
 	"github.com/sofmon/farcast/datasphere"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -55,6 +61,12 @@ import (
 //   - run: the egress policy, then the workloads with and without storage;
 //   - run and build: the build Job; run: the fetch Job;
 //   - git-credential set: the Git credential's Secret (ADR 0023 M2.8).
+//
+// The streams of an instance that publishes something are in it too, though no
+// command applies them before 'farcast publish' is built (ADR 0026 P3.9): the
+// visitors' entrance with and without its public address, the certificate
+// renewer, an application's certificate with the renewer's right to it, and
+// their Secrets.
 //
 // Beside this table, every stream an existing command test applies through a
 // fake cluster is checked too (checkApplied, and TestMain), so a composition
@@ -503,6 +515,40 @@ func renderedStreams(t *testing.T) []renderedStream {
 	user, token := gitCredentialPlaceholders("repo-git")
 	b, err = renderGitCredential("repo-git", user, token)
 	add("git-credential", b, err, "Secret "+gitCredentialNamespace+"/repo-git")
+
+	// publish (ADR 0026 P3): the entrance with a load balancer and without,
+	// the renewer, one application's certificate, and every Secret.
+	concourseImage := "registry.example/concourse@" + sha("7")
+	const system = tcdeploy.DefaultNamespace
+	b, err = cdeploy.RenderLeaseKeys()
+	add("concourse lease keys", b, err, "Secret "+system+"/"+tcdeploy.ConcourseSecretName,
+		"Secret "+system+"/"+cdeploy.EntranceLeaseSecret, "Secret "+system+"/"+cdeploy.MeterLeaseSecret)
+	for _, open := range []cdeploy.EntranceConfig{
+		{Image: concourseImage, Copies: 1, Address: "198.18.0.7", AddressName: "farcast-p42"},
+		{Image: concourseImage},
+	} {
+		b, err = cdeploy.RenderEntrance(open)
+		add(fmt.Sprintf("concourse entrance open=%t", open.Address != ""), b, err,
+			"Deployment "+system+"/"+cdeploy.Entrance, "Service "+system+"/"+cdeploy.Entrance)
+	}
+	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = cdeploy.RenderAccount(order.Account{Address: "https://dv.acme-v02.test-api.pki.goog/account/realapi-marker", Key: accountKey})
+	add("concourse account", b, err, "Secret "+system+"/"+cdeploy.AccountSecret)
+	b, err = cdeploy.RenderEgress("realapi-marker")
+	add("concourse egress", b, err, "Secret "+system+"/"+cdeploy.EgressSecret)
+	line, _, err := doorrules.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = cdeploy.RenderLineKey(line)
+	add("concourse line", b, err, "Secret "+system+"/"+cdeploy.LineSecret)
+	b, err = cdeploy.RenderRenewer(cdeploy.RenewerConfig{Image: concourseImage, Copies: 1})
+	add("concourse renewer", b, err, "Deployment "+system+"/"+cdeploy.Renewer, "Role "+system+"/"+cdeploy.Renewer)
+	b, err = cdeploy.RenderCertificate("my-platform", "web", "my-platform")
+	add("concourse certificate", b, err, "Secret my-platform/farcast-certificate-web", "RoleBinding my-platform/farcast-certificate-web")
 	return out
 }
 

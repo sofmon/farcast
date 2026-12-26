@@ -121,7 +121,7 @@ The checkpoint also records **each workload a cost shutdown stopped** — namesp
 
 ### What visitors may cost
 
-*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). No entrance exists yet, so nothing can be opened.*
+*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). The program of the visitors' entrance is built since 2026-12-25, but nothing starts it, so nothing can be opened.*
 
 Strangers decide how much a published application sends. So the public side has a monthly budget of its own inside the one cost limit, and it serves only under a lease from the kernel. On an instance that publishes nothing there is no public side to guard, and the kernel reads one ConfigMap and one Service more at each look.
 
@@ -166,7 +166,11 @@ The kernel never starts anything. If the site is open or resting and its entranc
 
 **In the checkpoint.** `public_version` says that this kernel knows these rules. `public_ledger` holds the budget and a book for each Pod, and is kept when the ledger's period ends. A kernel that finds it damaged does not start, because from zero the budget would be full again. No hostname is in the checkpoint or in the log.
 
-**Keys.** The kernel reads its key pair and the two certificates it accepts from `/var/run/farcast/concourse`, again at each look. They are `tls.crt`, `tls.key`, `entrance.crt` and `meter.crt`, from the Secret `technocore-concourse`. Without a complete set it gives no lease, says so, and goes on metering.
+**Keys.** The kernel reads its key pair and the two certificates it accepts from `/var/run/farcast/concourse`, again at each look. They are `tls.crt`, `tls.key`, `entrance.crt` and `meter.crt`, from the Secret `technocore-concourse`. A kernel that has never read a complete set gives no lease, says so, and goes on metering. One that has goes on with the last one, and says so.
+
+**New keys close no site** *(since ADR 0026 P3, built 2026-12-25, offline)*. `farcast redeploy` is to write new keys here before it replaces the entrance, and the running entrance knows only its old ones. So the kernel keeps the last complete set in memory. A Pod that has answered with an older set is asked with that set, gets new leases and gives its last one back, until it is gone. A Pod that has never answered is asked with the new set alone. While a Pod works with old keys, the kernel says so, because after ten minutes it means that the command did not end. None of this is in the checkpoint: a kernel that starts again in that time knows only the set that lies there. Then visitors get nothing after two to five minutes, when the running entrance's last lease ends. After ten minutes the site is closed, until `farcast redeploy` has run to its end and `farcast publish budget` opens it.
+
+**What it publishes for `farcast publish` and `world`** *(since the same day)*. It writes its checkpoint at once when the revision of the route record changes, or the lowest revision that the running entrances work with. An entrance that is ending counts until its time is over, because it still has visitors. The counts of visitors' connections, accepted and turned away, stand beside them. They are only shown, and nothing is decided by how high they are. But they may only go up until the entrance starts again: a report with a lower one is treated as no answer.
 
 ### What a pod uses, as opposed to what it reserves
 
@@ -208,6 +212,6 @@ Storing these numbers discloses nothing new, by [ADR 0009](../docs/adr/0009-tech
 
 The kernel is a meter with a single ledger, so its Deployment is `replicas: 1` with `strategy: Recreate`. A rolling update would run two kernels for a few seconds; both would meter the same instance into their own in-memory ledgers and race to write the same checkpoint, and the period's spending would become whichever wrote last.
 
-It carries **no PodDisruptionBudget**, deliberately: a single-replica workload behind `minAvailable: 1` makes every node drain hang forever, which would block the auto-upgrades ADR 0003 accepts. The checkpoint is what makes the kernel's own reschedule survivable — the successor bills the gap it slept through — so it does not need one.
+It carries **no PodDisruptionBudget**, deliberately: a single-replica workload behind `minAvailable: 1` only delays each upgrade of a node by up to an hour, and then GKE removes the Pod all the same *(corrected 2026-12-25 from [Google's page](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-upgrades-autopilot); it said that a drain would hang forever)*. The checkpoint is what makes the kernel's own reschedule survivable — the successor bills the gap it slept through — so it does not need one.
 
 *The operator-side commands are `farcast kernel deploy|meter|confirm` (4.1), `farcast costs` (4.3) and `farcast usage` (5.1). `farcast kernel deploy --adapt` is what lets the kernel act on what `farcast usage` shows; `--adapt-cooldown` (default 6h, 1m–720h) and `--interval` (default 30s, 5s–5m) set the resize cooldown and the reconcile interval, and the kernel refuses values outside those bounds itself. All three are recorded and carried forward by every later `kernel deploy` that does not name them — before 2026-10-08 any redeploy silently switched adapting off.*

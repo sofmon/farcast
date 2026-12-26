@@ -29,6 +29,7 @@ spec:
         app.kubernetes.io/part-of: my-platform
         farcast.sofmon.com/tier: app
         farcast.sofmon.com/origin: "abcdefg234567abcdefg234567abcdefg234567abcdefg234567"
+        farcast.sofmon.com/door: "true"
     spec:
       # An application is handed no Kubernetes identity. It talks to FarCast's
       # services over the network with the credentials in its ConfigMap; it has

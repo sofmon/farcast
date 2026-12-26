@@ -195,9 +195,11 @@ type Reconciler struct {
 	Floor *Floor
 
 	// Public is what the kernel needs to look after what the instance has
-	// published (ADR 0026 decision 10), and public what it knows of it.
+	// published (ADR 0026 decision 10), public what it knows of it, and keys
+	// what it calls the visitors' entrance with.
 	Public *PublicSide
 	public *PublicLedger
+	keys   keyring
 
 	// Usage accumulates what workloads actually consume, as opposed to what
 	// they reserve. Nil turns collection off entirely, and everything else

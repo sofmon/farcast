@@ -52,6 +52,7 @@ A published website is of the kind **pages**: public pages that people read.
 - Links to other websites. A visitor may follow them.
 - **A search box that uses `GET`**, and addresses such as `?page=2`.
 - Your own error pages. They reach the visitor as you send them.
+- An answer that goes on for long, such as a large download or a page that sends news as it happens (*server-sent events*). But if your website is full, such an answer can be ended in the middle to let somebody new in. Let the browser connect again by itself. An answer that says nothing for a minute is ended too.
 - Redirects. If your server sends a visitor to `http://your-site:8080/docs/`, the app's door makes the address right.
 
 ## What does not work
@@ -63,6 +64,7 @@ A published website is of the kind **pages**: public pages that people read.
 - **Anything loaded from another website:** scripts, fonts, pictures, video, maps, visitor counters. The visitor's browser refuses to load them. Copy what you need into your own website.
 - **A page inside a frame on somebody else's website.**
 - **A service worker.**
+- **A header of your own in an answer.** Only the headers that a public page needs reach the visitor. These do not: every `X-` header of your own, `Link`, `Refresh`, `WWW-Authenticate`, `Access-Control-Allow-Origin`, and anything new that this page does not name. The ones that do are listed below.
 
 Your website still opens if it uses one of these. The part that needs it stays broken.
 
@@ -81,7 +83,11 @@ It sees very little, and that is the point.
 | `Farcast-Public` | the visitor's internet address |
 
 - **`Farcast-Public`** is added to every request from the internet. Your application can use it to tell a stranger from the operator. If one part of your application is not for strangers, look for this header there and refuse.
-- A few headers of your answers are taken out as well, `Set-Cookie` among them.
+- **Of your answers, these headers pass:** `Content-Type`, `Content-Length`, `Content-Encoding`, `Content-Language`, `Content-Range`, `Content-Disposition`, `Accept-Ranges`, `ETag`, `Last-Modified`, `Cache-Control`, `Vary`, `Location`, `Retry-After`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `X-Robots-Tag`, `Referrer-Policy`, `Permissions-Policy`, and the three that begin with `Cross-Origin-`. All others end at the app's door, `Set-Cookie` among them. Together your headers may have 16 KiB and 100 lines. Above that the visitor sees FarCast's error page.
+- **Give every answer a `Content-Type`.** Without one, the door tells the browser not to guess, and a page is then shown as plain text or offered as a file.
+- **A browser keeps your page for one hour at most,** also when your `Cache-Control` says a year. Without `Cache-Control` it asks every time whether the page has changed.
+- **For `HEAD`, send the headers and no body.** The usual web servers do that by themselves.
+- The path and the query arrive exactly as the visitor's browser wrote them. So a path can still have `%2F` or `..` in it. Do not use it as the name of a file without checking it.
 - **Text in the query comes from strangers.** Anyone can write a link to your website with any text in it. Never put that text into a page as it is: escape it first.
 - **Do not store something for each visit.** Strangers could fill your storage.
 - Please keep no visitor data in your log.

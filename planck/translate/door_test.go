@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sofmon/farcast/concourse/doorrules"
 	"github.com/sofmon/farcast/concourse/routes"
 )
 
@@ -257,10 +258,11 @@ func TestADoorThatCannotWorkIsRefused(t *testing.T) {
 		door Door
 		says string
 	}{
-		"an unknown app":   {"worker", Door{Image: doorImage}, `"worker" is published`},
-		"no image":         {"web", Door{}, "digest-pinned"},
-		"a floating image": {"web", Door{Image: "reg/system/concourse-door:latest"}, "digest-pinned"},
-		"a short digest":   {"web", Door{Image: "reg/system/concourse-door@sha256:abc"}, "digest-pinned"},
+		"an unknown app":      {"worker", Door{Image: doorImage}, `"worker" is published`},
+		"no image":            {"web", Door{}, "digest-pinned"},
+		"a number below zero": {"web", Door{Image: doorImage, Replaced: -1}, "-1 times"},
+		"a floating image":    {"web", Door{Image: "reg/system/concourse-door:latest"}, "digest-pinned"},
+		"a short digest":      {"web", Door{Image: "reg/system/concourse-door@sha256:abc"}, "digest-pinned"},
 		// YAML would read the image without its digest, which is then a comment.
 		"a digest in a comment": {"web", Door{Image: "reg/system/concourse-door #" + digest}, "the character ' '"},
 	} {
@@ -298,6 +300,8 @@ func TestTheNamesOfAPublishedApplicationFit(t *testing.T) {
 			return RenderEntrancePolicy(EntrancePolicy{Namespace: "ns", App: app, Deployment: "ns", Origin: origin})
 		},
 		"RenderCertificateSecret": func(app string) ([]byte, error) { return RenderCertificateSecret("ns", app, "ns") },
+		"RenderDoorKeySecret":     func(app string) ([]byte, error) { return RenderDoorKeySecret("ns", app, "ns", testDoorKey(t)) },
+		"RenderDoorRules":         func(app string) ([]byte, error) { return RenderDoorRules("ns", app, "ns", testRules(t), "") },
 	}
 	longest, tooLong := strings.Repeat("a", 50), strings.Repeat("a", 51)
 	for name, render := range every {
@@ -485,10 +489,118 @@ func TestThePublishedObjectsRefuseWhatTheyCannotName(t *testing.T) {
 		if out, err := RenderCertificateSecret(tc.namespace, tc.app, tc.deployment); out != nil || err == nil {
 			t.Errorf("%s: RenderCertificateSecret accepted it", name)
 		}
+		if out, err := RenderDoorKeySecret(tc.namespace, tc.app, tc.deployment, testDoorKey(t)); out != nil || err == nil {
+			t.Errorf("%s: RenderDoorKeySecret accepted it", name)
+		}
+		if out, err := RenderDoorRules(tc.namespace, tc.app, tc.deployment, testRules(t), ""); out != nil || err == nil {
+			t.Errorf("%s: RenderDoorRules accepted it", name)
+		}
 		if out, err := RenderEntrancePolicy(EntrancePolicy{
 			Namespace: tc.namespace, App: tc.app, Deployment: tc.deployment, Origin: origin,
 		}); out != nil || err == nil {
 			t.Errorf("%s: RenderEntrancePolicy accepted it", name)
 		}
+	}
+}
+
+// The visitors' entrance may open connections to Pods with this label alone, so
+// it is on every Pod with a door and on no other. Neither the label nor the
+// number is in the Deployment's selector, which can never change.
+func TestAPodWithADoorSaysSo(t *testing.T) {
+	c := sampleConfig()
+	c.Doors = map[string]Door{"web": {Image: doorImage, Replaced: 12}}
+	_, docs := render(t, c)
+	for app, want := range map[string]bool{"web": true, "api": false} {
+		d := pick(t, docs, "Deployment", app)
+		pod := at(t, d, "spec", "template", "metadata").(map[string]any)
+		label, marked := labels(t, pod["labels"])["farcast.sofmon.com/door"]
+		if marked != want || marked && label != "true" {
+			t.Errorf("%s: the label is %q, %v", app, label, marked)
+		}
+		if notes, ok := pod["annotations"]; ok != want || ok && fmt.Sprint(notes) != "map[farcast.sofmon.com/replaced:12]" {
+			t.Errorf("%s: the annotations are %v", app, notes)
+		}
+		if got := fmt.Sprint(at(t, d, "spec", "selector")); got != "map[matchLabels:map[app.kubernetes.io/name:"+app+"]]" {
+			t.Errorf("%s: the selector is %s", app, got)
+		}
+		if strings.Contains(fmt.Sprint(d["metadata"]), "/door") || strings.Contains(fmt.Sprint(d["metadata"]), "/replaced") {
+			t.Errorf("%s: the Deployment itself carries them: %v", app, d["metadata"])
+		}
+	}
+	// 0 is before the first redeploy, and then there is nothing to say.
+	docs, _, _, _ = published(t)
+	if has(pick(t, docs, "Deployment", "web"), "spec", "template", "metadata", "annotations") {
+		t.Error("there is an annotation before the first redeploy")
+	}
+}
+
+func testDoorKey(t *testing.T) []byte {
+	t.Helper()
+	key, _, err := doorrules.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func testRules(t *testing.T) *doorrules.Rules {
+	t.Helper()
+	_, public, err := doorrules.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &doorrules.Rules{Version: doorrules.Version, EntranceKeys: []string{public}, Hostnames: []doorrules.Hostname{
+		{Hostname: "site.example", Kind: routes.KindPages}, {Hostname: "www.site.example", Kind: routes.KindPages},
+	}}
+}
+
+// What farcast renders is what the door reads.
+func TestTheDoorsKeyAndRules(t *testing.T) {
+	key := testDoorKey(t)
+	out, err := RenderDoorKeySecret("my-platform", "web", "my-platform", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := documents(t, out)
+	secret := pick(t, docs, "Secret", "farcast-door-key-web")
+	if got := secretData(t, docs, "farcast-door-key-web"); len(docs) != 1 || secret["type"] != "Opaque" || len(got) != 1 || got["door.key"] != string(key) {
+		t.Errorf("%d documents, type %v, %d keys", len(docs), secret["type"], len(got))
+	}
+	if stringDataKey.Match(out) {
+		t.Error("the Secret has stringData")
+	}
+	if out, err := RenderDoorKeySecret("my-platform", "web", "my-platform", []byte("no key")); out != nil || err == nil || strings.Contains(err.Error(), "no key") {
+		t.Errorf("text for a key: %v", err)
+	}
+
+	rules := testRules(t)
+	want, err := rules.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"", "12345"} {
+		out, err := RenderDoorRules("my-platform", "web", "my-platform", rules, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs := documents(t, out)
+		m := pick(t, docs, "ConfigMap", "farcast-door-web")
+		data := at(t, m, "data").(map[string]any)
+		if len(docs) != 1 || len(data) != 1 || data["rules.json"] != string(want) {
+			t.Errorf("%d documents, data\n%v\nwant\n%s", len(docs), data, want)
+		}
+		if _, err := doorrules.Parse([]byte(data["rules.json"].(string))); err != nil {
+			t.Error(err)
+		}
+		if meta := at(t, m, "metadata").(map[string]any); version == "" && meta["resourceVersion"] != nil || version != "" && meta["resourceVersion"] != version {
+			t.Errorf("at version %q: %v", version, meta["resourceVersion"])
+		}
+	}
+	if out, err := RenderDoorRules("my-platform", "web", "my-platform", rules, "1\"\n  x: y"); out != nil || err == nil {
+		t.Errorf("a version with a line in it: %v", err)
+	}
+	rules.Hostnames[0].Kind = "blog"
+	if out, err := RenderDoorRules("my-platform", "web", "my-platform", rules, ""); out != nil || err == nil {
+		t.Errorf("rules that the door would refuse: %v", err)
 	}
 }

@@ -639,13 +639,17 @@ func (c *worldCommand) throughTunnel(ctx context.Context, env *Env, name string,
 	dialID, err := clientIdentity(config.MTLSMaterial{
 		CACertPEM: id.CACertPEM, ClientCertPEM: id.ClientCertPEM, ClientKeyPEM: id.ClientKeyPEM,
 	}, name)
-	if err != nil {
+	switch {
+	case err != nil && tunnelKind(err) == kindCredentialExpired:
+		return fail(&sectionProblem{Kind: kindCredentialExpired, Message: err.Error()})
+	case err != nil:
 		return fail(&sectionProblem{Kind: kindRecordUnreadable, Message: "the operator identity is not usable: " + err.Error()})
 	}
 	cctx, cancel := context.WithTimeout(ctx, c.timeouts.connect)
 	conn, err := c.connect(cctx, "https://"+meta.Carrier.Endpoint, dialID)
 	cancel()
 	if err != nil {
+		err = tunnelRefusal(id.CACertPEM, name, err)
 		return fail(&sectionProblem{Kind: tunnelKind(err), Message: "the FatLine tunnel did not open: " + err.Error()})
 	}
 	defer func() { _ = conn.Close() }()

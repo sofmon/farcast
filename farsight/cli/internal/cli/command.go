@@ -81,7 +81,8 @@ func usagef(format string, args ...any) error {
 const (
 	// exitCannotKeep: this device cannot keep the instance until a person
 	// acts — a stale bundle, an unreadable pin, a spent budget, a leaf that
-	// does not bind its bundle or has expired.
+	// does not bind its bundle or has expired, a FatLine whose certificate has
+	// ended.
 	exitCannotKeep = 3
 	// exitIncomplete: the pass did not finish — a replica or the tunnel did
 	// not answer, or a re-seed could not be checked. The next one retries.

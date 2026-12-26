@@ -59,6 +59,9 @@ type fakeRegistryClient struct {
 
 	tok    planck.RegistryToken
 	tokErr error
+
+	secret    planck.CertificateAccountSecret // certificateAccountSecret's answer
+	secretErr error
 }
 
 type opResult struct {
@@ -127,6 +130,10 @@ func (f *fakeRegistryClient) projectNumber(context.Context) (int64, error) {
 		return 123456789012, nil
 	}
 	return f.number, nil
+}
+
+func (f *fakeRegistryClient) certificateAccountSecret(context.Context, bool) (planck.CertificateAccountSecret, error) {
+	return f.secret, f.secretErr
 }
 
 func (f *fakeRegistryClient) token(context.Context) (planck.RegistryToken, error) {
@@ -740,10 +747,13 @@ func newWireClient(t *testing.T, replies ...*http.Response) (*gkeRegistryClient,
 			reply := replies[i]
 			i++
 			return reply, nil
-		})},
+		}), CheckRedirect: noRedirect},
 		project: "my-proj",
 		arBase:  "https://artifactregistry.example/v1/",
 		crmBase: "https://resourcemanager.example/v1/",
+
+		caBase:        "https://publicca.example/v1/",
+		caStagingBase: "https://publicca-staging.example/v1/",
 	}, &seen
 }
 

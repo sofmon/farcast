@@ -1,0 +1,233 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: concourse-entrance
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-entrance
+    app.kubernetes.io/managed-by: farcast
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: concourse-entrance
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Visitors, from any address: this is the one part of an instance that the
+    # internet reaches. A rule without "from" admits everybody. The other
+    # spelling, 0.0.0.0/0, would leave out the cluster's own Pods.
+    - ports:
+        - protocol: TCP
+          port: 8443
+        - protocol: TCP
+          port: 8080
+    # TechnoCore alone: its lease for the entrance, and its question to the
+    # separate meter. Both ports accept one certificate each. This rule keeps
+    # everybody else from trying.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: farcast-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: technocore
+      ports:
+        - protocol: TCP
+          port: 10446
+        - protocol: TCP
+          port: 10447
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - ipBlock:
+            cidr: 169.254.20.10/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The app's door of every published application, and no other port there. The
+    # label is on Pods with a door alone and is the same on all of them. So this
+    # rule never changes, and two machines that publish cannot overwrite each
+    # other's. Which application a hostname leads to is the entrance's own table,
+    # and each application's policy decides whether it lets the entrance in.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: farcast
+          podSelector:
+            matchLabels:
+              farcast.sofmon.com/door: "true"
+      ports:
+        - protocol: TCP
+          port: 10443
+    # Nothing else: no internet, no application's own port, no cluster API, and
+    # not the address from which a Pod would get a Google credential.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: concourse-entrance
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-entrance
+    app.kubernetes.io/managed-by: farcast
+    # TechnoCore stops this tier at 90% of the cost limit, before any
+    # application (ADR 0026 decision 10).
+    farcast.sofmon.com/tier: public
+spec:
+  # Always written, 0 too. See the package comment.
+  replicas: 0
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # The new Pod first, and then the old one goes.
+      maxSurge: 1
+      maxUnavailable: 0
+  # The new Pod must have been ready for this long before the old one is told to
+  # stop, so that the load balancer has seen the new machine. A first guess.
+  minReadySeconds: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: concourse-entrance
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: concourse-entrance
+        app.kubernetes.io/managed-by: farcast
+        farcast.sofmon.com/tier: public
+    spec:
+      # It has nothing to ask of the cluster, so it gets no token.
+      automountServiceAccountToken: false
+      # The entrance goes on for 10 seconds, until the load balancer has noticed,
+      # and has ended every connection after 45. The meter outlasts it by 5.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The mounted Secrets are given to this group. Without it they would be
+        # root's alone.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: entrance
+          image: registry.example/project/farcast-i/system/concourse-entrance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          args:
+            - serve
+            - --listen=:8443
+            - --listen-plain=:8080
+            - --lease=/var/run/farcast/lease
+            - --routes=/etc/farcast/routes
+          ports:
+            - name: visitors
+              containerPort: 8443
+            - name: visitors-plain
+              containerPort: 8080
+            - name: lease
+              containerPort: 10446
+          # Ready once it has held a lease and every hostname is open, or 3
+          # minutes after the start, and then for good. At the first publish it is
+          # the 3 minutes. It prints nothing: the provider keeps the text of a
+          # failed check.
+          readinessProbe:
+            exec:
+              command:
+                - /concourse-entrance
+                - ready
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: lease
+              mountPath: /var/run/farcast/lease
+              readOnly: true
+            # The whole folder, never a subPath: a subPath is read once, when
+            # the Pod starts, so a changed record would never arrive.
+            - name: routes
+              mountPath: /etc/farcast/routes
+              readOnly: true
+        # The separate meter: the same image, started another way, with a key of
+        # its own that the entrance does not get. It reads what the whole Pod has
+        # sent, so an entrance that was taken over cannot hide it from TechnoCore
+        # (ADR 0026, choice 8).
+        - name: meter
+          image: registry.example/project/farcast-i/system/concourse-entrance@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          args:
+            - meter
+            - --lease=/var/run/farcast/lease
+          ports:
+            - name: meter
+              containerPort: 10447
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              memory: 48Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: meter-lease
+              mountPath: /var/run/farcast/lease
+              readOnly: true
+      volumes:
+        # 0440, for both Secrets: the group above may read them, and nobody may
+        # change them.
+        - name: lease
+          secret:
+            secretName: concourse-entrance-lease
+            defaultMode: 288
+        - name: meter-lease
+          secret:
+            secretName: concourse-meter-lease
+            defaultMode: 288
+        - name: routes
+          configMap:
+            name: farcast-routes
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: concourse-entrance
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-entrance
+    app.kubernetes.io/managed-by: farcast
+spec:
+  # Nothing is public, so there is no load balancer. The Service stays because
+  # farcast deletes none, and this one costs nothing.
+  type: ClusterIP
+  # The cheaper network has no IPv6.
+  ipFamilyPolicy: SingleStack
+  ipFamilies:
+    - IPv4
+  selector:
+    app.kubernetes.io/name: concourse-entrance
+  ports:
+    - name: visitors
+      port: 443
+      targetPort: visitors
+    - name: visitors-plain
+      port: 80
+      targetPort: visitors-plain

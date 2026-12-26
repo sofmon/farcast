@@ -911,6 +911,10 @@ func keeperPassError(instance string, pass keeperPassResult) error {
 	}
 }
 
+// msgKeeperTunnelEnded is a tunnel that this device refuses, because FatLine's
+// certificate has ended. No later pass repairs that.
+const msgKeeperTunnelEnded = "FatLine's certificate on %q has ended, or this device's clock is wrong: %w; on the operator's machine, 'farcast redeploy %s' makes a new one"
+
 // keeperCheck is one pass over the instance's replicas.
 func keeperCheck(ctx context.Context, env *Env, store *keeper.Store, cfg keeper.Config) (keeperPassResult, error) {
 	caPEM, leafCert, leafKey, bundle, err := store.Material()
@@ -928,6 +932,9 @@ func keeperCheck(ctx context.Context, env *Env, store *keeper.Store, cfg keeper.
 		return keeperPassResult{}, err
 	}
 	conn, err := tunnel.Connect(ctx, "https://"+cfg.Carrier, id)
+	if serverLeafEnded(err) {
+		return keeperPassResult{}, &exitCodeError{code: exitCannotKeep, err: fmt.Errorf(msgKeeperTunnelEnded, cfg.Instance, err, cfg.Instance)}
+	}
 	if err != nil {
 		return keeperPassResult{}, &exitCodeError{code: exitIncomplete, err: fmt.Errorf("cannot reach %q: %w", cfg.Instance, err)}
 	}

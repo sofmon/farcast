@@ -37,8 +37,8 @@ const (
 const runTimeout = 5 * time.Minute
 
 // Fake is one fake gcloud: a wrapper named gcloud, a sleep that only
-// records its argument, and a mktemp that makes its file in the run's
-// TMPDIR, in a directory first on the PATH blocks run with; and a state
+// records its argument, a python3 that looks names up in a list (SetNames), and a
+// mktemp that makes its file in the run's TMPDIR, in a directory first on the PATH blocks run with; and a state
 // file.
 type Fake struct {
 	t     testing.TB
@@ -107,7 +107,14 @@ func New(t testing.TB, st State) *Fake {
 		t.Skip("no mktemp here")
 	}
 	mktemp := "#!/bin/sh\nif [ \"$#\" -eq 0 ]; then\n  exec " + shellQuote(system) + " \"${TMPDIR:?}/tmp.XXXXXXXXXX\"\nfi\nexec " + shellQuote(system) + " \"$@\"\n"
-	for name, text := range map[string]string{"gcloud": gcloud, "sleep": sleep, "mktemp": mktemp} {
+	// python3 runs no program. It answers what the blocks' one program for names
+	// would, from the names that SetNames gave.
+	python := "#!/bin/sh\n[ \"$#\" -eq 4 ] && [ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 1\ncase \"$3\" in *socket.getaddrinfo*) ;; *) exit 1 ;; esac\n" +
+		"N=\"$4\" awk '$2 == ENVIRON[\"N\"] { if ($1 == \"" + Unseen + "\") bad = 1; else print $1 } END { exit bad ? 3 : 0 }' " + shellQuote(filepath.Join(dir, "names")) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "names"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"gcloud": gcloud, "sleep": sleep, "mktemp": mktemp, "python3": python} {
 		if err := os.WriteFile(filepath.Join(f.bin, name), []byte(text), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -127,6 +134,23 @@ func New(t testing.TB, st State) *Fake {
 	}
 	f.SetState(st)
 	return f
+}
+
+// Unseen, in the place of an address, is a name that cannot be looked up.
+const Unseen = "?"
+
+// SetNames replaces what DNS knows: the addresses of each name.
+func (f *Fake) SetNames(names map[string][]string) {
+	f.t.Helper()
+	var b strings.Builder
+	for n, addresses := range names {
+		for _, a := range addresses {
+			b.WriteString(a + " " + n + "\n")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "names"), []byte(b.String()), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // State is the fake's state now.

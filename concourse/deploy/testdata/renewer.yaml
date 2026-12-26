@@ -1,0 +1,192 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: concourse-renewer
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-renewer
+    app.kubernetes.io/managed-by: farcast
+---
+# What the renewer may do in farcast-system: read and change its own status
+# record. It can create, list and delete nothing, here or anywhere. Its right to
+# an application's certificate is a Role in that application's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: concourse-renewer
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-renewer
+    app.kubernetes.io/managed-by: farcast
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["farcast-certificates"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: concourse-renewer
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-renewer
+    app.kubernetes.io/managed-by: farcast
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: concourse-renewer
+subjects:
+  - kind: ServiceAccount
+    name: concourse-renewer
+    namespace: farcast-system
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: concourse-renewer
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-renewer
+    app.kubernetes.io/managed-by: farcast
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: concourse-renewer
+  # It listens nowhere. "Ingress" without a rule admits nobody.
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - ipBlock:
+            cidr: 169.254.20.10/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The certificate authority, through FatLine, which lets the renewer reach
+    # that one host and no other.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: farcast-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fatline
+      ports:
+        - protocol: TCP
+          port: 3128
+    # The cluster's API. A policy has no name for it, and its Service's address
+    # does not count here, only the control plane's own address, which is a
+    # private one. So this opens port 443 at private addresses and nowhere else:
+    # 443 at every address would be a way around FatLine. On Google's data plane
+    # such a rule never covers another Pod. The first walk checks this rule.
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: concourse-renewer
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-renewer
+    app.kubernetes.io/managed-by: farcast
+    # Never stopped for cost: certificates must renew while the entrance is
+    # stopped (ADR 0026 decision 10).
+    farcast.sofmon.com/tier: system
+spec:
+  # Always written, 0 too. See the package comment.
+  replicas: 1
+  # The old Pod ends before the new one starts. Two at once would order the same
+  # certificates twice, and the authority counts orders.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: concourse-renewer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: concourse-renewer
+        app.kubernetes.io/managed-by: farcast
+        farcast.sofmon.com/tier: system
+      annotations:
+        farcast.sofmon.com/replaced: "3"
+    spec:
+      serviceAccountName: concourse-renewer
+      # It writes certificates into Secrets, so it needs the cluster's token.
+      automountServiceAccountToken: true
+      # An order that has begun gets a minute to end, and its certificate 20
+      # seconds more to be written.
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The mounted Secrets are given to this group. Without it they would be
+        # root's alone.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # No probe. It listens nowhere, and farcast sees in the status record when
+        # it last looked.
+        - name: renewer
+          image: registry.example/project/farcast-i/system/concourse-renewer@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          args:
+            - serve
+            - --routes=/etc/farcast/routes
+            - --account=/var/run/farcast/account
+            - --proxy=/var/run/farcast/egress
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            # Whole folders, never a subPath: it reads all three again at every
+            # look, and a subPath would never change.
+            - name: routes
+              mountPath: /etc/farcast/routes
+              readOnly: true
+            - name: account
+              mountPath: /var/run/farcast/account
+              readOnly: true
+            - name: egress
+              mountPath: /var/run/farcast/egress
+              readOnly: true
+      volumes:
+        - name: routes
+          configMap:
+            name: farcast-routes
+        # 0440, for both Secrets: the group above may read them, and nobody may
+        # change them.
+        - name: account
+          secret:
+            secretName: concourse-renewer-account
+            defaultMode: 288
+        - name: egress
+          secret:
+            secretName: concourse-renewer-egress
+            defaultMode: 288

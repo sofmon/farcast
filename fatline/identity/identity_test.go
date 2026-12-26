@@ -13,11 +13,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMintEmptyInstance(t *testing.T) {
@@ -773,3 +776,81 @@ func TestCertKeyFingerprint(t *testing.T) {
 		t.Errorf("KeyFingerprint names any SPKI, Ed25519 included: %s, %v", fp, err)
 	}
 }
+
+// Renew makes both leaves new from the authority that is there, with the same
+// names and new keys, and hands out no key of that authority.
+func TestRenew(t *testing.T) {
+	old, err := Mint("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := Renew(old.CACertPEM, old.CAKeyPEM, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fresh.CACertPEM, old.CACertPEM) || fresh.CAKeyPEM != nil {
+		t.Error("the material has another authority, or its key")
+	}
+	if fresh.ServerName != old.ServerName || fresh.OperatorURI != old.OperatorURI || fresh.Instance != "prod" {
+		t.Errorf("the names are %q and %q", fresh.ServerName, fresh.OperatorURI)
+	}
+	if bytes.Equal(fresh.ClientKeyPEM, old.ClientKeyPEM) || bytes.Equal(fresh.ServerKeyPEM, old.ServerKeyPEM) {
+		t.Error("a key is the old one")
+	}
+	for name, pair := range map[string][2][]byte{"the operator's": {old.ClientCertPEM, fresh.ClientCertPEM}, "FatLine's": {old.ServerCertPEM, fresh.ServerCertPEM}} {
+		was, now := parseLeaf(t, pair[0]), parseLeaf(t, pair[1])
+		if was.Subject.CommonName != now.Subject.CommonName || !slices.Equal(was.DNSNames, now.DNSNames) || !slices.Equal(was.ExtKeyUsage, now.ExtKeyUsage) ||
+			fmt.Sprint(was.URIs) != fmt.Sprint(now.URIs) {
+			t.Errorf("%s certificate has another name or purpose", name)
+		}
+		if end, err := EndOf(pair[1]); err != nil || !end.Equal(now.NotAfter) || end.Before(was.NotAfter) {
+			t.Errorf("%s certificate ends on %v: %v", name, end, err)
+		}
+	}
+	if _, _, _, err := fresh.DialTLS(); err != nil {
+		t.Errorf("the tunnel cannot be opened with it: %v", err)
+	}
+
+	other, err := Mint("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"no instance":             second(Renew(old.CACertPEM, old.CAKeyPEM, "")),
+		"another authority's key": second(Renew(old.CACertPEM, other.CAKeyPEM, "prod")),
+		"no key":                  second(Renew(old.CACertPEM, nil, "prod")),
+		"no certificate":          second(Renew(nil, old.CAKeyPEM, "prod")),
+	} {
+		if err == nil {
+			t.Errorf("%s: it renewed", name)
+		}
+	}
+	// One that ends in 60 days makes nothing, whoever asks.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soon := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().AddDate(-1, 0, 0), NotAfter: time.Now().AddDate(0, 0, 60), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err1 := x509.CreateCertificate(rand.Reader, soon, soon, &key.PublicKey, key)
+	raw, err2 := x509.MarshalPKCS8PrivateKey(key)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Renew(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}), "prod"); err == nil ||
+		!strings.Contains(err.Error(), "before a certificate made now would") {
+		t.Errorf("an authority that ends in 60 days made certificates for 90: %v", err)
+	}
+
+	ends := parseLeaf(t, old.CACertPEM).NotAfter
+	if err := CheckRenewal(old.CACertPEM, ends.Add(-90*24*time.Hour)); err != nil {
+		t.Errorf("an authority that ends with the new certificate is refused: %v", err)
+	}
+	if err := CheckRenewal(old.CACertPEM, ends.Add(-90*24*time.Hour+time.Second)); err == nil {
+		t.Error("an authority that ends before the new certificate is accepted")
+	}
+	if _, err := EndOf([]byte("no")); err == nil {
+		t.Error("the end of nothing is a day")
+	}
+}
+
+func second(_ *Material, err error) error { return err }

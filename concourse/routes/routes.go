@@ -6,8 +6,8 @@
 // `farcast kernel deploy` makes it, empty, and `farcast publish` will be the only
 // command that writes a route into it. `farcast run`, `farcast storage deploy`
 // and TechnoCore read it, and the parts of Concourse will. They all go through
-// this package, so no two of them can read one record differently, and it
-// imports nothing else of FarCast, so each of them can.
+// this package, so no two of them can read one record differently. It imports
+// nothing of FarCast from outside Concourse, so each of them can.
 //
 // Version 1 opens https on port 443, one application for each hostname, at the
 // path /, and the kind pages. The record has a place for more from the start.
@@ -17,15 +17,17 @@
 package routes
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sofmon/farcast/concourse/authority"
+	"github.com/sofmon/farcast/concourse/internal/strictjson"
 )
 
 // The record's place in the cluster, and the values its fields may hold.
@@ -70,7 +72,9 @@ const (
 // able to hurt the programs that read it, by its size or by a number that
 // overflows when they calculate with it.
 const (
-	// MaxRoutes and MaxBytes bound one record.
+	// MaxRoutes and MaxBytes bound one record. MaxRoutes counts the open
+	// hostnames and the ones that were open before, together, so that closing
+	// one never needs more room than there is.
 	MaxRoutes = 64
 	MaxBytes  = 256 << 10
 
@@ -120,7 +124,35 @@ type Document struct {
 	// record names the same account, and is compared with this.
 	ACMEAccount string `json:"acme_account"`
 
+	// Address is the public address (IPv4) that is reserved for the visitors'
+	// entrance, and AddressName is its name at the cloud provider. Every
+	// published hostname's `A` record leads to it. It costs money until a human
+	// gives it back, so any machine must be able to find it.
+	Address     string `json:"address"`
+	AddressName string `json:"address_name"`
+
+	// EntranceKey is the public key with which the entrance will tell a door how
+	// often one internet address has sent a form (decision 15). [EncodeDoorKey]
+	// writes it. Every door gets it with its rules, from whichever machine
+	// publishes.
+	EntranceKey string `json:"entrance_key"`
+
+	// Rekey goes up at every `publish rekey`. The certificate renewer replaces
+	// and revokes a certificate that was made under a lower number.
+	Rekey int64 `json:"rekey"`
+
+	// Replaced goes up at every `farcast redeploy`. The Pods of all public parts
+	// carry it, so they are replaced even when nothing else in them changed. It
+	// is here and not in the Pods alone, because `run` has to render the same
+	// Pod as `publish`.
+	Replaced int64 `json:"replaced"`
+
 	Routes []Route `json:"routes"`
+
+	// Former are the hostnames that were open once and are not now. Their `A`
+	// records may still lead to Address. Whoever got it next would receive their
+	// visitors, so it is not given back while one does.
+	Former []string `json:"former"`
 }
 
 // EverPublished reports whether anything was ever public on this instance. The
@@ -132,7 +164,8 @@ func (d *Document) EverPublished() bool { return d.Revision > 0 }
 // so that no value in it can be taken for something the operator chose.
 func (d *Document) empty() bool {
 	return d.Revision == 0 && d.Since == "" && d.Budget == Budget{} && d.Speed == Speed{} &&
-		d.DoorImage == "" && d.ACMEAccount == "" && len(d.Routes) == 0
+		d.DoorImage == "" && d.ACMEAccount == "" && d.Address == "" && d.AddressName == "" && d.EntranceKey == "" &&
+		d.Rekey == 0 && d.Replaced == 0 && len(d.Routes) == 0 && len(d.Former) == 0
 }
 
 // Budget is what the traffic of everything public may cost, together
@@ -311,6 +344,28 @@ func (d *Document) Validate() error {
 			doors[p.DoorKey] = app
 		}
 	}
+	return d.validFormer(hostnames)
+}
+
+// validFormer checks the hostnames that were open before. open are the ones that
+// are open now.
+func (d *Document) validFormer(open map[string]bool) error {
+	if n := len(d.Routes) + len(d.Former); n > MaxRoutes {
+		return invalid("%d hostnames are open or were open before, and at most %d are allowed", n, MaxRoutes)
+	}
+	seen := map[string]bool{}
+	for _, h := range d.Former {
+		if err := CheckHostname(h); err != nil {
+			return invalid("%w", err)
+		}
+		switch {
+		case open[h]:
+			return invalid("the hostname %s is open, and also in the list of those that are not any more", show(h))
+		case seen[h]:
+			return invalid("the hostname %s is twice in the list of those that are not open any more", show(h))
+		}
+		seen[h] = true
+	}
 	return nil
 }
 
@@ -379,14 +434,30 @@ func (d *Document) validShared() error {
 		return invalid("the speed of %d megabits a second is not between 0 and %d", d.Speed.TotalMbps, MaxTotalMbps)
 	}
 	if d.DoorImage != "" {
-		if err := validImage(d.DoorImage); err != nil {
-			return invalid("%w", err)
+		if err := CheckImage(d.DoorImage); err != nil {
+			return invalid("the image of the app's door: %w", err)
 		}
 	}
 	if d.ACMEAccount != "" {
 		if err := validAccount(d.ACMEAccount); err != nil {
 			return invalid("%w", err)
 		}
+	}
+	if (d.Address == "") != (d.AddressName == "") {
+		return invalid("it has only one of the public address and the address's name at the cloud provider")
+	}
+	if d.Address != "" {
+		if err := CheckAddress(d.Address, d.AddressName); err != nil {
+			return invalid("%w", err)
+		}
+	}
+	if d.EntranceKey != "" {
+		if _, err := ParseDoorKey(d.EntranceKey); err != nil {
+			return invalid("the public key of the visitors' entrance is not one that farcast wrote")
+		}
+	}
+	if d.Rekey < 0 || d.Replaced < 0 {
+		return invalid("a number that only goes up is below zero")
 	}
 	if len(d.Routes) == 0 {
 		return nil
@@ -400,6 +471,10 @@ func (d *Document) validShared() error {
 		return invalid("it has a route and does not name the image of the app's door")
 	case d.ACMEAccount == "":
 		return invalid("it has a route and does not name the account at the certificate authority")
+	case d.Address == "":
+		return invalid("it has a route and does not name the public address that visitors come to")
+	case d.EntranceKey == "":
+		return invalid("it has a route and does not hold the public key of the visitors' entrance")
 	}
 	return nil
 }
@@ -407,7 +482,7 @@ func (d *Document) validShared() error {
 // valid checks a route's own values. Its paths are checked by [Path.valid].
 // What is only for later was refused before.
 func (r Route) valid() error {
-	if err := checkHostname(r.Hostname); err != nil {
+	if err := CheckHostname(r.Hostname); err != nil {
 		return invalid("%w", err)
 	}
 	switch {
@@ -453,8 +528,7 @@ func (p Path) valid() error {
 // Marshal writes the record. It refuses one that [Parse] would refuse, so
 // nothing can store a record that closes every site.
 //
-// Routes are in the order of their hostnames, so a record that did not change
-// has the same bytes.
+// Hostnames are in order, so a record that did not change has the same bytes.
 func (d *Document) Marshal() ([]byte, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
@@ -466,18 +540,10 @@ func (d *Document) Marshal() ([]byte, error) {
 		out.Routes[i].Paths = slices.Clone(out.Routes[i].Paths)
 	}
 	sortRoutes(out.Routes)
+	out.Former = append([]string{}, d.Former...)
+	slices.Sort(out.Former)
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
-		return nil, fmt.Errorf("the route record cannot be written: %w", err)
-	}
-	if buf.Len() > MaxBytes {
-		return nil, tooLong(buf.Len())
-	}
-	return buf.Bytes(), nil
+	return strictjson.Encode(out, form)
 }
 
 func sortRoutes(rs []Route) {
@@ -518,15 +584,15 @@ func (d *Document) In(namespace string) []Published {
 	return out
 }
 
-// validImage accepts repository@sha256:<64 hex> alone. Under a tag, whoever can
+// CheckImage accepts repository@sha256:<64 hex> alone. Under a tag, whoever can
 // push to the registry would choose what stands in front of an application.
-func validImage(s string) error {
+func CheckImage(s string) error {
 	repository, digest, ok := strings.Cut(s, "@sha256:")
 	if !ok || len(digest) != 64 || !only(digest, "0123456789abcdef") {
-		return fmt.Errorf("the image of the app's door, %s, does not end in @sha256: and the 64 characters of a digest", show(s))
+		return fmt.Errorf("%s does not end in @sha256: and the 64 characters of a digest", show(s))
 	}
 	if !validRepository(repository) {
-		return fmt.Errorf("the image of the app's door, %s, does not name a repository, or has a tag beside its digest", show(s))
+		return fmt.Errorf("%s does not name a repository, or has a tag beside its digest", show(s))
 	}
 	return nil
 }
@@ -553,12 +619,29 @@ func validRepository(s string) bool {
 // It is kept as the authority gave it, because it is compared byte for byte
 // with the one in a CAA record. The characters refused here cannot stand in
 // that record.
+//
+// It must be at an authority that this version knows. The renewer sends its
+// requests where the account is.
 func validAccount(s string) error {
 	u, err := url.Parse(s)
 	switch {
 	case err != nil, u.Scheme != "https", u.Hostname() == "", u.User != nil, strings.Contains(s, "#"),
 		strings.Trim(u.Path, "/") == "", !printable(s), strings.ContainsAny(s, `";\`):
 		return fmt.Errorf("the account at the certificate authority, %s, is not the https address of an account", show(s))
+	}
+	_, err = authority.ByAccount(s)
+	return err
+}
+
+// CheckAddress checks the public address and its name. Both go into the text
+// that the operator pastes into Cloud Shell, and the name has the form that
+// Google gives such names.
+func CheckAddress(address, name string) error {
+	if ip, err := netip.ParseAddr(address); err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return fmt.Errorf("%s is not a public IPv4 address", show(address))
+	}
+	if !validLabel(name) || name[0] < 'a' {
+		return fmt.Errorf("%s is not the name of an address at the cloud provider", show(name))
 	}
 	return nil
 }
@@ -584,23 +667,4 @@ func printable(s string) bool {
 		}
 	}
 	return true
-}
-
-func invalid(format string, args ...any) error {
-	return fmt.Errorf("the route record is not valid: "+format, args...)
-}
-
-func tooLong(n int) error {
-	return invalid("it is %d bytes long, and at most %d are allowed", n, MaxBytes)
-}
-
-// show quotes a value for a message. The record may have been written by
-// something hostile, and the message goes to a terminal: Quote escapes what
-// could change what is shown there, and a very long value is cut.
-func show(s string) string {
-	const most = 80
-	if len(s) > most {
-		s = s[:most] + "..."
-	}
-	return strconv.Quote(s)
 }

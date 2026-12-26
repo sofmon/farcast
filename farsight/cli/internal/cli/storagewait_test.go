@@ -263,7 +263,8 @@ func TestStorageWaitOneSilent(t *testing.T) {
 }
 
 // What no waiting changes is an error at the first try, with the kind the
-// caller's document gets, and names no command to run.
+// caller's document gets. It names no command, but for an identity that a
+// redeploy repairs.
 func TestStorageWaitReturnsAtOnce(t *testing.T) {
 	refused := &net.OpError{Op: "remote error", Err: errors.New("tls: unknown certificate authority")}
 	answers := func(_ context.Context, _, _ int) (keyholder.State, error) { return sealedState(), nil }
@@ -327,8 +328,8 @@ func TestStorageWaitReturnsAtOnce(t *testing.T) {
 			if got != (storageAnswer{}) {
 				t.Errorf("answer %+v beside an error", got)
 			}
-			if strings.Contains(err.Error(), "'farcast") {
-				t.Errorf("the error names a command: %v", err)
+			if strings.Contains(err.Error(), "'farcast") != (row.name == "no usable identity") {
+				t.Errorf("the command in the error: %v", err)
 			}
 			if row.fake.tries != row.tries || row.fake.closed > row.fake.tries || len(r.clock.sleeps) != 0 {
 				t.Errorf("%d tries, slept %v; want %d and no sleep", row.fake.tries, r.clock.sleeps, row.tries)

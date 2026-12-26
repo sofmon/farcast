@@ -357,7 +357,7 @@ func Abandon(inst Instance, dev Device) (Block, error) {
 		s.unbind(readerAccount, membersFilter)
 		s.unbind(writerAccount, membersFilter)
 	}
-	s.removeGrants()
+	s.removeGrants(inst)
 	if inst.Pool != "" {
 		s.poolPresent()
 		for _, r := range roles {
@@ -427,7 +427,7 @@ func Release(inst Instance, providers []string) (Block, error) {
 			s.unbind(a, poolFilter)
 		}
 	}
-	s.removeGrants()
+	s.removeGrants(inst)
 	if inst.Pool != "" {
 		s.poolPresent()
 		for _, p := range providers {
@@ -446,11 +446,14 @@ func Release(inst Instance, providers []string) (Block, error) {
 }
 
 // removeGrants reads the project's policy, then removes every grant of the
-// role table it holds.
-func (s *script) removeGrants() {
+// role table it holds, and certificateGrant where inst says so.
+func (s *script) removeGrants(inst Instance) {
 	s.readProjectPolicy()
 	for _, g := range roleTable {
 		s.removeGrant(g)
+	}
+	if inst.CertificateGrant {
+		s.removeGrant(certificateGrant)
 	}
 }
 

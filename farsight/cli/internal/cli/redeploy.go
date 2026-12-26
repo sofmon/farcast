@@ -14,6 +14,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/fatline/deploy"
+	"github.com/sofmon/farcast/fatline/identity"
 )
 
 // redeployCommand re-renders and re-applies FatLine's workload for an instance
@@ -27,10 +28,15 @@ import (
 // guarding their data, so the operator reaches for the reinstall late, which is
 // precisely the wrong incentive on a security boundary.
 //
-// What it deliberately does *not* touch is the carrier and the mTLS identity.
+// What it deliberately does *not* touch is the carrier and the per-instance CA.
 // Those are `connect`'s: the load balancer is the standing cost (ADR 0005) and
-// the per-instance CA is the sovereign trust root, and neither should move
-// because someone rolled a new image.
+// the CA is the sovereign trust root, and neither should move because someone
+// rolled a new image.
+//
+// The two certificates of the tunnel it makes new every time, from that CA:
+// FatLine's and the operator's. They last 90 days, and nothing else renews them.
+// Every time, and not only near an end, so that a plan does not depend on the
+// date (docs/design/instance-certificates-design.md).
 type redeployCommand struct {
 	// The same image-resolution and cluster-apply machinery connect uses. Shared
 	// rather than copied so the two commands cannot drift on where the
@@ -102,9 +108,17 @@ to be created, refuses the redeploy, with nothing pushed or deployed.
 Otherwise Shrike's image is still resolved as above, so --embedded beside
 it replaces Shrike's alone, and needs the registry.
 
-It never provisions a carrier and never mints an mTLS identity — those stay
-'farcast connect's job — so nothing new becomes billable and the public
-endpoint does not change. The instance must already be connected.
+Every redeploy makes the tunnel's two certificates new, FatLine's and this
+machine's own. They last 90 days, and nothing else renews them. FatLine
+restarts for it, so connections that are open through it end once. The new
+ones are saved on this machine only after FatLine runs with them. Until then
+the old ones work, and if the command stops halfway, running it again repairs
+the rest. A redeploy does not use the tunnel, so it also works after the
+certificates have ended.
+
+It never provisions a carrier and never makes a new certificate authority —
+those stay 'farcast connect's job — so nothing new becomes billable and the
+public endpoint does not change. The instance must already be connected.
 
 It re-applies even when the image digest is unchanged, because a fix can live
 in the workload template rather than in the image; it says so plainly when that
@@ -166,8 +180,8 @@ const msgRedeployYes = "%s; pass --yes to confirm" + consentSuffix
 
 // preparedRedeploy is every decision a redeploy executes, made once by its
 // plan (ADR 0023 M2.6, A23-36): interactive runs, --yes and --confirm all
-// execute from it. A redeploy only loads the instance's mTLS material, so
-// its identity decision never mints.
+// execute from it. A redeploy never mints a CA: its identity decision only
+// loads, and the two leaves are made new from what it loads (renewLeaves).
 type preparedRedeploy struct {
 	identity identityDecision
 	// carrier is the carrier the instance is bound to, which the workload is
@@ -244,9 +258,32 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 			return err
 		}
 	}
+	// The instance's mTLS material is loaded, never minted: deciding as a
+	// connected instance keeps this on the load-or-explain path, so a lost
+	// trust root is reported as unrecoverable, before anything is read,
+	// instead of being replaced by a CA the running FatLine has
+	// never heard of. Deciding reads the CA certificate alone (A23-25), and
+	// looks for the other five files without opening them, so material
+	// missing one, ca.key or a leaf's key, is refused here too (A26-2).
+	id, err := decideIdentity(env, name, true)
+	if err != nil {
+		return err
+	}
+	// A CA that ends before a new certificate would cannot make one, and nor can
+	// a machine without the CA's key. Both are said here, before anything is
+	// read, opened or asked, from the CA's certificate and a stat of the key.
+	if err := identity.CheckRenewal(id.caCertPEM, c.now()); err != nil {
+		return fmt.Errorf(msgRenewalRefused, name, err, name)
+	}
+	if held, err := env.ConfigDir.InstanceCAKeyExists(name); err != nil {
+		return fmt.Errorf("check for this machine's CA key for %q: %w", name, err)
+	} else if !held {
+		return fmt.Errorf(msgRenewalNoKey, name)
+	}
+
 	// --yes is the writer's consent, given on the command line: it opens the
-	// writer, and reads once as it, before anything is decided, ensured,
-	// pushed or asked (ADR 0023 M2.5, A20-10 and A20-11): an instance this
+	// writer, and reads once as it, before the registry is read, or anything
+	// ensured, pushed or asked (ADR 0023 M2.5, A20-10 and A20-11): an instance this
 	// machine cannot write as is refused with nothing changed, and an
 	// endpoint that refuses the writer refuses it before anything is
 	// applied. --plan never opens it, --confirm right after the comparison
@@ -257,18 +294,6 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
 			return err
 		}
-	}
-
-	// The instance's mTLS material is loaded, never minted: deciding as a
-	// connected instance keeps this on the load-or-explain path, so a lost
-	// trust root is reported as unrecoverable, before the registry is read,
-	// instead of being replaced by a CA the running FatLine has
-	// never heard of. Deciding reads the CA certificate alone (A23-25), and
-	// looks for the other five files without opening them, so material
-	// missing one, ca.key or a leaf's key, is refused here too (A26-2).
-	id, err := decideIdentity(env, name, true)
-	if err != nil {
-		return err
 	}
 
 	// In a terminal or not, a writer this machine could not open is refused
@@ -369,7 +394,13 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		}
 	}
 
-	mtls, err := realizeIdentity(env, name, p.identity, mode)
+	// The new certificates are made now, in memory, so a CA key that cannot make
+	// them is found before anything is pushed.
+	mtls, err := renewLeaves(env, name, p.identity, mode)
+	if err != nil {
+		return err
+	}
+	until, err := identity.EndOf(mtls.ClientCertPEM)
 	if err != nil {
 		return err
 	}
@@ -421,24 +452,61 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		fprintf(env.Err, "Local state still names the previous image; re-run 'farcast redeploy %s' to converge it.\n", name)
 	}
 
+	// Only now, when FatLine runs with its new certificate, do the new ones take
+	// the place of the old. A failure is an error and no warning: this machine
+	// goes on with a certificate that the command was to replace.
+	if err := env.ConfigDir.SaveRenewedLeaves(name, mtls); err != nil {
+		return fmt.Errorf(msgRenewalUnsaved, name, err, name)
+	}
+
 	return env.Printer.Print(redeployResult{
-		Name:          name,
-		Carrier:       meta.Carrier.Type,
-		Endpoint:      meta.Carrier.Endpoint,
-		Registry:      registryPrefix(meta),
-		PreviousImage: previous,
-		Image:         img,
-		ImageChanged:  previous != "" && previous != img,
-		Status:        "redeployed",
+		Name:              name,
+		Carrier:           meta.Carrier.Type,
+		Endpoint:          meta.Carrier.Endpoint,
+		Registry:          registryPrefix(meta),
+		PreviousImage:     previous,
+		Image:             img,
+		ImageChanged:      previous != "" && previous != img,
+		CertificatesUntil: until.UTC().Format(time.DateOnly),
+		Status:            "redeployed",
 	})
+}
+
+const (
+	// msgRenewalRefused is redeploy's refusal when the instance's CA ends too
+	// soon to make a certificate.
+	msgRenewalRefused = "instance %q: %w — 'farcast release %s', then 'farcast install'"
+	// msgRenewalNoKey is redeploy's refusal on a machine whose ca.key is empty,
+	// which is how farcast stores material without that key.
+	msgRenewalNoKey = "this machine holds no CA key for %q, so it cannot make the tunnel's certificates new; redeploy from the machine that installed the instance"
+	// msgRenewalUnsaved is a redeploy that is done in the cluster and could not
+	// save its certificates here.
+	msgRenewalUnsaved = "FatLine runs on %q with its new certificate, but the new ones could not be saved on this machine: %w; the old one still works until its own end; run 'farcast redeploy %s' again"
+	// msgRenewal is what redeploy says of the certificates before its question.
+	msgRenewal = "It also makes the tunnel's two certificates new, which restarts FatLine: connections that are open through it end once."
+)
+
+// renewLeaves is the material a redeploy applies: the instance's CA as this
+// machine holds it, and FatLine's and the operator's certificates made new from
+// it. It saves nothing. The CA's key is used here and goes no further.
+func renewLeaves(env *Env, name string, dec identityDecision, m consentMode) (config.MTLSMaterial, error) {
+	held, err := realizeIdentity(env, name, dec, m)
+	if err != nil {
+		return config.MTLSMaterial{}, err
+	}
+	fresh, err := identity.Renew(held.CACertPEM, held.CAKeyPEM, name)
+	if err != nil {
+		return config.MTLSMaterial{}, fmt.Errorf("renew the tunnel's certificates of %q: %w", name, err)
+	}
+	return toConfigMTLS(fresh), nil
 }
 
 // plan is redeploy's plan (design §9.4, A23-36): FatLine's and Shrike's
 // images, the registry's cloud facts (the ensure, then the pushes), each
 // document of FatLine's workload rendered for the instance's carrier over
-// placeholder leaves and the instance's real CA certificate, and its
-// notices. It binds no mint and no restart: a redeploy only loads the
-// instance's material. It reads the record, the CA certificate (never
+// placeholder leaves and the instance's real CA certificate, the two
+// certificates it makes new with the restart that this brings, and its
+// notices. It reads the record, the CA certificate (never
 // ca.key, never a server key) and, through reg, the registry; it writes
 // nothing, and reads no cluster and no terminal. redeploy has no block.
 //
@@ -458,7 +526,9 @@ func (c *redeployCommand) plan(ctx context.Context, env *Env, meta *config.Insta
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
-	facts := append(p.imageFacts(meta), p.cloudFacts(meta)...)
+	facts := append(p.imageFacts(meta), leafMints(meta.Name)...)
+	facts = append(facts, plan.RestartFact{Type: plan.TypeRestart, Component: components.FatLine.Name, Because: plan.RestartBecause})
+	facts = append(facts, p.cloudFacts(meta)...)
 	facts = append(facts, writes...)
 	b.Facts = append(facts, p.noticeFacts()...)
 	return p, withIdentityRoute(b, meta), nil
@@ -507,7 +577,7 @@ func (c *redeployCommand) confirm(env *Env, name string, p preparedRedeploy) (bo
 	if !isInteractive(env) {
 		return false, usagef(msgRedeployYes, change)
 	}
-	fprintf(env.Err, "%s.\n", change)
+	fprintf(env.Err, "%s.\n%s\n", change, msgRenewal)
 	return newPrompter(env.In, env.Err).yesNo("Re-apply FatLine's workload now?")
 }
 
@@ -562,7 +632,9 @@ type redeployResult struct {
 	PreviousImage string `json:"previous_image,omitempty"`
 	Image         string `json:"image"`
 	ImageChanged  bool   `json:"image_changed"`
-	Status        string `json:"status"`
+	// CertificatesUntil is the day on which the tunnel's two new certificates end.
+	CertificatesUntil string `json:"certificates_until"`
+	Status            string `json:"status"`
 }
 
 func (r redeployResult) Human(w io.Writer) error {
@@ -582,6 +654,7 @@ func (r redeployResult) Human(w io.Writer) error {
 	default:
 		fprintf(w, "  image:       %s (unchanged; the workload template was re-applied)\n", r.Image)
 	}
+	fprintf(w, "  tunnel:      both certificates are new, until %s\n", r.CertificatesUntil)
 	fprintln(w, "  rollout:     complete")
 	return nil
 }

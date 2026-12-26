@@ -47,6 +47,7 @@ spec:
        alone: the policy that admits visitors selects Pods by it, and the
        Deployment's own selector can never change once it exists. */}}
         {{.OriginLabel}}: "{{.Origin}}"
+{{- if .Door}}{{template "door mark" .Door}}{{end}}
     spec:
       # An application is handed no Kubernetes identity. It talks to FarCast's
       # services over the network with the credentials in its ConfigMap; it has

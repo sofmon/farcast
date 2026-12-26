@@ -59,8 +59,9 @@ func (h *Holder) Boot() Boot { return h.boot }
 
 // Charge is what sending n bytes costs the lease: the bytes and 4% more,
 // rounded up, for the packet headers and resends that the entrance cannot see
-// (decision 10). The separate meter sees them and catches what this misses,
-// for example many very small packets.
+// (decision 10). It is right for packets of the usual size. The entrance adds
+// what smaller ones cost (see package entrance), because the separate meter may
+// not see them (see package meter).
 //
 // It never wraps round: what costs more than a uint64 holds costs the highest
 // one. A number that came from the other side may be that large.

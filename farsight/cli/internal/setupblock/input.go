@@ -37,6 +37,10 @@ type Instance struct {
 	// the writer's storage condition names it. FarCast passes
 	// datasphere.BucketNamePrefix.
 	BucketPrefix string
+	// CertificateGrant says that ReserveAddress's block was shown for this
+	// instance, so the writer may hold certificateGrant. Release and Abandon
+	// take it back then.
+	CertificateGrant bool
 }
 
 // Anchor is one of a device's roles: its provider's ID, its role ID, and its

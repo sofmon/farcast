@@ -3,7 +3,7 @@
 // the loop (ADR 0007).
 //
 // A released farcast pushes the components it carries. The build anchor is the
-// released, reproducible layers: farcast-release compiles the four components
+// released, reproducible layers: farcast-release compiles the seven components
 // with exactly go.mod's toolchain Go, packs each into a deterministic layer,
 // assembles it on the digest-pinned distroless base, and compiles the layers and
 // their manifest digests into farcast (ADR 0023 decision 4, amending ADR 0010

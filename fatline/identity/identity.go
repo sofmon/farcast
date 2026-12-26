@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	fcrypto "github.com/sofmon/farcast/fatline/internal/crypto"
 )
@@ -337,6 +338,63 @@ func Mint(instance string) (*Material, error) {
 		ServerCertPEM: server.CertPEM,
 		ServerKeyPEM:  server.KeyPEM,
 	}, nil
+}
+
+// CheckRenewal says whether [Renew] could make certificates at that moment: not
+// when the instance's authority itself ends before they would. It reads the
+// authority's certificate and never its key.
+func CheckRenewal(caCertPEM []byte, at time.Time) error {
+	return fcrypto.OutlivesALeaf(caCertPEM, at)
+}
+
+// Renew issues the operator's client leaf and FatLine's server leaf anew, from
+// the authority that the instance has. Each gets a new key and the same name, so
+// whoever holds an old one goes on with it until it ends, and the two sides need
+// not change at one moment.
+//
+// The Material has no CA key: a caller that saves it cannot touch that.
+func Renew(caCertPEM, caKeyPEM []byte, instance string) (*Material, error) {
+	if instance == "" {
+		return nil, errors.New("identity: empty instance name")
+	}
+	if err := CheckRenewal(caCertPEM, time.Now()); err != nil {
+		return nil, err
+	}
+	ca, err := fcrypto.LoadCA(caCertPEM, caKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	client, err := ca.IssueClient(OperatorURI(instance))
+	if err != nil {
+		return nil, fmt.Errorf("identity: issue operator client cert: %w", err)
+	}
+	server, err := ca.IssueServer(ServerName(instance))
+	if err != nil {
+		return nil, fmt.Errorf("identity: issue server cert: %w", err)
+	}
+	return &Material{
+		Instance:      instance,
+		ServerName:    ServerName(instance),
+		OperatorURI:   OperatorURI(instance),
+		CACertPEM:     caCertPEM,
+		ClientCertPEM: client.CertPEM,
+		ClientKeyPEM:  client.KeyPEM,
+		ServerCertPEM: server.CertPEM,
+		ServerKeyPEM:  server.KeyPEM,
+	}, nil
+}
+
+// EndOf is when the first certificate in a PEM block ends.
+func EndOf(certPEM []byte) (time.Time, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return time.Time{}, errors.New("identity: no certificate in the PEM given")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("identity: parse certificate: %w", err)
+	}
+	return cert.NotAfter, nil
 }
 
 // DialTLS returns exactly what tunnel.ClientIdentity needs to dial the instance:

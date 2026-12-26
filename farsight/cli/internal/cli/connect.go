@@ -724,12 +724,12 @@ func (c *connectCommand) status(ctx context.Context, env *Env, name string, meta
 	answered := env.Events.step(phaseWarmUp, "")
 	conn, err := c.dialCarrier(ctx, env, meta.Carrier.Endpoint, id, warmup)
 	if err != nil {
-		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("connect to %q: %w", name, err))
+		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("connect to %q: %w", name, tunnelRefusal(mtls.CACertPEM, name, err)))
 	}
 	defer func() { _ = conn.Close() }()
 	st, err := conn.Status(ctx)
 	if answered(err) != nil {
-		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("query status of %q: %w", name, err))
+		return connectResult{}, tunnelFailed(ctx, fmt.Errorf("query status of %q: %w", name, tunnelRefusal(mtls.CACertPEM, name, err)))
 	}
 
 	return connectResult{
@@ -875,8 +875,13 @@ func ensureIdentity(env *Env, name string, connected bool) (config.MTLSMaterial,
 // material: its CA, FatLine's server leaf and the operator's client leaf.
 // Their bytes are in no plan.
 func identityMints(name string) []plan.Fact {
+	return append([]plan.Fact{plan.MintFact{Type: plan.TypeMint, What: plan.MintInstanceCA, Subject: name}}, leafMints(name)...)
+}
+
+// leafMints are the tunnel's two leaves, which connect makes with the CA and
+// every redeploy makes new.
+func leafMints(name string) []plan.Fact {
 	return []plan.Fact{
-		plan.MintFact{Type: plan.TypeMint, What: plan.MintInstanceCA, Subject: name},
 		plan.MintFact{Type: plan.TypeMint, What: plan.MintFatLineLeaf, Subject: identity.ServerName(name)},
 		plan.MintFact{Type: plan.TypeMint, What: plan.MintOperatorLeaf, Subject: identity.OperatorURI(name)},
 	}
@@ -1200,8 +1205,13 @@ func toConfigMTLS(m *identity.Material) config.MTLSMaterial {
 }
 
 // clientIdentity assembles the tunnel dial identity from stored material —
-// without the CLI touching FatLine's internal crypto.
+// without the CLI touching FatLine's internal crypto. A certificate that has
+// ended, or lies beside another one's key, is refused here, before anything is
+// dialled, with the command that makes a new one.
 func clientIdentity(m config.MTLSMaterial, name string) (tunnel.ClientIdentity, error) {
+	if err := ownLeafUsable(m, name); err != nil {
+		return tunnel.ClientIdentity{}, err
+	}
 	mat := &identity.Material{
 		Instance:      name,
 		ServerName:    identity.ServerName(name),

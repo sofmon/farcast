@@ -1,4 +1,4 @@
-// Package components names FarCast's four in-cluster components and, in a
+// Package components names FarCast's seven in-cluster components and, in a
 // release build, carries their image layers and the digests they were released
 // with (ADR 0023 decision 4).
 //
@@ -24,23 +24,29 @@ import (
 // Component is one of FarCast's own in-cluster workloads: where its image lives
 // in the instance registry, and what to compile if it is built from source.
 type Component struct {
-	Name       string // "datasphered", "fatline", "shrike", "technocore"
+	Name       string // "datasphered", "fatline", "concourse-door", …
 	ImagePath  string // "system/<Name>"
-	Package    string // "./datasphere/cmd/datasphere", "./fatline/cmd/fatline", "./shrike/cmd/shrike", "./technocore/cmd/technocore"
-	BinaryPath string // "/datasphere", "/fatline", "/shrike", "/technocore"
+	Package    string // "./datasphere/cmd/datasphere", "./fatline/cmd/fatline", …
+	BinaryPath string // "/datasphere", "/fatline", …
 }
 
-// The four components.
+// The seven components. Concourse's three are the public side (ADR 0026): the
+// door in a published application's Pod, the visitors' entrance, whose image is
+// the separate meter's too, and the certificate renewer.
 var (
+	ConcourseDoor     = Component{Name: "concourse-door", ImagePath: "system/concourse-door", Package: "./concourse/cmd/concourse-door", BinaryPath: "/concourse-door"}
+	ConcourseEntrance = Component{Name: "concourse-entrance", ImagePath: "system/concourse-entrance", Package: "./concourse/cmd/concourse-entrance", BinaryPath: "/concourse-entrance"}
+	ConcourseRenewer  = Component{Name: "concourse-renewer", ImagePath: "system/concourse-renewer", Package: "./concourse/cmd/concourse-renewer", BinaryPath: "/concourse-renewer"}
+
 	Datasphered = Component{Name: "datasphered", ImagePath: "system/datasphered", Package: "./datasphere/cmd/datasphere", BinaryPath: "/datasphere"}
 	FatLine     = Component{Name: "fatline", ImagePath: "system/fatline", Package: "./fatline/cmd/fatline", BinaryPath: "/fatline"}
 	Shrike      = Component{Name: "shrike", ImagePath: "system/shrike", Package: "./shrike/cmd/shrike", BinaryPath: "/shrike"}
 	TechnoCore  = Component{Name: "technocore", ImagePath: "system/technocore", Package: "./technocore/cmd/technocore", BinaryPath: "/technocore"}
 )
 
-// All returns the four components, sorted by Name.
+// All returns the seven components, sorted by Name.
 func All() []Component {
-	all := []Component{Datasphered, FatLine, Shrike, TechnoCore}
+	all := []Component{ConcourseDoor, ConcourseEntrance, ConcourseRenewer, Datasphered, FatLine, Shrike, TechnoCore}
 	slices.SortFunc(all, func(a, b Component) int { return strings.Compare(a.Name, b.Name) })
 	return all
 }
@@ -114,7 +120,7 @@ var (
 // any value outside the release tool's shape are refused. It refuses a format
 // other than 1, a platform other than linux/amd64, an empty go or base, a
 // revision that is neither empty nor 40 or 64 lowercase hex characters, a set of
-// names other than exactly the four, a package or binary_path that differs from
+// names other than exactly the seven, a package or binary_path that differs from
 // ByName, an entry go that differs from the top-level go, a digest that is not
 // sha256:<64 hex>, a binary_sha256 that is not 64 hex characters, and a size
 // that is not positive.

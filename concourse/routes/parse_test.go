@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -180,11 +182,17 @@ func TestParseReadsNoRecordAboveTheLimit(t *testing.T) {
 	if _, err := Parse(append(at, ' ')); err == nil || !strings.Contains(err.Error(), "bytes long") {
 		t.Errorf("a record one byte longer gives %v", err)
 	}
-	// Marshal holds to it too, or a record could be stored that nobody reads.
+	// The largest one that is right has room.
 	d := testDocument()
-	d.ACMEAccount = "https://ca.example/" + strings.Repeat("a", MaxBytes)
-	if _, err := d.Marshal(); err == nil || !strings.Contains(err.Error(), "bytes long") {
-		t.Errorf("writing a record that is too long gives %v", err)
+	d.ACMEAccount = "https://dv.acme-v02.api.pki.goog/" + strings.Repeat("a", 160)
+	d.Routes, d.Former = nil, nil
+	for i := range MaxRoutes {
+		path := webPath()
+		path.Namespace, path.Application = "farcast-"+strings.Repeat("n", 55), strings.Repeat("a", 50)
+		d.Routes = append(d.Routes, routeFor(fmt.Sprintf("n%d.%s", i, strings.Repeat(strings.Repeat("a", 49)+".", 4)+"example"), path))
+	}
+	if raw, err := d.Marshal(); err != nil || len(raw) > MaxBytes/2 {
+		t.Errorf("the largest record has %d bytes: %v", len(raw), err)
 	}
 }
 
@@ -225,6 +233,7 @@ func FuzzParse(f *testing.F) {
 			t.Fatalf("encoding/json does not read it: %v", err)
 		}
 		sortRoutes(plain.Routes)
+		slices.Sort(plain.Former)
 		sameDocument(t, &plain, d)
 	})
 }
@@ -234,6 +243,9 @@ func sameDocument(t *testing.T, got, want *Document) {
 	a, b := *got, *want
 	if len(a.Routes) == 0 && len(b.Routes) == 0 {
 		a.Routes, b.Routes = nil, nil
+	}
+	if len(a.Former) == 0 && len(b.Former) == 0 {
+		a.Former, b.Former = nil, nil
 	}
 	if x, y := rawOf(t, &a), rawOf(t, &b); !bytes.Equal(x, y) {
 		t.Fatalf("the document became\n%s\nfrom\n%s", x, y)

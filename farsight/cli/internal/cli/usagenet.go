@@ -29,10 +29,11 @@ type streamDialer interface {
 
 // instanceTunnel opens the operator's mTLS tunnel to an instance.
 //
-// The error is returned plain. Every caller wants different advice attached to
-// it — an unreachable tunnel means storage cannot be unsealed, and it means
-// the network half of a usage report is missing — and prose belongs where the
-// consequence is known.
+// The error is returned plain, but for a certificate that has ended, whose cure
+// is the same for every caller (tunnelRefusal). Every caller wants different
+// advice attached to it — an unreachable tunnel means storage cannot be
+// unsealed, and it means the network half of a usage report is missing — and
+// prose belongs where the consequence is known.
 func instanceTunnel(ctx context.Context, env *Env, name string) (*tunnel.Conn, config.MTLSMaterial, error) {
 	var mtls config.MTLSMaterial
 	meta, err := env.ConfigDir.LoadInstanceMetadata(name)
@@ -54,7 +55,7 @@ func instanceTunnel(ctx context.Context, env *Env, name string) (*tunnel.Conn, c
 	}
 	conn, err := tunnel.Connect(ctx, "https://"+meta.Carrier.Endpoint, id)
 	if err != nil {
-		return nil, mtls, err
+		return nil, mtls, tunnelRefusal(mtls.CACertPEM, name, err)
 	}
 	return conn, mtls, nil
 }

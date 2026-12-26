@@ -268,8 +268,10 @@ func TestSHA256SUMSFormat(t *testing.T) {
 	}
 	want := []string{
 		"THIRD_PARTY_NOTICES",
+		"components/concourse-door", "components/concourse-entrance", "components/concourse-renewer",
 		"components/datasphered", "components/fatline", "components/shrike", "components/technocore",
 		"farcast-linux-amd64", "farcast-windows-amd64.exe",
+		"layers/concourse-door.tar.gz", "layers/concourse-entrance.tar.gz", "layers/concourse-renewer.tar.gz",
 		"layers/datasphered.tar.gz", "layers/digests.json", "layers/fatline.tar.gz", "layers/shrike.tar.gz", "layers/technocore.tar.gz",
 	}
 	if !slices.Equal(paths, want) {
@@ -303,8 +305,8 @@ func TestLayersWritesNoFarcastAndNoRevision(t *testing.T) {
 	if code, stderr := run(t, f.seams(t), []string{"PATH=" + t.TempDir()}, testPin, "layers", "-src", fakeSource(t), "-out", out); code != 0 {
 		t.Fatalf("layers exited %d: %s", code, stderr)
 	}
-	if got := f.compiled(); !slices.Equal(got, []string{"./datasphere/cmd/datasphere", "./fatline/cmd/fatline", "./shrike/cmd/shrike", "./technocore/cmd/technocore"}) {
-		t.Fatalf("layers built %v, want the four components only", got)
+	if got := f.compiled(); !slices.Equal(got, []string{"./concourse/cmd/concourse-door", "./concourse/cmd/concourse-entrance", "./concourse/cmd/concourse-renewer", "./datasphere/cmd/datasphere", "./fatline/cmd/fatline", "./shrike/cmd/shrike", "./technocore/cmd/technocore"}) {
+		t.Fatalf("layers built %v, want the seven components only", got)
 	}
 	table, err := os.ReadFile(filepath.Join(out, "layers", "digests.json"))
 	if err != nil {
@@ -318,8 +320,8 @@ func TestLayersWritesNoFarcastAndNoRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(sums), "\n") != 9 || strings.Contains(string(sums), "farcast-") {
-		t.Fatalf("SHA256SUMS =\n%s\nwant the 4 components, 4 layers and the table", sums)
+	if strings.Count(string(sums), "\n") != 15 || strings.Contains(string(sums), "farcast-") {
+		t.Fatalf("SHA256SUMS =\n%s\nwant the 7 components, 7 layers and the table", sums)
 	}
 }
 
@@ -340,7 +342,7 @@ func TestOverlayMapsEveryLayerFile(t *testing.T) {
 	}
 	// Exactly what carried_on.go embeds.
 	want := map[string]string{}
-	for _, f := range []string{"datasphered.tar.gz", "fatline.tar.gz", "shrike.tar.gz", "technocore.tar.gz", "digests.json"} {
+	for _, f := range []string{"concourse-door.tar.gz", "concourse-entrance.tar.gz", "concourse-renewer.tar.gz", "datasphered.tar.gz", "fatline.tar.gz", "shrike.tar.gz", "technocore.tar.gz", "digests.json"} {
 		want["/src/farcast/farsight/cli/internal/components/layers/"+f] = "/rel/out/layers/" + f
 	}
 	if len(overlay.Replace) != len(want) {

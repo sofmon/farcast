@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -654,6 +655,98 @@ func TestSaveInstanceMTLSWritesTheCALast(t *testing.T) {
 		if got, err := d.LoadInstanceMTLS("prod"); err != nil || !reflect.DeepEqual(got, m) {
 			t.Errorf("%s: the next save is not the whole material: %v", stopped, err)
 		}
+	}
+}
+
+// A renewal replaces the four files of the two certificates and neither of the
+// CA's. A save that cannot write one of them leaves every file as it was, and one
+// that fails later leaves nothing behind.
+func TestSaveRenewedLeaves(t *testing.T) {
+	old := MTLSMaterial{
+		CACertPEM: []byte("ca"), CAKeyPEM: []byte("cakey"), ClientCertPEM: []byte("leaf"),
+		ClientKeyPEM: []byte("k"), ServerCertPEM: []byte("s"), ServerKeyPEM: []byte("sk"),
+	}
+	fresh := MTLSMaterial{
+		CACertPEM: []byte("another ca"), ClientCertPEM: []byte("leaf 2"),
+		ClientKeyPEM: []byte("k 2"), ServerCertPEM: []byte("s 2"), ServerKeyPEM: []byte("sk 2"),
+	}
+	d := testDir(t)
+	if err := d.SaveInstanceMTLS("prod", old); err != nil {
+		t.Fatal(err)
+	}
+	folder := d.fatlineDir("prod")
+	names := func() (all []string) {
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			all = append(all, e.Name())
+			if info, err := e.Info(); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s has the mode %v", e.Name(), info.Mode())
+			}
+		}
+		return all
+	}
+	six := names()
+
+	if err := os.Chmod(folder, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := d.SaveRenewedLeaves("prod", fresh)
+	if chmod := os.Chmod(folder, 0o700); chmod != nil {
+		t.Fatal(chmod)
+	}
+	if err != nil { // a user without limits may write there all the same
+		if got, err := d.LoadInstanceMTLS("prod"); err != nil || !reflect.DeepEqual(got, old) {
+			t.Errorf("a save that failed changed something: %v", err)
+		}
+		if strings.Contains(err.Error(), string(d)) {
+			t.Errorf("the error names a folder of this machine: %v", err)
+		}
+	}
+
+	if err := d.SaveRenewedLeaves("prod", fresh); err != nil {
+		t.Fatal(err)
+	}
+	want := fresh
+	want.CACertPEM, want.CAKeyPEM = old.CACertPEM, old.CAKeyPEM
+	if got, err := d.LoadInstanceMTLS("prod"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("after the renewal the material is %+v: %v", got, err)
+	}
+	if got := names(); !slices.Equal(got, six) {
+		t.Errorf("the renewal left %v", got)
+	}
+	client, server, err := d.TunnelLeaves("prod")
+	if err != nil || string(client) != "leaf 2" || string(server) != "s 2" {
+		t.Errorf("the tunnel's certificates read %q and %q: %v", client, server, err)
+	}
+
+	// All are written before the first takes its place.
+	first, last := filepath.Join(folder, clientCertFile), filepath.Join(folder, "no such folder", "z")
+	if err := d.replaceFiles(map[string][]byte{first: []byte("newer"), last: nil}); err == nil {
+		t.Error("a file was written into a folder that is not there")
+	}
+	if got, err := os.ReadFile(first); err != nil || string(got) != "leaf 2" {
+		t.Errorf("the first file is %q, though the last could not be written: %v", got, err)
+	}
+
+	// Something else in the place of one of them.
+	if err := os.RemoveAll(filepath.Join(folder, serverKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(folder, serverKeyFile, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveRenewedLeaves("prod", old); err == nil {
+		t.Error("a folder in a file's place was written over")
+	}
+	left, err := filepath.Glob(filepath.Join(folder, ".tmp-*"))
+	if err != nil || len(left) != 0 {
+		t.Errorf("a save that failed left %v, %v", left, err)
+	}
+	if _, _, err := d.TunnelLeaves("prod"); err == nil {
+		t.Error("the certificates were read beside a file that is none")
 	}
 }
 

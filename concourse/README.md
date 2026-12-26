@@ -6,7 +6,7 @@ FarCast has two ways in. **FatLine is the private one:** it lets in only holders
 
 This is the specification. The reasons, the prices and the risks are in [ADR 0026](../docs/adr/0026-publishing-an-application.md), accepted in part on 2026-12-24. Where this text and the ADR differ, the ADR is right until a phase lands and says otherwise.
 
-> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and one more, are written and have not been run. Phase P2 is built offline too: TechnoCore's budget for public traffic and the lease that the entrance will need ([`lease/`](lease/)), and the operator's commands for the money. **There is no visitors' entrance, no app's door, no certificate renewer and no `farcast publish`:** no image of Concourse exists, no command writes a route into the route record (`kernel deploy` makes it, empty), and nothing listens. All of that is P3. Everything below that is not in that list is a plan.
+> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and two more, ran on 2026-12-25 and passed ([runbook](../docs/runbooks/adr-0026-p1-realapi.md)). Phase P2 is built offline too: TechnoCore's budget for public traffic and the lease that the entrance will need ([`lease/`](lease/)), and the operator's commands for the money. Of P3 the three programs are built, offline: the visitors' entrance with its separate meter, the app's door and the certificate renewer. They have tests on one Mac and nothing more. A release `farcast` carries their images, and [`deploy/`](deploy/) renders the objects that put them into a cluster. **Nothing starts them yet:** no command applies those objects, there is no `farcast publish`, no command writes a route into the route record (`kernel deploy` makes it, empty), and nothing listens. How P3 is built, step by step, is in [its design](../docs/design/concourse-p3-design.md). Everything below that is not in that list is a plan.
 
 ---
 
@@ -25,10 +25,10 @@ This is the specification. The reasons, the prices and the risks are in [ADR 002
 
 | Part | Image | Runs as | Built |
 |---|---|---|---|
-| visitors' entrance | `concourse-entrance` | a Deployment in `farcast-system` | P3 |
-| separate meter | the entrance's, started another way | a second container, `meter`, in the entrance's Pod | P3, asked by TechnoCore from P2 |
-| app's door | `concourse-door` | a container, `farcast-door`, in the published application's own Pod | its place in the Pod: P1; the program: P3 |
-| certificate renewer | `concourse-renewer` | a Deployment in `farcast-system` | P3 |
+| visitors' entrance | `concourse-entrance` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by no command yet |
+| separate meter | the entrance's, started another way | a second container, `meter`, in the entrance's Pod | the program: P3, built; asked by TechnoCore from P2 |
+| app's door | `concourse-door` | a container, `farcast-door`, in the published application's own Pod | its place in the Pod: P1; the program: P3, built |
+| certificate renewer | `concourse-renewer` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by no command yet |
 | hall | `concourse-hall` | a Deployment in `farcast-system`, only for hostnames shared by several applications | P6 |
 
 In everything the operator reads, the parts have their full names: *the visitors' entrance* and *the app's door*, never *the entrance* or *the door* alone. The word *gate* is not used, because on FarSight's map the IN and OUT gates are FatLine's.
@@ -73,7 +73,7 @@ The digest is not a secret. Whoever guesses the repository can check the guess.
 
 ## What it costs, and what stops it
 
-Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. TechnoCore's half is built, offline (P2, [its README](../technocore/README.md#what-visitors-may-cost)). The entrance is P3, so today nothing of it runs. The figures are in ADR 0026, *Costs*.
+Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. TechnoCore's half is built, offline (P2, [its README](../technocore/README.md#what-visitors-may-cost)). The entrance's program is built (P3), but nothing starts it, so today nothing of it runs. The figures are in ADR 0026, *Costs*.
 
 The operator's commands for the money are built too, offline. `farcast kernel deploy --cost-limit` changes the instance's limit. `farcast kernel confirm --public-cost` says which part of a bill was for data that strangers sent, so that part can close the site and never stops an application. `farcast costs` shows what the site sent, what strangers sent, and why the site is closed.
 
@@ -91,13 +91,27 @@ The operator's commands for the money are built too, offline. `farcast kernel de
 go test -race ./concourse/...
 ```
 
-`routes` and `lease` use Go's standard library alone, so every part can read the record and speak about the lease: the CLI, the kernel and later Concourse's own programs. `lease/leasetest` is an entrance for tests, with a clock the test moves.
+`routes` and `lease` use Go's standard library alone, so every part can read the record and speak about the lease: the CLI, the kernel and Concourse's own programs. `lease/leasetest` is an entrance for tests, with a clock the test moves.
+
+| Package | What it is |
+|---|---|
+| [`routes`](routes/), [`lease`](lease/) | the route record; the lease and its encrypted call |
+| [`entrance`](entrance/), [`greeting`](greeting/) | the code that strangers reach at the visitors' entrance. Neither uses a TLS, HTTP or certificate library |
+| [`meter`](meter/) | the separate meter |
+| [`door`](door/), [`doorrules`](doorrules/) | the app's door, and the rules that farcast gives it |
+| [`renewer`](renewer/), [`order`](order/), [`authority`](authority/) | the certificate renewer, one order at an authority, and the authorities it knows. `order/ordertest` is an authority for tests |
+| [`sitecert`](sitecert/), [`certstatus`](certstatus/) | an application's certificates in their Secret, and what the renewer says about them |
+| [`dnsrecords`](dnsrecords/) | the two standing DNS records, read the same way by every part |
+| [`cmd`](cmd/) | the three programs |
+| [`deploy`](deploy/) | the objects that put the entrance, the meter and the renewer into a cluster, with their Secrets, rights and policies. Only farcast imports it. An application's own part, the app's door, is in `planck/translate` |
+
+`concourse/internal` holds what only these need.
 
 | Phase | What it brings | State |
 |---|---|---|
 | **P1** | the record, the origin, the shape of the Pod | built offline, 2026-12-24 to 2026-12-25 |
 | **P2** | the kernel's half: budget, lease, the price of traffic | built offline, 2026-12-24 to 2026-12-25 |
-| **P3** | entrance, door, renewer, `farcast publish` | not built. It waits for P1's five tests against a real API server |
+| **P3** | entrance, door, renewer, `farcast publish` | begun on 2026-12-25: the three programs and their objects for the cluster are built offline, the rest is not ([steps](../docs/design/concourse-p3-design.md#steps)) |
 | **P4** | the first walk with a test website, billable | not walked |
 | **P5** | a real site opens | |
 | **P6** | several applications under one hostname, through the hall | decided, later |

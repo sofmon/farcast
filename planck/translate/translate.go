@@ -226,8 +226,9 @@ func (c *Config) withDefaults() {
 // Render produces the Kubernetes apply stream for a manifest: one Namespace,
 // then a Secret, ConfigMap, NetworkPolicy, Deployment and Service for each app.
 // A published application gets its app's door in the last two and no document
-// more: its own objects are RenderDoorService, RenderEntrancePolicy and
-// RenderCertificateSecret, which run does not apply.
+// more: its own objects are RenderDoorService, RenderEntrancePolicy,
+// RenderCertificateSecret, RenderDoorKeySecret and RenderDoorRules, which run
+// does not apply.
 func Render(c Config) ([]byte, error) {
 	c.withDefaults()
 	if c.Manifest.Name == "" {

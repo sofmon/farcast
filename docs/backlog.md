@@ -1174,6 +1174,33 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Why it waited.** It is as old as the correction ([ADR 0009](adr/0009-technocore-kernel-and-cost-metering.md)) and concerns every instance. The next bills put it right, though a bill for days with much traffic does so only in part. A change of that rule is the operator's decision.
 - **Fix.** Let a bill correct the estimate only by the weight of its hours, for example towards TechnoCore's own count until the bills cover some whole days.
 
+## From ADR 0026's P3 (build and reviews, 2026-12-25)
+
+### B241. An emptied Secret reads as if everything in it had been revoked
+- **What.** The certificate renewer keeps the certificates that a `rekey` still has to revoke in the application's Secret and nowhere else. If somebody empties or deletes that Secret by hand in the ten minutes before they are revoked, the status record goes from "1 to revoke" to "done". Nobody has revoked them, and they are good until they end.
+- **Why it waited.** It needs somebody who changes the Secret by hand at that moment, and nothing of farcast does. The review showed it with a test of its own, and none is in the repository.
+- **Fix.** An entry of the record goes to "done" only when the renewer has revoked what it counted before, or when that has ended. Until then it keeps the number and says until when.
+
+### B242. In the last 90 days of an instance's own authority `redeploy` refuses, so FatLine gets no update
+- **What.** Every `redeploy` makes the tunnel's two certificates new, for 90 days, and refuses when the instance's authority ends before that. The authority lasts two years and cannot be changed. So from about day 640 a security update of FatLine or Shrike reaches that instance by no command.
+- **Why it waited.** The refusal is what the operator agreed to on 2026-12-25, and no instance is that old. The message names the only cure there is, `farcast release` and a new install. So do the warnings about the tunnel in that time, but they begin only 21 days before the last certificates end. The macOS app's sentence about an ended certificate always names `redeploy`, also in that time. `farcast`'s own words, one click behind it, name the right cure.
+- **Fix.** A way to change the authority of a running instance, which the storage's, the applications' and the keeper devices' certificates also need. Or, as a smaller step, certificates that end with the authority, with a plain warning.
+
+### B243. After a `rekey` of many sites, one that is already closed waits behind all that are still open
+- **What.** The certificate renewer first serves the hostname whose old pair has waited longest. One whose pair was already taken away counts as new there, so it comes last. Tried with 26 to 61 hostnames, an authority that takes three minutes for each certificate, and DNS that was silent for one hostname for an hour: that one site was closed for 31 to 123 minutes and not for 4.
+- **Why it waited.** It needs a `rekey` of dozens of sites, a slow authority and a fault at one hostname, all at once. farcast.one has one hostname.
+- **Fix.** The status record keeps since when a hostname has waited until it has a new pair. Then the closed one comes before those that are still open.
+
+### B244. An entrance that answers only sometimes makes TechnoCore write its checkpoint at every look
+- **What.** TechnoCore writes its checkpoint at once when the revision that the running entrances work with changes, so that `publish rm` does not wait for the next write in five minutes. An entrance that fails to answer every second time changes that number each time. Then there are up to 120 writes of one ConfigMap in an hour and not about 20, each with an entry in Google's audit log.
+- **Why it waited.** It costs no money and closes nothing. An entrance that somebody took over can cause the same writes in another way, and that was so before.
+- **Fix.** Write at once only when the route record's own revision changes, and the first time that all entrances have reached it. Everything else waits for the next write.
+
+### B245. With more than 128 applications in the renewer's record, a closed one can read as done
+- **What.** The certificate renewer's status record has room for 128 applications. One that does not fit is missing there, and a missing one means that nothing is left to revoke. The renewer forgets it too, so its certificates stay good until they end. The log says once that there is no room.
+- **Why it waited.** It needs more than 128 applications that were published, and most of them closed after a `rekey` while the authority refused every revocation.
+- **Fix.** The renewer keeps the whole list in memory and cuts only what it writes. The record gets a field that says it was cut.
+
 ## From the helper's folder (2026-12-25)
 
 Found while the owner's helper was made to forget what the board forgets, in [`sdk/go/examples/site/helper`](../sdk/go/examples/site/README.md). None of these could be settled at night. The numbers were handed out that night, after B250 to B259 were used up.

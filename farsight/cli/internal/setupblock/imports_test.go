@@ -39,9 +39,9 @@ func standard(p string) bool {
 }
 
 // denied reports whether p is denied: one of deniedImports, or under net/ or
-// os/.
+// os/. net/netip alone is allowed: it reads an address and opens nothing.
 func denied(p string) bool {
-	return slices.Contains(deniedImports, p) || strings.HasPrefix(p, "net/") || strings.HasPrefix(p, "os/")
+	return p != "net/netip" && (slices.Contains(deniedImports, p) || strings.HasPrefix(p, "net/") || strings.HasPrefix(p, "os/"))
 }
 
 // The import rule (the M3b plan's M3b.5): a product file of this package

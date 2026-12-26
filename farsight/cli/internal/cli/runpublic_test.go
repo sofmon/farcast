@@ -95,7 +95,8 @@ func publicRoute(hostname, ns, app, origin string) routes.Route {
 func recordOf(t *testing.T, rs ...routes.Route) string {
 	t.Helper()
 	doc := &routes.Document{Version: routes.Version, Revision: 1, Since: "2026-12-24", Budget: routes.Budget{MonthlyUSDCents: 1000}, Speed: routes.Speed{TotalMbps: 10},
-		DoorImage: pubDoorImage, ACMEAccount: "https://ca.example/acme/acct/1234", Routes: rs}
+		DoorImage: pubDoorImage, ACMEAccount: "https://dv.acme-v02.test-api.pki.goog/account/1234", Routes: rs,
+		Address: "203.0.113.7", AddressName: "farcast-p41-abcd", EntranceKey: doorKeyOf("", "the entrance")}
 	b, err := doc.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -665,6 +666,9 @@ func TestARouteRecordChangedDuringTheBuildsStopsTheRun(t *testing.T) {
 		}},
 		{"the door's image", "the app's door has another image", was, func(t *testing.T) string {
 			return strings.Replace(webIsPublic(t), "@sha256:01234567", "@sha256:76543210", 1)
+		}},
+		{"a redeploy", "`farcast redeploy` has replaced the public parts", was, func(t *testing.T) string {
+			return strings.Replace(webIsPublic(t), `"replaced": 0`, `"replaced": 1`, 1)
 		}},
 	} {
 		for _, mode := range publicModes() {

@@ -318,9 +318,9 @@ func TestTheKernelIsASingleReplicaReplacedNotOverlapped(t *testing.T) {
 	if got := at(t, dep, "spec", "strategy", "type"); got != "Recreate" {
 		t.Errorf("strategy = %v, want Recreate — a rolling update would run two meters at once", got)
 	}
-	// A PDB on a single replica makes every drain hang forever.
+	// A PDB on a single replica only delays every drain, by up to an hour.
 	if len(ofKind(t, out, "PodDisruptionBudget")) != 0 {
-		t.Error("a single-replica workload must not carry a PDB; the drain would never complete")
+		t.Error("a single-replica workload must not carry a PDB: it would only delay a drain")
 	}
 }
 

@@ -14,7 +14,7 @@ func TestHostnames(t *testing.T) {
 		"site.example", "www.site.example", "a.b", "1.example", "x-1.example.org", "a--b.example",
 		"xn--bcher-kva.example", "site.xn--p1ai", label63 + ".example", long253, "0x7f.example", "127.0.0.1.example",
 	} {
-		if err := checkHostname(h); err != nil {
+		if err := CheckHostname(h); err != nil {
 			t.Errorf("%s: %v", h, err)
 		}
 	}
@@ -52,7 +52,7 @@ func TestHostnames(t *testing.T) {
 		// An ideographic full stop, which browsers turn into a dot.
 		{"site。example", `"xn--" spelling`},
 	} {
-		err := checkHostname(c.host)
+		err := CheckHostname(c.host)
 		if err == nil {
 			t.Errorf("%q is accepted", c.host)
 		} else if !strings.Contains(err.Error(), c.want) {
@@ -190,7 +190,7 @@ func FuzzParseURL(f *testing.F) {
 		if again, err := ParseURL(got.URL()); err != nil || again != got {
 			t.Fatalf("%q gives %+v, and its address gives %+v, %v", s, got, again, err)
 		}
-		if err := checkHostname(got.Hostname); err != nil {
+		if err := CheckHostname(got.Hostname); err != nil {
 			t.Fatalf("%q gives a hostname that the record refuses: %v", s, err)
 		}
 		// What is opened is what another program would go to.

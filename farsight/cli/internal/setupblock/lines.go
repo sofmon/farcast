@@ -193,6 +193,8 @@ func (e *LineError) Error() string {
 		return the + "'s " + f.words + " is not this setup's; paste the line this setup's block printed"
 	case e.Reason == ReasonMismatch && e.Line == LineDevice:
 		return the + "'s " + f.words + " is not this instance's; paste the line device add printed for this instance"
+	case e.Reason == ReasonMismatch && e.Line == LineAddress:
+		return the + "'s " + f.words + " is not the one farcast asked for; paste the line that this block printed"
 	}
 	return the + " is refused"
 }
@@ -247,6 +249,8 @@ var fieldWords = map[string]fieldWord{
 	FieldNodeAccount:    {"node account ID", "NodeAccount", shapeShortID},
 	FieldRegion:         {"region", "Region", shapeRegion},
 	FieldCluster:        {"cluster's name", "Cluster", shapeCluster},
+	FieldAddressName:    {"name of the address", "Name", shapeAddressName},
+	FieldAddress:        {"address", "Address", shapeAddress},
 }
 
 // lineKind is a kind of line: its name in a LineError, its tag, its number
@@ -261,9 +265,10 @@ var (
 	setupKind       = lineKind{LineSetup, SetupLineTag, 9, "setup line"}
 	coordinatesKind = lineKind{LineDeviceCoordinates, DeviceCoordinatesTag, 9, "device coordinates line"}
 	deviceKind      = lineKind{LineDevice, DeviceLineTag, 4, "device line"}
-	// lineKinds are the three, so a tag of another kind is told apart from
+	addressKind     = lineKind{LineAddress, AddressLineTag, 3, "address line"} // address.go
+	// lineKinds are all of them, so a tag of another kind is told apart from
 	// one that is no line's.
-	lineKinds = []lineKind{setupKind, coordinatesKind, deviceKind}
+	lineKinds = []lineKind{setupKind, coordinatesKind, deviceKind, addressKind}
 )
 
 // refuse is a refusal of a line of kind k.

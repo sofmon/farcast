@@ -51,6 +51,10 @@ type World struct {
 	Accounts map[string]Account `json:"accounts,omitempty"`
 	// Policy is the project's IAM policy.
 	Policy []Binding `json:"policy,omitempty"`
+	// Addresses are the regional addresses, by region and name with a / between
+	// them. NextAddress is the last number of the next one.
+	Addresses   map[string]Address `json:"addresses,omitempty"`
+	NextAddress int                `json:"nextAddress,omitempty"`
 	// Roles are the roles a describe can answer for, by full name: roles/X,
 	// projects/P/roles/X or organizations/O/roles/X.
 	Roles map[string]RoleDef `json:"roles,omitempty"`
@@ -84,6 +88,14 @@ type Account struct {
 	UID         string    `json:"uid"`
 	DisplayName string    `json:"displayName,omitempty"`
 	Policy      []Binding `json:"policy,omitempty"`
+}
+
+// Address is a regional address at Compute Engine.
+type Address struct {
+	Address string `json:"address,omitempty"` // "" while it is being reserved
+	Tier    string `json:"tier"`              // STANDARD or PREMIUM
+	Type    string `json:"type"`              // EXTERNAL or INTERNAL
+	Status  string `json:"status"`            // RESERVING, RESERVED or IN_USE
 }
 
 // Binding is one binding of a policy: a role, its members, sorted, and a
@@ -149,6 +161,7 @@ func Catalog() map[string]RoleDef {
 		"roles/container.defaultNodeServiceAccount": p("logging.logEntries.create", "monitoring.metricDescriptors.create", "monitoring.timeSeries.create"),
 		"roles/artifactregistry.admin":              p("artifactregistry.repositories.create", "artifactregistry.repositories.setIamPolicy"),
 		"roles/storage.admin":                       p("storage.buckets.create", "storage.buckets.setIamPolicy", "storage.objects.get"),
+		"roles/publicca.externalAccountKeyCreator":  p("publicca.externalAccountKeys.create"),
 	}
 }
 

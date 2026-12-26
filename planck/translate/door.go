@@ -2,9 +2,12 @@ package translate
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"strings"
 	"text/template"
 
+	"github.com/sofmon/farcast/concourse/doorrules"
 	"github.com/sofmon/farcast/concourse/routes"
 )
 
@@ -13,8 +16,8 @@ import (
 // the application (ADR 0026 decision 5). This file is its part of the template,
 // and the objects a published application has beside its own.
 //
-// Only the rendering exists. The door's program and image do not, and no
-// command publishes an application.
+// Its program is concourse/cmd/concourse-door, and a release farcast carries its
+// image. No command publishes an application yet.
 const (
 	// DoorContainer is the door's container name. No application can have it,
 	// because it begins with the reserved prefix.
@@ -45,6 +48,16 @@ const (
 	// published: the 63 characters of a Service's name less DoorPrefix.
 	MaxPublishedName = 63 - len(DoorPrefix)
 
+	// DoorLabel is on every Pod with an app's door. The visitors' entrance may
+	// open connections to Pods with this label alone. It says nothing about
+	// which application it is, so one rule fits all of them, and two machines
+	// that publish cannot overwrite each other's.
+	DoorLabel = "farcast.sofmon.com/door"
+
+	// ReplacedAnnotation holds the number that every `farcast redeploy` raises
+	// (Door.Replaced).
+	ReplacedAnnotation = "farcast.sofmon.com/replaced"
+
 	certificatePrefix = "farcast-certificate-"
 	doorKeyPrefix     = "farcast-door-key-"
 
@@ -62,6 +75,11 @@ type Door struct {
 	// Image is the concourse-door image, by digest. The route record holds
 	// it, so every machine renders the same door (ADR 0026 decision 2).
 	Image string
+
+	// Replaced is the route record's number of `farcast redeploy` runs. It is
+	// an annotation of the Pod, so a redeploy replaces the Pod even when nothing
+	// else in it changed, and `run` leaves it as it is. 0 is no annotation.
+	Replaced int64
 }
 
 // PublishedNames are the names of the objects a published application has of
@@ -112,7 +130,11 @@ func (d Door) data(app string) (*doorData, error) {
 	if err := validateImage(d.Image); err != nil {
 		return nil, fmt.Errorf("translate: the image %q of the app's door for app %q %w", d.Image, app, err)
 	}
+	if d.Replaced < 0 {
+		return nil, fmt.Errorf("translate: the app's door of app %q was replaced %d times", app, d.Replaced)
+	}
 	return &doorData{
+		Label: DoorLabel, ReplacedAnnotation: ReplacedAnnotation, Replaced: d.Replaced,
 		Container: DoorContainer, Image: d.Image, Names: names,
 		Port: DoorPort, PortName: DoorPortName, ApplicationPort: DefaultPort,
 		RequestCPUMilli: DoorRequestCPUMilli,
@@ -125,6 +147,10 @@ func (d Door) data(app string) (*doorData, error) {
 }
 
 type doorData struct {
+	Label              string
+	ReplacedAnnotation string
+	Replaced           int64
+
 	Container       string
 	Image           string
 	Names           PublishedNames
@@ -162,7 +188,12 @@ type doorData struct {
 //
 // No hostname is in it: the provider's audit log can keep a Pod's spec for 400
 // days (ADR 0026 decision 2).
-const doorText = `{{define "door grace"}}
+const doorText = `{{define "door mark"}}
+        {{.Label}}: "true"
+{{- if .Replaced}}
+      annotations:
+        {{.ReplacedAnnotation}}: "{{.Replaced}}"
+{{- end}}{{end}}{{define "door grace"}}
       # Longer than either container waits before it stops.
       terminationGracePeriodSeconds: {{.StopGrace}}
 {{- end}}{{define "door beside"}}
@@ -319,6 +350,52 @@ func RenderCertificateSecret(namespace, app, deployment string) ([]byte, error) 
 	})
 }
 
+// RenderDoorKeySecret renders the Secret with the door's own key, as
+// doorrules.NewKey made it. farcast makes the pair at an application's first
+// `publish add`, and its public half is in the route record. The Secret holds
+// data and no stringData, as every Secret farcast applies (ADR 0023 decision 2).
+func RenderDoorKeySecret(namespace, app, deployment string, key []byte) ([]byte, error) {
+	names, err := ownNames(namespace, app, deployment)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := doorrules.ParseKey(key); err != nil {
+		return nil, fmt.Errorf("translate: the key of the app's door for app %q: %w", app, err)
+	}
+	return renderDoorObject(doorKeySecretTemplate, doorObject{
+		Object: names.DoorKeySecret, Namespace: namespace, App: app, Deployment: deployment,
+		Key: doorrules.KeyFile, Value: secretValue(key),
+	})
+}
+
+// RenderDoorRules renders the ConfigMap with the rules of an application's
+// door.
+//
+// resourceVersion is the ConfigMap's as it was read, or "" when there was none.
+// With it the API server refuses the write if somebody else has changed the
+// rules since: two hostnames of one application can be published from two
+// machines, and the second write would close the first one's again.
+func RenderDoorRules(namespace, app, deployment string, rules *doorrules.Rules, resourceVersion string) ([]byte, error) {
+	names, err := ownNames(namespace, app, deployment)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Trim(resourceVersion, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
+		return nil, errors.New("translate: the version at which the door's rules were read is not one that Kubernetes writes")
+	}
+	raw, err := rules.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("translate: the rules of the app's door for app %q: %w", app, err)
+	}
+	return renderDoorObject(doorRulesTemplate, doorObject{
+		Object: names.DoorConfigMap, Namespace: namespace, App: app, Deployment: deployment,
+		ResourceVersion: resourceVersion, Key: doorrules.RulesFile,
+		// JSON as Marshal writes it has no empty line and no line break inside a
+		// value.
+		Value: "    " + strings.ReplaceAll(strings.TrimSuffix(string(raw), "\n"), "\n", "\n    "),
+	})
+}
+
 func ownNames(namespace, app, deployment string) (PublishedNames, error) {
 	if err := validateOwner(namespace, app, deployment); err != nil {
 		return PublishedNames{}, err
@@ -334,6 +411,9 @@ type doorObject struct {
 	Deployment string
 	Origin     string
 	Closed     bool
+
+	ResourceVersion string
+	Key, Value      string
 
 	OriginLabel      string
 	Port             int
@@ -427,4 +507,41 @@ metadata:
 # The certificate renewer writes the content. farcast never does, so an apply of
 # this document leaves a certificate that is there alone.
 type: Opaque
+`))
+
+var doorKeySecretTemplate = template.Must(template.New("door key").Parse(`apiVersion: v1
+kind: Secret
+metadata:
+  name: {{.Object}}
+  namespace: {{.Namespace}}
+  labels:
+    app.kubernetes.io/name: {{.App}}
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: {{.Deployment}}
+# The app's door shows this key to the visitors' entrance when that tells it how
+# often one internet address has sent a form. It opens nothing else, and no
+# visitor ever sees it (ADR 0026 decision 15).
+type: Opaque
+data:
+  {{.Key}}: {{.Value}}
+`))
+
+var doorRulesTemplate = template.Must(template.New("door rules").Parse(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{.Object}}
+  namespace: {{.Namespace}}
+{{- if .ResourceVersion}}
+  resourceVersion: "{{.ResourceVersion}}"
+{{- end}}
+  labels:
+    app.kubernetes.io/name: {{.App}}
+    app.kubernetes.io/managed-by: farcast
+    app.kubernetes.io/part-of: {{.Deployment}}
+# What the app's door may do: for which hostnames it opens a visitor's
+# connection, and which rules each has. It reads a change by itself within about
+# a minute, and nothing restarts. Without a hostname in it the door is closed.
+data:
+  {{.Key}}: |
+{{.Value}}
 `))

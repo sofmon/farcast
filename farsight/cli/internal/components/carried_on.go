@@ -18,6 +18,7 @@ import (
 //go:embed layers/digests.json
 var digestsJSON []byte
 
+//go:embed layers/concourse-door.tar.gz layers/concourse-entrance.tar.gz layers/concourse-renewer.tar.gz
 //go:embed layers/datasphered.tar.gz layers/fatline.tar.gz layers/shrike.tar.gz layers/technocore.tar.gz
 var layerFS embed.FS
 

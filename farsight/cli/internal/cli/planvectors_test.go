@@ -181,7 +181,7 @@ func vectorRedeployed(m *config.InstanceMetadata) {
 func vectorMaterial(t *testing.T, dir config.Dir) {
 	t.Helper()
 	vectorKey(t, dir)
-	if err := dir.SaveInstanceMTLS("atlas", config.MTLSMaterial{CACertPEM: []byte(vectorCACert)}); err != nil {
+	if err := dir.SaveInstanceMTLS("atlas", config.MTLSMaterial{CACertPEM: []byte(vectorCACert), CAKeyPEM: []byte("a stand-in, never read\n")}); err != nil {
 		t.Fatal(err)
 	}
 }

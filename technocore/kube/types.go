@@ -244,3 +244,10 @@ type ConfigMap struct {
 	Metadata   ObjectMeta        `json:"metadata"`
 	Data       map[string]string `json:"data"`
 }
+
+// Secret is read and changed by the certificate renewer alone. The kernel has
+// no right to any.
+type Secret struct {
+	Metadata ObjectMeta        `json:"metadata"`
+	Data     map[string][]byte `json:"data"`
+}

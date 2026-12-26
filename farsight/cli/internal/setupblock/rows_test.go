@@ -751,7 +751,8 @@ func TestEveryBlockEndsWithItsCompleteCheck(t *testing.T) {
 	tb := newTestBlocks(t)
 	whats := map[string]string{"setup": "Setup", "setup-reader": "Setup", "setup-new": "Setup", "setup-new-reader": "Setup",
 		"part": "Setup", "google-made-key": "Setup",
-		"add-device": "Device addition", "add-device-reader": "Device addition", "add-writer": "Device addition", "renew": "Renewal"}
+		"add-device": "Device addition", "add-device-reader": "Device addition", "add-writer": "Device addition", "renew": "Renewal",
+		"reserve-address": "Reservation", "return-address": "Return of the address"}
 	for _, name := range shellBlockNames {
 		p := parse(t, name, tb.blocks[name].Text)
 		what, ok := whats[name]

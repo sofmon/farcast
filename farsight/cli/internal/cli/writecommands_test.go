@@ -405,6 +405,11 @@ func TestWritingCommandsCarryClusterKinds(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if wc.name == "redeploy" {
+					// It looks for this machine's tunnel files before it opens
+					// the writer.
+					writeMaterial(t, dir)
+				}
 				before := treeFiles(t, string(dir))
 				_, errb, err := runWrite(t, dir, wc)
 				if got := len(s.Requests()); got != 0 {
@@ -922,6 +927,9 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 				c.assumeYes = true
 				cmd = func(env *Env) error { return c.Run(t.Context(), env, []string{writeName}) }
 			case "redeploy":
+				// It looks for this machine's tunnel files before it opens the
+				// writer.
+				writeMaterial(t, dir)
 				c := testRedeploy(fp, fb)
 				c.openProvider = open
 				c.assumeYes = true
@@ -949,7 +957,7 @@ func TestWritersRefuseAnADCInstanceBeforeAnythingCosts(t *testing.T) {
 			if len(fb.resolved)+len(fb.built)+len(fb.embedded) != 0 {
 				t.Errorf("%s resolved %v, built %d and pushed %d images", name, fb.resolved, len(fb.built), len(fb.embedded))
 			}
-			if exists, _ := dir.InstanceMTLSExists(writeName); exists {
+			if exists, _ := dir.InstanceMTLSExists(writeName); exists && name != "redeploy" {
 				t.Errorf("%s minted the instance's CA", name)
 			}
 			if errb.Len() != 0 {

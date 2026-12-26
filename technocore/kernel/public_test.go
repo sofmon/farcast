@@ -905,14 +905,17 @@ func TestALeaseOverTheNetwork(t *testing.T) {
 	}
 
 	// Another program at the Pod's address, with a certificate of its own.
-	leasetest.NewKeys(t).Write(t, w.keys)
+	other := leasetest.Start(t, leasetest.NewKeys(t), w.clock)
+	w.r.Public.dial = func(_ netip.Addr, k leaseKeys) (entranceCaller, meterCaller, error) {
+		return dialLeaseAt(other.Entrance(), other.Meter(), k)
+	}
 	rep = w.look(tick)
 	w.wantProblem(rep, "another certificate")
-	if rep.Public.Meter != "silent" || len(real.Grants()) != 1 {
-		t.Errorf("the meter %q, %d grants", rep.Public.Meter, len(real.Grants()))
+	if rep.Public.Meter != "silent" || len(other.Grants()) != 0 {
+		t.Errorf("the meter %q, %d grants", rep.Public.Meter, len(other.Grants()))
 	}
 
-	real.Stop()
+	other.Stop()
 	rep = w.look(tick)
 	w.wantProblem(rep, "cannot be reached")
 	w.wantState(rep, lease.Open, "")

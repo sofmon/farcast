@@ -150,6 +150,20 @@ func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 	return &CA{Cert: cert, CertPEM: certPEM, key: key}, nil
 }
 
+// OutlivesALeaf refuses a CA that ends before a leaf made at that moment would.
+// It reads the certificate alone, so a command can ask before it opens the key.
+func OutlivesALeaf(caCertPEM []byte, at time.Time) error {
+	cert, err := parseCert(caCertPEM)
+	if err != nil {
+		return err
+	}
+	if cert.NotAfter.Before(at.Add(leafValidity)) {
+		return fmt.Errorf("the instance's own certificate authority ends on %s, before a certificate made now would, and it cannot be renewed",
+			cert.NotAfter.UTC().Format(time.DateOnly))
+	}
+	return nil
+}
+
 // IssueServer issues a server (ServerAuth) leaf. identity becomes the leaf SAN:
 // an IP literal → IP SAN, a URI (with scheme) → URI SAN, otherwise a DNS SAN.
 // This single parameter lets the same code serve whichever carrier 2.3 binds

@@ -12,9 +12,12 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/oci"
 )
 
-// goldenComponents are the four components as the golden tests build them:
+// goldenComponents are the seven components as the golden tests build them:
 // name, package and binary path, as components.All() names them.
 var goldenComponents = []struct{ name, pkg, binaryPath string }{
+	{"concourse-door", "./concourse/cmd/concourse-door", "/concourse-door"},
+	{"concourse-entrance", "./concourse/cmd/concourse-entrance", "/concourse-entrance"},
+	{"concourse-renewer", "./concourse/cmd/concourse-renewer", "/concourse-renewer"},
 	{"datasphered", "./datasphere/cmd/datasphere", "/datasphere"},
 	{"fatline", "./fatline/cmd/fatline", "/fatline"},
 	{"shrike", "./shrike/cmd/shrike", "/shrike"},
@@ -107,6 +110,24 @@ func TestPinnedBaseChainsToBaseImage(t *testing.T) {
 // gzip at BestCompression, and the base config and manifest edited and encoded as
 // those rules say), and agreed. A base bump moves the config and manifest columns.
 var realBaseGoldens = map[string]golden{
+	"concourse-door": {
+		layer:    "sha256:5631744fd0cf156a9b7f9cdebad5e750e729b71f5da78f660205ade305635e2e",
+		diffID:   "sha256:fc7e0d8638b82ea8dcf1561449fd09c37d7c48180adb78c30de25741bc986fcc",
+		config:   "sha256:64c415647b64e8f68fdb0c022600b66698bbbf6ea00dfdc353416be75269dbd9",
+		manifest: "sha256:77f4ea6a5a5fad20b1ce25f9f88bd6831b3eec05d2dc03b93ff55ef9fdcb7b1d",
+	},
+	"concourse-entrance": {
+		layer:    "sha256:e20cb12eaab7a2316950347c3c0036eb2e3c658e7c086a187f81f0ae2a5d983e",
+		diffID:   "sha256:5ba61a686cdcb3a466cfe0fcb09202e29f62eab52103f5134d11cdbc9ce583dc",
+		config:   "sha256:1a4739b6ffb555fca3a5fad49f74245d2702d07615a504cc221f4da390f944f6",
+		manifest: "sha256:b73c06667e3677b989e0301f3fa33a4066fb01b0814a713e48e9dcae3a40d99c",
+	},
+	"concourse-renewer": {
+		layer:    "sha256:092099518d08711e4cc8edc890eb3c80c76060ad683a519ab2f32ef99163b8ee",
+		diffID:   "sha256:008e64d25b926f538ea3605746c1aee04502ca5b15e9d1552c15a64af5732df3",
+		config:   "sha256:57ed40e62bdcfd79cba305e100e03c9570038f8ebc449c7301f7c69ea46f7405",
+		manifest: "sha256:8e08c14327d7fb850eaac8920d6192a164f1dd2e29d6f629558e1396c1903755",
+	},
 	"datasphered": {
 		layer:    "sha256:539f3658bbbea28040c7a14162fd8f7792ba7b295f6083245837a8499f03ec8f",
 		diffID:   "sha256:f55ba6a4ef5a1c647fe070996316fe9cb66e4bc58a28f2328d4426dfb4a48cd7",
@@ -159,6 +180,24 @@ func syntheticBaseDocuments() (pin string, index, manifest, config []byte) {
 
 // syntheticGoldens are the golden digests on syntheticBaseDocuments.
 var syntheticGoldens = map[string]golden{
+	"concourse-door": {
+		layer:    "sha256:5631744fd0cf156a9b7f9cdebad5e750e729b71f5da78f660205ade305635e2e",
+		diffID:   "sha256:fc7e0d8638b82ea8dcf1561449fd09c37d7c48180adb78c30de25741bc986fcc",
+		config:   "sha256:767abd0013a3986a79d8300b65734096266a42bb7c8047090fbdf71ff9d652ed",
+		manifest: "sha256:325232ffa288ed136cfed23b4585b2ed581f306dadc861d04963bca443f1bd16",
+	},
+	"concourse-entrance": {
+		layer:    "sha256:e20cb12eaab7a2316950347c3c0036eb2e3c658e7c086a187f81f0ae2a5d983e",
+		diffID:   "sha256:5ba61a686cdcb3a466cfe0fcb09202e29f62eab52103f5134d11cdbc9ce583dc",
+		config:   "sha256:88e4db3e075992448f1f87b3030a2d09a4449182ee1c9707a2ada42ac89e9fbb",
+		manifest: "sha256:03df81d2f40e490289555b4397de520050cd4e478c4052a3ccd92e34eeccf62c",
+	},
+	"concourse-renewer": {
+		layer:    "sha256:092099518d08711e4cc8edc890eb3c80c76060ad683a519ab2f32ef99163b8ee",
+		diffID:   "sha256:008e64d25b926f538ea3605746c1aee04502ca5b15e9d1552c15a64af5732df3",
+		config:   "sha256:31e1f3111f5f7abd7aa5bce897abb35b12bfba4df769c469aa28c7eaaeed983b",
+		manifest: "sha256:ac30ed3e6abf8db046a0bed84afa427e774594161a52a3f13287ae107765c154",
+	},
 	"datasphered": {
 		layer:    "sha256:539f3658bbbea28040c7a14162fd8f7792ba7b295f6083245837a8499f03ec8f",
 		diffID:   "sha256:f55ba6a4ef5a1c647fe070996316fe9cb66e4bc58a28f2328d4426dfb4a48cd7",

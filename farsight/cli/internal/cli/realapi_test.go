@@ -43,6 +43,7 @@ import (
 	"testing"
 	"time"
 
+	cdeploy "github.com/sofmon/farcast/concourse/deploy"
 	"github.com/sofmon/farcast/concourse/routes"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -632,5 +633,84 @@ func TestEmptyRecordsAreMadeOnceAndThenWritten(t *testing.T) {
 				t.Errorf("a create over a record in use: %d, %v", code, refused)
 			}
 		})
+	}
+}
+
+// TestTheEntranceGetsAndLosesItsLoadBalancer (ADR 0026 P3; written, not run):
+// the visitors' entrance has a load balancer while something is open to the
+// internet, and none before and after. A Service's type is changed by the
+// same forced apply that makes it, and the server fills in fields of its own
+// for a balancer: the ports on the nodes and the port of the health check. A
+// balancer that an apply cannot take away bills on, and one of these fields
+// that stays would make the server refuse the next apply. The class may be
+// set once only, so the way back to a balancer is tried too.
+func TestTheEntranceGetsAndLosesItsLoadBalancer(t *testing.T) {
+	s := openRealAPISender(t)
+	ctx := t.Context()
+	image := "registry.example/concourse@" + sha("7")
+	apply := func(c cdeploy.EntranceConfig) int64 {
+		t.Helper()
+		stream, err := cdeploy.RenderEntrance(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs, err := kube.SplitStream(append([]byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: "+tcdeploy.DefaultNamespace+"\n---\n"), stream...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generation int64
+		for _, d := range docs {
+			applied, err := s.apply(ctx, d)
+			if err != nil {
+				t.Fatalf("%s: %v", docIdentity(d), err)
+			}
+			if d.Kind.Kind == "Deployment" {
+				generation = applied.Generation
+			}
+		}
+		return generation
+	}
+	service := func() map[string]any {
+		t.Helper()
+		k, _ := kube.KindOf("v1", "Service")
+		code, body, err := s.send(ctx, http.MethodGet, k.Path(tcdeploy.DefaultNamespace, cdeploy.Entrance), nil, "", nil)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("the read of the Service: %v, %v", err, realAPIRefusal(code, body))
+		}
+		var o struct{ Spec map[string]any }
+		if err := json.Unmarshal(body, &o); err != nil {
+			t.Fatal(err)
+		}
+		return o.Spec
+	}
+
+	open := cdeploy.EntranceConfig{Image: image, Copies: 1, Address: "198.18.0.7", AddressName: "farcast-realapi"}
+	closed := cdeploy.EntranceConfig{Image: image}
+	apply(closed)
+	for _, round := range []string{"the first opening", "the second"} {
+		before := apply(open)
+		spec := service()
+		if spec["type"] != "LoadBalancer" || spec["loadBalancerClass"] != "networking.gke.io/l4-regional-external" ||
+			spec["loadBalancerIP"] != open.Address || spec["externalTrafficPolicy"] != "Local" {
+			t.Errorf("%s: the Service has type %v, class %v, address %v, policy %v", round, spec["type"], spec["loadBalancerClass"], spec["loadBalancerIP"], spec["externalTrafficPolicy"])
+		}
+		t.Logf("fact: %s: the health check's port is there: %t", round, spec["healthCheckNodePort"] != nil)
+		if again := apply(open); again != before {
+			t.Errorf("%s: an unchanged apply moved the entrance's generation from %d to %d", round, before, again)
+		}
+		if spec2 := service(); spec2["healthCheckNodePort"] != spec["healthCheckNodePort"] || spec2["clusterIP"] != spec["clusterIP"] {
+			t.Errorf("%s: an unchanged apply gave the Service another port or address", round)
+		}
+
+		apply(closed)
+		spec = service()
+		if spec["type"] != "ClusterIP" {
+			t.Errorf("%s, closed again: the type is %v, and the balancer bills on", round, spec["type"])
+		}
+		for _, f := range []string{"loadBalancerClass", "loadBalancerIP", "externalTrafficPolicy", "healthCheckNodePort", "allocateLoadBalancerNodePorts"} {
+			if spec[f] != nil {
+				t.Errorf("%s, closed again: %s is still %v", round, f, spec[f])
+			}
+		}
 	}
 }

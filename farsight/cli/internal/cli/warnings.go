@@ -13,9 +13,11 @@ import (
 // config.Load, help and version among them, on stderr, before the command
 // runs. Each line names the instance or the pending entry, the role or the
 // kind, and a day count or a date, and nothing else of the record. They are
-// told from the records alone: the instances' metadata.yaml and the pending
-// entries' pending.yaml are read; nothing under identity/ is opened or
-// stat'ed, and no key is read.
+// told from the records and from public certificates: the instances'
+// metadata.yaml, the pending entries' pending.yaml, and the tunnel's two
+// certificates of each connected instance, with the one of the authority behind
+// them where they end soon (tunnelWarning), are read; nothing
+// under identity/ is opened or stat'ed, and no key is read.
 const (
 	// msgAnchorEndedWarning and msgAnchorEndsWarning are a certificate-route
 	// role's anchor on this machine that has ended, or that ends within 45
@@ -39,6 +41,9 @@ type routerWarning struct {
 	// long until the one or since the other.
 	date string
 	days int
+	// authority is the day when the instance's own authority ends, where that is
+	// too soon to make the tunnel's certificates new.
+	authority string
 }
 
 // text is the warning in words. A pending entry's name is one 'farcast
@@ -57,8 +62,20 @@ func (w routerWarning) text() string {
 	if config.ValidateInstanceName(name) != nil {
 		arg = strconv.Quote(name)
 	}
-	if w.code == warnAnchorExpired {
+	last := fmt.Sprintf(msgTunnelNoRenew, w.authority, arg)
+	switch w.code {
+	case warnAnchorExpired:
 		return fmt.Sprintf(msgAnchorEndedWarning, name, w.about.role, w.date, arg)
+	case warnTunnelExpired:
+		if w.authority != "" {
+			return fmt.Sprintf(msgTunnelEndedLastWarning, name, w.date, last)
+		}
+		return fmt.Sprintf(msgTunnelEndedWarning, name, w.date, arg)
+	case warnTunnelExpiring:
+		if w.authority != "" {
+			return fmt.Sprintf(msgTunnelEndsLastWarning, name, w.days, w.date, last)
+		}
+		return fmt.Sprintf(msgTunnelEndsWarning, name, w.days, w.date, arg)
 	}
 	return fmt.Sprintf(msgAnchorEndsWarning, name, w.about.role, w.days, w.date, arg)
 }
@@ -72,14 +89,15 @@ const (
 // routerWarnings is every warning the router prints before a command runs,
 // graded at now: per instance on this machine, a line for each
 // certificate-route role whose anchor has ended or ends within 45 days
-// (anchorWarnings); then a line for each pending install or device add that
-// is stale (pendingWarning). A list that fails, and an entry that cannot be
+// (instanceWarnings), and one for the tunnel's certificates that have ended or
+// end within 21 days (tunnelWarning); then a line for each pending install or
+// device add that is stale (pendingWarning). A list that fails, and an entry that cannot be
 // read or is refused, gives no warning: the command that reads it says why.
 func routerWarnings(dir config.Dir, now time.Time) []routerWarning {
 	var out []routerWarning
 	if names, err := dir.ListInstances(); err == nil {
 		for _, name := range names {
-			out = append(out, anchorWarnings(dir, name, now)...)
+			out = append(out, instanceWarnings(dir, name, now)...)
 		}
 	}
 	if names, err := dir.ListPending(); err == nil {
@@ -92,12 +110,12 @@ func routerWarnings(dir config.Dir, now time.Time) []routerWarning {
 	return out
 }
 
-// anchorWarnings is instance name's anchor warnings at now: none when its
+// instanceWarnings is instance name's warnings at now: none when its
 // metadata.yaml is not a plain file (config's CheckInstanceRecordFile, so a
 // FIFO in its place is never opened), cannot be read, or holds an identity
 // farcast refuses (checkRecordIdentity). ListInstances lists any directory,
 // so name may be one 'farcast install' would refuse (routerWarning.text).
-func anchorWarnings(dir config.Dir, name string, now time.Time) []routerWarning {
+func instanceWarnings(dir config.Dir, name string, now time.Time) []routerWarning {
 	if dir.CheckInstanceRecordFile(name) != nil {
 		return nil
 	}
@@ -116,6 +134,9 @@ func anchorWarnings(dir config.Dir, name string, now time.Time) []routerWarning 
 		default:
 			continue
 		}
+		out = append(out, w)
+	}
+	if w, ok := tunnelWarning(dir, name, meta, now); ok {
 		out = append(out, w)
 	}
 	return out

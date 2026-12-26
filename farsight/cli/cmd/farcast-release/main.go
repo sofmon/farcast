@@ -1,4 +1,4 @@
-// Command farcast-release builds a FarCast release: the four components with
+// Command farcast-release builds a FarCast release: the seven components with
 // exactly go.mod's toolchain Go, their layers and digest table, and farcast with
 // them embedded (ADR 0023 decision 4). Run it as
 //

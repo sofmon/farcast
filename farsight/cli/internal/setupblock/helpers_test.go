@@ -167,6 +167,19 @@ var newProjectBlockNames = []string{"setup-new", "setup-new-reader"}
 var shellBlockNames = []string{
 	"setup", "setup-reader", "setup-new", "setup-new-reader", "part", "google-made-key", "add-device", "add-device-reader", "add-writer",
 	"renew", "device-rm", "abandon", "abandon-no-pool", "abandon-device-add", "release", "release-no-pool",
+	"reserve-address", "return-address",
+}
+
+// testAddress is a public address, and testNames are hostnames that led to it.
+var (
+	testAddress = PublicAddress{Name: "x0address1", Region: "europe-west4", Address: "203.0.113.1"}
+	testNames   = []string{"www.example.org", "example.org"}
+)
+
+// unreserved is a without its number, as it is before the first block ran.
+func unreserved(a PublicAddress) PublicAddress {
+	a.Address = ""
+	return a
 }
 
 // renderAll renders every block and every console guide from tb's inputs.
@@ -204,6 +217,8 @@ func renderAll(inst Instance, dev, other, renewed, reader Device) (map[string]Bl
 	add("abandon-device-add", func() (Block, error) { return AbandonDeviceAdd(inst, other) })
 	add("release", func() (Block, error) { return Release(inst, append(providerIDs(dev), providerIDs(other)...)) })
 	add("release-no-pool", func() (Block, error) { return Release(noPool, nil) })
+	add("reserve-address", func() (Block, error) { return ReserveAddress(inst, unreserved(testAddress)) })
+	add("return-address", func() (Block, error) { return ReturnAddress(inst, testAddress, testNames, true) })
 	if err != nil {
 		return nil, nil, err
 	}

@@ -74,7 +74,7 @@ func TestBlocksNameNoProductOrInstance(t *testing.T) {
 	for i, it := 0, reflect.TypeFor[Instance](); i < it.NumField(); i++ {
 		fields = append(fields, it.Field(i).Name)
 	}
-	if want := []string{"Project", "Pool", "ReaderAccount", "WriterAccount", "NodeAccount", "ConditionTitle", "BucketPrefix"}; !slices.Equal(fields, want) {
+	if want := []string{"Project", "Pool", "ReaderAccount", "WriterAccount", "NodeAccount", "ConditionTitle", "BucketPrefix", "CertificateGrant"}; !slices.Equal(fields, want) {
 		t.Errorf("Instance's fields are %v, want %v", fields, want)
 	}
 	anyTag := regexp.MustCompile(`<<-?\s*'?"?([A-Za-z_]+)`)

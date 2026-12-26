@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -1353,6 +1355,61 @@ func (d Dir) SaveInstanceMTLS(name string, m MTLSMaterial) error {
 	return d.writeFileAtomic(filepath.Join(dir, caCertFile), m.CACertPEM)
 }
 
+// SaveRenewedLeaves replaces the operator's and FatLine's certificates and keys
+// under <instance>/fatline/, and neither file of the CA.
+//
+// A machine that stops while the files take their places, or two renewals that
+// save at the same moment, can leave a certificate beside the key of another.
+// The tunnel then does not open. The next renewal repairs it, because it needs
+// the CA alone, and whoever dials says so.
+func (d Dir) SaveRenewedLeaves(name string, m MTLSMaterial) error {
+	files := map[string][]byte{}
+	for _, f := range mtlsFiles(&m) {
+		if f.name != caCertFile && f.name != caKeyFile {
+			files[filepath.Join(d.fatlineDir(name), f.name)] = *f.data
+		}
+	}
+	return d.replaceFiles(files)
+}
+
+// replaceFiles writes all of the files beside the old ones first, and only then
+// do they take their places. So a full disk changes nothing.
+func (d Dir) replaceFiles(files map[string][]byte) error {
+	var staged []*stagedFile
+	defer func() {
+		for _, f := range staged {
+			f.drop()
+		}
+	}()
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		s, err := d.stageFile(path, files[path])
+		if err != nil {
+			return err
+		}
+		staged = append(staged, s)
+	}
+	for _, f := range staged {
+		if err := f.place(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TunnelLeaves reads the operator's certificate and FatLine's, both public, and
+// opens no key. Files that are missing, or are no regular files, are an error,
+// and then none is opened.
+func (d Dir) TunnelLeaves(name string) (client, server []byte, err error) {
+	if err := d.CheckInstanceMTLS(name); err != nil {
+		return nil, nil, err
+	}
+	if client, err = d.LoadOperatorLeaf(name); err != nil {
+		return nil, nil, err
+	}
+	server, err = d.readFile(filepath.Join(d.fatlineDir(name), serverCertFile))
+	return client, server, err
+}
+
 // mtlsFile is one file of an instance's mTLS material: its name under
 // <instance>/fatline/, and the field of the material it holds.
 type mtlsFile struct {
@@ -1483,33 +1540,57 @@ func (d Dir) writeInstanceFile(name, file string, data []byte) error {
 // because the gap between the two is a window in which the instance's record
 // is world-readable.
 func (d Dir) writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-")
+	f, err := d.stageFile(path, data)
 	if err != nil {
-		return d.fileErr("write %s", path, err)
+		return err
 	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }() // no-op once the rename succeeds
+	defer f.drop()
+	return f.place()
+}
 
+// stagedFile is a file written and flushed beside the place it is meant for.
+type stagedFile struct {
+	d         Dir
+	tmp, path string
+}
+
+func (d Dir) stageFile(path string, data []byte) (_ *stagedFile, err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path)+"-")
+	if err != nil {
+		return nil, d.fileErr("write %s", path, err)
+	}
+	s := &stagedFile{d: d, tmp: f.Name(), path: path}
+	defer func() {
+		if err != nil {
+			_ = f.Close() // a second close is an error that says nothing
+			s.drop()
+			err = d.fileErr("write %s", path, err)
+		}
+	}()
 	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return d.fileErr("write %s", path, err)
+		return nil, err
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return d.fileErr("write %s", path, err)
+		return nil, err
 	}
 	// Durability before visibility: a rename that beats its own contents to
 	// disk is how a crash produces an empty file with a valid name.
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return d.fileErr("write %s", path, err)
+		return nil, err
 	}
 	if err := f.Close(); err != nil {
-		return d.fileErr("write %s", path, err)
+		return nil, err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return d.fileErr("write %s", path, err)
+	return s, nil
+}
+
+// place gives the file its name, in one step.
+func (s *stagedFile) place() error {
+	if err := os.Rename(s.tmp, s.path); err != nil {
+		return s.d.fileErr("write %s", s.path, err)
 	}
 	return nil
 }
+
+// drop removes the staged file. Once place has given it its name, there is none.
+func (s *stagedFile) drop() { _ = os.Remove(s.tmp) }

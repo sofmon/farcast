@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -90,13 +91,16 @@ const (
 )
 
 // The Secrets FarCast's renderers write, which a Git credential may not be
-// named (A33-29): FatLine's and the keyholder's mTLS material, and every
-// application's egress credential, <app>-egress.
+// named (A33-29): FatLine's and the keyholder's mTLS material, every
+// application's egress credential, <app>-egress, and what an instance that
+// publishes something has: Concourse's Secrets, TechnoCore's part of its keys,
+// and every published application's certificate (ADR 0026).
 // TestGitCredentialRefusesEveryRenderedSecretName derives the names from the
 // renderers, so one a renderer adds and this list lacks fails it.
 var (
-	gitCredentialReservedNames  = []string{"fatline-mtls", "datasphered-mtls"}
-	gitCredentialReservedSuffix = "-egress"
+	gitCredentialReservedNames    = []string{"fatline-mtls", "datasphered-mtls", "technocore-concourse"}
+	gitCredentialReservedPrefixes = []string{"concourse-", "farcast-certificate-"}
+	gitCredentialReservedSuffix   = "-egress"
 )
 
 // secretNameShape is a DNS-1123 subdomain, the shape of a Secret's name:
@@ -409,12 +413,9 @@ func (c *gitCredentialCommand) checkUsage(args []string) error {
 
 // reservedSecretName says name is a Secret FarCast's renderers write.
 func reservedSecretName(name string) bool {
-	for _, r := range gitCredentialReservedNames {
-		if name == r {
-			return true
-		}
-	}
-	return strings.HasSuffix(name, gitCredentialReservedSuffix)
+	return slices.Contains(gitCredentialReservedNames, name) ||
+		slices.ContainsFunc(gitCredentialReservedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
+		strings.HasSuffix(name, gitCredentialReservedSuffix)
 }
 
 // gitUsernameShape is 1 to 256 printable bytes with no whitespace: ASCII

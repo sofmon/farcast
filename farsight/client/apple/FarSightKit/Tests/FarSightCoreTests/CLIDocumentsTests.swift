@@ -554,11 +554,14 @@ struct CLIDocumentsTests {
             #expect(problem.sentence == "\(ProblemText.what(problem.section, .credentialMissing)) · credential missing")
         }
         // credential_refused there likewise; credential_expired keeps its
-        // renewal, which is true on every route.
+        // renewal, which is true on every route: the enrolment's, or the
+        // private tunnel's for the two sections read through it.
         doc.sections = doc.sections.replacingOccurrences(of: "credential_missing", with: "credential_refused")
         #expect(try #require(try doc.world().instances.first).problems.allSatisfy { !$0.sentence.contains(" — ") })
         doc.sections = doc.sections.replacingOccurrences(of: "credential_refused", with: "credential_expired")
-        #expect(try #require(try doc.world().instances.first).problems.allSatisfy { $0.sentence.contains(" — this Mac's enrolment has ended") })
+        #expect(try #require(try doc.world().instances.first).problems.allSatisfy {
+            $0.sentence.contains($0.section == .network || $0.section == .seal ? " — a certificate of the private tunnel has ended" : " — this Mac's enrolment has ended")
+        })
     }
 
     @Test("the reader's route reaches only the six sections' problems: never the record's, a figure's or the read's")

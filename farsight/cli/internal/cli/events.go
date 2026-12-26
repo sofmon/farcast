@@ -366,6 +366,8 @@ const (
 	warnFilesLeft         = "files_left"
 	warnAnchorExpired     = "anchor_expired"
 	warnAnchorExpiring    = "anchor_expiring"
+	warnTunnelExpired     = "tunnel_expired"
+	warnTunnelExpiring    = "tunnel_expiring"
 	warnPendingStale      = "pending_stale"
 	warnOther             = "other"
 )

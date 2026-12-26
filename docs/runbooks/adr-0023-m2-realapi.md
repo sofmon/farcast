@@ -2,7 +2,7 @@
 
 From [ADR 0023](../adr/0023-one-download-farcast.md) M2.7b, which is not built at the commit this runbook is written against, farcast is to write to a cluster with its own server-side apply, not kubectl. An instance an older farcast wrote is then migrated once: each object's client-side apply entry is renamed to farcast's, and kubectl's last-applied annotation is removed. farcast's tests run against `kubetest`, a local emulation of the API server. kubetest does not track ownership field by field, does not default, and follows no generation rule of a real server. So it cannot show whether a migrated object keeps a field farcast later drops, whether the first apply after a migration rolls a workload, or what the server records for a patch. This runbook runs farcast's real-API suite against a real `kube-apiserver` and `etcd`, from envtest v1.36.2. They run on the keeper VM, listen only on that VM's loopback, and are reached from the Mac through `ssh -L`. The run sits between M2.7a and M2.7b: the migration is built only after it.
 
-**Status.** *Written 2026-11-18 against M2.7a. Run on 2026-11-18, from 2728e5f, and again on 2026-11-19, on M2.7b's tree before its commit (the M2 design's §31, "The re-run"); the Results of both are below.* Since M2.9a this suite, ADR 0023's, is twelve tests (R6's M2.9a note), M2.8's three among them. ADR 0026's are beside it, with [a runbook of their own](adr-0026-p1-realapi.md). As it now stands it has not run against a real server, and ADR 0023's M2 walk of 2026-11-24 ran without it.
+**Status.** *Written 2026-11-18 against M2.7a. Run on 2026-11-18, from 2728e5f, and again on 2026-11-19, on M2.7b's tree before its commit (the M2 design's §31, "The re-run"); the Results of both are below.* Since M2.9a this suite, ADR 0023's, is twelve tests (R6's M2.9a note), M2.8's three among them. ADR 0026's are beside it, with [a runbook of their own](adr-0026-p1-realapi.md). ADR 0023's M2 walk of 2026-11-24 ran without it. *(2026-12-25: the twelve ran beside ADR 0026's, and passed: Run 3 below.)*
 
 *(2026-11-19: the re-run builds from M2.7b's tree, built and not committed. There farcast writes with server-side apply and `farcast migrate` is built, so the opening paragraph's "is to" and "the run sits between M2.7a and M2.7b" describe Run 1 only. The re-run also records item 7 for the egress policy as `run` renders it, at a stale resourceVersion and at the stored one. In item 9 it also records a `/scale` write of 2, and whether a `/scale` write of 0 moves the time of farcast's Apply entry.)*
 
@@ -498,3 +498,26 @@ The run's scrubbed outcome is written into Results below and into the M2 design 
 - a `/scale` write of 2 is recorded under no manager, as one of 0 is, so Run 1's inferred cause does not explain it, and the cause is not known;
 - on this server, a `/scale` write of 0 leaves the time of farcast's Apply entry as it was, so the kernel's stop does not change what `run`'s adapted fact reads;
 - nothing in M2.7b has to change, and its commit is the operator's to make.
+
+### Run 3, 2026-12-25
+
+**The run.** The twelve tests as M2.9a and M2.8 left them, for the first time against a real server, in the same run as [ADR 0026's](adr-0026-p1-realapi.md), whose Results hold the build, the versions, the archive, the variations and the teardown. R6's M2.9a note names the tests and the counts. R1 step 6, the row-104 build and R7 are retired.
+
+**Each test.** The kube suite counted 10 results, and the cli suite 2. All 12 passed.
+
+| Test | Result |
+|---|---|
+| `TestForcedApplyRemovesAFieldDroppedFromTheManifest` | PASS, all seven cases; each object's only entry afterwards is `farcast/Apply` |
+| `TestReapplyingAnUnchangedJobIsANoOp` | PASS: 200, forced and unforced, with nothing moved |
+| `TestApplyRefusesAStaleResourceVersion` | PASS, all three subtests. A stale rv is answered 409 and nothing is written; a deleted Secret's rv is answered 201, recreating it. The egress policy is answered 409 at a stale rv with nothing written, then 200 and written at the stored one |
+| `TestMetadataOnlyListsCarryNoSecretData` | PASS: every metadata-only answer carries `apiVersion`, `kind` and `metadata` only |
+| `TestStatusCauseWireName` | PASS: 409, cause type `FieldManagerConflict` |
+| `TestTypedListItemsCarryNoKind` | PASS: typed items carry no kind; partial items are `PartialObjectMetadata` |
+| `TestKernelWritesAreTrackedAsTechnocore` | PASS: `Scale` to 0 and to 2 left `farcast/Apply` the only entry, with no entry owning `spec.replicas`; the write of 0 did not move that entry's time. `SetRequests` and `SaveConfigMap` are `technocore/Update` |
+| `TestForcedApplyTakesAnotherManagersField` | PASS: `realapi-other`'s merge PATCH was recorded as `realapi-other/Update` owning `spec.replicas`, and a forced `farcast` apply took the field back |
+| `TestServiceAccountUIDSurvivesAForcedApply` | PASS: the uid is kept by an unchanged apply, which moves nothing, and by one that adds a label |
+| `TestDeleteSecretHonoursItsUIDPrecondition` | PASS: a delete on the stored uid deletes; on the uid of a Secret made again since, 409 and the new one is kept; for one that is gone, 404 |
+| `TestEveryRenderedStreamAppliesOnARealServer` | PASS: all 24 streams applied twice, and no second apply moved anything. The Git credential's Secret, applied nowhere before, is among them |
+| `TestReaderReadsTheNamedServiceAccounts` | PASS: the reader gets `datasphered` and `farcast-builder` in `farcast-system`; another account there, the list, and the same names in another namespace are 403 |
+
+**What it decided:** nothing has to change.

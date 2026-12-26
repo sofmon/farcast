@@ -352,9 +352,10 @@ func TestGitCredentialRefusesEveryRenderedSecretName(t *testing.T) {
 		}
 	}
 	// A guard on the derivation, not the list: the renderers' Secrets are
-	// FatLine's, the keyholder's and the applications' egress credentials,
+	// FatLine's, the keyholder's, the applications' egress credentials and
+	// Concourse's,
 	// and the Git credential's own stream is there and set apart.
-	for _, want := range []string{"fatline-mtls", "datasphered-mtls", "api-egress"} {
+	for _, want := range []string{"fatline-mtls", "datasphered-mtls", "api-egress", "technocore-concourse", "concourse-entrance-lease", "farcast-certificate-web"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("renderedStreams renders no Secret %s, so this test derives too little: %q", want, names)
 		}

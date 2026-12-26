@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// checkHostname refuses a hostname that is not in the one spelling the record
+// CheckHostname refuses a hostname that is not in the one spelling the record
 // uses: lower case, no dot at the end, and nothing in it but letters, digits
 // and hyphens.
 //
 // The entrance compares the name a browser sends with this one, byte for byte.
 // A second spelling would be a route that no visitor reaches, or one that the
 // check for two equal hostnames does not see.
-func checkHostname(h string) error {
+func CheckHostname(h string) error {
 	if h == "" {
 		return errors.New("the hostname is missing")
 	}
@@ -153,7 +153,7 @@ func ParseURL(s string) (Target, error) {
 	if ascii(host) {
 		host = strings.ToLower(host)
 	}
-	if err := checkHostname(host); err != nil {
+	if err := CheckHostname(host); err != nil {
 		if strings.Contains(s, "@") {
 			// A slash in a password ends the hostname early, and the rest of
 			// the message would show what stands before it.

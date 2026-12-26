@@ -10,7 +10,7 @@
 #      no GOFLAGS or GOEXPERIMENT, from the environment or the go env file
 #   1  gofmt over every Go file outside vendor/
 #   1b what FarCast's binaries can start (ADR 0023 decision 1): every package
-#      farcast (5 platforms, untagged and farcast_embedded) and the four
+#      farcast (5 platforms, untagged and farcast_embedded) and the seven
 #      components link, parsed with go/ast and compared with the reviewed
 #      exec-allowlist.txt (about 1.3 s; about 7 s with an empty build cache)
 #   1c THIRD_PARTY_NOTICES is what vendor/ and the pinned Go give (about
@@ -222,7 +222,7 @@ go run ./farsight/cli/cmd/farcast-release execsites > "$TMP/exec.txt" \
   || die "listing what FarCast's binaries can start failed (above)"
 grep -v '^#' exec-allowlist.txt | diff -u - "$TMP/exec.txt" \
   || die "what FarCast's binaries can start has changed (above). Review every added line under ADR 0023 decision 1, and update exec-allowlist.txt in the same commit."
-ok "farcast on 5 platforms (untagged and farcast_embedded) and 4 components: $(wc -l < "$TMP/exec.txt" | tr -d ' ') reviewed lines"
+ok "farcast on 5 platforms (untagged and farcast_embedded) and 7 components: $(wc -l < "$TMP/exec.txt" | tr -d ' ') reviewed lines"
 
 # ---- 1c. third-party notices ------------------------------------------------------
 step "1c — third-party notices"
@@ -301,9 +301,9 @@ tar -cf - --exclude=./.git --exclude=./.claude --exclude=./bin \
   || { tail -n 30 "$R/c.log" >&2; die "the layers build from another path failed (above)"; }
 cmp -s "$R/a/SHA256SUMS" "$R/b/SHA256SUMS" && cmp -s "$R/a/SHA256SUMS" "$R/d/SHA256SUMS" \
   || { diff "$R/a/SHA256SUMS" "$R/b/SHA256SUMS" >&2; diff "$R/a/SHA256SUMS" "$R/d/SHA256SUMS" >&2; die "three builds of the same tree differ (above): the components, their layers or the Linux farcast that carries them are not reproducible"; }
-SAME='  (components/[a-z]+|layers/[a-z]+\.tar\.gz)$'
+SAME='  (components/[a-z-]+|layers/[a-z-]+\.tar\.gz)$'
 grep -E "$SAME" "$R/a/SHA256SUMS" > "$R/a.same"; grep -E "$SAME" "$R/c/SHA256SUMS" > "$R/c.same"
-[ "$(wc -l < "$R/a.same")" -eq 8 ] && cmp -s "$R/a.same" "$R/c.same" \
+[ "$(wc -l < "$R/a.same")" -eq 14 ] && cmp -s "$R/a.same" "$R/c.same" \
   || { diff "$R/a.same" "$R/c.same" >&2; die "the components or layers built from another source path differ from those built here (above)"; }
 go vet -tags farcast_embedded -overlay "$R/a/overlay.json" ./farsight/cli/internal/components/ ./farsight/cli/cmd/farcast/
 go test -tags farcast_embedded -overlay "$R/a/overlay.json" ./farsight/cli/internal/components/

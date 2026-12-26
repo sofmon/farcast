@@ -2,6 +2,7 @@ package kube
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -96,6 +97,19 @@ type Client struct {
 	http      *http.Client
 	tokenPath string
 	namespace string
+
+	// manager is what writes are named as when it is not FieldManager.
+	manager string
+}
+
+// As is a copy of the client whose writes the server records under another name.
+// The kernel's client is not the only one of FarCast's in the cluster: the
+// certificate renewer writes too (ADR 0026 decision 8), and whoever reads an
+// object must see which of the two it was.
+func (c *Client) As(manager string) *Client {
+	other := *c
+	other.manager = manager
+	return &other
 }
 
 // InCluster builds a Client from the ServiceAccount the pod is running as.
@@ -238,13 +252,72 @@ func (c *Client) SaveConfigMap(ctx context.Context, namespace string, cm ConfigM
 	return err
 }
 
+// GetSecret reads a Secret. A missing one is ErrNotFound.
+func (c *Client) GetSecret(ctx context.Context, namespace, name string) (*Secret, error) {
+	var out Secret
+	path := fmt.Sprintf("/api/v1/namespaces/%s/secrets/%s",
+		url.PathEscape(namespace), url.PathEscape(name))
+	if err := c.get(ctx, path, "", &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PatchSecret changes some of a Secret's keys and leaves the others alone. A
+// key whose value is nil is taken away.
+//
+// version is the ResourceVersion that the caller read. If anybody has written
+// since then, nothing is changed and the answer is ErrConflict. The Secret must
+// exist: a patch creates nothing. now is its new ResourceVersion.
+//
+// An error can hold what the server answered, and a server can quote what it
+// was sent. So a caller never logs it or writes it down.
+func (c *Client) PatchSecret(ctx context.Context, namespace, name, version string, change map[string][]byte) (now string, err error) {
+	data := map[string]any{}
+	for key, value := range change {
+		data[key] = nil
+		if value != nil {
+			data[key] = value // as base64, which is what the API wants
+		}
+	}
+	return c.patchData(ctx, "secrets", namespace, name, version, data)
+}
+
+// PatchConfigMap sets some of a ConfigMap's keys, by the same rules as
+// PatchSecret.
+func (c *Client) PatchConfigMap(ctx context.Context, namespace, name, version string, change map[string]string) (now string, err error) {
+	data := map[string]any{}
+	for key, value := range change {
+		data[key] = value
+	}
+	return c.patchData(ctx, "configmaps", namespace, name, version, data)
+}
+
+func (c *Client) patchData(ctx context.Context, kind, namespace, name, version string, data map[string]any) (string, error) {
+	if version == "" {
+		return "", errors.New("kube: a change to an object's data must name the version that was read")
+	}
+	body, err := json.Marshal(map[string]any{
+		"metadata": map[string]string{"resourceVersion": version}, "data": data,
+	})
+	if err != nil {
+		return "", fmt.Errorf("kube: encode the change: %w", err)
+	}
+	var out struct {
+		Metadata ObjectMeta `json:"metadata"`
+	}
+	path := fmt.Sprintf("/api/v1/namespaces/%s/%s/%s", url.PathEscape(namespace), kind, url.PathEscape(name))
+	err = c.do(ctx, http.MethodPatch, path, "", "application/merge-patch+json", body, &out)
+	return out.Metadata.ResourceVersion, err
+}
+
 func (c *Client) get(ctx context.Context, path, selector string, out any) error {
 	return c.do(ctx, http.MethodGet, path, selector, "", nil, out)
 }
 
 // do sends one request. Its query is the label selector, when one is set, and
-// fieldManager=FieldManager on every method but GET, so every write the kernel
-// makes names it and no read does.
+// the client's field manager on every method but GET: FieldManager, or what As
+// says. So every write names who made it and no read does.
 func (c *Client) do(ctx context.Context, method, path, selector, contentType string, body []byte, out any) error {
 	u := *c.base
 	u.Path = path
@@ -253,7 +326,7 @@ func (c *Client) do(ctx context.Context, method, path, selector, contentType str
 		q.Set("labelSelector", selector)
 	}
 	if method != http.MethodGet {
-		q.Set("fieldManager", FieldManager)
+		q.Set("fieldManager", cmp.Or(c.manager, FieldManager))
 	}
 	u.RawQuery = q.Encode()
 

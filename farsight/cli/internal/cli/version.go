@@ -108,7 +108,7 @@ func (r versionResult) Human(w io.Writer) error {
 		return err
 	}
 	for _, c := range r.Components {
-		if _, err := fmt.Fprintf(w, "    %-11s  %s  %s\n", c.Name, c.Go, c.Manifest); err != nil {
+		if _, err := fmt.Fprintf(w, "    %-18s  %s  %s\n", c.Name, c.Go, c.Manifest); err != nil {
 			return err
 		}
 	}

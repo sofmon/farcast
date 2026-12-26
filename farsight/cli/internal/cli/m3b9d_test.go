@@ -876,7 +876,8 @@ type m3b9dQuestion struct {
 // on it and pushes or builds an image; grants: it writes the bucket's
 // policy; mints: it mints the instance's storage, the record naming no
 // bucket; material: it mints the instance's mTLS material, which was not
-// on this machine, and calls its writing seam before it does. writerAfter
+// on this machine, and calls its writing seam before it does; leaves: it
+// makes the two certificates that are here, and their keys, new. writerAfter
 // is how many of its questions a run answers yes before it may call its
 // writing seam, the cluster's writer (m3b9dWriterAllowed), at least 1;
 // run's is 1, its writer opening after the fetch's yes (ADR 0024 M3b.8),
@@ -894,6 +895,7 @@ type m3b9dSeries struct {
 	grants      bool
 	mints       bool
 	material    bool
+	leaves      bool
 	writerAfter int
 }
 
@@ -948,7 +950,7 @@ func m3b9dLaterQuestions() []m3b9dSeries {
 		{name: "connect, a resume that mints, built from source", fixture: m3b9dDeployWith(m3b8t1fFromSource, newConnectRig, resumed), records: both,
 			questions: []m3b9dQuestion{resumeMints, build("fatline"), build("shrike")}, writes: true, material: true, writerAfter: 3},
 		{name: "redeploy, built from source", fixture: m3b9dDeployWith(m3b8t1fFromSource, newRedeployRig), records: both,
-			questions: []m3b9dQuestion{build("fatline"), build("shrike"), change}, writes: true, writerAfter: 3},
+			questions: []m3b9dQuestion{build("fatline"), build("shrike"), change}, writes: true, leaves: true, writerAfter: 3},
 	}
 	for _, summary := range []bool{false, true} {
 		path := "the granted path"
@@ -1208,7 +1210,9 @@ func m3b9dDeclined(t *testing.T, what string, run m3b9dRun, s m3b9dSeries, k int
 // before the run, is there after it when s mints it, and, when s does not,
 // is there after the run exactly when it was before, and every file under
 // the instance's fatline directory holds after the run the bytes it held
-// before it, none removed and none added. And (ADR 0024 M3b.10, test 38),
+// before it, none removed and none added, but for the two certificates of the
+// tunnel and their keys, all new, when s renews them (leaves). And (ADR 0024
+// M3b.10, test 38),
 // the run's consent being a terminal's yes (ConsentAnswered): unless every
 // mint of the instance's storage is made with it; every open of the
 // bucket's IAM before the last answer is the plan's, with no consent and
@@ -1318,7 +1322,19 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 	if s.material {
 		return
 	}
-	if added, changed, gone := m3b9dFilesMoved(run.before.material(), run.after.material()); added+changed+gone != 0 {
+	before, after := run.before.material(), run.after.material()
+	if s.leaves {
+		// The four that a redeploy makes new, and not the authority's two.
+		for _, f := range []string{"client.crt", "client.key", "server.crt", "server.key"} {
+			f = filepath.Join(run.before.fatline, f)
+			if before[f] == "" || after[f] == "" || before[f] == after[f] {
+				t.Errorf("%s left %s as it was, or did not hold it; want it made new", what, filepath.Base(f))
+			}
+			delete(before, f)
+			delete(after, f)
+		}
+	}
+	if added, changed, gone := m3b9dFilesMoved(before, after); added+changed+gone != 0 {
 		t.Errorf("%s changed %d of the files under the instance's fatline directory, removed %d and added %d new; want each with the bytes it had before the run, none removed and none added, the run not minting the instance's mTLS material",
 			what, changed, gone, added)
 	}
@@ -1381,7 +1397,8 @@ func m3b9dAnsweredEvery(t *testing.T, what string, run m3b9dRun, s m3b9dSeries) 
 // it, and every other series has the material on this machine after the
 // run exactly when it had it before, every file under the instance's
 // fatline directory with the bytes it held before the run, none removed
-// and none added; and run makes no Google write (m3b9dAnsweredEvery).
+// and none added, but for redeploy, which makes the tunnel's two certificates
+// new; and run makes no Google write (m3b9dAnsweredEvery).
 // Every such run keeps m3b9dHolds's rules, a build's token minted on the
 // writer's provider among them. In every run here of connect, redeploy,
 // kernel deploy, storage deploy and run, each call of the writing seam

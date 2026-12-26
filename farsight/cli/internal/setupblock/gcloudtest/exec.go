@@ -425,6 +425,11 @@ var specs = map[string]spec{
 	"projects remove-iam-policy-binding": {pos: 1, flags: map[string]flagSpec{"--member": req(), "--role": req(),
 		"--condition": optFixed("None"), "--all": {kind: mayBare}}, oneOf: []string{"--condition", "--all"}},
 
+	"compute addresses describe": {pos: 1, flags: map[string]flagSpec{"--region": req(), "--project": req(),
+		"--format": fixed("value(networkTier,addressType,status,address)")}},
+	"compute addresses create": {pos: 1, flags: map[string]flagSpec{"--region": req(), "--network-tier": fixed("STANDARD"), "--project": req()}},
+	"compute addresses delete": {pos: 1, flags: map[string]flagSpec{"--region": req(), "--project": req()}},
+
 	"iam service-accounts list":           {flags: map[string]flagSpec{"--project": req(), "--format": fixed("value(email)")}},
 	"iam service-accounts describe":       {pos: 1, flags: map[string]flagSpec{"--project": req()}},
 	"iam service-accounts create":         {pos: 1, flags: map[string]flagSpec{"--project": req()}},
@@ -612,6 +617,9 @@ func (st *State) run(c command, readFile func(string) ([]byte, error)) (string, 
 	}
 	if strings.HasPrefix(c.verb, "iam service-accounts ") {
 		return st.account(c, readFile)
+	}
+	if strings.HasPrefix(c.verb, "compute addresses ") {
+		return st.address(c)
 	}
 	if strings.HasPrefix(c.verb, "iam workload-identity-pools providers ") {
 		return st.provider(c, readFile)

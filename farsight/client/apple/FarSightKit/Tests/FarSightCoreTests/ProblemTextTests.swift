@@ -30,8 +30,8 @@ struct ProblemTextTests {
             + "farcast instances shows the reader's state",
         .credentialRefused: "network not read · credential refused — check this machine's clock; then the key id "
             + "(farcast reader record); a reader key expires with its certificate: farcast reader init <instance> --rotate",
-        .credentialExpired: "network not read · credential expired — this Mac's enrolment has ended; a human paste renews it, "
-            + "with farcast device renew from a later FarCast",
+        .credentialExpired: "network not read · credential expired — a certificate of the private tunnel has ended; "
+            + "farcast redeploy <instance> makes both new",
         .unsafeEnvironment: "network not read · environment refused",
         .endpointRefused: "network not read · endpoint refused",
         .clusterUnreachable: "network not read · cluster unreachable — check the network",
@@ -189,6 +189,7 @@ struct ProblemTextTests {
     static let refused = "check this machine's clock; then the key id (farcast reader record); "
         + "a reader key expires with its certificate: farcast reader init <instance> --rotate"
     static let expired = "this Mac's enrolment has ended; a human paste renews it, with farcast device renew from a later FarCast"
+    static let tunnelEnded = "a certificate of the private tunnel has ended; farcast redeploy <instance> makes both new"
     static let clusterForbidden = "the reader may not read this: farcast reader grant <instance>; "
         + "if the reader was just set up, IAM changes can take 7 minutes or longer"
     static let clusterUnauthorized = "the cluster refused the reader's token: check that the Cloud Shell step granted "
@@ -224,7 +225,7 @@ struct ProblemTextTests {
             let refused: String? = keyRoute ? Self.refused : route == .certificate
                 ? "check this Mac's clock; then that the reader's provider is still enabled in the instance's pool" : nil
             #expect(remedy(.credentialRefused) == refused, "\(at)")
-            #expect(remedy(.credentialExpired) == Self.expired, "\(at)")
+            #expect(remedy(.credentialExpired) == (section == .network || section == .seal ? Self.tunnelEnded : Self.expired), "\(at)")
             #expect(remedy(.forbidden) == (section == .identity
                 ? "the reader may not list the pool's providers; check the setup's pool viewer grant; IAM changes can take 7 minutes or longer"
                 : Self.clusterForbidden), "\(at)")
