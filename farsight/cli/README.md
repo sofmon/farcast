@@ -1796,7 +1796,7 @@ A request that changes nothing has the meter fact, since ADR 0024 M3b.8 `identit
 
 ### What the kernel may do once it is running
 
-Stop **applications**, and before them the public side of an instance that publishes something *(since ADR 0026 P2, built 2026-12-24 to 2026-12-25, offline; nothing can be published yet)*, and nothing else. `datasphered` and FatLine carry `farcast.sofmon.com/tier: system` and are classified last-to-die: stopping them would make storage impossible to unseal while the instance kept billing ([ADR 0008](../../docs/adr/0008-in-cluster-key-delivery.md)). A workload carrying no tier label is protected rather than stopped, and counted in the report — the two mistakes are not equally bad, so the tie goes to not stopping.
+Stop **applications**, and before them the public side of an instance that publishes something *(since ADR 0026 P2, built 2026-12-24 to 2026-12-25, offline)*, and nothing else. `datasphered` and FatLine carry `farcast.sofmon.com/tier: system` and are classified last-to-die: stopping them would make storage impossible to unseal while the instance kept billing ([ADR 0008](../../docs/adr/0008-in-cluster-key-delivery.md)). A workload carrying no tier label is protected rather than stopped, and counted in the report — the two mistakes are not equally bad, so the tie goes to not stopping.
 
 **What its checkpoint holds** *(version 2, since 2026-11-12)*. The `technocore-ledger` ConfigMap carries the ledger, the last observation, since ADR 0026 P2 the state of the public side ([technocore's README](../../technocore/README.md#what-visitors-may-cost)), and two records:
 

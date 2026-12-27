@@ -42,7 +42,7 @@ This is the core metaphor for FarCast: your environment exists in the cloud, but
 
 **In the books:** The Grand Concourse is a public street of shops, about a hundred kilometres long. Its pieces stand on different worlds, joined by farcasters, so that a crowd walks it as one street.
 
-**In the OS:** Concourse is the public side of an instance, specified and mostly not built yet. Visitors come in here and not through FatLine, and only to what the operator has opened. Unlike its namesake it joins no worlds: each instance has its own.
+**In the OS:** Concourse is the public side of an instance, built offline and never used on a real instance. Visitors come in here and not through FatLine, and only to what the operator has opened. Unlike its namesake it joins no worlds: each instance has its own.
 
 ### DataSphere
 

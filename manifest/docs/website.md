@@ -2,9 +2,9 @@
 
 This page is for you if you write a website, or any application with a web page, and it should one day be open to the internet from a FarCast instance.
 
-> **Not built yet.** Publishing is specified in [ADR 0026](../../docs/adr/0026-publishing-an-application.md). No command opens an application to the internet today. You can already write your website by these rules, and `farcast run` it on an instance.
+> **Built, and never used on a real instance.** The operator opens a website with [`farcast publish`](../../farsight/cli/README.md#farcast-publish--open-an-application-to-the-internet-adr-0026-p3), which was tested only against a pretended cluster ([ADR 0026](../../docs/adr/0026-publishing-an-application.md)). You can write your website by these rules, and `farcast run` it on an instance.
 
-**Only the operator opens a website.** The operator is the person who runs the FarCast instance. They will do it with a command, and they are asked first. Your repository cannot ask for it. There is no key for it in the manifest, and there never will be ([why](../README.md#reserved--not-yet-specified)).
+**Only the operator opens a website.** The operator is the person who runs the FarCast instance. They do it with a command, and they are asked first. Your repository cannot ask for it. There is no key for it in the manifest, and there never will be ([why](../README.md#reserved--not-yet-specified)).
 
 A complete example is in [`examples/website`](../examples/website/main.go).
 
@@ -68,7 +68,7 @@ A published website is of the kind **pages**: public pages that people read.
 
 Your website still opens if it uses one of these. The part that needs it stays broken.
 
-One short form with `POST`, such as a contact form, is planned as a kind of its own, **form** (ADR 0026, decision 15). It is not built yet either.
+One short form with `POST`, such as a contact form, is planned as a kind of its own, **form** (ADR 0026, decision 15). It is not built yet.
 
 ## What your application sees of a visitor
 

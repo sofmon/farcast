@@ -1,6 +1,6 @@
 # ADR 0026 — Publishing an Application: the Operator Opens It to the Internet, the Repository Never Does
 
-**Status:** Accepted in part (2026-12-24) by the operator. Proposed on 2026-12-23. Of what is below, the first two preconditions (*What must be true first*) and P1 and P2 (*Phases*) are built. P1 and P2 were built 2026-12-24 to 2026-12-25, offline, and P1's tests against a real API server ran on 2026-12-25 and passed. P3 is begun: its three programs were built on 2026-12-25, offline, and nothing starts them yet ([design](../design/concourse-p3-design.md)).
+**Status:** Accepted in part (2026-12-24) by the operator. Proposed on 2026-12-23. Of what is below, the first two preconditions (*What must be true first*) and P1 and P2 (*Phases*) are built. P1 and P2 were built 2026-12-24 to 2026-12-25, offline, and P1's tests against a real API server ran on 2026-12-25 and passed. P3 is begun: its three programs were built on 2026-12-25 and `farcast publish`, which starts them, on 2026-12-26, both offline ([design](../design/concourse-p3-design.md)). No application was ever opened on a real instance.
 
 - **Accepted:**
   - what the operator asked for: only the operator can open an application, certificates come from the cloud provider where that is possible, and public traffic is encrypted inside Google's network too;
@@ -96,7 +96,7 @@ Shown the options, with who can read a page in each, the operator chose to open 
 
 ### The parts and their connections
 
-Two drawings of what the decisions below describe. The parts of Concourse are violet. The gray boxes are not part of it. A dashed frame is one Pod, or in the second drawing the whole cluster. Of this, the route record's format, the door's place in the application's Pod, TechnoCore's part, the three programs and their objects for the cluster are built, all offline. No command applies them, and no part of it runs.
+Two drawings of what the decisions below describe. The parts of Concourse are violet. The gray boxes are not part of it. A dashed frame is one Pod, or in the second drawing the whole cluster. Of this, the route record's format, the door's place in the application's Pod, TechnoCore's part, the three programs and their objects for the cluster are built, all offline. `farcast publish` applies them, and none of it ever ran on a real instance.
 
 **The way of a visitor.** farcast.one is the case on the left: one application with a hostname to itself. The hall and the two Pods behind it are the case with paths, from P6. Everything from the visitors' entrance down runs in the instance's cluster.
 

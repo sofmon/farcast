@@ -121,7 +121,7 @@ The checkpoint also records **each workload a cost shutdown stopped** — namesp
 
 ### What visitors may cost
 
-*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). The program of the visitors' entrance is built since 2026-12-25, but nothing starts it, so nothing can be opened. On 2026-12-27 a kernel with this code ran for some minutes on a real instance that publishes nothing: it counted one load balancer, not two, and logged no problem of the public side.*
+*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). The visitors' entrance is built since 2026-12-25, and `farcast publish`, which starts it, since 2026-12-26, both offline. On 2026-12-27 a kernel with P2's code ran for some minutes on a real instance that publishes nothing: it counted one load balancer, not two, and logged no problem of the public side. TechnoCore never guarded a public site on a real instance.*
 
 Strangers decide how much a published application sends. So the public side has a monthly budget of its own inside the one cost limit, and it serves only under a lease from the kernel. On an instance that publishes nothing there is no public side to guard, and the kernel reads one ConfigMap and one Service more at each look.
 
