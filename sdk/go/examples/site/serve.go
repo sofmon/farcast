@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ type server struct {
 	stamps  *stamps       // the numbers in the forms
 	turn    chan struct{} // holds one: the form that is being decided
 	queue   time.Duration // how long a form waits for its turn
-	sheet   file          // the form's style
+	sheet   file          // the style of what only the board's pages have
 	contact string        // the page that says how to reach the owner, or "" where the site has none
 }
 
@@ -113,7 +114,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, f file) {
 // address behind /board.
 func (s *server) serveBoard(w http.ResponseWriter, r *http.Request, rest string) {
 	if rest == "" {
-		http.Redirect(w, r, "/board/", http.StatusMovedPermanently)
+		http.Redirect(w, r, asAsked("/board/", r), http.StatusMovedPermanently)
 		return
 	}
 	title := strings.TrimSuffix(strings.TrimPrefix(rest, "/"), "/")
@@ -122,44 +123,77 @@ func (s *server) serveBoard(w http.ResponseWriter, r *http.Request, rest string)
 		return
 	}
 	if !strings.HasSuffix(rest, "/") {
-		http.Redirect(w, r, "/board/"+title+"/", http.StatusMovedPermanently)
+		http.Redirect(w, r, asAsked("/board/"+title+"/", r), http.StatusMovedPermanently)
 		return
 	}
 
 	v, now := s.board.view(r.Context()), s.clock()
-	if rest != "/" && !v.nothing() {
-		if c := v.reading.byTitle[title]; c != nil {
-			s.send(w, r, http.StatusOK, boardfile.Heading(c.title), conversationDesc, "/board/"+c.title+"/",
-				conversationPage(c, v, now, s.writePart(v, now, c.title, nil, "")))
-			return
-		}
-		if v.now == open {
+	n, isPage := pageAsked(r)
+	if !v.nothing() {
+		c, pages := v.reading.byTitle[title], 0
+		switch {
+		case rest == "/":
+			pages = pagesOf(len(v.reading.conversations), conversationsOnPage)
+		case c != nil:
+			pages = pagesOf(len(c.entries), postsOnPage)
+		case v.now == open:
 			s.noConversation(w, r)
 			return
 		}
+		switch {
+		case pages == 0:
+		case !isPage, n > pages && v.now == open:
+			s.send(w, r, http.StatusNotFound, noPageTitle, noNumberSentence, "",
+				missingPage(noPageTitle, noNumberSentence, noConversationWhere, "/board/", noConversationButton))
+			return
+		case n > pages:
+		case c == nil:
+			s.send(w, r, http.StatusOK, pageTitle(boardTitle, n), boardDesc, listAt(n), listPage(v, now, n, s.askToWrite(v, now)))
+			return
+		default:
+			s.send(w, r, http.StatusOK, pageTitle(boardfile.Heading(c.title), n), conversationDesc, conversationAt(c.title, n),
+				conversationPage(c, v, now, n, s.writePart(v, now, c.title, nil, "")))
+			return
+		}
 	}
-	// The list of conversations. It also stands where a conversation would
-	// while the board cannot read its storage: then it cannot say that there
-	// is no such conversation, and says what it can, that the board is locked
-	// or out of reach.
-	status, path := http.StatusOK, "/board/"
-	if v.nothing() || rest != "/" {
-		status, path = http.StatusServiceUnavailable, ""
+	// There is nothing to show, because the board cannot read its storage.
+	// It cannot say either that there is no such conversation, or that a
+	// conversation has no such page: they may have come since. So it says
+	// what it can, that the board is locked or out of reach.
+	s.send(w, r, http.StatusServiceUnavailable, boardTitle, boardDesc, "", lockedPage(v))
+}
+
+// asAsked is an address with the number of the page somebody asks for.
+func asAsked(at string, r *http.Request) string {
+	if n, ok := pageAsked(r); ok {
+		return withPage(at, n)
 	}
-	if rest != "/" {
-		v.reading = nil
+	return at
+}
+
+// pageAsked is the number of the page somebody asks for, 1 where they name
+// none. It reports false for what is no number of a page.
+func pageAsked(r *http.Request) (int, bool) {
+	asked, ok := r.URL.Query()["page"]
+	if !ok {
+		return 1, true
 	}
-	s.send(w, r, status, boardTitle, boardDesc, path, listPage(v, now, s.askToWrite(v, now)))
+	n, err := strconv.Atoi(asked[0])
+	return n, len(asked) == 1 && err == nil && n >= 1 && strconv.Itoa(n) == asked[0]
+}
+
+// pageTitle is the title of a page in the browser's own list: the pages after
+// the first say which they are.
+func pageTitle(title string, n int) string {
+	if n > 1 {
+		return title + ", page " + strconv.Itoa(n)
+	}
+	return title
 }
 
 // askToWrite is the last part of the list of conversations: a button that
-// leads to the form, or the reason why nobody can write now. While the board
-// has nothing to show because its storage does not answer, the page says
-// that once, and this part says nothing.
+// leads to the form, or the reason why nobody can write now.
 func (s *server) askToWrite(v view, now time.Time) *writeData {
-	if v.nothing() {
-		return nil
-	}
 	part := s.writePart(v, now, "", nil, "")
 	if part.Form != nil {
 		part.Form = nil

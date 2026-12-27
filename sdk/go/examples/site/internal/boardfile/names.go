@@ -14,6 +14,8 @@
 //	board/quiet/<mark>/<day>      this writer may not write before that day
 //	board/writer/<mark>/<time>    the fingerprint of this mark's password, or that it is blocked
 //	board/closed-to-new           while this exists, only people with a post on the board can write
+//	board/summary/<time>          what the whole board talks about, written by AI
+//	board/summary/<title>/<time>  the same for one conversation
 //	agreed/<post>                 what the writer agreed to: no text, no name
 //
 // <title> is the short title its owner gave a conversation, and its address.
@@ -24,7 +26,7 @@
 // An object is written once and never changed. Three rules settle what
 // happens when two programs act at the same moment, without a lock: gone
 // beats shown, shown beats waiting, and under board/writer/<mark>/ the latest
-// counts.
+// counts. Of the summaries of one conversation the latest counts too.
 package boardfile
 
 import (
@@ -42,6 +44,7 @@ const (
 	WaitingDir  = "board/waiting/"
 	QuietDir    = "board/quiet/"
 	WriterDir   = "board/writer/"
+	SummaryDir  = "board/summary/"
 	ClosedToNew = "board/closed-to-new"
 	AgreedDir   = "agreed/"
 )
@@ -122,11 +125,12 @@ func (p PostName) String() string {
 // counts one post a day by it.
 func Day(t time.Time) string { return t.UTC().Format(DayLayout) }
 
-// writerTime is how the moment a writer's object was made is written in its
-// name. Names made so sort as the moments do, so the last name is the latest.
+// writerTime is how the moment a writer's object or a summary was made is
+// written in its name. Names made so sort as the moments do, so the last name is the latest.
 const writerTime = "20060102T150405Z"
 
-// WriterName returns the last part of the name of a writer's object made at t.
+// WriterName returns the last part of the name of a writer's object, or of a
+// summary, made at t.
 func WriterName(t time.Time) string { return t.UTC().Format(writerTime) }
 
 // ParseWriterName gives the moment back.
@@ -137,14 +141,14 @@ func ParseWriterName(s string) (time.Time, bool) {
 
 // A Place is what one name under board/ says, without the object's content.
 type Place struct {
-	Kind  string // "shown", "gone", "waiting", "quiet", "writer", "closed-to-new", or "" for a name nobody knows
+	Kind  string // "shown", "gone", "waiting", "quiet", "writer", "summary", "closed-to-new", or "" for a name nobody knows
 	Post  string // the post's name, for shown, gone and waiting
 	Name  PostName
-	Title string // for shown
+	Title string // for shown, and for summary: "" there means the whole board
 	Pile  string // for waiting: Known or New
 	Mark  string // for quiet and writer
 	Day   string // for quiet: the day before which the mark may not write
-	Made  string // for writer: the last part of the name, which is a time
+	Made  string // for writer and summary: the last part of the name, which is a time
 }
 
 // ParsePlace reads a name below the application's own part of storage, such
@@ -179,6 +183,15 @@ func ParsePlace(key string) Place {
 		mark, made, _ := strings.Cut(key[len(WriterDir):], "/")
 		if _, ok := ParseWriterName(made); ok && ValidMark(mark) {
 			return Place{Kind: "writer", Mark: mark, Made: made}
+		}
+	case strings.HasPrefix(key, SummaryDir):
+		// No title looks like a time: a title has no capital letter.
+		title, made, one := strings.Cut(key[len(SummaryDir):], "/")
+		if !one {
+			title, made = "", title
+		}
+		if _, ok := ParseWriterName(made); ok && (!one || ValidTitle(title)) {
+			return Place{Kind: "summary", Title: title, Made: made}
 		}
 	}
 	return Place{}

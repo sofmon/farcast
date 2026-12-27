@@ -220,7 +220,7 @@ The operator looked at all of these on 2026-12-24. They first chose a long code 
 The operator's principle of 2026-12-24: *"If we want the purest idea we need to separate the idea form the person."* FarCast does not write down whose idea a feature was. The board may still show who took part in a conversation, for whoever likes history. So:
 
 - **A post shows a name of the writer's choice, the mark and the day.** Nothing else about them. The name may be made up, and the form says so.
-- **There are no** points, ranks, counts of posts, best answers, "started by" or "idea by" lines, and no page that lists what one person wrote.
+- **There are no** points, ranks, counts of posts, best answers, "started by" or "idea by" lines, and no page that lists what one person wrote. **As built** (2026-12-27): the conversations stand in the order of how lively they are, by the operator's wish of that day. That measure is about a conversation and no person, and no page shows the number.
 - **A conversation is not named after its first post or its writer.** The operator gives it a short title when they let the first post through, such as `photos-for-five`. That is also its address.
 - **Nothing leads from a feature or a decision back to a post or a person.** A conversation does not say "this was built from here" either, because that is the same link from the other end.
 - **The operator's own name appears nowhere,** not on farcast.one and not in a copy. What they write on the board stands under "FarCast", and nobody else can use that name. In a copy it is "the owner", unless the owner's file says otherwise. Whether the law asks for a person's name somewhere on the site is open (§10, no. 2).
@@ -271,6 +271,16 @@ When AllThing runs (ADR 0025, from its step 6.3), the site asks for one task: `c
 - It suits the board's rhythm: a person writes once a day, the job sorts once a day, and the operator reads once a day.
 - It costs more than the rest of the board together (§6). Below some ten posts a day it hardly saves time [inf].
 
+### Summaries, and the liveliest first
+
+**As built** (2026-12-27), by the operator's request of that day:
+
+- **The page of all conversations and the page of each one begin with a short summary,** written by an AI. The first shows where people want FarCast to go: at most six goals, found in the 20 liveliest conversations. A goal is what several conversations have in common, also where they are about different things, and its text can lead into them. The second is at most five points, a topic and a sentence or two each.
+- **AllThing does not run yet, so nothing in the FarCast can write them.** Until it does, the operator gives the posts to an AI of their choice, by a file that the helper writes, reads the answer and lets it through like a post. The file holds only posts that everybody can read, without names and marks. Only FarCast's own posts are marked as such, so that an answer is not taken for a wish. The posts that wait are never in it.
+- **When the daily job runs, it can write them too.** The rule above, *it sorts, it does not decide*, was made for posts that wait. Whether a summary of posts that everybody can read may go up before a person has read it is not decided. The page says today that a person read it.
+- **A summary names the posts it was written from and is shown only while all of them stand on the board.** Otherwise a post that its writer took back would live on in it.
+- **How lively a conversation is** comes from three things: how many posts it has, how many people wrote them, and how long ago. A post counts 1, a person 2, and both count half after a week. The order changes only when somebody writes or a post goes.
+
 **Who answers for it:** the operator, as Sofmon. Everything shown was let through by them. What that means in law is open (§10).
 
 ---
@@ -288,6 +298,8 @@ board/quiet/<mark>/<day>      this writer may not write before that day
 board/writer/<mark>/<time>    the fingerprint of the password that this mark belongs to, or "blocked"
 board/sorted/<post>           the daily job's note (later)
 board/closed-to-new           while this exists, only people with a post on the board can write
+board/summary/<time>          where the whole board wants FarCast to go (§4)
+board/summary/<title>/<time>  the main points of one conversation (§4)
 agreed/<post>                 what the writer agreed to: no text, no name (§4)
 ```
 
@@ -299,7 +311,7 @@ agreed/<post>                 what the writer agreed to: no text, no name (§4)
 - To let a post through, the Mac writes `shown` first and deletes `waiting` second. If it stops between the two, nothing is lost, and the next run cleans up.
 - For a writer who must wait, the latest day counts. To end the wait early, the operator deletes the object.
 - Under `board/writer/<mark>/` the latest counts, and the older ones stay. So an old agreement can still be traced to the password of its day, also after that was blocked. A mark never gets a second password today. The layout leaves room for it, in case another way to know a writer is added (§4).
-- After 30 days the program deletes from `gone` whatever was never shown. It forgets a password's fingerprint once neither a post nor an agreement names its mark. **As built,** it deletes five things by itself, at most every six hours and only after somebody looked at the board: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; such a fingerprint, two days after it was made; and a wait that has ended. The two days are there because the board counts the people who began today by their fingerprints.
+- After 30 days the program deletes from `gone` whatever was never shown. It forgets a password's fingerprint once neither a post nor an agreement names its mark. **As built,** it deletes six things by itself, at most every six hours and only after somebody looked at the board: the text of a post that is gone; a summary that was written from one, or that a later one replaced; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; such a fingerprint, two days after it was made; and a wait that has ended. The two days are there because the board counts the people who began today by their fingerprints.
 - **As built,** a note under `gone` also names the conversation, but only where others could already read the post (the operator, 2026-12-24). That is how one line stays in its place. A note that names none leaves no line.
 - Before it takes a post, the program looks for that writer's post of the day in both parts of `waiting`, in `shown` and in `gone`. Otherwise somebody who was new in the morning and known by noon could write twice.
 - New people have a part of `waiting` of their own, so the helper can throw the whole pile away with one `farcast storage rm -r`. It deletes the agreements that belong to it after that. **As built** (2026-12-25): not so. That order could leave an agreement in storage for good: after a no to the second command, and for a post that came in after the pile was counted. The helper names each post it counted, with its agreement before it, in one `farcast storage rm` for every 100 posts (§4, *C*).
@@ -527,7 +539,7 @@ Nothing here is an answer. They are for somebody who knows the law where Sofmon 
 2. What must the site say about the names and texts it shows, how long it keeps them, and how somebody has them removed? Must a person's name stand on the site? The operator does not want theirs there.
 3. Which duties does the EU's Digital Services Act, or another law, put on a board like this, run by a company of this size? For example a contact point, a way to report a post, reasons for a refusal or for making somebody wait, or rules for the board.
 4. Does it change our responsibility that a person reads every post *before* it is shown?
-5. What does data protection law ask for: a legal ground, a privacy statement, an agreement with Google? Is the saved password enough to show that a post is one's own? What of somebody who did not save it and asks for their post to be removed? How long may we keep the fingerprint of a password that is blocked or must wait? May we keep the proof of an agreement when its post is removed, and for how long? Does it matter that a model sorts the posts? May the entrance remember until midnight, in memory alone, how many forms came from an internet address?
+5. What does data protection law ask for: a legal ground, a privacy statement, an agreement with Google? Is the saved password enough to show that a post is one's own? What of somebody who did not save it and asks for their post to be removed? How long may we keep the fingerprint of a password that is blocked or must wait? May we keep the proof of an agreement when its post is removed, and for how long? Does it matter that a model sorts the posts, or sums up the ones that are shown? And that until AllThing runs, the shown ones go to an AI outside for that? May the entrance remember until midnight, in memory alone, how many forms came from an internet address?
 6. **In which country may the posts be stored?** The bucket lies in the region of the instance. Another region means another instance, so **this one must be answered before farcast.one is installed.**
 7. What about posts by children, and posts that name other people?
 8. Which posts must be reported to somebody, or kept, instead of deleted at once?
@@ -583,6 +595,16 @@ The legal name, the postal address and the contact address are blanks on *About 
 | 2026-12-25 | What do visitors read as the board's name? | "Conversations" | §12 |
 | 2026-12-25 | Where does it stand in the bar at the top of every page? | "A title of its own" | §12 |
 
+**On 2026-12-27 the operator asked the website's session for five things,** which are built. They first asked for the summary of all conversations as one text, saw it that day, and changed it: one paragraph cannot hold what matters in many conversations.
+
+| Asked | Built | Where |
+|---|---|---|
+| Three stops at the head of the list and of each conversation, the first a short summary by an AI | Summary, Conversations or Posts, and Write | §4, *Summaries* |
+| The summary of all conversations shows where the community wants FarCast to go: at most six goals that reach over several conversations, with links into them | One to six panes, three in a row (two or four stand in pairs, so that no row ends with a hole), between an opening and a closing one, written from the 20 liveliest | §4 |
+| Pages, with a closing element that is there with one page too | 12 conversations or 20 posts to a page | the program's README |
+| The form spreads over a wide screen | The post at the left; what the writer agrees to and the way back in at the right; the button under both | the program's README |
+| Hot conversations first, by how recent the posts are, how many people discuss and how many posts there are | As described in §4 | §4 |
+
 ---
 
 ## 12. Sentences on the website that change
@@ -618,6 +640,8 @@ The rule in `website/README.md` is that the site reads as on its opening day, an
 | **What the cloud sees**, visitors | "Each one’s internet address, the name of the site, the time and the size of what they got." | "… and the size of what they got and sent." |
 
 **New pages:** the board, and *Try it on your own*. When the daily job runs, the board's page says that a model inside this FarCast sorts new posts, and that a person decides.
+
+**Since 2026-12-27** the board's pages say that an AI wrote the summary and a person read it, and the form says that an AI outside the FarCast may sum up what is shown. *About this website* does not say it yet. The sentence in the form changes when AllThing writes the summaries.
 
 **These stay true, and must:** no cookies, no list of visitors, no script, nothing from elsewhere, "Nothing of ours but ordinary copies" in the browser, one app and one copy, no backups made by FarCast, about $86 a month, and *What is FarCast?*, which names only logins.
 

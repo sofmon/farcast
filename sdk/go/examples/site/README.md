@@ -9,7 +9,7 @@ One program for farcast.one and for every copy of it. It is also FarCast's sampl
 | | |
 |---|---|
 | **Serves the finished pages** | The folder that [`website/build`](../../../../website/build) writes, as any web server would. It reads the folder once, when it starts, and answers from memory |
-| **Puts the board into the site's frame** | `/board/` lists the conversations, and `/board/<title>/` shows one. Both stand in the bar and the foot of every other page, with no script. The frame is a file the site's builder writes for the board |
+| **Puts the board into the site's frame** | `/board/` lists the conversations, the liveliest first, and `/board/<title>/` shows one. Both begin with a short summary and end with the form or the way to it. Both stand in the bar and the foot of every other page, with no script. The frame is a file the site's builder writes for the board |
 | **Reads the board from storage** | Through `farcast.Storage()`. It reads everything once and then looks for changes when somebody visits, at most every five minutes |
 | **Takes what visitors write** | One form, at `/board/write`. A post waits in storage until its owner has read it. Nobody else sees it before that |
 
@@ -52,6 +52,8 @@ board/gone/<post>             taken back, refused or run out: no text
 board/quiet/<mark>/<day>      this writer may not write before that day
 board/writer/<mark>/<time>    the fingerprint of this mark's password, or that it is blocked
 board/closed-to-new           while this exists, only people with a post on the board can write
+board/summary/<time>          where the whole board wants FarCast to go, written by an AI
+board/summary/<title>/<time>  the main points of one conversation, written by an AI
 agreed/<post>                 what the writer agreed to: no text, no name
 ```
 
@@ -81,12 +83,38 @@ agreed/<post>                 day: 2027-01-12
                               text: sha256:9f2c…
 
 board/writer/<mark>/<time>    password: sha256:5b1e…        or        blocked: yes
+
+board/summary/<time>          posts: 2027-01-12-k7f2m9 2027-01-13-farcast-1
+
+                              One goal: People want [one place](photos-for-five) for it.
+
+board/summary/<title>/<time>  posts: 2027-01-12-k7f2m9 2027-01-13-farcast-1
+
+                              What is asked for: One or two sentences about it.
 ```
 
 - **An object is written once and never changed.** So the program fetches each post a single time.
 - **Gone beats shown, and shown beats waiting.** This settles what happens when the program, a second copy of it and the owner's machine act at the same moment, without a lock.
 - **Under `board/writer/<mark>/` the latest counts,** and a block is final.
 - **A note under `gone` names the conversation only where others could already read the post.** That is how one line stays in its place: *Taken back by the writer.* A note that names no conversation leaves no line, whatever lies under `shown`: a writer may take a post back while its owner is still reading it, and the owner's upload then comes after the note. Nothing of such a post becomes public, and its text is deleted.
+
+## The order, the pages and the summaries
+
+**The liveliest conversation comes first.** Its heat is one small sum, in [`heat.go`](internal/boardfile/heat.go):
+
+> heat = the sum over its posts of ½^(age/7) + 2 × the sum over its people of ½^(age/7)
+
+The age is in days, and a person's is that of their latest post. So a post of today counts 1 and its writer 2, and after a week half of that. Of two that are equally warm, the one written in last comes first. Everything cools at the same pace, so the order changes only when somebody writes or a post goes, and a reader who turns the page finds the same list. The number is about a conversation and never about a person, no page shows it, and nothing stores it.
+
+**The list has 12 conversations to a page and a conversation 20 posts,** at `?page=2` and so on. The first page is the address without a number, and a number that is no page answers 404. The pager is the last pane under a list and under a conversation, also when there is one page. A board with nothing to show has none. It counts pages, and never posts or people.
+
+**The page of all conversations begins with one to six goals,** each a few words and at most 360 characters about them. They say where people want FarCast to go. A goal is not a conversation: it is what several of them have in common, also where they are about different things. While the board is young and nothing comes up twice, it is what people ask for most. They are made from the 20 liveliest conversations. **The page of a conversation begins with one to five points,** each a topic and a sentence or two. A page without a summary says so in one sentence.
+
+- **If it cannot be read,** the page has none, and the log counts it under `unreadable_summaries`.
+- **Nothing in a FarCast writes one by itself today.** The owner has an AI of their choice write it, with the helper's `summary`, and reads it before anybody else does. When AllThing runs a job once a day, that job can write the same object. Whether such a summary may be shown before its owner has read it is the owner's to decide, and the page says today that a person read it.
+- **It names the posts it was written from,** and is shown only while every one of them is shown, with its text. When a writer takes a post back, or the owner removes one, every summary that was written from it is deleted from storage with the text. Where that fails, nobody is shown it, and the program deletes it when it tidies. So nothing of such a post lives on in a summary. It takes a new one to have one again.
+- **The latest counts.** The program deletes those before it.
+- **It is text like a post,** and no markup of it reaches the page. Only one thing in it becomes a link: `[a few words](the-title)`, where a conversation with that title stands on the board. Where no such conversation stands, only the words are shown. Anything else in that form, such as a web address, stays the text it is. So a summary cannot lead away from the board.
 
 ## Writing
 
@@ -103,7 +131,7 @@ One form, at one address, `/board/write`. It takes four things: a post, the form
 
 **What the program expects of the public door,** which is not built: that a form reaches it only at `/board/write`, as an ordinary web form of at most 64 KiB, from this site's own pages; and the header `Farcast-Too-Many` when the visitors' entrance counted too many forms from one internet address (`limit`) or could not ask (`unknown`). With that header the board takes posts only from people who have one on it. The program checks the kind, the size and the origin itself too, because it also runs where no door stands.
 
-**What it deletes by itself,** at most every six hours and only after it looked: the text of a post that is gone; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; the fingerprint of a password once neither a post nor an agreement names its mark, two days after it was made; and a wait that has ended. The owner's helper takes the same out of the copy in its own folder (below).
+**What it deletes by itself,** at most every six hours and only after it looked: the text of a post that is gone; a summary that was written from one, or that a later one replaced; a post that waited 30 days unread, with its agreement; the note of a post that was never shown, 30 days on; the fingerprint of a password once neither a post nor an agreement names its mark, two days after it was made; and a wait that has ended. The owner's helper takes the same out of the copy in its own folder (below).
 
 ## The owner's helper
 
@@ -116,12 +144,15 @@ go -C sdk/go run ./examples/site/helper -instance one read
 | | |
 |---|---|
 | `read` | Read what waits. People with a post on the board come first, then the new ones, with texts that are alike together |
-| `remove <post>` | Take a post off the board. Its text is deleted and one line stays |
+| `remove <post>` | Take a post off the board. Its text is deleted, with the summaries that were written from it and the ones those replaced, and one line stays |
 | `close`, `open` | Close the form to new people, and open it again |
 | `clear-new` | Throw the pile of new people's posts away, unread, each with what its writer agreed to |
 | `write -title <title> -words <file>` | Put in a post of the owner's own. With `-by-mail <name>`, one that somebody sent by mail: the helper makes a username and a password to give them |
+| `summary` | Put in the goals found in the liveliest conversations. With `-title <title>`, the points of a single conversation |
 | `copy` | Only fetch: the weekly copy of the design's section 5 |
 
+- **`summary` calls no AI itself.** It writes a file with a question and the posts, for the owner to give to an AI, and reads the answer out of another file. It refuses an answer that is too long, or in which a link is broken or leads to a conversation that is not in the question. In the question are only posts that everybody can read, without the names and marks beside them. What a writer put into the words themselves is in it. An AI outside the FarCast learns what is in that file, and the helper says so. At most 1,000 posts go in, with 200,000 characters: the latest ones of each conversation, in turns, so that a busy one does not push the others out. The helper says how many did not. The owner's own posts are marked in it as FarCast's, so that an answer is not taken for a wish.
+- **The owner sees the summary and is asked before it is uploaded.** After a no they can change the answer and go on, and also after a farcast that did not answer. If a post went meanwhile, nothing is uploaded. If one goes in the moment of the upload, the helper says that nobody is shown the summary. Both files are deleted at the end, and at the next fetch if the helper was stopped.
 - **It shows a post only if the agreement in storage is one to that very text.**
 - **What is shown is what was read:** the helper uploads the text from its own folder, under shown first, and deletes what waited second. If it stops in between, the next run cleans up.
 - **It looks again before it uploads.** A post that its writer took back while the owner read is left out.
@@ -129,16 +160,18 @@ go -C sdk/go run ./examples/site/helper -instance one read
 - **After a delete that did not happen it says what is true for what is left.** What still waits is cleaned up by another run. The text of a post that was taken off the board is hidden by its note all the same, and the program deletes it when it tidies. What is left of a pile that was to be thrown away still waits, and another run throws it away.
 - **A post can go in the moment of the upload,** taken back by its writer or run out. Its note beats what was sent, so nobody is shown it. The helper says how many such posts there were. What it sent of them lies in storage until the program tidies.
 - **Its folder** holds a copy of the board, by default `farcast-board/<instance>` in the home folder and never in the repository. It is the only copy outside storage, and it lies unlocked on that machine.
-- **A fetch takes out of the folder what the board has forgotten.** `read`, `remove`, `clear-new` and `copy` fetch first, `write` once its title and its words are in order, and `close` and `open` once they are carried out. A fetch deletes from the folder:
+- **A fetch takes out of the folder what the board has forgotten.** `read`, `remove`, `clear-new`, `summary` and `copy` fetch first, `write` once its title and its words are in order, and `close` and `open` once they are carried out. A fetch deletes from the folder:
   - what waited, and the switch. Both are fetched anew every time;
   - the text under `shown` of a post that is gone, so an old copy cannot bring back a post that somebody took back;
   - what a writer agreed to, unless others can read the post or could. It is deleted from the folder and asked of storage again, so it is in the folder only while storage has it. That is done at every fetch for a post that waits, and at the first fetch of a run of the helper for the others;
+  - every summary, and it comes down anew from storage. Of those, one that a later one replaced, or that was written from a post that is gone, goes again;
   - a wait that has ended; the note of a post that was never shown, 30 days on; and the fingerprint of a password once neither a post nor an agreement names its mark, two days after it was made. These go by the rules the program tidies its storage by. The program tidies only after somebody looked at the board, so the folder can be ahead of storage, and what storage still has then comes down again at every fetch and is deleted here again;
   - the folder that carried a writer's mark or a conversation's title, when the helper deletes the last object in it. A file that the Finder put there does not keep it, any other file does;
   - what a run that was stopped left behind to upload, under `out`.
 - **Between two fetches the folder holds what the last one saw.** A post that waited then, and has run out or was taken back since, lies in it with its text until the helper fetches again.
 - **After a fetch the folder still has,** because the board has it:
   - the posts that are shown, and what waits now, with its text;
+  - the latest summary of the whole board and of each conversation, unless a post it was written from is gone;
   - every note of a post that others could read; and the note of one that was never shown for 30 days, or longer while storage still has something of that post;
   - what a writer agreed to, wherever storage still has it: with a post that waits, that is shown, that stood on the board, that was refused or that they took back. Storage keeps the last four for good;
   - the fingerprint of every password whose mark one of these names, and for two days one that nothing names yet;
@@ -179,7 +212,7 @@ A locked or unreachable storage never reads as an empty board, and neither does 
 | [`pages.go`](pages.go), [`frame.go`](frame.go) | The finished pages, and the frame that is cut out of the builder's file for the board |
 | [`board.go`](board.go), [`index.go`](index.go) | Reading the board, and what the names in storage say about who waits, who is known and how full it is |
 | [`write.go`](write.go), [`tidy.go`](tidy.go) | Whether a post is taken and what is written then; and what the board deletes by itself |
-| [`form.go`](form.go), [`stamp.go`](stamp.go), [`form.css`](form.css) | The form's address and its checks, the number in each form, and the form's style |
+| [`form.go`](form.go), [`stamp.go`](stamp.go), [`board.css`](board.css) | The form's address and its checks, the number in each form, and the style of what only the board's pages have |
 | [`render.go`](render.go), [`words.go`](words.go) | The board's pages, and every sentence the program itself says |
 | [`serve.go`](serve.go) | Which address gets which answer, and what every answer tells the browser |
 | [`folder.go`](folder.go) | A folder that stands in for storage |
@@ -190,7 +223,7 @@ A locked or unreachable storage never reads as an empty board, and neither does 
 Five things are worth knowing before changing it:
 
 - **The board's frame comes from the site's builder,** which writes it as `website/frame.html`, beside the folder of finished pages and not in it: a page with nothing in it, whose bar marks the board as the part a reader is in. The program looks for it beside the folder that `-site` names, or where `-frame` says. It cuts the file at its title, its description, its address and its `<main>`, and refuses to start if the file or one of those is not where it expects it. A page elsewhere that is not there gets the frame of the first page, `index.html`, cut the same way. A test cuts the real files, so a change in the builder is noticed there first. The board's title stands in the builder and in [`words.go`](words.go), and that test fails when the two differ.
-- **The theme has no style for a form,** because no other page has one. The board's pages load one sheet more, [`form.css`](form.css), which the program sends itself and which uses the theme's own colours and sizes.
+- **The theme has no style for a form, a summary or a pager,** because no other page has one. The board's pages load one sheet more, [`board.css`](board.css), which the program sends itself and which uses the theme's own colours and sizes.
 - **The program keeps the board below its own part of storage,** `app/<namespace>/<app>/`, which `farcast.StoragePrefix()` names. An application writes its keys in full.
 - **What the board forgets is written twice:** in [`tidy.go`](tidy.go) for storage, and in `forget` in [`helper/desk.go`](helper/desk.go) for the owner's folder. Which agreement the folder asks storage for again is in `fetchAnd`, beside it. Both sides take how long from [`internal/boardfile/keep.go`](internal/boardfile/keep.go). Nothing compares the rules of the two: each has its own tests, and a comment in each place names the other. Whoever changes one changes the other.
 - **The number in a form is good only for the copy of the program that made it,** and until that copy is started again. A form that was open across an update comes back to its writer with their text in it, to be sent once more.

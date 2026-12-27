@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -73,7 +75,8 @@ type entry struct {
 type conversation struct {
 	title   string
 	entries []entry
-	last    time.Time // the day of its last post that is shown, or of the first line where none is
+	last    time.Time          // the day of its last post that is shown, or of the first line where none is
+	summary *boardfile.Summary // nil where there is none to show
 }
 
 // A reading is everything the board read from storage at one moment. It is
@@ -81,9 +84,11 @@ type conversation struct {
 // lock.
 type reading struct {
 	at            time.Time
-	conversations []*conversation // the one written in last comes first
+	conversations []*conversation // the liveliest comes first: see inOrder
 	byTitle       map[string]*conversation
-	unreadable    int // posts that are there and could not be shown
+	summary       *boardfile.Summary // of the whole board; nil where there is none to show
+	unreadable    int                // posts that are there and could not be shown
+	badSums       int                // summaries that are there and cannot be read, or are none
 	index         *index
 }
 
@@ -127,6 +132,7 @@ type board struct {
 	// Only the one look that runs at a time touches these.
 	posts map[string]*boardfile.Post    // by the object's full name
 	notes map[string]boardfile.GoneNote // the same
+	sums  map[string]*boardfile.Summary // the same; nil for one that is no summary
 
 	// The form's side: see write.go and upkeep.go.
 	writing sync.Mutex // one form is decided at a time
@@ -139,7 +145,7 @@ func newBoard(store farcast.StorageAPI, prefix string, log farcast.Logger) *boar
 	return &board{
 		store: store, prefix: prefix, log: log,
 		clock: time.Now, wait: patience, limits: firstGuesses, tidies: true,
-		posts: map[string]*boardfile.Post{}, notes: map[string]boardfile.GoneNote{},
+		posts: map[string]*boardfile.Post{}, notes: map[string]boardfile.GoneNote{}, sums: map[string]*boardfile.Summary{},
 	}
 }
 
@@ -214,7 +220,8 @@ func (b *board) lookNow(ctx context.Context) view {
 
 // hide takes a post out of what the board shows, in memory alone. It is for
 // the moment after a post was taken back in which storage does not answer:
-// the note is written, and no new reading says so yet.
+// the note is written, and no new reading says so yet. A summary that was
+// written from the post goes with it.
 func (b *board) hide(id, reason string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -223,9 +230,15 @@ func (b *board) hide(id, reason string) {
 	}
 	r := *b.reading
 	r.conversations, r.byTitle = nil, map[string]*conversation{}
+	if from(r.summary, id) {
+		r.summary = nil
+	}
 	for _, c := range b.reading.conversations {
 		without := *c
 		without.entries = append([]entry(nil), c.entries...)
+		if from(c.summary, id) {
+			without.summary = nil
+		}
 		for i := range without.entries {
 			if without.entries[i].id == id {
 				without.entries[i].post, without.entries[i].gone = nil, reason
@@ -234,7 +247,13 @@ func (b *board) hide(id, reason string) {
 		r.conversations = append(r.conversations, &without)
 		r.byTitle[without.title] = &without
 	}
+	r.inOrder()
 	b.reading = &r
+}
+
+// from reports whether a summary was written from this post.
+func from(s *boardfile.Summary, id string) bool {
+	return s != nil && slices.Contains(s.Posts, id)
 }
 
 // look reads the board once and keeps the outcome. It runs apart from the
@@ -260,8 +279,14 @@ func (b *board) look(done chan struct{}, within time.Duration) {
 		return
 	}
 	b.reading, b.now = r, open
-	shown, gone := 0, 0
+	shown, gone, summaries := 0, 0, 0
+	if r.summary != nil {
+		summaries++
+	}
 	for _, c := range r.conversations {
+		if c.summary != nil {
+			summaries++
+		}
 		for _, e := range c.entries {
 			if e.post != nil {
 				shown++
@@ -271,7 +296,7 @@ func (b *board) look(done chan struct{}, within time.Duration) {
 		}
 	}
 	b.say("the board was read", "conversations", len(r.conversations), "posts", shown,
-		"gone", gone, "waiting", len(r.index.waiting), "unreadable", r.unreadable, "strange_names", strange)
+		"gone", gone, "summaries", summaries, "waiting", len(r.index.waiting), "unreadable", r.unreadable, "unreadable_summaries", r.badSums, "strange_names", strange)
 	if b.tidies && (b.kept.IsZero() || b.clock().Sub(b.kept) >= tidyEvery) {
 		b.kept = b.clock()
 		go b.tidy(r)
@@ -337,6 +362,7 @@ func (b *board) read(ctx context.Context) (*reading, int, error) {
 	}
 	var shown, waiting []place
 	gone := map[string]string{} // a post's name to its note's full name
+	sums := map[string]place{}  // a conversation's title, or "", to its latest summary
 	for _, key := range keys {
 		own := strings.TrimPrefix(key, b.prefix)
 		p := boardfile.ParsePlace(own)
@@ -351,6 +377,16 @@ func (b *board) read(ctx context.Context) (*reading, int, error) {
 			x.mark(p.Mark).wait(p.Day, own)
 		case "writer":
 			x.mark(p.Mark).made = append(x.mark(p.Mark).made, p.Made)
+		case "summary":
+			latest, have := sums[p.Title]
+			if have && latest.Made > p.Made {
+				x.oldSums = append(x.oldSums, own)
+				continue
+			}
+			if have {
+				x.oldSums = append(x.oldSums, strings.TrimPrefix(latest.key, b.prefix))
+			}
+			sums[p.Title] = place{key, p}
 		case "closed-to-new":
 			x.closedToNew = true
 		default:
@@ -378,6 +414,12 @@ func (b *board) read(ctx context.Context) (*reading, int, error) {
 		listed[key] = true
 		if _, have := b.notes[key]; !have {
 			want = append(want, key)
+		}
+	}
+	for _, p := range sums {
+		listed[p.key] = true
+		if _, have := b.sums[p.key]; !have {
+			want = append(want, p.key)
 		}
 	}
 
@@ -473,24 +515,110 @@ func (b *board) read(ctx context.Context) (*reading, int, error) {
 			delete(b.notes, key)
 		}
 	}
+	for key := range b.sums {
+		if !listed[key] {
+			delete(b.sums, key)
+		}
+	}
 
+	texts := map[string]bool{} // the posts whose text is shown, by title/post, and by /post for any title
 	for _, c := range r.byTitle {
 		sort.SliceStable(c.entries, func(i, j int) bool { return before(c.entries[i], c.entries[j]) })
+		for _, e := range c.entries {
+			if e.post != nil {
+				texts["/"+e.id], texts[c.title+"/"+e.id] = true, true
+			}
+		}
+		r.conversations = append(r.conversations, c)
+	}
+	r.inOrder()
+	for title, p := range sums {
+		s, there := b.summary(p.key, p.Place, fetched)
+		bad := s == nil || len(s.Points) == 0
+		if bad && there {
+			r.badSums++
+		}
+		// What cannot be shown goes from storage like any other, once a post
+		// it was written from is gone.
+		if s == nil || !r.stands(s, strings.TrimPrefix(p.key, b.prefix), texts) || bad {
+			continue
+		}
+		if title == "" {
+			r.summary = s
+		} else if c := r.byTitle[title]; c != nil {
+			c.summary = s
+		}
+	}
+	return r, strange, nil
+}
+
+// inOrder finds the day of each conversation's last post, and puts the
+// liveliest first, and of two that are equally lively the one that was
+// written in last.
+func (r *reading) inOrder() {
+	var today time.Time // the day of the last post on the board: any day gives the same order
+	for _, c := range r.conversations {
+		c.last = time.Time{}
 		for _, e := range c.entries {
 			if e.post != nil || c.last.IsZero() {
 				c.last = e.day
 			}
 		}
-		r.conversations = append(r.conversations, c)
-	}
-	sort.Slice(r.conversations, func(i, j int) bool {
-		x, y := r.conversations[i], r.conversations[j]
-		if !x.last.Equal(y.last) {
-			return x.last.After(y.last)
+		if c.last.After(today) {
+			today = c.last
 		}
-		return x.title < y.title
+	}
+	heat := map[*conversation]float64{}
+	for _, c := range r.conversations {
+		var posts []boardfile.PostName
+		for _, e := range c.entries {
+			if name, ok := boardfile.ParsePostName(e.id); ok && e.post != nil {
+				posts = append(posts, name)
+			}
+		}
+		heat[c] = boardfile.Heat(posts, today)
+	}
+	slices.SortFunc(r.conversations, func(x, y *conversation) int {
+		return cmp.Or(cmp.Compare(heat[y], heat[x]), y.last.Compare(x.last), strings.Compare(x.title, y.title))
 	})
-	return r, strange, nil
+}
+
+// summary returns a summary, from memory or from what was just fetched, or
+// nil where the object is none. Where only its points cannot be read it has
+// none, and says which posts it was written from. It also reports whether the object is there:
+// one that was removed while the board was read is not.
+func (b *board) summary(key string, p boardfile.Place, fetched map[string][]byte) (*boardfile.Summary, bool) {
+	if s, have := b.sums[key]; have {
+		return s, true
+	}
+	data, there := fetched[key]
+	if data == nil {
+		return nil, there // it is asked for again at the next look
+	}
+	s, _ := boardfile.ParseSummary(p.Title, p.Made, data)
+	b.sums[key] = s
+	return s, true
+}
+
+// stands reports whether a summary may be shown: every post it was written
+// from is shown, with its text, where it was. One that was written from a post
+// that is gone is shown to nobody, and is deleted when the board tidies.
+func (r *reading) stands(s *boardfile.Summary, key string, texts map[string]bool) bool {
+	x, stands, went := r.index, true, false
+	for _, id := range s.Posts {
+		if _, gone := x.gone[id]; gone {
+			// A note that cannot be read right now hides the post, and says
+			// nothing for good.
+			stands, went = false, went || !x.unsure[id]
+		} else if !texts[s.Title+"/"+id] {
+			// Somebody may have deleted the post by hand, with no note.
+			stands, went = false, went || x.shown[id] == ""
+		}
+	}
+	if went {
+		x.oldSums = append(x.oldSums, key)
+	}
+	return stands
 }
 
 // note returns what a note under gone says, from memory or from what was just

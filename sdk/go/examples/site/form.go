@@ -27,7 +27,7 @@ import (
 // it also runs where no door stands before it, as on this machine.
 const (
 	writeAt = "/board/write"
-	sheetAt = "/board/form.css"
+	sheetAt = "/board/board.css"
 
 	// maxForm is the most a form may hold. 4,000 characters of a script
 	// that needs three bytes each are 36 KB as a form sends them.
@@ -57,10 +57,10 @@ const (
 	doBlock = "block"
 )
 
-// sheet is the style of the form. The theme has none for one: the rest of
-// the site has no form.
+// sheet is the style of what only the board's pages have: the form, the
+// points of a summary and the pager. The theme has none for them.
 //
-//go:embed form.css
+//go:embed board.css
 var sheet []byte
 
 // showForm answers a reader at the form's address.

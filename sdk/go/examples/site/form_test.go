@@ -1193,7 +1193,7 @@ func TestOnlyAFormOfThisSiteIsTaken(t *testing.T) {
 	w.clock.pass(time.Minute)
 
 	// POST at one address, and nowhere else.
-	for _, at := range []string{"/", "/board/", "/board/photos-for-five/", "/board/write/", "/ideas/", "/board/form.css"} {
+	for _, at := range []string{"/", "/board/", "/board/photos-for-five/", "/board/write/", "/ideas/", "/board/board.css"} {
 		a := w.post(at, form)
 		if a.status != http.StatusMethodNotAllowed || a.header.Get("Allow") != "GET, HEAD" {
 			t.Errorf("a form sent to %s: status %d, Allow %q", at, a.status, a.header.Get("Allow"))
@@ -1419,7 +1419,7 @@ func TestWhatABrowserIsToldAboutTheForm(t *testing.T) {
 			t.Errorf("%s holds more than one form, a script or a style", name)
 		}
 		for _, m := range regexp.MustCompile(`<form[^>]*>`).FindAllString(a.body, -1) {
-			if m != `<form class="pane board-form" method="post" action="/board/write">` {
+			if !ownForm.MatchString(m) {
 				t.Errorf("%s holds the form %q", name, m)
 			}
 		}

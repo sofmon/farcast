@@ -34,9 +34,10 @@ func TestAllWellShowsEverything(t *testing.T) {
 	has(t, "the list", list, "A cheaper night", "Photos for five", "Keys on a second mac",
 		`href="/board/photos-for-five/"`, "Last post on 20 January 2027")
 	hasNot(t, "the list", list, empty...)
-	// The conversation that was written in last comes first.
-	if a, b, c := strings.Index(list, "A cheaper night"), strings.Index(list, "Photos for five"), strings.Index(list, "Keys on a second mac"); a > b || b > c {
-		t.Errorf("the conversations are not in the order of their last post: %d %d %d", a, b, c)
+	// The liveliest conversation comes first: three people wrote in one of
+	// them the week before, and one person each in the others.
+	if a, b, c := strings.Index(list, "Photos for five"), strings.Index(list, "A cheaper night"), strings.Index(list, "Keys on a second mac"); a > b || b > c {
+		t.Errorf("the liveliest conversation does not come first: %d %d %d", a, b, c)
 	}
 
 	talk := body(t, w.page("/board/photos-for-five/", http.StatusOK))

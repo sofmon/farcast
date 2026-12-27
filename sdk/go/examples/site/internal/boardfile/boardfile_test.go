@@ -54,13 +54,15 @@ func TestPostNames(t *testing.T) {
 
 func TestPlaces(t *testing.T) {
 	for key, want := range map[string]Place{
-		"board/shown/photos-for-five/2027-01-12-k7f2m9": {Kind: "shown", Post: "2027-01-12-k7f2m9", Title: "photos-for-five"},
-		"board/gone/2027-01-12-k7f2m9":                  {Kind: "gone", Post: "2027-01-12-k7f2m9"},
-		"board/waiting/known/2027-01-12-k7f2m9":         {Kind: "waiting", Post: "2027-01-12-k7f2m9", Pile: Known},
-		"board/waiting/new/2027-01-12-k7f2m9":           {Kind: "waiting", Post: "2027-01-12-k7f2m9", Pile: New},
-		"board/quiet/k7f2m9/2027-02-01":                 {Kind: "quiet", Mark: "k7f2m9", Day: "2027-02-01"},
-		"board/writer/k7f2m9/20270112T140533Z":          {Kind: "writer", Mark: "k7f2m9", Made: "20270112T140533Z"},
-		"board/closed-to-new":                           {Kind: "closed-to-new"},
+		"board/shown/photos-for-five/2027-01-12-k7f2m9":  {Kind: "shown", Post: "2027-01-12-k7f2m9", Title: "photos-for-five"},
+		"board/gone/2027-01-12-k7f2m9":                   {Kind: "gone", Post: "2027-01-12-k7f2m9"},
+		"board/waiting/known/2027-01-12-k7f2m9":          {Kind: "waiting", Post: "2027-01-12-k7f2m9", Pile: Known},
+		"board/waiting/new/2027-01-12-k7f2m9":            {Kind: "waiting", Post: "2027-01-12-k7f2m9", Pile: New},
+		"board/quiet/k7f2m9/2027-02-01":                  {Kind: "quiet", Mark: "k7f2m9", Day: "2027-02-01"},
+		"board/writer/k7f2m9/20270112T140533Z":           {Kind: "writer", Mark: "k7f2m9", Made: "20270112T140533Z"},
+		"board/closed-to-new":                            {Kind: "closed-to-new"},
+		"board/summary/20270121T060000Z":                 {Kind: "summary", Made: "20270121T060000Z"},
+		"board/summary/photos-for-five/20270121T060000Z": {Kind: "summary", Title: "photos-for-five", Made: "20270121T060000Z"},
 	} {
 		got := ParsePlace(key)
 		if got.Post != "" {
@@ -75,6 +77,8 @@ func TestPlaces(t *testing.T) {
 		"board/shown/a/b/2027-01-12-k7f2m9", "board/shown/a/not-a-post", "board/gone/a/2027-01-12-k7f2m9", "board/waiting/2027-01-12-k7f2m9",
 		"board/waiting/other/2027-01-12-k7f2m9", "board/quiet/k7f2m9/soon", "board/quiet/k7f2m9", "board/quiet/K7/2027-02-01",
 		"board/writer/k7f2m9/now", "board/writer/k7f2m9/20271340T140533Z", "board/writer/k7f2m9/20270112T140533Z/x",
+		"board/summary/", "board/summary/photos-for-five", "board/summary/Photos/20270121T060000Z", "board/summary//20270121T060000Z",
+		"board/summary/20270121", "board/summary/a/b/20270121T060000Z", "board/summary/write/20270121T060000Z",
 		"board/closed-to-new/x", "board/closed-to-newer", "board/sorted/2027-01-12-k7f2m9", "agreed/2027-01-12-k7f2m9",
 	} {
 		if got := ParsePlace(key); got.Kind != "" {

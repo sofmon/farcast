@@ -18,6 +18,7 @@ type index struct {
 	marks       map[string]*marked
 	closedToNew bool
 	hidden      []hidden // objects whose text nobody is shown any more
+	oldSums     []string // summaries nobody is shown any more: a later one took their place, or a post they were written from is gone
 }
 
 // A marked is what the names say about one mark.

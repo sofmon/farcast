@@ -18,6 +18,10 @@
 //	                                       put in a post of the owner's own
 //	helper -instance one write -title photos-for-five -words mail.txt -by-mail Ana
 //	                                       put in a post that came by mail
+//	helper -instance one summary           put in a summary of what the board talks about,
+//	                                       written by an AI of the owner's choice
+//	helper -instance one summary -title photos-for-five
+//	                                       the same for one conversation
 //	helper -instance one copy              only fetch: the weekly copy
 //
 // With -folder in place of -instance it works on a folder that stands in for
@@ -57,7 +61,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	rest := flags.Args()
 	if len(rest) == 0 {
-		return errors.New("say what to do: read, remove <post>, close, open, clear-new, write or copy")
+		return errors.New("say what to do: read, remove <post>, close, open, clear-new, write, summary or copy")
 	}
 	if (*instance == "") == (*folder == "") {
 		return errors.New("name a FarCast with -instance, or a folder that stands in for storage with -folder")
@@ -104,10 +108,21 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		if err := sub.Parse(rest[1:]); err != nil {
 			return err
 		}
-		if *title == "" || *words == "" {
+		if *title == "" || *words == "" || sub.NArg() > 0 {
 			return errors.New("write needs -title and -words")
 		}
 		return d.write(*title, *words, *byMail)
+	case "summary":
+		sub := flag.NewFlagSet("summary", flag.ContinueOnError)
+		sub.SetOutput(out)
+		title := sub.String("title", "", "the conversation to sum up; without it, what is talked about on the whole board")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return err
+		}
+		if sub.NArg() > 0 {
+			return errors.New("summary takes a conversation as -title <title>")
+		}
+		return d.summary(*title)
 	case "copy":
 		if err := d.fetch(); err != nil {
 			return err

@@ -31,7 +31,9 @@ import (
 type desk struct {
 	work   string // the folder
 	carry  carrier
-	asked  bool // this run has asked storage anew for what the writers of posts that were never shown agreed to
+	asking bool                // a summary is being made, and its question and answer lie in the folder
+	sums   map[string][]string // a conversation's title, or "", to when each summary that storage has of it was made, the earliest first
+	asked  bool                // this run has asked storage anew for what the writers of posts that were never shown agreed to
 	in     *bufio.Reader
 	out    io.Writer
 	now    func() time.Time
@@ -55,6 +57,7 @@ type copyOf struct {
 	shown   map[string]string // a post that stands on the board, to its title
 	gone    map[string]bool
 	titles  map[string]string // a conversation's title, to the day of its last post
+	sums    map[string]string // a conversation's title, or "" for the whole board, to when its last summary was made
 	known   map[string]bool   // marks with a post on the board
 	marks   map[string]bool   // every mark that anything names
 	closed  bool              // the form is closed to new people
@@ -101,8 +104,15 @@ func (d *desk) fetch() error { return d.fetchAnd(nil) }
 // that moment and was not there before is in storage.
 func (d *desk) fetchAnd(seen func()) error {
 	// outDir first: a run that was stopped while it uploaded left there what
-	// it was about to send, a post's text among it.
-	for _, changing := range []string{outDir, boardfile.WaitingDir, boardfile.ClosedToNew} {
+	// it was about to send, a post's text among it. So can a question for a
+	// summary have posts in it that are gone by now.
+	// The summaries are few and small, and come down anew: which one counts,
+	// and which are to be deleted, is said by what storage has.
+	anew := []string{outDir, boardfile.SummaryDir, boardfile.WaitingDir, boardfile.ClosedToNew}
+	if !d.asking {
+		anew = append(anew, summaryDir)
+	}
+	for _, changing := range anew {
 		if err := os.RemoveAll(d.path(changing)); err != nil {
 			return err
 		}
@@ -135,6 +145,10 @@ func (d *desk) fetchAnd(seen func()) error {
 		return err
 	}
 	d.asked = true
+	d.sums = n.sums
+	for _, made := range d.sums {
+		slices.Sort(made)
+	}
 	if seen != nil {
 		seen()
 	}
@@ -167,6 +181,7 @@ type names struct {
 	agreed  map[string]bool               // posts with what their writer agreed to
 	waits   map[string]string             // an object under quiet, to the day in its name
 	made    map[string][]string           // a mark, to the names of its writer objects
+	sums    map[string][]string           // a conversation's title, or "", to the names of its summaries
 }
 
 // public reports whether others can read the post or could: it is on the
@@ -180,7 +195,7 @@ func (n *names) public(id string) bool {
 
 func (d *desk) names() (*names, error) {
 	n := &names{shown: map[string]bool{}, waiting: map[string]bool{}, gone: map[string]boardfile.GoneNote{},
-		agreed: map[string]bool{}, waits: map[string]string{}, made: map[string][]string{}}
+		agreed: map[string]bool{}, waits: map[string]string{}, made: map[string][]string{}, sums: map[string][]string{}}
 	walk := func(place string, each func(key, name string) error) error {
 		err := filepath.WalkDir(d.path(place), func(name string, e fs.DirEntry, err error) error {
 			if err != nil || !e.Type().IsRegular() {
@@ -213,6 +228,8 @@ func (d *desk) names() (*names, error) {
 			n.waits[key] = p.Day
 		case "writer":
 			n.made[p.Mark] = append(n.made[p.Mark], p.Made)
+		case "summary":
+			n.sums[p.Title] = append(n.sums[p.Title], p.Made)
 		}
 		return nil
 	})
@@ -239,6 +256,8 @@ func (d *desk) names() (*names, error) {
 //     once it ran out. Never while the folder has an object of that post,
 //     and for a post that ran out unread only once what its writer agreed
 //     to is gone.
+//   - A summary that a later one replaced, or that was written from a post
+//     that is gone, or is nowhere.
 //   - The fingerprint of a password, once neither a post nor an agreement
 //     names its mark and the latest is older than boardfile.KeepUnnamed.
 //
@@ -254,6 +273,26 @@ func (d *desk) forget() error {
 	today := boardfile.Day(now)
 	for key, day := range n.waits {
 		if day < today {
+			if err := d.drop(key); err != nil {
+				return err
+			}
+		}
+	}
+	for title, made := range n.sums {
+		sort.Strings(made)
+		last := made[len(made)-1]
+		for _, at := range made {
+			key := boardfile.SummaryPlace(title, at)
+			if at == last {
+				data, err := os.ReadFile(d.path(key))
+				if err != nil {
+					return err
+				}
+				s, _ := boardfile.ParseSummary(title, at, data)
+				if s == nil || !slices.ContainsFunc(s.Posts, func(id string) bool { _, gone := n.gone[id]; return gone || !n.shown[id] }) {
+					continue
+				}
+			}
 			if err := d.drop(key); err != nil {
 				return err
 			}
@@ -318,7 +357,8 @@ func (d *desk) drop(key string) error {
 	if err := os.Remove(d.path(key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if strings.HasPrefix(key, boardfile.WriterDir) || strings.HasPrefix(key, boardfile.QuietDir) || strings.HasPrefix(key, boardfile.ShownDir) {
+	if strings.HasPrefix(key, boardfile.WriterDir) || strings.HasPrefix(key, boardfile.QuietDir) ||
+		strings.HasPrefix(key, boardfile.ShownDir) || strings.HasPrefix(key, boardfile.SummaryDir) {
 		dir := filepath.Dir(d.path(key))
 		// The Finder leaves a file of its own in a folder that was opened.
 		if left, err := os.ReadDir(dir); err == nil && len(left) == 1 && left[0].Name() == finders {
@@ -334,7 +374,7 @@ const finders = ".DS_Store"
 
 // load reads the folder.
 func (d *desk) load() (*copyOf, error) {
-	c := &copyOf{shown: map[string]string{}, gone: map[string]bool{}, titles: map[string]string{}, known: map[string]bool{}, marks: map[string]bool{}}
+	c := &copyOf{shown: map[string]string{}, gone: map[string]bool{}, titles: map[string]string{}, sums: map[string]string{}, known: map[string]bool{}, marks: map[string]bool{}}
 	var waiting []*waits
 	root := d.path(boardfile.BoardDir)
 	err := filepath.WalkDir(root, func(name string, e fs.DirEntry, err error) error {
@@ -357,6 +397,8 @@ func (d *desk) load() (*copyOf, error) {
 			c.marks[p.Name.Mark] = true
 		case "writer", "quiet":
 			c.marks[p.Mark] = true
+		case "summary":
+			c.sums[p.Title] = max(c.sums[p.Title], p.Made)
 		case "closed-to-new":
 			c.closed = true
 		}
@@ -439,9 +481,12 @@ type change struct {
 	remove []string
 	lines  []string // what it means, for the owner to read before they say yes
 	after  []string // what the owner is told once it is done, and not before
+	again  string   // what the owner is told when an upload did not happen
 }
 
-func newChange() *change { return &change{put: map[string][]byte{}, from: map[string]string{}} }
+func newChange() *change {
+	return &change{put: map[string][]byte{}, from: map[string]string{}, again: "Nothing was deleted. Run this again to go on"}
+}
 
 // carryOut asks once, and then does what the change says: the uploads
 // first, the deletes after them. So a post is under shown before it stops
@@ -461,7 +506,11 @@ func (d *desk) carryOut(ch *change) error {
 	if !d.agrees(ch.lines) {
 		return nil
 	}
+	return d.act(ch)
+}
 
+// act does what the owner has said yes to.
+func (d *desk) act(ch *change) error {
 	// The owner may have read for a long while. A post that its writer took
 	// back meanwhile, or that ran out, is left out: put on the board now, it
 	// would lie there for nobody, under a title made of its own words.
@@ -517,7 +566,7 @@ func (d *desk) carryOut(ch *change) error {
 	for _, part := range []string{strings.TrimSuffix(boardfile.AgreedDir, "/"), strings.TrimSuffix(boardfile.BoardDir, "/")} {
 		if parts[part] {
 			if err := d.carry.send(filepath.Join(out, part), part); err != nil {
-				return fmt.Errorf("%w\nNothing was deleted. Run this again to go on", err)
+				return fmt.Errorf("%w\n%s", err, ch.again)
 			}
 		}
 	}
@@ -529,20 +578,27 @@ func (d *desk) carryOut(ch *change) error {
 			sent = append(sent, key)
 		}
 		if still, err := d.inStorage(sent); err != nil {
-			return fmt.Errorf("%w\nNothing was deleted. Run this again to go on", err)
+			return fmt.Errorf("%w\n%s", err, ch.again)
 		} else if missing := len(sent) - len(still); missing > 0 {
-			return fmt.Errorf("%s did not reach storage. Was farcast's question answered with no? Nothing was deleted. Run this again to go on", count(missing, "object"))
+			return fmt.Errorf("%s did not reach storage. Was farcast's question answered with no? %s", count(missing, "object"), ch.again)
 		}
 	}
 	// A post can still go between that look and the upload: its writer took
 	// it back in that moment, or it ran out. Its note beats what was just
 	// sent, so nobody is shown it. The owner is told: a "Done." alone would
 	// say that it stands on the board.
+	// A summary with something of such a post is not in the folder any more:
+	// the fetch after the upload has forgotten it.
 	late := 0
 	for key := range ch.put {
-		if p := boardfile.ParsePlace(key); p.Kind == "shown" {
+		switch p := boardfile.ParsePlace(key); p.Kind {
+		case "shown":
 			if _, err := os.Lstat(d.path(boardfile.GoneDir + p.Post)); err == nil {
 				late++
+			}
+		case "summary":
+			if _, err := os.Lstat(d.path(key)); err != nil {
+				return fmt.Errorf("%w. The site's program deletes what was sent the next time it tidies", errWent)
 			}
 		}
 	}
@@ -586,11 +642,14 @@ func (d *desk) agrees(lines []string) bool {
 // about each kind of object that is left. Another run of the same command
 // finishes the work only where it can still find what to go by.
 func undone(left []string) string {
-	var waits, texts int
+	var waits, texts, sums int
 	for _, key := range left {
-		if strings.HasPrefix(key, boardfile.ShownDir) {
+		switch {
+		case strings.HasPrefix(key, boardfile.ShownDir):
 			texts++
-		} else {
+		case strings.HasPrefix(key, boardfile.SummaryDir):
+			sums++
+		default:
 			waits++
 		}
 	}
@@ -602,6 +661,9 @@ func undone(left []string) string {
 		// Its note went up before, and gone beats shown. Another run finds
 		// no post on the board to take off.
 		said += " Nobody is shown the post any more, because its note is in storage. Its text is still there, and the site's program deletes it the next time it tidies."
+	}
+	if sums > 0 {
+		said += " Nobody is shown a summary that was written from it either, and the program deletes that then too."
 	}
 	return said
 }
@@ -892,6 +954,10 @@ func (d *desk) remove(id string) error {
 	ch.put[boardfile.GoneDir+id] = boardfile.GoneNote{Day: d.now(), Reason: boardfile.GoneRemoved, Title: title}.Format()
 	ch.remove = []string{key}
 	ch.lines = []string{"Remove this post. Its text is deleted, and one line stays where it stood. What its writer agreed to stays."}
+	if pages, keys := d.summariesFrom(id, c); pages > 0 {
+		ch.remove = append(ch.remove, keys...)
+		ch.lines = append(ch.lines, fmt.Sprintf("Delete %s written from it.", summaries(pages)))
+	}
 	return d.carryOut(ch)
 }
 

@@ -17,12 +17,28 @@ const (
 	boardTitle     = "Conversations"
 	boardDesc      = "What people have written on the FarCast board. Every post was read by a person before it was shown."
 	boardLead      = "What people have written here about FarCast. A person read every post before it was shown."
-	listLabel      = "Read"
-	listHeading    = "What people are talking about"
-	listLead       = "A conversation has a short title that we gave it. It is named after nobody. The one that was written in last comes first."
+	listLabel      = "Conversations"
+	listHeading    = "The liveliest come first"
+	listLead       = "New posts make a conversation livelier, and new people even more. All of it counts for less as the days pass. We choose the titles, and none names a person."
 	lastPostOn     = "Last post on "
 	nobodyHeading  = "Nobody has written yet"
 	nobodySentence = "When somebody does, the conversation appears here."
+
+	// The summaries, of all conversations and of one. An AI writes them, and
+	// the owner reads each before anybody else does. The day is put where %s
+	// stands.
+	summaryLabel = "Summary"
+	goalsHeading = "Where people want FarCast to go"
+	goalsLead    = "An AI looked for what the liveliest conversations have in common. These are wishes, and we promise none of them."
+	goalMissing  = "Write what is missing"
+	shortHeading = "In short"
+	summaryLead  = "An AI wrote this on %s, and a person read it before it was shown. It can be wrong. What people wrote is what counts."
+	noSummary    = "There is no summary right now."
+
+	// The pages of the list, and of a long conversation.
+	pageOf     = "Page %d of %d"
+	pageBefore = "Previous"
+	pageAfter  = "Next"
 
 	// One conversation.
 	conversationDesc  = "A conversation on the FarCast board."
@@ -55,12 +71,13 @@ const (
 	// Addresses that lead nowhere.
 	noConversationTitle    = "No such conversation"
 	noConversationSentence = "There is no conversation at this address."
-	noConversationWhere    = "The conversations that are there stand on one page."
+	noConversationWhere    = "The conversations that are there stand in one list."
 	noConversationButton   = "All conversations"
 	noPageTitle            = "No such page"
 	noPageSentence         = "There is no page at this address."
 	noPageWhere            = "Every page of the site is listed below."
 	noPageButton           = "To the first page"
+	noNumberSentence       = "There is no page with this number."
 	missingLabel           = "Not found"
 
 	onThisPage = "On this page"
@@ -82,7 +99,6 @@ const (
 	beginAsk     = "Something else on your mind?"
 	addHeading   = "Add to this conversation"
 	addLead      = "Choose a name and write. You need no account and no email address. We read every post before others see it, so it can take days."
-	writeStop    = "Write"
 
 	// Why a form came back. The text that was sent is in it again.
 	notSentHeading       = "Not sent"
@@ -183,7 +199,7 @@ var formWords = formText{
 	BlockLink:  "Block your password",
 	Send:       "Send it to be read",
 	NoteDay:    "One post a day. A post that we refuse is deleted at once, and one that waits for 30 days unread is deleted too.",
-	NotePublic: "Everyone can read what we let through, under the name you choose. Google carries your connection and keeps the locked post, so it can probably tell which internet address a post came from.",
+	NotePublic: "Everyone can read what we let through, under the name you choose, and we may have an AI outside our FarCast sum it up. Google carries your connection and keeps the locked post, so it can probably tell which internet address a post came from.",
 	Reach:      "How to reach us, also to report a post.",
 	Save:       "Let your phone or browser save this. If you lose it, nobody can give it back to you, and we cannot either.",
 	SaveButton: "Save them",

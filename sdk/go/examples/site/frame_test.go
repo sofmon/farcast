@@ -222,7 +222,7 @@ func TestTheRealSiteWithABoard(t *testing.T) {
 		}
 		// One form at most, the board's own. No page the builder wrote has
 		// one, so on the real site this is the only form there is.
-		if n := strings.Count(page, "<form"); n > 1 || n != strings.Count(page, `<form class="pane board-form" method="post" action="/board/write">`) {
+		if n := strings.Count(page, "<form"); n > 1 || n != len(ownForm.FindAllString(page, -1)) {
 			t.Errorf("%s has %d forms, or one that is not the board's own", at, n)
 		}
 	}

@@ -262,8 +262,17 @@ func (b *board) takeBack(ctx context.Context, now time.Time, mark, password, id 
 	// Read again, so that the text leaves what the program shows now and
 	// not in five minutes. If storage does not answer just then, the post is
 	// taken out of what is shown all the same.
-	if again := b.lookNow(ctx); again.now != open {
+	again := b.lookNow(ctx)
+	if again.now != open {
 		b.hide(id, boardfile.GoneTakenBack)
+		return receipt{post: id}
+	}
+	// A summary that was written from the post goes with it.
+	for _, key := range again.reading.index.oldSums {
+		if err := b.drop(ctx, key); err != nil {
+			b.complain("a post was taken back and a summary could not be deleted yet", err)
+			break
+		}
 	}
 	return receipt{post: id}
 }

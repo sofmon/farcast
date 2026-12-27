@@ -1,0 +1,253 @@
+/* What the board's pages have and the rest of the site does not: the points
+ * of a summary, the pager under a list, and the form.
+ *
+ * The site's theme (website/site/theme) has no style for them, because no
+ * other page has one. This file adds only that, with the theme's own colours
+ * and sizes, and the program sends it with the board's pages alone. It holds
+ * nothing from elsewhere, like the theme.
+ */
+
+/* ---- a summary ---- */
+
+/* One pane, and in it a line of light between two points. The topic stands in
+   the left half and what there is to say about it in the right one, as with a
+   post under it: a name at the left, the words at the right. */
+.board-summary {
+  display: grid;
+  gap: var(--space-4, 1rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.board-summary > li {
+  row-gap: var(--space-1, 0.25rem);
+  max-width: none;
+}
+
+.board-summary > li + li {
+  padding-block-start: var(--space-4, 1rem);
+  border-block-start: 1px solid var(--edge-day, rgb(197 165 122 / 0.34));
+}
+
+/* ---- the pager ---- */
+
+.board-pager > p {
+  flex: 1 1 8rem;
+}
+
+.board-pager ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1, 0.25rem);
+  /* The words at both ends stand where the pane's other words do. */
+  margin: 0 calc(-1 * var(--space-3, 0.75rem));
+  padding: 0;
+  list-style: none;
+}
+
+/* Each stop is as large as a thumb needs, also a number of one digit. */
+.board-pager li > :is(a, span) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding-inline: var(--space-3, 0.75rem);
+  border: 1px solid transparent;
+  border-radius: 1.5rem;
+  color: var(--text, #f3eade);
+  font-size: var(--size-card, 0.9375rem);
+}
+
+.board-pager li > a {
+  text-decoration: none;
+}
+
+.board-pager li > a:hover {
+  border-color: var(--wall, #dcc09a);
+  color: var(--sun, #fff5de);
+}
+
+.board-pager li > [aria-current] {
+  border-color: var(--wall-dim, #a9916f);
+  background: rgb(13 21 25 / 0.55);
+  color: var(--sun, #fff5de);
+  font-weight: 600;
+}
+
+/* Where there is no page before this one or after it, the word stays in its
+   place and leads nowhere. */
+.board-pager li > span:not([aria-current]) {
+  color: var(--text-2, #d2c7b8);
+}
+
+@media (forced-colors: active) {
+  .board-pager li > span:not([aria-current]) {
+    border-color: Canvas;
+  }
+}
+
+/* ---- the form ---- */
+
+.board-form {
+  display: grid;
+  gap: var(--space-5, 1.5rem);
+}
+
+.board-form > * {
+  margin: 0;
+}
+
+/* The form to write with is a sheet of its own, made of panes. In a window
+   with room for two columns the post stands at the left, and beside it what
+   its writer agrees to and the way back in. Under both, the button. */
+.board-write {
+  gap: var(--gap, 1rem);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.board-write > .pane {
+  min-width: 0;
+}
+
+.board-write > div.pane,
+.board-part {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4, 1rem);
+}
+
+.board-write > .pane > *,
+.board-part > *,
+.board-pair > * {
+  margin: 0;
+}
+
+.board-write > .pane:last-child {
+  border-end-start-radius: var(--round, 20px);
+  border-end-end-radius: var(--round, 20px);
+}
+
+/* A legend that floats is an ordinary line in its pane. One that does not
+   would sit on the pane's edge and cut it open. Safari lets nothing float in
+   a grid, so the fieldset is none: what follows the legend is, in a part of
+   its own under it. */
+.board-write legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  color: var(--sun, #fff5de);
+  font-size: var(--size-h3, 1.0625rem);
+  font-weight: 600;
+}
+
+.board-part {
+  clear: both;
+  padding-block-start: var(--space-4, 1rem);
+}
+
+/* A username and a password, side by side where they fit. */
+.board-pair {
+  display: grid;
+  max-width: var(--measure, 38rem);
+  gap: var(--space-4, 1rem);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+@media (width >= 60rem) {
+  .board-write {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto 1fr auto;
+  }
+
+  .board-write > div:not(.board-send) {
+    grid-row: span 2;
+    grid-template-rows: auto 1fr;
+  }
+
+  .board-write > fieldset {
+    grid-column: 2;
+  }
+
+  .board-write > .board-send {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--space-6, 2.25rem);
+  }
+
+  /* The post takes the height that the two panes beside it have. */
+  .board-write .board-field:has(textarea) {
+    grid-template-rows: auto 1fr auto;
+  }
+}
+
+.board-field {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  max-width: var(--measure, 38rem);
+}
+
+.board-write :is(.board-field, .board-pair) {
+  max-width: none;
+}
+
+.board-field label {
+  font-weight: 600;
+}
+
+.board-form :is(input[type="text"], input[type="password"], input[type="date"], textarea) {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  border: 1px solid var(--wall-dim, #a9916f);
+  border-radius: var(--cut, 6px);
+  background: rgb(13 21 25 / 0.6);
+  color: var(--text, #f3eade);
+  font: inherit;
+}
+
+.board-form textarea {
+  min-height: 12rem;
+  resize: vertical;
+}
+
+.board-form :is(input, textarea):hover {
+  border-color: var(--wall, #dcc09a);
+}
+
+.board-form :is(input, textarea)[readonly] {
+  border-style: dashed;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.board-tick {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3, 0.75rem);
+}
+
+.board-tick input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.board-form button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+/* The one place a password stands as text, for whoever keeps such things
+   elsewhere than in a browser. It can be marked and copied in one go. */
+.board-secret {
+  padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+  border: 1px dashed var(--wall-dim, #a9916f);
+  border-radius: var(--cut, 6px);
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+  user-select: all;
+}

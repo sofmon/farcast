@@ -37,7 +37,8 @@ func TestThePagesAreServed(t *testing.T) {
 	}
 
 	// A folder asked for without its last slash is sent to the address with it.
-	for from, to := range map[string]string{"/ideas": "/ideas/", "/theme": "", "/board": "/board/", "/board/photos-for-five": "/board/photos-for-five/"} {
+	for from, to := range map[string]string{"/ideas": "/ideas/", "/theme": "", "/board": "/board/", "/board/photos-for-five": "/board/photos-for-five/",
+		"/board?page=2": "/board/?page=2", "/board/photos-for-five?page=2": "/board/photos-for-five/?page=2", "/board?page=%3Cb%3E&x=1": "/board/"} {
 		a := w.get(from)
 		if to == "" {
 			if a.status != http.StatusNotFound {
@@ -269,7 +270,15 @@ func TestHostileTextComesOutAsText(t *testing.T) {
 // allowedElement matches the elements the board's layouts write, and no
 // other. An attribute's value may hold a title or a mark, which are held to
 // letters, digits and dashes before they get here.
-var allowedElement = regexp.MustCompile(`^</?(section|div|hgroup|p|h1|h2|h3|nav|ul|li|a|article|bdi|br)( (class|id|href|aria-labelledby|data-across|data-kind)="[a-z0-9 #/-]*")*>$`)
+var allowedElement = regexp.MustCompile(`^</?(section|div|hgroup|p|h1|h2|h3|nav|ul|li|a|article|bdi|br|span)( (class|id|href|aria-labelledby|aria-current|aria-hidden|data-across|data-parts|data-wide|data-kind)="[a-z0-9 #/?=-]*")*>$`)
+
+// ownForm matches the board's own form, the one to write with and the smaller
+// ones, and no other.
+var ownForm = regexp.MustCompile(`<form class="(?:pane board-form|board-form board-write)" method="post" action="/board/write">`)
+
+// ownPager matches the pager under a list. Its numbers are of pages, and never
+// of posts or people.
+var ownPager = regexp.MustCompile(`(?s)<div class="pane closing board-pager">.*?</nav></div>`)
 
 // readPart is what a page shows of the board: everything before the part
 // where somebody writes.
@@ -424,6 +433,10 @@ func TestNoPageCountsRanksOrListsAPersonsPosts(t *testing.T) {
 		// No number on the page is a count: every one is part of a day, a
 		// mark, or the layout. The form's own numbers are its limits.
 		page = readPart(page)
+		if n := len(ownPager.FindAllString(page, -1)); n != 1 {
+			t.Errorf("%s has %d pagers, want one", at, n)
+		}
+		page = ownPager.ReplaceAllString(page, "")
 		text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(page, " ")
 		for _, days := range []string{`\d{1,2} January 2027`, `k7f2m9`, `p3w8xa`} {
 			text = regexp.MustCompile(days).ReplaceAllString(text, "")
@@ -447,6 +460,10 @@ func TestTheBoardsPagesKeepTheRulesOfTheSite(t *testing.T) {
 	w.store.show("photos-for-five", "2027-01-16-zz91qq", "Zed", "Not readable.")
 	w.store.failRead(boardfile.ShownDir+"photos-for-five/2027-01-16-zz91qq", farcast.ErrIntegrity)
 
+	// A summary of each, so that every part of the pages is looked at.
+	w.store.put(boardfile.SummaryDir+"20270121T060000Z", "posts: 2027-01-20-k7f2m9\n\nA cloud that rests: [Could it](a-cheaper-night) sleep at night?\n")
+	w.store.put(boardfile.SummaryDir+"photos-for-five/20270121T060000Z", "posts: 2027-01-12-k7f2m9\n\nThe wish: One place for the photos of a family.\n")
+
 	pages := map[string]string{}
 	collect := func(state string) {
 		for _, at := range []string{"/board/", "/board/photos-for-five/", "/board/never-was/", "/nothing/"} {
@@ -454,6 +471,12 @@ func TestTheBoardsPagesKeepTheRulesOfTheSite(t *testing.T) {
 		}
 	}
 	collect("open")
+	for _, at := range []string{"/board/", "/board/photos-for-five/"} {
+		has(t, at, pages["open "+at], "An AI wrote this on", `<li><a href="#summary">Summary</a></li>`, `<li><a href="#write">Write</a></li>`)
+		if n := strings.Count(pages["open "+at], `<li><a href="#`); n != 3 {
+			t.Errorf("the head of %s has %d stops, want three", at, n)
+		}
+	}
 	w.store.fail(farcast.ErrStorageSealed)
 	w.clock.pass(lookEvery)
 	collect("locked while running")
@@ -484,7 +507,7 @@ func TestTheBoardsPagesKeepTheRulesOfTheSite(t *testing.T) {
 				t.Errorf("%s contains %s where the board is read", name, no)
 			}
 		}
-		if n := strings.Count(inner, "<form"); n > 1 || n != strings.Count(inner, `<form class="pane board-form" method="post" action="/board/write">`) {
+		if n := strings.Count(inner, "<form"); n > 1 || n != len(ownForm.FindAllString(inner, -1)) {
 			t.Errorf("%s has %d forms, or one that is not the board's own", name, n)
 		}
 		if n := strings.Count(inner, "<h1"); n != 1 {

@@ -188,9 +188,10 @@ func TestTheSampleBoardReads(t *testing.T) {
 
 	list := w.page("/board/", http.StatusOK)
 	has(t, "the list", list, "A cheaper night", "Photos for five")
+	has(t, "the list", list, "An AI wrote this on 21 January 2027", "No surprise on the bill", `<a href="/board/photos-for-five/">a whole family uploads at once</a>`)
 	hasNot(t, "the list", list, unreadableSentence)
 	talk := w.page("/board/photos-for-five/", http.StatusOK)
-	has(t, "the conversation", talk, "Ana", "FarCast", "Bo", "Taken back by the writer.")
+	has(t, "the conversation", talk, "Ana", "FarCast", "Bo", "Taken back by the writer.", "What is asked for")
 	hasNot(t, "the conversation", talk, "Somebody", "This text is still in storage", unreadableSentence)
 
 	// The sample is a folder of the repository, and the program deletes by
@@ -199,7 +200,7 @@ func TestTheSampleBoardReads(t *testing.T) {
 	// reading: nothing is deleted from it and nothing written into it.
 	sample := folder{dir: filepath.Join("testdata", "board")}
 	before, err := sample.List(t.Context(), "")
-	if err != nil || len(before) != 6 {
+	if err != nil || len(before) != 8 {
 		t.Fatalf("the sample holds %v, %v", before, err)
 	}
 	if n := site.board.tidy(site.board.lookNow(t.Context()).reading); n != 0 {
