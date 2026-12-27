@@ -314,7 +314,10 @@ func (s *site) grantAt(state lease.State, more, mbps uint64) lease.Report {
 	return r
 }
 
-// visit is a visitor who asks for a hostname and says hello to the door.
+// visit is a visitor who asks for a hostname and says hello to the door. The
+// visitor stays until the end of the test. Go closes a connection that nothing
+// uses any more, at a moment of its own, and the program ends with its last
+// visitor.
 func (s *site) visit(hostname string) (*tls.Conn, error) {
 	conn, err := net.DialTimeout("tcp", s.port("encrypted"), time.Second)
 	if err != nil {
@@ -326,6 +329,7 @@ func (s *site) visit(hostname string) (*tls.Conn, error) {
 		_ = conn.Close()
 		return nil, err
 	}
+	s.t.Cleanup(func() { _ = conn.Close() })
 	return c, nil
 }
 
@@ -504,9 +508,8 @@ func TestALeaseThatIsUsedUp(t *testing.T) {
 		}
 		return err != nil
 	})
-	if !strings.Contains(s.log.String(), "allows nothing more") {
-		t.Errorf("%s", s.log)
-	}
+	// The port shuts first, and then the log says why.
+	s.until("the log says why", func() bool { return strings.Contains(s.log.String(), "allows nothing more") })
 }
 
 // TestTheSpeedIsTheLeases, and not a number of the entrance's own.

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -98,16 +97,26 @@ func TestTheEntranceAndTheDoor(t *testing.T) {
 		e.SetSeen(site, true)
 		encrypted, plain := memnet.NewFront(), memnet.NewFront()
 		ended := e.Open(encrypted, plain)
+		// Whoever comes in the moment in which the entrance closes finds nobody there.
+		over := make(chan struct{})
 		come := func(from string) *memnet.Side {
 			ours, theirs := memnet.Pipe("203.0.113.1:443", from+":5000")
-			encrypted.In <- ours
+			select {
+			case encrypted.In <- ours:
+			case <-over:
+				_ = ours.Close()
+			}
 			return theirs
 		}
 
-		var over atomic.Bool
 		var all, honest sync.WaitGroup
 		all.Go(func() {
-			for i := 0; !over.Load(); i++ {
+			for i := 0; ; i++ {
+				select {
+				case <-over:
+					return
+				default:
+				}
 				all.Go(func() {
 					c := come(fmt.Sprintf("198.51.100.%d", 1+i%strangers))
 					defer func() { _ = c.Close() }()
@@ -134,7 +143,7 @@ func TestTheEntranceAndTheDoor(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		honest.Wait()
-		over.Store(true)
+		close(over)
 		e.Shut()
 		if err := <-ended; err != nil {
 			t.Error(err)
