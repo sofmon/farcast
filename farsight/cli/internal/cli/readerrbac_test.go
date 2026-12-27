@@ -92,14 +92,16 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 		"fldeploy.PolicyConfigMap":      fldeploy.PolicyConfigMap,
 		`dsdeploy.PinConfigMapName("")`: dsdeploy.PinConfigMapName(""),
 		"routes.ConfigMapName":          routes.ConfigMapName,
+		"routes.CertificatesConfigMap":  routes.CertificatesConfigMap,
 	}
-	// The one name the role holds and nothing reads yet: ADR 0026 has 'reader
-	// grant' run once for both of its records, and the second one's reader comes
-	// with the certificate renewer in P3. Any other name nobody reads fails.
-	unread := []string{routes.CertificatesConfigMap}
-	// The one a command reads as the writer, which needs no right of the
-	// reader's, and the one file that reads it so. A read anywhere else fails.
-	writers := map[string]string{"kernel.DefaultConfirmationsName": "kernelconfirmbooks.go"}
+	// The ones that a command reads as the writer, which needs no right of the
+	// reader's, and the files that read them so. A read anywhere else fails. The
+	// rules of an app's door are in the application's namespace, and only the
+	// writes of 'farcast publish' need them.
+	writers := map[string][]string{
+		"kernel.DefaultConfirmationsName": {"kernelconfirmbooks.go"},
+		"names.DoorConfigMap":             {"publishclose.go", "publishopen.go"},
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +134,7 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 			if err := printer.Fprint(&expr, fset, call.Args[2]); err != nil {
 				t.Fatal(err)
 			}
-			if writers[expr.String()] == f {
+			if slices.Contains(writers[expr.String()], f) {
 				return true
 			}
 			v, ok := known[expr.String()]
@@ -171,17 +173,10 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 	if !slices.Equal(rendered, readerConfigMaps) {
 		t.Errorf("the role names the ConfigMaps %q; readerConfigMaps is %q", rendered, readerConfigMaps)
 	}
-	for _, name := range unread {
-		if slices.Contains(sites, name) {
-			t.Errorf("%s is read now (%v): take it out of this test's list of names nobody reads", name, read[name])
-		}
-	}
 	got := slices.Clone(rendered)
 	sort.Strings(got)
-	want := append(slices.Clone(sites), unread...)
-	sort.Strings(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("the role names the ConfigMaps %q; the read sites read %q (%v), and %q is for a later reader", got, sites, read, unread)
+	if !slices.Equal(got, sites) {
+		t.Errorf("the role names the ConfigMaps %q; the read sites read %q (%v)", got, sites, read)
 	}
 	if slices.Contains(rendered, kernel.DefaultConfirmationsName) {
 		t.Errorf("the role names %s, which only the writer reads", kernel.DefaultConfirmationsName)

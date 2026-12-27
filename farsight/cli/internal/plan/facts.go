@@ -49,6 +49,11 @@ const (
 	TypeCorrection       = "correction"
 	TypeCostLimit        = "cost_limit"
 	TypeUnseal           = "unseal"
+
+	TypePublicRoute          = "public_route"
+	TypePublicBudget         = "public_budget"
+	TypeCertificateAuthority = "certificate_authority"
+	TypeDNSRecord            = "dns_record"
 )
 
 // ------------------------------------------------------------------ cost
@@ -177,17 +182,17 @@ type WriteFact struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	// Method is one of the Write* constants. WriteDelete is git-credential
-	// rm's delete of a Secret (ADR 0023 M2.8, design §33, A33-31): it writes
-	// no document, so its SHA256 and its ResourceVersion are "", and it is
-	// preconditioned on the uid its read finds after consent, which no plan
-	// binds. WriteCreateMissing is kernel deploy's create of a record that the
-	// instance may have already (ADR 0026 P2): one that is there stays as it is,
-	// and the command goes on.
+	// Method is one of the Write* constants. WriteDelete is the delete of a
+	// Secret, git-credential rm's (ADR 0023 M2.8, design §33, A33-31) and
+	// publish's: it writes no document, so its SHA256 and its ResourceVersion
+	// are "", and it is preconditioned on the uid its read finds after consent,
+	// which no plan binds. WriteCreateMissing is the create of something that
+	// the instance may have already, kernel deploy's two records and publish's
+	// keys (ADR 0026): one that is there stays as it is, and the command goes on.
 	Method string `json:"method"`
 	// Force is true for every apply since ADR 0023 M2.7; false for the pin's
-	// create and replace, kernel deploy's two records and git-credential rm's
-	// delete, which are not applies.
+	// create and replace, the creates of what is missing and the deletes, which
+	// are not applies.
 	Force bool `json:"force"`
 	// ResourceVersion is "" except for a replace, and for the documents whose
 	// content depends on what the cluster holds.
@@ -231,6 +236,10 @@ const (
 	MintAppLeaf          = "app_leaf"
 	MintEgressCredential = "egress_credential"
 	MintAppScope         = "app_scope"
+	MintDoorKey          = "door_key"
+	MintLineKey          = "line_key" // the entrance's, for what it says about a visitor's connection
+	MintLeaseKeys        = "lease_keys"
+	MintAccountKey       = "certificate_account_key"
 )
 
 func (MintFact) FactType() string { return TypeMint }
@@ -271,6 +280,8 @@ const (
 	CloudArtifactRegistry = "artifactregistry"
 	CloudStorage          = "storage"
 	CloudContainer        = "container"
+	// CloudPublicCA is the provider's own public certificate authority.
+	CloudPublicCA = "publicca"
 )
 
 // The cloud actions.
@@ -290,6 +301,9 @@ const (
 	// was found: a notice does.
 	CloudCreateCluster = "create_cluster"
 	CloudAdoptCluster  = "adopt_cluster"
+	// The one-time secret that opens an account at the certificate authority,
+	// which only 'farcast publish' asks for (ADR 0026 decision 8).
+	CloudCreateAccountSecret = "create_account_secret"
 )
 
 func (CloudFact) FactType() string { return TypeCloud }

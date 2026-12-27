@@ -577,13 +577,9 @@ func TestMoreClosedThanThereIsRoomFor(t *testing.T) {
 			}
 			w.after(55 * every)
 		}
-		// The new account cannot revoke those of closed hostnames.
-		w.account = w.newAccount()
-		w.record.ACMEAccount = w.account.Address
+		asked := 0
+		w.refuseRevocations(&asked)
 		w.rekey()
-		for h := range w.dns.account {
-			w.dns.account[h] = w.account.Address
-		}
 		w.after(30 * every)
 		d := w.status()
 		if time.Since(d.Looked.Time) > quiet || d.Revision != w.record.Revision || w.leaf(site, "web") == nil {

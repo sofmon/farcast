@@ -18,6 +18,12 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(certChildEnv); mode != "" {
 		os.Exit(certChildMain(mode))
 	}
+	// A pretended terminal says by itself that it is one. Tests that run beside
+	// each other must not change isInteractive, which they share.
+	isInteractive = func(env *Env) bool {
+		_, pretended := env.In.(*atTerminal)
+		return pretended || terminalSession(env)
+	}
 	// No test reaches another machine (offline_test.go), and every stream a
 	// fake cluster was asked to apply must pass the in-process client's
 	// checks (manifests_test.go).

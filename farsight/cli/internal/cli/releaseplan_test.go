@@ -138,12 +138,13 @@ func releaseRenderRows() []renderRow {
 				"project_origin": {"\n  project: given (its setup did not make it)\n"},
 			}),
 		row("release's erase", plan.EraseFact{Type: plan.TypeErase, Items: []string{plan.EraseReaderKeys, plan.EraseWriterKeys, plan.EraseGoogleMadeKey,
-			plan.EraseUploadedReaderKey, plan.EraseStorageKeys, plan.EraseTunnelKeys, plan.EraseKeeperBundle, plan.EraseInstanceRecord, "f-reitem"}}, "false",
+			plan.EraseUploadedReaderKey, plan.EraseStorageKeys, plan.EraseTunnelKeys, plan.EraseAccountKeys, plan.EraseKeeperBundle, plan.EraseInstanceRecord, "f-reitem"}}, "false",
 			map[string][]string{
 				"items[]": {"\nerase, on this machine, once everything in the cloud is gone: the reader's keys and certificates (reader_keys); " +
 					"the writer's keys and certificates (writer_keys); farcast's copy of the key Google made (google_made_key); " +
 					"the reader's uploaded key (uploaded_reader_key); the storage keys, which alone open its stored data (storage_keys); " +
-					"its certificate authority and the tunnel's keys (tunnel_keys); this machine's keeper's bundle and leaf key (keeper_bundle); " +
+					"its certificate authority and the tunnel's keys (tunnel_keys); " +
+					"the keys of its account at the certificate authority, in concourse/ (account_keys); this machine's keeper's bundle and leaf key (keeper_bundle); " +
 					"the instance's record (instance_record); f-reitem\n"},
 			}),
 	}

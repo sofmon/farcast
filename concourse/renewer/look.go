@@ -466,18 +466,40 @@ func (l *look) revoke(p *place) {
 		if h.leaf != nil && time.Since(h.note.Written.Time) < changeOver {
 			continue
 		}
-		// An account may revoke what another one obtained only after it has
-		// shown that the hostname is its own (RFC 8555, section 7.6).
-		shown := h.leaf != nil && h.note.Account == l.record.ACMEAccount
+		proved := l.proved(name)
 		if h.note.drop(func(e earlier) bool {
-			at, err := authority.ByAccount(e.Account)
-			ours := e.Account == "" || e.Account == l.record.ACMEAccount || shown && err == nil && at.Name == l.at.Name
-			return e.Rekey < l.record.Rekey && ours && l.revoked(e)
+			return e.Rekey < l.record.Rekey && l.may(e, proved) && l.revoked(e)
 		}) {
 			p.box.write(h)
 		}
 	}
 	l.saved(p)
+}
+
+// may says whether the record's account may revoke a certificate. One that
+// another account obtained it may revoke only after it has proved that the
+// hostname is its own (RFC 8555, section 7.6), and only at the same authority.
+func (l *look) may(e earlier, proved bool) bool {
+	if e.Account == "" || e.Account == l.record.ACMEAccount {
+		return true
+	}
+	at, err := authority.ByAccount(e.Account)
+	return proved && err == nil && at.Name == l.at.Name
+}
+
+// proved says whether the record's account has a certificate for a hostname. It
+// can be at another application than the one that is asked about, because a
+// hostname can move.
+func (l *look) proved(hostname string) bool {
+	return slices.ContainsFunc(l.places, func(p *place) bool {
+		h := p.held[hostname]
+		return h != nil && h.leaf != nil && h.note.Account == l.record.ACMEAccount
+	})
+}
+
+// isOpen says whether a hostname leads to any application.
+func (l *look) isOpen(hostname string) bool {
+	return slices.ContainsFunc(l.places, func(p *place) bool { return slices.Contains(p.hostnames, hostname) })
 }
 
 func (l *look) revoked(e earlier) bool {
@@ -907,7 +929,7 @@ func (l *look) describe(p *place, e *certstatus.Hostname) {
 	} else if e.State == certstatus.Good {
 		e.State = certstatus.WaitingForTurn // until this look comes to it
 	}
-	e.ToRevoke, _ = h.note.olderThan(l.record.Rekey)
+	e.ToRevoke, _ = h.note.olderThan(l.record.Rekey, func(earlier) bool { return true })
 	if h.leaf != nil && h.note.Rekey < l.record.Rekey {
 		e.ToRevoke++
 	}
@@ -921,14 +943,25 @@ func shown(e *certstatus.Hostname, c *x509.Certificate) {
 }
 
 // remember is what stays in the status record about an application, or nothing
-// when it is not published any more and nothing in it has to be revoked.
+// when it is not published any more and no certificate of it is left.
 func (l *look) remember(p *place) (certstatus.Application, bool) {
 	a := certstatus.Application{Namespace: p.namespace, Application: p.application, Revision: l.record.Revision}
 	switch {
 	case p.box != nil:
 		var until time.Time
 		for _, name := range p.past {
-			n, last := p.held[name].note.olderThan(l.record.Rekey)
+			note := p.held[name].note
+			for _, e := range note.Earlier {
+				if c := e.parse(); c != nil && time.Now().Before(c.NotAfter) {
+					a.StillGood++
+					a.GoodUntil = certstatus.At(later(a.GoodUntil.Time, c.NotAfter))
+				}
+			}
+			// For a hostname that is closed everywhere no order follows, so a new
+			// account never gets to revoke what an earlier one obtained. Counted
+			// here, it would keep `publish rm` waiting until the certificate ends.
+			open := l.isOpen(name)
+			n, last := note.olderThan(l.record.Rekey, func(e earlier) bool { return l.may(e, open) })
 			switch {
 			case n == 0:
 			case len(a.Closed) == certstatus.MaxClosed:
@@ -948,7 +981,7 @@ func (l *look) remember(p *place) (certstatus.Application, bool) {
 			}
 		}
 		a.Until = certstatus.At(until)
-		return a, len(p.hostnames)+len(a.Closed) > 0
+		return a, len(p.hostnames)+len(a.Closed)+a.StillGood > 0
 	case p.gone:
 		return a, len(p.hostnames) > 0
 	}
@@ -961,6 +994,9 @@ func (l *look) remember(p *place) (certstatus.Application, bool) {
 		if old.Namespace == p.namespace && old.Application == p.application {
 			a, some = old, true
 			a.Closed = slices.DeleteFunc(slices.Clone(old.Closed), func(c certstatus.Closed) bool { return !time.Now().Before(c.Until.Time) })
+			if !time.Now().Before(a.GoodUntil.Time) {
+				a.StillGood, a.GoodUntil = 0, certstatus.Time{}
+			}
 		}
 	}
 	if len(p.hostnames) == 0 && some {

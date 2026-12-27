@@ -2402,6 +2402,8 @@ var factTypes = map[string]reflect.Type{
 	plan.TypeKeepers:    reflect.TypeFor[plan.KeepersFact](),
 	plan.TypePublicCost: reflect.TypeFor[plan.PublicCostFact](), plan.TypeCorrection: reflect.TypeFor[plan.CorrectionFact](),
 	plan.TypeCostLimit: reflect.TypeFor[plan.CostLimitFact](), plan.TypeUnseal: reflect.TypeFor[plan.UnsealFact](),
+	plan.TypePublicRoute: reflect.TypeFor[plan.PublicRouteFact](), plan.TypePublicBudget: reflect.TypeFor[plan.PublicBudgetFact](),
+	plan.TypeCertificateAuthority: reflect.TypeFor[plan.CertificateAuthorityFact](), plan.TypeDNSRecord: reflect.TypeFor[plan.DNSRecordFact](),
 }
 
 // decodedBound decodes a printed plan's bound member, its facts typed.

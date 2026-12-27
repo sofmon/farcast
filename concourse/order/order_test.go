@@ -424,9 +424,12 @@ func TestTheAccount(t *testing.T) {
 		if err != nil || terms != "https://"+w.google.Host+"/terms" {
 			t.Errorf("the agreement is at %q, %v", terms, err)
 		}
-		_, err = c.Open(w.Context(), "the name", []byte("not the secret"))
+		_, err = c.Open(w.Context(), terms, "the name", []byte("not the secret"))
 		wants(t, err, certstatus.Account)
-		account, err := c.Open(w.Context(), "the name", []byte("the secret"))
+		// Nobody accepts an agreement that no human saw.
+		_, err = c.Open(w.Context(), terms+"/older", "the name", []byte("the secret"))
+		wants(t, err, certstatus.Agreement)
+		account, err := c.Open(w.Context(), terms, "the name", []byte("the secret"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -434,11 +437,11 @@ func TestTheAccount(t *testing.T) {
 			t.Errorf("the account is %q", account)
 		}
 		// The secret works once. The same key finds its account again.
-		repeated, err := order.New(w.google, "", key, w.way).Open(w.Context(), "the name", []byte("the secret"))
+		repeated, err := order.New(w.google, "", key, w.way).Open(w.Context(), terms, "the name", []byte("the secret"))
 		if err != nil || repeated != account {
 			t.Errorf("the second time it is %q, %v, and it was %q", repeated, err, account)
 		}
-		_, err = order.New(w.google, "", newKey(t, elliptic.P256()), w.way).Open(w.Context(), "the name", []byte("the secret"))
+		_, err = order.New(w.google, "", newKey(t, elliptic.P256()), w.way).Open(w.Context(), terms, "the name", []byte("the secret"))
 		wants(t, err, certstatus.Account)
 
 		site := newKey(t, elliptic.P384())
@@ -467,7 +470,7 @@ func TestAnAccountSomewhereElse(t *testing.T) {
 				_, _ = fmt.Fprint(rw, `{"status":"valid"}`)
 				return true
 			}
-			got, err := order.New(w.google, "", newKey(t, elliptic.P256()), w.way).Open(w.Context(), "n", []byte("s"))
+			got, err := order.New(w.google, "", newKey(t, elliptic.P256()), w.way).Open(w.Context(), "https://"+w.google.Host+"/terms", "n", []byte("s"))
 			if err == nil {
 				t.Errorf("%q was taken as %q", at, got)
 			}
@@ -507,6 +510,36 @@ func TestWait(t *testing.T) {
 	}
 	if !slices.Contains([]certstatus.Problem{certstatus.Other}, order.Problem(&order.Error{})) {
 		t.Error("an empty problem would not be written into the status")
+	}
+}
+
+// The key is saved before there is an account, so it has a file of its own.
+func TestTheAccountKeyAlone(t *testing.T) {
+	key, err := order.NewAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := order.EncodeAccountKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := order.ParseAccountKey(file); err != nil || !got.Equal(key) {
+		t.Errorf("the key did not come back: %v", err)
+	}
+	files, err := order.Account{Address: "https://dv.acme-v02.api.pki.goog/acct/1", Key: key}.Files()
+	if err != nil || !bytes.Equal(files[order.KeyFile], file) {
+		t.Errorf("the account has another file for the same key: %v", err)
+	}
+	if other, err := order.NewAccountKey(); err != nil || other.Equal(key) {
+		t.Errorf("two new keys are the same: %v", err)
+	}
+	for name, bad := range map[string][]byte{"nothing": nil, "text": []byte("x"), "text behind it": append(bytes.Clone(file), 'x')} {
+		if got, err := order.ParseAccountKey(bad); err == nil || got != nil {
+			t.Errorf("%s was read as a key", name)
+		}
+	}
+	if file, err := order.EncodeAccountKey(nil); err == nil || file != nil {
+		t.Error("no key was written")
 	}
 }
 

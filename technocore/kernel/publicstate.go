@@ -184,6 +184,33 @@ func bytesFor(usd float64) uint64 {
 	return uint64(usd / pricing.TrafficUSD(1<<30) * (1 << 30))
 }
 
+// UsedUSD is what a budget has to cover at now before there is anything left to
+// send: what the month and the day were charged, what the Pods may have sent and
+// nobody has charged yet, and the smallest lease that TechnoCore gives. A site
+// opens on a budget above month, and rests until midnight UTC when a tenth of
+// the budget is not above day.
+//
+// `farcast publish` asks this before it writes a budget, because a budget that
+// is used up already opens nothing.
+func (g *PublicLedger) UsedUSD(now time.Time) (month, day float64) {
+	least := uint64(leastAllowance)
+	if g == nil {
+		return pricing.TrafficUSD(least), pricing.TrafficUSD(least)
+	}
+	for _, p := range g.Pods {
+		least = plus(least, p.owed())
+	}
+	month, day = pricing.TrafficUSD(least), pricing.TrafficUSD(least)
+	now = now.UTC()
+	if now.Format("2006-01") <= g.Month {
+		month += g.MonthUSD
+	}
+	if now.Format(time.DateOnly) <= g.Day {
+		day += g.DayUSD
+	}
+	return month, day
+}
+
 // unspentUSD is what the public side may still spend this month. The rest of the
 // instance must not count on it.
 func (g *PublicLedger) unspentUSD() float64 {

@@ -471,7 +471,8 @@ func TestNoticesPrintOnceInTheCommandsWords(t *testing.T) {
 // §28's step 9b). The commands with plans that write to no cluster have no row
 // here: install has rows of its own, clusterlessPlans, which each test here
 // runs over too (clusterlessCommands), and those in plannedNonWriters have
-// consent tests of their own.
+// consent tests of their own. So have the commands of 'farcast publish'
+// (publishPlans).
 func wiredCommands(t *testing.T) []writeCommand {
 	t.Helper()
 	planned := consentCommands(t)
@@ -494,9 +495,9 @@ func wiredCommands(t *testing.T) []writeCommand {
 		delete(planned, wc.name)
 		wired = append(wired, wc)
 	}
-	clusterless := clusterlessCommands(t)
+	clusterless, public := clusterlessCommands(t), publishWriters(t)
 	for name := range planned {
-		if !clusterless[name] && !slices.Contains(plannedNonWriters, name) {
+		if !clusterless[name] && !slices.Contains(plannedNonWriters, name) && !slices.Contains(public, name) {
 			t.Errorf("%s has a plan and no writeCommands row, so no consent test runs it", name)
 		}
 	}
@@ -918,6 +919,11 @@ func TestNonInteractiveRefusalsNameThePlan(t *testing.T) {
 			publicConfirmRefusalsNameThePlan(t)
 		}},
 		{"install", []string{msgAbandonNeedsYes}, installRefusalsNameThePlan},
+		// TestPublishCommandsTakeOneAnswer has the rows of these four.
+		{"publish add", []string{msgPublishAddTerminal}, func(*testing.T) {}},
+		{"publish rm", []string{msgPublishRmTerminal}, func(*testing.T) {}},
+		{"publish budget", []string{msgChangeTerminal}, func(*testing.T) {}},
+		{"publish rekey", []string{msgChangeTerminal}, func(*testing.T) {}},
 		{"release", []string{msgReleaseYes}, releaseRefusalNamesThePlan},
 	}
 	planned := consentCommands(t)

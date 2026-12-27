@@ -39,6 +39,10 @@ const (
 
 	maxBytes = 384 << 10
 
+	// OrdersADay is the most that the renewer orders for one hostname on one day,
+	// in UTC.
+	OrdersADay = 6
+
 	// maxOrders is above what the renewer orders in an hour.
 	maxOrders = 100
 
@@ -134,7 +138,8 @@ type Hostname struct {
 }
 
 // Application is one whose certificates the renewer looks after. One that is
-// not published any more stays here until nothing in it has to be revoked.
+// not published any more stays here until its Secret is gone, or until nothing in
+// it has to be revoked and every certificate in it has ended.
 type Application struct {
 	Namespace   string `json:"namespace"`
 	Application string `json:"application"`
@@ -149,7 +154,14 @@ type Application struct {
 	// end that is possible.
 	Until Time `json:"until"`
 
+	// Closed is what still has to be revoked for hostnames that are closed here.
 	Closed []Closed `json:"closed"`
+
+	// StillGood is how many certificates of such hostnames have not ended, also
+	// those that no rekey has to revoke and those that nobody can revoke any
+	// more. GoodUntil is when the last of them ends.
+	StillGood int  `json:"still_good"`
+	GoodUntil Time `json:"good_until"`
 }
 
 // Closed is a hostname that led to an application and does not any more, while
@@ -250,6 +262,9 @@ var (
 	states   = []State{Good, WaitingForDNS, Settling, WaitingForTurn, Ordering, WaitingToRetry, WasClosed}
 	problems = []Problem{"", NoWay, NoMethod, Refused, TheirDNS, Account, Agreement, NoKey, TooMany, OwnLimit, TooSlow, BadCertificate, NoWrite, Other}
 )
+
+// Problems are all of them but "", for a program that has words for each.
+func Problems() []Problem { return slices.Clone(problems[1:]) }
 
 // Time is a moment as the record writes it: 2026-12-25T10:00:00Z. The zero time
 // is written "".
@@ -361,6 +376,8 @@ func (d *Document) Validate() error {
 			return form.Invalid("a number that only goes up is below zero")
 		case len(a.Closed) > MaxClosed:
 			return form.Invalid("an application in it has %d closed hostnames, and at most %d are allowed", len(a.Closed), MaxClosed)
+		case a.StillGood < 0 || (a.StillGood > 0) == a.GoodUntil.IsZero():
+			return form.Invalid("what it says about the closed hostnames of the application %s cannot be true", strictjson.Show(a.Application))
 		}
 		seen := map[string]bool{}
 		for _, c := range a.Closed {

@@ -28,6 +28,18 @@ func (w *world) left() map[string]certstatus.Closed {
 	return all
 }
 
+// good is how many certificates of closed hostnames the status says are still
+// good at an application, and until when.
+func (w *world) good(application string) (int, time.Time) {
+	w.Helper()
+	for _, a := range w.status().Applications {
+		if a.Application == application {
+			return a.StillGood, a.GoodUntil.Time
+		}
+	}
+	return 0, time.Time{}
+}
+
 // broken makes the cluster refuse one kind of call for one object.
 func (w *world) broken(verb, object string, code int) {
 	w.cluster.fails = func(v, kind, name string) error {
@@ -95,8 +107,8 @@ func TestAnApplicationThatIsClosedAfterARekey(t *testing.T) {
 		closing(t, nothing, func(w *world) {
 			// Not the second one, which nobody has seen. Its key is gone.
 			w.revoked(true, false, false, false)
-			if d := w.status(); len(d.Applications) != 1 || len(w.secret("web").Data) != 1 {
-				t.Errorf("the status says %+v, and the Secret has %d files", d.Applications, len(w.secret("web").Data))
+			if n, _ := w.good("web"); n != 1 || len(w.left()) != 0 || len(w.secret("web").Data) != 1 {
+				t.Errorf("the status says %+v, and the Secret has %d files", w.status().Applications, len(w.secret("web").Data))
 			}
 		})
 	})
@@ -530,6 +542,10 @@ func TestWhatANewAccountMayRevoke(t *testing.T) {
 		w.after(settle + 2*every)
 		w.unpublish(second)
 		w.after(2 * every)
+		// So `rekey --account` can say beforehand what it takes away.
+		if n, until := w.good("web"); n != 1 || !until.After(time.Now()) || len(w.left()) != 0 {
+			t.Errorf("%d are still good, until %v, and %+v are left", n, until, w.left())
+		}
 		w.account = w.newAccount()
 		w.record.ACMEAccount = w.account.Address
 		w.rekey()
@@ -547,13 +563,44 @@ func TestWhatANewAccountMayRevoke(t *testing.T) {
 		w.dns.account[site] = w.account.Address
 		w.after(settle + changeOver + 3*every)
 		w.revoked(true, false, false)
-		h, l := w.is(site, certstatus.Good, ""), w.left()["web/"+second]
-		if asked != 1 || h.Rekey != 1 || h.ToRevoke != 0 || l.ToRevoke != 1 || !l.Until.After(time.Now()) {
-			t.Errorf("it was asked %d times. The status says %+v and %+v", asked, h, l)
+		// The closed one never gets an order of the new account, so nobody waits
+		// for its certificate, which stays good until it ends.
+		h := w.is(site, certstatus.Good, "")
+		if n, _ := w.good("web"); asked != 1 || h.Rekey != 1 || h.ToRevoke != 0 || len(w.left()) != 0 || n != 1 {
+			t.Errorf("it was asked %d times. The status says %+v and %+v, and %d still good", asked, h, w.left(), n)
+		}
+		// The application is closed too. `publish rm` need not wait, and can say
+		// until when the certificate is good.
+		w.unpublish(site)
+		w.after(2 * every)
+		if n, until := w.good("web"); n != 2 || until.Before(time.Now()) || len(w.left()) != 0 {
+			t.Errorf("%d are still good, until %v, and %+v are left", n, until, w.left())
 		}
 		w.after(30 * time.Hour)
-		if asked != 1 || len(w.left()) != 0 {
-			t.Errorf("it was asked %d times. The status says %+v", asked, w.left())
+		if d := w.status(); asked != 1 || len(d.Applications) != 0 {
+			t.Errorf("it was asked %d times. The status says %+v", asked, d.Applications)
+		}
+	})
+	// One that moved to another application is open there. The new account gets
+	// an order for it, and may revoke the old one afterwards.
+	in(t, func(w *world) {
+		w.publish(second, "web")
+		w.after(settle + 2*every)
+		w.unpublish(second)
+		w.publish(second, "shop")
+		w.after(settle + 2*every)
+		w.account = w.newAccount()
+		w.record.ACMEAccount = w.account.Address
+		w.rekey()
+		w.after(2 * every)
+		if c := w.left()["web/"+second]; c.ToRevoke != 1 {
+			t.Errorf("the status says %+v", w.left())
+		}
+		w.dns.account[site], w.dns.account[second] = w.account.Address, w.account.Address
+		w.after(settle + changeOver + 3*every)
+		w.revoked(true, true, true, false, false)
+		if n, _ := w.good("web"); n != 0 || len(w.left()) != 0 {
+			t.Errorf("%d are still good, and %+v are left", n, w.left())
 		}
 	})
 }

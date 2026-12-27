@@ -154,10 +154,12 @@ func modulePath(p string) string {
 
 // allowedProductImporters are the product files outside this package's
 // subtree that may import it, sorted: install's setup glue, which renders
-// its setup block, console guide and abandon's teardown since M3b.14; and
-// release, which renders its teardown block since M3b.13.
+// its setup block, console guide and abandon's teardown since M3b.14; release,
+// which renders its teardown block since M3b.13; and publish, which renders the
+// public address's block and reads its line (ADR 0026 decision 7).
 var allowedProductImporters = []string{
 	"farsight/cli/internal/cli/installsetup.go",
+	"farsight/cli/internal/cli/publishaddress.go", "farsight/cli/internal/cli/publishcheck.go",
 	"farsight/cli/internal/cli/release.go",
 }
 
@@ -197,6 +199,7 @@ var allowedTestImporters = []string{
 	"farsight/cli/internal/cli/m3b6lines_test.go",
 	"farsight/cli/internal/cli/m3b6paste_test.go",
 	"farsight/cli/internal/cli/main_test.go",
+	"farsight/cli/internal/cli/publish_test.go",
 }
 
 // Wired since M3b.13 by release, and since M3b.14 by install's setup glue:
@@ -259,6 +262,6 @@ func TestNothingOutsideItCallsIt(t *testing.T) {
 	allowed := slices.Concat(allowedProductImporters, allowedTestImporters)
 	slices.Sort(allowed)
 	if !slices.Equal(importers, allowed) {
-		t.Errorf("the files outside the package that import it are %v, want %v: release wires it since M3b.13, and install since M3b.14", importers, allowed)
+		t.Errorf("the files outside the package that import it are %v, want %v: release wires it since M3b.13, install since M3b.14, and publish since ADR 0026's P3", importers, allowed)
 	}
 }

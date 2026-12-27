@@ -361,12 +361,12 @@ func TestARunNeverTakesOverAnotherRepositorysAddress(t *testing.T) {
 			`A manifest file that was moved inside its repository counts as another one too. ` +
 			`The same repository address written with other capital letters counts as another repository too: type it as it was when the public address was opened. ` +
 			`The manifest was read, and nothing was built or deployed. --replace-repository does not change this. ` +
-			`Close that address first; this farcast has no command for that yet. Or pass --namespace to deploy beside it`
+			`Close that address first, with 'farcast publish rm'. Or pass --namespace to deploy beside it`
 		two = `https://site.example, https://www.site.example are public and lead into namespace "my-platform", which belongs to another repository or to another manifest file. ` +
 			`A manifest file that was moved inside its repository counts as another one too. ` +
 			`The same repository address written with other capital letters counts as another repository too: type it as it was when the public address was opened. ` +
 			`The manifest was read, and nothing was built or deployed. --replace-repository does not change this. ` +
-			`Close those addresses first; this farcast has no command for that yet. Or pass --namespace to deploy beside it`
+			`Close those addresses first, with 'farcast publish rm'. Or pass --namespace to deploy beside it`
 	)
 	elsewhere := originOf(t, stageName, "my-platform", "https://github.com/example/another", "")
 	for _, tc := range []struct {
@@ -453,7 +453,7 @@ func TestTheSameRepositoryBesideItsPublicNamespaceIsNotPublic(t *testing.T) {
 func TestAPublicApplicationLeftOutOfTheManifestIsSaid(t *testing.T) {
 	const want = `https://old.site.example stays public. It leads to the application "old", which this manifest no longer names. ` +
 		`This deploy does not touch it, but takes away every host it may reach outside the instance. ` +
-		`This farcast has no command that closes an address yet.`
+		`'farcast publish rm' closes it.`
 	record := func(t *testing.T) string {
 		return recordOf(t, publicRoute("old.site.example", "my-platform", "old", stageOrigin(t)))
 	}
@@ -1512,15 +1512,14 @@ func TestThePlanBindsWhatIsPublic(t *testing.T) {
 	}
 }
 
-// No file of this package writes the route record: `farcast publish`, its one
-// writer, does not exist yet (ADR 0026 decision 2).
-func TestNothingHereWritesTheRouteRecord(t *testing.T) {
+// Nothing but `farcast publish` writes the route record (ADR 0026 decision 2).
+func TestNothingButPublishWritesTheRouteRecord(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatal(err)
 	}
 	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
+		if strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "publish") {
 			continue
 		}
 		b, err := os.ReadFile(name)

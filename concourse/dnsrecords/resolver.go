@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -139,6 +140,28 @@ func (r *Resolver) TXT(ctx context.Context, name string) ([]string, error) {
 		texts = append(texts, text.String())
 	}
 	return texts, nil
+}
+
+// Addresses finds every address that a hostname leads to, of both kinds (`A` and
+// `AAAA`). When one of the two kinds has no answer, there is none at all: an
+// address that nobody could look up must never read as one that is not there.
+func (r *Resolver) Addresses(ctx context.Context, hostname string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		a, err := r.look(ctx, hostname, typ)
+		if err != nil {
+			return nil, err
+		}
+		for _, data := range a.found {
+			ip, ok := netip.AddrFromSlice(data)
+			if !ok || ip.Is4() != (typ == dnsmessage.TypeA) {
+				return nil, ErrNoAnswer
+			}
+			out = append(out, ip)
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return slices.Compact(out), nil
 }
 
 // answer is what a server said to one question: the content of the records, and

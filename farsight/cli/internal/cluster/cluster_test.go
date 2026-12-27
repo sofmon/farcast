@@ -17,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
+	"github.com/sofmon/farcast/planck/translate"
 	"github.com/sofmon/farcast/technocore/kernel"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
@@ -865,8 +867,8 @@ func stateText(st DeploymentState) string {
 	if st.Replicas != nil {
 		replicas = fmt.Sprint(*st.Replicas)
 	}
-	return fmt.Sprintf("present %v, replicas %s, requests %v, images %v, part of %q, adapted %s, applied %s, rv %q",
-		st.Present, replicas, st.Requests, st.Images, st.PartOf, st.AdaptedAt.Format(time.RFC3339), st.LastAppliedAt.Format(time.RFC3339), st.ResourceVersion)
+	return fmt.Sprintf("present %v, replicas %s, requests %v, images %v, before them %v, part of %q, origin %q, replaced %q, adapted %s, applied %s, rv %q",
+		st.Present, replicas, st.Requests, st.Images, st.InitContainers, st.PartOf, st.Origin, st.Replaced, st.AdaptedAt.Format(time.RFC3339), st.LastAppliedAt.Format(time.RFC3339), st.ResourceVersion)
 }
 
 // sameState compares two DeploymentStates field by field: the struct holds a
@@ -875,6 +877,7 @@ func sameState(a, b DeploymentState) bool {
 	sameReplicas := (a.Replicas == nil) == (b.Replicas == nil) && (a.Replicas == nil || *a.Replicas == *b.Replicas)
 	return a.Present == b.Present && sameReplicas && (a.Requests == nil) == (b.Requests == nil) && maps.Equal(a.Requests, b.Requests) &&
 		(a.Images == nil) == (b.Images == nil) && maps.Equal(a.Images, b.Images) && a.PartOf == b.PartOf &&
+		a.Origin == b.Origin && a.Replaced == b.Replaced && slices.Equal(a.InitContainers, b.InitContainers) &&
 		a.AdaptedAt.Equal(b.AdaptedAt) && a.LastAppliedAt.Equal(b.LastAppliedAt) && a.ResourceVersion == b.ResourceVersion
 }
 
@@ -914,7 +917,14 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 		managedEntry("kubectl-client-side-apply", "Update", "", "not a time"),
 	)
 	api["metadata"].(map[string]any)["resourceVersion"] = "41"
-	api["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/part-of": "shop", "app.kubernetes.io/name": "api"}
+	// The origin and the door's number are those of the Pods. The same words on
+	// the Deployment itself say nothing.
+	api["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/part-of": "shop", "app.kubernetes.io/name": "api", routes.OriginLabel: "not-this"}
+	template := api["spec"].(map[string]any)["template"].(map[string]any)
+	template["spec"].(map[string]any)["initContainers"] = []any{map[string]any{"name": "setup"}}
+	template["metadata"] = map[string]any{
+		"labels": map[string]any{routes.OriginLabel: "o-1"}, "annotations": map[string]any{translate.ReplacedAnnotation: "4"},
+	}
 	s.Put(api)
 	s.Put(appDeployment("web", nil, [][3]string{{"web", "1", "1Gi"}},
 		map[string]string{kernel.AdaptedAtLabel: "yesterday-ish"},
@@ -940,9 +950,9 @@ func TestDeploymentStateReadsTheAdaptationAndTheLastApply(t *testing.T) {
 	}{
 		{"api", DeploymentState{
 			Present: true, Replicas: &zero,
-			Requests:  map[string]Requests{"api": {250, 512}, "sidecar": {0, 0}, "log": {100, 0}},
-			Images:    map[string]string{"api": "example.invalid/api", "sidecar": "example.invalid/sidecar", "log": "example.invalid/log"},
-			PartOf:    "shop",
+			Requests: map[string]Requests{"api": {250, 512}, "sidecar": {0, 0}, "log": {100, 0}},
+			Images:   map[string]string{"api": "example.invalid/api", "sidecar": "example.invalid/sidecar", "log": "example.invalid/log"},
+			PartOf:   "shop", Origin: "o-1", Replaced: "4", InitContainers: []string{"setup"},
 			AdaptedAt: at("2026-11-17T10:00:00Z"), LastAppliedAt: at("2026-11-17T09:30:00Z"), ResourceVersion: "41",
 		}},
 		{"web", DeploymentState{
@@ -1068,6 +1078,94 @@ func TestDeploymentStateTellsADoor(t *testing.T) {
 		if err != nil || st.HasDoor() != want {
 			t.Errorf("web/%s = %s, %v, a door %v; want a door %v", name, stateText(st), err, st.HasDoor(), want)
 		}
+	}
+}
+
+// ADR 0026 decision 1: publish add says what keeps the application from getting
+// ready. It looks at the newest Pod that has the app's door, never at one of
+// the version before, and it repeats no word of the cluster that farcast does
+// not know.
+func TestWhyNotReady(t *testing.T) {
+	const waiting, terminated = "waiting", "terminated"
+	status := func(name string, ready bool, state, reason string) map[string]any {
+		st := map[string]any{"name": name, "ready": ready, "state": map[string]any{"running": map[string]any{}}}
+		if state != "" {
+			st["state"] = map[string]any{state: map[string]any{"reason": reason, "message": "secret words"}}
+		}
+		return st
+	}
+	restarted := func(st map[string]any, reason string) map[string]any {
+		st["lastState"] = map[string]any{terminated: map[string]any{"reason": reason}}
+		return st
+	}
+	pod := func(name, created string, door bool, statuses ...map[string]any) map[string]any {
+		labels := map[string]string{"app.kubernetes.io/name": "site"}
+		if door {
+			labels[translate.DoorLabel] = "true"
+		}
+		p := podObject("web", name, labels, []string{"site"}, nil)
+		p["metadata"].(map[string]any)["creationTimestamp"] = created
+		var list []any
+		for _, st := range statuses {
+			list = append(list, st)
+		}
+		p["status"] = map[string]any{"containerStatuses": list}
+		return p
+	}
+	unscheduled := pod("new", "2026-12-26T10:00:00Z", true)
+	unscheduled["status"] = map[string]any{"conditions": []any{map[string]any{"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "secret words"}}}
+	leaving := pod("leaving", "2026-12-26T11:00:00Z", true, status("site", false, waiting, "ErrImagePull"))
+	leaving["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-26T11:30:00Z"
+
+	for _, row := range []struct {
+		name  string
+		pods  []map[string]any
+		want  NotReady
+		found bool
+	}{
+		{"no pod", nil, NotReady{}, false},
+		{"only the version before", []map[string]any{pod("old", "2026-12-26T09:00:00Z", false, status("site", false, waiting, "ErrImagePull"))}, NotReady{}, false},
+		{"only one that is leaving", []map[string]any{leaving}, NotReady{}, false},
+		{"no machine", []map[string]any{unscheduled}, NotReady{Reason: "Unschedulable"}, true},
+		{"no status yet", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true)}, NotReady{}, true},
+		{"the application crashes, and the door waits for it", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true,
+			status("farcast-door", false, "", ""), restarted(status("site", false, waiting, "CrashLoopBackOff"), "OOMKilled"))},
+			NotReady{Container: "site", Reason: "CrashLoopBackOff", Last: "OOMKilled"}, true},
+		{"everything runs, and the application does not answer the door", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true,
+			status("site", true, "", ""), status("farcast-door", false, "", ""))},
+			NotReady{Container: "farcast-door", DoorAlone: true}, true},
+		{"the same, and the application has ended before", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true,
+			status("farcast-door", false, "", ""), restarted(status("site", true, "", ""), "OOMKilled"))},
+			NotReady{Container: "farcast-door", DoorAlone: true, AppLast: "OOMKilled"}, true},
+		{"the door's certificate is not there", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true,
+			status("site", true, "", ""), status("farcast-door", false, waiting, "ContainerCreating"))},
+			NotReady{Container: "farcast-door", Reason: "ContainerCreating"}, true},
+		{"a word that farcast does not know", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true,
+			restarted(status("site", false, terminated, "NoSuchWord"), ""))},
+			NotReady{Container: "site", Reason: "other", Last: "other"}, true},
+		{"the newest of two", []map[string]any{
+			pod("a", "2026-12-26T10:00:00Z", true, status("site", false, waiting, "ErrImagePull")),
+			pod("b", "2026-12-26T10:05:00Z", true, status("site", false, waiting, "InvalidImageName")),
+			leaving,
+		}, NotReady{Container: "site", Reason: "InvalidImageName"}, true},
+		{"ready", []map[string]any{pod("new", "2026-12-26T10:00:00Z", true, status("site", true, "", ""), status("farcast-door", true, "", ""))}, NotReady{}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := kubetest.New(t)
+			for _, p := range row.pods {
+				s.Put(p)
+			}
+			got, found, err := openReader(t, s, nil).WhyNotReady(t.Context(), "web", "site")
+			if err != nil || found != row.found || got != row.want {
+				t.Errorf("%+v, %v, %v; want %+v, %v", got, found, err, row.want, row.found)
+			}
+		})
+	}
+
+	s := kubetest.New(t)
+	s.Fail(http.MethodGet, "/api/v1/namespaces/web/pods", http.StatusForbidden, kube.Status{})
+	if _, found, err := openReader(t, s, nil).WhyNotReady(t.Context(), "web", "site"); found || !errors.Is(err, tkube.ErrForbidden) {
+		t.Errorf("a refused read: %v, %v", found, err)
 	}
 }
 

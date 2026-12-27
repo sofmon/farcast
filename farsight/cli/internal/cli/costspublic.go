@@ -101,7 +101,7 @@ func (r costsResult) writePublicTotals(w io.Writer) {
 		return
 	}
 	fprintf(w, "Data that strangers send costs money even while the address is closed. What ends it is to\n")
-	fprintf(w, "%s: that is 'farcast publish rm', which is not built yet.\n", kernel.LeverText(p.Lever))
+	fprintf(w, "%s: that is 'farcast publish rm' with --everything.\n", kernel.LeverText(p.Lever))
 }
 
 // writePublic is the state of the public side.

@@ -46,13 +46,18 @@ func kernelRecordFacts() ([]plan.Fact, error) {
 	}
 	var facts []plan.Fact
 	for _, r := range records {
-		sum := sha256.Sum256(r.doc)
-		facts = append(facts, plan.WriteFact{
-			Type: plan.TypeWrite, API: "v1", Kind: "ConfigMap", Namespace: routes.Namespace, Name: r.name,
-			Method: plan.WriteCreateMissing, SHA256: hex.EncodeToString(sum[:]),
-		})
+		facts = append(facts, r.fact())
 	}
 	return facts, nil
+}
+
+// fact is the write of an empty record that is made only when it is missing.
+func (r kernelRecord) fact() plan.WriteFact {
+	sum := sha256.Sum256(r.doc)
+	return plan.WriteFact{
+		Type: plan.TypeWrite, API: "v1", Kind: "ConfigMap", Namespace: routes.Namespace, Name: r.name,
+		Method: plan.WriteCreateMissing, SHA256: hex.EncodeToString(sum[:]),
+	}
 }
 
 // createKernelRecords makes each record that is missing.

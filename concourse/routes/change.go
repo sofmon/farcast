@@ -50,10 +50,13 @@ type Shared struct {
 	Address     string
 	AddressName string
 
-	// ACMEAccount and EntranceKey belong to private keys. They are used where
-	// the record has none yet. One that is there stays, also when a `publish
-	// add` stopped after its first write and runs again.
+	// ACMEAccount is used where the record has none yet. One that is there
+	// stays: DNS may name it already, and only [Rekey] replaces it.
 	ACMEAccount string
+
+	// EntranceKey is a new key for the entrance, or "" to keep the one that is
+	// in the record. A new one is needed when the private half is lost. That is
+	// possible as long as nothing is open, because no door asks for it then.
 	EntranceKey string
 }
 
@@ -78,7 +81,7 @@ func Prepare(s Shared, now time.Time) Change {
 		if d.ACMEAccount == "" {
 			d.ACMEAccount = s.ACMEAccount
 		}
-		if d.EntranceKey == "" {
+		if s.EntranceKey != "" {
 			d.EntranceKey = s.EntranceKey
 		}
 		return nil
@@ -95,6 +98,30 @@ func SetBudget(monthlyUSDCents int64, totalMbps int) Change {
 		}
 		d.Budget.MonthlyUSDCents, d.Speed.TotalMbps = monthlyUSDCents, totalMbps
 		d.Budget.Raised++
+		return nil
+	}
+}
+
+// Announce puts a hostname into the list of the former ones, also when it was
+// never open: its DNS record may lead to the instance's address, because `publish
+// add` says what to set there before the route exists. Without that, nobody
+// would look for it before the address is given back.
+//
+// It is the first thing that `publish add` writes, so that another command sees
+// that one is on its way. [Open] takes the hostname out again. For one that is
+// open, or in the list already, only the record's revision changes.
+func Announce(hostname string) Change {
+	return func(d *Document) error {
+		if !d.published() {
+			return ErrNeverPublished
+		}
+		if err := CheckHostname(hostname); err != nil {
+			return err
+		}
+		if !slices.Contains(d.Former, hostname) &&
+			!slices.ContainsFunc(d.Routes, func(r Route) bool { return r.Hostname == hostname }) {
+			d.Former = append(d.Former, hostname)
+		}
 		return nil
 	}
 }

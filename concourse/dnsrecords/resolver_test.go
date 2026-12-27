@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -22,11 +23,13 @@ import (
 type zone struct {
 	caa   map[string][]string // tag=value, or a raw record after "raw:"
 	txt   map[string][]string
+	addr  map[string][]string // addresses of both kinds, or raw data after "raw:" and its kind
 	alias map[string]string
 	none  []string // names that do not exist
 	fails map[string]dnsmessage.RCode
-	quiet []string // names that get no answer
-	big   []string // names whose answer is cut short on UDP
+	quiet []string                   // names that get no answer
+	only  map[string]dnsmessage.Type // names that get an answer for one type alone
+	big   []string                   // names whose answer is cut short on UDP
 	// nothing is what the zone says about how long a "there is none" may be
 	// kept: the two numbers of its SOA record.
 	nothing []uint32
@@ -53,7 +56,7 @@ func (z *zone) answer(message []byte, stream bool) [][]byte {
 	z.mu.Lock()
 	z.asked = append(z.asked, asked)
 	z.mu.Unlock()
-	if slices.Contains(z.quiet, asked) {
+	if typ, some := z.only[asked]; slices.Contains(z.quiet, asked) || some && typ != q.Type {
 		return nil
 	}
 	var out [][]byte
@@ -92,6 +95,18 @@ func (z *zone) answer(message []byte, stream bool) [][]byte {
 				data = append(append([]byte{0, byte(len(tag))}, tag...), value...)
 			}
 			must(b.UnknownResource(h(at, typeCAA), dnsmessage.UnknownResource{Type: typeCAA, Data: data}))
+		}
+	case dnsmessage.TypeA, dnsmessage.TypeAAAA:
+		for _, r := range z.addr[at] {
+			var data []byte
+			if raw, isRaw := strings.CutPrefix(r, "raw:"+q.Type.String()+":"); isRaw {
+				data = []byte(raw)
+			} else if ip, err := netip.ParseAddr(r); err == nil && ip.Is4() == (q.Type == dnsmessage.TypeA) {
+				data = ip.AsSlice()
+			} else {
+				continue
+			}
+			must(b.UnknownResource(h(at, q.Type), dnsmessage.UnknownResource{Type: q.Type, Data: data}))
 		}
 	case dnsmessage.TypeTXT:
 		for _, r := range z.txt[at] {
@@ -269,6 +284,32 @@ func TestTXT(t *testing.T) {
 	}
 	if _, err := r.TXT(t.Context(), strings.Repeat("a.", 200)+"example"); err == nil {
 		t.Error("a name that is too long was asked for")
+	}
+}
+
+func TestAddresses(t *testing.T) {
+	z := &zone{addr: map[string][]string{
+		"site.example":  {"203.0.113.9", "203.0.113.7", "2001:db8::7", "203.0.113.7"},
+		"four.example":  {"203.0.113.7"},
+		"half.example":  {"203.0.113.7"},
+		"short.example": {"raw:TypeA:abc"},
+		"mixed.example": {"raw:TypeAAAA:abcd"},
+	}, alias: map[string]string{"www.example": "four.example"}, none: []string{"none.example"},
+		quiet: []string{"quiet.example"}, only: map[string]dnsmessage.Type{"half.example": dnsmessage.TypeA}}
+	r := z.resolver(t)
+	for host, want := range map[string]string{
+		"site.example": "[203.0.113.7 203.0.113.9 2001:db8::7]", "four.example": "[203.0.113.7]", "www.example": "[203.0.113.7]",
+		"none.example": "[]", "empty.example": "[]",
+	} {
+		if got, err := r.Addresses(t.Context(), host); err != nil || fmt.Sprint(got) != want {
+			t.Errorf("%s leads to %v, %v, not to %s", host, got, err, want)
+		}
+	}
+	// One kind that nobody could look up is no answer for the other one either.
+	for _, host := range []string{"quiet.example", "half.example", "short.example", "mixed.example"} {
+		if got, err := r.Addresses(t.Context(), host); !errors.Is(err, ErrNoAnswer) || got != nil {
+			t.Errorf("%s: %v, %v", host, got, err)
+		}
 	}
 }
 

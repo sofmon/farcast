@@ -386,10 +386,10 @@ type Workload struct {
 	// Replicas is the number of copies. nil leaves the field out of the
 	// document, which does not by itself keep the number that runs. If nobody
 	// but farcast set it, an apply without it takes it away, and Kubernetes
-	// puts its default there, 1. An application the kernel stopped should stay
+	// puts its default there, 1. An application that the kernel stopped stays
 	// at 0, because the kernel's write took the field from farcast. ADR 0026
-	// decision 9 rests on that, and no test against a real API server has
-	// shown it yet.
+	// decision 9 rests on that, and a test against a real API server shows it
+	// (TestApplyWithoutReplicasKeepsAStoppedApplication, passed 2026-12-25).
 	Replicas *int
 
 	// Door is the app's door of a published application, and nil for any

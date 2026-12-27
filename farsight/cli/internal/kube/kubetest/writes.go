@@ -52,6 +52,7 @@ const (
 // client sends as maps whose keys must match exactly.
 var (
 	configMapFields  = []string{"apiVersion", "kind", "metadata", "immutable", "data", "binaryData"}
+	secretFields     = []string{"apiVersion", "kind", "metadata", "immutable", "data", "stringData", "type"}
 	objectMetaFields = []string{
 		"name", "generateName", "namespace", "selfLink", "uid", "resourceVersion", "generation",
 		"creationTimestamp", "deletionTimestamp", "deletionGracePeriodSeconds", "labels", "annotations",
@@ -506,21 +507,30 @@ func childMap(m map[string]any, key string) map[string]any {
 	return c
 }
 
-// writeBody reads a POST's or PUT's JSON body for kind k in the URL's
+// writeBody reads a POST's or PUT's body for kind k in the URL's
 // namespace: its apiVersion and kind, when present, must be k's; a namespace
-// left out is the URL's, and one given must be it.
+// left out is the URL's, and one given must be it. The body is JSON, or YAML
+// where the Content-Type says so.
 //
 // Its keys are read exactly, as the API server reads them. A top-level key
-// that is not a ConfigMap's field, or a metadata key that is not ObjectMeta's,
+// that is not a field of the kind, or a metadata key that is not ObjectMeta's,
 // is refused under fieldValidation=Strict with 400, as the API server refuses
 // a create's strict decoding error (k8s.io/apiserver v0.37.2
 // pkg/endpoints/handlers/create.go, transformDecodeError; that it answers 400
 // is from memory, rest.go was not read), and dropped otherwise.
 func writeBody(w http.ResponseWriter, req Request, ri requestInfo, k kube.Kind) (map[string]any, bool) {
-	m, err := decodeJSONObject(req.Body)
+	decode := decodeJSONObject
+	if mediaType(req.ContentType) == "application/yaml" {
+		decode = decodeYAMLObject
+	}
+	m, err := decode(req.Body)
 	if err != nil {
-		badRequest(w, "the body is not one JSON object")
+		badRequest(w, "the body is not one object")
 		return nil, false
+	}
+	fields := configMapFields
+	if k.Kind == "Secret" {
+		fields = secretFields
 	}
 	q, _ := url.ParseQuery(req.RawQuery)
 	strict := q.Get("fieldValidation") == "Strict"
@@ -529,7 +539,7 @@ func writeBody(w http.ResponseWriter, req Request, ri requestInfo, k kube.Kind) 
 		obj    map[string]any
 		prefix string
 		known  []string
-	}{{m, "", configMapFields}, {md, "metadata.", objectMetaFields}} {
+	}{{m, "", fields}, {md, "metadata.", objectMetaFields}} {
 		if f := unknownField(keysOf(level.obj), level.prefix, level.known); f != "" {
 			if strict {
 				badRequest(w, "%s in version %q cannot be handled as a %s: %v", k.Kind, k.APIVersion, k.Kind, strictDecodingError(f))
@@ -558,11 +568,10 @@ func writeBody(w http.ResponseWriter, req Request, ri requestInfo, k kube.Kind) 
 	return m, true
 }
 
-// createConfigMap is POST …/configmaps: 201 with the object, or 409
-// AlreadyExists. POST and PUT record no managed-fields entry. Only ConfigMaps
-// are written this way, so WithSettledWorkloads finds nothing to settle in
-// either.
-func (s *Server) createConfigMap(w http.ResponseWriter, req Request, ri requestInfo, k kube.Kind) {
+// create is POST …/configmaps and …/secrets: 201 with the object, or 409
+// AlreadyExists. POST and PUT record no managed-fields entry. No workload is
+// written this way, so WithSettledWorkloads finds nothing to settle in either.
+func (s *Server) create(w http.ResponseWriter, req Request, ri requestInfo, k kube.Kind) {
 	m, ok := writeBody(w, req, ri, k)
 	if !ok {
 		return

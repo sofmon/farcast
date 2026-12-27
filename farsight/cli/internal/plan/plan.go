@@ -107,11 +107,16 @@ type Fact interface{ FactType() string }
 // Document is a printed plan. Bound holds Canonical's bytes verbatim, so its
 // digest can be checked by hashing the member as printed.
 type Document struct {
-	Schema      int             `json:"schema"`
-	Kind        string          `json:"kind"`
-	GeneratedAt string          `json:"generated_at"`
-	Digest      string          `json:"digest"`
-	Bound       json.RawMessage `json:"bound"`
+	Schema      int    `json:"schema"`
+	Kind        string `json:"kind"`
+	GeneratedAt string `json:"generated_at"`
+	Digest      string `json:"digest"`
+	// Seen is what the command found out beside the plan, in its own words, and
+	// no part of the digest: what may change between --plan and --confirm
+	// without making another plan of it, such as what stands in DNS now. It is
+	// [] for a command with nothing to say here.
+	Seen  []string        `json:"seen"`
+	Bound json.RawMessage `json:"bound"`
 }
 
 // Canonical is the one encoding a plan's digest is taken over: encoding/json
@@ -280,8 +285,9 @@ func ParseDigest(s string) (string, error) {
 	return s, nil
 }
 
-// NewDocument is the printed form of b, generated at now.
-func NewDocument(b Bound, now time.Time) (Document, error) {
+// NewDocument is the printed form of b, generated at now, with what was seen
+// beside it.
+func NewDocument(b Bound, now time.Time, seen ...string) (Document, error) {
 	c, err := Canonical(b)
 	if err != nil {
 		return Document{}, err
@@ -291,6 +297,7 @@ func NewDocument(b Bound, now time.Time) (Document, error) {
 		Kind:        Kind,
 		GeneratedAt: Time(now),
 		Digest:      DigestOf(c),
+		Seen:        append([]string{}, seen...),
 		Bound:       json.RawMessage(c),
 	}, nil
 }

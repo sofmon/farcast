@@ -466,6 +466,10 @@ type InstanceMetadata struct {
 	// Kernel records the in-cluster TechnoCore, if one has been deployed.
 	Kernel *Kernel `yaml:"kernel,omitempty"`
 
+	// Public is what this machine keeps about the instance's public side (ADR
+	// 0026), nil until the first 'farcast publish add'.
+	Public *Public `yaml:"public,omitempty"`
+
 	// Toolchain records the third-party images this instance runs to turn a
 	// repository into a deployable image, pointer-typed like the rest.
 	Toolchain *Toolchain `yaml:"toolchain,omitempty"`

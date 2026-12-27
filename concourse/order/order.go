@@ -368,12 +368,20 @@ func (c *Client) Terms(ctx context.Context) (string, error) {
 }
 
 // Open makes the account and returns its address. name and secret are the
-// one-time secret that the cloud provider gave for it. The caller must have the
-// human's yes to the authority's agreement.
+// one-time secret that the cloud provider gave for it. agreed is the address of
+// the agreement that a human said yes to, as [Client.Terms] gave it. When the
+// authority has another one by now, no account is made.
 //
 // The key says which account it is: if there is one already, Open returns that
 // one. So it can be repeated after an answer was lost.
-func (c *Client) Open(ctx context.Context, name string, secret []byte) (account string, err error) {
+func (c *Client) Open(ctx context.Context, agreed, name string, secret []byte) (account string, err error) {
+	// The directory is read once for a client, so Register goes by the same one.
+	switch terms, err := c.Terms(ctx); {
+	case err != nil:
+		return "", err
+	case terms != agreed:
+		return "", problem(certstatus.Agreement)
+	}
 	_, err = c.acme.Register(ctx, &acme.Account{
 		ExternalAccountBinding: &acme.ExternalAccountBinding{KID: name, Key: secret},
 	}, acme.AcceptTOS)

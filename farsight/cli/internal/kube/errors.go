@@ -84,6 +84,9 @@ type APIError struct {
 	Method, Path     string
 	Status           Status
 	KubernetesStatus bool
+	// Resent says that the call was sent again after a 503. The first one may have
+	// been done all the same, so this answer does not say what became of the call.
+	Resent bool
 }
 
 // Error renders the request and the server's own words. A Status without a

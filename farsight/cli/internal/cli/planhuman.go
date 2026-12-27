@@ -35,8 +35,8 @@ type planResult struct {
 	confirm string `json:"-"`
 }
 
-// Human writes the blocks, the header, the facts in their order, the digest,
-// and the confirm line, or for a blocked plan the line saying --confirm would
+// Human writes the blocks, the header, the facts in their order, what was seen
+// beside them, the digest, and the confirm line, or for a blocked plan the line saying --confirm would
 // refuse it.
 func (r planResult) Human(w io.Writer) error {
 	b := r.typed
@@ -55,6 +55,13 @@ func (r planResult) Human(w io.Writer) error {
 	keys, minted := placeholderKeyLabels(b.Facts)
 	for i, f := range b.Facts {
 		lines = append(lines, planFactLines(b, f, keys, minted[i])...)
+	}
+
+	if len(r.Seen) > 0 {
+		lines = append(lines, "", "seen just now, and no part of what the digest confirms:")
+		for _, s := range r.Seen {
+			lines = append(lines, "  "+terminalText(s))
+		}
 	}
 
 	lines = append(lines, "", "digest: "+r.Digest)
@@ -199,6 +206,14 @@ func factLines(f plan.Fact, keys map[string]string, minted, instance string) []s
 			fmt.Sprintf("unseal %s: %d replicas, in their memory only", terminalText(f.Component), f.Replicas),
 			"  applications whose working keys are sent: " + listText(f.Applications),
 		}
+	case plan.PublicRouteFact:
+		return publicRouteLines(f)
+	case plan.PublicBudgetFact:
+		return publicBudgetLines(f)
+	case plan.CertificateAuthorityFact:
+		return certificateAuthorityLines(f)
+	case plan.DNSRecordFact:
+		return []string{dnsRecordLine(f)}
 	}
 	return fallbackLines(f)
 }
@@ -473,7 +488,11 @@ func writeLine(f plan.WriteFact) string {
 	if f.Force {
 		force = "yes"
 	}
-	return line + ", force: " + force + ", sha256 " + terminalText(f.SHA256)
+	line += ", force: " + force
+	if f.SHA256 == "" {
+		return line + ", written from what farcast reads there after consent"
+	}
+	return line + ", sha256 " + terminalText(f.SHA256)
 }
 
 // deleteLine ends writeLine for a delete, git-credential rm's (ADR 0023

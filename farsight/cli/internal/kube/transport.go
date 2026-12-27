@@ -57,6 +57,7 @@ const (
 const (
 	mediaJSON          = "application/json"
 	mediaApplyPatch    = "application/apply-patch+yaml"
+	mediaYAML          = "application/yaml"
 	acceptPartial      = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
 	acceptPartialList  = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 	msgAnswerTooLarge  = "the API server's answer to %s %s is larger than 64 MiB"
@@ -236,7 +237,8 @@ type call struct {
 	contentType string
 	body        []byte
 	// retry is D12's policy: a GET or a server-side apply is sent again on
-	// 429 and 503, and so is CreateMissingConfigMap's POST. No other POST, no
+	// 429 and 503, and so are the POSTs that leave what is there as it is
+	// (CreateMissingConfigMap, CreateMissing). No other POST, no
 	// PUT and no DELETE is; their callers have their own policies.
 	retry bool
 	// stream is a log read: no per-attempt deadline, and no cap on its body.
@@ -285,7 +287,7 @@ func (c *Client) decode(ctx context.Context, cl call, v any) error {
 // Every bearer the call carried, the one a 401 dropped included, is
 // withheld from the words of every answer it gets (withheld).
 func (c *Client) open(ctx context.Context, cl call) (*http.Response, func(), error) {
-	reminted := false
+	reminted, resent := false, false
 	attempt := 1
 	var sent []string
 	for {
@@ -317,10 +319,14 @@ func (c *Client) open(ctx context.Context, cl call) (*http.Response, func(), err
 				return nil, nil, err
 			}
 			attempt++
+			resent = resent || code == http.StatusServiceUnavailable
 			continue
 		}
 		err = readAPIError(ctx, cl, resp, sent)
 		done()
+		if e := (*APIError)(nil); errors.As(err, &e) {
+			e.Resent = resent
+		}
 		return nil, nil, err
 	}
 }

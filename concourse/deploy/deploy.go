@@ -48,6 +48,12 @@ const (
 
 	// MeterContainer is the separate meter, in the entrance's Pod.
 	MeterContainer = "meter"
+
+	// EntranceContainer and RenewerContainer are the containers with the
+	// programs themselves. farcast reads there which image runs, when it applies
+	// one of the two again without a new one.
+	EntranceContainer = "entrance"
+	RenewerContainer  = "renewer"
 )
 
 // The sizes. All are first guesses (ADR 0026, Cost). The price that `farcast

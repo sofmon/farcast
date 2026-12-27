@@ -1,7 +1,9 @@
 package deploy
 
 import (
+	"bytes"
 	"errors"
+	"slices"
 
 	"github.com/sofmon/farcast/concourse/lease"
 	"github.com/sofmon/farcast/concourse/routes"
@@ -39,7 +41,9 @@ const (
 
 // RenderEntrance renders the visitors' entrance: its policy, its Deployment
 // with the separate meter, and its Service, in this order. The Service is last
-// because it costs money and brings the visitors.
+// because it costs money and brings the visitors. Without an address it is
+// first, for the same reason: when farcast is stopped between two writes, the
+// load balancer is gone.
 func RenderEntrance(c EntranceConfig) ([]byte, error) {
 	w, err := newWorkload("the visitors' entrance", c.Image, c.Copies, c.Replaced)
 	if err != nil {
@@ -53,7 +57,7 @@ func RenderEntrance(c EntranceConfig) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return render(entranceTemplate, struct {
+	raw, err := render(entranceTemplate, struct {
 		common
 		workload
 		Address, AddressName            string
@@ -84,6 +88,12 @@ func RenderEntrance(c EntranceConfig) ([]byte, error) {
 		TierAnnotation:    networkTierAnnotation, NameOfAnAddress: addressAnnotation,
 		CheaperNetwork: standardTier,
 	})
+	if err != nil || c.Address != "" {
+		return raw, err
+	}
+	const between = "\n---\n"
+	i := bytes.LastIndex(raw, []byte(between))
+	return slices.Concat(raw[i+len(between):], []byte("---\n"), raw[:i+1]), nil
 }
 
 // What Google's controller for load balancers reads, from its documentation and

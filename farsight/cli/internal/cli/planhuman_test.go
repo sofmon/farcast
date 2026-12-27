@@ -24,6 +24,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/kernel"
 	tkube "github.com/sofmon/farcast/technocore/kube"
 )
 
@@ -345,12 +346,12 @@ func renderRows() []renderRow {
 		factRow("a cost limit under a closed public address", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
 			Kernel: plan.KernelLimitRead, OldAmount: "50.09", NewAmount: "500.07", RecordedAmount: "50.09", Counted: plan.CountedRead, Level: "ok", AppsLevel: "ok", PublicStaysClosed: true},
 			map[string][]string{
-				"public_stays_closed": {"is less than half\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget', which is not built yet\n  it stops no application now\n"},
+				"public_stays_closed": {"is less than half\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget'\n  it stops no application now\n"},
 			}),
 		factRow("a cost limit under a public address closed long ago", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
 			Kernel: plan.KernelLimitRead, OldAmount: "50.09", NewAmount: "500.07", RecordedAmount: "50.09", Counted: plan.CountedStale, LookedAt: "f-looked", PublicStaysClosed: true},
 			map[string][]string{
-				"public_stays_closed": {"and that can stop applications\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget', which is not built yet\n"},
+				"public_stays_closed": {"and that can stop applications\n  the public address is closed, and no limit opens it again: that takes 'farcast publish budget'\n"},
 			}),
 		factRow("a cost limit, the record's put back", plan.CostLimitFact{Type: plan.TypeCostLimit, Currency: "USD", Period: "f-period",
 			Kernel: plan.KernelLimitRead, OldAmount: "20.07", NewAmount: "50.09", RecordedAmount: "50.09", Counted: plan.CountedStale, LookedAt: "f-looked"},
@@ -671,6 +672,101 @@ func renderRows() []renderRow {
 				"principal":        {"grant push: not known (the provider states no project number) (ServiceAccount f-gsa5)"},
 				"shared_principal": {"the shared principal not known (the provider states no project number), which every"},
 			}),
+
+		factRow("a hostname opened", plan.PublicRouteFact{Type: plan.TypePublicRoute, Action: plan.PublicOpen, Hostname: "f-host", Namespace: "f-pns",
+			Application: "f-papp", Image: "f-pimage", Origin: "f-porigin", Repository: "f-prepo", Restarts: true, OnlyOfApplication: true, OnlyOfInstance: true},
+			map[string][]string{
+				"type":                {"\npublic route: open"},
+				"action":              {"public route: open f-host to everybody on the internet"},
+				"hostname":            {"open f-host to everybody"},
+				"namespace":           {"; it leads to f-pns/f-papp\n"},
+				"application":         {"; it leads to f-pns/f-papp\n"},
+				"image":               {"\n  it runs f-pimage, deployed from"},
+				"origin":              {"(origin f-porigin)\n"},
+				"repository":          {", deployed from f-prepo (origin"},
+				"restarts":            {"\n  the application restarts once, because the app's door goes into its Pod; "},
+				"only_of_application": {"; it is the only public hostname of the instance\n"},
+				"only_of_instance":    {"; it is the only public hostname of the instance\n"},
+			}),
+		factRow("a hostname opened beside others", plan.PublicRouteFact{Type: plan.TypePublicRoute, Action: plan.PublicOpen, Hostname: "f-host",
+			Namespace: "f-pns", Application: "f-papp", Image: "f-pimage", Origin: "f-porigin"},
+			map[string][]string{
+				"repository":          {"\n  it runs f-pimage, this machine cannot tell which repository runs there (origin f-porigin)\n"},
+				"restarts":            {"\n  the application does not restart; "},
+				"only_of_application": {"; the application has other public hostnames\n"},
+				"only_of_instance":    {"; the application has other public hostnames\n"},
+			}),
+		factRow("a hostname closed", plan.PublicRouteFact{Type: plan.TypePublicRoute, Action: plan.PublicClose, Hostname: "f-host",
+			Namespace: "f-pns", Application: "f-papp", Image: "f-pimage", Origin: "f-porigin", Restarts: true, OnlyOfApplication: true},
+			map[string][]string{
+				"action":              {"\npublic route: close f-host, which leads to f-pns/f-papp\n"},
+				"restarts":            {"\n  the application restarts once, because the app's door leaves its Pod; "},
+				"only_of_application": {"; it was the only public hostname of the application, and the instance has others\n"},
+			}),
+		factRow("a hostname closed whose application is not there", plan.PublicRouteFact{Type: plan.TypePublicRoute, Action: plan.PublicClose, Hostname: "f-host",
+			Namespace: "f-pns", Application: "f-papp", Origin: "f-porigin"},
+			map[string][]string{"image": {"\n  what runs there now is not known, this machine cannot tell"}}),
+		factRow("a public budget raised on a closed site", plan.PublicBudgetFact{Type: plan.TypePublicBudget, BeforeCents: 1001, AfterCents: 2003,
+			BeforeMbps: 11, AfterMbps: 13, Limit: "f-limit", Fits: true, State: "closed", Reason: kernel.StopReasonPublicBudget},
+			map[string][]string{
+				"type":         {"\npublic budget: "},
+				"after_cents":  {"public budget: USD 20.03 a month for what visitors download"},
+				"after_mbps":   {", at most 13 megabits a second for all of them together\n"},
+				"before_cents": {"\n  before: USD 10.01 a month and"},
+				"before_mbps":  {" and 11 megabits a second\n"},
+				"limit":        {"\n  TechnoCore's cost limit is USD f-limit a month; "},
+				"fits":         {"; everything standing and this budget stay within 90% of it\n"},
+				"state":        {"\n  the site is closed: "},
+				"reason":       {": the month's budget for public traffic was used (public_budget). This command asks TechnoCore to open it again\n"},
+			}),
+		factRow("a first public budget", plan.PublicBudgetFact{Type: plan.TypePublicBudget, AfterCents: 2003, AfterMbps: 13, Limit: "f-limit", Fits: true},
+			map[string][]string{
+				"before_cents": {"\n  before: none\n"},
+				"before_mbps":  {"\n  before: none\n"},
+				"state":        {"\n  nothing is public now\n"},
+			}),
+		factRow("a public budget lowered on a resting site", plan.PublicBudgetFact{Type: plan.TypePublicBudget, BeforeCents: 2003, AfterCents: 1001,
+			BeforeMbps: 13, AfterMbps: 13, Limit: "f-limit", State: "resting"},
+			map[string][]string{
+				"fits":  {"; the budget does not go up, so nothing was added up against it\n"},
+				"state": {"\n  the site rests until midnight UTC, because the day's part of the budget is used\n"},
+			}),
+		factRow("a certificate authority with a new account", plan.CertificateAuthorityFact{Type: plan.TypeCertificateAuthority, Name: "f-ca",
+			Browsers: true, Terms: "f-terms", Account: plan.AccountOpened},
+			map[string][]string{
+				"type":     {"\ncertificate authority: "},
+				"name":     {"certificate authority: f-ca, whose"},
+				"browsers": {", whose certificates every browser accepts\n"},
+				"terms":    {"\n  a new account accepts this agreement: f-terms\n"},
+				"account":  {"\n  the instance gets an account there (opened)\n"},
+			}),
+		factRow("a certificate authority for tests", plan.CertificateAuthorityFact{Type: plan.TypeCertificateAuthority, Name: "f-ca",
+			Account: plan.AccountKept, Address: "f-address"},
+			map[string][]string{
+				"browsers": {": f-ca, which is for tests: no browser accepts its certificates\n"},
+				"account":  {"\n  the instance's account there stays (kept): f-address\n"},
+				"address":  {"(kept): f-address\n"},
+			}),
+		factRow("a certificate authority with another account", plan.CertificateAuthorityFact{Type: plan.TypeCertificateAuthority, Name: "f-ca",
+			Browsers: true, Account: plan.AccountReplaced, Address: "f-address"},
+			map[string][]string{
+				"account": {"\n  the instance gets a new account there (replaced), and farcast then closes the one it has: f-address\n"},
+			}),
+		factRow("a certificate authority with another account beside the old one", plan.CertificateAuthorityFact{Type: plan.TypeCertificateAuthority, Name: "f-ca",
+			Browsers: true, Account: plan.AccountLeft, Address: "f-address"},
+			map[string][]string{
+				"account": {"(replaced_not_closed). The one it has stays open, because this machine does not have its key: f-address. Only the CAA record"},
+			}),
+		factRow("a DNS record to set", plan.DNSRecordFact{Type: plan.TypeDNSRecord, Name: "f-name", Record: "f-record", Value: placeholderAccount},
+			map[string][]string{
+				"type":   {"\nDNS record that "},
+				"name":   {": f-name f-record"},
+				"record": {" f-record <account>\n"},
+				"value":  {" <account>\n"},
+				"remove": {"\nDNS record that has to be there, and that you set: f-name"},
+			}),
+		factRow("a DNS record to remove", plan.DNSRecordFact{Type: plan.TypeDNSRecord, Name: "f-name", Record: "f-record", Value: "f-value", Remove: true},
+			map[string][]string{"remove": {"\nDNS record that you should remove: f-name f-record f-value\n"}}),
 	}
 }
 
@@ -773,8 +869,8 @@ func TestEveryBoundFactIsRendered(t *testing.T) {
 		planTypes[typ.Name()] = typ
 	}
 	names := factTypeNames(t)
-	if len(names) != 31 {
-		t.Errorf("the plan package has %d fact types, %v; want 31", len(names), names)
+	if len(names) != 35 {
+		t.Errorf("the plan package has %d fact types, %v; want 35", len(names), names)
 	}
 	for _, n := range names {
 		typ, ok := planTypes[n]
@@ -1269,7 +1365,7 @@ func TestPlanDocumentCarriesTheBytesItsDigestCovers(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if want := []string{"bound", "digest", "generated_at", "kind", "schema"}; !slices.Equal(keys, want) {
+	if want := []string{"bound", "digest", "generated_at", "kind", "schema", "seen"}; !slices.Equal(keys, want) {
 		t.Errorf("the document's members are %v, want %v", keys, want)
 	}
 
@@ -1892,5 +1988,42 @@ func TestFactsRenderInTheirOrder(t *testing.T) {
 	}
 	if want := "\n\nfact unknown_sample: {\"type\":\"unknown_sample\",\"what\":\"z\"}\nnotice: a notice\n\ndigest: "; !strings.Contains(w.String(), want) {
 		t.Errorf("the facts are not in their order:\n%s", w.String())
+	}
+}
+
+// What a command found out beside its plan is shown with it, in both forms, and
+// changes neither the digest nor the bytes it covers.
+func TestAPlanShowsWhatWasSeenBesideIt(t *testing.T) {
+	b := sampleBound(plan.NoticeFact{Type: plan.TypeNotice, Text: "the notice"})
+	const seen = "farcast.example has an A record of another address"
+	var digests []string
+	for _, lines := range [][]string{nil, {seen, "a second line\x1b[2J"}} {
+		env, out, _ := testEnvBoth("", output.ModeJSON)
+		if err := printPlanSeen(env, b, planNow, lines); err != nil {
+			t.Fatal(err)
+		}
+		var doc plan.Document
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Seen == nil || len(doc.Seen) != len(lines) {
+			t.Errorf("the document's seen is %#v, want %d lines", doc.Seen, len(lines))
+		}
+		digests = append(digests, doc.Digest)
+
+		env, out, _ = testEnvBoth("", output.ModeHuman)
+		if err := printPlanSeen(env, b, planNow, lines); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		if strings.Contains(text, "seen just now") != (len(lines) > 0) || strings.Contains(text, "\x1b") {
+			t.Errorf("the plan with %d lines beside it reads:\n%q", len(lines), text)
+		}
+		if len(lines) > 0 && !strings.Contains(text, "\nseen just now, and no part of what the digest confirms:\n  "+seen+"\n") {
+			t.Errorf("the plan does not show what was seen:\n%s", text)
+		}
+	}
+	if digests[0] != digests[1] {
+		t.Errorf("what was seen changed the digest: %v", digests)
 	}
 }

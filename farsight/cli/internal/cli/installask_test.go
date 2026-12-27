@@ -646,13 +646,15 @@ func TestAskLooksOnceMoreBeforeItGoes(t *testing.T) {
 // What is typed to agree to something, or to confirm a delete, is asked for by
 // consent, which drops what was typed before. A line is asked for only where
 // it authorises nothing by itself: the inputs of an install, the pieces of its
-// setup's line, and the fingerprint that is compared.
+// setup's line, the fingerprint that is compared, and the line that holds a
+// public address, after which 'publish add' still asks.
 func TestOnlyPlainAnswersAreReadAsLines(t *testing.T) {
 	want := []string{
 		`install.go: p.line("Instance name")`,
 		`install.go: p.line("GCP project ID")`,
 		`install.go: prompt.line(label)`,
 		`keeper.go: newPrompter(env.In, env.Err).line(fmt.Sprintf(`,
+		`publishaddress.go: prompt.line(msgAddressPrompt)`,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {

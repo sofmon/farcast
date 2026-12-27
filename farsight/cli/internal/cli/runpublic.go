@@ -21,9 +21,8 @@ import (
 
 // What run and storage deploy make of the instance's route record (ADR 0026
 // decisions 2, 3 and 15). The record says which application is public, under
-// which address, and from which repository. `farcast publish`, which does not
-// exist yet, will be the only command that writes a route into it: nothing here
-// does. `kernel deploy` makes it, empty (kernelrecords.go).
+// which address, and from which repository. Only `farcast publish`
+// writes a route into it: nothing here does. `kernel deploy` makes it, empty (kernelrecords.go).
 
 // msgUpdateFarcast ends the refusal of a record that a newer farcast wrote.
 const msgUpdateFarcast = "Update farcast on this machine, and run the command again"
@@ -203,7 +202,7 @@ func publicElsewhere(namespace string, addresses []string) error {
 		"The same repository address written with other capital letters counts as another repository too: "+
 		"type it as it was when the public address was opened. "+
 		"The manifest was read, and nothing was built or deployed. --replace-repository does not change this. "+
-		"Close %s first; this farcast has no command for that yet. Or pass --namespace to deploy beside it",
+		"Close %s first, with 'farcast publish rm'. Or pass --namespace to deploy beside it",
 		terminalText(strings.Join(addresses, ", ")), leads, namespace, which)
 }
 
@@ -415,7 +414,7 @@ const (
 // run does not read it.
 const msgLeftPublic = "%s stays public. It leads to the application %q, which this manifest no longer names. " +
 	"This deploy does not touch it, but takes away every host it may reach outside the instance. " +
-	"This farcast has no command that closes an address yet."
+	"'farcast publish rm' closes it."
 
 // lostDoors are the applications whose door this deploy takes out: they have it
 // now, and the record names no address for them (see readRoutes).

@@ -409,6 +409,30 @@ func TestRetryWaitsHonourRetryAfterCappedAtTenSeconds(t *testing.T) {
 	}
 }
 
+// TestAnAnswerAfterA503SaysSo: the first attempt may have been done, so the
+// caller must not read the last answer as what became of the call. A 429 was
+// refused before anything was done.
+func TestAnAnswerAfterA503SaysSo(t *testing.T) {
+	for first, want := range map[int]bool{http.StatusServiceUnavailable: true, http.StatusTooManyRequests: false, http.StatusConflict: false} {
+		var n atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if n.Add(1) == 1 {
+				w.WriteHeader(first)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+		}))
+		c := httptestClient(t, srv)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err := c.GetConfigMap(t.Context(), "a", "x")
+		srv.Close()
+		var ae *APIError
+		if !errors.As(err, &ae) || ae.Status.Code != http.StatusConflict || ae.Resent != want {
+			t.Errorf("after a %d: %+v, want Resent %v", first, ae, want)
+		}
+	}
+}
+
 // TestSleepContext (F-F4): the product's wait between retries, the one every
 // retry test replaces, waits d, or returns the context's error as soon as the
 // context ends; d ≤ 0 waits nothing and reports a context already ended.

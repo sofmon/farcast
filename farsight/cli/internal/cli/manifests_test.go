@@ -520,7 +520,11 @@ func renderedStreams(t *testing.T) []renderedStream {
 	// the renewer, one application's certificate, and every Secret.
 	concourseImage := "registry.example/concourse@" + sha("7")
 	const system = tcdeploy.DefaultNamespace
-	b, err = cdeploy.RenderLeaseKeys()
+	leaseKeys, err := cdeploy.NewLeaseKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = cdeploy.RenderLeaseKeys(leaseKeys)
 	add("concourse lease keys", b, err, "Secret "+system+"/"+tcdeploy.ConcourseSecretName,
 		"Secret "+system+"/"+cdeploy.EntranceLeaseSecret, "Secret "+system+"/"+cdeploy.MeterLeaseSecret)
 	for _, open := range []cdeploy.EntranceConfig{

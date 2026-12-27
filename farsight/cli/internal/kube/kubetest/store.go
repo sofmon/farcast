@@ -166,6 +166,41 @@ func (s *Server) Put(obj any) {
 	s.objects[k.Path(ns, name)] = &stored{kind: k, namespace: ns, name: name, obj: m}
 }
 
+// Stored is the object as it is stored now, as JSON, and nil when there is
+// none.
+func (s *Server) Stored(apiVersion, kind, namespace, name string) []byte {
+	k, ok := kindOf(apiVersion, kind)
+	if !ok {
+		panic(fmt.Sprintf("kubetest: Stored: kind %q %q is not one kubetest serves", apiVersion, kind))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.objects[k.Path(namespace, name)]
+	if o == nil {
+		return nil
+	}
+	raw, err := json.Marshal(o.obj)
+	if err != nil {
+		panic(fmt.Sprintf("kubetest: Stored: %v", err))
+	}
+	return raw
+}
+
+// Remove takes the object away, as somebody else's delete does. One that is not
+// there is a mistake in the test, and Remove panics.
+func (s *Server) Remove(apiVersion, kind, namespace, name string) {
+	k, ok := kindOf(apiVersion, kind)
+	if !ok {
+		panic(fmt.Sprintf("kubetest: Remove: kind %q %q is not one kubetest serves", apiVersion, kind))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.objects[k.Path(namespace, name)] == nil {
+		panic(fmt.Sprintf("kubetest: Remove: there is no %s %s/%s", kind, namespace, name))
+	}
+	delete(s.objects, k.Path(namespace, name))
+}
+
 // nextRV is a fresh resourceVersion. It is called with mu held.
 func (s *Server) nextRV() string {
 	s.rv++
@@ -269,8 +304,8 @@ func (s *Server) emulate(w http.ResponseWriter, r *http.Request, req Request, ri
 			return
 		}
 	case http.MethodPost:
-		if ri.name == "" && ri.namespace != "" && k.Kind == "ConfigMap" {
-			s.createConfigMap(w, req, ri, k)
+		if ri.name == "" && ri.namespace != "" && (k.Kind == "ConfigMap" || k.Kind == "Secret") {
+			s.create(w, req, ri, k)
 			return
 		}
 	case http.MethodPut:

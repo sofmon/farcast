@@ -1,17 +1,17 @@
 // Package cluster is FarCast's operations on an instance's cluster: apply a
 // manifest stream, await a rollout, read a Service's external IP, read the
 // kernel's checkpoint and an application Deployment's state, create or
-// compare-and-replace the keyholder's key pin, and (ADR 0023 M2.8) read one
-// object's metadata and delete git-credential rm's Secret. Every Client is
+// compare-and-replace the keyholder's key pin, create what is missing, and (ADR
+// 0023 M2.8) read one object's metadata and delete a Secret. Every Client is
 // built by Open, as one of the instance's two identities, and works
 // in-process through internal/kube: the reader for the read commands, for
 // reader grant's check, and for a plan's reads under --plan and --confirm;
 // the writer for a writing command's other reads, an interactive or --yes
 // run's plan among them, and every write. Every write is a server-side apply
-// as farcast, except the pin's create and replace, and git-credential rm's
-// uid-preconditioned Secret delete, which takes no field manager. It starts
-// no program: kubectl, its allowlisted environment and the Runner seam went
-// in ADR 0023 M2.7.
+// as farcast, except the pin's create and replace, the creates of what is
+// missing, and the uid-preconditioned delete of a Secret (git-credential rm and
+// publish), which takes no field manager. It starts no program: kubectl, its
+// allowlisted environment and the Runner seam went in ADR 0023 M2.7.
 package cluster
 
 import (
@@ -96,6 +96,27 @@ func (c *Client) ApplyAt(ctx context.Context, manifest []byte, resourceVersion s
 		return fmt.Errorf("cluster: ApplyAt applies exactly one document, and the manifest holds %d, so nothing was sent: %w", len(docs), kube.ErrRefusedDocument)
 	}
 	return c.applyDocuments(ctx, docs)
+}
+
+// CreateMissing makes the one Secret or ConfigMap that manifest describes,
+// unless one of its name is there, which stays as it is (kube.Client.
+// CreateMissing). made says whether this call made it. A reader client refuses
+// it before anything is sent, and so does a manifest that does not hold exactly
+// one document.
+func (c *Client) CreateMissing(ctx context.Context, manifest []byte) (made bool, err error) {
+	if err := c.neverWrites(); err != nil {
+		return false, err
+	}
+	docs, err := kube.SplitStream(manifest)
+	if err != nil {
+		return false, err
+	}
+	if len(docs) != 1 {
+		return false, fmt.Errorf("cluster: CreateMissing makes exactly one object, and the manifest holds %d, so nothing was sent: %w", len(docs), kube.ErrRefusedDocument)
+	}
+	made, err = c.kube.CreateMissing(ctx, docs[0])
+	c.flushWarnings()
+	return made, err
 }
 
 // applyDocuments sends each of docs as its own forced server-side apply, in
@@ -253,9 +274,20 @@ type DeploymentState struct {
 	// Images is each container's image, by container name. It is nil only
 	// when the Deployment is absent.
 	Images map[string]string
+	// InitContainers are the names of the containers that Kubernetes starts
+	// before those. farcast writes none.
+	InitContainers []string
 	// PartOf is the Deployment's app.kubernetes.io/part-of label: the
 	// deployment, one manifest's applications, that this one belongs to.
 	PartOf string
+	// Origin says which repository, instance and namespace its Pods came
+	// from: the label routes.OriginLabel of the Pod template, "" for one that
+	// an earlier farcast deployed (ADR 0026 decision 3).
+	Origin string
+	// Replaced is the number that the app's door in the Pod template was
+	// rendered with (translate.ReplacedAnnotation), as the text it is, "" when
+	// there is none.
+	Replaced string
 	// AdaptedAt is the kernel's stamp on the Deployment, the
 	// farcast.sofmon.com/adapted-at annotation (kernel.AdaptedAtLabel), as
 	// the kernel itself reads it (kernel.Target.AdaptedAt), in UTC. It is
@@ -296,6 +328,32 @@ type Requests struct{ CPUMilli, MemMiB int64 }
 // kube.ErrUnreadable.
 func (c *Client) DeploymentState(ctx context.Context, namespace, name string) (DeploymentState, error) {
 	return c.deploymentStateInProcess(ctx, namespace, name)
+}
+
+// NotReady is what keeps the newest Pod of a published application from getting
+// ready (ADR 0026 decision 1).
+type NotReady struct {
+	// Container is the one that is not ready, "" when it is the Pod itself.
+	Container string
+	// Reason is Kubernetes' own word for it, from the closed list
+	// notReadyReasons, "other" for a word that is not in it, and "" when it
+	// gives none. Last is the same for the run before the last restart.
+	Reason, Last string
+	// DoorAlone says that everything runs, and that only the app's door is not
+	// ready. The door is ready when it can reach the application, so then the
+	// application does not answer where it has to.
+	DoorAlone bool
+	// AppLast is then why the application's last run ended, "" when it never
+	// did. One that ends again and again runs in between, and would otherwise
+	// look like one that answers elsewhere.
+	AppLast string
+}
+
+// WhyNotReady reads the Pods of an application that has the app's door, and says
+// what keeps the newest one from getting ready. found is false when there is no
+// such Pod.
+func (c *Client) WhyNotReady(ctx context.Context, namespace, application string) (why NotReady, found bool, err error) {
+	return c.whyNotReadyInProcess(ctx, namespace, application)
 }
 
 // ContainerArgs reads one Deployment, once, and returns the arguments of the

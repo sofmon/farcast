@@ -283,7 +283,7 @@ ok "sdk/go, native and linux/amd64"
 # an empty one) must give byte-identical SHA256SUMS: the components, their
 # layers, the digest table and the Linux farcast that carries them. A fourth,
 # c, builds the layers from a copy at another absolute path, and must give the
-# same eight components and layers; its table differs by design (the copy has
+# same components and layers, 14 files; its table differs by design (the copy has
 # no .git, so its revision is empty). -allow-dirty because the tree is usually
 # dirty here; a release refuses dirty, and that is unit-tested. The working
 # tree is never written: the layers are overlaid.

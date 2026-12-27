@@ -55,7 +55,7 @@ func TestReserveAddress(t *testing.T) {
 	for i, w := range worlds {
 		f := gcloudtest.New(t, deletedModes[0].state(w))
 		res := f.Run(block, "y")
-		if res.Code != 0 || !strings.HasSuffix(res.Stdout, "\nReservation complete.\nPaste the next line back where you were asked for it:\na1 x0address1 203.0.113.1\n") {
+		if res.Code != 0 || !strings.HasSuffix(res.Stdout, "\nReservation complete.\nPaste the next line back where you were asked for it:\na1 203.0.113.1 x0address1\n") {
 			t.Fatalf("from step %d (exit %d):\n%s%s", i, res.Code, res.Stdout, res.Stderr)
 		}
 		sameWorld(t, "after the block", f.State().World, want)
@@ -133,7 +133,7 @@ func TestReserveAddressRefused(t *testing.T) {
 			}
 			// Pasted again when nothing is refused any more, it is complete.
 			f.Update(func(st *gcloudtest.State) { st.Refusals = nil })
-			if res = f.Run(tb.blocks["reserve-address"].Text, "y"); res.Code != 0 || lastLine(res.Stdout) != "a1 x0address1 203.0.113.1" {
+			if res = f.Run(tb.blocks["reserve-address"].Text, "y"); res.Code != 0 || lastLine(res.Stdout) != "a1 203.0.113.1 x0address1" {
 				t.Errorf("the second paste: exit %d\n%s", res.Code, res.Stdout)
 			}
 		})
@@ -380,31 +380,34 @@ func TestAddressBlocksRefuseTheirInput(t *testing.T) {
 // The line that is pasted back. A refusal names the field, and never the value.
 func TestCheckAddressLine(t *testing.T) {
 	const name = "x0address1"
-	for _, line := range []string{"a1 x0address1 203.0.113.1", "a1 x0address1 203.0.113.1\n"} {
+	for _, line := range []string{"a1 203.0.113.1 x0address1", "a1 203.0.113.1 x0address1\n"} {
 		if got, err := CheckAddressLine(line, name); err != nil || got != (AddressLine{name, "203.0.113.1"}) {
 			t.Errorf("%q: %+v, %v", line, got, err)
 		}
 	}
 	for _, c := range []struct{ line, field, reason string }{
 		{"", FieldLine, ReasonAbsent},
-		{"a1 x0address1 203.0.113.1\r", FieldLine, ReasonShape},
-		{"a1  203.0.113.1", FieldFields, ReasonShape},
-		{" a1 x0address1 203.0.113.1", FieldFields, ReasonShape},
-		{"a2 x0address1 203.0.113.1", FieldTag, ReasonShape},
-		{SetupLineTag + " x0address1 203.0.113.1", FieldTag, ReasonOtherLine},
-		{"a1 x0address1", FieldFields, ReasonCount},
-		{"a1 x0address1 203.0.113.1 more", FieldFields, ReasonCount},
-		{"a1 - 203.0.113.1", FieldAddressName, ReasonAbsent},
-		{"a1 X0address1 203.0.113.1", FieldAddressName, ReasonShape},
-		{"a1 y0address1 203.0.113.1", FieldAddressName, ReasonMismatch},
-		{"a1 x0address1 -", FieldAddress, ReasonAbsent},
-		{"a1 x0address1 203.0.113.01", FieldAddress, ReasonShape},
-		{"a1 x0address1 10.0.0.1", FieldAddress, ReasonShape},
-		{"a1 x0address1 127.0.0.1", FieldAddress, ReasonShape},
-		{"a1 x0address1 0.0.0.0", FieldAddress, ReasonShape},
-		{"a1 x0address1 224.0.0.1", FieldAddress, ReasonShape},
-		{"a1 x0address1 2001:db8::1", FieldAddress, ReasonShape},
-		{"a1 x0address1 ::ffff:203.0.113.1", FieldAddress, ReasonShape},
+		{"a1 203.0.113.1 x0address1\r", FieldLine, ReasonShape},
+		{"a1  x0address1", FieldFields, ReasonShape},
+		{" a1 203.0.113.1 x0address1", FieldFields, ReasonShape},
+		{"a2 203.0.113.1 x0address1", FieldTag, ReasonShape},
+		{SetupLineTag + " 203.0.113.1 x0address1", FieldTag, ReasonOtherLine},
+		{"a1 203.0.113.1", FieldFields, ReasonCount},
+		// A line that was copied without its end.
+		{"a1 203.0.113", FieldFields, ReasonCount},
+		{"a1 203.0.113.1 x0address", FieldAddressName, ReasonMismatch},
+		{"a1 203.0.113.1 x0address1 more", FieldFields, ReasonCount},
+		{"a1 203.0.113.1 -", FieldAddressName, ReasonAbsent},
+		{"a1 203.0.113.1 X0address1", FieldAddressName, ReasonShape},
+		{"a1 203.0.113.1 y0address1", FieldAddressName, ReasonMismatch},
+		{"a1 - x0address1", FieldAddress, ReasonAbsent},
+		{"a1 203.0.113.01 x0address1", FieldAddress, ReasonShape},
+		{"a1 10.0.0.1 x0address1", FieldAddress, ReasonShape},
+		{"a1 127.0.0.1 x0address1", FieldAddress, ReasonShape},
+		{"a1 0.0.0.0 x0address1", FieldAddress, ReasonShape},
+		{"a1 224.0.0.1 x0address1", FieldAddress, ReasonShape},
+		{"a1 2001:db8::1 x0address1", FieldAddress, ReasonShape},
+		{"a1 ::ffff:203.0.113.1 x0address1", FieldAddress, ReasonShape},
 	} {
 		got, err := CheckAddressLine(c.line, name)
 		var le *LineError
@@ -418,11 +421,11 @@ func TestCheckAddressLine(t *testing.T) {
 			}
 		}
 	}
-	if _, err := CheckAddressLine("a1 x0address1 203.0.113.1", "Zz!"); !errors.Is(err, ErrInput) || strings.Contains(err.Error(), "Zz!") {
+	if _, err := CheckAddressLine("a1 203.0.113.1 x0address1", "Zz!"); !errors.Is(err, ErrInput) || strings.Contains(err.Error(), "Zz!") {
 		t.Errorf("a name that is none: %v", err)
 	}
 	// The other lines tell this one apart too.
-	if _, err := ParseSetupLine("a1 x0address1 203.0.113.1"); err == nil || !strings.Contains(err.Error(), "another kind") {
+	if _, err := ParseSetupLine("a1 203.0.113.1 x0address1"); err == nil || !strings.Contains(err.Error(), "another kind") {
 		t.Errorf("as a setup line: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 )
@@ -35,18 +36,8 @@ import (
 // to it: one that is no longer the stored one is a 409 that unwraps to
 // tkube.ErrConflict, and nothing is written (§31, A31-2).
 func (c *Client) Apply(ctx context.Context, d Document, force bool) (ObjectMeta, error) {
-	fault := kindFault(d.Kind)
-	if fault == "" {
-		fault = addressFault(d.Kind, d.Namespace, d.Name)
-	}
-	if fault == "" && len(d.Raw) == 0 {
-		fault = "it has no bytes"
-	}
-	if fault == "" {
-		fault = rawFault(d)
-	}
-	if fault != "" {
-		return ObjectMeta{}, refuse(ErrRefusedDocument, "kube: document %d (%s %q) is refused: %s; nothing was sent", d.Index, d.Kind.Kind, d.Name, fault)
+	if err := sendable(d); err != nil {
+		return ObjectMeta{}, err
 	}
 	path := d.Kind.Path(d.Namespace, d.Name)
 	q := writeQuery()
@@ -66,6 +57,67 @@ func (c *Client) Apply(ctx context.Context, d Document, force bool) (ObjectMeta,
 		return ObjectMeta{}, err
 	}
 	return answer.Metadata, nil
+}
+
+// sendable holds a document to every check, whoever built it.
+func sendable(d Document) error {
+	fault := kindFault(d.Kind)
+	if fault == "" {
+		fault = addressFault(d.Kind, d.Namespace, d.Name)
+	}
+	if fault == "" && len(d.Raw) == 0 {
+		fault = "it has no bytes"
+	}
+	if fault == "" {
+		fault = rawFault(d)
+	}
+	if fault != "" {
+		return refuse(ErrRefusedDocument, "kube: document %d (%s %q) is refused: %s; nothing was sent", d.Index, d.Kind.Kind, d.Name, fault)
+	}
+	return nil
+}
+
+// CreateMissing makes the Secret or ConfigMap that d describes, with a POST of
+// the document's own bytes, unless one of its name is there. That one stays as
+// it is, which is no error: made is then false. It is for what must never be
+// replaced, such as a key that others already know by its public half (ADR 0026
+// P3). An apply cannot do that: without a resourceVersion it replaces, and an
+// object that is not there has none.
+//
+// Only the reason AlreadyExists says that one is there. Any other 409 made
+// nothing and is the error it is.
+//
+// It is sent again on 429 and 503, as an apply is. If the first one had gone
+// through after all, made is false for an object that this call did make. The
+// caller treats both alike: it cannot know whose the object is.
+func (c *Client) CreateMissing(ctx context.Context, d Document) (made bool, err error) {
+	if err := sendable(d); err != nil {
+		return false, err
+	}
+	if d.Kind.Kind != kindSecret.Kind && d.Kind.Kind != kindConfigMap.Kind {
+		return false, refuse(ErrRefusedDocument, "kube: %s %q is refused: only a Secret or a ConfigMap is created without an apply; nothing was sent", d.Kind.Kind, d.Name)
+	}
+	if d.allowedResourceVersion != "" {
+		return false, refuse(ErrRefusedDocument, "kube: %s %q is refused: what is not there yet has no resourceVersion; nothing was sent", d.Kind.Kind, d.Name)
+	}
+	_, err = c.do(ctx, call{
+		method:      http.MethodPost,
+		path:        d.Kind.ListPath(d.Namespace),
+		query:       writeQuery(),
+		contentType: mediaYAML,
+		body:        d.Raw,
+		retry:       true,
+	})
+	if alreadyExists(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// alreadyExists reports a create that found one of that name.
+func alreadyExists(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.KubernetesStatus && e.Status.Reason == "AlreadyExists"
 }
 
 // operationApply is the managed-fields operation of a server-side apply

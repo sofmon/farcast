@@ -158,7 +158,7 @@ func TestLogsRefuseTheAppsDoorWhereThereIsNone(t *testing.T) {
 		if !errors.Is(err, cluster.ErrNoDoor) || out != "" {
 			t.Fatalf("logs %v = %q, %v; want it refused", flags, out, err)
 		}
-		for _, want := range []string{readNamespace + "/" + readApp + " has no app's door", "only when the operator opens it to the internet", "without --door"} {
+		for _, want := range []string{readNamespace + "/" + readApp + " has no app's door", "only when 'farcast publish' opens it to the internet", "without --door"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("logs %v = %v; it does not say %q", flags, err, want)
 			}

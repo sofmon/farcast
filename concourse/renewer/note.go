@@ -103,10 +103,11 @@ func (n *note) drop(gone func(earlier) bool) bool {
 }
 
 // olderThan is how many of the earlier ones a rekey has to revoke, and when the
-// last of those ends.
-func (n *note) olderThan(rekey int64) (count int, until time.Time) {
+// last of those ends. The ones that can says no to are not counted: nobody waits
+// for what cannot be done.
+func (n *note) olderThan(rekey int64, can func(earlier) bool) (count int, until time.Time) {
 	for _, e := range n.Earlier {
-		if c := e.parse(); c != nil && e.Rekey < rekey {
+		if c := e.parse(); c != nil && e.Rekey < rekey && can(e) {
 			count++
 			until = later(until, c.NotAfter)
 		}

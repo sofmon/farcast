@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"io"
 	"path/filepath"
 	"testing"
 
+	"github.com/sofmon/farcast/concourse/authority"
 	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
@@ -17,7 +19,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// Fifteen seams refuse in the package's tests when a test leaves them unset
+// Nineteen seams refuse in the package's tests when a test leaves them unset
 // (ADR 0023 M2.6, A23-49, A25-20 and M2.8): the provider opener of the
 // deployer, and, since M2.8, of build and run, which read the push grant
 // with it (design §33, A33-22), and, since ADR 0024 M3b.10, of release,
@@ -49,12 +51,18 @@ import (
 // resolver of every storage open's role source (storageTokensDefault), which
 // would parse a fixture's key, and the opener of this process's controlling
 // terminal (controllingTerminalDefault), which secret set asks its question
-// on. The fifteen are openProviderDefault, newBuilderDefault,
+// on; and since ADR 0026 P3.9 the reader that 'farcast publish' opens
+// (publishReaderDefault) and its writer (publishWriterDefault), which here open
+// only a cluster that a test started, the certificate authority that it opens an
+// account at (certificateAuthorityDefault) and the DNS that it asks
+// (publicDNSDefault).
+// The twenty are openProviderDefault, newBuilderDefault,
 // mirrorBuilderDefault, connectDialDefault, findSourceDefault,
 // findToolchainDefault, openReaderDefault, ensureStorageDefault,
 // openBucketGrantsDefault, openKeyholderDefault, identityOpener,
-// newFederation, gitCredentialWriterDefault, storageTokensDefault and
-// controllingTerminalDefault. Their defaults refuse here, as
+// newFederation, gitCredentialWriterDefault, storageTokensDefault,
+// controllingTerminalDefault, publishReaderDefault, publishWriterDefault,
+// certificateAuthorityDefault, publicDNSDefault and visitDefault. Their defaults refuse here, as
 // defaultPinStore's does (storagepin_test.go), so no test reaches a real
 // provider, registry, carrier, cluster, bucket, bucket policy, keyholder,
 // identity store, Google's STS or terminal, runs this machine's Go, or binds
@@ -62,7 +70,7 @@ import (
 // drives a command past one sets the seam to a fake of its own, or, through
 // the router, takes fakeDeployDefaults. Other seams keep their real
 // defaults, and some commands open a provider, storage or a tunnel directly,
-// so this guard is no wider than the fifteen.
+// so this guard is no wider than the twenty.
 
 // errRefusingDefault is what a default seam answers in a test.
 var errRefusingDefault = errors.New("test: a seam was left at its default, which no test may reach; set it to a fake")
@@ -81,6 +89,26 @@ func init() {
 		return image.Toolchain{}, errRefusingDefault
 	}
 	openReaderDefault = func(clusterRef) (*cluster.Client, error) { return nil, errRefusingDefault }
+	publishReaderDefault = func(r clusterRef) (publicReader, error) {
+		cl, err := loopbackReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return cl, nil
+	}
+	publishWriterDefault = func(r clusterRef) (publicWriter, error) {
+		if r.Meta == nil || !loopbackEndpoint(r.Meta.Endpoint) {
+			return nil, errors.New("test: a writer opens only a loopback test server")
+		}
+		cl, err := openWriter(r)
+		if err != nil {
+			return nil, err
+		}
+		return cl, nil
+	}
+	certificateAuthorityDefault = func(authority.Authority, string, crypto.Signer) certificateAuthority { return refusingAuthority{} }
+	publicDNSDefault = func() (publicDNS, error) { return nil, errRefusingDefault }
+	visitDefault = func(context.Context, string, string, string) visited { panic(errRefusingDefault) }
 	ensureStorageDefault = func(context.Context, *Env, string, roleConsent) error { return errRefusingDefault }
 	openBucketGrantsDefault = func(context.Context, *Env, *config.InstanceMetadata, roleSource) (bucketGrants, error) {
 		return nil, errRefusingDefault
@@ -103,6 +131,15 @@ func init() {
 		return cl, nil
 	}
 }
+
+// refusingAuthority is the certificate authority a test gets by default.
+type refusingAuthority struct{}
+
+func (refusingAuthority) Terms(context.Context) (string, error) { return "", errRefusingDefault }
+func (refusingAuthority) Open(context.Context, string, string, []byte) (string, error) {
+	return "", errRefusingDefault
+}
+func (refusingAuthority) Close(context.Context) error { return errRefusingDefault }
 
 // refusingBuilder is the image builder a test gets by default: every call
 // refuses, and nothing is resolved, built or pushed.

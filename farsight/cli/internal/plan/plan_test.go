@@ -261,6 +261,11 @@ func factSamples() map[string]Fact {
 		"CorrectionFact":       CorrectionFact{},
 		"CostLimitFact":        CostLimitFact{},
 		"UnsealFact":           UnsealFact{},
+
+		"PublicRouteFact":          PublicRouteFact{},
+		"PublicBudgetFact":         PublicBudgetFact{},
+		"CertificateAuthorityFact": CertificateAuthorityFact{},
+		"DNSRecordFact":            DNSRecordFact{},
 	}
 }
 
@@ -349,8 +354,8 @@ func TestFactTypesAreCanonical(t *testing.T) {
 	if declared := factTypesDeclared(t); !reflect.DeepEqual(declared, sampled) {
 		t.Fatalf("the fact types declared are\n  %v\nbut the samples are\n  %v", declared, sampled)
 	}
-	if len(sampled) != 31 {
-		t.Errorf("there are 31 fact types, not %d", len(sampled))
+	if len(sampled) != 35 {
+		t.Errorf("there are 35 fact types, not %d", len(sampled))
 	}
 
 	seen := map[reflect.Type]bool{}
@@ -449,6 +454,11 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeCostLimit: "type currency period kernel old_amount new_amount recorded_amount counted looked_at level apps_level " +
 			"closes_public public_stays_closed stops_applications",
 		TypeUnseal: "type component replicas applications",
+		TypePublicRoute: "type action hostname namespace application image origin repository restarts " +
+			"only_of_application only_of_instance",
+		TypePublicBudget:         "type before_cents after_cents before_mbps after_mbps limit fits state reason",
+		TypeCertificateAuthority: "type name browsers terms account address",
+		TypeDNSRecord:            "type name record value remove",
 	}
 	samples := factSamples()
 	if len(samples) != len(want) {
@@ -469,7 +479,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		reflect.TypeFor[Bound](): "protocol farcast farcast.version farcast.commit command instance " +
 			"target target.provider target.project target.region target.cluster target.endpoint target.created_at target.system_namespace_uid " +
 			"stage options options[].flag options[].value cluster_identity facts blocked blocked[].kind blocked[].message",
-		reflect.TypeFor[Document](): "schema kind generated_at digest bound",
+		reflect.TypeFor[Document](): "schema kind generated_at digest seen bound",
 	}
 	for typ, row := range shapes {
 		if got := strings.Join(jsonPaths(typ, ""), " "); got != row {
@@ -622,7 +632,7 @@ func TestNewDocumentStampsSchemaKindAndTime(t *testing.T) {
 	if err := enc.Encode(doc); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"schema":1,"kind":"plan","generated_at":"2026-11-14T10:00:07Z","digest":"` + doc.Digest + `","bound":` + string(c) + "}\n"
+	want := `{"schema":1,"kind":"plan","generated_at":"2026-11-14T10:00:07Z","digest":"` + doc.Digest + `","seen":[],"bound":` + string(c) + "}\n"
 	if buf.String() != want {
 		t.Errorf("printed:\n got %s\nwant %s", buf.String(), want)
 	}
@@ -635,6 +645,15 @@ func TestNewDocumentStampsSchemaKindAndTime(t *testing.T) {
 	}
 	if DigestOf(back.Bound) != back.Digest {
 		t.Errorf("the printed bound hashes to %s, not the printed digest %s", DigestOf(back.Bound), back.Digest)
+	}
+
+	// What was seen beside the plan is in the document and not in the digest.
+	seen, err := NewDocument(b, now, "farcast.example has an A record of another address")
+	if err != nil || !reflect.DeepEqual(seen.Seen, []string{"farcast.example has an A record of another address"}) {
+		t.Errorf("NewDocument with something seen = %+v, %v", seen, err)
+	}
+	if seen.Digest != doc.Digest || !bytes.Equal(seen.Bound, doc.Bound) {
+		t.Error("what was seen beside the plan changed the plan")
 	}
 
 	b.Protocol = ""

@@ -159,7 +159,7 @@ func TestTheOrder(t *testing.T) {
 			"NetworkPolicy concourse-renewer", "Deployment concourse-renewer"}},
 		{must(t)(RenderCertificate("shop", "web", "store")), []string{
 			"Secret farcast-certificate-web", "Role farcast-certificate-web", "RoleBinding farcast-certificate-web"}},
-		{must(t)(RenderLeaseKeys()), []string{
+		{newLeaseKeys(t), []string{
 			"Secret technocore-concourse", "Secret concourse-entrance-lease", "Secret concourse-meter-lease"}},
 	} {
 		if got := kinds(objects(t, c.stream)); !slices.Equal(got, c.want) {
@@ -383,7 +383,7 @@ func TestThePods(t *testing.T) {
 	if at(renewer, "automountServiceAccountToken") != true || at(renewer, "serviceAccountName") != Renewer {
 		t.Error("the renewer has no identity in the cluster")
 	}
-	containers := map[string]any{"entrance": at(entrance, "containers", 0), "meter": at(entrance, "containers", 1), "renewer": at(renewer, "containers", 0)}
+	containers := map[string]any{EntranceContainer: at(entrance, "containers", 0), MeterContainer: at(entrance, "containers", 1), RenewerContainer: at(renewer, "containers", 0)}
 	if at(entrance, "containers", 2) != nil || at(renewer, "containers", 1) != nil {
 		t.Error("there is a container that this test does not know")
 	}
@@ -514,8 +514,46 @@ func files(t *testing.T, secret object) map[string][]byte {
 	return out
 }
 
+func newLeaseKeys(t *testing.T) []byte {
+	t.Helper()
+	keys, err := NewLeaseKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return must(t)(RenderLeaseKeys(keys))
+}
+
+// A plan renders the Secrets with fixed texts, and no half of a set is rendered.
+func TestLeaseKeysThatAreGiven(t *testing.T) {
+	fixed := func(name string) KeyPair {
+		return KeyPair{Certificate: []byte(name + " certificate"), Key: []byte(name + " key")}
+	}
+	keys := LeaseKeys{TechnoCore: fixed("technocore"), Entrance: fixed("entrance"), Meter: fixed("meter")}
+	stream := must(t)(RenderLeaseKeys(keys))
+	if !bytes.Equal(stream, must(t)(RenderLeaseKeys(keys))) {
+		t.Error("the same keys give two streams")
+	}
+	if got := files(t, objects(t, stream)[1]); string(got["tls.key"]) != "entrance key" || string(got["technocore.crt"]) != "technocore certificate" {
+		t.Errorf("the entrance gets %q", got)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x"} {
+		if text := fmt.Sprintf(verb, keys) + fmt.Sprintf(verb, &keys); strings.Contains(text, "entrance key") || strings.Contains(text, "656e7472616e6365206b6579") || strings.Contains(text, "101 110 116") {
+			t.Errorf("%s prints a key: %s", verb, text)
+		}
+	}
+	for name, damage := range map[string]func(*LeaseKeys){
+		"a certificate": func(k *LeaseKeys) { k.Meter.Certificate = nil }, "a key": func(k *LeaseKeys) { k.TechnoCore.Key = nil },
+	} {
+		half := keys
+		damage(&half)
+		if stream, err := RenderLeaseKeys(half); err == nil || stream != nil {
+			t.Errorf("without %s: %v", name, err)
+		}
+	}
+}
+
 func TestLeaseKeys(t *testing.T) {
-	all := objects(t, must(t)(RenderLeaseKeys()))
+	all := objects(t, newLeaseKeys(t))
 	technocore, entrance, meter := files(t, all[0]), files(t, all[1]), files(t, all[2])
 
 	// The kernel reads these four files, and its own test keys have the same.
@@ -551,7 +589,7 @@ func TestLeaseKeys(t *testing.T) {
 			t.Errorf("the %s gets %v", name, got)
 		}
 	}
-	if again := files(t, objects(t, must(t)(RenderLeaseKeys()))[1]); bytes.Equal(again["tls.key"], entrance["tls.key"]) {
+	if again := files(t, objects(t, newLeaseKeys(t))[1]); bytes.Equal(again["tls.key"], entrance["tls.key"]) {
 		t.Error("the second set has the keys of the first")
 	}
 }

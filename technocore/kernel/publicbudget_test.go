@@ -982,3 +982,52 @@ func soak(t *testing.T, seed uint64) (err error) {
 	}
 	return err
 }
+
+// UsedUSD is what a budget has to be above. 'farcast publish' refuses one that
+// is not, so the two sides have to agree on where a site opens: one cent above
+// it there is a lease to give, and at it there is none.
+func TestUsedUSDIsWhereABudgetBeginsToOpenASite(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	owing := &PublicPod{UID: "a", Base: 0, Taken: 3 << 30}
+	if owing.owed() == 0 {
+		t.Fatal("the test's Pod owes nothing")
+	}
+	for _, c := range []struct {
+		name string
+		g    *PublicLedger
+		// month and day are what was charged and still counts.
+		month, day float64
+	}{
+		{"nothing was ever published", nil, 0, 0},
+		{"this month and today", &PublicLedger{Month: "2026-12", Day: "2026-12-26", MonthUSD: 7.5, DayUSD: 0.8}, 7.5, 0.8},
+		{"this month, and nothing today", &PublicLedger{Month: "2026-12", Day: "2026-12-25", MonthUSD: 7.5, DayUSD: 0.8}, 7.5, 0},
+		{"last month", &PublicLedger{Month: "2026-11", Day: "2026-11-30", MonthUSD: 7.5, DayUSD: 0.8}, 0, 0},
+		{"a clock that was ahead", &PublicLedger{Month: "2027-01", Day: "2027-01-01", MonthUSD: 7.5, DayUSD: 0.8}, 7.5, 0.8},
+		{"what a Pod may have sent", &PublicLedger{Month: "2026-12", Day: "2026-12-26", MonthUSD: 7.5, Pods: []*PublicPod{owing}}, 7.5, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var owed uint64
+			if c.g != nil {
+				for _, p := range c.g.Pods {
+					owed += p.owed()
+				}
+			}
+			month, day := c.g.UsedUSD(now)
+			extra := pricing.TrafficUSD(owed + leastAllowance)
+			if math.Abs(month-c.month-extra) > 1e-9 || math.Abs(day-c.day-extra) > 1e-9 {
+				t.Errorf("used %v and %v; want %v and %v", month, day, c.month+extra, c.day+extra)
+			}
+			// What TechnoCore does with such a budget, after it charged what is owed.
+			g := &PublicLedger{MonthUSD: c.month + pricing.TrafficUSD(owed), DayUSD: c.day + pricing.TrafficUSD(owed)}
+			if g.BudgetUSD = month + 0.01; g.monthLeft() < leastAllowance {
+				t.Error("a cent above it opens nothing")
+			}
+			if g.BudgetUSD = month - 0.0001; g.monthLeft() >= leastAllowance {
+				t.Error("less than it opens the site")
+			}
+			if g.BudgetUSD = 10 * (day + 0.01); g.dayLeft() < leastAllowance {
+				t.Error("a budget whose tenth is a cent above the day rests")
+			}
+		})
+	}
+}

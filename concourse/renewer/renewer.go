@@ -73,7 +73,7 @@ const (
 	// pauses leave room for, and one that comes sooner than its pause. All
 	// together get at most this many within an hour. After a rekey every
 	// hostname needs one.
-	mostADay   = 6
+	mostADay   = certstatus.OrdersADay
 	mostAnHour = routes.MaxRoutes + 16
 
 	// An order may take this long. No order begins when a look is older than

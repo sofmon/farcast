@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 
@@ -39,9 +40,30 @@ const (
 	EgressSecret = "concourse-renewer-egress"
 )
 
-// RenderLeaseKeys makes new keys for TechnoCore's talk with the visitors'
-// entrance and with the separate meter, and renders the three Secrets with them.
-// The private halves are nowhere else: farcast keeps none.
+// KeyPair is a certificate and its key, each as a PEM file.
+type KeyPair struct{ Certificate, Key []byte }
+
+// Format keeps the key out of every text and log.
+func (KeyPair) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "a key pair") }
+
+// LeaseKeys are the keys for TechnoCore's talk with the visitors' entrance and
+// with the separate meter. The private halves are in the cluster alone: farcast
+// keeps none.
+type LeaseKeys struct{ TechnoCore, Entrance, Meter KeyPair }
+
+// NewLeaseKeys makes them. A plan has nothing from here: it renders the three
+// Secrets with fixed texts, and says that keys will be made.
+func NewLeaseKeys() (LeaseKeys, error) {
+	technocore, err1 := newPair("technocore")
+	entrance, err2 := newPair(Entrance)
+	meter, err3 := newPair("concourse-" + MeterContainer)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return LeaseKeys{}, err
+	}
+	return LeaseKeys{TechnoCore: technocore, Entrance: entrance, Meter: meter}, nil
+}
+
+// RenderLeaseKeys renders the three Secrets with the keys.
 //
 // The entrance and the meter read theirs once, when they start. So the same
 // command raises the route record's Replaced and applies [RenderEntrance].
@@ -50,31 +72,28 @@ const (
 // goes on with the old set for a Pod that it knows, so a command that stops here
 // closes no site. It remembers that set only as long as it runs, so nothing may
 // start it again in between.
-func RenderLeaseKeys() ([]byte, error) {
-	technocore, err1 := newPair("technocore")
-	entrance, err2 := newPair(Entrance)
-	meter, err3 := newPair("concourse-" + MeterContainer)
-	if err := errors.Join(err1, err2, err3); err != nil {
-		return nil, err
+func RenderLeaseKeys(k LeaseKeys) ([]byte, error) {
+	for _, p := range []KeyPair{k.TechnoCore, k.Entrance, k.Meter} {
+		if len(p.Certificate) == 0 || len(p.Key) == 0 {
+			return nil, errors.New("concourse: a key for the talk between TechnoCore and the visitors' entrance is missing")
+		}
 	}
 	return renderSecrets(
 		secret{tcdeploy.ConcourseSecretName, tcdeploy.DefaultName, map[string][]byte{
-			"tls.crt": technocore.certificate, "tls.key": technocore.key,
-			"entrance.crt": entrance.certificate, "meter.crt": meter.certificate,
+			"tls.crt": k.TechnoCore.Certificate, "tls.key": k.TechnoCore.Key,
+			"entrance.crt": k.Entrance.Certificate, "meter.crt": k.Meter.Certificate,
 		}},
 		secret{EntranceLeaseSecret, Entrance, map[string][]byte{
-			"tls.crt": entrance.certificate, "tls.key": entrance.key, "technocore.crt": technocore.certificate,
+			"tls.crt": k.Entrance.Certificate, "tls.key": k.Entrance.Key, "technocore.crt": k.TechnoCore.Certificate,
 		}},
 		secret{MeterLeaseSecret, Entrance, map[string][]byte{
-			"tls.crt": meter.certificate, "tls.key": meter.key, "technocore.crt": technocore.certificate,
+			"tls.crt": k.Meter.Certificate, "tls.key": k.Meter.Key, "technocore.crt": k.TechnoCore.Certificate,
 		}},
 	)
 }
 
-type pair struct{ certificate, key []byte }
-
-func newPair(name string) (p pair, err error) {
-	p.certificate, p.key, err = lease.NewKeyPair(name)
+func newPair(name string) (p KeyPair, err error) {
+	p.Certificate, p.Key, err = lease.NewKeyPair(name)
 	return p, err
 }
 

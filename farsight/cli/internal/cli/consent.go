@@ -302,7 +302,7 @@ func readerGateClause(command string, meta *config.InstanceMetadata, inTerminal 
 
 // yesGetsPast reports whether command's run as the writer, under --yes or
 // after a terminal's yes, gets past what its reader gate refused (ADR 0024
-// M3b.8): storage key pin's and storage key rotate's, which call the
+// M3b.8): storage key pin's, storage key rotate's and publish rm's, which call the
 // cluster alone, where this machine opens the writer (writerOpensHere); and
 // the others' (kernel deploy, storage deploy, build and run), whose plans
 // also read Google, where googleWriterRefused, which refuses every run but
@@ -311,7 +311,7 @@ func readerGateClause(command string, meta *config.InstanceMetadata, inTerminal 
 // certificate route, whose writer makes those reads after consent.
 func yesGetsPast(command string, meta *config.InstanceMetadata) bool {
 	switch command {
-	case "storage key pin", "storage key rotate":
+	case "storage key pin", "storage key rotate", "publish rm":
 		return writerOpensHere(meta)
 	}
 	return googleWriterRefused(meta.Name, meta) == nil
@@ -595,7 +595,13 @@ func boundDigest(b plan.Bound) (string, error) {
 // mode. now is the command's own clock, for generated_at. A blocked plan is
 // printed too, and is not an error: --plan exits 0 (A23-7).
 func printPlan(env *Env, b plan.Bound, now time.Time) error {
-	r, err := newPlanResult(env, b, now)
+	return printPlanSeen(env, b, now, nil)
+}
+
+// printPlanSeen is printPlan with what the command found out beside the plan
+// (plan.Document.Seen).
+func printPlanSeen(env *Env, b plan.Bound, now time.Time, seen []string) error {
+	r, err := newPlanResult(env, b, now, seen...)
 	if err != nil {
 		return err
 	}
@@ -603,8 +609,8 @@ func printPlan(env *Env, b plan.Bound, now time.Time) error {
 }
 
 // newPlanResult is b printed at now, with the line that confirms it.
-func newPlanResult(env *Env, b plan.Bound, now time.Time) (planResult, error) {
-	doc, err := plan.NewDocument(b, now)
+func newPlanResult(env *Env, b plan.Bound, now time.Time, seen ...string) (planResult, error) {
+	doc, err := plan.NewDocument(b, now, seen...)
 	if err != nil {
 		return planResult{}, err
 	}

@@ -50,8 +50,7 @@ is the one worth reading after a crash loop.
 
 --door reads the app's door instead of the application: the small FarCast
 container beside an application that is open to the internet, which takes its
-visitors' connections and whose lines are otherwise left out. This farcast has
-no command that opens an application to the internet yet.
+visitors' connections and whose lines are otherwise left out.
 
 Logs are the application's own output. FarCast does not collect, forward or
 store them. The cluster is configured not to send them to the provider's

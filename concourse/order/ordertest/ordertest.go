@@ -43,6 +43,10 @@ type Authority struct {
 	// one, and each works once.
 	Secrets map[string][]byte
 
+	// Agreement is the address of the agreement that a new account accepts, ""
+	// for /terms on the authority's own host.
+	Agreement string
+
 	// Change may alter a certificate before it is signed.
 	Change func(*x509.Certificate)
 
@@ -198,6 +202,34 @@ func (a *Authority) Account(key *ecdsa.PublicKey) string {
 	return a.open(key)
 }
 
+// Closed reports whether the account at address was closed.
+func (a *Authority) Closed(address string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	of := a.accounts[address]
+	return of != nil && of.closed
+}
+
+// StillOpen are the addresses of the accounts that nobody has closed.
+func (a *Authority) StillOpen() (out []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for at, of := range a.accounts {
+		if !of.closed {
+			out = append(out, at)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// OpenFor opens an account for key at once, as another client would have it.
+func (a *Authority) OpenFor(key *ecdsa.PrivateKey) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.open(&key.PublicKey)
+}
+
 func (a *Authority) open(key *ecdsa.PublicKey) string {
 	at := a.at("/acct/%d", a.number())
 	a.accounts[at] = &account{key: key}
@@ -239,7 +271,7 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/directory":
 		answer(w, http.StatusOK, map[string]any{
 			"newNonce": a.at("/nonce"), "newAccount": a.at("/new-acct"), "newOrder": a.at("/new-order"), "revokeCert": a.at("/revoke"),
-			"meta": map[string]any{"termsOfService": "https://" + a.host + "/terms", "externalAccountRequired": true},
+			"meta": map[string]any{"termsOfService": cmp.Or(a.Agreement, "https://"+a.host+"/terms"), "externalAccountRequired": true},
 		})
 		return
 	case "/nonce":

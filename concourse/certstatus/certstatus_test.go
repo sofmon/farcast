@@ -45,7 +45,7 @@ func record() *Document {
 			{Namespace: "farcast-shop", Application: "old", Revision: 6, Until: At(noon.AddDate(0, 0, 9)), Closed: []Closed{
 				{Hostname: "a.example", ToRevoke: 1, Until: At(noon.AddDate(0, 0, 8))},
 				{Hostname: "b.example", ToRevoke: 2, Until: At(noon.AddDate(0, 0, 9))},
-			}},
+			}, StillGood: 4, GoodUntil: At(noon.AddDate(0, 0, 10))},
 			{Namespace: "farcast-shop", Application: "web", Revision: 7, Until: At(noon.AddDate(0, 0, 90)), Closed: []Closed{}},
 		},
 	}
@@ -130,14 +130,18 @@ const golden = `{
           "to_revoke": 2,
           "until": "2027-01-03T12:00:00Z"
         }
-      ]
+      ],
+      "still_good": 4,
+      "good_until": "2027-01-04T12:00:00Z"
     },
     {
       "namespace": "farcast-shop",
       "application": "web",
       "revision": 7,
       "until": "2027-03-25T12:00:00Z",
-      "closed": []
+      "closed": [],
+      "still_good": 0,
+      "good_until": ""
     }
   ]
 }
@@ -276,6 +280,9 @@ func TestWhatIsRefused(t *testing.T) {
 		"a closed one twice":               {closed(func(c *Closed) { c.Hostname = "b.example" }), "cannot be true"},
 		"a closed one with nothing to do":  {closed(func(c *Closed) { c.ToRevoke = 0 }), "cannot be true"},
 		"a closed one without an end":      {closed(func(c *Closed) { c.Until = Time{} }), "cannot be true"},
+		"fewer than none still good":       {func(d *Document) { d.Applications[1].StillGood = -1 }, "cannot be true"},
+		"still good without an end":        {func(d *Document) { d.Applications[0].GoodUntil = Time{} }, "cannot be true"},
+		"an end of nothing":                {func(d *Document) { d.Applications[1].GoodUntil = At(noon) }, "cannot be true"},
 		"a day that is none":               {first(func(h *Hostname) { h.Day = "2026-02-30" }), "not a day"},
 	} {
 		d := record()
@@ -346,7 +353,7 @@ func TestTheLargestRecordFits(t *testing.T) {
 		d.Hostnames = append(d.Hostnames, h)
 	}
 	for i := range MaxApplications {
-		a := Application{Namespace: "farcast-" + strings.Repeat("n", 55), Application: fmt.Sprintf("%03d%s", i, strings.Repeat("a", 60)), Until: At(noon)}
+		a := Application{Namespace: "farcast-" + strings.Repeat("n", 55), Application: fmt.Sprintf("%03d%s", i, strings.Repeat("a", 60)), Until: At(noon), StillGood: 2560, GoodUntil: At(noon)}
 		a.Closed = []Closed{{Hostname: longest(i), ToRevoke: 20, Until: At(noon)}}
 		d.Applications = append(d.Applications, a)
 	}

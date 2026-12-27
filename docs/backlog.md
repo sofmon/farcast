@@ -1201,6 +1201,46 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Why it waited.** It needs more than 128 applications that were published, and most of them closed after a `rekey` while the authority refused every revocation.
 - **Fix.** The renewer keeps the whole list in memory and cuts only what it writes. The record gets a field that says it was cut.
 
+### B246. An instance installed with `--google-made-key` cannot publish without a reader
+- **What.** `publish add`, `budget` and `rekey` read the cluster before the question, and only as the instance's reader. `install --google-made-key` makes none. So on such an instance they are refused until `reader init` and `reader grant` have run, which need an uploaded key. Where key upload is blocked, there is no way on ([the command's design](design/concourse-publish-design.md), *Who reads and who writes*).
+- **Why it waited.** The certificate route, which `install` takes by default, has a reader. A question that says "the cluster was not read" is not enough for opening something to the internet.
+- **Fix.** Either say it already at `install --google-made-key`, or give such an instance a reader on the certificate route.
+
+### B247. After 64 hostnames the way out that `publish add` names is refused too
+- **What.** The route record keeps every hostname that was ever open, because its DNS records may still lead to the instance. It holds 64, the open ones included. When it is full, `add` refuses and says that the old ones are forgotten once nothing is public and the instance gets another address. But the check for 64 comes first, so an `add` with another address is refused as well.
+- **Why it waited.** It needs 64 different hostnames on one instance. farcast.one has one.
+- **Fix.** Count the former hostnames only when the address stays. Or let `publish check` forget one whose DNS leads somewhere else.
+
+### B248. On a Mac, `publish` may ask other DNS servers than the system does
+- **What.** `add` and `check` ask the servers that `/etc/resolv.conf` names. With a VPN, or a DNS profile, macOS can use others for some names and not write them there. Then `check` can call a record missing that a browser on the same Mac finds. The help and the README say which servers are asked.
+- **Why it waited.** The certificate renewer in the cluster asks servers of its own and decides alone when it orders, so nothing opens or closes because of it.
+- **Fix.** On macOS read the resolvers from the system's configuration, without a new module.
+
+### B249. When the certificate authority answers with an unexpected no, farcast forgets an account that may be open
+- **What.** `publish rekey --account` closes the old account and then removes its key from this machine. A no ends that too, because an account that somebody closed already gets one. But an authority can also say no for another reason, for example because it has a new agreement. The command says then that the account may still be open and that farcast cannot close it any more.
+- **Why it waited.** The new `CAA` records keep the old account out in any case. What Google answers for a closed account is not known yet, and a key that is kept for every no would be asked about for ever.
+- **Fix.** After the probe at Google, remove the key only at the answer that means *closed*. Keep it at the others, and accept a new agreement before the account is closed.
+
+### B300. `publish rm --everything` can put an account into the new route record that is closed already
+- **What.** When somebody has damaged or deleted the route record, `rm --everything` writes a new one. It takes the account from the certificate renewer's status, and only without that from this machine's own note. After the last `rm` the renewer has stopped, so its status names the account from before a `rekey --account` that came later. The new record then names a closed account, and the next `add` asks for a machine that has its key.
+- **Why it waited.** It needs a record that was deleted by hand, right after a `rekey --account` without a site. `rekey --account` gets out of it.
+- **Fix.** Note the number of the record beside the account on this machine, and take whichever of the two is newer.
+
+### B301. `add` on another machine does not see that a `rekey --account` is half done
+- **What.** `add` of a further hostname is refused while a stopped `rekey --account` may have left the renewer without the new account. It sees that by the name of the key's file, so only on the machine that ran the rekey, and not when that file is damaged or gone. Elsewhere the hostname is opened. Its result says that visitors get no page before the certificate is there, and the renewer cannot order one.
+- **Why it waited.** It needs a stopped command together with a second machine or a damaged file. `check` says what is missing, and `rekey --account` is the way out.
+- **Fix.** Let `add` read the renewer's status too, and say beside the question when the renewer has no key for the record's account.
+
+### B302. An `rm` that lets visitors in again can do that a moment after another `rm` closed the site
+- **What.** When `rm` cannot write the route record and the site is still open in it, it opens the application's policy again. Another `rm` can close everything between that reading and that write. The application then keeps an open policy that nothing leads to, and no later `rm` looks for it.
+- **Why it waited.** Nobody gets in: the policy admits only the visitors' entrance and only at the port of the app's door, and both are gone. It needs two commands in the same second and a failed write.
+- **Fix.** Read the record once more after the policy was opened, and close it again when nothing leads there.
+
+### B303. An account at the certificate authority whose address nobody learned stays open
+- **What.** farcast saves an account's key before it asks the authority to open the account. When the answer is lost, the key has no address. The same command uses that key again and gets the address. But when the operator goes on with another authority, for example with the real one after a try on the test side, the key is not needed any more. farcast removes it then, says that it cannot close that account, and the account stays open there.
+- **Why it waited.** It needs a lost answer and then another authority. The account has no order and can make no certificate that the new `CAA` records allow. Nobody has its key any more.
+- **Fix.** Ask the authority which account the key has, with ACME's `onlyReturnExisting`, and close that one before the key goes.
+
 ## From the helper's folder (2026-12-25)
 
 Found while the owner's helper was made to forget what the board forgets, in [`sdk/go/examples/site/helper`](../sdk/go/examples/site/README.md). None of these could be settled at night. The numbers were handed out that night, after B250 to B259 were used up.

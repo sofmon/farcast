@@ -237,7 +237,7 @@ It looks every 60 seconds and keeps nothing on a disk. What it must not forget i
 - **Every write of the record is true at that moment,** also one in the middle of a look, before an order.
 - For each hostname the Secret keeps the last 20 certificates that may still be revoked. When there are more, the oldest from after the last `rekey` is forgotten, and the log says so.
 - After `rekey --account` the new account signs the revocation, once its own order for that hostname has succeeded (RFC 8555, section 7.6). Whether Google accepts that is a question for the free test. A certificate from another authority, staging before production, is dropped from the list and never sent.
-- **What the new account cannot show, it cannot revoke:** certificates of a hostname that is closed. `rekey --account` closes the old account at once, so it revokes those **with the old account, before it closes it** (P3.9). Without that they would stay good until they end.
+- **What the new account cannot show, it cannot revoke:** certificates of a hostname that is closed. `rekey --account` closes the old account at once, so it was to revoke those **with the old account, before it closes it** (P3.9). Without that they stay good until they end. *(2026-12-26: `rekey --account` does not do it, because farcast would have to read the Secrets with the sites' keys. Its question says how many there are and until when, and that a plain `rekey` first is the other way. [The command's design](concourse-publish-design.md), What this changes, 3.)*
 - `publish rm` writes the route first. Then it waits up to 5 minutes [guess] until the status record has the new revision, **the application's entry has it too or is gone**, and nothing of that hostname is left to revoke. The Secret, the right to it and the renewer stay until then. **The Secret goes before the right to it:** the renewer knows that nothing is left in a Secret that is gone, and knows nothing about one that it may not read. If the time is up, it says which certificates stay valid until when.
 - **`publish rekey` refuses to go from `google` to `google-staging`.** Certificates that browsers accept would stay out there, and the test side does not know them.
 
@@ -302,7 +302,7 @@ So **it keeps the last complete set of keys in memory, and goes on with it for a
 The order of the writes is in ADR 0026, decision 1. What is added here:
 
 **The first `publish add` has two halves,** like `install`:
-1. It draws a name for the address, saves it in this machine's instance record, and shows a block for Cloud Shell. The block reserves the address, turns on Google's certificate service and gives the instance's writer the one role. It prints `a1 <name> <address>`, which is short enough for any window.
+1. It draws a name for the address, saves it in this machine's instance record, and shows a block for Cloud Shell. The block reserves the address, turns on Google's certificate service and gives the instance's writer the one role. It prints `a1 <address> <name>`, which is short enough for any window. The name is last, so a line that was copied without its end is refused.
 2. The operator gives the line back, at the prompt or with `--address-line`. farcast saves it in the same place at once, because the address costs money already. Then come the plan, the question and the writes.
 
 **The two blocks as built** *(P3.8, 2026-12-25, offline: against a pretended `gcloud`, never against Google)*:
@@ -373,7 +373,7 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | **P3.6b** | TechnoCore: it keeps the last set of keys, publishes the counts of connections and refusals, writes its checkpoint at once when the record's or the entrance's revision changes, and counts the revision of an entrance that is ending | nothing here | built 2026-12-25 |
 | **P3.7** | `redeploy` renews the tunnel's certificates, and the warnings 21 days before | nothing here | built 2026-12-25 |
 | **P3.8** | the two Cloud Shell blocks and the call for the one-time secret | nothing here | built 2026-12-25; no command uses them yet |
-| **P3.9** | `farcast publish` | P3.6, P3.8 | begun 2026-12-25: what each command changes in the route record (`concourse/routes/change.go`), and no command yet |
+| **P3.9** | `farcast publish` | P3.6, P3.8 | [designed on its own](concourse-publish-design.md), 2026-12-26, in seven steps. Built, offline: all seven, `add`, `check`, `budget`, `rekey` and `rm` |
 | **P3.10** | `redeploy`, `ps`, `costs`, `world` with the app, `release` | P3.9, and P3.6b before `redeploy` makes new lease keys | |
 | **P3.11** | one rehearsal of the whole on one Mac: TechnoCore, entrance, meter, door, renewer and the test authority, with a browser | P3.10 | |
 
@@ -388,6 +388,8 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | It reads the DNS records that are there, and names what may break or must go | P3.9 |
 | It refuses a checkpoint without `public_version` and a second origin in one namespace, and shows a record that no farcast on this machine wrote | P3.9 |
 | The entrance looks for the `CAA` record again every few minutes | P3.3 |
+| `redeploy` brings back an entrance or a renewer that is missing, and writes the renewer's way out anew, both halves. The texts of `check`, `budget` and `rekey` name it for the first | P3.10 |
+| `redeploy` applies each published application's empty certificate Secret and the renewer's right to it anew, never with data. Until then a certificate that cannot be written needs every hostname of the application closed and opened again | P3.10 |
 | Every command that reads the instance warns about its public side | P3.10 |
 | The sentences in other documents that change when P3 is there | P3.10 |
 

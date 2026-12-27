@@ -182,20 +182,26 @@ func readKernelLimit(ctx context.Context, rd kernelArgsReader, meta *config.Inst
 	if err != nil {
 		return kernelLimit{}, err
 	}
+	return kernelLimitIn(args, found, meta), nil
+}
+
+// kernelLimitIn is the limit in TechnoCore's own arguments, found saying that
+// its Deployment is there.
+func kernelLimitIn(args []string, found bool, meta *config.InstanceMetadata) kernelLimit {
 	k := kernelLimit{read: true, present: found}
 	if !found {
-		return k, nil
+		return k
 	}
 	// The kernel's own defaults, for a record or an argument that names none.
 	const currency, period = "USD", "monthly"
 	if cmp.Or(argValue(args, "cost-currency"), currency) != cmp.Or(meta.CostLimit.Currency, currency) ||
 		cmp.Or(argValue(args, "cost-period"), period) != cmp.Or(meta.CostLimit.Period, period) {
-		return k, nil // an amount of something else: no two of them compare
+		return k // an amount of something else: no two of them compare
 	}
 	if v, err := strconv.ParseFloat(argValue(args, "cost-limit"), 64); err == nil && finite(v) && v > 0 {
 		k.known, k.amount = true, v
 	}
-	return k, nil
+	return k
 }
 
 // argValue is the value of the flag name in args, as Go's flag package, which
@@ -370,7 +376,7 @@ func costLimitLines(f plan.CostLimitFact) []string {
 		return append(lines, "  what TechnoCore has counted is not known, so nothing here says whether the new limit stops anything now")
 	}
 	if f.PublicStaysClosed {
-		lines = append(lines, "  the public address is closed, and no limit opens it again: that takes 'farcast publish budget', which is not built yet")
+		lines = append(lines, "  the public address is closed, and no limit opens it again: that takes 'farcast publish budget'")
 	}
 	switch {
 	case f.Counted != plan.CountedRead:

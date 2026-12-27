@@ -6,7 +6,7 @@ FarCast has two ways in. **FatLine is the private one:** it lets in only holders
 
 This is the specification. The reasons, the prices and the risks are in [ADR 0026](../docs/adr/0026-publishing-an-application.md), accepted in part on 2026-12-24. Where this text and the ADR differ, the ADR is right until a phase lands and says otherwise.
 
-> **Status, 2026-12-25. No application can be opened to the internet yet.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and two more, ran on 2026-12-25 and passed ([runbook](../docs/runbooks/adr-0026-p1-realapi.md)). Phase P2 is built offline too: TechnoCore's budget for public traffic and the lease that the entrance will need ([`lease/`](lease/)), and the operator's commands for the money. Of P3 the three programs are built, offline: the visitors' entrance with its separate meter, the app's door and the certificate renewer. They have tests on one Mac and nothing more. A release `farcast` carries their images, and [`deploy/`](deploy/) renders the objects that put them into a cluster. **Nothing starts them yet:** no command applies those objects, there is no `farcast publish`, no command writes a route into the route record (`kernel deploy` makes it, empty), and nothing listens. How P3 is built, step by step, is in [its design](../docs/design/concourse-p3-design.md). Everything below that is not in that list is a plan.
+> **Status, 2026-12-26. No application was ever opened to the internet on a real instance.** Phase P1 is built offline: the route record ([`routes/`](routes/)), the origin label on every application's Pod, the place of the app's door in a published application's Pod ([`planck/translate`](../planck/translate/)), what `farcast run` and `storage deploy` do with the record, the price of both containers in `ps`, and the door's lines kept apart in `logs`. The tests against a real Kubernetes API server, the ADR's five and two more, ran on 2026-12-25 and passed ([runbook](../docs/runbooks/adr-0026-p1-realapi.md)). Phase P2 is built offline too: TechnoCore's budget for public traffic and the lease that the entrance will need ([`lease/`](lease/)), and the operator's commands for the money. Of P3 the three programs are built, offline: the visitors' entrance with its separate meter, the app's door and the certificate renewer. They have tests on one Mac and nothing more. A release `farcast` carries their images, and [`deploy/`](deploy/) renders the objects that put them into a cluster. `farcast publish` applies them and writes the route record *(built 2026-12-26, offline: `add`, `check`, `budget`, `rekey` and `rm`, [how](../docs/design/concourse-publish-design.md))*. `redeploy`, `ps`, `costs`, `world` and `release` do not know these parts yet, so no instance should publish before they do. How P3 is built, step by step, is in [its design](../docs/design/concourse-p3-design.md). Everything below that is not in that list is a plan.
 
 ---
 
@@ -25,10 +25,10 @@ This is the specification. The reasons, the prices and the risks are in [ADR 002
 
 | Part | Image | Runs as | Built |
 |---|---|---|---|
-| visitors' entrance | `concourse-entrance` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by no command yet |
+| visitors' entrance | `concourse-entrance` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by `farcast publish` |
 | separate meter | the entrance's, started another way | a second container, `meter`, in the entrance's Pod | the program: P3, built; asked by TechnoCore from P2 |
 | app's door | `concourse-door` | a container, `farcast-door`, in the published application's own Pod | its place in the Pod: P1; the program: P3, built |
-| certificate renewer | `concourse-renewer` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by no command yet |
+| certificate renewer | `concourse-renewer` | a Deployment in `farcast-system` | the program: P3, built; its Deployment: P3, rendered by `deploy/`, applied by `farcast publish` |
 | hall | `concourse-hall` | a Deployment in `farcast-system`, only for hostnames shared by several applications | P6 |
 
 In everything the operator reads, the parts have their full names: *the visitors' entrance* and *the app's door*, never *the entrance* or *the door* alone. The word *gate* is not used, because on FarSight's map the IN and OUT gates are FatLine's.
@@ -48,16 +48,16 @@ What is open is written in one small document in the instance, the ConfigMap `fa
 
 - **Its key is protocol, port and hostname.** Its value is a list of paths, each with a namespace, an application, that application's *origin*, the public key of its door and a kind.
 - **Version 1 opens `https`, port 443, the path `/` and the kind `pages`, and nothing else.** The record already has a place for the rest. A value it does not open yet is refused as *later*, never ignored.
-- **It is strict.** An unknown version, an unknown or a missing field, a field written twice or a hostname that appears twice is refused. A command that cannot read the record refuses to go on. It never acts as if nothing were public.
-- **Only `farcast` will write it,** from P3, at the version it read, so a change that another machine made since then is not overwritten. TechnoCore may read it and never writes it.
+- **It is strict.** An unknown version, an unknown or a missing field, a field written twice or a hostname that appears twice is refused. A command that cannot read the record refuses to go on. It never acts as if nothing were public. The one exception is the way out: `farcast publish rm <instance> --everything` closes all that is public without a readable record, and writes a new one with nothing open.
+- **Only `farcast publish` writes it,** at the version it read, so a change that another machine made since then is not overwritten. TechnoCore may read it and never writes it.
 - **It is there from the kernel's first deploy on,** empty, at revision 0 *(since 2026-12-25, built offline)*. `farcast kernel deploy` makes it before TechnoCore gets the right to make a ConfigMap of any name, and leaves one that is there as it is. An empty record means that the instance has never published. It says so only while it holds nothing at all: with any value in it, it has a revision of 1 or more and a first day.
-- **Every write raises its revision,** a plain number. The parts of Concourse will answer with the revision they work with, so `farcast publish` can wait until a change has reached them.
+- **Every write raises its revision,** a plain number. The parts of Concourse answer with the revision they work with, so `farcast publish` can wait until a change has reached them.
 - **It stays after the last site is closed,** and says since which day the instance has had something public, because the bill for a flood comes later.
 - Hostnames stay in this record. They are in no label, no argument and no object name, because the provider can keep those in its log for 400 days.
 
 ### The origin
 
-A route belongs to a repository, not only to a name. `farcast run` puts a label, `farcast.sofmon.com/origin`, on every application's Pod: a digest over the instance, the namespace, the repository and the path of the manifest. `publish add` will record the origin of the application it opens, and the cluster will let the visitors' entrance reach only Pods with that name **and** that origin.
+A route belongs to a repository, not only to a name. `farcast run` puts a label, `farcast.sofmon.com/origin`, on every application's Pod: a digest over the instance, the namespace, the repository and the path of the manifest. `publish add` records the origin of the application it opens, and the cluster will let the visitors' entrance reach only Pods with that name **and** that origin.
 
 So other code deployed under the same name, from any machine and with any flag, gets no visitors, no door and no certificate. `run` refuses it first and says why. Moving the manifest file inside its repository changes the origin too. The version that is online stays online, and `run` refuses the next one until the operator closes the address and publishes the application again.
 
@@ -73,11 +73,11 @@ The digest is not a secret. Whoever guesses the repository can check the guess.
 
 ## What it costs, and what stops it
 
-Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. TechnoCore's half is built, offline (P2, [its README](../technocore/README.md#what-visitors-may-cost)). The entrance's program is built (P3), but nothing starts it, so today nothing of it runs. The figures are in ADR 0026, *Costs*.
+Public traffic will have a monthly budget of its own inside the instance's one cost limit. The entrance will serve only while it holds a *lease* from [TechnoCore](../technocore/README.md): permission for a stated number of bytes, for a few minutes. When the budget is used, or the instance reaches 90% of its limit, the site closes. Private applications are not stopped for it. TechnoCore's half is built, offline (P2, [its README](../technocore/README.md#what-visitors-may-cost)). The entrance's program is built (P3), and `farcast publish add` starts it (built, offline). Nothing of it has run on a real instance yet. The figures are in ADR 0026, *Costs*.
 
 The operator's commands for the money are built too, offline. `farcast kernel deploy --cost-limit` changes the instance's limit. `farcast kernel confirm --public-cost` says which part of a bill was for data that strangers sent, so that part can close the site and never stops an application. `farcast costs` shows what the site sent, what strangers sent, and why the site is closed.
 
-**What no budget limits is data that strangers send to the address.** Only giving the address back ends that. `farcast costs` says so when the total is over the limit. The command for it, `farcast publish rm`, comes with P3.
+**What no budget limits is data that strangers send to the address.** Only `farcast publish rm <instance> --everything` ends that, because it takes the public load balancer away. `farcast costs` says so when the total is over the limit.
 
 ## What the provider sees
 
@@ -111,7 +111,7 @@ go test -race ./concourse/...
 |---|---|---|
 | **P1** | the record, the origin, the shape of the Pod | built offline, 2026-12-24 to 2026-12-25 |
 | **P2** | the kernel's half: budget, lease, the price of traffic | built offline, 2026-12-24 to 2026-12-25 |
-| **P3** | entrance, door, renewer, `farcast publish` | begun on 2026-12-25: the three programs and their objects for the cluster are built offline, the rest is not ([steps](../docs/design/concourse-p3-design.md#steps)) |
+| **P3** | entrance, door, renewer, `farcast publish` | begun on 2026-12-25: the three programs, their objects for the cluster and `farcast publish` are built offline, the rest is not ([steps](../docs/design/concourse-p3-design.md#steps)) |
 | **P4** | the first walk with a test website, billable | not walked |
 | **P5** | a real site opens | |
 | **P6** | several applications under one hostname, through the hall | decided, later |

@@ -290,6 +290,7 @@ func TestAReaderClientNeverWrites(t *testing.T) {
 	ctx := t.Context()
 	pin := []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"datasphered-pin","namespace":"farcast-system","resourceVersion":"7"},"data":{"pin":"x"}}`)
 	web := []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: web\n")
+	lineKey := []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: line\n  namespace: farcast-system\n")
 	for name, call := range map[string]func() error{
 		"Apply":            func() error { return c.Apply(ctx, web) },
 		"ApplyAt":          func() error { return c.ApplyAt(ctx, web, "") },
@@ -297,6 +298,7 @@ func TestAReaderClientNeverWrites(t *testing.T) {
 		"ReplaceConfigMap": func() error { return c.ReplaceConfigMap(ctx, pin) },
 
 		"CreateMissingConfigMap": func() error { return c.CreateMissingConfigMap(ctx, pin) },
+		"CreateMissing":          func() error { _, err := c.CreateMissing(ctx, lineKey); return err },
 	} {
 		if err := call(); err == nil || err.Error() != "cluster: a reader client never writes" {
 			t.Errorf("%s: err = %v, want the reader's refusal", name, err)
@@ -418,6 +420,30 @@ func TestAWritersConfigMapWritesWriteTheirWarnings(t *testing.T) {
 	}
 	if got := strings.TrimPrefix(w.String(), before); got != "Warning (cluster): created "+strconv.Itoa(len(again))+"\n" {
 		t.Errorf("after a refused create: %q appended, want its own warning", got)
+	}
+}
+
+// ADR 0026 P3: CreateMissing makes exactly one object, says whether it did, and
+// writes the warnings of both answers.
+func TestCreateMissingMakesOneObject(t *testing.T) {
+	const path = "/api/v1/namespaces/farcast-system/secrets"
+	s := kubetest.New(t, countedWarnings(path))
+	var w bytes.Buffer
+	c := openWriter(t, s, &w)
+	one := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: line\n  namespace: farcast-system\n"
+	for i, want := range []bool{true, false} {
+		if made, err := c.CreateMissing(t.Context(), []byte(one)); err != nil || made != want {
+			t.Errorf("call %d: made %v, %v", i+1, made, err)
+		}
+		if n := strings.Count(w.String(), "\n"); n != i+1 {
+			t.Errorf("after call %d: %d warnings", i+1, n)
+		}
+	}
+	for name, stream := range map[string]string{"nothing": "", "two objects": one + "---\n" + one} {
+		before := len(s.Requests())
+		if made, err := c.CreateMissing(t.Context(), []byte(stream)); made || err == nil || len(s.Requests()) != before {
+			t.Errorf("%s: made %v, %v, with %d requests", name, made, err, len(s.Requests())-before)
+		}
 	}
 }
 

@@ -68,7 +68,7 @@ func TestCostsShowsThePublicSide(t *testing.T) {
 		"all of it; at 90% of the limit the public address closes\n",
 		"% of the limit, 75%; this alone decides whether applications are stopped\n",
 		"\nThe total is USD " + amount(cents(a.Total-130)) + " over the limit, and your applications keep running: USD " + amount(cents(a.Total-a.TotalForApps)) + " of it\n",
-		"take the public load balancer away: that is 'farcast publish rm', which is not built yet.\n",
+		"take the public load balancer away: that is 'farcast publish rm' with --everything.\n",
 		"\nThe public address: closed since 2026-11-09 08:00, because " + kernel.StopReasonText(kernel.StopReasonPublicMeter) + ". It stays closed until you open it again.\n",
 		"  for one Pod the count said 117.7 MiB, and it was allowed 976.6 KiB\n",
 		"of the month's budget of USD 6.00 for public traffic; USD 2.00 of it above the budget\n",

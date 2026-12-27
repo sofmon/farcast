@@ -141,6 +141,15 @@ func NewKey() (private []byte, public string, err error) {
 	if err != nil {
 		return nil, "", errors.New("this machine could not make a key")
 	}
+	return EncodeKey(key)
+}
+
+// EncodeKey writes a key as NewKey does. A plan shows documents that hold a key,
+// before there is one, with a fixed key in its place.
+func EncodeKey(key *ecdsa.PrivateKey) (private []byte, public string, err error) {
+	if key == nil || key.Curve != elliptic.P256() {
+		return nil, "", errors.New("this is not a key for a door or the entrance")
+	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, "", errors.New("this machine could not write a key")

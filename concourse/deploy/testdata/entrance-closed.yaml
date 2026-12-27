@@ -1,3 +1,29 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: concourse-entrance
+  namespace: farcast-system
+  labels:
+    app.kubernetes.io/name: concourse-entrance
+    app.kubernetes.io/managed-by: farcast
+spec:
+  # Nothing is public, so there is no load balancer. The Service stays because
+  # farcast deletes none, and this one costs nothing.
+  type: ClusterIP
+  # The cheaper network has no IPv6.
+  ipFamilyPolicy: SingleStack
+  ipFamilies:
+    - IPv4
+  selector:
+    app.kubernetes.io/name: concourse-entrance
+  ports:
+    - name: visitors
+      port: 443
+      targetPort: visitors
+    - name: visitors-plain
+      port: 80
+      targetPort: visitors-plain
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -205,29 +231,3 @@ spec:
         - name: routes
           configMap:
             name: farcast-routes
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: concourse-entrance
-  namespace: farcast-system
-  labels:
-    app.kubernetes.io/name: concourse-entrance
-    app.kubernetes.io/managed-by: farcast
-spec:
-  # Nothing is public, so there is no load balancer. The Service stays because
-  # farcast deletes none, and this one costs nothing.
-  type: ClusterIP
-  # The cheaper network has no IPv6.
-  ipFamilyPolicy: SingleStack
-  ipFamilies:
-    - IPv4
-  selector:
-    app.kubernetes.io/name: concourse-entrance
-  ports:
-    - name: visitors
-      port: 443
-      targetPort: visitors
-    - name: visitors-plain
-      port: 80
-      targetPort: visitors-plain

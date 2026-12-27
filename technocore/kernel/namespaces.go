@@ -77,8 +77,12 @@ func (s *ConfigMapNamespaces) Load(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kernel: read the metered namespaces: %w", err)
 	}
-	raw, ok := cm.Data[namespacesKey]
-	if !ok || raw == "" {
+	return ParseNamespaces(cm.Data[namespacesKey])
+}
+
+// ParseNamespaces reads the document's value, and "" as nothing asked for.
+func ParseNamespaces(raw string) ([]string, error) {
+	if raw == "" {
 		return nil, nil
 	}
 	var doc Namespaces

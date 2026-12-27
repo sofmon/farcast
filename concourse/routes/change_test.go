@@ -59,18 +59,36 @@ func TestTheRecordsLife(t *testing.T) {
 		t.Fatalf("prepared: %+v", d)
 	}
 
-	// The command stopped there and runs again on another machine, which has made
-	// keys of its own. Those that are in the record stay.
+	// The command stopped there and runs again on another machine, which has an
+	// account of its own. The one in the record stays, and so does the
+	// entrance's key, unless there is a new one.
 	other := shared()
-	other.ACMEAccount, other.EntranceKey = testACME+"5", keyDocs
+	other.ACMEAccount, other.EntranceKey = testACME+"5", ""
 	if d = next(t, d, Prepare(other, firstDay.AddDate(0, 1, 0))); d.ACMEAccount != testACME || d.EntranceKey != keyEntrance || d.Since != "2026-12-25" {
 		t.Fatalf("prepared again: %+v", d)
+	}
+	other.EntranceKey = keyDocs
+	if d = next(t, d, Prepare(other, firstDay)); d.EntranceKey != keyDocs {
+		t.Fatalf("prepared with a new key for the entrance: %+v", d)
+	}
+
+	// It is on its way: nothing is open, and its DNS record may be there.
+	d = next(t, d, Announce("www.example"))
+	d = next(t, d, Announce("www.example"))
+	if len(d.Routes) != 0 || !slices.Equal(d.Former, []string{"www.example"}) {
+		t.Fatalf("announced twice: %+v", d)
+	}
+	if d = next(t, d); !slices.Equal(d.Former, []string{"www.example"}) {
+		t.Fatalf("a revision without a change: %+v", d)
 	}
 
 	d = next(t, d, Open("www.example", webPath()))
 	d = next(t, d, Open("site.example", webPath()))
 	if got := hostnames(d); !slices.Equal(got, []string{"site.example", "www.example"}) || len(d.Former) != 0 {
 		t.Fatalf("open: %v, former %v", got, d.Former)
+	}
+	if d = next(t, d, Announce("www.example")); len(d.Former) != 0 || len(d.Routes) != 2 {
+		t.Fatalf("one that is open was announced: %+v", d)
 	}
 	d = next(t, d, SetBudget(1000, 10))
 	if d.Budget != (Budget{1000, 2}) {
@@ -136,6 +154,8 @@ func TestChangesThatAreRefused(t *testing.T) {
 		{"a form, which is for later", open, Open("new.example", form), "form"},
 		{"another door for the same application", open, Open("new.example", elsewhere), "two different door keys"},
 		{"a hostname that is not open", open, Close("new.example"), ErrNotOpen.Error()},
+		{"what is no hostname, announced", open, Announce("New.example"), "New.example"},
+		{"a hostname on its way, on an empty record", &Document{Version: Version}, Announce("new.example"), ErrNeverPublished.Error()},
 		{"a rekey on an empty record", &Document{Version: Version}, Rekey(""), ErrNeverPublished.Error()},
 		{"new parts on an empty record", &Document{Version: Version}, Replace(testImage), ErrNeverPublished.Error()},
 		{"an account at another authority", open, Rekey("https://acme.example/account/1"), "authority"},

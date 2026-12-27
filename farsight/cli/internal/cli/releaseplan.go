@@ -316,6 +316,11 @@ func releaseErases(dir config.Dir, name string, meta *config.InstanceMetadata, p
 			items = append(items, f.item)
 		}
 	}
+	if files, err := dir.PublicKeys(name); err != nil {
+		return nil, statRefused(name, "concourse", err)
+	} else if len(files) > 0 {
+		items = append(items, plan.EraseAccountKeys)
+	}
 	if p != nil && p.store != nil {
 		items = append(items, plan.EraseKeeperBundle)
 	}
@@ -492,6 +497,7 @@ func releaseEraseLine(f plan.EraseFact) string {
 		plan.EraseUploadedReaderKey: "the reader's uploaded key",
 		plan.EraseStorageKeys:       "the storage keys, which alone open its stored data",
 		plan.EraseTunnelKeys:        "its certificate authority and the tunnel's keys",
+		plan.EraseAccountKeys:       "the keys of its account at the certificate authority, in concourse/",
 		plan.EraseKeeperBundle:      "this machine's keeper's bundle and leaf key",
 		plan.EraseInstanceRecord:    "the instance's record",
 	}

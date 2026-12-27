@@ -75,7 +75,15 @@ type TemplatePodSpec struct {
 
 // PodTemplate is a workload's pod template, as far as farcast reads it.
 type PodTemplate struct {
-	Spec TemplatePodSpec `json:"spec"`
+	Metadata TemplateMeta    `json:"metadata"`
+	Spec     TemplatePodSpec `json:"spec"`
+}
+
+// TemplateMeta is what a workload writes on each of its Pods. An application's
+// says which repository it came from (ADR 0026 decision 3).
+type TemplateMeta struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
 }
 
 // WorkloadSpec is the spec a Deployment and a StatefulSet share here.
@@ -134,8 +142,8 @@ type StatefulSetStatus struct {
 	UpdateRevision  string `json:"updateRevision"`
 }
 
-// Pod is a core/v1 Pod, as far as the choice of a pod for logs and a Job's
-// message read it.
+// Pod is a core/v1 Pod, as far as the choice of a pod for logs, a Job's message
+// and the reason why one does not get ready read it.
 type Pod struct {
 	Metadata ObjectMeta `json:"metadata"`
 	Spec     PodSpec    `json:"spec"`
@@ -174,23 +182,35 @@ type PodStatus struct {
 type PodCondition struct {
 	Type               string    `json:"type"`
 	Status             string    `json:"status"`
+	Reason             string    `json:"reason"`
 	LastTransitionTime time.Time `json:"lastTransitionTime"`
 }
 
 // ContainerStatus is a regular container's status.
 type ContainerStatus struct {
 	Name         string         `json:"name"`
+	Ready        bool           `json:"ready"`
 	RestartCount int32          `json:"restartCount"`
 	State        ContainerState `json:"state"`
+	// LastState is the state before the last restart.
+	LastState ContainerState `json:"lastState"`
 }
 
-// ContainerState is a container's current state; only termination is read.
+// ContainerState is a container's state. One that runs has neither field.
 type ContainerState struct {
+	Waiting    *ContainerStateWaiting    `json:"waiting,omitempty"`
 	Terminated *ContainerStateTerminated `json:"terminated,omitempty"`
 }
 
-// ContainerStateTerminated is a terminated container's message.
+// ContainerStateWaiting is why a container does not run yet. Its message is not
+// read: it can hold the name of an image or of a file.
+type ContainerStateWaiting struct {
+	Reason string `json:"reason"`
+}
+
+// ContainerStateTerminated is a terminated container's reason and message.
 type ContainerStateTerminated struct {
+	Reason  string `json:"reason"`
 	Message string `json:"message"`
 }
 
@@ -770,7 +790,7 @@ func (c *Client) CreateConfigMap(ctx context.Context, body []byte) error {
 // went through changes nothing.
 func (c *Client) CreateMissingConfigMap(ctx context.Context, body []byte) error {
 	err := c.createConfigMap(ctx, body, true)
-	if e := (*APIError)(nil); errors.As(err, &e) && e.KubernetesStatus && e.Status.Reason == "AlreadyExists" {
+	if alreadyExists(err) {
 		return nil
 	}
 	return err

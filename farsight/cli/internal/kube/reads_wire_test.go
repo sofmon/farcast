@@ -540,6 +540,15 @@ func TestRetryPolicy(t *testing.T) {
 				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web"}}`))
 			},
 			2, []time.Duration{time.Second}, true},
+		{"POST of a missing Secret 503 and 429", http.MethodPost, "/api/v1/namespaces/web/secrets", []int{503, 429},
+			func(t *testing.T, c *kube.Client) error {
+				made, err := c.CreateMissing(ctx, splitOne(t, keyV1))
+				if err == nil && !made {
+					t.Error("it was not there, and it was not made")
+				}
+				return err
+			},
+			3, []time.Duration{time.Second, time.Second}, true},
 		{"PUT 429", http.MethodPut, cmPath, []int{429},
 			func(t *testing.T, c *kube.Client) error {
 				return c.ReplaceConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web","resourceVersion":"1"}}`))

@@ -26,7 +26,7 @@ func TestReleaseFactsEncodeAsTheirWords(t *testing.T) {
 		KeepersFact{Type: TypeKeepers, Here: KeeperNone},
 		TeardownFact{Type: TypeTeardown, None: TeardownNotRecorded, ProjectOrigin: "given"},
 		EraseFact{Type: TypeErase, Items: []string{EraseReaderKeys, EraseWriterKeys, EraseGoogleMadeKey,
-			EraseUploadedReaderKey, EraseStorageKeys, EraseTunnelKeys, EraseKeeperBundle, EraseInstanceRecord}},
+			EraseUploadedReaderKey, EraseStorageKeys, EraseTunnelKeys, EraseAccountKeys, EraseKeeperBundle, EraseInstanceRecord}},
 	))
 	if err != nil {
 		t.Fatalf("Canonical: %v", err)
@@ -46,7 +46,7 @@ func TestReleaseFactsEncodeAsTheirWords(t *testing.T) {
 		`{"type":"keepers","here":"none","elsewhere":[]},` +
 		`{"type":"teardown","sha256":"","block":"","partial":false,"none":"not_recorded","project_origin":"given"},` +
 		`{"type":"erase","state":"","items":["reader_keys","writer_keys","google_made_key","uploaded_reader_key",` +
-		`"storage_keys","tunnel_keys","keeper_bundle","instance_record"]}]`
+		`"storage_keys","tunnel_keys","account_keys","keeper_bundle","instance_record"]}]`
 	if !strings.Contains(string(got), want) {
 		t.Errorf("Canonical:\n got %s\nwant it to hold %s", got, want)
 	}

@@ -221,8 +221,7 @@ applications are deployed: a change found then is said, and the same command
 run again takes it in. An application that has the app's door while the record
 names no address for it loses that door, and the review says so, because
 somebody may be publishing it from another machine at that moment. This
-command never opens or closes an address, and no command of this farcast does
-yet.
+command never opens or closes an address: 'farcast publish' does.
 
 A deploy sets every application back to one replica and to the requests it
 renders, so the review says which running application it restarts or resets.

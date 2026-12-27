@@ -1524,7 +1524,7 @@ func (d *fatlineDeployer) decideImage(ctx context.Context, env *Env, reg *regist
 	if d.carried.Embedded() {
 		dec.verifyTag = reg.unread
 		old := deployRecordOf(meta, c.Name)
-		if c.Name == components.Shrike.Name {
+		if onlySystemImage(c.Name) {
 			old = "" // its record is its provenance, which may have been ignored
 			if hasProv {
 				old = prov.Image
@@ -1783,7 +1783,7 @@ func (d *fatlineDeployer) realizeAndNote(ctx context.Context, env *Env, reg *reg
 // image, when it still describes what is deployed.
 //
 // It is valid only while its Image equals the component's deploy record (for
-// Shrike, which has none, it is used as is). An image FarCast pushed or built
+// one that has none, it is used as is: onlySystemImage). An image FarCast pushed or built
 // — embedded, operator or development — is valid only as repo@sha256:<64 hex>
 // in this instance's registry: those are only ever pushed there, and rule 4
 // hands the registry credential to whatever host a reference names, so a
@@ -1801,7 +1801,7 @@ func (d *fatlineDeployer) provenance(meta *config.InstanceMetadata, repo string,
 	if !ok || rec.Image == "" {
 		return config.SystemImage{}, false, ""
 	}
-	if c.Name != components.Shrike.Name && rec.Image != deployRecordOf(meta, c.Name) {
+	if !onlySystemImage(c.Name) && rec.Image != deployRecordOf(meta, c.Name) {
 		return config.SystemImage{}, false, ""
 	}
 	switch rec.Origin {
@@ -1821,9 +1821,20 @@ func (d *fatlineDeployer) provenance(meta *config.InstanceMetadata, repo string,
 	return rec, true, ""
 }
 
+// onlySystemImage reports a component that has no deploy record beside its
+// SystemImages entry: Shrike, and the three parts of the public side, whose
+// images stand in the cluster and in nothing else that this machine keeps.
+func onlySystemImage(name string) bool {
+	switch name {
+	case components.Shrike.Name, components.ConcourseDoor.Name, components.ConcourseEntrance.Name, components.ConcourseRenewer.Name:
+		return true
+	}
+	return false
+}
+
 // deployRecordOf is the component's deploy record: the image the cluster was
-// last told to run, as each command already records it. Shrike has none of its
-// own; its SystemImages entry is its only record.
+// last told to run, as each command already records it. One that has none of
+// its own (onlySystemImage) has its SystemImages entry.
 func deployRecordOf(meta *config.InstanceMetadata, name string) string {
 	switch name {
 	case components.FatLine.Name:
@@ -1836,8 +1847,10 @@ func deployRecordOf(meta *config.InstanceMetadata, name string) string {
 		if meta.Keyholder != nil {
 			return meta.Keyholder.Image
 		}
-	case components.Shrike.Name:
-		return meta.SystemImages[name].Image
+	default:
+		if onlySystemImage(name) {
+			return meta.SystemImages[name].Image
+		}
 	}
 	return ""
 }
@@ -1921,9 +1934,12 @@ func recordSystemImage(meta *config.InstanceMetadata, name string, rec config.Sy
 // is the flag that governs Shrike (ADR 0023 M1, review finding SEC-2), so the
 // monitor follows rules 4 and 5 with it given, past the version-skew guard and
 // over an operator build.
-func (d *fatlineDeployer) sidecar() *fatlineDeployer {
+func (d *fatlineDeployer) sidecar() *fatlineDeployer { return d.of(components.Shrike) }
+
+// of is d for another component, with no image named for it.
+func (d *fatlineDeployer) of(c components.Component) *fatlineDeployer {
 	s := *d
-	s.component = components.Shrike
+	s.component = c
 	s.fatlineImage = ""
 	return &s
 }

@@ -17,8 +17,10 @@ import (
 // publish check` and `farcast release` show, once no name leads there.
 
 // AddressLineTag opens the line that ReserveAddress's block prints for farcast:
-// the tag, the name of the address and the address itself. It is short enough
-// for a narrow window to keep it on one line.
+// the tag, the address itself and its name. It is short enough for a narrow
+// window to keep it on one line. The name is last because farcast knows it: a
+// line that was copied without its end is refused, and never read as a shorter
+// address, which would be somebody else's.
 const AddressLineTag = "a1"
 
 // The kind of line, and its fields, as a LineError names them.
@@ -60,7 +62,10 @@ var addressAPIs = []string{"compute.googleapis.com", "publicca.googleapis.com"}
 // account at the certificate authority is opened (ADR 0026 decision 8). It
 // opens nothing else. It is not in roleTable, because an instance that never
 // publishes does not have it.
-var certificateGrant = grant{member: writerAccount, role: "roles/publicca.externalAccountKeyCreator", on: onProject, shownAs: "Public CA External Account Key Creator"}
+var certificateGrant = grant{member: writerAccount, role: "roles/publicca.externalAccountKeyCreator", on: onProject, shownAs: CertificateRole}
+
+// CertificateRole is what Google's console calls the role of certificateGrant.
+const CertificateRole = "Public CA External Account Key Creator"
 
 // PublicAddress is an instance's public address: what it is called at Google,
 // the region it is in, and, once it is known, the address itself.
@@ -159,7 +164,7 @@ func ReserveAddress(inst Instance, a PublicAddress) (Block, error) {
 	s.line(`fi`)
 	s.complete("Reservation",
 		`echo 'Paste the next line back where you were asked for it:'`,
-		`printf '%s %s %s\n' `+s.q(AddressLineTag)+` `+s.q(a.Name)+` "$ADDRESS"`)
+		`printf '%s %s %s\n' `+s.q(AddressLineTag)+` "$ADDRESS" `+s.q(a.Name))
 	return s.block()
 }
 
@@ -309,7 +314,7 @@ func CheckAddressLine(line, name string) (AddressLine, error) {
 	if err != nil {
 		return AddressLine{}, err
 	}
-	got := AddressLine{Name: v[0], Address: v[1]}
+	got := AddressLine{Name: v[1], Address: v[0]}
 	switch {
 	case got.Name == "":
 		return AddressLine{}, addressKind.refuse(FieldAddressName, ReasonAbsent)

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/planck/translate"
@@ -32,12 +34,13 @@ var errNeverWrites = errors.New("cluster: a reader client never writes")
 // before the client is built, with nothing sent.
 //
 // Either identity answers every read, CanI and NamespaceUID in-process. A
-// reader refuses Apply, ApplyAt, CreateConfigMap, CreateMissingConfigMap,
+// reader refuses Apply, ApplyAt, CreateMissing, CreateConfigMap, CreateMissingConfigMap,
 // ReplaceConfigMap and DeleteSecret before anything is sent; since ADR 0023 M2.4 it is how
 // 'world', 'ps', 'costs', 'usage' and 'logs' read the cluster. A writer
 // applies, creates and replaces a ConfigMap (the storage key pin), creates one
-// that is missing (kernel deploy's two records), and deletes a Secret on its uid (git-credential rm, M2.8), all of it as cfg's
-// credential, the instance's stored installer key.
+// that is missing (kernel deploy's two records), creates a Secret or ConfigMap
+// that is missing (publish), and deletes a Secret on its uid (git-credential rm
+// and publish), all of it as cfg's credential.
 //
 // warnings receives each distinct API Warning header text, once, as
 // "Warning (cluster): <text>\n", after the call whose answer carried it, and
@@ -118,9 +121,10 @@ func (c *Client) GetMeta(ctx context.Context, k kube.Kind, namespace, name strin
 
 // DeleteSecret deletes the Secret namespace/name, preconditioned on its uid:
 // kube.Client.DeleteSecret, with the warnings its answer carried written
-// after it (ADR 0023 M2.8, design §33, A33-31). It is git-credential rm's
-// only, the one delete farcast makes, of a Git credential it wrote, by the
-// uid it read. A reader client refuses it before anything is sent, a token
+// after it (ADR 0023 M2.8, design §33, A33-31). git-credential rm deletes a Git
+// credential with it, and publish the two Secrets of an application that is not
+// public any more (ADR 0026), each by the uid it read. farcast deletes nothing
+// else. A reader client refuses it before anything is sent, a token
 // included. A uid that is no longer the stored one is a 409 that unwraps to
 // tkube.ErrConflict, and nothing is deleted; an absent Secret is a 404 that
 // unwraps to tkube.ErrNotFound. It is not an apply: a DELETE takes no field
@@ -475,6 +479,8 @@ func (c *Client) deploymentStateInProcess(ctx context.Context, namespace, name s
 		Requests:        make(map[string]Requests, len(containers)),
 		Images:          make(map[string]string, len(containers)),
 		PartOf:          d.Metadata.Labels[partOfLabel],
+		Origin:          d.Spec.Template.Metadata.Labels[routes.OriginLabel],
+		Replaced:        d.Spec.Template.Metadata.Annotations[translate.ReplacedAnnotation],
 		ResourceVersion: d.Metadata.ResourceVersion,
 		LastAppliedAt:   lastAppliedAt(d.Metadata.ManagedFields),
 	}
@@ -486,12 +492,99 @@ func (c *Client) deploymentStateInProcess(ctx context.Context, namespace, name s
 		st.Requests[ct.Name] = r
 		st.Images[ct.Name] = ct.Image
 	}
+	for _, ct := range d.Spec.Template.Spec.InitContainers {
+		st.InitContainers = append(st.InitContainers, ct.Name)
+	}
 	// The kernel's own reading of its stamp: absent or unparseable is never
 	// adapted, so AdaptedAt stays zero.
 	if at, ok := (kernel.Target{Annotations: d.Metadata.Annotations}).AdaptedAt(); ok {
 		st.AdaptedAt = at.UTC()
 	}
 	return st, nil
+}
+
+// notReadyReasons are the words of Kubernetes that farcast repeats. Another one
+// is told as "other": what is printed never comes from the cluster as it is.
+var notReadyReasons = []string{
+	"Unschedulable", "SchedulingGated",
+	"ContainerCreating", "PodInitializing", "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull",
+	"CreateContainerConfigError", "CreateContainerError", "RunContainerError", "CrashLoopBackOff",
+	"Error", "Completed", "OOMKilled", "ContainerCannotRun", "StartError",
+}
+
+func notReadyReason(word string) string {
+	if word == "" || slices.Contains(notReadyReasons, word) {
+		return word
+	}
+	return "other"
+}
+
+// whyNotReadyInProcess is WhyNotReady on an Open'd client: one list of the Pods
+// that carry the app's door. Those from before the application's first door
+// have none.
+func (c *Client) whyNotReadyInProcess(ctx context.Context, namespace, application string) (NotReady, bool, error) {
+	selector, err := kube.SelectorString(&kube.LabelSelector{MatchLabels: map[string]string{
+		"app.kubernetes.io/name": application, translate.DoorLabel: "true",
+	}})
+	if err != nil {
+		return NotReady{}, false, err
+	}
+	pods, err := c.kube.ListPods(ctx, namespace, selector)
+	c.flushWarnings()
+	if err != nil {
+		return NotReady{}, false, err
+	}
+	pods = slices.DeleteFunc(pods, func(p kube.Pod) bool { return p.Metadata.DeletionTimestamp != nil })
+	if len(pods) == 0 {
+		return NotReady{}, false, nil
+	}
+	newest := slices.MaxFunc(pods, func(a, b kube.Pod) int {
+		return a.Metadata.CreationTimestamp.Compare(b.Metadata.CreationTimestamp)
+	})
+	return whyNotReady(newest), true, nil
+}
+
+// whyNotReady reads one Pod. The door comes last, because it waits for the
+// application: when both are not ready, the application is the reason.
+func whyNotReady(p kube.Pod) NotReady {
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == "PodScheduled" && cond.Status == "False" {
+			return NotReady{Reason: notReadyReason(cond.Reason)}
+		}
+	}
+	var door *kube.ContainerStatus
+	var last string
+	for i, s := range p.Status.ContainerStatuses {
+		switch {
+		case s.Name == doorContainer:
+			door = &p.Status.ContainerStatuses[i]
+		case !s.Ready:
+			return notReadyContainer(s)
+		default:
+			last = notReadyContainer(s).Last
+		}
+	}
+	if door == nil || door.Ready {
+		return NotReady{}
+	}
+	why := notReadyContainer(*door)
+	if why.Reason == "" {
+		why.DoorAlone, why.AppLast = true, last
+	}
+	return why
+}
+
+func notReadyContainer(s kube.ContainerStatus) NotReady {
+	word := func(state kube.ContainerState) string {
+		switch {
+		case state.Waiting != nil:
+			return notReadyReason(cmp.Or(state.Waiting.Reason, "other"))
+		case state.Terminated != nil:
+			return notReadyReason(cmp.Or(state.Terminated.Reason, "other"))
+		}
+		return ""
+	}
+	return NotReady{Container: s.Name, Reason: word(s.State), Last: word(s.LastState)}
 }
 
 // containerArgsInProcess is ContainerArgs on an Open'd client: one GET of the
@@ -641,8 +734,7 @@ const partOfLabel = "app.kubernetes.io/part-of"
 
 // ErrNoDoor is Logs asked for the app's door of a workload that has none. It
 // is read after the workload's name.
-var ErrNoDoor = errors.New("has no app's door: FarCast puts one beside an application only when the operator opens it to the internet, " +
-	"and this farcast has no command for that yet")
+var ErrNoDoor = errors.New("has no app's door: FarCast puts one beside an application only when 'farcast publish' opens it to the internet")
 
 // maxFollowed is how many containers Logs follows at once: kubectl's own
 // default (MaxFollowConcurrency, pkg/cmd/logs/logs.go, kubectl v0.37.2).

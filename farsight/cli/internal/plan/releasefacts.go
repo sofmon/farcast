@@ -98,6 +98,7 @@ const (
 	EraseUploadedReaderKey = "uploaded_reader_key" // reader.key, and a rotation's next one
 	EraseStorageKeys       = "storage_keys"        // the storage keyring, which alone opens the instance's stored data
 	EraseTunnelKeys        = "tunnel_keys"         // the instance's certificate authority and this machine's tunnel keys
+	EraseAccountKeys       = "account_keys"        // the keys of the account at the certificate authority
 	EraseKeeperBundle      = "keeper_bundle"       // this machine's keeper's bundle and leaf key
 	EraseInstanceRecord    = "instance_record"     // the instance's record, always the last
 )

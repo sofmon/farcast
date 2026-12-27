@@ -55,6 +55,92 @@ data:
   mode: "off"
 `
 
+const keyV1 = `apiVersion: v1
+kind: Secret
+metadata:
+  name: key
+  namespace: web
+type: Opaque
+data:
+  "key.pem": b25l
+`
+
+const keyV2 = `apiVersion: v1
+kind: Secret
+metadata:
+  name: key
+  namespace: web
+type: Opaque
+data:
+  "key.pem": dHdv
+`
+
+// TestCreateMissingNeverReplaces: one POST with the document's own bytes. What
+// is there stays as it is, also when an earlier farcast made it a minute ago.
+func TestCreateMissingNeverReplaces(t *testing.T) {
+	const path = "/api/v1/namespaces/web/secrets"
+	s := kubetest.New(t)
+	c, _ := connect(t, s, "writer")
+	ctx := t.Context()
+
+	s.Fail(http.MethodPost, path, http.StatusConflict, kube.Status{Status: tkube.Status{Reason: "Conflict"}})
+	if made, err := c.CreateMissing(ctx, splitOne(t, keyV1)); made || !errors.Is(err, tkube.ErrConflict) {
+		t.Errorf("a 409 for another reason: made %v, %v", made, err)
+	}
+
+	first := splitOne(t, keyV1)
+	made, err := c.CreateMissing(ctx, first)
+	if err != nil || !made {
+		t.Fatalf("made %v, %v", made, err)
+	}
+	if r := last(t, s); r.Method != http.MethodPost || r.Path != path || r.RawQuery != "fieldManager=farcast&fieldValidation=Strict" ||
+		r.ContentType != "application/yaml" || !bytes.Equal(r.Body, first.Raw) {
+		t.Errorf("sent %s %s?%s (%s)\n%s", r.Method, r.Path, r.RawQuery, r.ContentType, r.Body)
+	}
+	version := func() string {
+		o, err := c.GetObject(ctx, mustKind(t, "v1", "Secret"), "web", "key")
+		if err != nil || o.Metadata.ResourceVersion == "" {
+			t.Fatalf("the Secret: %+v, %v", o.Metadata, err)
+		}
+		return o.Metadata.ResourceVersion
+	}
+	before := version()
+	if made, err := c.CreateMissing(ctx, splitOne(t, keyV2)); err != nil || made || version() != before {
+		t.Errorf("over one that is there: made %v, %v, at version %s and then %s", made, err, before, version())
+	}
+	// The content of a Secret is nothing that farcast reads, so a ConfigMap shows
+	// that it stays as well.
+	for i, d := range []string{settingsV1, settingsV2} {
+		if made, err := c.CreateMissing(ctx, splitOne(t, d)); err != nil || made != (i == 0) {
+			t.Errorf("ConfigMap %d: made %v, %v", i+1, made, err)
+		}
+	}
+	if cm, err := c.GetConfigMap(ctx, "web", "settings"); err != nil || cm.Data["mode"] != "on" {
+		t.Errorf("the ConfigMap holds %v, %v", cm.Data, err)
+	}
+
+	sent := len(s.Requests())
+	for name, d := range map[string]kube.Document{
+		"a Deployment":         splitOne(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: a\n  namespace: web\n"),
+		"one with no bytes":    {Kind: first.Kind, Namespace: "web", Name: "key"},
+		"one with other bytes": {Kind: first.Kind, Namespace: "web", Name: "other", Raw: first.Raw},
+	} {
+		if made, err := c.CreateMissing(ctx, d); made || !errors.Is(err, kube.ErrRefusedDocument) {
+			t.Errorf("%s: made %v, %v", name, made, err)
+		}
+	}
+	docs, err := kube.SplitStream([]byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: key\n  namespace: web\n  resourceVersion: \"7\"\n"), kube.AllowResourceVersion("7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made, err := c.CreateMissing(ctx, docs[0]); made || !errors.Is(err, kube.ErrRefusedDocument) {
+		t.Errorf("one at a resourceVersion: made %v, %v", made, err)
+	}
+	if n := len(s.Requests()) - sent; n != 0 {
+		t.Errorf("the refused documents sent %d requests", n)
+	}
+}
+
 // TestApplyIsOneServerSideApply: §5.3's request exactly, for a create and an
 // update, with force on and off: PATCH to the document's path, the apply
 // patch media type, the document's own bytes, and fieldManager=farcast,
@@ -102,16 +188,18 @@ func TestApplyIsOneServerSideApply(t *testing.T) {
 // TestEveryWriteNamesFarcast (design §1, A30-9, mutation rows 102 and 102b):
 // every write the package makes names farcast's field manager explicitly, so
 // the API server never derives one from the User-Agent: Apply, the pin's
-// create and replace (CreateConfigMap, ReplaceConfigMap) and the create of a
-// missing record (CreateMissingConfigMap), each sent as the writer. DeleteSecret is exempt, for good (ADR 0023 M2.8, design §33,
+// create and replace (CreateConfigMap, ReplaceConfigMap) and the creates of
+// what is missing (CreateMissingConfigMap, CreateMissing), each sent as the
+// writer. DeleteSecret is exempt, for good (ADR 0023 M2.8, design §33,
 // A33-31): a DELETE carries DeleteOptions, which has no field manager. Its
 // exemption is pinned instead: one DELETE as the writer, with no query and
 // exactly the uid-preconditioned DeleteOptions; and, by a scan of
 // farsight/cli's source that counts every call, method value and method
 // expression named DeleteSecret, in a function or in a package-level value,
-// its one caller is cluster.Client.DeleteSecret, whose one caller is
-// git-credential rm. The scan's root is checked to be all of farsight/cli,
-// cmd/ included, by what it holds.
+// its one caller is cluster.Client.DeleteSecret, whose two callers are
+// git-credential rm and publish, for the Secrets of a hostname that closes. The
+// scan's root is checked to be all of farsight/cli, cmd/ included, by what it
+// holds.
 func TestEveryWriteNamesFarcast(t *testing.T) {
 	s := kubetest.New(t)
 	s.Put(obj("v1", "ConfigMap", "web", "settings", nil))
@@ -143,6 +231,10 @@ func TestEveryWriteNamesFarcast(t *testing.T) {
 		}},
 		{"CreateMissingConfigMap", http.MethodPost, "/api/v1/namespaces/farcast-system/configmaps", func() error {
 			return c.CreateMissingConfigMap(ctx, bytes.Replace(pin(""), []byte("datasphered-pin"), []byte("farcast-routes"), 1))
+		}},
+		{"CreateMissing", http.MethodPost, "/api/v1/namespaces/web/secrets", func() error {
+			_, err := c.CreateMissing(ctx, splitOne(t, keyV1))
+			return err
 		}},
 		{"Apply", http.MethodPatch, "/api/v1/namespaces/web/configmaps/settings", func() error {
 			_, err := c.Apply(ctx, splitOne(t, settingsV2), true)
@@ -199,8 +291,8 @@ func TestEveryWriteNamesFarcast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"cli:gitCredentialCommand.remove", "cluster:Client.DeleteSecret"}; !slices.Equal(callers, want) {
-		t.Errorf("DeleteSecret is called from %q; want %q, git-credential rm's alone", callers, want)
+	if want := []string{"cli:closing.deleteSecret", "cli:gitCredentialCommand.remove", "cluster:Client.DeleteSecret"}; !slices.Equal(callers, want) {
+		t.Errorf("DeleteSecret is called from %q; want %q, git-credential rm's and publish's alone", callers, want)
 	}
 	t.Run("deleteSecretCallers", func(t *testing.T) {
 		root := t.TempDir()

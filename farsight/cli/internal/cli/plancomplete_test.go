@@ -186,7 +186,7 @@ func behaviourFlags(c Command) []string {
 // run's deploy plans, which --confirm with a fetch plan's digest prints
 // (A28-11). It fails the test unless every writeCommands command, and every
 // command with a plan that farcast's router reaches but clusterlessPlans'
-// (clusterlessCommands), has a planCommands row; unless every planCommands
+// (clusterlessCommands) and publishPlans', has a planCommands row; unless every planCommands
 // row is a writeCommands command's or a plannedNonWriters one's; and
 // unless a command whose plans have a fetch stage has rows of its deploy
 // stage too. A command left out of planCommands, or run's deploy plans left
@@ -213,9 +213,9 @@ func everyPlanShape(t *testing.T) []planCommand {
 			t.Errorf("%s writes to the cluster and has no planCommands row, so no plan test runs its plan", wc.name)
 		}
 	}
-	clusterless := clusterlessCommands(t)
+	clusterless, public := clusterlessCommands(t), publishWriters(t)
 	for name := range consentCommands(t) {
-		if !planned[name] && !clusterless[name] {
+		if !planned[name] && !clusterless[name] && !slices.Contains(public, name) {
 			t.Errorf("%s has a plan and no planCommands row, so no plan test runs it", name)
 		}
 	}
@@ -261,11 +261,11 @@ func TestEveryWritingCommandHasAPlanRow(t *testing.T) {
 }
 
 // writeMethods are the methods of a seam that writes to a cluster: an apply,
-// the pin's create and replace, the create of a missing record, and
+// the pin's create and replace, the creates of what is missing, and
 // git-credential rm's delete (ADR 0023
 // M2.8, design §33, A33-32, row 93d), so a seam that only deletes is a writer
 // too.
-var writeMethods = []string{"Apply", "CreateConfigMap", "CreateMissingConfigMap", "ReplaceConfigMap", "DeleteSecret"}
+var writeMethods = []string{"Apply", "CreateConfigMap", "CreateMissingConfigMap", "CreateMissing", "ReplaceConfigMap", "DeleteSecret"}
 
 // productionWriters is every command farcast's router reaches, by the name
 // a command line gives it, each built by defaultRegistry and walked down
@@ -275,7 +275,8 @@ var writeMethods = []string{"Apply", "CreateConfigMap", "CreateMissingConfigMap"
 // (pinStoreOpener) or not, or such a field of a field of type
 // fatlineDeployer, embedded (connect, redeploy) or named (kernel deploy's
 // deployer), or of a field that is one of the four commands install holds
-// (wholeCommands), found by its type; it writes when its first result is an
+// (wholeCommands), found by its type, or of the seams that the publish
+// commands embed; it writes when its first result is an
 // interface whose method set holds one of writeMethods.
 func productionWriters(t *testing.T) map[string]string {
 	t.Helper()
@@ -293,6 +294,8 @@ func productionWriters(t *testing.T) map[string]string {
 	for four, i := reflect.TypeFor[wholeCommands](), 0; i < four.NumField(); i++ {
 		held = append(held, four.Field(i).Type)
 	}
+	// What the commands of 'farcast publish' embed.
+	embedded := []reflect.Type{reflect.TypeFor[publishSeams](), reflect.TypeFor[publishChange]()}
 	var seamOf func(typ reflect.Type) string
 	seamOf = func(typ reflect.Type) string {
 		for i := range typ.NumField() {
@@ -302,6 +305,11 @@ func productionWriters(t *testing.T) map[string]string {
 			}
 			if slices.Contains(held, f.Type) {
 				if seam := seamOf(f.Type.Elem()); seam != "" {
+					return f.Name + "." + seam
+				}
+			}
+			if slices.Contains(embedded, f.Type) {
+				if seam := seamOf(f.Type); seam != "" {
 					return f.Name + "." + seam
 				}
 			}
@@ -356,7 +364,7 @@ var wholeWriters = []string{"install"}
 // writeCommands run it, or install (wholeWriters). The writers are derived
 // from farcast itself (productionWriters), never listed: their names must be
 // exactly writeCommands' names, thirteen since ADR 0023 M2.9a removed migrate
-// (design A37-10), and install's. The walk reaches a seam held in an embedded fatlineDeployer
+// (design A37-10), install's, and those of publishPlans. The walk reaches a seam held in an embedded fatlineDeployer
 // (connect), in a named one (kernel meter's deployer), of a named func type
 // (storage key pin's pinStoreOpener), and git-credential rm's, whose writer
 // deletes (ADR 0023 M2.8, row 93d).
@@ -372,14 +380,14 @@ func TestEveryProductionWriterIsAWriteCommand(t *testing.T) {
 	if len(want) != 13 || len(wholeWriters) != 1 {
 		t.Errorf("writeCommands has %d rows and wholeWriters %d; want thirteen and install alone", len(want), len(wholeWriters))
 	}
-	want = append(want, wholeWriters...)
+	want = append(append(want, wholeWriters...), publishWriters(t)...)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the commands farcast's router reaches that write to a cluster are %q; writeCommands holds %q", got, want)
 	}
-	if len(got) != 14 {
-		t.Errorf("%d commands write to a cluster; ADR 0023 M2.9a has thirteen, and install is the fourteenth: %q", len(got), got)
+	if len(got) != 18 {
+		t.Errorf("%d commands write to a cluster; ADR 0023 M2.9a has thirteen, and install and the four of 'farcast publish' (ADR 0026) are the others: %q", len(got), got)
 	}
 	for name, seam := range map[string]string{
 		"kernel meter":      "deployer.newCluster",
@@ -387,6 +395,9 @@ func TestEveryProductionWriterIsAWriteCommand(t *testing.T) {
 		"storage key pin":   "newPinStore",
 		"git-credential rm": "newCluster",
 		"install":           "connect.fatlineDeployer.newCluster",
+		"publish add":       "deployer.newCluster",
+		"publish rm":        "publishSeams.newWriter",
+		"publish rekey":     "publishChange.publishSeams.newWriter",
 	} {
 		if writers[name] != seam {
 			t.Errorf("%s writes through %q; want it found through %q", name, writers[name], seam)
