@@ -202,7 +202,7 @@ func (r *m3b14cTerminal) end(t *testing.T) error {
 // whose account it was minted for. With since, which the providers of one
 // test share, that is the account a token was minted for since the call
 // before it, so a caller that asks its source for the token first is seen
-// too.
+// too. A stored key's source is never asked, for it would ask Google.
 type mintingProvider struct {
 	*fakeProvider
 	cfg   planck.Config
@@ -230,7 +230,11 @@ func (p *mintingProvider) mint(ctx context.Context, call string) {
 		before = *p.since
 	}
 	who := "no token"
-	if p.cfg.Tokens != nil {
+	if role, ok := p.cfg.Tokens.(*kube.RoleTokens); ok && !role.Federated() {
+		// A stored key's source mints at Google and nowhere else, so it is
+		// noted and not asked: no test sends a request there.
+		who = "a stored key"
+	} else if p.cfg.Tokens != nil {
 		if _, _, err := p.cfg.Tokens.Token(ctx); err != nil {
 			who = "a refused mint"
 		}

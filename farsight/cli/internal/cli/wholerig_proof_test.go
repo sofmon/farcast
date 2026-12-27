@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,7 +21,9 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/image"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/fatline/identity"
+	"github.com/sofmon/farcast/fatline/tunnel"
 	"github.com/sofmon/farcast/planck"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	tkube "github.com/sofmon/farcast/technocore/kube"
@@ -108,12 +111,27 @@ func TestWholeRigMakesAWholeFarCast(t *testing.T) {
 	for _, step := range wholeSteps[2:] {
 		r.plan(t, step.line...)
 	}
-	for _, line := range [][]string{{"ps", "atlas"}, {"world", "atlas"}} {
+	asReader := func(name string, read func() (said string, code int)) {
+		t.Helper()
 		writer := r.writerUses()
-		if stdout, stderr, code := r.farcast(t, line...); code != 0 || r.writerUses() != writer {
-			t.Errorf("%v exited %d, the writer used: %t\n%s", line, code, r.writerUses() != writer, printable(stdout+stderr))
+		if said, code := read(); code != 0 || r.writerUses() != writer {
+			t.Errorf("%s exited %d, the writer used: %t\n%s", name, code, r.writerUses() != writer, printable(said))
 		}
 	}
+	asReader("ps", func() (string, int) {
+		stdout, stderr, code := r.farcast(t, "ps", "atlas")
+		return stdout + stderr, code
+	})
+	// world through the router would dial the address the cluster gave, off
+	// this machine, so it gets a tunnel that does not answer.
+	asReader("world", func() (string, int) {
+		forgetRoleCredentials()
+		env, out, errb := installEnvAt(r.dir, output.ModeJSON, nil)
+		err := (&worldCommand{connect: func(context.Context, string, tunnel.ClientIdentity) (worldTunnel, error) {
+			return nil, errors.New("rig: the tunnel does not answer")
+		}}).Run(t.Context(), env, []string{"atlas"})
+		return out.String() + errb.String(), exitCodeOf(err)
+	})
 	wholeFarCast(t, r)
 }
 

@@ -874,10 +874,12 @@ func reportAppliedRefusals(w io.Writer) bool {
 }
 
 // finishTests is TestMain's verdict: the tests' own, failed as well when any
-// applied stream was refused. The report is written whatever the tests
-// decided, so a refused stream is named even when another test also failed.
+// applied stream was refused or any test tried to reach another machine
+// (offline_test.go). Both reports are written whatever the tests decided, so
+// each is named even when another test also failed.
 func finishTests(code int, w io.Writer) int {
-	if reportAppliedRefusals(w) && code == 0 {
+	refused, asked := reportAppliedRefusals(w), reportAskedNames(w)
+	if (refused || asked) && code == 0 {
 		code = 1
 	}
 	return code

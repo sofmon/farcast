@@ -18,7 +18,9 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(certChildEnv); mode != "" {
 		os.Exit(certChildMain(mode))
 	}
-	// Every stream a fake cluster was asked to apply must pass the
-	// in-process client's checks (manifests_test.go).
+	// No test reaches another machine (offline_test.go), and every stream a
+	// fake cluster was asked to apply must pass the in-process client's
+	// checks (manifests_test.go).
+	keepTestsHere()
 	os.Exit(finishTests(m.Run(), os.Stderr))
 }
