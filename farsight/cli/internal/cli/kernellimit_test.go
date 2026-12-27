@@ -243,7 +243,10 @@ func TestAnUnchangedLimitIsNoNews(t *testing.T) {
 				if how == "--plan" {
 					reads = 1
 				}
-				if err != nil || len(r.reads) != reads || slices.Contains(r.fc.mapReads, kernel.DefaultCheckpointName) || strings.Contains(out, "previous_") {
+				// The checkpoint is read once after the yes, when the deploy has just
+				// made the route record, and never for the limit.
+				checkpoints := reads - 1
+				if err != nil || len(r.reads) != reads || len(r.fc.mapReads) != checkpoints || checkpoints == 1 && r.fc.mapReads[0] != kernel.DefaultCheckpointName || strings.Contains(out, "previous_") {
 					t.Errorf("%v %q, %s: %v, the limit read as %q, the ConfigMaps %q:\n%s", limit, flags, how, err, r.reads, r.fc.mapReads, out)
 				}
 			}

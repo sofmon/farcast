@@ -5,9 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -130,6 +133,19 @@ func ParseKeyPair(certPEM, keyPEM []byte) (KeyPair, error) {
 		return KeyPair{}, errKeyMismatch
 	}
 	return KeyPair{certificate: certificate, private: private}, nil
+}
+
+// Fingerprint names a set of the lease's three certificates, so that `farcast
+// redeploy` can see that TechnoCore works with the set that it wrote. No private
+// key is in it, so it may be shown.
+func Fingerprint(technocore, entrance, meter Certificate) string {
+	h := sha256.New()
+	for _, c := range []Certificate{technocore, entrance, meter} {
+		// With the length before each, no two sets are the same bytes.
+		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(c.der))))
+		h.Write(c.der)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // onlyBlock returns the one PEM block of that type in text, and false when

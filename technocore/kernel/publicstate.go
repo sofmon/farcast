@@ -55,6 +55,10 @@ type PublicLedger struct {
 	// Published says that the route record held a route when it was last read.
 	Published bool  `json:"published,omitempty"`
 	Revision  int64 `json:"revision,omitempty"`
+	// PublishedSince is the day of the first `farcast publish add`, as the record
+	// says it. When the record is lost, the new one takes it from here, because a
+	// bill for that day or a later one needs a second amount.
+	PublishedSince string `json:"published_since,omitempty"`
 	// BudgetUSD is the amount for a month, and Raised the number beside it, both
 	// as last read. A higher Raised is the operator asking to open the site.
 	BudgetUSD float64 `json:"month_budget,omitempty"`
@@ -302,6 +306,10 @@ type PublicPod struct {
 	// arrived. After Until nothing is sent under any of them.
 	High  uint64    `json:"allowed,omitempty"`
 	Until time.Time `json:"live_until,omitzero"`
+
+	// OldKeysSince is since when a program of the Pod does not have the newest
+	// set of keys. While the Pod does not answer, what was known before stays.
+	OldKeysSince time.Time `json:"old_keys_since,omitzero"`
 
 	// Tail is the rest of an earlier start's last lease while nobody knows
 	// whether it was used: the next answer of the meter settles that. Excused is

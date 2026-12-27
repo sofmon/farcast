@@ -674,7 +674,10 @@ func (c *kernelDeployCommand) apply(ctx context.Context, env *Env, cl clusterApp
 	deployed := env.Events.step(phaseDeploy, partTechnoCore)
 	// First the records, then the stream, whose Role gives the kernel the right
 	// to make a ConfigMap of any name.
-	err = createKernelRecords(ctx, cl)
+	madeRoutes, err := createKernelRecords(ctx, cl)
+	if madeRoutes {
+		sayRoutesRemade(ctx, env, cl, name, p.limit.kernel.present, c.deployer.now())
+	}
 	if err == nil {
 		err = cl.Apply(ctx, manifests)
 	}

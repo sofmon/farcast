@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/netip"
@@ -879,4 +880,85 @@ func (a answersWrongly) Grant(ctx context.Context, g lease.Grant) (lease.Report,
 	r, err := a.fakeEntrance.Grant(ctx, g)
 	a.lie(&r)
 	return r, err
+}
+
+// Somebody deletes the route record. `farcast kernel deploy` may have made it
+// again, empty. Both look like an instance that never published, and the kernel
+// alone knows better.
+func TestALostRouteRecord(t *testing.T) {
+	empty, err := (&routes.Document{Version: routes.Version}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lose := range map[string]func(*world){
+		"it is gone":              func(w *world) { w.record = nil },
+		"an empty one is there":   func(w *world) { w.raw = string(empty) },
+		"the kernel starts again": func(w *world) { w.record = nil; w.start() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, 100)
+			e := w.add("a")
+			w.look(0)
+			if err := w.save(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			record := w.record
+			lose(w)
+			rep := w.look(tick)
+			w.wantProblem(rep, "is empty or gone, and yet something was public on this instance")
+			if last := e.grants[len(e.grants)-1]; last.State != lease.Closed || rep.Public.Revision != 1 {
+				t.Errorf("the entrance was last told %+v, revision %d", last, rep.Public.Revision)
+			}
+			// The new record that `publish rm --everything` writes has no route, and
+			// a number above the last one.
+			w.raw, w.record = "", record
+			w.record.Routes, w.record.Revision, w.record.Since = nil, 2, "2026-12-05"
+			if rep = w.look(tick); len(rep.Public.Problems) != 0 {
+				t.Errorf("problems %q", rep.Public.Problems)
+			}
+			published := func() string {
+				t.Helper()
+				if err := w.save(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				var cp struct {
+					Public struct {
+						Since string `json:"published_since"`
+					} `json:"public_ledger"`
+				}
+				if err := json.Unmarshal([]byte(w.stored.cm.Data[CheckpointKey()]), &cp); err != nil {
+					t.Fatal(err)
+				}
+				return cp.Public.Since
+			}
+			if since := published(); since != "2026-12-01" {
+				t.Errorf("published since %q", since)
+			}
+			w.record.Revision, w.record.Since = 3, "2026-11-30"
+			w.look(tick)
+			if since := published(); since != "2026-11-30" {
+				t.Errorf("with a record that says an earlier day: %q", since)
+			}
+		})
+	}
+	w := newWorld(t, 100)
+	w.record = nil
+	if rep, err := w.r.Reconcile(context.Background(), noon); err != nil || rep.Public != nil {
+		t.Errorf("an instance that never published: %+v, %v", rep.Public, err)
+	}
+
+	// The checkpoint is gone as well, and an entrance runs. That is enough, also
+	// for later, when it runs no more.
+	w = newWorld(t, 100)
+	w.record = nil
+	e := w.add("a")
+	w.wantProblem(w.look(0), "somebody deleted it")
+	w.remove(e)
+	w.wantProblem(w.look(tick), "somebody deleted it")
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.checkpoint().Public == nil {
+		t.Error("the checkpoint does not show that something was public")
+	}
 }

@@ -1164,11 +1164,6 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Why it waited.** It needs a run that ended between two of its own steps and a clock that is hours or days ahead, on overlapping days. Nothing is counted wrongly.
 - **Fix.** Name the time and the way out in the message.
 
-### B239. A route record that was lost comes back as "never published"
-- **What.** An instance has published, and somebody deletes the ConfigMap `farcast-routes` by hand. The next `kernel deploy` makes it again, empty, and does not say so. TechnoCore still has the last revision and the traffic in its own ledger, but it names no problem. `kernel confirm` believes the empty record: it takes a bill with `--yes` and no second amount, so the whole bill counts toward stopping the applications, and it refuses `--public-cost` because the instance "has never published".
-- **Why it waited.** It needs somebody who deletes the record by hand. A missing record gave the same answers before there was an empty one. No command writes a route into it yet, so nothing can be lost today.
-- **Fix.** With P3, which writes the record. `kernel confirm` also looks at the kernel's checkpoint, which it reads anyway: a revision above 0 there, beside no record or an empty one, is a refusal that says the record was lost. TechnoCore names the same problem. `kernel deploy` says which record it made when the kernel was already running.
-
 ### B240. One bill for a few dear hours speaks for every day that has no bill yet
 - **What.** The bills together correct TechnoCore's estimate, and a bill for two hours corrects it as well as a bill for two weeks. An instance is installed at 22:00, its first two hours are billed at twice what TechnoCore counted, and no other bill is entered. Then every later day is estimated at twice its cost. With a limit of $107 the applications stop on day 20, with $107 counted and about $54 really spent. No visitor is needed for it. A first bill that is too cheap, for example one that was read before it was complete, does the reverse: billed at 0.55 of the count and with no other bill, a month of $84 is counted as $46, and an overrun is not seen.
 - **Why it waited.** It is as old as the correction ([ADR 0009](adr/0009-technocore-kernel-and-cost-metering.md)) and concerns every instance. The next bills put it right, though a bill for days with much traffic does so only in part. A change of that rule is the operator's decision.
@@ -1185,6 +1180,7 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** Every `redeploy` makes the tunnel's two certificates new, for 90 days, and refuses when the instance's authority ends before that. The authority lasts two years and cannot be changed. So from about day 640 a security update of FatLine or Shrike reaches that instance by no command.
 - **Why it waited.** The refusal is what the operator agreed to on 2026-12-25, and no instance is that old. The message names the only cure there is, `farcast release` and a new install. So do the warnings about the tunnel in that time, but they begin only 21 days before the last certificates end. The macOS app's sentence about an ended certificate always names `redeploy`, also in that time. `farcast`'s own words, one click behind it, name the right cure.
 - **Fix.** A way to change the authority of a running instance, which the storage's, the applications' and the keeper devices' certificates also need. Or, as a smaller step, certificates that end with the authority, with a plain warning.
+- **Wider since 2026-12-27.** `redeploy` refuses in the same place on a machine that does not have the authority's key. From step P3.10 on ([design](design/concourse-p310-design.md)) it is also the command that updates the public parts, and that replaces them when somebody took one over. So on such a machine, and in those 90 days, the parts that strangers reach get no update either. The refusal names the machine that installed the instance. The operator decided that day that this stays so (decision 3 there).
 
 ### B243. After a `rekey` of many sites, one that is already closed waits behind all that are still open
 - **What.** The certificate renewer first serves the hostname whose old pair has waited longest. One whose pair was already taken away counts as new there, so it comes last. Tried with 26 to 61 hostnames, an authority that takes three minutes for each certificate, and DNS that was silent for one hostname for an hour: that one site was closed for 31 to 123 minutes and not for 4.
@@ -1240,6 +1236,21 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **What.** farcast saves an account's key before it asks the authority to open the account. When the answer is lost, the key has no address. The same command uses that key again and gets the address. But when the operator goes on with another authority, for example with the real one after a try on the test side, the key is not needed any more. farcast removes it then, says that it cannot close that account, and the account stays open there.
 - **Why it waited.** It needs a lost answer and then another authority. The account has no order and can make no certificate that the new `CAA` records allow. Nobody has its key any more.
 - **Fix.** Ask the authority which account the key has, with ACME's `onlyReturnExisting`, and close that one before the key goes.
+
+### B304. After a reinstall the DNS records of a public site must be changed once more
+- **What.** ADR 0026 (decision 9) says that `release` will ask whether to keep the key of the account at the certificate authority and the name of the reserved address. With both, the same instance could be installed again and its site opened without any change of DNS. `release` erases the key, as part of this machine's files, and does not ask.
+- **Why it waited.** The two things need a place that outlives the instance's record, and `install` or `publish add` must find them there. And a key that is kept is one more secret on the machine. The operator decided on 2026-12-27 that this waits ([the design of P3.10](design/concourse-p310-design.md), decision 2).
+- **Fix.** The question in `release`, a place for the two outside the instance's folder, and `publish add` that offers them for the same project.
+
+### B305. `release` leaves the account at the certificate authority open
+- **What.** `release` erases the account's keys from this machine, and the cluster's copy goes with the cluster. It does not ask the authority to close the account. Everywhere else no key goes away before the authority has answered.
+- **Why it waited.** `release` must work without the authority, and ADR 0026 has farcast talk to it only in `publish`. Nobody holds the key afterwards, except somebody who stole it before. Against that `release` names the `TXT` and `CAA` records to remove.
+- **Fix.** After the cloud's deletes, and before this machine's files go, close each account whose key is here, for half a minute at most, and say in the result what the authority answered.
+
+### B306. `publish add` does not know yet that applications may call each other
+- **What.** Two tasks from [the calls between applications](design/app-to-app-phase-a-design.md), due once its step A4 is on `main`. The question of `add` should name every application that the opened one calls, because a visitor reaches those through it. And `add` should refuse an application that others call: a published one is closed to everything but the visitors' entrance, so those calls would fail without a word.
+- **Why it waited.** `farcast run` still refuses a manifest with such calls, so no application can call another one today.
+- **Fix.** Read FatLine's policy, which shows who may be called, in the plan of `add`. Before `run` accepts calls (step A8 there).
 
 ## From the helper's folder (2026-12-25)
 

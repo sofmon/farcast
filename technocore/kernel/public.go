@@ -113,6 +113,19 @@ type leaseKeys struct {
 	sum [sha256.Size]byte // of the four files, to tell two sets apart
 }
 
+// NoLeaseKeys stands in [PublicObservation.LeaseKeys] while the kernel has no
+// usable set.
+const NoLeaseKeys = "none"
+
+// fingerprint names the last whole set, which is the one that a new Pod must
+// know.
+func (k *keyring) fingerprint() string {
+	if k.last == nil {
+		return NoLeaseKeys
+	}
+	return lease.Fingerprint(k.last.own.Certificate(), k.last.entrance, k.last.meter)
+}
+
 // keyring is what the kernel remembers of the sets it has read. `redeploy` makes
 // new keys, and they arrive here before the running entrance is replaced. That
 // one read its own keys when it started and never reads them again. Without this
@@ -246,6 +259,18 @@ type PublicObservation struct {
 	Raised           int64  `json:"raised,omitempty"`
 	EntranceRevision uint64 `json:"entrance_revision,omitempty"`
 
+	// LeaseKeys is the [lease.Fingerprint] of the keys that the kernel works
+	// with, or [NoLeaseKeys]. It is there while something is published. So where
+	// it is missing beside an open route, the kernel is from before it was
+	// written, and `farcast redeploy` cannot learn whether new keys have arrived.
+	LeaseKeys string `json:"lease_keys,omitempty"`
+	// OldKeysSince is since when a running entrance does not know those keys.
+	// For some minutes that is how `farcast redeploy` replaces them. After that
+	// the command did not end: the site is open and looks well, and closes when
+	// the kernel starts again, because only the running one still has the keys
+	// that the entrance knows.
+	OldKeysSince time.Time `json:"old_keys_since,omitzero"`
+
 	// The budget month and the day, both UTC, and what was charged to each.
 	// MonthOver is the part of MonthUSD that was above the budget when it was
 	// charged. It is in the instance's total and stops no application.
@@ -292,8 +317,12 @@ type publicLook struct {
 	changed bool           // the checkpoint must carry this soon
 
 	// was is what the look before published. `farcast publish` waits for the two
-	// revisions in it, so a change of one of them is written down at once.
+	// revisions in it and `farcast redeploy` for the keys, so a change of one of
+	// them is written down at once.
 	was PublicObservation
+
+	leaseKeys    string    // PublicObservation's
+	oldKeysSince time.Time // PublicObservation's
 
 	problems []string
 }
@@ -370,7 +399,7 @@ func (r *Reconciler) lookAtPublic(ctx context.Context, rep *Report, pods []kube.
 
 	running, held := l.entrances(pods)
 	if r.public == nil {
-		if len(running) == 0 && (l.record == nil || len(l.record.Routes) == 0) {
+		if len(running) == 0 && l.record == nil {
 			return l // nothing was ever published, as far as this kernel knows
 		}
 		r.public = new(PublicLedger)
@@ -391,7 +420,9 @@ func (r *Reconciler) lookAtPublic(ctx context.Context, rep *Report, pods []kube.
 		} else if err != nil {
 			l.problem(oldLeaseKeys)
 		}
+		l.leaseKeys = l.keys.fingerprint()
 	}
+	l.oldKeysSince = l.was.OldKeysSince
 	switch {
 	case seen:
 		l.open(running)
@@ -451,11 +482,21 @@ func (l *publicLook) readRecord(ctx context.Context) (readable bool) {
 // takeRecord keeps what later looks need when they cannot read the record.
 func (l *publicLook) takeRecord() {
 	l.Published = l.record != nil && len(l.record.Routes) > 0
-	if l.record != nil {
-		l.Revision = l.record.Revision
-		l.BudgetUSD = float64(l.record.Budget.MonthlyUSDCents) / 100
+	if l.record == nil {
+		// There is a ledger only since a record was seen or an entrance ran, and
+		// farcast takes no record away: after the last `publish rm` it is still
+		// there, with no route in it.
+		l.problem(lostRecord)
+		return
+	}
+	l.Revision = l.record.Revision
+	l.BudgetUSD = float64(l.record.Budget.MonthlyUSDCents) / 100
+	if l.PublishedSince == "" || l.record.Since < l.PublishedSince {
+		l.PublishedSince = l.record.Since
 	}
 }
+
+const lostRecord = "the route record (farcast-system/farcast-routes) is empty or gone, and yet something was public on this instance. So somebody deleted it, nobody can say what was public, and visitors cannot come in. `farcast publish rm <instance> --everything` clears the rest away and writes a new record"
 
 // entrances picks the Pods of the visitors' entrance out of farcast-system:
 // those that run, by UID, and the UIDs of all that may run now or later. A Pod
@@ -596,6 +637,7 @@ func (l *publicLook) ask(ctx context.Context) {
 // Pod is there.
 func (l *publicLook) remember(held map[string]bool) {
 	known := map[string]podKeys{}
+	l.oldKeysSince = time.Time{}
 	for uid, was := range l.keys.pods {
 		if held[uid] {
 			known[uid] = was
@@ -604,6 +646,15 @@ func (l *publicLook) remember(held map[string]bool) {
 	for _, p := range l.pods {
 		is := known[p.Metadata.UID]
 		is.entrance, is.meter = cmp.Or(p.knows.entrance, is.entrance), cmp.Or(p.knows.meter, is.meter)
+		switch p.keysAre(is, l.keys.last) {
+		case keysNewest:
+			p.book.OldKeysSince = time.Time{}
+		case keysOld:
+			p.book.OldKeysSince = cmp.Or(p.book.OldKeysSince, l.at)
+		}
+		if since := p.book.OldKeysSince; !p.ending() && !since.IsZero() && (l.oldKeysSince.IsZero() || since.Before(l.oldKeysSince)) {
+			l.oldKeysSince = since
+		}
 		if is == (podKeys{}) {
 			continue
 		}
@@ -613,6 +664,31 @@ func (l *publicLook) remember(held map[string]bool) {
 		}
 	}
 	l.keys.pods = known
+}
+
+// keysSeen is what a look learned about the keys that a Pod knows.
+type keysSeen int
+
+const (
+	keysUnsaid keysSeen = iota // it does not answer, so what was known before still holds
+	keysNewest
+	keysOld
+)
+
+// keysAre compares what the two programs of a Pod know with the newest set. One
+// that no set fits is a stranger, and has the newest one as little as one that
+// answers to an older set.
+func (p *entrancePod) keysAre(known podKeys, newest *leaseKeys) keysSeen {
+	switch {
+	case newest == nil:
+		return keysUnsaid
+	case known.entrance != nil && known.entrance != newest, known.meter != nil && known.meter != newest,
+		stranger(p.reportErr), stranger(p.countErr):
+		return keysOld
+	case known.entrance == nil, known.meter == nil:
+		return keysUnsaid
+	}
+	return keysNewest
 }
 
 // speed is the site's, in Mbps, from the route record that this look has read.
@@ -943,6 +1019,7 @@ func (l *publicLook) observation() *PublicObservation {
 		State: string(l.State), Reason: l.Reason, Since: l.Since,
 		StopSentBytes: l.StopSent, StopAllowedBytes: l.StopAllowed,
 		Revision: l.Revision, Raised: l.Raised,
+		LeaseKeys: l.leaseKeys, OldKeysSince: l.oldKeysSince,
 		BudgetUSD: l.BudgetUSD, Month: l.Month, MonthUSD: l.MonthUSD, MonthOver: l.MonthOver, MonthBytes: l.MonthBytes,
 		Day: l.Day, DayUSD: l.DayUSD,
 		Pods: len(l.pods), SilentSeconds: l.SilentSeconds,
@@ -986,7 +1063,7 @@ func (r *Reconciler) finishPublic(ctx context.Context, rep *Report, l *publicLoo
 	if l.PublicLedger != nil {
 		l.decide(rep.Assessment.Level)
 		r.explainEntrance(*rep, l)
-		if is := l.observation(); is.Revision != l.was.Revision || is.EntranceRevision != l.was.EntranceRevision {
+		if is := l.observation(); is.Revision != l.was.Revision || is.EntranceRevision != l.was.EntranceRevision || is.LeaseKeys != l.was.LeaseKeys {
 			l.changed = true
 		}
 		l.grant(ctx, func(ctx context.Context) error {

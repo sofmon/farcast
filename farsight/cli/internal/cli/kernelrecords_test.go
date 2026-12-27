@@ -26,8 +26,8 @@ import (
 func emptyRecords(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	fc := &fakeCluster{}
-	if err := createKernelRecords(t.Context(), fc); err != nil {
-		t.Fatal(err)
+	if made, err := createKernelRecords(t.Context(), fc); err != nil || !made {
+		t.Fatal(made, err)
 	}
 	if got := slices.Sorted(maps.Keys(fc.configMaps)); !slices.Equal(got, []string{"farcast-routes", "technocore-confirmed"}) {
 		t.Fatalf("kernel deploy's records are %q", got)
@@ -202,5 +202,114 @@ func TestTwoFirstFiguresAtOnce(t *testing.T) {
 	}
 	if got := fc.configMaps[kernel.DefaultConfirmationsName]; !reflect.DeepEqual(got, confirmedDocument(t, other)) {
 		t.Errorf("the instance holds %v; want the first machine's figure", got)
+	}
+}
+
+// The empty record that kernel deploy makes is the same for an instance that
+// never published and for one whose record somebody deleted. TechnoCore knows
+// better, and the operator hears of it.
+func TestKernelDeploySaysThatTheRouteRecordWasLost(t *testing.T) {
+	published := func(cp *kernel.Checkpoint) { cp.Public = &kernel.PublicLedger{Revision: 4} }
+	lost := fmt.Sprintf(msgRoutesRemade, "p41", "p41")
+	for _, row := range []struct {
+		name       string
+		checkpoint string
+		record     string
+		readErr    error
+		noKernel   bool
+		want       string
+	}{
+		{name: "a new instance", noKernel: true},
+		{name: "a new instance that does not answer once", noKernel: true, readErr: errors.New("connection reset by peer")},
+		{name: "TechnoCore was there, and its checkpoint cannot be read", readErr: errors.New("connection reset by peer"), want: "(read TechnoCore's checkpoint: connection reset by peer), so nobody can say whether something was public before"},
+		{name: "an entrance runs, and TechnoCore never saw a record", want: lost,
+			checkpoint: checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) { cp.Public = &kernel.PublicLedger{} })},
+		{name: "nothing was ever public", checkpoint: checkpointOf(t, november(t, nil), nil)},
+		{name: "the record is there", checkpoint: checkpointOf(t, november(t, nil), published), record: recordOf(t)},
+		{name: "it is gone", checkpoint: checkpointOf(t, november(t, nil), published), want: lost},
+		{name: "a checkpoint that cannot be used", checkpoint: "{", want: "nobody can say whether something was public before. 'farcast publish check p41' looks again"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := config.Dir(t.TempDir())
+			connectedInstance(t, dir, "p41")
+			fc := booksCluster(t, row.checkpoint, "")
+			if row.record != "" {
+				fc.configMaps[routes.ConfigMapName] = map[string]string{routes.Key: row.record}
+			}
+			if row.readErr != nil {
+				fc.configMapErrs = map[string]error{kernel.DefaultCheckpointName: row.readErr}
+			}
+			if !row.noKernel {
+				fc.kernelArgs = kernelArguments("50")
+			}
+			env, _, stderr := testEnvBoth(dir, output.ModeHuman)
+			if err := testKernelDeploy(fc, &fakeBuilder{}).Run(t.Context(), env, []string{"p41"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := stderr.String(); row.want == "" && strings.Contains(got, "just made an empty one") || !strings.Contains(got, row.want) {
+				t.Errorf("it says %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// The next run finds the empty record and has nothing to say, so this one says it
+// also when it fails right after.
+func TestKernelDeployThatFailsSaysThatTheRouteRecordWasLost(t *testing.T) {
+	dir := config.Dir(t.TempDir())
+	connectedInstance(t, dir, "p41")
+	fc := booksCluster(t, checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) { cp.Public = &kernel.PublicLedger{Revision: 4} }), "")
+	fc.createErr, fc.createErrFor = errors.New("the connection was lost"), kernel.DefaultConfirmationsName
+	env, _, stderr := testEnvBoth(dir, output.ModeHuman)
+	err := testKernelDeploy(fc, &fakeBuilder{}).Run(t.Context(), env, []string{"p41"})
+	if err == nil || len(fc.applied) != 0 || !strings.Contains(stderr.String(), fmt.Sprintf(msgRoutesRemade, "p41", "p41")) {
+		t.Errorf("it ended with %v after %d applies and said %q", err, len(fc.applied), stderr)
+	}
+}
+
+// kernel confirm does not take that empty record for the truth either. It would
+// count a stranger's flood toward stopping the applications.
+func TestConfirmRefusesALostRouteRecord(t *testing.T) {
+	saw := func(g kernel.PublicLedger, edit ...func(*kernel.Checkpoint)) string {
+		return checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) {
+			cp.Public = &g
+			for _, f := range edit {
+				f(cp)
+			}
+		})
+	}
+	lost := fmt.Sprintf(msgConfirmRecordLost, "p41", "p41")
+	for name, row := range map[string]struct{ checkpoint, says string }{
+		"TechnoCore saw a record":     {saw(kernel.PublicLedger{Revision: 4}), lost},
+		"TechnoCore saw an entrance":  {saw(kernel.PublicLedger{}), lost},
+		"a newer checkpoint saw one":  {saw(kernel.PublicLedger{Revision: 4}, func(cp *kernel.Checkpoint) { cp.Version = 99 }), lost},
+		"a checkpoint that is broken": {"{", "decide whether this one can be used"},
+	} {
+		for has, records := range map[string]map[string]map[string]string{"empty": emptyRecords(t), "none": nil} {
+			for _, flags := range [][]string{{"-y"}, {"-y", "--public-cost", "0"}, {"--public-cost", "4"}} {
+				fc := booksCluster(t, row.checkpoint, "")
+				maps.Copy(fc.configMaps, records)
+				r := confirmBooks(t, fc, nil, output.ModeHuman, "y\n", append(append([]string{"--amount", "10"}, flags...), novemberDays(4, 6)...)...)
+				if r.err == nil || !strings.Contains(r.err.Error(), row.says) || kindOf(classified(r.err)) != kindDocumentUnreadable || len(r.fc.applied) != 0 {
+					t.Errorf("%s, %s record, %v: %v (%s), after %d applies", name, has, flags, r.err, kindOf(classified(r.err)), len(r.fc.applied))
+				}
+			}
+		}
+	}
+}
+
+// A record that was written anew begins on the day it was written when nobody
+// could ask TechnoCore. TechnoCore still knows the first day.
+func TestConfirmTakesTheFirstDayFromTechnoCore(t *testing.T) {
+	for since, needs := range map[string]bool{"2026-11-02": true, "2026-11-20": false, "": false, "1 November": false} {
+		fc := booksCluster(t, checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) {
+			cp.Public = &kernel.PublicLedger{Revision: 4, PublishedSince: since}
+		}), "2026-11-10")
+		r := confirmBooks(t, fc, nil, output.ModeHuman, "", append([]string{"-y", "--amount", "10"}, novemberDays(5, 6)...)...)
+		if needs {
+			r.refused(t, fmt.Sprintf(msgPublicCostMissing, "p41", since, "USD 10.00"), 2)
+		} else {
+			r.pushed(t)
+		}
 	}
 }

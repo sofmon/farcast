@@ -784,16 +784,17 @@ func (c *Client) CreateConfigMap(ctx context.Context, body []byte) error {
 }
 
 // CreateMissingConfigMap creates the ConfigMap body describes unless one of its
-// name is there, which stays as it is and is no error. Only the reason
-// AlreadyExists says that one is there: any other 409 made nothing. It is sent
+// name is there, which stays as it is and is no error: made is then false. Only
+// the reason AlreadyExists says that one is there: any other 409 made nothing. It is sent
 // again on 429 and 503, as an apply is, because a second create after one that
-// went through changes nothing.
-func (c *Client) CreateMissingConfigMap(ctx context.Context, body []byte) error {
-	err := c.createConfigMap(ctx, body, true)
+// went through changes nothing. made is false then too, for a ConfigMap that this
+// call did make.
+func (c *Client) CreateMissingConfigMap(ctx context.Context, body []byte) (made bool, err error) {
+	err = c.createConfigMap(ctx, body, true)
 	if alreadyExists(err) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (c *Client) createConfigMap(ctx context.Context, body []byte, retry bool) error {

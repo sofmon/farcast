@@ -435,7 +435,12 @@ func TestPublishRekeyRefuses(t *testing.T) {
 			}
 			r.s.Put(json.RawMessage(empty))
 			r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
+			r.forgotten(t)
 		}, kindNotFound, "nothing was ever public"},
+		{"a route record that TechnoCore alone remembers", nil, func(t *testing.T, r *publishRig) {
+			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
+			r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
+		}, kindDocumentUnreadable, "'farcast publish rm atlas --everything' closes everything public"},
 		{"a route record that somebody deleted", nil, func(t *testing.T, r *publishRig) {
 			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
 		}, kindDocumentUnreadable, "'farcast publish rm atlas --everything' closes everything public"},

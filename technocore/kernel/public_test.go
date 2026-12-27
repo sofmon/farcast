@@ -132,10 +132,22 @@ func TestARecordWithoutARouteGivesNoLease(t *testing.T) {
 
 	// An instance that only ever had an empty record has nothing to say.
 	other := newWorld(t, 100)
-	other.record.Routes = nil
+	empty := &routes.Document{Version: routes.Version}
+	was := other.record
+	other.record = empty
 	if rep, err := other.r.Reconcile(context.Background(), noon); err != nil || rep.Public != nil {
 		t.Errorf("got %+v, %v", rep.Public, err)
 	}
+
+	// The checkpoint was deleted while everything is closed. The record tells the
+	// new one what was public, and it remembers that when the record goes too.
+	other.record = was
+	was.Routes, was.Revision = nil, 5
+	if rep = other.look(tick); rep.Public.State != "" || rep.Public.Revision != 5 || len(rep.Public.Problems) != 0 || other.r.public.PublishedSince != was.Since {
+		t.Errorf("%+v, since %q", rep.Public, other.r.public.PublishedSince)
+	}
+	other.record = empty
+	other.wantProblem(other.look(tick), "somebody deleted it")
 }
 
 // The record of an instance that has published is lost, and `farcast kernel
@@ -810,7 +822,7 @@ func TestThePublishedPublicSide(t *testing.T) {
 	got := cp.Observed.Public
 	want := PublicObservation{State: "open", Since: noon, Revision: 7, Raised: 3, EntranceRevision: 1,
 		BudgetUSD: 100, Month: "2026-12", MonthUSD: got.MonthUSD, MonthBytes: sent, Day: "2026-12-05", DayUSD: got.MonthUSD,
-		Pods: 1, Leased: 1, Meter: "answers"}
+		Pods: 1, Leased: 1, Meter: "answers", LeaseKeys: fingerprintOf(t, oneSetOfKeys())}
 	if g, x := fmt.Sprintf("%+v", *got), fmt.Sprintf("%+v", want); g != x || !near(got.MonthUSD, usd(sent)) {
 		t.Errorf("published %s\nwant      %s", g, x)
 	}

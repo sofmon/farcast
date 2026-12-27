@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
@@ -60,16 +62,42 @@ func (r kernelRecord) fact() plan.WriteFact {
 	}
 }
 
-// createKernelRecords makes each record that is missing.
-func createKernelRecords(ctx context.Context, cl clusterApplier) error {
+// createKernelRecords makes each record that is missing, and reports whether the
+// route record was one of them.
+func createKernelRecords(ctx context.Context, cl clusterApplier) (madeRoutes bool, err error) {
 	records, err := kernelRecords()
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, r := range records {
-		if err := cl.CreateMissingConfigMap(ctx, r.doc); err != nil {
-			return fmt.Errorf("create the empty record %s/%s: %w", routes.Namespace, r.name, err)
+		made, err := cl.CreateMissingConfigMap(ctx, r.doc)
+		if err != nil {
+			return madeRoutes, fmt.Errorf("create the empty record %s/%s: %w", routes.Namespace, r.name, err)
 		}
+		madeRoutes = madeRoutes || made && r.name == routes.ConfigMapName
 	}
-	return nil
+	return madeRoutes, nil
+}
+
+const (
+	msgRoutesRemade = "Warning: the record of what is public on instance %q was gone, and this command has just made an empty one. TechnoCore has seen that something was public. " +
+		"So somebody deleted it, nobody can say what was public, and visitors cannot come in. 'farcast publish rm %s --everything' clears the rest away. Then open your sites again\n"
+	msgRoutesRemadeUnsure = "Warning: instance %q had no record of what is public, and this command has just made an empty one. TechnoCore's checkpoint could not be read (%s), " +
+		"so nobody can say whether something was public before. 'farcast publish check %s' looks again\n"
+)
+
+// sayRoutesRemade tells an instance that never published from one whose route
+// record somebody deleted. The new empty record is the same for both, and
+// TechnoCore alone knows better. hadKernel says that one was deployed already: on
+// a new instance a checkpoint that could not be read is nothing to warn of.
+func sayRoutesRemade(ctx context.Context, env *Env, cl configMapReader, name string, hadKernel bool, now time.Time) {
+	guard, err := readGuard(ctx, cl, now)
+	if !hadKernel {
+		err = nil
+	}
+	if guard.sawPublic() {
+		fprintf(env.Err, msgRoutesRemade, name, name)
+	} else if err = cmp.Or(err, guard.unread); err != nil {
+		fprintf(env.Err, msgRoutesRemadeUnsure, name, terminalText(err.Error()), name)
+	}
 }

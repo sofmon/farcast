@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -300,13 +301,14 @@ func (c *publishRmCommand) prepare(ctx context.Context, rd publicReader, meta *c
 	var noEntrance error
 	p.entrance, noEntrance = rd.DeploymentState(ctx, routes.Namespace, deploy.Entrance)
 	unread("the visitors' entrance", noEntrance)
-	switch p.record, p.damaged = usableRecord(data, found, p.entrance); {
+	var noGuard error
+	switch p.record, p.damaged, noGuard = recordBeside(ctx, rd, data, found, p.entrance.Present, p.at); {
 	case p.damaged != nil && hostname != "":
 		return p, recordRefusal(p.damaged, meta.Name)
 	case p.damaged != nil:
 		p.record = rescuedRecord(ctx, rd, meta, data, p.at)
-	case !p.record.EverPublished() && noEntrance != nil:
-		return failed(fmt.Errorf("%w: %w", errNeverUnsure, noEntrance))
+	case !p.record.EverPublished() && (noEntrance != nil || noGuard != nil):
+		return failed(fmt.Errorf("%w: %w", errNeverUnsure, cmp.Or(noEntrance, noGuard)))
 	case !p.record.EverPublished():
 		return p, nil
 	}

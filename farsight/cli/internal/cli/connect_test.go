@@ -79,8 +79,10 @@ type fakeCluster struct {
 	configMaps    map[string]map[string]string
 	configMapErrs map[string]error
 	mapReads      []string
-	// createErr is every create of a ConfigMap that fails.
-	createErr error
+	// createErr is every create of a ConfigMap that fails, or that of createErrFor
+	// alone.
+	createErr    error
+	createErrFor string
 	// kernelArgs are the arguments of TechnoCore's Deployment, nil for none. An
 	// apply replaces them with its own (deployKernel). kernelErr is a read of
 	// them that fails, and kernelReads counts the reads.
@@ -224,25 +226,25 @@ func (f *fakeCluster) ApplyAt(_ context.Context, m []byte, rv string) error {
 
 // CreateMissingConfigMap stores a ConfigMap the cluster lacks, and leaves one
 // that is there.
-func (f *fakeCluster) CreateMissingConfigMap(_ context.Context, m []byte) error {
+func (f *fakeCluster) CreateMissingConfigMap(_ context.Context, m []byte) (made bool, err error) {
 	var cm tkube.ConfigMap
 	if err := json.Unmarshal(m, &cm); err != nil {
-		return err
+		return false, err
 	}
 	if f.log != nil {
 		*f.log = append(*f.log, "create ConfigMap/"+cm.Metadata.Name)
 	}
-	if f.createErr != nil {
-		return f.createErr
+	if f.createErr != nil && (f.createErrFor == "" || f.createErrFor == cm.Metadata.Name) {
+		return false, f.createErr
 	}
 	if _, there := f.configMaps[cm.Metadata.Name]; there {
-		return nil
+		return false, nil
 	}
 	if f.configMaps == nil {
 		f.configMaps = map[string]map[string]string{}
 	}
 	f.configMaps[cm.Metadata.Name] = cm.Data
-	return nil
+	return true, nil
 }
 
 // appliedAccountUID is the uid fakeCluster gives a ServiceAccount it creates

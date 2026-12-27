@@ -123,6 +123,12 @@ func TestPublishAddRefusesBeforeTheAddress(t *testing.T) {
 			}},
 		{name: "a budget that the month has used", says: []string{"a budget of USD 10.00 would open nothing", "USD 10.40 of it is used already", "--budget 10.41"},
 			edit: func(t *testing.T, r *publishRig) {
+				// Sites were open this month, and all are closed.
+				closed, err := routes.Rescue(nil, routes.Known{Today: r.now, Revision: 3}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.record(t, string(closed))
 				month(t, r, func(cp *kernel.Checkpoint) {
 					cp.Public = &kernel.PublicLedger{Month: "2026-11", Day: "2026-11-16", MonthUSD: 10.4}
 				})

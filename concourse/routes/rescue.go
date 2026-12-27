@@ -10,7 +10,10 @@ import (
 // Concourse, TechnoCore, and the machine that a command runs on. Any of it may
 // be empty.
 type Known struct {
-	// Today is the day for [Document.Since] when the damaged record names none.
+	// Since is the first day on which something was public, as TechnoCore keeps
+	// it, or "". Today is the day for [Document.Since] when neither the damaged
+	// record nor this names one.
+	Since string
 	Today time.Time
 	// Revision, Raised and Rekey are numbers that only go up, as somebody last
 	// saw them. Whoever saw one takes a lower one for old news.
@@ -55,6 +58,7 @@ func Rescue(raw []byte, known Known) *Document {
 		return max(here, seen, 0)
 	}
 
+	keep(func(d *Document) { d.Since = known.Since })
 	keep(func(d *Document) { d.Since = valueOf[string](fields["since"]) })
 	d.Revision = highest(valueOf[int64](fields["revision"]), known.Revision) + 1
 	d.Rekey = highest(valueOf[int64](fields["rekey"]), known.Rekey)

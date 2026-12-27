@@ -208,7 +208,7 @@ func (k *publicCheck) read(ctx context.Context) (damaged, err error) {
 	k.guard, k.guardErr = readGuard(ctx, k.rd, k.now)
 	k.parts, k.partsErr = k.workloads(ctx, routes.Namespace)
 	_, entrance := k.parts[deploy.Entrance]
-	if k.record, damaged = usableRecord(data, found, cluster.DeploymentState{Present: entrance}); k.record == nil {
+	if k.record, damaged = usableRecord(data, found, entrance, k.guard); k.record == nil {
 		return damaged, nil
 	}
 	if a, err := authority.ByAccount(k.record.ACMEAccount); err == nil {
@@ -259,7 +259,12 @@ func (k *publicCheck) result(ctx context.Context, damaged error) publishCheckRes
 			r.Authority = k.authority.Name
 		}
 	}
-	if damaged != nil || r.Ever || k.partsErr != nil {
+	// An empty record is believed only where the rest could be asked too.
+	unsure := damaged == nil && !r.Ever && cmp.Or(k.guardErr, k.guard.unread, k.partsErr) != nil
+	if unsure {
+		r.Checks = append(r.Checks, checkLine{What: "route_record", State: checkUnknown, Says: errNeverUnsure.Error()})
+	}
+	if damaged != nil || r.Ever || unsure {
 		r.Checks = append(r.Checks, k.publicSide())
 		r.Checks = append(r.Checks, k.partLines()...)
 	}
@@ -435,9 +440,12 @@ func (k *publicCheck) seen() *kernel.PublicObservation {
 	return k.guard.cp.Observed.Public
 }
 
-// balanced reports whether TechnoCore sees a load balancer for visitors.
+// balanced reports whether TechnoCore sees a load balancer for visitors. After
+// the last `publish rm` the Service is still there without one ("internal"). When
+// TechnoCore could not look, nobody says that there is one: the block that gives
+// the address back looks for itself, and keeps an address that is in use.
 func (k *publicCheck) balanced() bool {
-	return k.seen() != nil && k.guard.cp.Observed.PublicCarrier != ""
+	return k.seen() != nil && k.guard.cp.Observed.PublicCarrier == string(kernel.CarrierLoadBalancer)
 }
 
 // entranceBehind reports whether a visitors' entrance works with an older record

@@ -309,7 +309,7 @@ func (c *closing) giveAccount(ctx context.Context, account order.Account) error 
 func (c *closing) makeStatus(ctx context.Context) error {
 	raw, err := certstatus.EmptyConfigMap()
 	if err == nil {
-		err = c.cl.CreateMissingConfigMap(ctx, raw)
+		_, err = c.cl.CreateMissingConfigMap(ctx, raw)
 	}
 	if err != nil {
 		return fmt.Errorf("make the certificate renewer's record: %w", err)

@@ -594,8 +594,9 @@ func TestPublishAfterAHalfRekey(t *testing.T) {
 	})
 }
 
-// Somebody deleted the record, and the first site gets its certificates from
-// another authority. The account from before is closed first.
+// Somebody deleted everything that says that something was public, and the first
+// site gets its certificates from another authority. The account from before is
+// closed first.
 func TestPublishAddAtAnotherAuthorityClosesTheAccountBefore(t *testing.T) {
 	r := opened(t, "--authority", authority.GoogleStaging)
 	before := r.routes(t).ACMEAccount
@@ -609,6 +610,7 @@ func TestPublishAddAtAnotherAuthorityClosesTheAccountBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.s.Put(json.RawMessage(empty))
+	r.forgotten(t)
 	r.reserved(t)
 	shown := r.run(t, output.ModeJSON, r.adder(t, append(slices.Clone(addFlags), "--plan")...), addArgs, nil)
 	if shown.err != nil || !strings.Contains(shown.stdout, fmt.Sprintf(msgAuthorityStray, before)) {

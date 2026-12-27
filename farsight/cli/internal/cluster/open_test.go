@@ -297,7 +297,7 @@ func TestAReaderClientNeverWrites(t *testing.T) {
 		"CreateConfigMap":  func() error { return c.CreateConfigMap(ctx, pin) },
 		"ReplaceConfigMap": func() error { return c.ReplaceConfigMap(ctx, pin) },
 
-		"CreateMissingConfigMap": func() error { return c.CreateMissingConfigMap(ctx, pin) },
+		"CreateMissingConfigMap": func() error { _, err := c.CreateMissingConfigMap(ctx, pin); return err },
 		"CreateMissing":          func() error { _, err := c.CreateMissing(ctx, lineKey); return err },
 	} {
 		if err := call(); err == nil || err.Error() != "cluster: a reader client never writes" {
@@ -306,6 +306,19 @@ func TestAReaderClientNeverWrites(t *testing.T) {
 	}
 	if got := s.Requests(); len(got) != 0 {
 		t.Errorf("the refused writes sent %d requests", len(got))
+	}
+}
+
+// Whether it made the ConfigMap decides whether `kernel deploy` warns that one
+// was lost, so the answer of the API server goes through as it is.
+func TestCreateMissingConfigMapSaysWhetherItMadeIt(t *testing.T) {
+	s := kubetest.New(t)
+	c := openWriter(t, s, nil)
+	doc := []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"farcast-routes","namespace":"farcast-system"}}`)
+	for _, want := range []bool{true, false} {
+		if made, err := c.CreateMissingConfigMap(t.Context(), doc); made != want || err != nil {
+			t.Errorf("made %v, %v; want %v", made, err, want)
+		}
 	}
 }
 

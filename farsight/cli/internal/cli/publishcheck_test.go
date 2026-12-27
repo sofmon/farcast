@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -23,6 +24,7 @@ import (
 	"github.com/sofmon/farcast/concourse/dnsrecords"
 	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/technocore/kernel"
 )
@@ -461,6 +463,47 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 	}
 }
 
+// The record is empty and the visitors' entrance is gone. What TechnoCore knows
+// decides then, and where nobody can ask it, nobody knows.
+func TestPublishCheckWithoutTheRecordAndTheEntrance(t *testing.T) {
+	lost := func(t *testing.T) *checkRig {
+		r := newCheckRig(t)
+		empty, err := routes.EmptyConfigMap()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.s.Put(json.RawMessage(empty))
+		r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
+		return r
+	}
+	r := lost(t)
+	if got := r.check(t, output.ModeHuman); got.err == nil || !strings.Contains(got.stdout, "'farcast publish rm atlas --everything' closes everything public and writes a new record") {
+		t.Errorf("TechnoCore remembers it, and it ended with %v:\n%s", got.err, got.stdout)
+	}
+	for name, spoil := range map[string]func(*checkRig){
+		"a damaged checkpoint": func(r *checkRig) { r.configMap(kernel.DefaultCheckpointName, kernel.CheckpointKey(), "{") },
+		"no answer": func(r *checkRig) {
+			r.before = func(q kubetest.Request) (int, []byte, bool) {
+				if !strings.HasSuffix(q.Path, "/configmaps/"+kernel.DefaultCheckpointName) {
+					return 0, nil, false
+				}
+				return failedAt(http.StatusForbidden)
+			}
+		},
+	} {
+		r := lost(t)
+		spoil(r)
+		res := r.checked(t)
+		at := slices.IndexFunc(res.Checks, func(l checkLine) bool { return l.What == "route_record" })
+		if at < 0 || res.Checks[at].State != checkUnknown || res.Well || !slices.ContainsFunc(res.Checks, func(l checkLine) bool { return l.What == "public_side" && l.State == checkUnknown }) {
+			t.Errorf("%s: %+v", name, res)
+		}
+		if got := r.check(t, output.ModeHuman); strings.Contains(got.stdout, "Nothing was ever public") || !strings.Contains(got.stdout, "nobody knows whether that is so") {
+			t.Errorf("%s: it says\n%s", name, got.stdout)
+		}
+	}
+}
+
 // Once nothing is public, the address costs money for nothing.
 func TestPublishCheckGivesTheAddressBack(t *testing.T) {
 	closed := func(t *testing.T) *checkRig {
@@ -530,12 +573,22 @@ func TestPublishCheckGivesTheAddressBack(t *testing.T) {
 		t.Errorf("%+v", res)
 	}
 
+	// The load balancer is gone and its Service is still there, as after every
+	// last `publish rm`. Or TechnoCore could not look. The address is offered.
+	carrier := func(state kernel.CarrierState) publishCheckResult {
+		r.look(t, r.spent(t, 12), func(cp *kernel.Checkpoint) {
+			cp.Last, cp.Observed.PublicCarrier = r.now, string(state)
+			cp.Observed.Public = &kernel.PublicObservation{Revision: r.routes(t).Revision}
+		})
+		return r.checked(t)
+	}
+	for _, state := range []kernel.CarrierState{"", kernel.CarrierInternal, kernel.CarrierUnobserved} {
+		if res := carrier(state); len(res.GiveBack) != 1 || !res.Well {
+			t.Errorf("TechnoCore says %q of the load balancer: it offers %+v, well %v", state, res.GiveBack, res.Well)
+		}
+	}
 	// The load balancer alone is still there.
-	r.look(t, r.spent(t, 12), func(cp *kernel.Checkpoint) {
-		cp.Last, cp.Observed.PublicCarrier = r.now, "load_balancer"
-		cp.Observed.Public = &kernel.PublicObservation{Revision: r.routes(t).Revision}
-	})
-	res = r.checked(t)
+	res = carrier(kernel.CarrierLoadBalancer)
 	if l := lineOf(t, res.Checks, "visitors_entrance"); l.State != checkWrong || !strings.Contains(l.Says, "its load balancer is still there") || len(res.GiveBack) != 0 {
 		t.Errorf("%+v", res)
 	}

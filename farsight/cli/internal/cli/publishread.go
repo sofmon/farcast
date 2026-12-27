@@ -73,6 +73,13 @@ func (g guardLook) site() (state lease.State, reason string) {
 	return g.cp.Public.State, g.cp.Public.Reason
 }
 
+// sawPublic reports whether TechnoCore has ever seen something public. It keeps a
+// ledger for that from the first route record that says so, or from the first
+// entrance that runs. Beside an empty record that says that the real one was lost.
+func (g guardLook) sawPublic() bool { return sawPublic(g.cp) }
+
+func sawPublic(cp kernel.Checkpoint) bool { return cp.Public != nil }
+
 func readGuard(ctx context.Context, rd configMapReader, now time.Time) (guardLook, error) {
 	raw, found, err := rd.ConfigMapValue(ctx, tcdeploy.DefaultNamespace, kernel.DefaultCheckpointName, kernel.CheckpointKey())
 	if err != nil {
@@ -122,7 +129,7 @@ func readPublicSide(ctx context.Context, rd publicReader, meta *config.InstanceM
 	if s.entrance, err = rd.DeploymentState(ctx, routes.Namespace, deploy.Entrance); err != nil {
 		return failed(fmt.Errorf("read the visitors' entrance: %w", err))
 	}
-	if s.record, err = usableRecord(data, recorded, s.entrance); err != nil {
+	if s.record, err = usableRecord(data, recorded, s.entrance.Present, s.guard); err != nil {
 		return publicSide{}, recordRefusal(err, meta.Name)
 	}
 	return s, nil

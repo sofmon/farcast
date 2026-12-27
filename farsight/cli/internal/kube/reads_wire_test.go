@@ -527,17 +527,20 @@ func TestRetryPolicy(t *testing.T) {
 			1, nil, false},
 		{"POST of a missing one 503 and 429", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{503, 429},
 			func(t *testing.T, c *kube.Client) error {
-				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+				_, err := c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+				return err
 			},
 			3, []time.Duration{time.Second, time.Second}, true},
 		{"POST of a missing one 429 three times", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{429, 429, 429},
 			func(t *testing.T, c *kube.Client) error {
-				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+				_, err := c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"y","namespace":"web"}}`))
+				return err
 			},
 			3, []time.Duration{time.Second, time.Second}, false},
 		{"POST of one that is there 503", http.MethodPost, "/api/v1/namespaces/web/configmaps", []int{503},
 			func(t *testing.T, c *kube.Client) error {
-				return c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web"}}`))
+				_, err := c.CreateMissingConfigMap(ctx, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"web"}}`))
+				return err
 			},
 			2, []time.Duration{time.Second}, true},
 		{"POST of a missing Secret 503 and 429", http.MethodPost, "/api/v1/namespaces/web/secrets", []int{503, 429},
@@ -606,19 +609,19 @@ func TestAMissingConfigMapIsCreatedOnce(t *testing.T) {
 	}
 	refused := kube.Status{Status: tkube.Status{Reason: "Conflict"}}
 	s.Fail(http.MethodPost, path, http.StatusConflict, refused)
-	if err := c.CreateMissingConfigMap(t.Context(), doc("one")); !errors.Is(err, tkube.ErrConflict) {
-		t.Errorf("a 409 for another reason = %v; want the conflict it is", err)
+	if made, err := c.CreateMissingConfigMap(t.Context(), doc("one")); made || !errors.Is(err, tkube.ErrConflict) {
+		t.Errorf("a 409 for another reason = %v, %v; want the conflict it is", made, err)
 	}
 	for _, v := range []string{"one", "two"} {
-		if err := c.CreateMissingConfigMap(t.Context(), doc(v)); err != nil {
-			t.Fatalf("the create of %q = %v", v, err)
+		if made, err := c.CreateMissingConfigMap(t.Context(), doc(v)); err != nil || made != (v == "one") {
+			t.Fatalf("the create of %q = %v, %v", v, made, err)
 		}
 	}
 	if cm, err := c.GetConfigMap(t.Context(), "web", "x"); err != nil || cm.Data["k"] != "one" {
 		t.Errorf("the ConfigMap holds %+v, %v; want what the first create gave it", cm, err)
 	}
-	if err := c.CreateMissingConfigMap(t.Context(), []byte("{")); !errors.Is(err, kube.ErrRefusedDocument) {
-		t.Errorf("a document that is no JSON = %v", err)
+	if made, err := c.CreateMissingConfigMap(t.Context(), []byte("{")); made || !errors.Is(err, kube.ErrRefusedDocument) {
+		t.Errorf("a document that is no JSON = %v, %v", made, err)
 	}
 }
 

@@ -49,6 +49,19 @@ func TestRescueGivesARecordThatCanBeUsed(t *testing.T) {
 		})
 	}
 
+	// TechnoCore still knows the first day. The record's own word comes first, and
+	// a day that is none is nobody's word.
+	for _, row := range []struct{ raw, since, want string }{
+		{"", "2026-12-24", "2026-12-24"},
+		{`{"since":""}`, "2026-12-24", "2026-12-24"},
+		{`{"since":"2026-12-01"}`, "2026-12-24", "2026-12-01"},
+		{"", "24 December", "2027-02-03"},
+	} {
+		if got := Rescue([]byte(row.raw), Known{Today: rescueDay, Since: row.since}); got.Since != row.want {
+			t.Errorf("%q beside %q: published since %s, want %s", row.raw, row.since, got.Since, row.want)
+		}
+	}
+
 	// Numbers that would soon overflow, and more hostnames than there is room
 	// for.
 	d := testDocument()

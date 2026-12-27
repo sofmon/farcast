@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -142,7 +144,7 @@ func TestOneProgramOfAPodHasNewKeys(t *testing.T) {
 			w.overTheNetwork(at)
 			w.look(0)
 			after.Write(t, w.keys)
-			w.look(tick)
+			since := w.look(tick).At
 			if which == "entrance" {
 				at[a.ip] = &place{entrance: second, meter: first}
 			} else {
@@ -151,7 +153,7 @@ func TestOneProgramOfAPodHasNewKeys(t *testing.T) {
 			for i := range 30 {
 				rep := w.look(tick)
 				w.wantState(rep, lease.Open, "")
-				if rep.Public.Leased != 1 || rep.Public.Meter != "answers" || len(rep.Public.Problems) != 1 || !strings.Contains(rep.Public.Problems[0], oldKeys) {
+				if !rep.Public.OldKeysSince.Equal(since) || rep.Public.Leased != 1 || rep.Public.Meter != "answers" || len(rep.Public.Problems) != 1 || !strings.Contains(rep.Public.Problems[0], oldKeys) {
 					t.Fatalf("look %d: %+v", i, rep.Public)
 				}
 			}
@@ -160,15 +162,29 @@ func TestOneProgramOfAPodHasNewKeys(t *testing.T) {
 			}
 			// The one with the old keys gives no answer for a while.
 			at[a.ip].entranceAway, at[a.ip].meterAway = which == "meter", which == "entrance"
-			w.look(tick)
+			if rep := w.look(tick); !rep.Public.OldKeysSince.Equal(since) {
+				t.Errorf("without an answer: old keys since %v, want %v", rep.Public.OldKeysSince, since)
+			}
 			at[a.ip].entranceAway, at[a.ip].meterAway = false, false
 			if rep := w.look(tick); rep.Public.Leased != 1 || rep.Public.Meter != "answers" || len(rep.Public.Problems) != 1 || !strings.Contains(rep.Public.Problems[0], oldKeys) {
 				t.Errorf("after a look without an answer: %+v", rep.Public)
 			}
 			// Both have the new ones at last.
+			half := *at[a.ip]
 			at[a.ip] = &place{entrance: second, meter: second}
-			if rep := w.look(tick); len(rep.Public.Problems) != 0 {
-				t.Errorf("problems %q", rep.Public.Problems)
+			if rep := w.look(tick); len(rep.Public.Problems) != 0 || !rep.Public.OldKeysSince.IsZero() {
+				t.Errorf("problems %q, old keys since %v", rep.Public.Problems, rep.Public.OldKeysSince)
+			}
+
+			// To a kernel that starts now, the half with the old keys is a stranger.
+			if err := w.save(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			at[a.ip] = &half
+			w.start()
+			w.overTheNetwork(at)
+			if rep := w.look(tick); !rep.Public.OldKeysSince.Equal(rep.At) {
+				t.Errorf("after a restart: old keys since %v, want %v", rep.Public.OldKeysSince, rep.At)
 			}
 		})
 	}
@@ -319,5 +335,191 @@ func TestTheCountsOfVisitors(t *testing.T) {
 	}
 	if got := fmt.Sprint(w.checkpoint().Observed.Public.Connections); got != "18446744073709551615" {
 		t.Errorf("the checkpoint says %s", got)
+	}
+}
+
+// fingerprintOf is what farcast works out from the keys that it wrote.
+func fingerprintOf(t testing.TB, k leasetest.Keys) string {
+	t.Helper()
+	var all []lease.Certificate
+	for _, raw := range [][]byte{k.TechnoCoreCert, k.EntranceCert, k.MeterCert} {
+		c, err := lease.ParseCertificate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, c)
+	}
+	return lease.Fingerprint(all[0], all[1], all[2])
+}
+
+// `farcast redeploy` replaces the entrance only once the kernel says that it
+// works with the new keys. A kernel without usable ones says that too: a missing
+// field alone means that the kernel is older than the field.
+func TestTheKernelSaysWhichKeysItWorksWith(t *testing.T) {
+	w := newWorld(t, 100) // without a Pod, because a new lease writes the checkpoint too
+	want := func(when, keys string, atOnce bool) Report {
+		t.Helper()
+		rep := w.look(tick)
+		if rep.Public.LeaseKeys != keys || rep.PublicChanged != atOnce {
+			t.Errorf("%s: %q, to write %v; want %q, %v", when, rep.Public.LeaseKeys, rep.PublicChanged, keys, atOnce)
+		}
+		return rep
+	}
+	w.look(0)
+	first := fingerprintOf(t, oneSetOfKeys())
+	want("the first set", first, false)
+
+	after := leasetest.NewKeys(t)
+	after.Write(t, w.keys)
+	want("a new set", fingerprintOf(t, after), true)
+	want("the same one", fingerprintOf(t, after), false)
+
+	// Files that cannot be used change nothing, so the kernel still says what it
+	// works with.
+	if err := os.WriteFile(filepath.Join(w.keys, "meter.crt"), []byte("no"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.wantProblem(want("unusable files", fingerprintOf(t, after), false), "goes on with the last ones")
+
+	// One that starts again has nothing, and says so at once.
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.start()
+	w.wantProblem(want("after a restart", NoLeaseKeys, true), "has no usable set of keys")
+	// A field that is missing would send the operator to `farcast kernel deploy`,
+	// which cannot help. So its name and this word stay as they are.
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedPublic(t, w)["lease_keys"]; got != "none" {
+		t.Errorf("without keys the checkpoint says %v", got)
+	}
+	want("still none", NoLeaseKeys, false)
+	after.Write(t, w.keys)
+	want("the set is whole again", fingerprintOf(t, after), true)
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedPublic(t, w)["lease_keys"]; got != fingerprintOf(t, after) {
+		t.Errorf("with keys the checkpoint says %v", got)
+	}
+}
+
+// storedPublic is what the checkpoint says about the public side, by the names
+// that `farcast` reads.
+func storedPublic(t *testing.T, w *world) map[string]any {
+	t.Helper()
+	var cp struct {
+		Observed struct {
+			Public map[string]any `json:"public"`
+		} `json:"observed"`
+	}
+	if err := json.Unmarshal([]byte(w.stored.cm.Data[CheckpointKey()]), &cp); err != nil || cp.Observed.Public == nil {
+		t.Fatalf("%v: %s", err, w.storedText())
+	}
+	return cp.Observed.Public
+}
+
+// An instance on which nothing is public gets no field: `redeploy` waits for
+// nothing there.
+func TestNoKeysAreNamedWhileNothingIsPublic(t *testing.T) {
+	w := newWorld(t, 100)
+	w.look(0)
+	w.record.Routes = nil
+	w.record.Revision++
+	if rep := w.look(tick); rep.Public.LeaseKeys != "" || len(rep.Public.Problems) != 0 {
+		t.Errorf("%+v", rep.Public)
+	}
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, there := storedPublic(t, w)["lease_keys"]; there {
+		t.Errorf("the checkpoint says %v", got)
+	}
+}
+
+// A `redeploy` that ends half way leaves an entrance that only the running
+// kernel can still reach. Nothing else about the site looks wrong.
+func TestSinceWhenAnEntranceHasOldKeys(t *testing.T) {
+	w := newWorld(t, 100)
+	before, after := leasetest.NewKeys(t), leasetest.NewKeys(t)
+	before.Write(t, w.keys)
+	first, second := leasetest.Start(t, before, w.clock), leasetest.Start(t, after, w.clock)
+	a := w.add("a")
+	at := map[netip.Addr]*place{a.ip: {entrance: first, meter: first}}
+	w.overTheNetwork(at)
+	want := func(when string, rep Report, since time.Time) {
+		t.Helper()
+		if !rep.Public.OldKeysSince.Equal(since) {
+			t.Errorf("%s: %v, want %v", when, rep.Public.OldKeysSince, since)
+		}
+	}
+	want("at first", w.look(0), time.Time{})
+	want("a minute later", w.look(tick), time.Time{})
+
+	after.Write(t, w.keys)
+	rep := w.look(tick)
+	since := rep.At
+	want("new keys", rep, since)
+	want("later", w.look(tick), since)
+	*at[a.ip] = place{first, first, true, true}
+	want("it does not answer", w.look(tick), since)
+	w.cluster.nsErr = map[string]error{"farcast-system": errors.New("forbidden")}
+	want("nobody could list the Pods", w.look(tick), since)
+	w.cluster.nsErr = nil
+
+	// The kernel starts again, in the next month. The Pod does not answer at
+	// first, and is a stranger then. All that is since the same moment.
+	if err := w.save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := storedPublic(t, w)["old_keys_since"].(string); got != since.Format(time.RFC3339Nano) {
+		t.Errorf("the checkpoint says %q, want %v", got, since)
+	}
+	w.start()
+	w.overTheNetwork(at)
+	want("after a restart, without an answer", w.look(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC).Sub(w.clock.Now())), since)
+	*at[a.ip] = place{entrance: first, meter: first}
+	rep = w.look(tick)
+	want("after a restart", rep, since)
+	if rep.Public.Meter != "silent" {
+		t.Errorf("guard: the meter %s", rep.Public.Meter)
+	}
+
+	// The command runs again. Until the old Pod is on its way out, its keys count.
+	b := w.add("b")
+	at[b.ip] = &place{entrance: second, meter: second}
+	want("both run", w.look(tick), since)
+	w.end(a)
+	want("the old one is ending", w.look(tick), time.Time{})
+	w.remove(a)
+	want("it is gone", w.look(tick), time.Time{})
+
+	// The next one never says anything. What the one before had is not its fault.
+	leasetest.NewKeys(t).Write(t, w.keys)
+	rep = w.look(tick)
+	want("new keys again", rep, rep.At)
+	c := w.add("c")
+	at[c.ip] = &place{second, second, true, true}
+	w.remove(b)
+	want("only one without an answer is left", w.look(tick), time.Time{})
+}
+
+// One that has never answered says nothing about its keys. A kernel without any
+// cannot say anything about them either.
+func TestAnEntranceThatDoesNotAnswerHasNoOldKeys(t *testing.T) {
+	w := newWorld(t, 100)
+	w.add("a").silent = true
+	w.look(0)
+	if rep := w.look(tick); !rep.Public.OldKeysSince.IsZero() {
+		t.Errorf("it does not answer: %v", rep.Public.OldKeysSince)
+	}
+	if err := os.Remove(filepath.Join(w.keys, "tls.key")); err != nil {
+		t.Fatal(err)
+	}
+	w.start()
+	if rep := w.look(tick); !rep.Public.OldKeysSince.IsZero() || rep.Public.LeaseKeys != NoLeaseKeys {
+		t.Errorf("no keys: %+v", rep.Public)
 	}
 }

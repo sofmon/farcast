@@ -230,7 +230,8 @@ func TestEveryWriteNamesFarcast(t *testing.T) {
 			return c.ReplaceConfigMap(ctx, pin(cm.Metadata.ResourceVersion))
 		}},
 		{"CreateMissingConfigMap", http.MethodPost, "/api/v1/namespaces/farcast-system/configmaps", func() error {
-			return c.CreateMissingConfigMap(ctx, bytes.Replace(pin(""), []byte("datasphered-pin"), []byte("farcast-routes"), 1))
+			_, err := c.CreateMissingConfigMap(ctx, bytes.Replace(pin(""), []byte("datasphered-pin"), []byte("farcast-routes"), 1))
+			return err
 		}},
 		{"CreateMissing", http.MethodPost, "/api/v1/namespaces/web/secrets", func() error {
 			_, err := c.CreateMissing(ctx, splitOne(t, keyV1))

@@ -4474,13 +4474,13 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 		rollout := "/apis/apps/v1/namespaces/" + tcdeploy.DefaultNamespace + "/deployments/" + tcdeploy.DefaultName
 		const maps = "/api/v1/namespaces/farcast-system/configmaps"
 		want := []answeredRequest{{"writer", http.MethodGet, "/api/v1/namespaces", 0}, {"writer", http.MethodGet, rollout, 0},
-			{"writer", http.MethodPost, maps, 0}, {"writer", http.MethodPost, maps, 0}}
+			{"writer", http.MethodPost, maps, 0}, {"writer", http.MethodPost, maps, 0}, {"writer", http.MethodGet, maps + "/technocore-ledger", 0}}
 		for i, w := range applyWrites(b) {
 			want = append(want, answeredRequest{"writer", http.MethodPatch, factPath(t, w), i})
 		}
 		want = append(want, answeredRequest{"writer", http.MethodGet, rollout, len(applyWrites(b))})
 		if len(applyWrites(b)) == 0 || !slices.Equal(writerSent, want) {
-			t.Errorf("the writer sent\n%+v\nwant its preflight, the kernel's limit, its two empty records, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
+			t.Errorf("the writer sent\n%+v\nwant its preflight, the kernel's limit, its two empty records, the checkpoint that says whether one was lost, one apply per planned document in order, then the rollout read\n%+v", writerSent, want)
 		}
 		written := append(wantCreates(t, s.Requests()), wantWrites(t, streamOf(appliedBodies(t, appliedRequests(s))))...)
 		if want := planWrites(b); !reflect.DeepEqual(written, want) {

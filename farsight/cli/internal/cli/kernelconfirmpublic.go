@@ -60,6 +60,8 @@ const (
 		"Say with --public-cost how much of the %s was for that; --public-cost 0 says none was. Nothing was written"
 	msgPublicCostNoAddress = "instance %q has never published an application, so no part of its bill is for data that strangers sent to a public address. " +
 		"Leave --public-cost out. Nothing was written"
+	msgConfirmRecordLost = "the route record of instance %q says that nothing was ever public, and TechnoCore has seen that something was. " +
+		"So somebody deleted it, and without it nobody can say whether this bill needs a second amount. 'farcast publish rm %s --everything' writes a new record. Then enter the bill again. Nothing was written"
 	msgPublicCostTooEarly = "instance %q first published an application on %s, and the bill for %s is for days before that, " +
 		"so no part of it is for data that strangers sent to the public address. Leave --public-cost out. Nothing was written"
 
@@ -293,7 +295,7 @@ type confirmEffect struct {
 // and has written nothing.
 func (c *kernelConfirmCommand) examine(ctx context.Context, rd kernelStateReader, meta *config.InstanceMetadata,
 	p preparedKernelConfirm, mode consentMode, entered time.Time) (confirmEffect, error) {
-	published, err := c.examineRoutes(ctx, rd, meta, p)
+	record, err := publishedRecord(ctx, rd)
 	if err != nil {
 		return confirmEffect{}, err
 	}
@@ -301,26 +303,59 @@ func (c *kernelConfirmCommand) examine(ctx context.Context, rd kernelStateReader
 	if err != nil {
 		return confirmEffect{}, err
 	}
+	switch {
+	case record != nil:
+		// TechnoCore may remember an earlier day than a record that was written
+		// anew.
+		if b.cp.Public != nil {
+			record.Since = earlierDay(record.Since, b.cp.Public.PublishedSince)
+		}
+	case sawPublic(b.cp):
+		return confirmEffect{}, withKind(kindDocumentUnreadable, fmt.Errorf(msgConfirmRecordLost, meta.Name, meta.Name))
+	case b.unread != nil:
+		return confirmEffect{}, fmt.Errorf(msgConfirmUnread, b.unread)
+	}
+	published, err := c.examineRoutes(record, meta, p)
+	if err != nil {
+		return confirmEffect{}, err
+	}
 	return c.decide(meta, p, mode, entered, published, b)
 }
 
-// examineRoutes reports whether the instance has ever published, which its route
-// record says, and holds --public-cost against that. One that never published
-// has an empty record, or none if its kernel was never deployed. A record that
-// cannot be read refuses: without it nobody can say whether the bill needs a
-// second amount.
-func (c *kernelConfirmCommand) examineRoutes(ctx context.Context, rd kernelStateReader, meta *config.InstanceMetadata, p preparedKernelConfirm) (bool, error) {
+// publishedRecord is the route record of an instance that has published, and nil
+// for one that never has: that one has an empty record, or none if its kernel was
+// never deployed. A record that cannot be read refuses: without it nobody can say
+// whether the bill needs a second amount.
+func publishedRecord(ctx context.Context, rd kernelStateReader) (*routes.Document, error) {
 	data, _, found, err := readRoutesData(ctx, rd)
 	if err != nil {
-		return false, fmt.Errorf(msgConfirmUnread, err)
+		return nil, fmt.Errorf(msgConfirmUnread, err)
 	}
-	var doc *routes.Document
-	if found {
-		if doc, err = parseRoutes(data); err != nil {
-			return true, fmt.Errorf(msgConfirmUnread, err)
-		}
+	if !found {
+		return nil, nil
 	}
-	if doc == nil || !doc.EverPublished() {
+	doc, err := parseRoutes(data)
+	if err != nil {
+		return nil, fmt.Errorf(msgConfirmUnread, err)
+	}
+	if !doc.EverPublished() {
+		return nil, nil
+	}
+	return doc, nil
+}
+
+// earlierDay is the earlier of the two days, and day where other is none.
+func earlierDay(day, other string) string {
+	if _, err := time.Parse(time.DateOnly, other); err == nil && other < day {
+		return other
+	}
+	return day
+}
+
+// examineRoutes reports whether the instance has ever published, and holds
+// --public-cost against that.
+func (c *kernelConfirmCommand) examineRoutes(doc *routes.Document, meta *config.InstanceMetadata, p preparedKernelConfirm) (bool, error) {
+	if doc == nil {
 		if c.publicCost.value > 0 {
 			return false, usagef(msgPublicCostNoAddress, meta.Name)
 		}

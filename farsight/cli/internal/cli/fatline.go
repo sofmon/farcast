@@ -48,8 +48,8 @@ type clusterApplier interface {
 	// other's figure (ADR 0026 decision 10).
 	ApplyAt(ctx context.Context, manifest []byte, resourceVersion string) error
 	// CreateMissingConfigMap leaves one that is there as it is, which is no
-	// error. kernel deploy makes its two records with it.
-	CreateMissingConfigMap(ctx context.Context, manifest []byte) error
+	// error: made is then false. kernel deploy makes its two records with it.
+	CreateMissingConfigMap(ctx context.Context, manifest []byte) (made bool, err error)
 	RolloutStatus(ctx context.Context, namespace, name string, timeout time.Duration) error
 	// StatefulSetSettled is asked of a keyholder that was deployed again, whose
 	// replicas are replaced one after another.

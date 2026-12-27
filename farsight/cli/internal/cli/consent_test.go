@@ -1258,9 +1258,12 @@ func confirmLineOnTheCommands(t *testing.T) {
 					}
 				case "kernel deploy":
 					// The limit it would replace is read once more (ADR 0026 P2),
-					// and the two records are there before the first apply.
+					// and the two records are there before the first apply. When it
+					// made the route record, it asks the checkpoint whether one was
+					// lost.
 					const create = "POST /api/v1/namespaces/farcast-system/configmaps"
-					want = []string{"GET /api/v1/namespaces", "GET /apis/apps/v1/namespaces/farcast-system/deployments/technocore", create, create}
+					want = []string{"GET /api/v1/namespaces", "GET /apis/apps/v1/namespaces/farcast-system/deployments/technocore", create, create,
+						"GET /api/v1/namespaces/farcast-system/configmaps/technocore-ledger"}
 				default:
 					want = []string{"GET /api/v1/namespaces"}
 				}

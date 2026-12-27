@@ -171,3 +171,24 @@ func otherAlgorithm(t *testing.T, key any) struct{ cert, key []byte } {
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),
 	}
 }
+
+// Both sides of `farcast redeploy` work the fingerprint out for themselves, so
+// it may never change for a set of keys.
+func TestTheFingerprintOfASet(t *testing.T) {
+	a, b, c := Certificate{der: []byte("ab")}, Certificate{der: []byte("c")}, Certificate{der: []byte("d")}
+	const want = "febb2fc5e2b7f08feafc5d7b28689b27b3e76f20bc5503e74190d0964365d93d"
+	if got := Fingerprint(a, b, c); got != want {
+		t.Errorf("%s", got)
+	}
+	all := map[string]string{}
+	for name, set := range map[string][3]Certificate{
+		"as it is": {a, b, c}, "two changed places": {a, c, b}, "another beginning": {b, a, c},
+		"cut elsewhere": {{der: []byte("a")}, {der: []byte("bc")}, c},
+	} {
+		sum := Fingerprint(set[0], set[1], set[2])
+		if other, there := all[sum]; there {
+			t.Errorf("%q and %q have one fingerprint", name, other)
+		}
+		all[sum] = name
+	}
+}

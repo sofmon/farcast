@@ -90,7 +90,7 @@ All of it before the question, and before anything is written. In a plan each is
 | no route record | `kernel deploy` |
 | a route record from a newer farcast | update farcast on this machine |
 | a route record that the reader may not read | `reader grant` |
-| a damaged route record, or one that is gone while the entrance is there | `publish rm --everything` |
+| a damaged route record, or one that is gone while the entrance is there or TechnoCore has seen something public | `publish rm --everything` |
 | the application is not there, is stopped, has no origin label, has another container than its own and the door, or its requests cannot be read | `run` |
 | its name is longer than 50 characters, or its namespace is not one that FarCast manages | |
 | another origin is published in the same namespace | `publish rm` |
@@ -208,7 +208,7 @@ The writer opens. It reads the route record, the checkpoint, the limit, the FatL
 - It says which certificates stay valid until when, and names the `TXT` record that should go. **The last `rm` also says what the reserved address costs from now on,** and forgets the saved line.
 - **What it says of the hostname goes by the last reading of the record** and not by what this run did: closed already, still open, or nobody knows.
 - **When it ends before the entrance was stopped,** for example because somebody stopped the command right after 2, it says that the entrance and its load balancer may still run and what they cost, and not that only the address costs money. In JSON that is `entrance_left`.
-- **It never says that nothing was ever public when it could not look.** A record that is gone or empty says so only together with an entrance that is not there. If the entrance cannot be read, the command is refused.
+- **It never says that nothing was ever public when it could not look.** A record that is gone or empty says so only when the entrance is not there and TechnoCore has seen nothing public *(the second since P3.10, step a, 2026-12-27)*. If one of the two cannot be read, the command is refused.
 - Each wait that ran out is said, with what it means. A failed write does not stop the lines that do not depend on it, and the command then ends with an error.
 
 **`--everything` needs no record that can be read** *(added 2026-12-26, after the review)*. A route record that somebody damaged or deleted by hand would otherwise keep a site open that no command could close, while a flood costs money. So with this flag:
@@ -217,7 +217,7 @@ The writer opens. It reads the route record, the checkpoint, the limit, the FatL
 - the plan has a notice of what was wrong, and the option is a part of the digest;
 - a record from a newer farcast is treated the same way, because this command must always go through. What this farcast does not know in it is lost, so the refusals and `check` name the update of farcast first.
 
-A record that is gone counts as deleted when the entrance is there. `add`, `budget`, `rekey` and `rm` with one hostname then refuse, and name `rm --everything`.
+A record that is gone counts as deleted when the entrance is there or TechnoCore has seen something public. `add`, `budget`, `rekey` and `rm` with one hostname then refuse, and name `rm --everything`.
 
 ## `budget`
 
@@ -232,7 +232,7 @@ A record that is gone counts as deleted when the entrance is there. `add`, `budg
 
 ## `check`
 
-It reads as the reader: the record, the checkpoint, the renewer's status, the Deployments. From this machine it looks up `A`, `AAAA`, `TXT` and `CAA`, and opens one encrypted connection to each hostname at the reserved address, as a browser would. Every source that could not be read is *not known*, and never a guess. It says where it looked from. For a damaged route record, or one that is gone while the entrance is there, it says what is wrong and names `rm --everything`, because TechnoCore's own text sends the operator here.
+It reads as the reader: the record, the checkpoint, the renewer's status, the Deployments. From this machine it looks up `A`, `AAAA`, `TXT` and `CAA`, and opens one encrypted connection to each hostname at the reserved address, as a browser would. Every source that could not be read is *not known*, and never a guess. It says where it looked from. For a damaged route record, or one that is gone while the entrance is there or TechnoCore has seen something public, it says what is wrong and names `rm --everything`, because TechnoCore's own text sends the operator here.
 
 It prints for each hostname what is right, what is missing and the next step. A hostname that is recorded, with everything running and no answer, may be one whose `rm` was stopped: the next step is that `rm`. If the site is to stay open, it is that `rm` and then `add`, because nothing else opens the policy of 1 again.
 

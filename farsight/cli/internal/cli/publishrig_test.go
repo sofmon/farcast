@@ -61,6 +61,9 @@ type publishRig struct {
 	state, reason string
 	// ledger changes TechnoCore's book of the public side at every look.
 	ledger func(*kernel.PublicLedger)
+	// saw says that TechnoCore keeps such a book: since the first look at a
+	// record that something was published in, or at a running entrance.
+	saw bool
 	// mark is the number of requests at the end of site.
 	mark int
 
@@ -171,6 +174,14 @@ func (r *publishRig) kernel(args ...string) {
 func (r *publishRig) look(t *testing.T, ledger cost.Snapshot, edit func(*kernel.Checkpoint)) {
 	t.Helper()
 	r.configMap(kernel.DefaultCheckpointName, kernel.CheckpointKey(), checkpointOf(t, ledger, edit))
+}
+
+// forgotten is TechnoCore's checkpoint on an instance that never published, or
+// after somebody deleted the old one.
+func (r *publishRig) forgotten(t *testing.T) {
+	t.Helper()
+	r.saw = false
+	r.look(t, r.spent(t, 12), func(cp *kernel.Checkpoint) { cp.Last, cp.Observed.At = r.now, r.now })
 }
 
 func (r *publishRig) record(t *testing.T, raw string) {
@@ -436,6 +447,9 @@ func (r *publishRig) partsLook(t *testing.T) {
 	r.look(t, r.spent(t, 12), func(cp *kernel.Checkpoint) {
 		cp.Last, cp.Observed.At = r.now, r.now
 		pods := r.copies(t, deploy.Entrance)
+		if r.saw = r.saw || record.EverPublished() || pods > 0; !r.saw {
+			return
+		}
 		p := &kernel.PublicObservation{Revision: record.Revision, Raised: record.Budget.Raised, EntranceRevision: uint64(record.Revision), Pods: pods, Leased: pods}
 		if r.state != "" || len(record.Routes) > 0 {
 			p.State, p.Reason = cmp.Or(r.state, "open"), r.reason

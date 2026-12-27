@@ -26,6 +26,7 @@ import (
 	"github.com/sofmon/farcast/fatline/policy"
 	"github.com/sofmon/farcast/planck/translate"
 	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/kernel"
 )
 
 const otherHost = "other.example"
@@ -733,6 +734,77 @@ func TestPublishRmEverything(t *testing.T) {
 			}
 		})
 	}
+
+	// Somebody deleted the visitors' entrance too. Then TechnoCore alone says
+	// that something was public, and since when.
+	t.Run("the record and the entrance are gone", func(t *testing.T) {
+		r := two(t)
+		r.ledger = func(g *kernel.PublicLedger) { g.PublishedSince = "2026-11-02" }
+		r.partsLook(t)
+		before := r.routes(t)
+		r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
+		r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
+		r.mark = len(r.s.Requests())
+
+		// Without TechnoCore's word nobody knows. Nothing is written, and nothing
+		// is said to be closed.
+		value := r.value(t, kernel.DefaultCheckpointName, kernel.CheckpointKey())
+		refused := func(what, kind string) {
+			t.Helper()
+			for _, flags := range [][]string{{"--everything", "--yes"}, {"--everything", "--plan"}, {"--yes"}} {
+				args := []string{writeName}
+				if len(flags) == 1 {
+					args = rmArgs
+				}
+				got := r.run(t, output.ModeHuman, r.remover(t, flags...), args, nil)
+				if got.err == nil || !strings.Contains(got.err.Error(), errNeverUnsure.Error()) || strings.Contains(got.err.Error(), " is closed, ") ||
+					kindOf(classified(got.err)) != kind || len(r.written()) > 0 {
+					t.Errorf("%s, %v: it ended with %v (%s) and wrote %v", what, flags, got.err, kindOf(classified(got.err)), r.written())
+				}
+			}
+		}
+		r.configMap(kernel.DefaultCheckpointName, kernel.CheckpointKey(), "{")
+		refused("a damaged checkpoint", kindDocumentUnreadable)
+		r.configMap(kernel.DefaultCheckpointName, kernel.CheckpointKey(), value)
+		r.before = func(q kubetest.Request) (int, []byte, bool) {
+			if q.Method != http.MethodGet || !strings.HasSuffix(q.Path, "/configmaps/"+kernel.DefaultCheckpointName) {
+				return 0, nil, false
+			}
+			return failedAt(http.StatusForbidden)
+		}
+		refused("a checkpoint that may not be read", kindForbidden)
+		r.before = nil
+
+		// One that this farcast cannot use shows all the same that something was
+		// public.
+		for what, edit := range map[string]func(*kernel.Checkpoint){
+			"a newer checkpoint": func(cp *kernel.Checkpoint) { cp.Version = 99 },
+			"a damaged ledger":   func(cp *kernel.Checkpoint) { cp.Ledger.Hourly = map[string]float64{"noon": 1} },
+			"a good checkpoint":  func(*kernel.Checkpoint) {},
+		} {
+			var cp kernel.Checkpoint
+			if err := json.Unmarshal([]byte(value), &cp); err != nil {
+				t.Fatal(err)
+			}
+			edit(&cp)
+			raw, err := json.Marshal(cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.configMap(kernel.DefaultCheckpointName, kernel.CheckpointKey(), string(raw))
+			if got := r.run(t, output.ModeHuman, r.remover(t, "--everything", "--plan"), []string{writeName}, nil); got.err != nil {
+				t.Errorf("%s: --plan ended with %v", what, got.err)
+			}
+			got := r.run(t, output.ModeJSON, r.remover(t, "--everything", "--yes"), []string{writeName}, nil)
+			if got.err != nil || !printedAs[publishRmResult](t, got.stdout).NewRecord {
+				t.Fatalf("%s: it ended with %v\n%s", what, got.err, got.stdout)
+			}
+			if after := r.routes(t); after.Since != "2026-11-02" || after.Revision <= before.Revision {
+				t.Errorf("%s: the new record is %+v", what, after)
+			}
+			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
+		}
+	})
 
 	t.Run("asked at a terminal", func(t *testing.T) {
 		r := two(t)

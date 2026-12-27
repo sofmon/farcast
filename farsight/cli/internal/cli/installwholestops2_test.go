@@ -127,12 +127,13 @@ func (c lateCluster) CreateConfigMap(ctx context.Context, doc []byte) error {
 	return c.r.meet("created the pin", c.Client.CreateConfigMap(ctx, doc))
 }
 
-func (c lateCluster) CreateMissingConfigMap(ctx context.Context, doc []byte) error {
+func (c lateCluster) CreateMissingConfigMap(ctx context.Context, doc []byte) (bool, error) {
 	var cm tkube.ConfigMap
 	if err := json.Unmarshal(doc, &cm); err != nil {
-		return err
+		return false, err
 	}
-	return c.r.meet("created "+cm.Metadata.Name, c.Client.CreateMissingConfigMap(ctx, doc))
+	made, err := c.Client.CreateMissingConfigMap(ctx, doc)
+	return made, c.r.meet("created "+cm.Metadata.Name, err)
 }
 
 // lateGrants is the bucket's IAM policy, whose writes are points.

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +37,7 @@ type publicWriter interface {
 	DeleteSecret(ctx context.Context, namespace, name, uid string) error
 	RolloutStatus(ctx context.Context, namespace, name string, timeout time.Duration) error
 	CreateMissing(ctx context.Context, manifest []byte) (made bool, err error)
-	CreateMissingConfigMap(ctx context.Context, manifest []byte) error
+	CreateMissingConfigMap(ctx context.Context, manifest []byte) (made bool, err error)
 	WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error)
 }
 
@@ -106,6 +107,7 @@ type closing struct {
 	// written, so that nothing has to be read between that write and its stop.
 	entrance     cluster.DeploymentState
 	entranceRead bool
+	entranceErr  error // why it could not be read
 
 	// entranceOff says that nothing of the visitors' entrance costs money any
 	// more, as far as this command knows.
@@ -184,8 +186,8 @@ func (c *closing) run(ctx context.Context, hostname string) error {
 }
 
 func (c *closing) lookAtEntrance(ctx context.Context) {
-	st, err := c.cl.DeploymentState(ctx, routes.Namespace, deploy.Entrance)
-	c.entrance, c.entranceRead = st, err == nil
+	c.entrance, c.entranceErr = c.cl.DeploymentState(ctx, routes.Namespace, deploy.Entrance)
+	c.entranceRead = c.entranceErr == nil
 }
 
 // openPaths are the open hostnames that a closing takes out: hostname alone, or
@@ -236,7 +238,8 @@ func (c *closing) takeOut(ctx context.Context, hostname string) error {
 		// command because the hostname was the wrong one.
 		short, stop := context.WithTimeout(context.WithoutCancel(ctx), recordWait)
 		defer stop()
-		if record, _, unread := readRoutes(short, c.cl); unread == nil {
+		// An empty record says nothing here: the one with the hostname is lost.
+		if record, _, unread := readRoutes(short, c.cl); unread == nil && record.EverPublished() {
 			c.was.read, c.was.open = true, len(openPaths(record, hostname)) > 0
 			_ = c.letIn(short, record)
 		}
@@ -327,10 +330,10 @@ func (c *closing) readRecord(ctx context.Context, hostname string) (*routes.Docu
 	if !c.entranceRead {
 		c.lookAtEntrance(ctx)
 	}
-	record, damaged := usableRecord(data, found, c.entrance)
+	record, damaged, unread := recordBeside(ctx, c.cl, data, found, c.entrance.Present, c.now())
 	switch {
-	case damaged == nil && !record.EverPublished() && !c.entranceRead:
-		return nil, "", errNeverUnsure
+	case damaged == nil && !record.EverPublished() && (!c.entranceRead || unread != nil):
+		return nil, "", fmt.Errorf("%w: %w", errNeverUnsure, cmp.Or(c.entranceErr, unread))
 	case damaged == nil:
 		c.was.never = !record.EverPublished()
 		return record, version, nil
@@ -341,17 +344,19 @@ func (c *closing) readRecord(ctx context.Context, hostname string) (*routes.Docu
 	return rescuedRecord(ctx, c.cl, c.meta, data, c.now()), version, nil
 }
 
-// errRecordGone is an instance with parts of the public side whose route record
-// says that nothing was ever public.
-var errRecordGone = errors.New("the instance's route record says that nothing was ever public, and yet the visitors' entrance was made. " +
+// errRecordGone is an instance that shows something of a public side while its
+// route record says that nothing was ever public.
+var errRecordGone = errors.New("the instance's route record says that nothing was ever public, and yet the visitors' entrance is there, or TechnoCore has worked with a public site. " +
 	"So somebody deleted the record, and nobody knows what is open")
 
 // errNeverUnsure is a route record that says the same while nobody could look
-// for the visitors' entrance.
-var errNeverUnsure = errors.New("the route record says that nothing was ever public, and the visitors' entrance could not be read, so nobody knows whether that is so")
+// for the visitors' entrance, or ask TechnoCore.
+var errNeverUnsure = errors.New("the route record says that nothing was ever public, and what else would show it could not be read, so nobody knows whether that is so")
 
-// usableRecord is the route record in a ConfigMap, or why it cannot be used.
-func usableRecord(data map[string]string, found bool, entrance cluster.DeploymentState) (*routes.Document, error) {
+// usableRecord is the route record in a ConfigMap, or why it cannot be used. An
+// empty one is as good as none, and is the truth only where neither the visitors'
+// entrance nor TechnoCore says otherwise.
+func usableRecord(data map[string]string, found, entrance bool, guard guardLook) (*routes.Document, error) {
 	record := &routes.Document{Version: routes.Version}
 	if found {
 		var err error
@@ -359,10 +364,26 @@ func usableRecord(data map[string]string, found bool, entrance cluster.Deploymen
 			return nil, err
 		}
 	}
-	if !record.EverPublished() && entrance.Present {
+	if !record.EverPublished() && (entrance || guard.sawPublic()) {
 		return nil, withKind(kindDocumentUnreadable, errRecordGone)
 	}
 	return record, nil
+}
+
+// recordBeside is usableRecord for a command that has not read TechnoCore's
+// checkpoint. It reads that for an empty record alone. unread is why it could not
+// ask TechnoCore, when that would have decided.
+func recordBeside(ctx context.Context, rd configMapReader, data map[string]string, found, entrance bool, now time.Time) (record *routes.Document, damaged, unread error) {
+	record, damaged = usableRecord(data, found, entrance, guardLook{})
+	if damaged != nil || record.EverPublished() {
+		return record, damaged, nil
+	}
+	// A checkpoint that cannot be used may still show that something was public.
+	guard, err := readGuard(ctx, rd, now)
+	if record, damaged = usableRecord(data, found, entrance, guard); damaged == nil {
+		unread = cmp.Or(err, guard.unread)
+	}
+	return record, damaged, unread
 }
 
 // recordRefusal adds to the refusal of a record that cannot be used what gets past
@@ -393,6 +414,7 @@ func rescuedRecord(ctx context.Context, rd configMapReader, meta *config.Instanc
 	}
 	if g, err := readGuard(ctx, rd, now); err == nil && g.cp.Public != nil {
 		known.Revision, known.Raised = max(known.Revision, g.cp.Public.Revision), g.cp.Public.Raised
+		known.Since = g.cp.Public.PublishedSince
 	}
 	return routes.Rescue([]byte(data[routes.Key]), known)
 }

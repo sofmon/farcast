@@ -18,6 +18,8 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube/kubetest"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
+	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
+	"github.com/sofmon/farcast/technocore/kernel"
 )
 
 // Two commands on one instance at the same time. A command waits for minutes, and
@@ -278,6 +280,8 @@ func TestPublishRmThatCannotStopTheEntrance(t *testing.T) {
 func TestPublishRmWithoutTheRecordAndTheEntrance(t *testing.T) {
 	r := opened(t)
 	r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
+	// TechnoCore could tell too, and its checkpoint is gone as well.
+	r.s.Remove("v1", "ConfigMap", tcdeploy.DefaultNamespace, kernel.DefaultCheckpointName)
 	r.before = func(q kubetest.Request) (int, []byte, bool) {
 		if q.As == "writer" || !strings.HasSuffix(q.Path, "/deployments/"+deploy.Entrance) {
 			return 0, nil, false
