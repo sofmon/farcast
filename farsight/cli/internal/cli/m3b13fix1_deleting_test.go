@@ -306,7 +306,7 @@ var fix1Subjects = []fix1Subject{
 				r.note("pin store")
 				return nil, errFix1Reached
 			}
-			c.newPlanReader = func(clusterRef) (keyholderPlanReader, error) {
+			c.newPlanReader = func(clusterRef) (keyholderDeployReader, error) {
 				r.note("plan reader")
 				return nil, errFix1Reached
 			}
@@ -339,7 +339,7 @@ var fix1Subjects = []fix1Subject{
 		run: func(r *fix1Rig, env *Env, _ *m3b10cAnswers, flags []string) error {
 			c := withFlags(r.t, &kernelDeployCommand{}, flags...)
 			r.deployer(&c.deployer)
-			c.newPlanReader = func(clusterRef) (kernelPlanReader, error) {
+			c.newPlanReader = func(clusterRef) (kernelDeployReader, error) {
 				r.note("plan reader")
 				return nil, errFix1Reached
 			}

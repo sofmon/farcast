@@ -23,7 +23,7 @@ func m3b8bKernel(t *testing.T, r *kernelRig, log *m3b8bLog, flags ...string) *ke
 		log.opened(ref)
 		return newCluster(ref)
 	}
-	c.newPlanReader = func(ref clusterRef) (kernelPlanReader, error) {
+	c.newPlanReader = func(ref clusterRef) (kernelDeployReader, error) {
 		log.opened(ref)
 		return newReader(ref)
 	}

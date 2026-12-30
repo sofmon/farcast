@@ -77,7 +77,7 @@ func (r *limitRig) again(t *testing.T, flags ...string) {
 	t.Helper()
 	r.cmd = withFlags(t, testKernelDeploy(r.fc, r.fb), flags...)
 	r.cmd.deployer.now = planClock
-	r.cmd.newPlanReader = func(clusterRef) (kernelPlanReader, error) { return limitReads{r.fc, "reader", r}, nil }
+	r.cmd.newPlanReader = func(clusterRef) (kernelDeployReader, error) { return limitReads{r.fc, "reader", r}, nil }
 	r.cmd.deployer.newCluster = func(clusterRef) (clusterApplier, error) { return limitReads{r.fc, "writer", r}, nil }
 	r.reads = nil
 }
@@ -239,14 +239,16 @@ func TestAnUnchangedLimitIsNoNews(t *testing.T) {
 			}
 			quiet := func(t *testing.T, how string, r *limitRig, out string, err error) {
 				t.Helper()
-				reads := 2 // the plan's, and the writer's once more before the apply
-				if how == "--plan" {
-					reads = 1
+				// The plan reads the route record, and the look that warns reads it
+				// and the checkpoint.
+				reads, maps := 1, []string{routes.ConfigMapName, routes.ConfigMapName, kernel.DefaultCheckpointName}
+				if how != "--plan" {
+					// The writer reads the limit once more before the apply. The
+					// checkpoint is read once after the yes, when the deploy has just
+					// made the route record, and never for the limit.
+					reads, maps = 2, append(maps, kernel.DefaultCheckpointName)
 				}
-				// The checkpoint is read once after the yes, when the deploy has just
-				// made the route record, and never for the limit.
-				checkpoints := reads - 1
-				if err != nil || len(r.reads) != reads || len(r.fc.mapReads) != checkpoints || checkpoints == 1 && r.fc.mapReads[0] != kernel.DefaultCheckpointName || strings.Contains(out, "previous_") {
+				if err != nil || len(r.reads) != reads || !slices.Equal(r.fc.mapReads, maps) || strings.Contains(out, "previous_") {
 					t.Errorf("%v %q, %s: %v, the limit read as %q, the ConfigMaps %q:\n%s", limit, flags, how, err, r.reads, r.fc.mapReads, out)
 				}
 			}

@@ -23,7 +23,8 @@ type configMapReader interface {
 
 type costsCommand struct {
 	// newCluster opens the cluster as the instance's reader (ADR 0023 M2.4).
-	newCluster func(clusterRef) (configMapReader, error)
+	newCluster func(clusterRef) (publicLooker, error)
+	now        func() time.Time // time.Now when unset
 }
 
 func (*costsCommand) Name() string { return "costs" }
@@ -69,14 +70,15 @@ the address at 90% of the limit. The total for the applications leaves out the
 data that strangers sent and the traffic above the month's budget, and it alone
 decides whether applications are stopped. When the whole total is over the
 limit while applications keep running, the report says by how much, and what
-would end it.`)
+would end it. It names the public addresses, and it warns when visitors cannot
+come in or something else is wrong with the public side.`)
 }
 
 func (c *costsCommand) SetFlags(*flag.FlagSet) {}
 
 func (c *costsCommand) ensureDefaults() {
 	if c.newCluster == nil {
-		c.newCluster = func(r clusterRef) (configMapReader, error) {
+		c.newCluster = func(r clusterRef) (publicLooker, error) {
 			// A refusal returns a nil reader, never a nil *cluster.Client
 			// inside a non-nil one.
 			cl, err := openCluster(r)
@@ -85,6 +87,9 @@ func (c *costsCommand) ensureDefaults() {
 			}
 			return cl, nil
 		}
+	}
+	if c.now == nil {
+		c.now = time.Now
 	}
 }
 
@@ -124,7 +129,7 @@ func (c *costsCommand) Run(ctx context.Context, env *Env, args []string) error {
 
 	accrual := ledger.Accrued()
 	start, end := ledger.Period()
-	now := time.Now().UTC()
+	now := c.now().UTC()
 
 	// Assessed against the limit the KERNEL holds, not the one recorded here.
 	// When they differ the cluster is still acting on its own, and a report
@@ -152,6 +157,12 @@ func (c *costsCommand) Run(ctx context.Context, env *Env, args []string) error {
 		Public:        publicCostsOf(cp, accrual, limit),
 		routesUnread:  routesUnread(cp),
 	}
+	k := lookBeside(ctx, readOnce{cl, raw}, kube.Reader, meta, now)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	res.publicShown, res.Warnings, res.warned = k.shown(), k.warned(), k.said()
+	res.stale, res.blind = k.guard.stale, k.guard.blind()
 	for _, d := range accrual.Discrepancies {
 		res.Discrepancies = append(res.Discrepancies, d.String())
 	}
@@ -299,6 +310,14 @@ type costsResult struct {
 	// routesUnread is a kernel that has never read what is published, and says
 	// why: observed.public.problems holds it in the document.
 	routesUnread bool
+	// stale is a last look too old to say how the public side stands now, and
+	// blind one that could not see the visitors' entrance.
+	stale, blind bool
+	publicShown
+	// Warnings are what is wrong with the public side, and warned the same as
+	// sentences.
+	Warnings []publicWarned `json:"public_warnings,omitempty"`
+	warned   []string
 }
 
 func (r costsResult) Human(w io.Writer) error {
@@ -397,6 +416,9 @@ func (r costsResult) Human(w io.Writer) error {
 		fprintf(w, "\nThe kernel could not read the carrier's Service, so it is billing it as present.\n")
 	}
 	r.writePublic(w)
+	for _, sentence := range r.warned {
+		fprintf(w, "\nwarning: %s\n", terminalText(sentence))
+	}
 	r.writeUnusable(w)
 
 	// Always printed. A figure that looks complete is the failure this guards

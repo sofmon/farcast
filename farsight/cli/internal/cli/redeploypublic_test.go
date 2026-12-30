@@ -846,6 +846,9 @@ func TestRedeployBringsBackWhatIsGone(t *testing.T) {
 			if !strings.Contains(got.stderr, c.says) || !strings.Contains(got.stderr, price) || price == "" && strings.Contains(got.stderr, "What comes back costs") {
 				t.Errorf("before the question, which has to say %q:\n%s", price, got.stderr)
 			}
+			if strings.Contains(got.stderr, "'farcast redeploy "+writeName+"' brings it back") {
+				t.Errorf("it is told to run itself:\n%s", got.stderr)
+			}
 			if strings.Contains(got.stderr, "it is replaced now") {
 				t.Errorf("nothing is replaced before the yes:\n%s", got.stderr)
 			}

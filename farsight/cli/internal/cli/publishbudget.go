@@ -50,7 +50,9 @@ and changes nothing. --confirm <digest> does exactly that plan. To close a site
 use 'farcast publish rm'.
 
 It reads the cluster as the instance's reader, which 'farcast reader grant' must
-have verified. ` + writerUsage)
+have verified. ` + writerUsage + `
+
+` + warnsOfPublic)
 }
 
 func (c *publishBudgetCommand) SetFlags(fs *flag.FlagSet) {
@@ -95,13 +97,14 @@ func (c *publishBudgetCommand) Run(ctx context.Context, env *Env, args []string)
 	if err != nil {
 		return usagef("%v", err)
 	}
-	return c.run(ctx, env, c.Name(), args[0], mode, digest, func(ctx context.Context, rd publicReader, as kube.Identity, meta *config.InstanceMetadata) (changeOf, error) {
+	name := args[0]
+	return c.run(ctx, env, c.Name(), name, mode, digest, func(ctx context.Context, rd publicReader, as kube.Identity, meta *config.InstanceMetadata) (changeOf, error) {
 		p, err := prepareBudget(ctx, rd, as, meta, amountCents, c.mbps, c.now().UTC())
 		if err != nil {
 			return changeOf{}, err
 		}
 		b, err := p.plan(meta, c.options())
-		return changeOf{b: b, refused: p.refused, seen: p.seen(), questions: []string{p.question(meta.Name)},
+		return changeOf{running: "farcast publish budget " + name, b: b, refused: p.refused, seen: p.seen(), questions: []string{p.question(meta.Name)},
 			do: func(ctx context.Context, cl publicWriter, _ consentMode) error { return c.raise(ctx, env, meta, cl, p) }}, err
 	})
 }

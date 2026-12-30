@@ -41,8 +41,8 @@ const rolloutTimeout = 5 * time.Minute
 // M2.6, A23-20, A23-47, A28-8): the fetch Job, its outcome and its log
 // (fetchReader, JobState); the kernel's ledger, the namespaces and each
 // application's Deployment (liveReader); the egress policy and the key pin
-// whole, with their resourceVersions (configMapDataReader); the target
-// namespace's other workloads (lister); farcast-system's uid, which the
+// whole, with their resourceVersions, the target namespace's other workloads and
+// what is public (publicLooker); farcast-system's uid, which the
 // plan binds as its target; and the builder's ServiceAccount, whose uid the
 // push grant names (serviceAccountReader, design §33 A33-18). Under
 // --confirm and in a terminal (ADR 0024 M3b.8, N1) it is the instance's
@@ -51,8 +51,7 @@ const rolloutTimeout = 5 * time.Minute
 type runPlanReader interface {
 	fetchReader
 	liveReader
-	configMapDataReader
-	lister
+	publicLooker
 	preflighter
 	serviceAccountReader
 	JobState(ctx context.Context, namespace, name string) (cluster.JobResult, bool, error)
@@ -216,12 +215,15 @@ too. Where an address leads into this namespace and was published from
 another repository or another manifest file, the run is refused before
 anything is built, and --replace-repository does not change that. The record
 is read again after the builds, and the run stops, with nothing deployed, if
-what is public in this namespace has changed. It is read a last time when the
+what is public in this namespace has changed. A record that is lost or damaged
+stops the run too, because it would take a public site's door away. The record
+is read a last time when the
 applications are deployed: a change found then is said, and the same command
 run again takes it in. An application that has the app's door while the record
 names no address for it loses that door, and the review says so, because
 somebody may be publishing it from another machine at that moment. This
 command never opens or closes an address: 'farcast publish' does.
+` + warnsOfPublic + `
 
 A deploy sets every application back to one replica and to the requests it
 renders, so the review says which running application it restarts or resets.
@@ -915,6 +917,9 @@ type preparedDeploy struct {
 	// public is what of this deployment is public, as the plan read it (ADR
 	// 0026 decision 3). The deploy reads it again (recheckPublic).
 	public publicApps
+	// floor is what the instance costs before these applications, with what
+	// everything public shares.
+	floor instanceFloor
 	// newScopes are the applications whose storage scope the deploy mints,
 	// in manifest order.
 	newScopes []string
@@ -951,7 +956,7 @@ func (p preparedDeploy) review(meta *config.InstanceMetadata) review {
 		Manifest: p.m, Report: p.read.Report,
 		FatLineDeployed: meta.FatLineDeployed,
 		Limit:           meta.CostLimit,
-		Floor:           floorNow(meta),
+		Floor:           p.floor,
 		Live:            p.live,
 		Public:          p.public,
 	}
@@ -1015,7 +1020,8 @@ func (pp runPinPlan) write(ctx context.Context, ps pinStore, keys datasphere.Key
 // Its blocks (A23-18), each ending the computation with nothing more read: a
 // manifest that does not parse; one whose name is no namespace run deploys
 // into; a namespace with an address that was published for other code (ADR
-// 0026 decision 3), read from the route record; a manifest's namespace that
+// 0026 decision 3), read from the route record, which must not be lost
+// (publicIn); a manifest's namespace that
 // this machine recorded under another repository; no CA key on
 // this machine while storage is wired (A28-9), in every mode; and, read as
 // the reader only (--confirm, and a terminal: ADR 0024 M3b.8), a target
@@ -1082,12 +1088,17 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 	// What is public in the namespace, before anything but the read is spent
 	// (ADR 0026 decision 3), and before refuseOtherRepository: that refusal
 	// names --replace-repository, which does not lift this one.
+	// run needs the record, and has a limit in time for the rest.
+	look := lookFor(ctx, publicLookWait, rd, as, meta, c.now())
 	var elsewhere error
-	if p.public, elsewhere, err = readPublic(ctx, rd, as, meta, ns, p.repo, c.manifestPath, p.m); err != nil {
+	if p.public, elsewhere, err = publicIn(&look, ns, p.repo, c.manifestPath, p.m); err != nil {
 		return p, plan.Bound{}, err
-	} else if elsewhere != nil {
+	}
+	look.warn(env.Err)
+	if elsewhere != nil {
 		return blocked(elsewhere)
 	}
+	p.floor = withPublicFloor(floorNow(meta), look.record)
 	// A --namespace was checked before the fetch (fetchRefusal).
 	if c.namespace == "" {
 		if err := c.refuseOtherRepository(meta, name, ns, p.repo, true); err != nil {
@@ -1120,6 +1131,9 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		return p, plan.Bound{}, err
 	}
 	p.public.live = doors.seen
+	if err := p.public.doorsUnexplained(&look); err != nil {
+		return p, plan.Bound{}, err
+	}
 	others, err := otherWorkloads(ctx, rd, ns, p.m, p.live.NamespaceExists, as, meta)
 	if err != nil {
 		return p, plan.Bound{}, err
@@ -1283,7 +1297,7 @@ func (c *runCommand) deployPlan(ctx context.Context, env *Env, meta *config.Inst
 		Namespace: ns, ReplacesRepository: c.replacedRepository(meta, ns, p.repo),
 		Apps: runApps(p.m, p.public), OtherDeploymentsKept: others, MeteringAdded: len(added) > 0,
 		LimitReached: p.live.Limit.Reached, LimitReason: p.live.Limit.Reason,
-	}, deployCost(meta, p.m, p.public), toolchainImageFact(meta, builderKind, p.builder, pf.builderSource), grant}
+	}, deployCost(meta, p.floor, p.m, p.public), toolchainImageFact(meta, builderKind, p.builder, pf.builderSource), grant}
 	if p.storageWired {
 		for _, app := range p.m.Apps {
 			facts = append(facts, plan.MintFact{Type: plan.TypeMint, What: plan.MintAppLeaf, Subject: ns + "/" + app.Name})
@@ -1348,8 +1362,8 @@ func (c *runCommand) planBuilds(meta *config.InstanceMetadata, builder, repo, co
 // at a time, as one-off Jobs; against the instance's limit, with the floor
 // as the review states it, the instance as it stands with these
 // applications in it.
-func deployCost(meta *config.InstanceMetadata, m parser.Manifest, public publicApps) plan.CostFact {
-	f := floorCost(meta, withApplications(floorNow(meta), len(m.Apps), len(public.doors)))
+func deployCost(meta *config.InstanceMetadata, floor instanceFloor, m parser.Manifest, public publicApps) plan.CostFact {
+	f := floorCost(meta, withApplications(floor, len(m.Apps), len(public.doors)))
 	lines := make([]standingLine, 0, len(m.Apps))
 	for _, app := range m.Apps {
 		_, door := public.doors[app.Name]

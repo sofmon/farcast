@@ -28,7 +28,7 @@ func TestStandingLinesCarryTheFloorsNames(t *testing.T) {
 	}
 	var named []string
 	for command, f := range map[string]plan.CostFact{
-		"install": wholeCost(meta, []string{floorCluster}), "connect": connectCost(meta), "kernel deploy": kernelCost(meta), "storage deploy": keyholderCost(meta),
+		"install": wholeCost(meta, []string{floorCluster}), "connect": connectCost(meta), "kernel deploy": kernelCost(meta, floorFull(meta)), "storage deploy": keyholderCost(meta, floorFull(meta)),
 	} {
 		sum := 0.0
 		for _, s := range f.Standing {
@@ -61,14 +61,14 @@ func TestStandingLinesCarryTheFloorsNames(t *testing.T) {
 			t.Errorf("the most of install's line %s is not that of its Pods on such a cluster", s.Name)
 		}
 	}
-	for _, s := range append(connectCost(meta).Standing, kernelCost(meta).Standing...) {
+	for _, s := range append(connectCost(meta).Standing, kernelCost(meta, floorFull(meta)).Standing...) {
 		if s.MaxMonthCents != nil {
 			t.Errorf("the line %s of its own command says a most", s.Name)
 		}
 	}
 
 	apps := parser.Manifest{Apps: []parser.App{{Name: "web"}, {Name: "api"}, {Name: "fatline"}}}
-	f := deployCost(meta, apps, publicApps{})
+	f := deployCost(meta, floorNow(meta), apps, publicApps{})
 	for _, s := range f.Standing {
 		if s.Name != "" {
 			t.Errorf("run's line for the application %q is named %q; want no name", s.What, s.Name)

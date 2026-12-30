@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,7 @@ func readCommands() []readCommand {
 			for i := range res.Apps {
 				res.Apps[i].Age = ""
 			}
-			if !slices.Equal(res.Apps, want) || len(res.Unreadable) != 0 {
+			if !reflect.DeepEqual(res.Apps, want) || len(res.Unreadable) != 0 {
 				t.Errorf("ps listed %+v (unreadable %q); want %+v", res.Apps, res.Unreadable, want)
 			}
 			if usd := pricing.WorkloadMonthlyUSD(2, 200, 256); res.MonthlyUSD != usd || res.MonthlyPartial {

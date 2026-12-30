@@ -1,0 +1,77 @@
+== ps
+NAMESPACE              NAME               READY   TIER     AGE
+shop                   web                1/1              <age>
+-- stderr
+== ps --all
+NAMESPACE              NAME               READY   TIER     AGE
+farcast-system         technocore         1/1              <age>
+shop                   web                1/1              <age>
+
+Could not read all CPU and memory requests of farcast-system/technocore.
+The monthly figure in --output json is partial: the real cost may be higher.
+-- stderr
+== costs
+Spending in "atlas" — monthly period, 2026-11-01 to 2026-12-01
+
+  expected   USD    12.00  metered locally from Pod requests, in real time
+  confirmed         —      the provider has confirmed nothing yet
+  total      USD    12.00  what enforcement compares against the limit
+  limit      USD    50.00  24% of it, ok
+  remaining  USD    38.00
+
+The kernel is enforcing USD 50.00; this machine has USD 150.00 recorded.
+The cluster acts on its own until 'farcast kernel deploy atlas' redeploys it.
+
+  rate       USD 0.0000/hour across 0 pods, observed <age> ago
+
+By application:
+  shop/web                         USD    12.00
+
+Attribution is from 'expected' only — the provider bills the instance, not
+the applications in it, so a confirmed total can never be split this way.
+
+Not metered — the kernel cannot see these from inside the cluster:
+  data through the carrier (egress and load-balancer processing)
+  bucket storage and operations
+  registry storage
+  the cluster's own managed workloads (modelled at about $37/month in the floor, unverified)
+  the GKE cluster fee, if the free credit is spent on another cluster
+'confirmed' is what catches them.
+-- stderr
+== usage
+Observed usage in "atlas" — 24h window, written <age> ago
+What ONE POD of each application used, against what one pod reserves.
+
+  application                  pods    cpu p95  reserved    spare     mem p95  reserved    spare  last hour
+  shop/web                        1         5m       50m     thin        20Mi      64Mi     thin  collecting
+
+  'spare' is what a pod reserves divided by its p95 — 4.0x means four times
+  the observed need is being paid for. 'thin' means too few readings to say.
+
+Network — what crossed the boundary, per application, since <began>
+  Seen by one FatLine replica, <replica>, of an unknown number.
+  Whether this is the whole picture or one replica's share cannot be said.
+  No application has made an outbound connection.
+
+The kernel has not published any sizing advice yet. It does so once a
+workload has enough readings to size from — and it never sizes itself,
+FatLine or the key holder, only applications.
+-- stderr
+== logs
+a line
+-- stderr
+== ps
+{"instance":"atlas","apps":[{"namespace":"shop","name":"web","ready":1,"desired":1,"tier":"","image":"registry.example/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","age":"<age>"}],"monthly_usd":1.8478125,"currency":"USD"}
+-- stderr
+== ps --all
+{"instance":"atlas","apps":[{"namespace":"farcast-system","name":"technocore","ready":1,"desired":1,"tier":"","image":"registry.example/technocore@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","age":"<age>"},{"namespace":"shop","name":"web","ready":1,"desired":1,"tier":"","image":"registry.example/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","age":"<age>"}],"monthly_usd":3.6537070312499997,"monthly_usd_partial":true,"unreadable_requests":["farcast-system/technocore"],"currency":"USD"}
+-- stderr
+== costs
+{"instance":"atlas","currency":"USD","region":"us-central1","period":"monthly","period_start":"2026-11-01T00:00:00Z","period_end":"2026-12-01T00:00:00Z","expected":12,"confirmed":0,"total":12,"has_confirmation":false,"calibration":1,"assessment":{"Total":12,"Limit":50,"Fraction":0.24,"Level":0,"Projected":12,"ProjectedOver":false,"ProjectedAt":"0001-01-01T00:00:00Z"},"observed":{"at":"2026-11-16T10:00:00Z","level":"ok","limit":50},"observed_ago":"<age>","recorded_limit":150,"apps":[{"namespace":"shop","name":"web","usd":12}],"records_stops":true}
+-- stderr
+== usage
+{"instance":"atlas","at":"2026-11-16T10:00:00Z","ago":"<age>","hours":24,"apps":[{"namespace":"shop","app":"web","pods":1,"last_seen":"2026-11-16T10:00:00Z","hours":24,"request_cpu_milli":50,"request_mem_mib":64,"cpu":{"hour":{"samples":1,"mean":5,"p50":5,"p95":5,"peak":5},"day":{"samples":1,"mean":5,"p50":5,"p95":5,"peak":5}},"mem":{"hour":{"samples":1,"mean":20,"p50":20,"p95":20,"peak":20},"day":{"samples":1,"mean":20,"p50":20,"p95":20,"peak":20}}}],"network_since":"<began>","network_replica":"<replica>","tunnel_separated":true}
+-- stderr
+== logs
+a line
+-- stderr

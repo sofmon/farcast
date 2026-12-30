@@ -70,7 +70,7 @@ type storageDeployCommand struct {
 	// when unset, and never the writer. A --yes run, and an interactive one
 	// on an instance with no reader route after its yes, read through the
 	// pin store and the writer they opened instead (design §7.3).
-	newPlanReader func(clusterRef) (keyholderPlanReader, error)
+	newPlanReader func(clusterRef) (keyholderDeployReader, error)
 	// openBucketGrants opens the instance's bucket IAM as the role source
 	// src names (A33-14; ADR 0024 M3b.10): the plan's (storagePlanSource),
 	// which the plan reads the keyholder's grant through, in every mode,
@@ -91,6 +91,13 @@ type keyholderPlanReader interface {
 	serviceAccountReader
 }
 
+// keyholderDeployReader is what the command opens: its plan's reader, and what
+// the look at the public side, which is beside the plan, reads.
+type keyholderDeployReader interface {
+	keyholderPlanReader
+	publicLooker
+}
+
 // keyholderReader is the plan reader of a run that read as the writer
 // (--yes, and the summary path after its yes): the pin store it opened as
 // the writer, and the writer itself for the account.
@@ -103,7 +110,7 @@ type keyholderReader struct {
 // unset (A23-20, A33-18): openReaderDefault, the instance's cluster as its
 // reader, never the writer. A refusal returns a nil reader, never a nil
 // *cluster.Client inside a non-nil one.
-func openKeyholderPlanReader(r clusterRef) (keyholderPlanReader, error) {
+func openKeyholderPlanReader(r clusterRef) (keyholderDeployReader, error) {
 	cl, err := openReaderDefault(r)
 	if err != nil {
 		return nil, err
@@ -267,8 +274,9 @@ It also reads the instance's route record, which says what everybody on the
 internet can reach (ADR 0026). While the record holds a form that visitors
 may send, open or closed, the deploy is refused: what they send is stored,
 and no keyholder that this farcast deploys limits how much. A record that
-this farcast cannot read whole refuses the deploy too. This farcast has no
-command that opens anything to the internet yet.
+this farcast cannot read whole refuses the deploy too. While something is
+public, the instance's floor in the plan has the parts that serve visitors
+too. ` + warnsOfPublic + `
 
 --plan prints what the deploy would do, and changes nothing: its cost, the
 image and where it comes from, the registry calls and the bucket it would
@@ -519,29 +527,32 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 	var cl clusterApplier
 	var ps pinStore
 	var rd keyholderPlanReader
+	var looks publicLooker
 	as := kube.Reader
 	switch {
 	case mode == consentAsk && !c.isInteractive(env):
-		return keyholderCostUsage(keyholderCost(meta))
+		return keyholderCostUsage(keyholderCost(meta, floorFull(meta)))
 	case mode == consentYes:
 		ref.Identity, ref.Consent, as = kube.Writer, writerConsent(mode, true), kube.Writer
 		if cl, ps, err = c.openWriter(ref); err != nil {
 			return err
 		}
-		rd = keyholderReader{ps, cl}
+		rd, looks = keyholderReader{ps, cl}, cl
 	case mode == consentAsk && askSummary(meta):
 		if cl, ps, err = c.summarized(env, meta); err != nil || cl == nil {
 			return err
 		}
-		rd, as = keyholderReader{ps, cl}, kube.Writer
+		rd, looks, as = keyholderReader{ps, cl}, cl, kube.Writer
 	default:
 		if err := requireGrantedReader(env.ConfigDir, meta, "storage deploy", mode); err != nil {
 			return err
 		}
 		ref.Identity = kube.Reader
-		if rd, err = c.newPlanReader(ref); err != nil {
+		reader, err := c.newPlanReader(ref)
+		if err != nil {
 			return err
 		}
+		rd, looks = reader, reader
 	}
 
 	// No plan ensures a registry (ADR 0024 M3b.9): a record that names none
@@ -569,6 +580,9 @@ func (c *storageDeployCommand) Run(ctx context.Context, env *Env, args []string)
 		return err
 	}
 	p.ownRun = true
+	if look := warnOfPublic(ctx, env.Err, looks, as, meta, c.deployer.now(), ""); look.unknown() && len(b.Blocked) == 0 {
+		sayNotInFloor(env.Err, msgPublicNotInFloor)
+	}
 	switch mode {
 	case consentPlan:
 		return printPlan(env, b, c.deployer.now())
@@ -666,8 +680,8 @@ func (c *storageDeployCommand) openWriter(ref clusterRef) (clusterApplier, pinSt
 // nothing.
 func (c *storageDeployCommand) summarized(env *Env, meta *config.InstanceMetadata) (clusterApplier, pinStore, error) {
 	name := meta.Name
-	cost := keyholderCost(meta)
-	facts := []plan.Fact{cost}
+	cost := keyholderCost(meta, floorFull(meta))
+	facts := []plan.Fact{cost, noticeFact(msgPublicNotLooked)}
 	mintsStorage := !storage.BucketCreated(meta)
 	if mintsStorage {
 		facts = append(facts, plan.CloudFact{Type: plan.TypeCloud, Service: plan.CloudStorage, Action: plan.CloudCreateBucket, Target: placeholderBucket(name)})
@@ -773,7 +787,7 @@ func (c *storageDeployCommand) deploy(ctx context.Context, env *Env, meta *confi
 		}
 		// The route record is read again with the pin: a form published since
 		// the plan refuses the keyholder as one before it does.
-		if form, err := refuseForForm(ctx, ps, name); err != nil {
+		if _, form, err := refuseForForm(ctx, ps, name); err != nil {
 			return deployResult{}, fmt.Errorf("%w; nothing was deployed", err)
 		} else if form != nil {
 			return deployResult{}, form
@@ -1320,7 +1334,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	if err != nil {
 		return p, plan.Bound{}, planRead(as, fmt.Errorf("%w; nothing was deployed", err), meta)
 	}
-	form, err := refuseForForm(ctx, rd, name)
+	record, form, err := refuseForForm(ctx, rd, name)
 	if err != nil {
 		return p, plan.Bound{}, planRead(as, fmt.Errorf("%w; nothing was deployed", err), meta)
 	}
@@ -1463,7 +1477,7 @@ func (c *storageDeployCommand) plan(ctx context.Context, env *Env, meta *config.
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
-	p.cost = keyholderCost(meta)
+	p.cost = keyholderCost(meta, withPublicFloor(floorFull(meta), record))
 
 	facts := []plan.Fact{p.cost, p.image.imageFact(meta)}
 	facts = append(facts, registryFacts(meta, p.image)...)
@@ -1645,10 +1659,10 @@ const costWhatKeyholder = "the keyholder"
 // keyholderCost is storage deploy's cost fact (A23-33): the keyholder's
 // replicas, standing, with the same fleet's figure on a cluster without
 // bursting support as its most, against the instance's cost limit and its
-// floor fully provisioned (fullFloorCost). The question and the refusal are
+// floor fully provisioned (floor). The question and the refusal are
 // asked from it, so they say what the plan binds.
-func keyholderCost(meta *config.InstanceMetadata) plan.CostFact {
-	return withStanding(fullFloorCost(meta), standingLine{keyholderMonthlyUSD, plan.StandingCost{
+func keyholderCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact {
+	return withStanding(floorCost(meta, floor), standingLine{keyholderMonthlyUSD, plan.StandingCost{
 		Name: floorKeyholder, What: costWhatKeyholder, Replicas: keyholderReplicas,
 		CPUMilli: dsdeploy.RequestCPUMilli, MemMiB: dsdeploy.RequestMemMiB,
 		MaxMonthCents: ptr(cents(keyholderMonthlyUSDMax))}})

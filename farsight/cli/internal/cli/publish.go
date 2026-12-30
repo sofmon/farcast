@@ -199,7 +199,9 @@ it also asks the certificate authority for its agreement, without a word about
 the instance.
 
 It reads the cluster as the instance's reader, which 'farcast reader grant' must
-have verified. ` + writerUsage)
+have verified. ` + writerUsage + `
+
+` + warnsOfPublic)
 }
 
 func (c *publishAddCommand) SetFlags(fs *flag.FlagSet) {
@@ -339,6 +341,7 @@ func (c *publishAddCommand) Run(ctx context.Context, env *Env, args []string) (e
 	if err != nil {
 		return err
 	}
+	warnOfPublic(ctx, env.Err, rd, kube.Reader, meta, c.deployer.now(), "")
 	switch {
 	case planAnswer(mode):
 		if len(p.refused) == 0 && p.needsAddress(meta) {

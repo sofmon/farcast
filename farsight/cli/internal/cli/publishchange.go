@@ -58,6 +58,8 @@ func (c *publishChange) flags(fs *flag.FlagSet) {
 
 // changeOf is what one reading of the instance says about such a command.
 type changeOf struct {
+	// running is the command as a warning names it when it is the next step.
+	running   string
 	b         plan.Bound
 	refused   []error  // why it cannot be done; the plan has them as its blocks
 	seen      []string // what is said beside the plan
@@ -103,6 +105,7 @@ func (c *publishChange) run(ctx context.Context, env *Env, command, name string,
 	if err != nil {
 		return err
 	}
+	warnOfPublic(ctx, env.Err, rd, kube.Reader, meta, c.now(), shown.running)
 	switch mode {
 	case consentPlan:
 		return printPlanSeen(env, shown.b, c.now(), shown.seen)

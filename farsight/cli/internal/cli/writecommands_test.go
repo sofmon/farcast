@@ -1981,7 +1981,7 @@ func planCommands() []planCommand {
 		return func() Command {
 			c := &kernelDeployCommand{}
 			deployer(&c.deployer, f)
-			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+			c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 				f.readers = append(f.readers, r.Identity)
 				cl, err := loopbackReader(r)
 				if err != nil {
@@ -2007,13 +2007,13 @@ func planCommands() []planCommand {
 	}
 	// storage deploy's, which reads the keyholder's ServiceAccount too
 	// (design §33, A33-18).
-	keyholderReader := func(f *planFakes) func(clusterRef) (keyholderPlanReader, error) {
-		return func(r clusterRef) (keyholderPlanReader, error) {
+	keyholderReader := func(f *planFakes) func(clusterRef) (keyholderDeployReader, error) {
+		return func(r clusterRef) (keyholderDeployReader, error) {
 			rd, err := pinReader(f)(r)
 			if err != nil {
 				return nil, err
 			}
-			return rd.(keyholderPlanReader), nil
+			return rd.(keyholderDeployReader), nil
 		}
 	}
 	// The pin store as the writer, which no plan opens.
@@ -2929,7 +2929,7 @@ func TestPlanPrintsNoticesOnlyAsFacts(t *testing.T) {
 				}
 				c := withFlags(t, &kernelDeployCommand{}, flags...)
 				noticeDeployer(&c.deployer, fc)
-				c.newPlanReader = func(clusterRef) (kernelPlanReader, error) { return fc, nil }
+				c.newPlanReader = func(clusterRef) (kernelDeployReader, error) { return fc, nil }
 				return c
 			}, []string{meta.Name}
 		}, fmt.Sprintf(msgNoLongerMetering, "gone")},
@@ -3691,7 +3691,7 @@ func confirmWritesTheKeyholderAsPlanned(t *testing.T) {
 				asRelease(&c.deployer, nil)
 				c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 				c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
-				c.newPlanReader = func(r clusterRef) (keyholderPlanReader, error) {
+				c.newPlanReader = func(r clusterRef) (keyholderDeployReader, error) {
 					cl, err := loopbackReader(r)
 					if err != nil {
 						return nil, err
@@ -4246,7 +4246,7 @@ func TestConfirmChecksTheWritersClusterIsThePlans(t *testing.T) {
 				asRelease(&c.deployer, nil)
 				c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 				c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
-				c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+				c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 					opened = append(opened, r.Identity)
 					return reader, nil
 				}
@@ -4441,7 +4441,7 @@ func TestConfirmRecomputesAsThePlansIdentity(t *testing.T) {
 			asRelease(&c.deployer, nil)
 			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 			c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
-			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+			c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 				readers = append(readers, r.Identity)
 				cl, err := loopbackReader(r)
 				if err != nil {

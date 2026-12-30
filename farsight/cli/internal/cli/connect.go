@@ -1014,9 +1014,9 @@ func connectCost(meta *config.InstanceMetadata) plan.CostFact {
 			CPUMilli: int64(deploy.PodRequestCPUMilli), MemMiB: int64(deploy.PodRequestMemMiB)}})
 }
 
-// fullFloorCost is the cost fact of connect, build and kernel deploy before
-// their own workloads are added (A23-33): floorCost over the instance's floor
-// fully provisioned.
+// fullFloorCost is the cost fact of connect and build before their own workloads
+// are added (A23-33): floorCost over the instance's floor fully provisioned. It
+// has nothing of what serves visitors: neither command reads what is public.
 func fullFloorCost(meta *config.InstanceMetadata) plan.CostFact {
 	return floorCost(meta, floorFull(meta))
 }

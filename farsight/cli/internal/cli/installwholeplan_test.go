@@ -128,8 +128,8 @@ var wholeStates = []wholeState{
 	{name: "blocked_form", up: 8, identity: "reader", blocked: kindVersionSkew,
 		edit: func(m *config.InstanceMetadata) { m.Keyholder.Applied = false },
 		seams: func(t *testing.T, _ *planRig, c *wholeCommands) {
-			c.storage.newPlanReader = func(clusterRef) (keyholderPlanReader, error) {
-				return formCluster{vectorCluster{fixtureAccounts()}, formRecord(t, true)}, nil
+			c.storage.newPlanReader = func(clusterRef) (keyholderDeployReader, error) {
+				return formCluster{vectorCluster{accounts: fixtureAccounts()}, formRecord(t, true)}, nil
 			}
 		}},
 }
@@ -140,7 +140,7 @@ func noReaderRoute(m *config.InstanceMetadata) {
 }
 
 // noKernelYet is a cluster that TechnoCore was never deployed to.
-type noKernelYet struct{ kernelPlanReader }
+type noKernelYet struct{ kernelDeployReader }
 
 func (noKernelYet) ContainerArgs(context.Context, string, string, string) ([]string, bool, error) {
 	return nil, false, nil
@@ -239,7 +239,7 @@ func vectorWhole(c wholeCommands) {
 	for _, d := range []*fatlineDeployer{&c.connect.fatlineDeployer, &c.kernel.deployer, &c.storage.deployer} {
 		vectorDeployer(d)
 	}
-	c.kernel.newPlanReader = func(ref clusterRef) (kernelPlanReader, error) {
+	c.kernel.newPlanReader = func(ref clusterRef) (kernelDeployReader, error) {
 		cl, err := vectorReader(ref)
 		return noKernelYet{cl}, err
 	}
@@ -762,7 +762,9 @@ func TestWholePlanRefusals(t *testing.T) {
 	reads := func(err error, uids ...string) func(*testing.T, *planRig, *wholeCommands) {
 		return func(_ *testing.T, _ *planRig, c *wholeCommands) {
 			seen := append([]string{""}, uids...)
-			c.kernel.newPlanReader = func(clusterRef) (kernelPlanReader, error) { return noKernelYet{uidCluster{uids: &seen, err: err}}, nil }
+			c.kernel.newPlanReader = func(clusterRef) (kernelDeployReader, error) {
+				return noKernelYet{uidCluster{uids: &seen, err: err}}, nil
+			}
 		}
 	}
 	for _, row := range []struct {
@@ -852,7 +854,7 @@ func TestWholePlanRefusals(t *testing.T) {
 func TestWholePlanBlockNamesNoNumber(t *testing.T) {
 	s := wholeStates[slices.IndexFunc(wholeStates, func(s wholeState) bool { return s.name == "no_kernel" })]
 	r, c := wholeAt(t, s)
-	c.kernel.newPlanReader = func(clusterRef) (kernelPlanReader, error) {
+	c.kernel.newPlanReader = func(clusterRef) (kernelDeployReader, error) {
 		return uidCluster{uids: &[]string{""}, err: fmt.Errorf("the API is off in project %s: %w", vecCertNumber, tkube.ErrForbidden)}, nil
 	}
 	_, b, err := wholePlan(t, r.dir, c)
@@ -1084,7 +1086,7 @@ func TestWholePlanHeadSaysOtherPrices(t *testing.T) {
 // heading, before its image.
 func TestWholePlanPrintsAnotherLimit(t *testing.T) {
 	r, c := wholeAt(t, wholeStates[slices.IndexFunc(wholeStates, func(s wholeState) bool { return s.name == "no_kernel" })])
-	c.kernel.newPlanReader = func(clusterRef) (kernelPlanReader, error) { return vectorKernel{limit: "60"}, nil }
+	c.kernel.newPlanReader = func(clusterRef) (kernelDeployReader, error) { return vectorKernel{limit: "60"}, nil }
 	_, b := mustWhole(t, r.dir, c)
 	env, out, _ := installEnvAt(r.dir, output.ModeHuman, nil)
 	if err := printWholePlan(env, b, vectorNow); err != nil {

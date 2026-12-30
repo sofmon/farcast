@@ -358,8 +358,8 @@ func runDeployPlan(t *testing.T, dir config.Dir, row planCommand, mode output.Mo
 	if err := cmd.Run(t.Context(), env, row.args); err != nil {
 		t.Fatalf("%s --confirm <fetch digest>: %v\n%s", row, err, errb)
 	}
-	if errb.Len() != 0 {
-		t.Errorf("%s --confirm <fetch digest> wrote on stderr: %q", row, errb)
+	if _, rest := warningsIn(errb.String()); rest != "" { // what is wrong with a public side is no part of the plan
+		t.Errorf("%s --confirm <fetch digest> wrote on stderr: %q", row, rest)
 	}
 	if mode == output.ModeJSON {
 		return printedDocument(t, out.Bytes()), out.String()

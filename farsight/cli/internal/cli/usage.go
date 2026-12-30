@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	fldeploy "github.com/sofmon/farcast/fatline/deploy"
@@ -28,10 +27,7 @@ import (
 // thing the network half needs: how many FatLine replicas there are. A
 // picture read from one of several is a share, not a total, and the report
 // cannot say so without knowing the count.
-type usageReaderIface interface {
-	configMapReader
-	Workloads(ctx context.Context, namespace string) ([]cluster.Workload, error)
-}
+type usageReaderIface interface{ publicLooker }
 
 type usageCommand struct {
 	// newCluster opens the cluster as the instance's reader (ADR 0023 M2.4).
@@ -41,6 +37,7 @@ type usageCommand struct {
 	// from newCluster because the two halves come from two places and either
 	// can be unavailable on its own.
 	newDialer func(ctx context.Context, env *Env, instance string) (streamDialer, func(), error)
+	now       func() time.Time // time.Now when unset
 	noNetwork bool
 }
 
@@ -59,10 +56,15 @@ be wrong by the replica count.
 
 Compute comes from the kernel's own profiles (ADR 0014), collected on its
 reconcile tick from the cluster's resource metrics (metrics.k8s.io). Network
-comes from Shrike, through the FatLine tunnel, because the boundary is the
-only place that sees an application's traffic at all. Both are advisory —
+comes from Shrike, through the FatLine tunnel, because FatLine is the only
+place that sees what an application itself connects to. Both are advisory —
 nothing in the cost path reads them, and what could not be measured is
 reported as unmeasured rather than as zero.
+
+What the visitors of a public application send and get is not in this report.
+It goes through the visitors' entrance and not through FatLine, and
+'farcast costs' has what was sent to them.
+` + warnsOfPublic + `
 
 The network latency is CONNECTION latency, not request latency: FatLine
 tunnels CONNECT opaquely and never terminates TLS, so what happens inside a
@@ -108,6 +110,9 @@ func (c *usageCommand) ensureDefaults() {
 			}
 			return conn, func() { _ = conn.Close() }, nil
 		}
+	}
+	if c.now == nil {
+		c.now = time.Now
 	}
 }
 
@@ -171,7 +176,16 @@ func (c *usageCommand) Run(ctx context.Context, env *Env, args []string) error {
 	}
 	c.addNetwork(ctx, env, name, meta.Keepers, &res)
 	res.Replicas = fatlineReplicas(ctx, cl)
-	return env.Printer.Print(res)
+	k := lookBeside(ctx, cl, kube.Reader, meta, c.now())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	res.publicShown = k.shown()
+	if err := env.Printer.Print(res); err != nil {
+		return err
+	}
+	k.warn(env.Err)
+	return nil
 }
 
 // addNetwork fills in the network half, or records why it could not.
@@ -287,6 +301,8 @@ type usageResult struct {
 	// application rows. False from a monitor older than that, whose
 	// "(unidentified)" row includes them.
 	TunnelSeparated bool `json:"tunnel_separated,omitempty"`
+
+	publicShown
 }
 
 // oldestProfilesVersion is the oldest usage document this report reads.
@@ -478,9 +494,27 @@ func (r usageResult) writeNetwork(w io.Writer) {
 	}
 	fprintln(w)
 	r.writeReplicaCaveat(w)
+	r.writeVisitors(w)
 	r.writeApplicationNetwork(w)
 	r.writeCalls(w)
 	r.writeTunnel(w)
+}
+
+// writeVisitors says that what visitors send and get is not in this part, and
+// where it is. On an instance that never published there is nothing to say.
+func (r usageResult) writeVisitors(w io.Writer) {
+	costs := fmt.Sprintf("'farcast costs %s'", r.Instance)
+	switch r.State {
+	case publicOpen:
+		fprintf(w, "  Not in it: the visitors of %s.\n", strings.Join(r.Addresses, ", "))
+		fprintf(w, "  They come in through the visitors' entrance and not through FatLine, and\n  %s has what was sent to them.\n", costs)
+	case publicNothingOpen:
+		fprintf(w, "  Nothing is public now. What visitors got before is not in it: %s has it.\n", costs)
+	case publicLost:
+		fprintln(w, "  What is public is not known, because the route record is lost or damaged. No visitor is in it.")
+	case publicNotRead:
+		fprintln(w, "  Whether something is public is not known. No visitor is in it.")
+	}
 }
 
 // writeApplicationNetwork renders application egress, one row per application.

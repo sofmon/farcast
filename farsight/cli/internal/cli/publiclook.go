@@ -65,10 +65,18 @@ type publicLook struct {
 	renewerSince    time.Time
 	renewerSinceErr error
 	renewerNoPod    bool
+
+	running string // the command that warns (said)
 }
 
 // lookAtPublic takes the look. It never fails: what could not be read is in it.
 func lookAtPublic(ctx context.Context, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time) publicLook {
+	return lookFor(ctx, 0, rd, as, meta, now)
+}
+
+// lookFor is that look with rest as the longest time for all that it reads after
+// the route record, or 0.
+func lookFor(ctx context.Context, rest time.Duration, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time) publicLook {
 	k := publicLook{as: as, meta: meta, now: now.UTC(), status: &certstatus.Document{Version: certstatus.Version}}
 	data, version, found, err := readRoutesData(ctx, rd)
 	if err != nil {
@@ -76,6 +84,11 @@ func lookAtPublic(ctx context.Context, rd publicLooker, as kube.Identity, meta *
 		return k
 	}
 	k.version = version
+	if rest > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, rest)
+		defer stop()
+	}
 	k.guard, k.guardErr = readGuard(ctx, rd, k.now)
 	k.parts, k.partsErr = deploymentsIn(ctx, rd, routes.Namespace)
 	_, entrance := k.parts[deploy.Entrance]
@@ -139,6 +152,12 @@ func (k *publicLook) stands() publicAnswer {
 		return publicNotRead
 	}
 	return publicNever
+}
+
+// unknown reports whether nobody knows what is public.
+func (k *publicLook) unknown() bool {
+	is := k.stands()
+	return is == publicLost || is == publicNotRead
 }
 
 // opened reports whether anything is public, as far as the record can be read.
@@ -833,25 +852,83 @@ func (l checkLine) warning(instance, more string) string {
 	return out
 }
 
+// said are the warnings in words, one sentence each. A command is not told to
+// run itself: a warning whose next step begins with it is left out.
+func (k *publicLook) said() []string {
+	var out []string
+	for _, l := range k.warnings() {
+		if _, next, _ := strings.Cut(l.Next, "'"); k.running == "" || !strings.HasPrefix(next, k.running) {
+			out = append(out, l.warning(k.meta.Name, k.more()))
+		}
+	}
+	return out
+}
+
+// publicWarned is a warning in a document in which no other line says which
+// hostname it is about.
+type publicWarned struct {
+	checkLine
+	Hostname string `json:"hostname,omitempty"`
+}
+
+func (k *publicLook) warned() []publicWarned {
+	var out []publicWarned
+	for _, l := range k.warnings() {
+		out = append(out, publicWarned{checkLine: l, Hostname: l.hostname})
+	}
+	return out
+}
+
+// publicShown is how the public side stands, in the document of a command that
+// shows something else. It is empty on an instance that never published.
+type publicShown struct {
+	State     publicAnswer `json:"public_state,omitempty"`
+	Addresses []string     `json:"public_at,omitempty"`
+}
+
+func (k *publicLook) shown() publicShown {
+	s := publicShown{State: k.stands()}
+	switch s.State {
+	case publicNever:
+		return publicShown{}
+	case publicOpen:
+		for _, r := range k.record.Routes {
+			s.Addresses = append(s.Addresses, "https://"+r.Hostname)
+		}
+	}
+	return s
+}
+
 // warn prints the warnings, one line each. Under --events a line has only a
 // code, because no line there may name a hostname.
 func (k *publicLook) warn(w io.Writer) {
 	events := eventsOf(w)
-	for _, l := range k.warnings() {
+	for _, sentence := range k.said() {
 		if events != nil {
 			events.warn(warnPublicSide, warningOf{})
 			continue
 		}
-		fprintf(w, "warning: %s\n", l.warning(k.meta.Name, k.more()))
+		fprintf(w, "warning: %s\n", terminalText(sentence))
 	}
 }
 
-// warnOfPublic takes the look for a command whose work is something else, and
-// prints its warnings. Nothing that it finds, or cannot read, stops the command.
-func warnOfPublic(ctx context.Context, w io.Writer, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time) publicLook {
+// warnsOfPublic is what the help of these commands says of it.
+const warnsOfPublic = `When visitors cannot come in, or something else is wrong with what is public on
+the instance, a warning on stderr says so.`
+
+// lookBeside is the look of a command whose work is something else. It waits
+// only so long, and what it finds, or cannot read, does not stop the command.
+func lookBeside(ctx context.Context, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time) publicLook {
 	in, stop := context.WithTimeout(ctx, publicLookWait)
 	defer stop()
-	k := lookAtPublic(in, rd, as, meta, now)
+	return lookAtPublic(in, rd, as, meta, now)
+}
+
+// warnOfPublic takes that look and prints its warnings at once. running is the
+// command, as a line names it when it is the next step, or "".
+func warnOfPublic(ctx context.Context, w io.Writer, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time, running string) publicLook {
+	k := lookBeside(ctx, rd, as, meta, now)
+	k.running = running
 	if ctx.Err() == nil { // else the command itself was stopped
 		k.warn(w)
 	}

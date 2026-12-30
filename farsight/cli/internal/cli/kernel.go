@@ -72,13 +72,14 @@ type kernelDeployCommand struct {
 	// unset, and never the writer. A --yes run, and an interactive one on an
 	// instance with no reader route after its yes, read through the writer
 	// they opened instead (design §7.3).
-	newPlanReader func(clusterRef) (kernelPlanReader, error)
+	newPlanReader func(clusterRef) (kernelDeployReader, error)
 }
 
 // kernelPlanReader is what kernel deploy's plan reads the cluster through
 // (A23-20): the namespaces the instance has, farcast-system's uid, which the
 // plan binds as its target, the cost limit the kernel was given, and, where
-// the deploy gives it another, TechnoCore's checkpoint (ADR 0026 decision 10).
+// the deploy gives it another, TechnoCore's checkpoint (ADR 0026 decision 10),
+// and of what is public the route record alone.
 // The reader is it under --plan, --confirm and in a terminal, and the writer, a
 // clusterApplier, under --yes and on the summary path after its yes (ADR 0024
 // M3b.8).
@@ -86,7 +87,16 @@ type kernelPlanReader interface {
 	Namespaces(ctx context.Context) ([]string, error)
 	preflighter
 	configMapReader
+	configMapDataReader
 	kernelArgsReader
+}
+
+// kernelDeployReader is what the command opens: its plan's reader, and what the
+// look at the public side, which is beside the plan, reads too. install makes
+// the plan without a cluster, and takes no look.
+type kernelDeployReader interface {
+	kernelPlanReader
+	publicLooker
 }
 
 // ensureDefaults sets the deployer's seams, and the plan's reader seam, that
@@ -94,7 +104,7 @@ type kernelPlanReader interface {
 func (c *kernelDeployCommand) ensureDefaults() {
 	c.deployer.ensureDefaults()
 	if c.newPlanReader == nil {
-		c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+		c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 			// A refusal returns a nil reader, never a nil *cluster.Client
 			// inside a non-nil one.
 			cl, err := openReaderDefault(r)
@@ -215,6 +225,10 @@ last looked more than 15 minutes ago, or never, that is not known, and it says
 so. The record on this machine changes only once the deploy has landed. After
 a failure the message says which limit the kernel has, or that it is not known.
 
+` + warnsOfPublic + ` In a
+terminal that comes before the question, or after the yes on an instance with
+no reader route.
+
 --adapt lets it resize applications to what they use (ADR 0016); it is off by
 default and shows on the workload as an argument. --adapt-cooldown sets how
 long a resized workload is left alone (default 6h, 1m–720h), and --interval
@@ -254,7 +268,8 @@ the registry the record names as that reader, or nothing there where it may
 not read it; it opens no writer. A namespace that
 does not exist is a block: the plan says so, and its --confirm refuses it.
 A limit below the floor is no block: the plan states it, and confirming the
-plan consents to it, as --yes does.
+plan consents to it, as --yes does. While something is public, the floor has
+the parts that serve visitors too.
 With the reader on the certificate route (ADR 0024), its token is an mTLS
 exchange at Google's STS presenting the reader's leaf certificate, then
 IAM Credentials' generateAccessToken, before the API server; opening the
@@ -466,7 +481,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	checked := env.Events.checking(mode)
 	ref := clusterRef{Dir: env.ConfigDir, Meta: meta, Warn: env.Err}
 	var cl clusterApplier
-	var rd kernelPlanReader
+	var rd kernelDeployReader
 	as := kube.Reader
 	// failed is a failure before the apply: once a yes was given, it says too
 	// that a cost limit which was to change did not (limitUnsent).
@@ -481,7 +496,7 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 	switch {
 	case mode == consentAsk && !isInteractive(env):
 		// --cost-limit with another amount than the recorded was refused above.
-		return c.costRefusal(env, meta, kernelCost(meta))
+		return c.costRefusal(env, meta, kernelCost(meta, floorFull(meta)))
 	case mode == consentYes:
 		ref.Identity, ref.Consent = kube.Writer, writerConsent(mode, true)
 		if cl, err = c.deployer.newCluster(ref); err != nil {
@@ -520,6 +535,13 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 			return failed(p.refusal(env, c.deployer.embedded, err))
 		}
 		return err
+	}
+	// Before the question: a redeploy that did not end is hidden until TechnoCore
+	// starts again, and this command starts it again.
+	// With --cost-limit it is another command, which the end quote tells apart.
+	look := warnOfPublic(ctx, env.Err, rd, as, meta, c.deployer.now(), "farcast kernel deploy "+name+"'")
+	if look.unknown() && !slices.Contains(p.notices, msgPublicNotInFloor) {
+		sayNotInFloor(env.Err, msgPublicNotInFloor) // the plan took a lost record for one that was never used
 	}
 	switch mode {
 	case consentPlan:
@@ -561,7 +583,10 @@ func (c *kernelDeployCommand) Run(ctx context.Context, env *Env, args []string) 
 		// The summary path, whose cost was asked before the writer opened:
 		// what is left to ask is a changed limit, now that the kernel's own
 		// and what it counted could be read, and the build, asked from the
-		// real plan.
+		// real plan. A floor that has the public parts was not shown yet.
+		if p.floor.Total > floorFull(meta).Total {
+			warnIfBelowFloor(env.Err, c.limited(meta).CostLimit, p.floor, "this instance fully provisioned, with what is public on it,")
+		}
 		ok, err := limitConsent(env, name, p.limit.fact)
 		if err != nil {
 			return failed(err)
@@ -723,7 +748,7 @@ func (c *kernelDeployCommand) apply(ctx context.Context, env *Env, cl clusterApp
 		Namespaces: p.namespaces, Namespace: tcdeploy.DefaultNamespace,
 		ServiceAccount: tcdeploy.DefaultName,
 		CostLimit:      costLimitResult(meta.CostLimit), PreviousLimit: hadLimit, PreviousUnknown: hadUnknown, PreviousRecorded: saidLimit,
-		Floor:          floorFull(meta).Total,
+		Floor:          p.floor.Total,
 		Adapt:          p.knobs.Adapt,
 		Interval:       effective(p.knobs.Interval, kernel.DefaultInterval),
 		AdaptCooldown:  effective(p.knobs.AdaptCooldown, kernel.DefaultCooldown),
@@ -806,8 +831,10 @@ type preparedKernelDeploy struct {
 	// decided it.
 	reg   *registryAccess
 	image imageDecision
-	// cost is the plan's cost fact, which the question is asked from.
-	cost plan.CostFact
+	// cost is the plan's cost fact, which the question is asked from, and floor
+	// what the whole instance costs before any application.
+	cost  plan.CostFact
+	floor instanceFloor
 	// limit is the cost limit the kernel has, and the change of one, if any.
 	limit limitChange
 }
@@ -909,6 +936,13 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	if p.limit, err = c.planLimit(ctx, rd, meta); err != nil {
 		return p, plan.Bound{}, planRead(as, err, meta)
 	}
+	// Never a reason to stop: this command is what gives TechnoCore the right to
+	// read the record.
+	record, _, unread := readRoutes(ctx, rd)
+	if unread != nil {
+		p.notices = append(p.notices, msgPublicNotInFloor)
+	}
+	p.floor = withPublicFloor(floorFull(meta), record)
 	if p.reg, err = c.deployer.planRegistry(ctx, env, name, meta, g); err != nil {
 		return p, plan.Bound{}, err
 	}
@@ -934,7 +968,7 @@ func (c *kernelDeployCommand) plan(ctx context.Context, env *Env, meta *config.I
 	if err != nil {
 		return p, plan.Bound{}, err
 	}
-	p.cost = kernelCost(c.limited(meta))
+	p.cost = kernelCost(c.limited(meta), p.floor)
 
 	facts := []plan.Fact{p.cost}
 	if p.limit.fact != nil {
@@ -1014,7 +1048,7 @@ func (p preparedKernelDeploy) refusal(env *Env, embedded bool, err error) error 
 func (c *kernelDeployCommand) consented(env *Env, meta *config.InstanceMetadata, p preparedKernelDeploy) (bool, error) {
 	ok, err := limitConsent(env, meta.Name, p.limit.fact)
 	if err == nil && ok {
-		ok, err = c.confirmCost(env, c.limited(meta), p.cost, p.namespaces)
+		ok, err = c.confirmCost(env, c.limited(meta), p.floor, p.cost, p.namespaces)
 	}
 	if err != nil {
 		return false, err
@@ -1159,12 +1193,12 @@ const costWhatKernel = "the kernel"
 
 // kernelCost is kernel deploy's cost fact (A23-33): the kernel's replica,
 // standing, against the instance's cost limit, and the instance's floor
-// fully provisioned (floorFull), with whether the limit is below it. Below
+// fully provisioned (floor), with whether the limit is below it. Below
 // the floor is a fact the operator consents to by confirming, as --yes
 // deploys past it, never a block. The question and the refusals are asked
 // from it, so they say what the plan binds.
-func kernelCost(meta *config.InstanceMetadata) plan.CostFact {
-	return withStanding(fullFloorCost(meta), standingLine{kernelMonthlyUSD, plan.StandingCost{
+func kernelCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact {
+	return withStanding(floorCost(meta, floor), standingLine{kernelMonthlyUSD, plan.StandingCost{
 		Name: floorTechnoCore, What: costWhatKernel, Replicas: tcdeploy.Replicas,
 		CPUMilli: int64(tcdeploy.RequestCPUMilli), MemMiB: int64(tcdeploy.RequestMemMiB)}})
 }
@@ -1183,11 +1217,11 @@ func kernelCostQuestion(name string, l config.CostLimit, f plan.CostFact, namesp
 // f. --yes proceeds; a session with no terminal and no --yes is a usage
 // error (kernelCostUsage), which names the plan's route (costRefusal, which
 // refuses such a run before anything is opened).
-func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, f plan.CostFact, namespaces []string) (bool, error) {
+func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadata, floor instanceFloor, f plan.CostFact, namespaces []string) (bool, error) {
 	// The floor is shown whether or not the operator is being prompted: a
 	// limit that cannot be met is a configuration mistake, and the moment the
 	// enforcer is deployed is the last moment it is cheap to notice.
-	warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned")
+	warnIfBelowFloor(env.Err, meta.CostLimit, floor, "this instance fully provisioned")
 
 	if c.deployer.assumeYes {
 		return true, nil
@@ -1205,7 +1239,9 @@ func (c *kernelDeployCommand) confirmCost(env *Env, meta *config.InstanceMetadat
 // it, before anything is opened, read or sent; the writer is opened only
 // after a consent.
 func (c *kernelDeployCommand) costRefusal(env *Env, meta *config.InstanceMetadata, f plan.CostFact) error {
-	warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned")
+	if warnIfBelowFloor(env.Err, meta.CostLimit, floorFull(meta), "this instance fully provisioned") {
+		sayNotInFloor(env.Err, msgPublicNotLooked)
+	}
 	return kernelCostUsage(meta.CostLimit, f)
 }
 
@@ -1226,7 +1262,8 @@ func kernelCostUsage(l config.CostLimit, f plan.CostFact) error {
 // prints what the deploy will do from the record and the flags alone
 // (saySummary): its cost; the kernel's settings over the namespaces asked for
 // and recorded, none of them checked against the cluster, which was not read;
-// that --cost-limit changes the recorded limit, which Run asks about once the
+// that nobody looked at what is public (msgPublicNotLooked); that
+// --cost-limit changes the recorded limit, which Run asks about once the
 // writer has read the kernel's own (msgLimitSummary); and on a record that
 // names no image registry the notice that it is created after the yes
 // (msgRegistryToCreate, ADR 0024 M3b.9). Then it asks the cost question,
@@ -1241,17 +1278,17 @@ func (c *kernelDeployCommand) summarized(ctx context.Context, env *Env, meta *co
 		namespaces = unionNamespaces(namespaces, meta.Kernel.Namespaces)
 	}
 	reader, _ := meteredReaderNote(env, meta.Name, meta)
-	cost := kernelCost(c.limited(meta))
+	cost := kernelCost(c.limited(meta), floorFull(meta))
 	facts := []plan.Fact{cost, plan.KernelSettingsFact{
 		Type: plan.TypeKernelSettings, Adapt: knobs.Adapt,
 		AdaptCooldownS: int64(knobs.AdaptCooldown / time.Second), IntervalS: int64(knobs.Interval / time.Second),
 		Namespaces: namespaces, Reader: reader, ReaderBindingsCreated: readerBindingsFor(reader, namespaces),
-	}}
+	}, noticeFact(msgPublicNotLooked)}
 	if c.changesLimit(meta) {
 		facts = append(facts, noticeFact(fmt.Sprintf(msgLimitSummary, limitText(meta.CostLimit, meta.CostLimit.Amount), limitText(meta.CostLimit, c.costLimit.value))))
 	}
 	saySummary(env, meta, append(facts, summaryRegistryNotice(meta)...))
-	ok, err := c.confirmCost(env, c.limited(meta), cost, namespaces)
+	ok, err := c.confirmCost(env, c.limited(meta), floorFull(meta), cost, namespaces)
 	if err != nil {
 		return nil, err
 	}

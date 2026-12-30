@@ -542,7 +542,7 @@ func TestRunPlanIntoANewNamespaceReadsNothingThere(t *testing.T) {
 	if run := runFactOf(t, db); run.OtherDeploymentsKept == nil || len(run.OtherDeploymentsKept) != 0 || !run.MeteringAdded {
 		t.Errorf("the run fact keeps %v and adds metering %v; want none kept, and the namespace metered", run.OtherDeploymentsKept, run.MeteringAdded)
 	}
-	if len(r.f.stateReads) != 0 || len(r.f.workloadReads) != 0 {
+	if len(r.f.stateReads) != 0 || slices.Contains(r.f.workloadReads, "my-platform") {
 		t.Errorf("the plan read %v and listed %v in a namespace that does not exist", r.f.stateReads, r.f.workloadReads)
 	}
 	if _, errb, err := r.confirm(d); err != nil {
@@ -575,7 +575,7 @@ func TestRunPlanIntoAnUnmeteredNamespaceIsBlocked(t *testing.T) {
 	if len(db.Blocked) != 1 || db.Blocked[0].Kind != kindForbidden || db.Blocked[0].Message != want || len(db.Facts) != 0 {
 		t.Fatalf("the plan into an unmetered namespace: blocked %v, %d facts; want %q, forbidden", db.Blocked, len(db.Facts), want)
 	}
-	if len(r.f.stateReads) != 0 || len(r.f.workloadReads) != 0 {
+	if len(r.f.stateReads) != 0 || slices.Contains(r.f.workloadReads, "my-platform") {
 		t.Errorf("the plan read %v and listed %v in a namespace its reader may not read", r.f.stateReads, r.f.workloadReads)
 	}
 	_, _, err := r.confirm(d)

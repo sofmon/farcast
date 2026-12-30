@@ -232,7 +232,7 @@ func TestKernelDeployGateNamesTheFloorNonInteractively(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := c.confirmCost(env, meta, kernelCost(meta), []string{tcdeploy.DefaultNamespace})
+	ok, err := c.confirmCost(env, meta, floorFull(meta), kernelCost(meta, floorFull(meta)), []string{tcdeploy.DefaultNamespace})
 	if ok {
 		t.Fatal("expected a refusal without --yes")
 	}
@@ -259,7 +259,7 @@ func TestKernelDeployGateIsQuietWhenTheLimitClearsTheFloor(t *testing.T) {
 
 	c := testKernelDeploy(&fakeCluster{}, &fakeBuilder{})
 	c.deployer.assumeYes = false
-	ok, err := c.confirmCost(env, meta, kernelCost(meta), []string{tcdeploy.DefaultNamespace})
+	ok, err := c.confirmCost(env, meta, floorFull(meta), kernelCost(meta, floorFull(meta)), []string{tcdeploy.DefaultNamespace})
 	if ok {
 		t.Fatal("expected a refusal without --yes")
 	}
@@ -349,7 +349,7 @@ func TestTheGateChecksTheProvisionedFloorNotTodaysWorkloads(t *testing.T) {
 	env, _ := testEnv(dir, output.ModeHuman)
 	c := testKernelDeploy(&fakeCluster{}, &fakeBuilder{})
 	c.deployer.assumeYes = false
-	ok, err := c.confirmCost(env, meta, kernelCost(meta), []string{tcdeploy.DefaultNamespace})
+	ok, err := c.confirmCost(env, meta, floorFull(meta), kernelCost(meta, floorFull(meta)), []string{tcdeploy.DefaultNamespace})
 	if ok {
 		t.Fatal("expected a refusal without --yes")
 	}
@@ -710,7 +710,7 @@ func (r *kernelRig) cmd(t *testing.T, flags ...string) *kernelDeployCommand {
 	}
 	c.deployer.newBuilder = func(func(string)) imageBuilder { return r.fb }
 	c.deployer.findToolchain = fakeToolchain
-	c.newPlanReader = func(ref clusterRef) (kernelPlanReader, error) {
+	c.newPlanReader = func(ref clusterRef) (kernelDeployReader, error) {
 		if ref.Identity != kube.Reader {
 			return nil, fmt.Errorf("test: the plan's reader opened as %q", ref.Identity)
 		}

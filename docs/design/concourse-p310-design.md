@@ -1,6 +1,6 @@
 # After `farcast publish`: what the other commands do with a public site
 
-Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Steps a, b and c are built** (a and b on 2026-12-27, c on 2026-12-30, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
+Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Steps a to d are built** (a and b on 2026-12-27, c and d on 2026-12-30, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
 
 Marks: **[inf]** is a conclusion and not something read or tried. **[guess]** is a first number that a walk measures.
 
@@ -155,7 +155,7 @@ Each write goes out only while the record is still the one that this command wro
 - **`public_version` stays 1.** A higher number would make `publish check` say that nobody guards the site.
 - **A lost record:** when TechnoCore has worked with a route record before and finds it empty or gone, it names that as a problem. `kernel confirm` refuses to call such an instance "never published", with or without `--public-cost`. `kernel deploy` says when it made an empty record on an instance where TechnoCore has seen one.
 - **What building it added.** TechnoCore also keeps the first day on which something was public (`published_since`). Without it, `publish rm --everything` wrote a new record with today's date, and a bill for the days before needed no second amount. And the rule for a lost record is now one: TechnoCore keeps a ledger for the public side from the first record or the first entrance that it sees, and that ledger beside an empty record means that the record was lost. The `publish` commands also look for the entrance's Deployment themselves. `kernel confirm` asks TechnoCore alone. So `publish add` no longer opens a "first" site on an instance that lost its record and its entrance.
-- **What its review added.** The time of old keys is kept for each Pod, so a new Pod that never answers does not inherit it. `publish check` no longer says "nothing was ever public" when nobody could ask. `publish rm --everything --yes` no longer says "closed" when it could not know and wrote nothing. `costs` still says "nothing is published now" beside a lost record: that line changes in step d.
+- **What its review added.** The time of old keys is kept for each Pod, so a new Pod that never answers does not inherit it. `publish check` no longer says "nothing was ever public" when nobody could ask. `publish rm --everything --yes` no longer says "closed" when it could not know and wrote nothing. `costs` still says "nothing is published now" beside a lost record: that line changed in step d.
 
 ## `ps`, `costs`, `usage`, `logs`, and the floor
 
@@ -167,6 +167,16 @@ Each write goes out only while the record is still the one that this command wro
   - A record that cannot be read never blocks `kernel deploy`, because other texts name it as the cure. It then says that the public parts are not in the sum. Inside these plans only the route record is read: the stand-in for a cluster in `install --plan` answers nothing more.
   - They are added by these commands and **not** inside `floorFull`: `publish` adds them to it itself, and `install` takes its list of parts from it. The plan of `run`'s fetch does not have them, because it reads no record.
 - **The word floor keeps two meanings,** and the texts say which: what the instance costs before any application (`farcast`), and what still runs when everything that may be stopped is stopped (TechnoCore). The entrance is in the first and not in the second.
+- **What building it added (step d).**
+  - `ps` says for a public application without a row why it has none: this machine does not look into its namespace, the namespace could not be read, or the application does not run there. The last one is a site that nobody can reach.
+  - The warning about a limit below the floor has one more branch. TechnoCore closes the public side at 90% of the limit, so a limit can be high enough for all that stands and still close the site. The text tells whether the site would close with no application running, or only with the ones of this `run`. It also says when what runs on after that still reaches the limit. The renewer counts as what runs on, because TechnoCore never stops it.
+  - `costs` does not show an old word of TechnoCore as the present, by the same 15 minutes as `publish check`. When TechnoCore could not see the entrance, it no longer says that no copy runs.
+  - The question of `kernel deploy` and the one of `storage deploy`, when they come before the cluster is read, say that nobody looked at what is public. After the yes the look is taken and the warnings are printed.
+  - `run` also refuses when an application in the namespace has the app's door, the record names nothing, and nobody could read whether the instance has published. Without a door there it goes on with a warning.
+  - `storage deploy` goes on when the record is missing. It takes no door out of anything.
+  - A route record that somebody deleted looks to the plans of `kernel deploy` and `storage deploy` like one that was never used, because they read nothing else. The look beside the plan knows better, so both commands then say on stderr that the public parts are not in the floor.
+  - `ps` names an application that has the app's door while no hostname leads to it, as `redeploy` does.
+  - `kernel confirm` looks after it has read its own things, so that a failure there says what it always said.
 
 ## `world`, `instances` and the Mac app
 
@@ -219,7 +229,7 @@ Each is whole: code, tests, documents, a review, and one commit on the operator'
 | **a**, built | TechnoCore: both fields and the lost record; `kernel confirm` and `kernel deploy` for a lost record | the calls steps A4 to A6 on `main` |
 | **b**, built | the one look and its warnings; `publish check`: the renewer's missing record, certificates near their end, parts that differ, the block's rule as one function. The commands that print the warnings on stderr come with steps c to f | a |
 | **c**, built | `redeploy`, with the texts of `check`, `budget` and `rekey` that send there | a, b |
-| **d** | `ps`, `costs`, `usage`, `logs`, `run`, `storage deploy`, the warnings of `kernel deploy` and `kernel confirm`, the other `publish` commands, and the floor | b |
+| **d**, built | `ps`, `costs`, `usage`, `logs`, `run`, `storage deploy`, the warnings of `kernel deploy` and `kernel confirm`, the other `publish` commands, and the floor | b |
 | **e** | `world` and `instances` at schema 4, the rehearsal, and the Mac app | b |
 | **f** | `release`, with the Mac app's half | b |
 | **g** | the sentences in the other documents: the ADR's list, AGENTS.md, the READMEs, the marks in the ADR and in the P3 design for *What this changes*, and P4's new question | all |

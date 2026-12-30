@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
+	"github.com/sofmon/farcast/planck/translate"
 	"github.com/sofmon/farcast/technocore/deploy"
 	"github.com/sofmon/farcast/technocore/pricing"
 	"github.com/sofmon/farcast/technocore/tier"
@@ -27,7 +29,8 @@ type psCommand struct {
 	namespace string
 
 	// newCluster opens the cluster as the instance's reader (ADR 0023 M2.4).
-	newCluster func(clusterRef) (lister, error)
+	newCluster func(clusterRef) (publicLooker, error)
+	now        func() time.Time // time.Now when unset
 }
 
 func (*psCommand) Name() string     { return "ps" }
@@ -39,11 +42,17 @@ Usage: farcast ps <instance> [--namespace <name>] [--all]
 
 List what is running in an instance, across every namespace its kernel meters.
 
-By default this shows applications. --all adds FarCast's own components, which
-are the instance machinery a cost shutdown never stops.
+By default this shows applications. --all adds FarCast's own components. A cost
+shutdown stops none of them but the visitors' entrance.
 
-Replicas at 0/n are stopped rather than broken: that is what a protective
-shutdown leaves behind, and it is deliberate.`)
+An application at 0/n is stopped rather than broken: that is what a protective
+shutdown leaves behind, and it is deliberate. For a part that serves visitors, a
+line below the list says why it has no copy.
+
+An application that is open to the internet has its public address in its row.
+One that is public and is not in this list is named below it, because another
+machine may have deployed it.
+` + warnsOfPublic)
 }
 
 func (c *psCommand) SetFlags(fs *flag.FlagSet) {
@@ -54,8 +63,8 @@ func (c *psCommand) SetFlags(fs *flag.FlagSet) {
 
 func (c *psCommand) ensureDefaults() {
 	if c.newCluster == nil {
-		c.newCluster = func(r clusterRef) (lister, error) {
-			// A refusal returns a nil lister, never a nil *cluster.Client
+		c.newCluster = func(r clusterRef) (publicLooker, error) {
+			// A refusal returns a nil reader, never a nil *cluster.Client
 			// inside a non-nil one.
 			cl, err := openCluster(r)
 			if err != nil {
@@ -63,6 +72,9 @@ func (c *psCommand) ensureDefaults() {
 			}
 			return cl, nil
 		}
+	}
+	if c.now == nil {
+		c.now = time.Now
 	}
 }
 
@@ -91,6 +103,7 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 	}
 	res := psResult{Instance: name, Currency: currencyOf(meta)}
 	var first error
+	var unread []string // the namespaces that could not be listed
 	for _, ns := range namespaces {
 		workloads, err := cl.Workloads(ctx, ns)
 		if err != nil {
@@ -100,6 +113,7 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 			// not read may hold the thing the operator is looking for.
 			err = readerRefused(fmt.Errorf("%s: %w", ns, err), meta)
 			res.Unreadable = append(res.Unreadable, err.Error())
+			unread = append(unread, ns)
 			if first == nil {
 				first = err
 			}
@@ -114,7 +128,8 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 				Namespace: w.Namespace, Name: w.Name,
 				Ready: w.Ready, Desired: w.Desired,
 				Tier: string(t), Image: strings.Join(w.Images, ", "),
-				Age: since(w.CreatedAt),
+				Age:  since(w.CreatedAt),
+				door: slices.ContainsFunc(w.Containers, func(c cluster.WorkloadContainer) bool { return c.Name == translate.DoorContainer }),
 			})
 			usd, whole := workloadMonthlyUSD(w)
 			res.MonthlyUSD += usd
@@ -137,7 +152,16 @@ func (c *psCommand) Run(ctx context.Context, env *Env, args []string) error {
 	})
 	sort.Strings(res.UnreadableRequests)
 	res.MonthlyPartial = len(res.UnreadableRequests) > 0 || len(res.Unreadable) > 0
-	return env.Printer.Print(res)
+	k := lookBeside(ctx, cl, kube.Reader, meta, c.now())
+	if err := ctx.Err(); err != nil {
+		return err // the command was stopped, and that is no news of the public side
+	}
+	res.addPublic(&k, namespaces, c.namespace, unread)
+	if err := env.Printer.Print(res); err != nil {
+		return err
+	}
+	k.warn(env.Err)
+	return nil
 }
 
 // workloadMonthlyUSD is the standing cost of a listed workload: its desired
@@ -227,6 +251,11 @@ type psApp struct {
 	Tier      string `json:"tier"`
 	Image     string `json:"image"`
 	Age       string `json:"age,omitempty"`
+	// PublicAt are the addresses that lead visitors to it.
+	PublicAt []string `json:"public_at,omitempty"`
+	// DoorAlone is true when it has the app's door and no address leads to it.
+	DoorAlone bool `json:"door_alone,omitempty"`
+	door      bool
 }
 
 type psResult struct {
@@ -242,6 +271,7 @@ type psResult struct {
 	// requests could not all be read.
 	UnreadableRequests []string `json:"unreadable_requests,omitempty"`
 	Currency           string   `json:"currency"`
+	psPublic
 }
 
 // Human is the listing for a terminal. A workload's namespace and name, in
@@ -257,11 +287,15 @@ func (r psResult) Human(w io.Writer) error {
 		fprintf(w, "%-22s %-18s %-7s %-8s %s\n", "NAMESPACE", "NAME", "READY", "TIER", "AGE")
 		for _, a := range r.Apps {
 			ready := fmt.Sprintf("%d/%d", a.Ready, a.Desired)
-			fprintf(w, "%-22s %-18s %-7s %-8s %s\n", terminalText(a.Namespace), terminalText(a.Name), ready, a.Tier, a.Age)
+			age := a.Age
+			if len(a.PublicAt) > 0 {
+				age = fmt.Sprintf("%-4s public at %s", age, strings.Join(a.PublicAt, ", "))
+			}
+			fprintf(w, "%-22s %-18s %-7s %-8s %s\n", terminalText(a.Namespace), terminalText(a.Name), ready, a.Tier, age)
 		}
 		var stopped int
 		for _, a := range r.Apps {
-			if a.Desired == 0 {
+			if a.Desired == 0 && !servesVisitors(a) {
 				stopped++
 			}
 		}
@@ -271,6 +305,7 @@ func (r psResult) Human(w io.Writer) error {
 			fprintf(w, "bringing an application back up is not the kernel's decision to make.\n")
 		}
 	}
+	r.writePublic(w)
 	if len(r.UnreadableRequests) > 0 {
 		names := make([]string, len(r.UnreadableRequests))
 		for i, u := range r.UnreadableRequests {

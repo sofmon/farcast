@@ -44,11 +44,25 @@ func (f *fakeReader) ConfigMapValue(_ context.Context, ns, name, key string) (st
 	if f.cmMissing {
 		return "", false, nil
 	}
-	v, ok := f.configMaps[ns+"/"+name+"/"+key]
-	if !ok {
-		return "", true, errors.New("no such key")
+	data, _, found, _ := f.ConfigMapData(context.Background(), ns, name)
+	if v, ok := data[key]; ok || !found {
+		return v, found, nil
 	}
-	return v, true, nil
+	return "", true, errors.New("no such key")
+}
+
+func (f *fakeReader) ConfigMapData(_ context.Context, ns, name string) (map[string]string, string, bool, error) {
+	data := map[string]string{}
+	for at, v := range f.configMaps {
+		if key, ok := strings.CutPrefix(at, ns+"/"+name+"/"); ok {
+			data[key] = v
+		}
+	}
+	return data, "1", len(data) > 0, nil
+}
+
+func (f *fakeReader) NewestPod(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (f *fakeReader) Logs(_ context.Context, out io.Writer, ns, target string, lines int, follow, previous, door bool) error {
@@ -109,7 +123,7 @@ func TestPsListsApplicationsAndHidesTheInstanceMachinery(t *testing.T) {
 		tcdeploy.DefaultNamespace: {appDeployment(tcdeploy.DefaultNamespace, "fatline", 2, 2, "system")},
 	}}
 	c := &psCommand{}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +140,7 @@ func TestPsListsApplicationsAndHidesTheInstanceMachinery(t *testing.T) {
 	// --all includes it.
 	env2, out2 := testEnv(dir, output.ModeHuman)
 	c2 := &psCommand{all: true}
-	c2.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c2.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c2.Run(context.Background(), env2, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +160,7 @@ func TestPsExplainsZeroReplicas(t *testing.T) {
 		"my-platform": {appDeployment("my-platform", "api", 0, 0, "app")},
 	}}
 	c := &psCommand{}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +184,7 @@ func TestPsSaysWhenItCouldNotSeeEverything(t *testing.T) {
 		errs:        map[string]error{"other": errors.New("forbidden")},
 	}
 	c := &psCommand{}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +218,7 @@ func TestPsFailsWhenNoNamespaceCouldBeRead(t *testing.T) {
 		"my-platform":             errors.New("list my-platform: refused"),
 	}}
 	c := &psCommand{}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	err := c.Run(context.Background(), env, []string{"p43"})
 	if want := tcdeploy.DefaultNamespace + ": " + first.Error(); err == nil || err.Error() != want {
 		t.Fatalf("ps = %v; want %q", err, want)
@@ -234,7 +248,7 @@ func TestPsShowsStatefulSetsAsWellAsDeployments(t *testing.T) {
 		},
 	}}
 	c := &psCommand{all: true}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +305,7 @@ func psOf(t *testing.T, all bool, apps, system []cluster.Workload) (psResult, st
 	for _, mode := range []output.Mode{output.ModeJSON, output.ModeHuman} {
 		env, out := testEnv(dir, mode)
 		c := &psCommand{all: all}
-		c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+		c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 		if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 			t.Fatal(err)
 		}
@@ -428,7 +442,7 @@ func TestPsMarksTheFigureWhenANamespaceIsMissing(t *testing.T) {
 		errs:        map[string]error{"other": errors.New("forbidden")},
 	}
 	c := &psCommand{}
-	c.newCluster = func(clusterRef) (lister, error) { return f, nil }
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(context.Background(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -36,7 +37,33 @@ func publicFloor() instanceFloor {
 		"the visitors' entrance and its separate meter, one replica")
 	f.add(floorRenewer, pricing.PodMonthlyUSD(deploy.RenewerRequestCPUMilli, deploy.RenewerRequestMemMiB),
 		"the certificate renewer, one replica")
+	f.Items[0].Public = true // the renewer runs on when the site is closed
 	return f
+}
+
+// What a command says where the public parts may be missing from its floor.
+const (
+	msgPublicNotInFloor = "what is public on this instance is not known, so the parts that serve visitors are not in the floor"
+	msgPublicNotLooked  = "nobody looked yet at what is public on this instance. If something is, the parts that serve visitors are not in the floor"
+)
+
+// sayNotInFloor says why a floor lacks the public parts. --events has no code for
+// it, and gives what is wrong with the public side as public_side.
+func sayNotInFloor(w io.Writer, why string) {
+	if eventsOf(w) == nil {
+		fprintln(w, why)
+	}
+}
+
+// withPublicFloor is floor with what everything public shares, while something
+// is. It is for the commands that ask what the instance costs before any
+// application. floorFull does not have these parts, because 'publish' adds them
+// itself, and install takes its list of parts from it.
+func withPublicFloor(floor instanceFloor, record *routes.Document) instanceFloor {
+	if record == nil || len(record.Routes) == 0 {
+		return floor
+	}
+	return floor.with(publicFloor())
 }
 
 // publicShare is the part of the limit that everything standing and the public
@@ -107,10 +134,7 @@ type standingReader interface {
 // A namespace that the cluster does not have costs nothing. The machine that
 // deployed into it still names it, because nothing takes it out of the record.
 func standingWithPublic(ctx context.Context, rd standingReader, meta *config.InstanceMetadata, namespaces []string, deployed string, as kube.Identity) (instanceFloor, error) {
-	f := floorFull(meta)
-	for _, it := range publicFloor().Items {
-		f.add(it.Name, it.MonthlyUSD, it.Why)
-	}
+	f := floorFull(meta).with(publicFloor())
 	if deployed != "" {
 		f.add(deployed, appMonthlyUSD(true), "this application, with the app's door")
 	}

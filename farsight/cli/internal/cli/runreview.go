@@ -180,8 +180,8 @@ func withApplications(floor instanceFloor, n, public int) instanceFloor {
 		// The kernel never resizes a Pod with the app's door in it.
 		why += fmt.Sprintf(", %d of them public, with the app's door in the same Pod, which it does not adapt", public)
 	}
-	floor.add("applications", applicationsMonthlyUSD(n, public), why)
-	return floor
+	usd := applicationsMonthlyUSD(n, public)
+	return floor.with(instanceFloor{Items: []floorItem{{Name: "applications", MonthlyUSD: usd, Why: why, Apps: true}}})
 }
 
 // plural is "1 application" or "3 applications"; noun is just the word.

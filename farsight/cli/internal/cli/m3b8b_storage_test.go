@@ -27,7 +27,7 @@ func m3b8bStorage(t *testing.T, r *storageRig, log *m3b8bLog, flags ...string) *
 		log.opened(ref)
 		return newCluster(ref)
 	}
-	c.newPlanReader = func(ref clusterRef) (keyholderPlanReader, error) {
+	c.newPlanReader = func(ref clusterRef) (keyholderDeployReader, error) {
 		log.opened(ref)
 		return newReader(ref)
 	}
@@ -49,7 +49,7 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 		log := &m3b8bLog{}
 		env, _, _ := testEnvBoth(r.dir, output.ModeJSON)
 		err := m3b8bStorage(t, r, log).Run(t.Context(), env, []string{writeName})
-		f := keyholderCost(&config.InstanceMetadata{})
+		f := keyholderCost(&config.InstanceMetadata{}, floorFull(&config.InstanceMetadata{}))
 		if want := fmt.Sprintf(msgKeyholderCostYes, amount(f.Standing[0].MonthCents), f.Standing[0].Replicas); err == nil || err.Error() != want {
 			t.Fatalf("storage deploy with no terminal = %v; want %q", err, want)
 		}
@@ -125,7 +125,8 @@ func TestM3b8bStorageDeployAsksBeforeTheWriter(t *testing.T) {
 			if openedAtTheQuestion != 0 {
 				t.Errorf("the provider or the pin was opened %d times before the question", openedAtTheQuestion)
 			}
-			if s := errb.String(); !strings.Contains(s, fmt.Sprintf(msgNoReaderRoute, writeName)) || !strings.Contains(s, "the writer: google_made_key") {
+			if s := errb.String(); !strings.Contains(s, fmt.Sprintf(msgNoReaderRoute, writeName)) || !strings.Contains(s, "the writer: google_made_key") ||
+				strings.Count(s, msgPublicNotLooked) != 1 || strings.Index(s, msgPublicNotLooked) > strings.Index(s, "[y/N]") {
 				t.Errorf("the summary was not said before the question:\n%s", s)
 			}
 			if answer == "n" {

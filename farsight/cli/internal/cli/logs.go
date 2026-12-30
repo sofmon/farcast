@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
@@ -14,7 +15,7 @@ import (
 
 // logReader is the slice of the cluster client following logs needs.
 type logReader interface {
-	lister
+	publicLooker
 	Logs(ctx context.Context, out io.Writer, namespace, target string, lines int, follow, previous, door bool) error
 }
 
@@ -31,6 +32,7 @@ type logsCommand struct {
 	// Its Warn is stderr, where the cluster's warnings and the --previous
 	// note go, never among the application's bytes.
 	newCluster func(clusterRef) (logReader, error)
+	now        func() time.Time // time.Now when unset
 }
 
 func (*logsCommand) Name() string     { return "logs" }
@@ -51,6 +53,9 @@ is the one worth reading after a crash loop.
 --door reads the app's door instead of the application: the small FarCast
 container beside an application that is open to the internet, which takes its
 visitors' connections and whose lines are otherwise left out.
+
+When visitors cannot come in, or something else is wrong with what is public on
+the instance, a warning on stderr says so before the log.
 
 Logs are the application's own output. FarCast does not collect, forward or
 store them. The cluster is configured not to send them to the provider's
@@ -83,6 +88,9 @@ func (c *logsCommand) ensureDefaults() {
 			return cl, nil
 		}
 	}
+	if c.now == nil {
+		c.now = time.Now
+	}
 }
 
 func (c *logsCommand) Run(ctx context.Context, env *Env, args []string) error {
@@ -111,6 +119,9 @@ func (c *logsCommand) Run(ctx context.Context, env *Env, args []string) error {
 		return readerRefused(err, meta)
 	}
 	namespace, kind := found.Namespace, found.Kind
+
+	// Before the log: with --follow nobody sees what comes after it.
+	warnOfPublic(ctx, env.Err, cl, kube.Reader, meta, c.now(), "")
 
 	// Logs go to stdout unformatted, whatever --output says: they are the
 	// application's bytes, and wrapping them in this CLI's envelope would make

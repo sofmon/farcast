@@ -163,8 +163,10 @@ const (
 	// msgDoorAlone is about an application that has the app's door while no
 	// hostname leads to it.
 	msgDoorAlone = "%s has the app's door, and no hostname leads to it. This command does not touch it. " +
-		"If somebody is opening it at this moment, wait until that is done, because this command would stop it. " +
-		"If not, the same 'farcast publish add' goes on with it, and 'farcast publish rm' of its hostname clears it away"
+		"If somebody is opening it at this moment, wait until that is done, because this command would stop it. If not, " + msgDoorNext
+
+	msgDoorNowhere = "%s has the app's door, and no hostname leads to it. Somebody may be opening it at this moment. If not, "
+	msgDoorNext    = "the same 'farcast publish add' goes on with it, and 'farcast publish rm' of its hostname clears it away"
 )
 
 // ---------------------------------------------------------------- one reading
@@ -209,11 +211,14 @@ func (c *redeployCommand) publicBefore(ctx context.Context, env *Env, meta *conf
 	}
 	p := c.readPublic(ctx, rd, kube.Reader, meta)
 	p.uid = uid
-	if p.look.stands() == publicOpen {
-		p.look.warn(env.Err)
-	}
 	if p.work != nil && reg == nil {
 		p.work, p.left = nil, &leftAlone{because: msgPublicNoFatline, says: msgPublicNoFatline, kind: kindCredentialMissing}
+	}
+	if p.look.stands() == publicOpen {
+		if p.work != nil {
+			p.look.running = "farcast redeploy " + meta.Name + "'"
+		}
+		p.look.warn(env.Err)
 	}
 	return p
 }
@@ -596,11 +601,7 @@ func (w *publicWork) cost(meta *config.InstanceMetadata) (f plan.CostFact, there
 	if lines == nil {
 		return f, false
 	}
-	floor := floorFull(meta)
-	for _, it := range publicFloor().Items {
-		floor.add(it.Name, it.MonthlyUSD, it.Why)
-	}
-	return withStanding(floorCost(meta, floor), lines...), true
+	return withStanding(floorCost(meta, floorFull(meta).with(publicFloor())), lines...), true
 }
 
 // sentences are what the plan and the question say in words.

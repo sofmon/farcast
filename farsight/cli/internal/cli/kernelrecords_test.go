@@ -178,7 +178,7 @@ func TestTheEmptyRecordsSayNothing(t *testing.T) {
 		if err != nil || doc.EverPublished() || len(doc.Routes) != 0 {
 			t.Errorf("run reads %+v, %v", doc, err)
 		}
-		if refused, err := refuseForForm(t.Context(), fc, "p41"); refused != nil || err != nil {
+		if _, refused, err := refuseForForm(t.Context(), fc, "p41"); refused != nil || err != nil {
 			t.Errorf("storage deploy is refused: %v, %v", refused, err)
 		}
 	})

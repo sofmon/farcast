@@ -749,7 +749,7 @@ func mostOf(names []string) int64 {
 // The reader has none, as it bills nothing.
 func wholeCost(meta *config.InstanceMetadata, missing []string) plan.CostFact {
 	worded := map[string]plan.StandingCost{floorCluster: {Name: floorCluster, What: costWhatWholeCluster, Replicas: 1}}
-	for _, f := range []plan.CostFact{connectCost(meta), kernelCost(meta), keyholderCost(meta)} {
+	for _, f := range []plan.CostFact{connectCost(meta), kernelCost(meta, floorFull(meta)), keyholderCost(meta, floorFull(meta))} {
 		for _, line := range f.Standing {
 			worded[line.Name] = line
 		}

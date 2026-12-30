@@ -137,6 +137,9 @@ func TestReaderRoleNamesTheConfigMapsReadsUse(t *testing.T) {
 			if slices.Contains(writers[expr.String()], f) {
 				return true
 			}
+			if expr.String() == "name" && f == "costspublic.go" {
+				return true // readOnce passes on what the look asks for
+			}
 			v, ok := known[expr.String()]
 			if !ok {
 				t.Errorf("%s reads the ConfigMap %s, which the reader's role does not name: add it to readerConfigMaps and to this test", site, expr.String())

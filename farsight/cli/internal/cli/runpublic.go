@@ -106,7 +106,7 @@ func parseRoutes(data map[string]string) (*routes.Document, error) {
 // of the manifest bills, only to learn whether it may: a reader that was
 // granted before ADR 0026 may not, and would find out after the bill, on every
 // run again. What the record says, and any other failure, is the deploy plan's
-// business (readPublic), which reads it once more.
+// business (publicIn), which reads it once more.
 func mayReadRoutes(ctx context.Context, rd configMapDataReader, meta *config.InstanceMetadata) error {
 	if _, _, _, err := readRoutesData(ctx, rd); errors.Is(err, tkube.ErrForbidden) {
 		return fmt.Errorf("%w. Nothing was written.", planRead(kube.Reader, err, meta))
@@ -226,21 +226,40 @@ func checkOrigin(instance, repo, manifestPath string) error {
 	return nil
 }
 
-// readPublic is the deploy plan's reading of the record, for the deployment
-// that repo and manifestPath make in namespace. refused is publicPlan's refusal,
-// which is a block of the plan. err is a record that could not be read.
-func readPublic(ctx context.Context, rd configMapDataReader, as kube.Identity, meta *config.InstanceMetadata,
-	namespace, repo, manifestPath string, m parser.Manifest) (p publicApps, refused, err error) {
-	origin, err := routes.Origin(meta.Name, namespace, repo, manifestPath)
-	if err != nil {
+// publicIn is what the deploy plan's look says of the deployment that repo and
+// manifestPath make in namespace. refused is publicPlan's refusal, which is a
+// block of the plan. err is a record that could not be read, or is lost: taken
+// for "nothing is public", it would have the run take the doors out of the site.
+func publicIn(k *publicLook, namespace, repo, manifestPath string, m parser.Manifest) (p publicApps, refused, err error) {
+	origin, err := routes.Origin(k.meta.Name, namespace, repo, manifestPath)
+	switch {
+	case err != nil:
 		return publicApps{}, nil, err
+	case k.recordErr != nil:
+		return publicApps{}, nil, planRead(k.as, k.recordErr, k.meta)
+	case k.stands() == publicLost:
+		return publicApps{}, nil, recordRefusal(k.damaged, k.meta.Name)
+	case k.damaged != nil:
+		return publicApps{}, nil, k.damaged
 	}
-	doc, _, err := readRoutes(ctx, rd)
-	if err != nil {
-		return publicApps{}, nil, planRead(as, err, meta)
-	}
-	p, refused = publicPlan(doc, namespace, origin, m)
+	p, refused = publicPlan(k.record, namespace, origin, m)
 	return p, refused, nil
+}
+
+// msgDoorsUnexplained is about applications, their number and what could not be
+// read.
+const msgDoorsUnexplained = "%s %s the app's door, and the route record says that nothing was ever public. " +
+	"So the record may be lost, and this run would close a site. Nobody could see whether it is: %w"
+
+// doorsUnexplained refuses a run that would take out a door beside an empty
+// record that nobody can believe. Where everything could be read, such a door
+// belongs to a 'publish add' that has not ended, and the plan says that it goes.
+func (p publicApps) doorsUnexplained(k *publicLook) error {
+	lost := p.lostDoors()
+	if len(lost) == 0 || k.record.EverPublished() || k.unsure() == nil {
+		return nil
+	}
+	return planRead(k.as, fmt.Errorf(msgDoorsUnexplained, listText(lost), noun(len(lost), "has", "have"), k.unsure()), k.meta)
 }
 
 // msgImagesBuiltOnly ends every refusal of the record's second reading.
@@ -588,24 +607,25 @@ const msgNoFormButLater = "%w. No keyholder is deployed beside a record that thi
 // one with anything else that only a later version opens. No record, or one
 // that this farcast can read whole, refuses nothing.
 //
-// refused is that refusal, a block of the plan. err is a read that failed.
-func refuseForForm(ctx context.Context, rd configMapDataReader, instance string) (refused, err error) {
+// refused is that refusal, a block of the plan. err is a read that failed. doc
+// is the record, nil when there is none.
+func refuseForForm(ctx context.Context, rd configMapDataReader, instance string) (doc *routes.Document, refused, err error) {
 	data, _, found, err := readRoutesData(ctx, rd)
 	if err != nil || !found {
-		return nil, err
+		return nil, nil, err
 	}
-	_, unreadable := parseRoutes(data)
+	doc, unreadable := parseRoutes(data)
 	var later *routes.LaterError
 	switch {
 	case unreadable == nil:
 		// A record this farcast can read whole has no form: version 1 does not
 		// open one, and the record's reader names it before anything else.
-		return nil, nil
+		return doc, nil, nil
 	case errors.As(unreadable, &later) && later.Form:
-		return withKind(kindVersionSkew, fmt.Errorf(msgFormNeedsLimit, instance, unreadable)), nil
+		return nil, withKind(kindVersionSkew, fmt.Errorf(msgFormNeedsLimit, instance, unreadable)), nil
 	case errors.As(unreadable, &later):
 		// The record's reader looks for a form first, so there is none.
-		return fmt.Errorf(msgNoFormButLater, unreadable), nil
+		return nil, fmt.Errorf(msgNoFormButLater, unreadable), nil
 	}
-	return fmt.Errorf(msgFormUnknown, unreadable), nil
+	return nil, fmt.Errorf(msgFormUnknown, unreadable), nil
 }

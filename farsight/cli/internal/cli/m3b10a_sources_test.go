@@ -1475,7 +1475,7 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 				case strings.HasPrefix(mode, "neither") && row.gb:
 					w = want{err: msgGrantBucketTerminal, code: 2}
 				case strings.HasPrefix(mode, "neither"):
-					w = want{err: keyholderCostUsage(keyholderCost(meta)).Error(), code: 2}
+					w = want{err: keyholderCostUsage(keyholderCost(meta, floorFull(meta))).Error(), code: 2}
 				case mode == "--yes" && row.gb:
 					w = want{err: fmt.Sprintf(msgGrantBucketYes, writeName, writeName), code: 2}
 				}
@@ -1556,7 +1556,7 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 			if run.err == nil || run.err.Error() != w.err || exitCodeOf(run.err) != w.code {
 				t.Errorf("%s = %s (exit %d); want %q, exit %d", name, m3b9dSaid(run.err), exitCodeOf(run.err), printable(w.err), w.code)
 			}
-			costAsked := fmt.Sprintf(msgNoReaderRoute, writeName) + "\n" + keyholderCostQuestion(writeName, keyholderCost(meta)) + "\nDeploy it? [y/N]: "
+			costAsked := fmt.Sprintf(msgNoReaderRoute, writeName) + "\n" + keyholderCostQuestion(writeName, keyholderCost(meta, floorFull(meta))) + "\nDeploy it? [y/N]: "
 			if run.read != len("y\n") || !strings.HasSuffix(run.atRead, costAsked) || run.stderr != run.atRead || run.stdout != "" {
 				t.Errorf("%s read %d bytes of the answers, said %q at the first read and %q in all, and printed %q\nwant the cost's answer alone read, after the summary ending\n%q, nothing said after it and nothing printed",
 					name, run.read, printable(run.atRead), printable(run.stderr), printable(run.stdout), printable(costAsked))
@@ -1599,7 +1599,7 @@ func TestM3b10aStorageDeployChecksItsGrantStepsAndLinesInEveryMode(t *testing.T)
 				if err != nil {
 					stepFailed(t, "dir.LoadInstanceMetadata", err)
 				}
-				summaryEnd := fmt.Sprintf(msgNoReaderRoute, writeName) + "\n" + keyholderCostQuestion(writeName, keyholderCost(meta)) + "\nDeploy it? [y/N]: "
+				summaryEnd := fmt.Sprintf(msgNoReaderRoute, writeName) + "\n" + keyholderCostQuestion(writeName, keyholderCost(meta, floorFull(meta))) + "\nDeploy it? [y/N]: "
 				if !strings.HasPrefix(run.atRead, "cost, against the cost limit") || !strings.HasSuffix(run.atRead, summaryEnd) {
 					t.Errorf("%s said at the first read\n%q\nwant the summary, ending\n%q", mode, printable(run.atRead), printable(summaryEnd))
 				}
@@ -1804,7 +1804,7 @@ func TestM3b10aStorageDeployReadsItsGrantInEveryRecord(t *testing.T) {
 					case mode == "--yes" && row.gb:
 						w = want{err: fmt.Sprintf(msgGrantBucketYes, writeName, writeName), code: 2}
 					case strings.HasPrefix(mode, "neither"):
-						w = want{err: keyholderCostUsage(keyholderCost(meta)).Error(), code: 2}
+						w = want{err: keyholderCostUsage(keyholderCost(meta, floorFull(meta))).Error(), code: 2}
 					}
 					run := m3b10aDeploy(t, r, mode, flags...)
 					switch {

@@ -73,12 +73,19 @@ func testPinPlanReader(r clusterRef) (pinPlanReader, error) {
 	}
 	ps := testPinStoreFor(r.Dir, r.Meta.Name)
 	ps.openedAs(r.Identity)
-	return pinReadView{ps}, nil
+	return pinReadView{ps: ps}, nil
 }
 
 // pinReadView is a read-only view of a fakePinStore: a pinPlanReader and
 // never a pinStore, so a plan holding it cannot write.
-type pinReadView struct{ ps *fakePinStore }
+type pinReadView struct {
+	noParts
+	ps *fakePinStore
+}
+
+func (pinReadView) ConfigMapValue(context.Context, string, string, string) (string, bool, error) {
+	return "", false, nil
+}
 
 func (v pinReadView) ConfigMapData(ctx context.Context, namespace, name string) (map[string]string, string, bool, error) {
 	return v.ps.ConfigMapData(ctx, namespace, name)
@@ -102,13 +109,13 @@ var (
 // testKeyholderPlanReader is testPinPlanReader as storage deploy's plan
 // reader seam, which also reads the keyholder's ServiceAccount (ADR 0023
 // M2.8, design §33, A33-18): the same read-only view.
-func testKeyholderPlanReader(r clusterRef) (keyholderPlanReader, error) {
+func testKeyholderPlanReader(r clusterRef) (keyholderDeployReader, error) {
 	if r.Meta == nil || r.Identity != kube.Reader {
 		return nil, fmt.Errorf("test pin reader: a plan reads the pin as the instance's reader, not %q", r.Identity)
 	}
 	ps := testPinStoreFor(r.Dir, r.Meta.Name)
 	ps.openedAs(r.Identity)
-	return pinReadView{ps}, nil
+	return pinReadView{ps: ps}, nil
 }
 
 func init() {

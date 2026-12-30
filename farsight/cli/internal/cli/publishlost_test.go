@@ -390,7 +390,8 @@ func TestPublishRekeyWhenTheRenewerCannotOrder(t *testing.T) {
 					t.Errorf("the result says %q, want %q", lines, want)
 				}
 				human := r.run(t, output.ModeHuman, r.rekeyer(t, flags...), []string{writeName}, []string{"y\n", "y\n"})
-				for at, text := range map[string]string{"the question": human.stderr, "the result": human.stdout} {
+				_, asked := warningsIn(human.stderr)
+				for at, text := range map[string]string{"the question": asked, "the result": human.stdout} {
 					if human.err != nil || want != "" && !strings.Contains(text, want) || want == "" && strings.Contains(text, "https://"+pubHost+" ") {
 						t.Errorf("%v, and %s says:\n%s", human.err, at, text)
 					}

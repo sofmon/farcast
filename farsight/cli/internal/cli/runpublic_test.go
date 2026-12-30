@@ -1262,7 +1262,7 @@ func TestAPublicApplicationIsPricedWithItsDoor(t *testing.T) {
 		t.Errorf("an application costs $%s a month and its door $%s more; ADR 0026 says $3.70 and $1.04", p, d)
 	}
 
-	before, after := deployCost(meta, m, notPublic(t, stageName, "my-platform")), deployCost(meta, m, public)
+	before, after := deployCost(meta, floorNow(meta), m, notPublic(t, stageName, "my-platform")), deployCost(meta, floorNow(meta), m, public)
 	if s := after.Standing[1]; s.What != "web" || s.CPUMilli != 125 || s.MemMiB != 192 || s.MonthCents != cents(door) || s.Replicas != appReplicas {
 		t.Errorf("web is priced as %+v; want one Pod of 125m and 192 MiB at %d cents", s, cents(door))
 	}

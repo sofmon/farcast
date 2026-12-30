@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/sofmon/farcast/concourse/lease"
+	"github.com/sofmon/farcast/farsight/cli/internal/plan"
 	"github.com/sofmon/farcast/technocore/cost"
+	tcdeploy "github.com/sofmon/farcast/technocore/deploy"
 	"github.com/sofmon/farcast/technocore/kernel"
 )
 
@@ -70,6 +74,20 @@ func routesUnread(cp kernel.Checkpoint) bool {
 	return cp.Public == nil && o != nil && o.State == "" && len(o.Problems) > 0
 }
 
+// readOnce gives the look the checkpoint that the report was made from, so the
+// two never speak of different ones.
+type readOnce struct {
+	publicLooker
+	checkpoint string
+}
+
+func (r readOnce) ConfigMapValue(ctx context.Context, namespace, name, key string) (string, bool, error) {
+	if namespace == tcdeploy.DefaultNamespace && name == kernel.DefaultCheckpointName && key == kernel.CheckpointKey() {
+		return r.checkpoint, true, nil
+	}
+	return r.publicLooker.ConfigMapValue(ctx, namespace, name, key)
+}
+
 // totalAloneAtLimit reports whether the instance's whole total is at its limit
 // and what counts for the applications is not, by the kernel's own two levels.
 // Then TechnoCore stops no application. A level this build does not know is not
@@ -104,16 +122,63 @@ func (r costsResult) writePublicTotals(w io.Writer) {
 	fprintf(w, "%s: that is 'farcast publish rm' with --everything.\n", kernel.LeverText(p.Lever))
 }
 
-// writePublic is the state of the public side.
-func (r costsResult) writePublic(w io.Writer) {
-	if r.Public == nil {
-		return
-	}
-	p, cur := r.Public, r.Currency
+// called is how TechnoCore had it at its last look, in a sentence, or "".
+func (r costsResult) called() string {
 	o := r.Observed.Public
-	if o == nil {
-		o = &kernel.PublicObservation{}
+	if o == nil || o.State == "" {
+		return ""
 	}
+	at, why := "", ""
+	if r.stale {
+		at = ", at " + plan.Time(r.Observed.At) + ","
+	}
+	if o.State == string(lease.Closed) {
+		why = closedBecause(o)
+	}
+	return fmt.Sprintf(" At its last look%s TechnoCore called it %s%s.", at, terminalText(o.State), why)
+}
+
+// closedBecause is since when and why TechnoCore keeps the public side closed.
+func closedBecause(o *kernel.PublicObservation) string {
+	since := ""
+	if !o.Since.IsZero() {
+		since = " since " + o.Since.UTC().Format("2006-01-02 15:04")
+	}
+	return fmt.Sprintf("%s, because %s", since, terminalText(kernel.StopReasonText(o.Reason)))
+}
+
+// writeAddresses is the line about the public address where TechnoCore's word is
+// not enough: the route record says something else, or that word is old. It
+// reports whether there is one. TechnoCore takes a record that nobody can use
+// for none, or has not seen the last change.
+func (r costsResult) writeAddresses(w io.Writer) bool {
+	state := ""
+	if r.Observed.Public != nil {
+		state = r.Observed.Public.State
+	}
+	switch {
+	case r.State == publicLost:
+		fprintf(w, "\nThe public address: not known, because the route record is lost or damaged.%s\n", r.called())
+	case r.State == publicNotRead:
+		fprintf(w, "\nThe public address: not known, because this farcast could not read what is published.%s\n", r.called())
+	case r.State == publicNothingOpen:
+		before := ""
+		if state == string(lease.Closed) {
+			before = r.called()
+		}
+		fprintf(w, "\nThe public address: nothing is published now.%s\n", before)
+	case r.State == publicOpen && state == "":
+		fprintf(w, "\nThe public address: %s. TechnoCore has not seen it yet.\n", strings.Join(r.Addresses, ", "))
+	case r.State == publicOpen && r.stale:
+		fprintf(w, "\nThe public address: %s. How it stands now is not known.%s\n", strings.Join(r.Addresses, ", "), r.called())
+	default:
+		return false
+	}
+	return true
+}
+
+// writeState is the line where they do say the same.
+func (r costsResult) writeState(w io.Writer, o *kernel.PublicObservation) {
 	switch o.State {
 	case "":
 		if r.routesUnread {
@@ -123,6 +188,8 @@ func (r costsResult) writePublic(w io.Writer) {
 		fprintf(w, "\nThe public address: nothing is published now.\n")
 	case string(lease.Open):
 		switch {
+		case r.blind:
+			fprintf(w, "\nThe public address: open, but TechnoCore could not see the visitors' entrance at its last look, so nobody knows whether visitors are served.\n")
 		case o.Pods == 0:
 			fprintf(w, "\nThe public address: open, but no copy of the visitors' entrance is running, so nobody is served.\n")
 		case o.Leased == 0:
@@ -133,17 +200,32 @@ func (r costsResult) writePublic(w io.Writer) {
 	case string(lease.Resting):
 		fprintf(w, "\nThe public address: resting until midnight UTC, because a tenth of the month's budget was used in one day.\n")
 	case string(lease.Closed):
-		fprintf(w, "\nThe public address: closed")
-		if !o.Since.IsZero() {
-			fprintf(w, " since %s", o.Since.UTC().Format("2006-01-02 15:04"))
-		}
-		fprintf(w, ", because %s. It stays closed until you open it again", terminalText(kernel.StopReasonText(o.Reason)))
+		fprintf(w, "\nThe public address: closed%s. It stays closed until you open it again", closedBecause(o))
 		if o.Reason == kernel.StopReasonPublicBudget {
 			fprintf(w, ", also in a new month")
 		}
 		fprintln(w, ".")
 	default:
 		fprintf(w, "\nThe public address: %s\n", terminalText(o.State))
+	}
+}
+
+// writePublic is the state of the public side.
+func (r costsResult) writePublic(w io.Writer) {
+	if r.Public == nil {
+		r.writeAddresses(w)
+		return
+	}
+	p, cur := r.Public, r.Currency
+	o := r.Observed.Public
+	if o == nil {
+		o = &kernel.PublicObservation{}
+	}
+	if !r.writeAddresses(w) {
+		r.writeState(w, o)
+		if len(r.Addresses) > 0 {
+			fprintf(w, "  %s\n", strings.Join(r.Addresses, ", "))
+		}
 	}
 	if o.Reason == kernel.StopReasonPublicMeter {
 		fprintf(w, "  for one Pod the count said %s, and it was allowed %s\n", sentText(o.StopSentBytes), sentText(o.StopAllowedBytes))

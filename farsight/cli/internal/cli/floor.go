@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"slices"
 	"sort"
 
 	dsdeploy "github.com/sofmon/farcast/datasphere/deploy"
@@ -55,6 +56,10 @@ type floorItem struct {
 	Why        string
 	// Unmetered marks a line TechnoCore does not count.
 	Unmetered bool
+	// Public marks the visitors' entrance, which TechnoCore stops at 90% of the
+	// limit, and Apps the applications, which it stops at the limit. It never
+	// stops any other line.
+	Public, Apps bool
 }
 
 // The floor's words for its lines, which a cost fact's standing lines carry
@@ -126,6 +131,34 @@ func (f *instanceFloor) add(name string, usd float64, why string) {
 	f.Metered += usd
 }
 
+// with is f with the lines of more after its own.
+func (f instanceFloor) with(more instanceFloor) instanceFloor {
+	f.Items = slices.Clone(f.Items)
+	for _, it := range more.Items {
+		f.Items = append(f.Items, it)
+		f.Total += it.MonthlyUSD
+		if !it.Unmetered {
+			f.Metered += it.MonthlyUSD
+		}
+	}
+	return f
+}
+
+// stops is what TechnoCore may stop of it: the visitors' entrance, and the
+// applications. The rest of Metered runs on. That is the other meaning of the
+// word floor, TechnoCore's own.
+func (f instanceFloor) stops() (public, apps float64) {
+	for _, it := range f.Items {
+		switch {
+		case it.Public:
+			public += it.MonthlyUSD
+		case it.Apps:
+			apps += it.MonthlyUSD
+		}
+	}
+	return public, apps
+}
+
 // addUnmetered adds a line TechnoCore cannot observe and so never counts.
 func (f *instanceFloor) addUnmetered(name string, usd float64, why string) {
 	f.Items = append(f.Items, floorItem{Name: name, MonthlyUSD: usd, Why: why, Unmetered: true})
@@ -162,12 +195,29 @@ func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what
 	fprintf(w, "\nThe cost limit is below what %s costs standing still.\n", what)
 	fprintf(w, "  limit          %s\n", limitText(limit, limit.Amount))
 	f.print(w, limit.Currency)
-	if limit.Amount < f.Metered {
+	public, apps := f.stops()
+	closes := limit.Amount * publicShare
+	switch {
+	case limit.Amount < f.Metered-public-apps:
 		fprintf(w, "\nTechnoCore would reach the limit before a single application ran, stop every\n"+
 			"application it is allowed to stop, and still be over — it never stops the tunnel\n"+
 			"or the key holder, because that would make storage impossible to unseal while the\n"+
 			"instance kept billing.\n")
-	} else {
+	case public > 0 && closes < f.Metered:
+		running := "no application running at all"
+		if closes >= f.Metered-apps {
+			running = "these applications running"
+		}
+		fprintf(w, "\nTechnoCore closes everything public when the spending reaches 90%% of the limit. That\n"+
+			"would happen before the month ends, with %s. Then visitors\n"+
+			"cannot come in.\n", running)
+		if closes+(f.Metered-public)*(1-closes/f.Metered) >= limit.Amount {
+			fprintf(w, "What runs on would still reach the limit. TechnoCore then stops every application too.\n")
+		}
+	case limit.Amount < f.Metered:
+		fprintf(w, "\nWith these applications running, TechnoCore would reach the limit before the month\n"+
+			"ends, and stop them.\n")
+	default:
 		fprintf(w, "\nThe limit clears what TechnoCore meters standing still (~%s %.2f) but not the\n"+
 			"modelled cluster line, which it cannot observe. If that line is real, the bill\n"+
 			"passes the limit with nothing TechnoCore counts — and nothing it can stop.\n",

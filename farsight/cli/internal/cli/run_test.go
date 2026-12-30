@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/datasphere"
 	dskeyholder "github.com/sofmon/farcast/datasphere/keyholder"
 	"github.com/sofmon/farcast/farsight/cli/internal/keyholder"
@@ -127,6 +128,7 @@ type fakeRunCluster struct {
 	// workloadReads is each namespace Workloads listed, and workloadsErr
 	// fails it.
 	workloadReads []string
+	endless       bool // a list of farcast-system had no limit in time
 	workloadsErr  error
 	// appliedAt is the resourceVersion each ApplyAt was given, in order, a
 	// refused one's included; onApplyAt runs as ApplyAt is called, before it
@@ -332,9 +334,16 @@ func (f *fakeRunCluster) Namespaces(context.Context) ([]string, error) {
 	return f.namespaces, f.nsErr
 }
 
-func (f *fakeRunCluster) Workloads(_ context.Context, ns string) ([]cluster.Workload, error) {
+func (f *fakeRunCluster) Workloads(ctx context.Context, ns string) ([]cluster.Workload, error) {
+	if _, limited := ctx.Deadline(); ns == routes.Namespace && !limited {
+		f.endless = true
+	}
 	f.workloadReads = append(f.workloadReads, ns)
 	return f.workloads[ns], f.workloadsErr
+}
+
+func (f *fakeRunCluster) NewestPod(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (f *fakeRunCluster) DeploymentState(_ context.Context, ns, name string) (cluster.DeploymentState, error) {

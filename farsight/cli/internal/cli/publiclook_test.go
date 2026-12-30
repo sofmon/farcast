@@ -36,11 +36,25 @@ func (r *publishRig) looked(t *testing.T) (publicLook, []string) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	k := warnOfPublic(t.Context(), &out, rd, kube.Reader, meta, r.now)
+	k := warnOfPublic(t.Context(), &out, rd, kube.Reader, meta, r.now, "")
 	if out.Len() == 0 {
 		return k, nil
 	}
 	return k, strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+}
+
+// warningsIn are the warnings in what a command said on stderr, and the rest.
+func warningsIn(stderr string) (warnings []string, rest string) {
+	// At a real terminal the answer to a question ends its line.
+	stderr = strings.ReplaceAll(stderr, "]: warning: ", "]:\nwarning: ")
+	for line := range strings.Lines(stderr) {
+		if text, ok := strings.CutPrefix(line, "warning: "); ok {
+			warnings = append(warnings, strings.TrimSuffix(text, "\n"))
+		} else {
+			rest += line
+		}
+	}
+	return warnings, rest
 }
 
 // refused lets nobody read one ConfigMap.
@@ -509,6 +523,7 @@ func TestTheLookUnderEvents(t *testing.T) {
 	}
 	l, out := testEventLog()
 	k.warn(l)
+	sayNotInFloor(l, msgPublicNotInFloor) // has no code
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 3 {
 		t.Errorf("%q", lines)
@@ -526,7 +541,10 @@ func TestTheLookUnderEvents(t *testing.T) {
 }
 
 // slowLooker answers nothing before its caller goes away.
-type slowLooker struct{ asked int }
+type slowLooker struct {
+	asked  int
+	record time.Duration // the route record comes after that, or never
+}
 
 func (s *slowLooker) wait(ctx context.Context) error {
 	s.asked++
@@ -534,6 +552,10 @@ func (s *slowLooker) wait(ctx context.Context) error {
 	return ctx.Err()
 }
 func (s *slowLooker) ConfigMapData(ctx context.Context, _, _ string) (map[string]string, string, bool, error) {
+	if s.record > 0 {
+		time.Sleep(s.record)
+		return map[string]string{routes.Key: `{"version":1,"revision":2}`}, "2", true, nil
+	}
 	return nil, "", false, s.wait(ctx)
 }
 func (s *slowLooker) ConfigMapValue(ctx context.Context, _, _, _ string) (string, bool, error) {
@@ -553,7 +575,7 @@ func TestTheLookDoesNotWaitForLong(t *testing.T) {
 		var out bytes.Buffer
 		meta := &config.InstanceMetadata{Name: "atlas"}
 		began := time.Now()
-		k := warnOfPublic(t.Context(), &out, &slowLooker{}, kube.Reader, meta, began)
+		k := warnOfPublic(t.Context(), &out, &slowLooker{}, kube.Reader, meta, began, "")
 		if took := time.Since(began); took != publicLookWait {
 			t.Errorf("it took %s", took)
 		}
@@ -561,10 +583,18 @@ func TestTheLookDoesNotWaitForLong(t *testing.T) {
 			t.Errorf("%q: %s", k.stands(), out.String())
 		}
 
+		// run reads the record for as long as it takes, and only then the limit
+		// begins.
+		began = time.Now()
+		k = lookFor(t.Context(), publicLookWait, &slowLooker{record: time.Minute}, kube.Reader, meta, began)
+		if took := time.Since(began); took != time.Minute+publicLookWait || k.recordErr != nil || !errors.Is(k.guardErr, context.DeadlineExceeded) {
+			t.Errorf("run's look took %s: %v, %v", took, k.recordErr, k.guardErr)
+		}
+
 		out.Reset()
 		ctx, stop := context.WithCancel(t.Context())
 		stop()
-		if warnOfPublic(ctx, &out, &slowLooker{}, kube.Reader, meta, began); out.Len() > 0 {
+		if warnOfPublic(ctx, &out, &slowLooker{}, kube.Reader, meta, began, ""); out.Len() > 0 {
 			t.Errorf("the command was stopped, and it says: %s", out.String())
 		}
 	})
@@ -855,7 +885,7 @@ func TestWhenTheLookNamesPublishCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		warnOfPublic(t.Context(), &out, rd, as, r.kept(t), r.now)
+		warnOfPublic(t.Context(), &out, rd, as, r.kept(t), r.now, "")
 		return out.String()
 	}
 	refused(r, routes.ConfigMapName)

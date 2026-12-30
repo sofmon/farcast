@@ -1248,9 +1248,11 @@ func confirmLineOnTheCommands(t *testing.T) {
 				case "kernel confirm":
 					// What the instance published, what its kernel counted and
 					// which figures it holds decide whether this one can be used
-					// (ADR 0026 decision 10).
+					// (ADR 0026 decision 10). Then the look that warns.
 					want = []string{"GET " + routesPath, "GET /api/v1/namespaces/farcast-system/configmaps/technocore-ledger",
-						"GET /api/v1/namespaces/farcast-system/configmaps/technocore-confirmed"}
+						"GET /api/v1/namespaces/farcast-system/configmaps/technocore-confirmed",
+						"GET " + routesPath, "GET /api/v1/namespaces/farcast-system/configmaps/technocore-ledger",
+						"GET /apis/apps/v1/namespaces/farcast-system/deployments", "GET /apis/apps/v1/namespaces/farcast-system/statefulsets"}
 				case "storage deploy":
 					// Since ADR 0023 M2.8 its first apply is the keyholder's
 					// account, the plan's first applied document, before the

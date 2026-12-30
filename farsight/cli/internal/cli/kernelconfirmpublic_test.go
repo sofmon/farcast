@@ -534,8 +534,9 @@ func TestConfirmOnAnInstanceThatNeverPublishedIsAsItWas(t *testing.T) {
 	if json.Unmarshal([]byte(r.out), &got) != nil || json.Unmarshal([]byte(want), &exp) != nil || fmt.Sprint(got) != fmt.Sprint(exp) {
 		t.Errorf("the result is %s\nwant %s", r.out, want)
 	}
-	if want := []string{routes.ConfigMapName, kernel.DefaultCheckpointName, kernel.DefaultConfirmationsName}; !slices.Equal(fc.mapReads, want) {
-		t.Errorf("it read %q; want %q", fc.mapReads, want)
+	// The last two are the look beside it, which has nothing to say.
+	if want := []string{routes.ConfigMapName, kernel.DefaultCheckpointName, kernel.DefaultConfirmationsName, routes.ConfigMapName, kernel.DefaultCheckpointName}; !slices.Equal(fc.mapReads, want) || r.errb != "" {
+		t.Errorf("it read %q and said %q; want %q", fc.mapReads, r.errb, want)
 	}
 	if b := planBooks(t, nil, flags[1:]...); len(b.Facts) != 3 {
 		t.Errorf("the plan holds %d facts; want the confirmation, the write and the route: %+v", len(b.Facts), b.Facts)

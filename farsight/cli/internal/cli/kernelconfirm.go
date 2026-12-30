@@ -131,6 +131,9 @@ A push that fails puts this machine's record back as it was. The message says
 when the kernel may have the figure all the same. Running the same command again
 is safe: the same figure entered twice counts once.
 
+` + warnsOfPublic + ` It looks
+after the consent.
+
 In a terminal it asks before it records anything, and opens the instance's
 writer only after the yes. There --amount is in whole cents, so that the
 question names what is written. --yes is the writer's consent, given up front:
@@ -313,6 +316,7 @@ func (c *kernelConfirmCommand) Run(ctx context.Context, env *Env, args []string)
 	if err != nil {
 		return err
 	}
+	warnOfPublic(ctx, env.Err, cl, kube.Writer, meta, c.deployer.now(), "")
 	if effect.asks {
 		ok, err := c.askLowering(env, meta, effect)
 		if err != nil {

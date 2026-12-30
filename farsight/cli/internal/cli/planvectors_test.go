@@ -196,7 +196,19 @@ const vectorSystemUID = "00000000-0000-4000-8000-000000000026"
 // accounts name, each at its uid (ADR 0023 M2.8, design §33 A33-40), any
 // other not found. It answers nothing else, and is opened as nothing but the
 // reader (vectorReader).
-type vectorCluster struct{ accounts map[string]string }
+type vectorCluster struct {
+	noParts
+	accounts map[string]string
+}
+
+// noParts is a cluster in which nothing serves visitors.
+type noParts struct{}
+
+func (noParts) Workloads(context.Context, string) ([]cluster.Workload, error) { return nil, nil }
+
+func (noParts) NewestPod(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
 
 func (vectorCluster) Namespaces(context.Context) ([]string, error) {
 	return []string{"farcast-system", "shop"}, nil
@@ -261,7 +273,7 @@ func vectorLimit(limit string, looked time.Time) func(t *testing.T, flags ...str
 		checkpoint := checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) {
 			cp.Last, cp.Observed.At, cp.Observed.Public = looked, looked, &kernel.PublicObservation{State: "open"}
 		})
-		c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+		c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 			cl, err := vectorReader(r)
 			return vectorKernel{cl, limit, checkpoint}, err
 		}
@@ -292,8 +304,8 @@ func vectorPinReader(r clusterRef) (pinPlanReader, error) {
 // cluster holds the ServiceAccounts accounts names (A33-40): the fixture's
 // for a deploy over the recorded bucket, and none for a first deploy, whose
 // plan binds the uid placeholder.
-func vectorKeyholderReader(accounts map[string]string) func(clusterRef) (keyholderPlanReader, error) {
-	return func(r clusterRef) (keyholderPlanReader, error) {
+func vectorKeyholderReader(accounts map[string]string) func(clusterRef) (keyholderDeployReader, error) {
+	return func(r clusterRef) (keyholderDeployReader, error) {
 		c, err := vectorReader(r)
 		if err != nil {
 			return nil, err
@@ -422,6 +434,10 @@ type vectorRunCluster struct {
 
 func (c vectorRunCluster) GetMeta(_ context.Context, k kube.Kind, namespace, name string) (kube.Object, error) {
 	return accountMeta(c.accounts, k, namespace, name)
+}
+
+func (vectorRunCluster) NewestPod(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (vectorRunCluster) NamespaceUID(context.Context, string) (string, error) {
@@ -696,7 +712,7 @@ func planVectors() []planVector {
 		{"kernel_deploy", nil, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, &kernelDeployCommand{}, flags...)
 			vectorDeployer(&c.deployer)
-			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) { return vectorReader(r) }
+			c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) { return vectorReader(r) }
 			return c
 		}, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
 			vectorKey(t, dir)

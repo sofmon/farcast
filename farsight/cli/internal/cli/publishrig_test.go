@@ -54,6 +54,7 @@ type publishRig struct {
 	// answer it. waited is called when a command waits, after the clock went on.
 	before func(q kubetest.Request) (status int, body []byte, handled bool)
 	waited func()
+	stop   func() // Ctrl-C for the command that runs
 	// renews changes what the renewer says of an application.
 	renews func(*certstatus.Application)
 	// state is how TechnoCore says that the public side stands, "open" when it is
@@ -531,7 +532,10 @@ func (r *publishRig) run(t *testing.T, mode output.Mode, cmd Command, args []str
 	if lines != nil {
 		env.In = types(lines...)
 	}
-	err := cmd.Run(t.Context(), env, args)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	r.stop = stop
+	err := cmd.Run(ctx, env, args)
 	return answered{out.String(), errb.String(), err}
 }
 

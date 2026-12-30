@@ -157,7 +157,7 @@ reader grant' must have verified it. --yes covers the private tunnel alone, and
 the command then says that the public side was left as it is. It is left alone
 too when TechnoCore does not look at the instance, or when the record of what
 is public cannot be used. The tunnel is redeployed all the same, and the
-command ends with an error that says why.
+command ends with an error that says why. ` + warnsOfPublic + `
 
 It re-applies even when the image digest is unchanged, because a fix can live
 in the workload template rather than in the image; it says so plainly when that

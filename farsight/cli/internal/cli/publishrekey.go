@@ -66,7 +66,9 @@ In a terminal it asks, and it never takes --yes. --plan prints what it would do
 and changes nothing. --confirm <digest> does exactly that plan.
 
 It reads the cluster as the instance's reader, which 'farcast reader grant' must
-have verified. ` + writerUsage)
+have verified. ` + writerUsage + `
+
+` + warnsOfPublic)
 }
 
 func (c *publishRekeyCommand) SetFlags(fs *flag.FlagSet) {
@@ -148,13 +150,17 @@ func (c *publishRekeyCommand) Run(ctx context.Context, env *Env, args []string) 
 	if c.openProvider == nil {
 		c.openProvider = openProviderDefault
 	}
+	running := ""
+	if c.account {
+		running = "farcast publish rekey " + args[0] + " --account"
+	}
 	return c.run(ctx, env, c.Name(), args[0], mode, digest, func(ctx context.Context, rd publicReader, as kube.Identity, meta *config.InstanceMetadata) (changeOf, error) {
 		p, err := c.prepare(ctx, env, rd, as, meta)
 		if err != nil {
 			return changeOf{}, err
 		}
 		b, err := p.plan(meta, []plan.Option{{Flag: "account", Value: strconv.FormatBool(c.account)}, {Flag: "authority", Value: c.authority}})
-		return changeOf{b: b, refused: p.refused, seen: p.seen(meta.Name), questions: p.questions(meta.Name),
+		return changeOf{running: running, b: b, refused: p.refused, seen: p.seen(meta.Name), questions: p.questions(meta.Name),
 			do: func(ctx context.Context, cl publicWriter, mode consentMode) error {
 				return c.rekey(ctx, env, meta, cl, p, writerConsent(mode, true))
 			}}, err

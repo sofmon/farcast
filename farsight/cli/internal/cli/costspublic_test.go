@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sofmon/farcast/concourse/routes"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/technocore/cost"
@@ -16,11 +17,21 @@ import (
 // costsOf is what costs prints over checkpoint.
 func costsOf(t *testing.T, checkpoint string, mode output.Mode) string {
 	t.Helper()
+	return costsBeside(t, "", checkpoint, mode)
+}
+
+// costsBeside is costsOf on an instance with this route record.
+func costsBeside(t *testing.T, record, checkpoint string, mode output.Mode) string {
+	t.Helper()
 	dir := config.Dir(t.TempDir())
 	meteringInstance(t, dir, "p43")
 	env, out := testEnv(dir, mode)
 	c := &costsCommand{}
-	c.newCluster = func(clusterRef) (configMapReader, error) { return costsReader(t, checkpoint), nil }
+	f := costsReader(t, checkpoint)
+	if record != "" {
+		f.configMaps[routes.Namespace+"/"+routes.ConfigMapName+"/"+routes.Key] = record
+	}
+	c.newCluster = func(clusterRef) (publicLooker, error) { return f, nil }
 	if err := c.Run(t.Context(), env, []string{"p43"}); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +202,7 @@ func TestCostsSaysWhenItIsNotKnownWhatIsPublished(t *testing.T) {
 	none := checkpointOf(t, november(t, nil), func(cp *kernel.Checkpoint) {
 		cp.Public, cp.Observed.Public = new(kernel.PublicLedger), &kernel.PublicObservation{Problems: []string{"another problem"}}
 	})
-	if human := costsOf(t, none, output.ModeHuman); !strings.Contains(human, "\nThe public address: nothing is published now.\n") || !strings.Contains(human, "  another problem\n") {
+	if human := costsBeside(t, recordOf(t), none, output.ModeHuman); !strings.Contains(human, "\nThe public address: nothing is published now.\n") || !strings.Contains(human, "  another problem\n") {
 		t.Errorf("costs of an instance whose last route is gone:\n%s", human)
 	}
 }

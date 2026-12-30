@@ -2135,7 +2135,7 @@ func confirmWritesAnUnregisteredRecordAsPlanned(t *testing.T) {
 			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 			c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
 			c.deployer.findToolchain = fakeToolchain
-			c.newPlanReader = func(r clusterRef) (kernelPlanReader, error) {
+			c.newPlanReader = func(r clusterRef) (kernelDeployReader, error) {
 				cl, err := loopbackReader(r)
 				if err != nil {
 					return nil, err
@@ -2197,7 +2197,7 @@ func confirmWritesAnUnregisteredRecordAsPlanned(t *testing.T) {
 			asRelease(&c.deployer, nil)
 			c.deployer.openProvider = func(*config.InstanceMetadata, roleSource) (planck.Provider, error) { return fp, nil }
 			c.deployer.newBuilder = func(func(string)) imageBuilder { return fb }
-			c.newPlanReader = func(r clusterRef) (keyholderPlanReader, error) {
+			c.newPlanReader = func(r clusterRef) (keyholderDeployReader, error) {
 				cl, err := loopbackReader(r)
 				if err != nil {
 					return nil, err

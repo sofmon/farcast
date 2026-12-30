@@ -68,7 +68,10 @@ In a terminal it asks first. --yes is the writer's consent and skips the
 question. --plan prints what it would do and changes nothing, and --confirm
 <digest> does exactly that plan. Both read the cluster as the instance's reader,
 and so does a terminal's question where 'farcast reader grant' has verified one.
-` + writerUsage)
+` + writerUsage + `
+
+` + warnsOfPublic + ` Under
+--yes, and where no reader may read the cluster, that comes after the closing.`)
 }
 
 func (c *publishRmCommand) SetFlags(fs *flag.FlagSet) {
@@ -147,6 +150,7 @@ func (c *publishRmCommand) Run(ctx context.Context, env *Env, args []string) (er
 	}
 
 	var b plan.Bound
+	looked := false
 	if mode != consentYes {
 		state, err := ungrantedReader(env.ConfigDir, meta)
 		switch {
@@ -168,6 +172,7 @@ func (c *publishRmCommand) Run(ctx context.Context, env *Env, args []string) (er
 			if b, done, err = c.shown(ctx, env, meta, hostname, mode, digest); err != nil || done {
 				return err
 			}
+			looked = true
 		}
 	}
 
@@ -186,7 +191,12 @@ func (c *publishRmCommand) Run(ctx context.Context, env *Env, args []string) (er
 	work := &closing{cl: cl, meta: meta, now: c.now, sleep: c.sleep,
 		say: func(format string, a ...any) { fprintf(env.Err, format+"\n", a...) }}
 	left := work.run(ctx, hostname)
-	return c.answer(ctx, env, meta, hostname, work, left)
+	if err := c.answer(ctx, env, meta, hostname, work, left); err != nil || looked {
+		return err
+	}
+	// Nobody looked before. A closing does not wait for that.
+	warnOfPublic(ctx, env.Err, cl, kube.Writer, meta, c.now(), "")
+	return nil
 }
 
 // whatCloses names what a run closes: a hostname, or everything when it is "".
@@ -228,6 +238,11 @@ func (c *publishRmCommand) shown(ctx context.Context, env *Env, meta *config.Ins
 	if b, err = p.plan(meta); err != nil {
 		return b, true, err
 	}
+	running := ""
+	if c.everything {
+		running = "farcast publish rm " + meta.Name + " --everything"
+	}
+	warnOfPublic(ctx, env.Err, rd, kube.Reader, meta, c.now(), running)
 	switch mode {
 	case consentPlan:
 		return b, true, printPlanSeen(env, b, c.now(), p.seen)
