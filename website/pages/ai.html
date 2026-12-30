@@ -31,7 +31,7 @@ rests: allthing/README.md, docs/adr/0012-allthing-private-inference-first.md, do
 <card t="Deep"><p>Long thinking over a lot of material. No model on our list is strong enough for this yet, so FarCast will say no instead of giving you a weaker answer.</p></card>
 </cards>
 <div class="pane halves"><h3>Questions about the models</h3><div>
-<ask q="Which model is it?"><p>We plan to begin with Gemma 4 12B, an open model made by Google, for casual and focused work. The list will change as better ones appear. FarCast will ship only models whose files it has checked, so you will not be able to add one of your own.</p></ask>
+<ask q="Which model is it?"><p>We plan to begin with Gemma 4 12B, for casual and focused work. Google made it, but it is an open model: anyone may run it, and yours will have no way out to the internet. The list will change as better ones appear. FarCast will ship only models whose files it has checked, so you will not be able to add one of your own.</p></ask>
 <ask q="Is it as good as the famous ones?"><p>It is a much smaller model, and we have not compared them. Expect help with everyday text, and check what it tells you, as with any AI.</p></ask>
 <ask q="How do I switch it on?"><p>You cannot yet. It will not be part of the installation. You will add it with commands when you want it, and see the cost first. Every 90 days you will renew its certificates, also with a command. If you forget, its work will stop until you do.</p></ask>
 <ask q="How much can I give it at once?"><p>We plan for about 24,000 English words, the answer included. A long report will fit. A whole book will not.</p></ask>
@@ -48,8 +48,8 @@ rests: allthing/README.md, docs/adr/0012-allthing-private-inference-first.md, do
 <step t="It wakes and answers"><p>One model, on one processor, will do everything that is due. If a stronger model is awake anyway, simpler work will go along.</p></step>
 <step t="It is switched off"><p>When the work is done, and after two hours at the latest.</p></step>
 </steps>
-<beside t="When it cannot start" limit><p>The cloud company may have no graphics processor free, or your limit may leave no room. Then the work will wait, and FarCast will tell you why. If your storage has locked itself after a restart, work at night will wait until it is unlocked.</p></beside>
-<beside t="Before you install" limit><p>Google has such processors in fewer than half of the places you can choose, and your FarCast cannot be moved later. So if you want private AI later, first check Google’s list of places that have a graphics processor called L4, and pick one of them.</p><p>You will also have to ask Google once for permission to use them. That is free, can take days, and is not given to trial accounts.</p></beside>
+<beside t="When it cannot start" limit><p>The cloud provider may have no graphics processor free, or your limit may leave no room. Then the work will wait, and FarCast will tell you why. If your storage has locked itself after a restart, work at night will wait until it is unlocked.</p></beside>
+<beside t="Before you install" limit><p>On Google Cloud, fewer than half of the places you can choose have such processors, and your FarCast cannot be moved later. So if you want private AI later, first check Google Cloud’s list of places that have a graphics processor called L4, and pick one of them.</p><p>You will also have to ask the cloud provider once for permission to use them. That is free, can take days, and is not given to trial accounts.</p></beside>
 </section>
 
 <section id="private">
@@ -58,17 +58,17 @@ rests: allthing/README.md, docs/adr/0012-allthing-private-inference-first.md, do
 </open>
 <cards n="3" parts="2">
 <card t="What will be locked"><p>Your questions, the answers and your conversations, wherever they are stored, and on the way between the parts of FarCast. The model will have no way out to the internet.</p></card>
-<card t="What will stay open"><p>While the model works, your words will be open in the memory of the cloud company’s machine. No lock will protect them there, only the company’s own promise not to look.</p></card>
-<card t="What the company will be able to tell"><p>That a graphics processor ran, when, how long and with which model. How much was stored and when. Its records will not say what you asked.</p></card>
+<card t="What will stay open"><p>While the model works, your words will be open in the memory of the cloud provider’s machine. No lock will protect them there, only the provider’s own promise not to look.</p></card>
+<card t="What the cloud provider will be able to tell"><p>That a graphics processor ran, when, how long and with which model. How much was stored and when. Its records will not say what you asked.</p></card>
 </cards>
-<beside t="If you want a public AI after all"><p>You will be able to allow one, such as Google’s Gemini, for the work you choose. Something will leave only if four things are true: the question itself says that it may, the app gave a reason, you accepted that reason, and you switched a public AI on.</p>
+<beside t="If you want a public AI after all"><p>You will be able to allow one for the work you choose. The first will be Google’s Gemini, and models from other companies are to follow. Something will leave only if four things are true: the question itself says that it may, the app gave a reason, you accepted that reason, and you switched a public AI on.</p>
 <ask q="What happens to words that leave?"><p>They will be sent to the company that runs the public AI, and its rules apply from then on. FarCast will tell the app, with every answer, whether the words left. What has left cannot be called back.</p></ask></beside>
 <close to="/privacy/" say="See what stays private">This is the same limit as for everything that runs in a cloud: locked in storage, open while it works.</close>
 </section>
 
 <section id="cost">
 <open label="Cost" title="What it will add to your bill">
-<p>These are estimates from Google’s list prices for one US region. They have not been checked against a bill.</p>
+<p>These are estimates from Google Cloud’s list prices for one US region. They have not been checked against a bill.</p>
 </open>
 <cards n="3">
 <card amount="About" t="$7 a month"><p>For having it ready, even if you never ask: about 4 for the part that takes questions and 3 for storing the model.</p></card>

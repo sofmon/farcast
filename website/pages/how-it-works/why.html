@@ -10,12 +10,12 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 
 <section id="foundation">
 <open label="The ground" title="What it stands on">
-<p>Big cloud companies are very good at running machines. We did not want to do that again, and we did not want to be tied to one of them.</p>
+<p>Big cloud providers are very good at running machines. We did not want to do that again, and we did not want to be tied to one of them.</p>
 </open>
 <cards n="3" parts="3">
-<card t="A layer, not another cloud"><p>FarCast uses the cloud’s own machines, storage and network, and puts a private layer on top. Turned down: running our own servers.</p><limit>The company below still sees sizes, times and counts.</limit></card>
-<card t="Any cloud, one at a time"><p>Only a few parts know which cloud they stand on, above all the builder and the store. Another cloud means new versions of those few. Turned down: supporting several at once, and none of them well.</p><limit>For now there is one, Google’s.</limit></card>
-<card t="Machines that look after themselves"><p>The cloud company updates and repairs them. It bills each app by what it reserves, and a fixed part every month. Turned down: renting whole machines and minding them ourselves.</p><limit>It costs about twice as much for each unit of computing.</limit></card>
+<card t="A layer, not another cloud"><p>FarCast uses the cloud’s own machines, storage and network, and puts a private layer on top. Turned down: running our own servers.</p><limit>The cloud provider still sees sizes, times and counts.</limit></card>
+<card t="Any cloud, one at a time"><p>Only a few parts know which cloud they stand on, above all the builder and the store. Another cloud means new versions of those few. Turned down: supporting several at once, and none of them well.</p><limit>For now there is one, Google Cloud.</limit></card>
+<card t="Machines that look after themselves"><p>The cloud provider updates and repairs them. It bills each app by what it reserves, and a fixed part every month. Turned down: renting whole machines and minding them ourselves.</p><limit>It costs about twice as much for each unit of computing.</limit></card>
 </cards>
 </section>
 
@@ -25,8 +25,8 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 </open>
 <cards n="3" parts="3">
 <card t="Nothing calls home"><p>No list, no update server, no account with us.</p><limit>What runs in your cloud stays as old as you leave it.</limit></card>
-<card t="The main keys stay with you"><p>Turned down: the cloud’s own service for keys, because then every unlocking would be the cloud’s doing.</p><limit>If you lose them, nobody can help. Storage locks itself after some restarts. And the keys your apps work with are open in the memory of the company’s machines.</limit></card>
-<card t="A certificate, not a password"><p>To set it up you paste something public into the cloud company’s site. The secret half never leaves your Mac. Turned down: letting the company make a key file for you.</p><limit>A paste to begin, a paste each year, and a paste to leave. Your first app asks for one more, and public websites for two: one before the first, and one after the last.</limit></card>
+<card t="The main keys stay with you"><p>Turned down: the cloud’s own service for keys, because then every unlocking would be the cloud’s doing.</p><limit>If you lose them, nobody can help. Storage locks itself after some restarts. And the keys your apps work with are open in the memory of the provider’s machines.</limit></card>
+<card t="A certificate, not a password"><p>To set it up you paste something public into the cloud provider’s site. The secret half never leaves your Mac. Turned down: letting the provider make a key file for you.</p><limit>A paste to begin, a paste each year, and a paste to leave. Your first app asks for one more, and public websites for two: one before the first, and one after the last.</limit></card>
 </cards>
 </section>
 
@@ -36,8 +36,8 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 </open>
 <cards n="3" parts="3">
 <card t="An app names what it needs"><p>And you agree before it starts. Turned down: letting apps out first, and watching.</p><limit>Some programs need a small change before they run here.</limit></card>
-<card t="Only you make an app public"><p>Turned down: a line in the app’s own file that asks for visitors. People get used to saying yes to such lines.</p><limit>It takes a command and a visit to your address’s settings, and the first time a paste at the cloud company as well.</limit></card>
-<card t="Your private door has a public address"><p>It answers only to your certificate. Turned down: coming in through the cloud company’s control panel.</p><limit>About $18 a month.</limit></card>
+<card t="Only you make an app public"><p>Turned down: a line in the app’s own file that asks for visitors. People get used to saying yes to such lines.</p><limit>It takes a command and a visit to your address’s settings, and the first time a paste into the cloud provider’s site as well.</limit></card>
+<card t="Your private door has a public address"><p>It answers only to your certificate. Turned down: coming in through the cloud provider’s control panel.</p><limit>About $18 a month.</limit></card>
 </cards>
 </section>
 
@@ -46,7 +46,7 @@ rests: AGENTS.md, docs/adr/0003-gke-autopilot.md, docs/adr/0005-fatline-data-pla
 <p>A cloud bill can grow while you sleep. So there is no FarCast without a limit.</p>
 </open>
 <cards n="3" parts="3">
-<card t="It counts for itself"><p>The company’s own figure comes about a day late. Turned down: waiting for it, or reading your whole billing account.</p><limit>It is an estimate, and it leaves some things out.</limit></card>
+<card t="It counts for itself"><p>The provider’s own figure comes about a day late. Turned down: waiting for it, or reading your whole billing account.</p><limit>It is an estimate, and it leaves some things out.</limit></card>
 <card t="Apps stop, files stay"><p>Turned down: switching everything off. You would be locked out of your own files while the bill goes on.</p><limit>What stays on keeps costing.</limit></card>
 <card t="AI will work by the clock"><p>Private AI is planned. It will collect work and wake for it. Turned down: a processor that starts for every question, or never sleeps.</p><limit>You will wait.</limit></card>
 </cards>

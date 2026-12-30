@@ -199,7 +199,7 @@ var formWords = formText{
 	BlockLink:  "Block your password",
 	Send:       "Send it to be read",
 	NoteDay:    "One post a day. A post that we refuse is deleted at once, and one that waits for 30 days unread is deleted too.",
-	NotePublic: "Everyone can read what we let through, under the name you choose, and we may have an AI outside our FarCast sum it up. Google carries your connection and keeps the locked post, so it can probably tell which internet address a post came from.",
+	NotePublic: "Everyone can read what we let through, under the name you choose, and we may have an AI outside our FarCast sum it up. The cloud provider of farcast.one, which is Google, carries your connection and keeps the locked post, so it can probably tell which internet address a post came from.",
 	Reach:      "How to reach us, also to report a post.",
 	Save:       "Let your phone or browser save this. If you lose it, nobody can give it back to you, and we cannot either.",
 	SaveButton: "Save them",

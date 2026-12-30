@@ -9,7 +9,7 @@ Written by `go run ./website/build` from the pages themselves. Do not edit it he
 | Title | First page | In this part | See also |
 |---|---|---|---|
 | **What it is** | What is FarCast? | The clouds it runs on, Open to everyone, for good, Bring an idea, not the code, Words and names, About this website | Everything on one map, Why it is built this way |
-| **Privacy** | What stays private | What the cloud company still sees, When something goes wrong | How your files are locked, What gets in and out |
+| **Privacy** | What stays private | What the cloud provider still sees, When something goes wrong | How your files are locked, What gets in and out |
 | **Cost** | What it costs | Closing it down | Open to everyone, for good, The spending guard, Get your own FarCast |
 | **Apps and AI** | What you can run | Opening an app to the internet, Private AI, Everything on one map | From code to a running app, What gets in and out |
 | **How it works** | How it works | What gets in and out, How your files are locked, The spending guard, From code to a running app, The access you give it, Why it is built this way |  |
@@ -40,12 +40,12 @@ The foot of every page lists all of them.
 
 ## The clouds it runs on `/what-it-is/clouds/`
 
-**Which cloud company do I need, and can I choose?**
+**Which cloud provider do I need, and can I choose?**
 
 > FarCast is made for any cloud. Google Cloud is the first one it runs on, Amazon Web Services comes next, and more will follow. The first thing the installer asks you is which cloud you want.
 
 - **On the page:** Which clouds, and when; What stays the same; What will differ; Does it matter which one?
-- **Only if they want more:** Why was Google Cloud first? Can I move my FarCast to another cloud later? Can I use the servers in my own cellar?
+- **Only if they want more:** Is FarCast connected to Google? Why was Google Cloud first? Can I move my FarCast to another cloud later? Can I use the servers in my own cellar?
 - **Rests on:** planck/README.md, datasphere/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, PLAN.md (Phase 8), docs/design/install-wizard-design.md
 
 ## Open to everyone, for good `/open-source/`
@@ -91,20 +91,20 @@ The foot of every page lists all of them.
 
 **Who can see my files, and what I do?**
 
-> The cloud company cannot read the files it stores for you, because they are locked with your keys before it gets them. It can still see some things around them. And while an app works, what it works on is open in the memory of the company’s machines.
+> The cloud provider cannot read the files it stores for you, because they are locked with your keys before it gets them. It can still see some things around them. And while an app works, what it works on is open in the memory of the provider’s machines.
 
-- **On the page:** Four things that stay with you; What the cloud company still sees; Who else could look?
-- **Only if they want more:** What if someone demands my files from the cloud company? What does my internet provider see? Does the FarCast app watch me?
+- **On the page:** Four things that stay with you; What the cloud provider still sees; Who else could look?
+- **Only if they want more:** What if someone demands my files from the cloud provider? What does my internet provider see? Does the FarCast app watch me?
 - **Rests on:** datasphere/README.md, fatline/README.md, shrike/README.md, docs/adr/0008-in-cluster-key-delivery.md, docs/adr/0019-what-the-cluster-tells-its-provider.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 
-## What the cloud company still sees `/privacy/what-the-cloud-sees/`
+## What the cloud provider still sees `/privacy/what-the-cloud-sees/`
 
 **What exactly is not hidden?**
 
-> FarCast hides what is in your stored files, and what they are called. This page lists what it does not hide, how long the records stay, and what the company could do if it wanted to.
+> FarCast hides what is in your stored files, and what they are called. This page lists what it does not hide, how long the records stay, and what the provider could do if it wanted to.
 
-- **On the page:** About your files; About your apps; About you and your visitors; How long the records stay; What the company could do
-- **Only if they want more:** How do you know all this? Do my apps’ own messages go into Google’s logs?
+- **On the page:** About your files; About your apps; About you and your visitors; How long the records stay; What the provider could do
+- **Only if they want more:** How do you know all this? Do my apps’ own messages go into the provider’s logs?
 - **Rests on:** docs/adr/0019-what-the-cluster-tells-its-provider.md, datasphere/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 
 ## When something goes wrong `/trouble/`
@@ -121,19 +121,19 @@ The foot of every page lists all of them.
 
 **What will I pay, and can the bill run away?**
 
-> One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and Google sends you that bill. FarCast itself is free if you build it from its code. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.
+> One FarCast on Google Cloud costs about 77 US dollars a month before you run any app, and the cloud provider sends you that bill. FarCast itself is free if you build it from its code. You set a monthly limit first, and your apps are switched off when FarCast’s own count reaches it.
 
 - **On the page:** The bill, line by line; Free, from the code; What people might pay; You set it before anything is created; The real bill can pass the limit; How to stop paying
-- **Only if they want more:** I already have a cluster at Google. Does that change it? What does it cost in Europe, or in Asia? And on another cloud? Can I change the limit later? So which limit should I choose?
+- **Only if they want more:** I already have a cluster in my cloud account. Does that change it? What does it cost in Europe, or in Asia? And on another cloud? Can I change the limit later? So which limit should I choose?
 - **Rests on:** technocore/pricing/pricing.go, farsight/cli/internal/cli/floor.go, technocore/README.md, docs/adr/0009-technocore-kernel-and-cost-metering.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 
 ## Closing it down `/leaving/`
 
 **How do I leave, and what stays behind?**
 
-> You can leave on any day. One command, or one button in the app, deletes your FarCast with its machines and its stored files. One last paste removes the access you gave it at the cloud company.
+> You can leave on any day. One command, or one button in the app, deletes your FarCast with its machines and its stored files. One last paste takes away its access to your cloud account.
 
-- **On the page:** Take with you what you want to keep; What happens, in order; What stays at the cloud company
+- **On the page:** Take with you what you want to keep; What happens, in order; What stays with the cloud provider
 - **Only if they want more:** Can I make the records go sooner? Will I still pay anything?
 - **Rests on:** farsight/cli/README.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/adr/0019-what-the-cluster-tells-its-provider.md, docs/adr/0026-publishing-an-application.md
 
@@ -225,12 +225,12 @@ The foot of every page lists all of them.
 
 ## The access you give it `/how-it-works/cloud-access/`
 
-**What do I paste into the cloud company’s site, and what does it allow?**
+**What do I paste into the cloud provider’s site, and what does it allow?**
 
-> FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud company’s site, and from then on the company trusts this one Mac, for a few things only.
+> FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud provider’s site, and from then on the provider trusts this one Mac, for a few things only.
 
-- **On the page:** How it is done; Three accounts, each with one job; Access that ends by itself; What the company learns
-- **Only if they want more:** What does Google see each time? Can someone else still get in at Google? Are the keys on my Mac safe? What do the two pastes for websites do? What if my company forbids this? Will it be the same on other clouds?
+- **On the page:** How it is done; Three accounts, each with one job; Access that ends by itself; What the provider learns
+- **Only if they want more:** What does the provider see each time? Can someone else still get in through my cloud account? Are the keys on my Mac safe? What do the two pastes for websites do? What if my company forbids this? Will it be the same on other clouds?
 - **Rests on:** docs/adr/0024-paste-the-certificate.md, docs/design/install-wizard-design.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
 
 ## Why it is built this way `/how-it-works/why/`
@@ -247,7 +247,7 @@ The foot of every page lists all of them.
 
 **What does it take to have one?**
 
-> You need a Mac, about 20 minutes, and an account with a way to pay at Google Cloud, the first cloud FarCast runs on. The app guides you through eight steps, from choosing a cloud to the finished map. You choose, and hardly type anything. Nothing costs money before you say yes.
+> You need a Mac, about 20 minutes, and a cloud account with a way to pay. The first cloud FarCast runs on is Google Cloud. The app guides you through eight steps, from choosing a cloud to the finished map. You choose, and hardly type anything. Nothing costs money before you say yes.
 
 - **On the page:** What you need; How the installation goes; Three things to do first; If you do not like it
 - **Only if they want more:** Is it a good idea for me? Do I need an account with you?

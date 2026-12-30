@@ -1,17 +1,17 @@
-desc: Everything a FarCast cannot hide from the cloud company: about your files, your apps, your visitors and you, and how long Google keeps each record.
+desc: Everything a FarCast cannot hide from the cloud provider: about your files, your apps, your visitors and you, and how long the provider keeps each record.
 rests: docs/adr/0019-what-the-cluster-tells-its-provider.md, datasphere/README.md, docs/adr/0024-paste-the-certificate.md, docs/adr/0026-publishing-an-application.md, allthing/README.md
 ---
 <section>
-<open label="Privacy" title="What the cloud company still sees">
-<p>FarCast hides what is in your stored files, and what they are called. This page lists what it does not hide, how long the records stay, and what the company could do if it wanted to.</p>
-<p class="small quiet">This is about Google, the first cloud. We will write the same list for every other one.</p>
+<open label="Privacy" title="What the cloud provider still sees">
+<p>FarCast hides what is in your stored files, and what they are called. This page lists what it does not hide, how long the records stay, and what the provider could do if it wanted to.</p>
+<p class="small quiet">This is what we found on Google Cloud, the first cloud FarCast runs on. We will write the same list for every other one.</p>
 </open>
 <contents/>
 </section>
 
 <section id="files">
 <open label="Storage" title="About your files">
-<p>The company stores a pile of locked boxes. It can count them, weigh them and see when one is opened.</p>
+<p>The provider stores a pile of locked boxes. It can count them, weigh them and see when one is opened.</p>
 </open>
 <cards n="3">
 <card t="How many, and how big"><p>The size of every file, almost to the byte. If somebody knows a file from elsewhere, its size alone can give it away.</p></card>
@@ -23,47 +23,47 @@ rests: docs/adr/0019-what-the-cluster-tells-its-provider.md, datasphere/README.m
 
 <section id="apps">
 <open label="Running" title="About your apps">
-<p>The company runs them, so it knows a good deal about them.</p>
+<p>The provider runs them, so it knows a good deal about them.</p>
 </open>
 <cards n="3">
 <card t="What they are"><p>Their names, the address of their code and its exact version. The built app is stored unlocked, so its code can be read.</p></card>
 <card t="What they do"><p>When each one starts, stops or crashes, and how much it computes and sends, measured every 30 seconds. For a public one, also when it stopped answering.</p></card>
-<card t="What they contact"><p>The names of the services they reach. Apps go out through FarCast’s private door, and a request to it starts unlocked inside the company’s network. What follows is locked.</p></card>
+<card t="What they contact"><p>The names of the services they reach. Apps go out through FarCast’s private door, and a request to it starts unlocked inside the cloud’s network. What follows is locked.</p></card>
 </cards>
-<beside t="In memory" limit><p>Whatever an app is working on, and the keys it needs for that, are open in the memory of the company’s machines. Messages your apps write lie readable on those machines until the app’s copy there is removed.</p></beside>
+<beside t="In memory" limit><p>Whatever an app is working on, and the keys it needs for that, are open in the memory of the provider’s machines. Messages your apps write lie readable on those machines until the app’s copy there is removed.</p></beside>
 </section>
 
 <section id="you">
 <open label="People" title="About you and your visitors">
-<p>You come in through the private door and your visitors through the public one. The company learns different things about you and about them.</p>
+<p>You come in through the private door and your visitors through the public one. The provider learns different things about you and about them.</p>
 </open>
 <cards n="3">
 <card t="You"><p>When you connect or give a command, and from which internet address. With a command, also which of your devices it was, by a number. How many devices you have, and since when.</p></card>
-<card t="Visitors of your websites"><p>Each one’s internet address, the name of the site, the time and the size of what they got and sent. From the size it can probably tell which page it was. If they send a text that your site then shows, the company can probably tell that it came from them.</p></card>
-<card state="planned" t="Your AI"><p>There is none yet. Once there is, the company will see when a model ran, for how long, on which processor and which model it was. The records will not say what you asked it.</p></card>
+<card t="Visitors of your websites"><p>Each one’s internet address, the name of the site, the time and the size of what they got and sent. From the size it can probably tell which page it was. If they send a text that your site then shows, the provider can probably tell that it came from them.</p></card>
+<card state="planned" t="Your AI"><p>There is none yet. Once there is, the provider will see when a model ran, for how long, on which processor and which model it was. The records will not say what you asked it.</p></card>
 </cards>
 <beside t="Everyone else"><p>The name of every public website stands in public lists that anyone can read, for good.</p></beside>
 </section>
 
 <section id="how-long">
 <open label="Records" title="How long the records stay">
-<p>They belong to Google and outlive your FarCast. Closing it down deletes none of them.</p>
+<p>They belong to the provider and outlive your FarCast. Closing it down deletes none of them. The times are those of Google Cloud.</p>
 </open>
-<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What Google records, and for how long"><table>
+<div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="What the provider records, and for how long"><table>
 <thead><tr><th scope="col">Record</th><th scope="col">Kept for</th><th scope="col">Can you shorten it?</th></tr></thead>
 <tbody>
-<tr><th scope="row">Messages from the system, such as an app that crashed</th><td>About 30 days</td><td>Yes, in your Google account</td></tr>
+<tr><th scope="row">Messages from the system, such as an app that crashed</th><td>About 30 days</td><td>Yes, in your cloud account</td></tr>
 <tr><th scope="row">Every change: apps started, code versions, storage locked and unlocked, and very likely when a public app stopped answering</th><td>400 days</td><td>No</td></tr>
 <tr><th scope="row">Measurements of how busy everything was</th><td>Up to 24 months</td><td>Only by deleting the whole project</td></tr>
 </tbody></table></div></div>
 <div class="pane halves"><h3>Questions about the records</h3><div>
-<ask q="How do you know all this?"><p>Partly from looking at a real account after our own tests, partly from Google’s documents, read in November 2026. Google can change it.</p></ask>
-<ask q="Do my apps’ own messages go into Google’s logs?"><p>No. At first they did, and we found it in a test in November 2026. FarCast now switches that off when it is installed, and in the next test none arrived.</p></ask>
+<ask q="How do you know all this?"><p>Partly from looking at a real account after our own tests, partly from Google Cloud’s documents, read in November 2026. The provider can change it.</p></ask>
+<ask q="Do my apps’ own messages go into the provider’s logs?"><p>No. At first they did, and we found it in a test in November 2026. FarCast now switches that off when it is installed, and in the next test none arrived.</p></ask>
 </div></div>
 </section>
 
 <section id="could">
-<open label="Beyond looking" title="What the company could do">
+<open label="Beyond looking" title="What the provider could do">
 <p>Storage is only as reliable as whoever runs it.</p>
 </open>
 <cards n="3">
@@ -71,5 +71,5 @@ rests: docs/adr/0019-what-the-cluster-tells-its-provider.md, datasphere/README.m
 <card t="Give back an old one"><p>You would not notice. If it returned last week’s version, or left a file out of a list, FarCast could not tell.</p></card>
 <card t="Switch it off"><p>It can close your account or delete everything. So keep a copy of what matters somewhere else.</p></card>
 </cards>
-<close to="/privacy/" say="Back to what stays private">Every cloud company can do these things to every customer. Here you know which ones you would see.</close>
+<close to="/privacy/" say="Back to what stays private">Every cloud provider can do these things to every customer. Here you know which ones you would see.</close>
 </section>

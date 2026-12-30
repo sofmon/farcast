@@ -126,18 +126,20 @@ Keep the ray long: with a shorter one the logo looks like an aeroplane from abov
 - **FarCast is an operating system for a cloud**, and turns a public cloud into a sovereign private space. Never call it a computer: a reader will think of a remote desktop on a machine in a cloud. For the same reason it is not a virtual machine, and not "your own server".
 - **The site is read on the day it goes live.** It is then served by a FarCast itself, so publishing, the graphical installation and the discussion board are written as working. Private AI, apps on the map and the App Stores come later, and the pages call them planned.
 - **Google Cloud is the first cloud, and more follow.** Say both, and give no dates.
+- **FarCast is not connected to Google, and no page may read as if it were.** Who sees, keeps, bills or could do something is "the cloud provider". Google Cloud is named where a thing is true there alone: a price, how long a record is kept, the name of a menu, where we tested. Google itself is named where a visitor of farcast.one must know who carries the connection ("the cloud provider of farcast.one, which is Google"), and where a reader should know who made an AI model. A fact that we know from Google Cloud alone keeps that name beside it, so that it does not read as true of every cloud.
 - **Everything is open source under the MIT licence, for everyone.** The app in the App Stores is planned. It will cost €2.50 a month and support the work, and do nothing the version from the code does not. One payment is for one Apple account, on all its devices, and Family Sharing will be on. Contracts for companies are in the making, with a link to the contact address.
 - **A limit stands beside the promise it changes**, and is never folded away.
 - **A state is a word, a shape and a colour**, never a colour alone. *Works* means that it was tried on a real cloud account.
 - **A closed line is named by the question it answers**, never "Read more", and holds no closed line of its own.
 - **There are two doors, and a page says which.** FatLine is the private door: your apps go out through it, and you come in. Concourse is the public door: visitors come in through it, and it is there only while an app is open to the internet. "The door" alone is for a sentence in which only one of them can be meant, and a page that names a door says in a few words what it is for. Neither is called an entrance. The two gates on the map are the private door's.
 - **Plain words first.** "Locked" for encrypted, "your FarCast" for an instance. The names of the parts appear on the pages for whoever wants detail.
+- **The one whose machines you rent is the cloud provider**, and "the provider" once a page has said that. "Company" is for real companies: Sofmon, an AI company, the one a reader works for. Where "the cloud" says enough, it is the better word.
 
 Some things the site must not say, because they are not true:
 
 | Not this | Because |
 |---|---|
-| The cloud company sees nothing, or cannot see visitors or questions to the AI | It sees sizes, times and addresses, and runs the machines on which everything is unlocked |
+| The cloud provider sees nothing, or cannot see visitors or questions to the AI | It sees sizes, times and addresses, and runs the machines on which everything is unlocked |
 | End-to-end encrypted, zero knowledge | The same |
 | The bill is capped, or never passes the limit | The limit stops apps. Some costs are not counted, and FarCast's own parts run on |
 | All traffic goes through FatLine, or through one of the two doors | Name lookups, builds, image downloads, stored files and most commands go through neither. A site's visitors go through Concourse, not FatLine |

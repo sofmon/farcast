@@ -26,14 +26,14 @@ var pages = []page{
 	{"/", "Turn a public cloud into your own private space", "What is it, in one minute?"},
 
 	{"/what-it-is/", "What is FarCast?", "What is it, in ordinary words?"},
-	{"/what-it-is/clouds/", "The clouds it runs on", "Which cloud company do I need, and can I choose?"},
+	{"/what-it-is/clouds/", "The clouds it runs on", "Which cloud provider do I need, and can I choose?"},
 	{"/open-source/", "Open to everyone, for good", "What does FarCast itself cost, and can I see the code?"},
 	{"/ideas/", "Bring an idea, not the code", "How can I take part?"},
 	{"/names/", "Words and names", "What does this word mean?"},
 	{"/about/", "About this website", "Who makes this, and does the site run on FarCast?"},
 
 	{"/privacy/", "What stays private", "Who can see my files, and what I do?"},
-	{"/privacy/what-the-cloud-sees/", "What the cloud company still sees", "What exactly is not hidden?"},
+	{"/privacy/what-the-cloud-sees/", "What the cloud provider still sees", "What exactly is not hidden?"},
 	{"/trouble/", "When something goes wrong", "What if I lose my Mac, or something breaks or is stolen?"},
 
 	{"/cost/", "What it costs", "What will I pay, and can the bill run away?"},
@@ -49,7 +49,7 @@ var pages = []page{
 	{"/how-it-works/files-and-keys/", "How your files are locked", "How are my files locked, and where are the keys?"},
 	{"/how-it-works/spending/", "The spending guard", "How does FarCast know what I spend, and what does it switch off?"},
 	{"/how-it-works/running-an-app/", "From code to a running app", "What do I add to my code, and what happens after I say run?"},
-	{"/how-it-works/cloud-access/", "The access you give it", "What do I paste into the cloud company’s site, and what does it allow?"},
+	{"/how-it-works/cloud-access/", "The access you give it", "What do I paste into the cloud provider’s site, and what does it allow?"},
 	{"/how-it-works/why/", "Why it is built this way", "What was chosen, what was turned down, and what does it cost me?"},
 
 	{"/your-own/", "Get your own FarCast", "What does it take to have one?"},

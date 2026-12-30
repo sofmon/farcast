@@ -1,61 +1,61 @@
-desc: You paste one text into the cloud company’s own site, and it makes three limited accounts that trust your Mac’s certificate. What the text allows, what it cannot do, and how you take it back.
+desc: You paste one text into the cloud provider’s own site, and it makes three limited accounts that trust your Mac’s certificate. What the text allows, what it cannot do, and how you take it back.
 rests: docs/adr/0024-paste-the-certificate.md, docs/design/install-wizard-design.md, docs/runbooks/adr-0024-m3b-install-walk.md, docs/runbooks/adr-0024-m3a-probe.md, docs/adr/0008-in-cluster-key-delivery.md
 ---
 <section>
 <open label="How it works" title="The access you give it">
-<p>FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud company’s site, and from then on the company trusts this one Mac, for a few things only.</p>
+<p>FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud provider’s site, and from then on the provider trusts this one Mac, for a few things only.</p>
 </open>
 <contents/>
 </section>
 
 <section id="how">
 <open label="Once" title="How it is done">
-<p>You do it, signed in as yourself, on the company’s own page. FarCast never signs in as you. There is one more short paste before your first app, and two for public websites: one before the first, and one after the last.</p>
+<p>You do it, signed in as yourself, on the provider’s own page. FarCast never signs in as you. There is one more short paste before your first app, and two for public websites: one before the first, and one after the last.</p>
 </open>
 <steps n="4" label="How the access is given">
 <step t="Your Mac makes keys"><p>Two pairs of them. The secret halves stay on the Mac.</p></step>
 <step t="It shows you a text"><p>With the public halves in it, called certificates. You can read all of it first, and nothing in it is secret.</p></step>
-<step t="You paste it"><p>Into Cloud Shell, a window for commands on Google’s own site. It asks whether you agree, and runs.</p></step>
+<step t="You paste it"><p>Into a window for commands on the provider’s own site. On Google Cloud it is called Cloud Shell. It asks whether you agree, and runs.</p></step>
 <step t="You bring back one line"><p>FarCast checks it by signing in. In our test this took seven seconds.</p></step>
 </steps>
-<beside t="Paste only your own" limit><p>Whoever pastes must be allowed to make a project at Google and to link it to a billing account. For a project you already have, they need full rights over it. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></beside>
+<beside t="Paste only your own" limit><p>Whoever pastes must be allowed to make a project in your cloud account and to link it to a billing account. For a project you already have, they need full rights over it. A text like this from a stranger would let the stranger in. So paste only what your own FarCast shows you, at the moment it asks.</p></beside>
 </section>
 
 <section id="allows">
 <open label="What it allows" title="Three accounts, each with one job">
-<p>The text makes three accounts at the company that are not people. None of them can do everything.</p>
+<p>The text makes three accounts that are not people. None of them can do everything.</p>
 </open>
 <cards n="3" parts="2">
 <card t="One that looks"><p>It reads what is running and what it costs. If it fetches your files, it gets them locked.</p></card>
 <card t="One that changes"><p>It starts and stops things, and stores files. Your Mac signs in with this key once to check your line, and changes nothing. After that it uses it only when you said yes to something.</p></card>
 <card t="One for the machines"><p>The machines themselves use it, to fetch the programs they should run.</p></card>
 </cards>
-<beside t="How far they reach" limit><p>The account that changes things may do so in the whole project, not only in your FarCast. So each FarCast should have a project of its own, a kind of separate drawer in your account at Google. The app’s text makes a new one and links it to your billing account there. If you have several billing accounts, you choose one by its number.</p></beside>
+<beside t="How far they reach" limit><p>The account that changes things may do so in the whole project, not only in your FarCast. So each FarCast should have a project of its own, a kind of separate drawer in your cloud account. The app’s text makes a new one and links it to your billing account there. If you have several billing accounts, you choose one by its number.</p></beside>
 </section>
 
 <section id="ends">
 <open label="It runs out" title="Access that ends by itself">
-<p>After about 13 months the company stops trusting this Mac. That is on purpose: a device you forgot in a drawer should not keep its rights forever.</p>
+<p>After about 13 months the provider stops trusting this Mac. That is on purpose: a device you forgot in a drawer should not keep its rights forever.</p>
 </open>
 <cards n="3">
 <card t="You renew it by a paste"><p>FarCast warns you from 45 days before, whenever you use it. We are still building the renewal, and nobody needs it in the first year.</p></card>
 <card t="If you miss it"><p>This Mac is locked out, while your FarCast runs on and costs money. A late paste will repair that.</p></card>
-<card t="You can end it at any time"><p>Delete this Mac’s two entries on Google’s site, from any browser. In our test, new sign-ins stopped within two seconds.</p></card>
+<card t="You can end it at any time"><p>Delete this Mac’s two entries on the provider’s site, from any browser. In our test, new sign-ins stopped within two seconds.</p></card>
 </cards>
 <close to="/trouble/#lost" say="If your Mac is lost">A pass that was already given out can go on working for up to about two hours.</close>
 </section>
 
-<section id="company">
-<open label="The other side" title="What the company learns">
+<section id="provider">
+<open label="The other side" title="What the provider learns">
 <p>It knows that these accounts are used by a FarCast, and by which device.</p>
 </open>
 <div class="pane halves"><h3>Questions about access</h3><div>
-<ask q="What does Google see each time?"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></ask>
-<ask q="Can someone else still get in at Google?"><p>Yes. Whoever can sign in to your Google account can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></ask>
+<ask q="What does the provider see each time?"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></ask>
+<ask q="Can someone else still get in through my cloud account?"><p>Yes. Whoever can sign in to it can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></ask>
 <ask q="Are the keys on my Mac safe?"><p>They are files that only your user account may open. Someone who administers your Mac could open them too, and a backup may copy them. They do not sit in the Mac’s security chip yet.</p></ask>
-<ask q="What do the two pastes for websites do?"><p>The first reserves an internet address, and lets FarCast sign up with Google’s certificate authority. For that Google makes a secret that works once, and FarCast does not keep it. The second gives the address back.</p></ask>
-<ask q="What if my company forbids this?"><p>Some organisations allow no such certificates. Then a key made by Google can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></ask>
-<ask q="Will it be the same on other clouds?"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts at other companies, a secret made by them may be needed.</p></ask>
+<ask q="What do the two pastes for websites do?"><p>The first reserves an internet address, and lets FarCast sign up with the provider’s certificate authority. For that the provider makes a secret that works once, and FarCast does not keep it. The second gives the address back.</p></ask>
+<ask q="What if my company forbids this?"><p>Some organisations allow no such certificates. Then a key made by the provider can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></ask>
+<ask q="Will it be the same on other clouds?"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts on other clouds, a secret made by the provider may be needed.</p></ask>
 </div></div>
 <close to="/leaving/" say="How it is taken away again">When you close your FarCast down, one last paste removes the accounts.</close>
 </section>

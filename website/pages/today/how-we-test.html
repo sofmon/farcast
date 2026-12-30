@@ -10,7 +10,7 @@ rests: docs/runbooks/, check.sh, AGENTS.md, docs/adr/0002-backend-language-strat
 
 <section id="walk">
 <open label="On a real cloud" title="A test we call a walk">
-<p>We write down every step beforehand, and what should happen. Then we do it, on Google Cloud, with real machines and real money.</p>
+<p>We write down every step beforehand, and what should happen. Then we do it, with real machines and real money.</p>
 </open>
 <steps n="4" label="How a walk goes">
 <step t="Write the plan"><p>Each step, what we expect, and what would count as a failure.</p></step>
@@ -28,7 +28,7 @@ rests: docs/runbooks/, check.sh, AGENTS.md, docs/adr/0002-backend-language-strat
 <cards n="4">
 <card t="Keys that were all zeros"><p>Files were being locked, but with a key anyone could guess. Every automatic check was green.</p><p class="small quiet">31 August 2026, repaired the same day</p></card>
 <card t="A guard that slept"><p>The spending guard counted nothing. It would have shown zero dollars for ever.</p><p class="small quiet">1 September 2026, repaired the same day</p></card>
-<card t="Notes in the wrong place"><p>What apps wrote about themselves had been landing in Google’s own records.</p><p class="small quiet">10 November 2026, none arrived in the next test</p></card>
+<card t="Notes in the wrong place"><p>What apps wrote about themselves had been landing in the cloud provider’s own records.</p><p class="small quiet">10 November 2026, none arrived in the next test</p></card>
 <card t="A closing that got stuck"><p>Closing down stopped halfway because of how a test FarCast was named. We finished it by hand.</p><p class="small quiet">21 December 2026, repaired the same day, <span class="blank">date tried again on Google Cloud</span></p></card>
 </cards>
 </section>
