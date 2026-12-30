@@ -65,13 +65,13 @@ The grants are exactly the verbs [`kube`](kube/) calls, and the shape is as impo
 
 There is no `watch` (the loop polls), no `delete`, and no `get` on anything it does not own. Those absences are each a design decision rather than an oversight, and a test fails if any of them appears.
 
-**It mounts one Secret, `technocore-concourse`, and may not read it through the API** *(since ADR 0026 P2, built 2026-12-24 to 2026-12-25, offline)*. The Secret holds the kernel's one key, for its talk with the visitors' entrance, and the two certificates it accepts there. It opens no data. The volume is optional: an instance that never published has no such Secret, and its kernel starts without it. When the Secret is made later, the running kernel gets it without a new `kernel deploy`.
+**It mounts one Secret, `technocore-concourse`, and may not read it through the API** *(since ADR 0026 P2, built 2026-12-24 to 2026-12-25, offline; without the Secret walked 2026-12-27)*. The Secret holds the kernel's one key, for its talk with the visitors' entrance, and the two certificates it accepts there. It opens no data. The volume is optional: an instance that never published has no such Secret, and its kernel starts without it. When the Secret is made later, the running kernel gets it without a new `kernel deploy`.
 
 **The rights are applied before the kernel.** `kernel deploy` sends both in one stream and stops at the first failure. A kernel that may not read the entrance's Service counts a second load balancer as there, about $18 a month, on an instance that publishes nothing.
 
 **The rules are a ClusterRole that is never bound cluster-wide.** A ClusterRole is a rule set, not a grant; binding it with a *RoleBinding* grants it in one namespace only. That is how the kernel reads pods in the namespaces FarCast owns and nowhere else — a `ClusterRoleBinding` would hand it every pod in the cluster, including the managed ones [ADR 0003](../docs/adr/0003-gke-autopilot.md) puts out of bounds.
 
-**Create cannot be restricted by name.** Kubernetes does not know an object's name at authorization time, so `create` is namespace-scoped and every verb afterwards is pinned to the single ledger object. Without that pin the kernel could read and rewrite any ConfigMap in the namespace it shares with FatLine and `datasphered`. It can still make an object of any name that does not exist yet. Two names are the operator's own: `farcast-routes`, the route record, and `technocore-confirmed`, the confirmed figures. So `farcast kernel deploy` makes both, empty, before it applies these rights, and leaves one that is there as it is *(since 2026-12-25, built offline)*. From then on the kernel can only read them.
+**Create cannot be restricted by name.** Kubernetes does not know an object's name at authorization time, so `create` is namespace-scoped and every verb afterwards is pinned to the single ledger object. Without that pin the kernel could read and rewrite any ConfigMap in the namespace it shares with FatLine and `datasphered`. It can still make an object of any name that does not exist yet. Two names are the operator's own: `farcast-routes`, the route record, and `technocore-confirmed`, the confirmed figures. So `farcast kernel deploy` makes both, empty, before it applies these rights, and leaves one that is there as it is *(since 2026-12-25, built offline; the making walked 2026-12-27)*. From then on the kernel can only read them.
 
 ### How `confirmed` arrives
 
@@ -121,7 +121,7 @@ The checkpoint also records **each workload a cost shutdown stopped** — namesp
 
 ### What visitors may cost
 
-*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). The program of the visitors' entrance is built since 2026-12-25, but nothing starts it, so nothing can be opened.*
+*Built 2026-12-24 to 2026-12-25, offline ([ADR 0026](../docs/adr/0026-publishing-an-application.md) P2). The program of the visitors' entrance is built since 2026-12-25, but nothing starts it, so nothing can be opened. On 2026-12-27 a kernel with this code ran for some minutes on a real instance that publishes nothing: it counted one load balancer, not two, and logged no problem of the public side.*
 
 Strangers decide how much a published application sends. So the public side has a monthly budget of its own inside the one cost limit, and it serves only under a lease from the kernel. On an instance that publishes nothing there is no public side to guard, and the kernel reads one ConfigMap and one Service more at each look.
 

@@ -1,6 +1,6 @@
 # Calls between applications: what changed in ADR 0022, and how to build phase A
 
-Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. Nothing was tried on a cluster. **Steps A1 to A6 are built, offline** (A1 to A3 on 2026-12-25, A4 to A6 on 2026-12-26); nothing else is, and no application can call another yet. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
+Status: **the operator accepted [ADR 0022](../adr/0022-app-to-app-through-fatline.md) on 2026-12-25, so that phase A can be built.** With it came the answers to questions 1, 2 and 3 below, which are part of that ADR's text. Question 6 was answered the same day: steps A1 to A6 may land before the first paid walk. Questions 4 and 5 are open. On a cluster only FatLine's check at start (A1) was tried, on 2026-12-27. **Steps A1 to A6 are built, offline** (A1 to A3 on 2026-12-25, A4 to A6 on 2026-12-26); nothing else is, and no application can call another yet. The parts before the ten steps were written from the code at `7198e4c`, by reading, and their line numbers are of that commit. [inf] marks a conclusion that nobody has tested, [guess] a first number.
 
 ## In short
 
@@ -70,7 +70,7 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 
 ### A1. FatLine stronger, without calls
 
-*Built 2026-12-25, offline, not walked. What follows is the plan; where the building changed it:*
+*Built 2026-12-25, offline, walked 2026-12-27 for the check at start alone. What follows is the plan; where the building changed it:*
 
 - *A connection stops counting when the policy lets it through, before the lookup. So a flood from one application cuts no lookup of another.*
 - *Request headers are limited to 16 KiB as well. Go's own limit is 1 MiB, and 64 of those would be half of the container's memory.*
@@ -84,7 +84,7 @@ A1, A2, A3 and most of A9 can be built side by side. From A8 on, a manifest may 
 - **A policy that cannot be read no longer ends the process.** The loop that watches the file must change too: it takes the file it finds at start as already seen (`main.go:209` at `7198e4c`), so a bad one would never be named again.
 - **Files:** `fatline/internal/proxy/proxy.go` and a new `address.go`, `fatline/fatline.go`, `fatline/limits.go`, `fatline/cmd/fatline/main.go`, `fatline/event/event.go`, `shrike/internal/inspector/inspector.go` (the severity of the new reason).
 - **Tests:** each range; a name with a public and a private answer; a name whose answer changes between two lookups; IPv4 inside IPv6; the start on a broken policy, with the tunnel answering, and the recovery; silent and slow connections; the tunnel answering while the egress listener is full.
-- **Left for a paid walk:** whether the range is the one a real cluster uses.
+- **Left for a paid walk:** whether the range is the one a real cluster uses. *(2026-12-27, [the install's terminal walk](../runbooks/install-wizard-terminal-walk.md): on a new Autopilot cluster in `us-central1` FatLine's list covered the address. Which of its ranges held it was not read.)*
 
 ### A2. `calls` in the manifest
 

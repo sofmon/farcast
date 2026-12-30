@@ -111,12 +111,12 @@ An in-instance app's outbound traffic is a standard forward-proxy flow. FatLine 
 
 #### Where an approved name may lead
 
-*(Built 2026-12-25, tested offline, not walked: step A1 of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md), decision 6.)* The operator approves a **name** on the internet. FatLine makes sure that the name leads there.
+*(Built 2026-12-25, tested offline, walked 2026-12-27 for the check at start alone: step A1 of [ADR 0022](../docs/adr/0022-app-to-app-through-fatline.md), decision 6.)* The operator approves a **name** on the internet. FatLine makes sure that the name leads there.
 
 - **It looks the host up itself, once, as an absolute name,** and dials the address it checked. A name server that answers differently a moment later changes nothing.
 - **An address that is not on the internet refuses the name,** as one `Deny` with `internal_address`, before the caller hears a yes and with nothing dialed. Private, shared, loopback, link-local, documentation, multicast and reserved ranges count, their IPv6 kinds too, and an IPv4 address written inside an IPv6 one counts as itself. One such answer among public ones is enough. The list is in [`address.go`](internal/proxy/address.go).
 - **Google's range for Services is on the list** (`34.118.224.0/20`). It looks public and is not.
-- **At start FatLine compares the list with its cluster.** Kubernetes tells every Pod the address of its own API's Service. If the list does not hold that address, it does not fit the cluster. FatLine then refuses every external host with `internal_address`, and its log says why. No real cluster has been asked yet.
+- **At start FatLine compares the list with its cluster.** Kubernetes tells every Pod the address of its own API's Service. If the list does not hold that address, it does not fit the cluster. FatLine then refuses every external host with `internal_address`, and its log says why. The GKE cluster of the walk of 2026-12-27 passed: FatLine logged no such misfit.
 - **A name that is not found** is an `Allow` and then a `Fail` with `dial_failed`, as a host that is down is. The caller gets a `502`.
 - **The addresses of one host are tried one after another,** each with an equal share of 30 seconds. IPv4 and IPv6 are no longer tried side by side, so a dead first address costs more time than it did.
 
