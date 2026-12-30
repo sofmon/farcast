@@ -134,7 +134,7 @@ func TestPublishRekey(t *testing.T) {
 	r.partsLook(t)
 	human = r.run(t, output.ModeHuman, r.rekeyer(t), args, []string{"y\n"})
 	if human.err != nil || !strings.Contains(human.stderr, "TechnoCore keeps everything public closed now (") ||
-		!strings.Contains(human.stdout, "first run 'farcast redeploy atlas'") {
+		!strings.Contains(human.stdout, reopeningAfter(writeName, kernel.StopReasonPublicMeter, true)+"\n") {
 		t.Errorf("%v\n%s\n%s", human.err, human.stderr, human.stdout)
 	}
 }

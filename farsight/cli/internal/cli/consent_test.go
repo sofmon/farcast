@@ -1111,6 +1111,11 @@ func confirmLineOnTheCommands(t *testing.T) {
 			// M2.8, design §33 A33-21).
 			row.readsCluster, row.identity, row.seed = true, "reader", builderAccountSeeded
 		}
+		if name == "redeploy" {
+			// redeploy's plan looks as the reader whether something is public
+			// (ADR 0026, P3.10).
+			row.readsCluster, row.identity, row.seed = true, "reader", systemNamespace
+		}
 		rows = append(rows, row)
 	}
 	readsCluster := []string{"kernel deploy", "storage deploy", "storage key pin", "storage key rotate"}
@@ -1227,7 +1232,7 @@ func confirmLineOnTheCommands(t *testing.T) {
 				if want := []string{"GET /api/v1/namespaces", "GET " + pinPath, "GET " + routesPath}; firstWriter < 0 || !slices.Equal(sent, want) {
 					t.Errorf("%s sent as the writer %q; want %q", row, sent, want)
 				}
-			case !row.readsCluster || row.name == "build" || row.name == "kernel deploy" || row.name == "storage deploy":
+			case !row.readsCluster || row.name == "build" || row.name == "redeploy" || row.name == "kernel deploy" || row.name == "storage deploy":
 				// The plan's reads, if it reads, then the writer: its
 				// preflight, if it makes one, and storage deploy's pin
 				// create, as its plan lists it, before its refused apply.

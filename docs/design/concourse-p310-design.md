@@ -1,10 +1,10 @@
 # After `farcast publish`: what the other commands do with a public site
 
-Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Steps a and b are built** (2026-12-27, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
+Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Steps a, b and c are built** (a and b on 2026-12-27, c on 2026-12-30, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
 
 Marks: **[inf]** is a conclusion and not something read or tried. **[guess]** is a first number that a walk measures.
 
-Until P3.10 is built, nobody should publish anything on an instance: `redeploy` would leave the public parts as they are, and `release` would forget a reserved address that costs money.
+Until P3.10 is built, nobody should publish anything on an instance: `release` would forget a reserved address that costs money.
 
 ## What the operator decided
 
@@ -118,6 +118,35 @@ Each write goes out only while the record is still the one that this command wro
 
 **What it never does:** it writes neither the counting line's key nor a door's own key, makes no account at the authority, and does not add the account's Secret. It never touches TechnoCore's Deployment, and a test holds that.
 
+### What building it added
+
+*(2026-12-30, step c.)*
+
+- **The public side is read a second time, by the writer, right after the yes** and before the first write of the tunnel's part. If the plan would now be another one, the command refuses and has changed nothing. Without that, the new certificates would be made first, and only then somebody would learn that the plan is out of date.
+- **TechnoCore's checkpoint is looked at once more after the images are pushed.** The tunnel's part takes minutes. If TechnoCore stopped in that time, the public side is left alone.
+- **One reading has one minute** **[guess]**. A cluster that does not answer the reader does not keep the tunnel from its new certificates.
+- **"Left out" has a rule of its own in Kubernetes.** When farcast leaves out the number of copies, the number stays only if somebody else set it, as TechnoCore does when it stops an application. A number that farcast itself set goes, and Kubernetes puts 1. So a stopped application stays stopped, and no command of farcast sets an application to 0. The cluster that the tests pretend did not know this rule. Now it does, so the tests can see a command that starts a stopped application.
+- **A skipped application is known before the question.** The plan names it with the reason, and the result lists it.
+- **The result has a member `public`** when there is something to say: what was done, which applications have the new door, which were left out, and how the site stands. It is not there on an instance that never published.
+- **An error of the public part says first that the tunnel is done,** because that part worked.
+
+**What its review added:**
+
+- **A new entrance that does not start is taken away again,** and the old one is put back with its image and its number. TechnoCore counts the minutes in which a copy of the entrance does not answer, over all copies, and closes the site at ten in one day. A new copy that crashes would have closed a site whose old copy was healthy. The old one is put back only when it served until then, and only when the wait ended, not when nobody could ask.
+- **What goes back is what the copy that serves was made from,** its image and its number, and not what the Deployment named before the write. After an earlier run that stopped, the Deployment may name an image that never started. When no copy was ready, nothing is put back, and the text says so.
+- **TechnoCore can close the site while the command waits.** To Kubernetes a Deployment without a copy is a finished one, so the wait ends well. The command now says that the new entrance did not start, and puts the old one back **without a copy**. So `publish budget` opens the site with an entrance that is known to run, and not with the new one. The text gives the order, because a second `redeploy` before that would put the new one into the stopped entrance again.
+- **Closed for another reason, before the new entrance had started:** nobody knows whether it starts, and that is an error. The old one does not go back then: the new one may be healthy, and it may carry a security fix.
+- **Whether the old entrance still serves is read from its own entry in TechnoCore's checkpoint:** its meter answered at the last look, and that look is younger than a lease. The number of leases says less. After TechnoCore has started again it knows only the new keys, and still counts the last lease of the old entrance for some minutes.
+- **Every "did not start" rests on a wait that ended.** When the cluster stopped answering, the text says that nobody knows, for the renewer and the applications too. The same after a write that failed half way: the Deployment is read again before anybody says that the old one goes on.
+- **A look in which TechnoCore could not list the Pods counts for nothing.**
+- **A read that failed says nothing about TechnoCore.** When this machine lost its network for the length of a wait, the command said that TechnoCore does not look any more, and named `kernel deploy`. That would have started TechnoCore again, which then forgets the old keys. Now it says that nobody knows, and why.
+- **No message says that the old entrance goes on when TechnoCore is silent.** A lease ends after five minutes and the command waits six. So then visitors probably cannot come in, and the text says what brings TechnoCore back.
+- **The load balancer's address is compared every time,** also when the Service was there all along. TechnoCore does not look at the address, so a site that nobody can reach would have counted as open. DNS is right in that case, so the text does not send to `publish check`.
+- **After the yes, "could not be read" is not "has changed".** The command keeps the kind of the failure and says that nothing was written.
+- **"Today" in the plan is what runs in the cluster.** This machine notes an image when it is pushed. After a run that stopped, the note would have named an image that never ran.
+- **A site that TechnoCore closed because of the meter** gets the next step in the result, `publish rekey`, and not `redeploy` once more.
+- **The rule that only `farcast publish` writes the route record** has one exception now. Its test lets `redeploy` make one change, the door's image and the record's own number, and nothing else.
+
 ### TechnoCore's half
 
 - **The field `lease_keys`.** While something is published TechnoCore always writes it: a hash, or the word `none` when it has no usable set. **Only a missing field means "older than this farcast".** With `none`, `redeploy` goes on and says that this is what it repairs. No other command can: the first draft of this plan sent the operator to `kernel deploy` and back, for ever.
@@ -189,7 +218,7 @@ Each is whole: code, tests, documents, a review, and one commit on the operator'
 |---|---|---|
 | **a**, built | TechnoCore: both fields and the lost record; `kernel confirm` and `kernel deploy` for a lost record | the calls steps A4 to A6 on `main` |
 | **b**, built | the one look and its warnings; `publish check`: the renewer's missing record, certificates near their end, parts that differ, the block's rule as one function. The commands that print the warnings on stderr come with steps c to f | a |
-| **c** | `redeploy`, with the texts of `check`, `budget` and `rekey` that send there | a, b |
+| **c**, built | `redeploy`, with the texts of `check`, `budget` and `rekey` that send there | a, b |
 | **d** | `ps`, `costs`, `usage`, `logs`, `run`, `storage deploy`, the warnings of `kernel deploy` and `kernel confirm`, the other `publish` commands, and the floor | b |
 | **e** | `world` and `instances` at schema 4, the rehearsal, and the Mac app | b |
 | **f** | `release`, with the Mac app's half | b |

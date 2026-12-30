@@ -521,17 +521,37 @@ func notReadyReason(word string) string {
 
 // whyNotReadyInProcess is WhyNotReady on an Open'd client: one list of the Pods
 // that carry the app's door. Those from before the application's first door
-// have none.
+// have none, and neither do the public parts.
 func (c *Client) whyNotReadyInProcess(ctx context.Context, namespace, application string) (NotReady, bool, error) {
-	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": application, translate.DoorLabel: "true"})
+	labels := map[string]string{"app.kubernetes.io/name": application}
+	if namespace != routes.Namespace {
+		labels[translate.DoorLabel] = "true"
+	}
+	p, found, err := c.newestPod(ctx, namespace, labels, nil)
 	if err != nil || !found {
 		return NotReady{}, false, err
 	}
 	return whyNotReady(p), true, nil
 }
 
-// newestPod is the newest Pod with these labels that is not being deleted.
-func (c *Client) newestPod(ctx context.Context, namespace string, labels map[string]string) (kube.Pod, bool, error) {
+// readyPodInProcess is ReadyPod on an Open'd client: one list of the Pods.
+func (c *Client) readyPodInProcess(ctx context.Context, namespace, deployment string) (PodVersion, bool, error) {
+	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": deployment}, func(p kube.Pod) bool {
+		return slices.ContainsFunc(p.Status.Conditions, func(c kube.PodCondition) bool { return c.Type == "Ready" && c.Status == "True" })
+	})
+	if err != nil || !found {
+		return PodVersion{}, false, err
+	}
+	v := PodVersion{UID: p.Metadata.UID, Images: map[string]string{}, Replaced: p.Metadata.Annotations[translate.ReplacedAnnotation]}
+	for _, ct := range p.Spec.Containers {
+		v.Images[ct.Name] = ct.Image
+	}
+	return v, true, nil
+}
+
+// newestPod is the newest Pod with these labels that is not being deleted, of
+// those that count, all of them for nil.
+func (c *Client) newestPod(ctx context.Context, namespace string, labels map[string]string, counts func(kube.Pod) bool) (kube.Pod, bool, error) {
 	selector, err := kube.SelectorString(&kube.LabelSelector{MatchLabels: labels})
 	if err != nil {
 		return kube.Pod{}, false, err
@@ -541,7 +561,9 @@ func (c *Client) newestPod(ctx context.Context, namespace string, labels map[str
 	if err != nil {
 		return kube.Pod{}, false, err
 	}
-	pods = slices.DeleteFunc(pods, func(p kube.Pod) bool { return p.Metadata.DeletionTimestamp != nil })
+	pods = slices.DeleteFunc(pods, func(p kube.Pod) bool {
+		return p.Metadata.DeletionTimestamp != nil || counts != nil && !counts(p)
+	})
 	if len(pods) == 0 {
 		return kube.Pod{}, false, nil
 	}

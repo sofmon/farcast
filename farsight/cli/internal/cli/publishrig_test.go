@@ -61,6 +61,8 @@ type publishRig struct {
 	state, reason string
 	// ledger changes TechnoCore's book of the public side at every look.
 	ledger func(*kernel.PublicLedger)
+	// sees changes TechnoCore's checkpoint at every look.
+	sees func(*kernel.Checkpoint)
 	// saw says that TechnoCore keeps such a book: since the first look at a
 	// record that something was published in, or at a running entrance.
 	saw bool
@@ -458,6 +460,9 @@ func (r *publishRig) partsLook(t *testing.T) {
 		cp.Public = &kernel.PublicLedger{Published: len(record.Routes) > 0, Revision: p.Revision, Raised: p.Raised, State: lease.State(p.State), Reason: p.Reason, Month: r.now.UTC().Format("2006-01"), Day: r.now.UTC().Format(time.DateOnly)}
 		if r.ledger != nil {
 			r.ledger(cp.Public)
+		}
+		if r.sees != nil {
+			r.sees(cp)
 		}
 	})
 }

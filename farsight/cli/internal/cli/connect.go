@@ -928,7 +928,7 @@ func (c *connectCommand) bootstrap(ctx context.Context, env *Env, cl clusterAppl
 	// Shrike ships with the boundary, not after it. It was built at 2.2 and
 	// deployed by nothing until now, so every connected instance enforced
 	// egress correctly and told no one when something was refused.
-	img, shrikeImg, err := c.realizeWorkloadImages(ctx, env, name, meta, p.workloadImages, m)
+	img, shrikeImg, _, err := c.realizeWorkloadImages(ctx, env, name, meta, p.workloadImages, m)
 	if err != nil {
 		return config.MTLSMaterial{}, err
 	}

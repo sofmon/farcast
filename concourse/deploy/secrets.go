@@ -68,10 +68,11 @@ func NewLeaseKeys() (LeaseKeys, error) {
 // The entrance and the meter read theirs once, when they start. So the same
 // command raises the route record's Replaced and applies [RenderEntrance].
 //
-// TechnoCore's comes first, and the entrance is replaced right after. TechnoCore
-// goes on with the old set for a Pod that it knows, so a command that stops here
-// closes no site. It remembers that set only as long as it runs, so nothing may
-// start it again in between.
+// TechnoCore's comes first. `farcast redeploy` then waits until TechnoCore says
+// that it works with the new set, and only after that it replaces the entrance.
+// TechnoCore goes on with the old set for a Pod that it knows, so a command that
+// stops here closes no site. It remembers that set only as long as it runs, so
+// nothing may start it again in between.
 func RenderLeaseKeys(k LeaseKeys) ([]byte, error) {
 	for _, p := range []KeyPair{k.TechnoCore, k.Entrance, k.Meter} {
 		if len(p.Certificate) == 0 || len(p.Key) == 0 {

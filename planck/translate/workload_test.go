@@ -173,8 +173,8 @@ func TestRenderWorkloadIsWhatRenderPutsIntoItsStream(t *testing.T) {
 // publish rm and redeploy must not start an application that was stopped. 0
 // would stop a running application and 1 would start a stopped one, so the
 // document must be able to say nothing. That Kubernetes then keeps the kernel's
-// 0 is not shown here: it takes a real API server
-// (TestApplyWithoutReplicasKeepsAStoppedApplication, not run yet).
+// 0 is not shown here: it took a real API server
+// (TestApplyWithoutReplicasKeepsAStoppedApplication, passed 2026-12-25).
 func TestWithoutReplicasTheFieldIsAbsent(t *testing.T) {
 	for _, door := range []*Door{nil, {Image: doorImage}} {
 		w := sampleWorkload()

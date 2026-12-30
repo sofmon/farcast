@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -298,14 +299,14 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 				d.Rekey, h.Rekey, h.ToRevoke = h.Rekey, h.Rekey-1, 1
 			})
 		}},
-		{"a rekey, and the renewer cannot read what is there", "certificate", checkWrong, "from before the last rekey. It stays in use, and nobody revokes it, for as long as the renewer cannot write", msgStuckOne, true, func(t *testing.T, r *checkRig) {
+		{"a rekey, and the renewer cannot read what is there", "certificate", checkWrong, "from before the last rekey. It stays in use, and nobody revokes it, for as long as the renewer cannot write", fmt.Sprintf(msgStuckOne, writeName), true, func(t *testing.T, r *checkRig) {
 			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
 			r.partsLook(t)
 			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
 				d.Rekey, h.State, h.Problem, h.Rekey = h.Rekey, certstatus.WaitingToRetry, certstatus.NoWrite, h.Rekey-1
 			})
 		}},
-		{"a second rekey, and the renewer cannot read what is there", "certificate", checkWrong, "good until 2027-02-04T10:00:00Z. The renewer cannot read or write the application's certificates. So nobody can say now whether this one is from before the last rekey", msgStuckOne, true, func(t *testing.T, r *checkRig) {
+		{"a second rekey, and the renewer cannot read what is there", "certificate", checkWrong, "good until 2027-02-04T10:00:00Z. The renewer cannot read or write the application's certificates. So nobody can say now whether this one is from before the last rekey", fmt.Sprintf(msgStuckOne, writeName), true, func(t *testing.T, r *checkRig) {
 			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey += 2 })
 			r.partsLook(t)
 			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
@@ -321,7 +322,7 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 				h.Since, h.Closes = certstatus.At(r.now.Add(-5*time.Minute)), certstatus.At(r.now.Add(55*time.Minute))
 			})
 		}},
-		{"it cannot be written", "certificate", checkWrong, "could not be written into the cluster, so nothing is ordered", "If it stays so: " + msgStuckOne, true, status(func(_ *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
+		{"it cannot be written", "certificate", checkWrong, "could not be written into the cluster, so nothing is ordered", "If it stays so: " + fmt.Sprintf(msgStuckOne, writeName), true, status(func(_ *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
 			h.State, h.Problem = certstatus.WaitingToRetry, certstatus.NoWrite
 		})},
 		{"it cannot be written, and another hostname leads there", "certificate", checkWrong, "could not be written into the cluster", "site.example and www.site.example lead to the same application. Close all of them", true, func(t *testing.T, r *checkRig) {
@@ -334,7 +335,7 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 				h.State, h.Problem = certstatus.WaitingToRetry, certstatus.NoWrite
 			})
 		}},
-		{"a rekey under way that cannot be written", "certificate", checkWrong, "from before the last rekey. It stays in use, and nobody revokes it, for as long as the renewer cannot write. The last try failed", msgStuckOne, true, func(t *testing.T, r *checkRig) {
+		{"a rekey under way that cannot be written", "certificate", checkWrong, "from before the last rekey. It stays in use, and nobody revokes it, for as long as the renewer cannot write. The last try failed", fmt.Sprintf(msgStuckOne, writeName), true, func(t *testing.T, r *checkRig) {
 			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
 			r.partsLook(t)
 			r.status(t, func(_ *certstatus.Document, h *certstatus.Hostname) {

@@ -293,7 +293,8 @@ func (o *opener) shared(ctx context.Context) error {
 	if err := o.work.openWayOut(ctx, o.credible, o.decision.authority); err != nil {
 		return err
 	}
-	return o.work.makeStatus(ctx)
+	_, err := o.work.makeStatus(ctx)
+	return err
 }
 
 // giveAccount gives the certificate renewer the account that the route record
@@ -304,17 +305,17 @@ func (c *closing) giveAccount(ctx context.Context, account order.Account) error 
 	})
 }
 
-// makeStatus makes the renewer's empty record where there is none. Without one
-// the renewer orders nothing.
-func (c *closing) makeStatus(ctx context.Context) error {
+// makeStatus makes the renewer's empty record where there is none, and says
+// whether it did. Without one the renewer orders nothing.
+func (c *closing) makeStatus(ctx context.Context) (made bool, err error) {
 	raw, err := certstatus.EmptyConfigMap()
 	if err == nil {
-		_, err = c.cl.CreateMissingConfigMap(ctx, raw)
+		made, err = c.cl.CreateMissingConfigMap(ctx, raw)
 	}
 	if err != nil {
-		return fmt.Errorf("make the certificate renewer's record: %w", err)
+		return false, fmt.Errorf("make the certificate renewer's record: %w", err)
 	}
-	return nil
+	return made, nil
 }
 
 // openWayOut lets the certificate renewer reach its authority through FatLine,
@@ -416,7 +417,7 @@ func (o *opener) placeDoor(ctx context.Context) error {
 		return err
 	}
 	if err := o.cl.RolloutStatus(ctx, at.namespace, at.app, rolloutTimeout); err != nil {
-		return o.takeBack(ctx, o.whyNot(ctx, err))
+		return o.takeBack(ctx, o.work.whyNot(ctx, at, err))
 	}
 	st, err := o.cl.DeploymentState(ctx, at.namespace, at.app)
 	if err != nil {
@@ -452,12 +453,12 @@ func sameApplication(a, b cluster.DeploymentState, app string) bool {
 }
 
 // whyNot is the operator's words for a Pod that did not get ready.
-func (o *opener) whyNot(ctx context.Context, cause error) error {
-	at, limit := o.at(), minutes(rolloutTimeout)
+func (c *closing) whyNot(ctx context.Context, at appAt, cause error) error {
+	limit := minutes(rolloutTimeout)
 	if ctx.Err() != nil || !errors.Is(cause, kube.ErrRolloutStalled) && !errors.Is(cause, kube.ErrTimedOut) {
 		return fmt.Errorf("wait for %s with the app's door: %w", at, cause)
 	}
-	why, found, err := o.cl.WhyNotReady(ctx, at.namespace, at.app)
+	why, found, err := c.cl.WhyNotReady(ctx, at.namespace, at.app)
 	word := ""
 	if why.Reason != "" {
 		word = ": " + why.Reason
@@ -631,17 +632,7 @@ func (c *publishAddCommand) push(ctx context.Context, env *Env, meta *config.Ins
 	if err != nil {
 		return nil, err
 	}
-	out := make([]resolvedImage, len(decs))
-	for i, dec := range decs {
-		if out[i], err = c.deployer.of(dec.component).realizeAndNote(ctx, env, reg, dec); err != nil {
-			return nil, err
-		}
-	}
-	return out, updateRecord(env, meta, c.deployer.now(), func(m *config.InstanceMetadata) {
-		for i, dec := range decs {
-			recordSystemImage(m, dec.component.Name, out[i].Record)
-		}
-	})
+	return c.deployer.push(ctx, env, meta, imagesToPush{reg, decs})
 }
 
 // stillCosts is what a first opening that came to nothing leaves behind, and ""

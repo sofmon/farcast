@@ -437,7 +437,9 @@ func imageLines(f plan.ImageFact) []string {
 		first += ", go " + terminalText(f.Go)
 	}
 	lines := []string{first}
-	if c := f.Current; c != nil {
+	if c := f.Current; c != nil && c.Origin == "" && c.FarCast == "" && c.Go == "" {
+		lines = append(lines, fmt.Sprintf("  today: %s (this machine's record does not say where it came from)", terminalText(c.Image)))
+	} else if c != nil {
 		lines = append(lines, fmt.Sprintf("  today: %s (origin %s, farcast %s, go %s)",
 			terminalText(c.Image), terminalText(c.Origin), terminalText(c.FarCast), terminalText(c.Go)))
 	} else {

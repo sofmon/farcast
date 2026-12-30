@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
+	"github.com/sofmon/farcast/farsight/cli/internal/cluster"
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/image"
@@ -265,6 +266,34 @@ func (f *fakeCluster) StatefulSetSettled(_ context.Context, namespace, name stri
 
 func (f *fakeCluster) Namespaces(context.Context) ([]string, error) {
 	return f.namespaces, f.namespacesErr
+}
+
+// Nothing public runs in this cluster, and nothing of it is written there.
+
+func (f *fakeCluster) Workloads(context.Context, string) ([]cluster.Workload, error) { return nil, nil }
+
+func (f *fakeCluster) DeploymentState(context.Context, string, string) (cluster.DeploymentState, error) {
+	return cluster.DeploymentState{}, nil
+}
+
+func (f *fakeCluster) NewestPod(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
+
+func (f *fakeCluster) WhyNotReady(context.Context, string, string) (cluster.NotReady, bool, error) {
+	return cluster.NotReady{}, false, nil
+}
+
+func (f *fakeCluster) ReadyPod(context.Context, string, string) (cluster.PodVersion, bool, error) {
+	return cluster.PodVersion{}, false, nil
+}
+
+func (f *fakeCluster) CreateMissing(context.Context, []byte) (bool, error) {
+	return false, errors.New("test: nothing public is made in this cluster")
+}
+
+func (f *fakeCluster) DeleteSecret(context.Context, string, string, string) error {
+	return errors.New("test: nothing public is deleted in this cluster")
 }
 
 func (f *fakeCluster) WaitExternalIP(_ context.Context, _, _ string, _ time.Duration) (string, error) {

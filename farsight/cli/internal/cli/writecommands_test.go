@@ -1936,6 +1936,14 @@ func planCommands() []planCommand {
 		return func() Command {
 			c := newRedeployCommand()
 			deployer(&c.fatlineDeployer, f)
+			c.newReader = func(r clusterRef) (publicReader, error) {
+				f.readers = append(f.readers, r.Identity)
+				cl, err := loopbackReader(r)
+				if err != nil {
+					return nil, err
+				}
+				return cl, nil
+			}
 			return c
 		}
 	}
@@ -2121,8 +2129,10 @@ func planCommands() []planCommand {
 		{name: "connect", shape: "a source build", identity: "none", args: []string{writeName}, flags: []string{"--source", "/work/farcast"}, cmd: connect(source), edit: firstDeploy, fakes: source},
 		// A redeploy pushes the carried images, whose version tags the
 		// registry lacks, over the material the instance holds.
-		{name: "redeploy", shape: "the carried images", identity: "none", args: []string{writeName}, cmd: redeploy(redeployed), prepare: writeMaterial, fakes: redeployed},
-		{name: "redeploy", shape: "a source build", identity: "none", args: []string{writeName}, flags: []string{"--source", "/work/farcast"}, cmd: redeploy(rebuilt), prepare: writeMaterial, fakes: rebuilt},
+		// Its reader looks whether something is public (ADR 0026), and here
+		// nothing ever was.
+		{name: "redeploy", shape: "the carried images", identity: "reader", readsCluster: true, seed: systemNamespace, args: []string{writeName}, cmd: redeploy(redeployed), prepare: writeMaterial, fakes: redeployed},
+		{name: "redeploy", shape: "a source build", identity: "reader", readsCluster: true, seed: systemNamespace, args: []string{writeName}, flags: []string{"--source", "/work/farcast"}, cmd: redeploy(rebuilt), prepare: writeMaterial, fakes: rebuilt},
 		// A build reads farcast-system's uid and the builder's
 		// ServiceAccount as the reader (design §33, A33-21): one that
 		// kernel deploy created, and one that does not exist yet, whose uid
@@ -3871,13 +3881,15 @@ func confirmWritesRotatesPinsAsPlanned(t *testing.T) {
 // instance's reader, the first shape of each command: kernel deploy, storage
 // deploy, storage key pin and storage key rotate (ADR 0023 M2.6c). Each
 // command that reads the cluster in a plan adds its rows to planCommands,
-// and is then here.
+// and is then here. Only redeploy is not: without a reader, or when its
+// reading fails, it plans the tunnel's part and says that nobody looked at the
+// public side (TestRedeployWithoutAReader, TestRedeploySaysWhyNobodyCouldLook).
 func readerPlans(t *testing.T) []planCommand {
 	t.Helper()
 	var rows []planCommand
 	seen := map[string]bool{}
 	for _, row := range planCommands() {
-		if row.readsCluster && !seen[row.name] {
+		if row.readsCluster && row.name != "redeploy" && !seen[row.name] {
 			seen[row.name] = true
 			rows = append(rows, row)
 		}

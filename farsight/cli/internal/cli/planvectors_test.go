@@ -230,6 +230,13 @@ func (c vectorCluster) GetMeta(_ context.Context, k kube.Kind, namespace, name s
 	return accountMeta(c.accounts, k, namespace, name)
 }
 
+// vectorUnpublished is a cluster on which nothing was ever public.
+type vectorUnpublished struct{ *fakeCluster }
+
+func (vectorUnpublished) NamespaceUID(context.Context, string) (string, error) {
+	return vectorSystemUID, nil
+}
+
 // vectorKernel is vectorCluster with a kernel that has limit and stored
 // checkpoint.
 type vectorKernel struct {
@@ -658,6 +665,10 @@ func planVectors() []planVector {
 		{"redeploy", vectorRedeployed, func(t *testing.T, flags ...string) Command {
 			c := withFlags(t, newRedeployCommand(), flags...)
 			vectorDeployer(&c.fatlineDeployer)
+			c.newReader = func(r clusterRef) (publicReader, error) {
+				_, err := vectorReader(r)
+				return vectorUnpublished{&fakeCluster{}}, err
+			}
 			return c
 		}, []string{"atlas"}, []string{"--embedded"}, func(t *testing.T, dir config.Dir) {
 			vectorMaterial(t, dir)

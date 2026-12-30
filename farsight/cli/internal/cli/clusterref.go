@@ -511,8 +511,9 @@ func (e *readerPhaseError) Unwrap() error { return e.err }
 // IAM, and never the installer's account, which writerRefused would
 // otherwise append. nil is returned as nil.
 func readerPhase(err error, meta *config.InstanceMetadata) error {
-	if err == nil {
-		return nil
+	var said *readerPhaseError
+	if err == nil || errors.As(err, &said) {
+		return err
 	}
 	return &readerPhaseError{readerRefused(err, meta)}
 }

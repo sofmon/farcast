@@ -374,7 +374,7 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | **P3.7** | `redeploy` renews the tunnel's certificates, and the warnings 21 days before | nothing here | built 2026-12-25 |
 | **P3.8** | the two Cloud Shell blocks and the call for the one-time secret | nothing here | built 2026-12-25; no command uses them yet |
 | **P3.9** | `farcast publish` | P3.6, P3.8 | [designed on its own](concourse-publish-design.md), 2026-12-26, in seven steps. Built, offline: all seven, `add`, `check`, `budget`, `rekey` and `rm` |
-| **P3.10** | `redeploy`, `ps`, `costs`, `world` with the app, `release` | P3.9, and P3.6b before `redeploy` makes new lease keys | [designed on its own](concourse-p310-design.md), 2026-12-27, in seven steps. Steps a and b are built, 2026-12-27, offline. The others are not |
+| **P3.10** | `redeploy`, `ps`, `costs`, `world` with the app, `release` | P3.9, and P3.6b before `redeploy` makes new lease keys | [designed on its own](concourse-p310-design.md), 2026-12-27, in seven steps. Steps a, b and c are built, 2026-12-27 to 2026-12-30, offline: TechnoCore's half, `publish check`, and `redeploy`. The others are not |
 | **P3.11** | one rehearsal of the whole on one Mac: TechnoCore, entrance, meter, door, renewer and the test authority, with a browser | P3.10 | |
 
 **What "built" means here:** offline, on one Mac, with tests of their own. A release farcast carries the three images, about 10 MB more than before. No command of farcast deploys one, and none has run in a cluster. The authority in the renewer's tests is one that we wrote.
@@ -388,8 +388,8 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | It reads the DNS records that are there, and names what may break or must go | P3.9 |
 | It refuses a checkpoint without `public_version` and a second origin in one namespace, and shows a record that no farcast on this machine wrote | P3.9 |
 | The entrance looks for the `CAA` record again every few minutes | P3.3 |
-| `redeploy` brings back an entrance or a renewer that is missing, and writes the renewer's way out anew, both halves. The texts of `check`, `budget` and `rekey` name it for the first | P3.10 |
-| `redeploy` applies each published application's empty certificate Secret and the renewer's right to it anew, never with data. Until then a certificate that cannot be written needs every hostname of the application closed and opened again | P3.10 |
+| `redeploy` brings back an entrance or a renewer that is missing, and writes the renewer's way out anew, both halves. The texts of `check`, `budget` and `rekey` name it for the first | P3.10, step c, built |
+| `redeploy` applies each published application's empty certificate Secret and the renewer's right to it anew, never with data. Until then a certificate that cannot be written needed every hostname of the application closed and opened again | P3.10, step c, built |
 | Every command that reads the instance warns about its public side | P3.10 |
 | The sentences in other documents that change when P3 is there | P3.10 |
 

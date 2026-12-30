@@ -69,6 +69,9 @@ type clusterApplier interface {
 	// kernelArgsReader reads the cost limit the kernel was given, as the
 	// writer (kernel deploy, readKernelLimit).
 	kernelArgsReader
+	// publicWriter is everything public, which redeploy replaces too
+	// (redeployparts.go).
+	publicWriter
 }
 
 // kernelStateReader is the slice of the cluster client that reads TechnoCore's
@@ -385,8 +388,9 @@ func (d *fatlineDeployer) ensureDefaults() {
 const (
 	embeddedUsage = "deploy the image this farcast carries, replacing an operator-built image or one another farcast version deployed (never implied by --yes)"
 	// embeddedFatLineUsage is connect's and redeploy's: there --fatline-image
-	// names FatLine's image alone, so --embedded beside it governs Shrike's.
-	embeddedFatLineUsage = embeddedUsage + "; with --fatline-image, Shrike's image alone"
+	// names FatLine's image alone, so --embedded beside it governs the others:
+	// Shrike's, and for a redeploy those of the public parts.
+	embeddedFatLineUsage = embeddedUsage + "; with --fatline-image, every image but FatLine's"
 )
 
 // imageFlagUsage is an image flag's help: who it names, that it must carry a
@@ -1995,7 +1999,11 @@ func (d *fatlineDeployer) realizeSidecarImage(ctx context.Context, env *Env, reg
 type workloadImages struct {
 	reg             *registryAccess
 	fatline, shrike imageDecision
-	printed         []string
+	// more are the images of everything public, which a redeploy brings to the
+	// registry after FatLine's part, and none for any other plan. They are asked
+	// about and said with the two, before anything is written.
+	more    []imageDecision
+	printed []string
 	// notice is msgRegistryToCreate when the plan's registry is one to be
 	// created (ADR 0024 M3b.9), msgRegistryUnread when the plan may not
 	// read it (ADR 0024 M3b.11), said and carried after the decisions'
@@ -2125,7 +2133,12 @@ func (im workloadImages) cloudFacts(meta *config.InstanceMetadata) []plan.Fact {
 	if im.reg == nil {
 		return nil
 	}
-	return registryFacts(meta, im.fatline, im.shrike)
+	return registryFacts(meta, im.decisions()...)
+}
+
+// decisions are every image of the plan, FatLine's first.
+func (im workloadImages) decisions() []imageDecision {
+	return append([]imageDecision{im.fatline, im.shrike}, im.more...)
 }
 
 // noticeFacts are what deciding the images said, then the registry's
@@ -2139,16 +2152,16 @@ func (im workloadImages) noticeFacts() []plan.Fact {
 	if im.notice != "" {
 		facts = append(facts, noticeFact(im.notice))
 	}
-	return append(facts, sourceNotices(im.fatline, im.shrike)...)
+	return append(facts, sourceNotices(im.decisions()...)...)
 }
 
-// skewRefusal is the version-skew refusal either image stands for while
+// skewRefusal is the version-skew refusal any image stands for while
 // --embedded is not given, FatLine's first: an interactive or --yes run
 // returns it before anything is asked (ADR 0023 decision 4; --yes never
 // implies --embedded). Under --confirm the plan's replaces_other_version is
 // the consent, and nothing refuses it (§9.5).
 func (im workloadImages) skewRefusal(embedded bool) error {
-	for _, dec := range []imageDecision{im.fatline, im.shrike} {
+	for _, dec := range im.decisions() {
 		if skew := dec.skewRefusal(embedded); skew != nil {
 			return skew
 		}
@@ -2169,7 +2182,7 @@ func (im workloadImages) skewRefusal(embedded bool) error {
 // the plan has one, comes last, so it is said before any question (ADR 0024
 // M3b.9).
 func (im workloadImages) say(env *Env, embedded bool) error {
-	for _, dec := range []imageDecision{im.fatline, im.shrike} {
+	for _, dec := range im.decisions() {
 		if skew := dec.skewRefusal(embedded); skew != nil {
 			return skew
 		}
@@ -2197,7 +2210,7 @@ func (im workloadImages) refusal(env *Env, embedded bool, err error) error {
 // buildConsents asks, in an interactive or --yes run, for each image the
 // plan builds, FatLine's first (confirmBuild). --confirm asks nothing.
 func (d *fatlineDeployer) buildConsents(env *Env, im workloadImages) error {
-	for _, dec := range []imageDecision{im.fatline, im.shrike} {
+	for _, dec := range im.decisions() {
 		if err := d.buildConsent(env, dec); err != nil {
 			return err
 		}
@@ -2212,20 +2225,47 @@ func (d *fatlineDeployer) buildConsents(env *Env, im workloadImages) error {
 // then FatLine's image, then Shrike's, as realizeRegistry returned them
 // (rebased onto a registry the plan created, ADR 0024 M3b.9), pushed or
 // built where the plan said so, and nothing looked up again. It returns
-// what the cluster is told to run and records.
+// what the cluster is told to run and records, and the images of everything
+// public, which are not in the registry yet (push).
 func (d *fatlineDeployer) realizeWorkloadImages(ctx context.Context, env *Env, name string, meta *config.InstanceMetadata,
-	im workloadImages, m consentMode) (fl, sh resolvedImage, err error) {
-	reg, decs, err := d.realizeRegistry(ctx, env, name, meta, im.reg, m, writerConsent(m, true), im.fatline, im.shrike)
+	im workloadImages, m consentMode) (fl, sh resolvedImage, public imagesToPush, err error) {
+	reg, decs, err := d.realizeRegistry(ctx, env, name, meta, im.reg, m, writerConsent(m, true), im.decisions()...)
 	if err != nil {
-		return resolvedImage{}, resolvedImage{}, err
+		return resolvedImage{}, resolvedImage{}, imagesToPush{}, err
 	}
 	if fl, err = d.realizeImage(ctx, env, reg, decs[0]); err != nil {
-		return resolvedImage{}, resolvedImage{}, err
+		return resolvedImage{}, resolvedImage{}, imagesToPush{}, err
 	}
 	if sh, err = d.realizeSidecarImage(ctx, env, reg, decs[1]); err != nil {
-		return resolvedImage{}, resolvedImage{}, err
+		return resolvedImage{}, resolvedImage{}, imagesToPush{}, err
 	}
-	return fl, sh, nil
+	public = imagesToPush{reg, slices.Clone(decs[2:])}
+	for i := range public.decs {
+		public.decs[i].replacing = "" // say has said it
+	}
+	return fl, sh, public, nil
+}
+
+// imagesToPush are decided images and the ensured registry that they go to.
+type imagesToPush struct {
+	reg  *registryAccess
+	decs []imageDecision
+}
+
+// push brings them there, and notes on this machine which they are.
+func (d *fatlineDeployer) push(ctx context.Context, env *Env, meta *config.InstanceMetadata, i imagesToPush) ([]resolvedImage, error) {
+	out := make([]resolvedImage, len(i.decs))
+	for n, dec := range i.decs {
+		var err error
+		if out[n], err = d.of(dec.component).realizeAndNote(ctx, env, i.reg, dec); err != nil {
+			return nil, err
+		}
+	}
+	return out, updateRecord(env, meta, d.now(), func(m *config.InstanceMetadata) {
+		for n, dec := range i.decs {
+			recordSystemImage(m, dec.component.Name, out[n].Record)
+		}
+	})
 }
 
 // msgBuildYes is confirmBuild's refusal without a terminal and without

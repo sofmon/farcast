@@ -103,6 +103,9 @@ type stored struct {
 	kind            kube.Kind
 	namespace, name string
 	obj             map[string]any
+	// scaled says that somebody other than an apply set how many copies a
+	// workload has.
+	scaled bool
 }
 
 // serverSetMetadata are the metadata fields only the server sets. A write's
@@ -163,7 +166,7 @@ func (s *Server) Put(obj any) {
 	if _, ok := md["creationTimestamp"]; !ok {
 		md["creationTimestamp"] = nowString()
 	}
-	s.objects[k.Path(ns, name)] = &stored{kind: k, namespace: ns, name: name, obj: m}
+	s.objects[k.Path(ns, name)] = &stored{kind: k, namespace: ns, name: name, obj: m, scaled: namesCopies(m)}
 }
 
 // Stored is the object as it is stored now, as JSON, and nil when there is

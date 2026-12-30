@@ -1288,6 +1288,29 @@ func TestApplyCreatesThenUpdatesKeepingOneEntryPerManager(t *testing.T) {
 	}
 }
 
+// A number of copies that Put set, as TechnoCore's own write does, stays until an
+// apply names one. After that it is the apply's, and goes with it.
+func TestApplyKeepsTheCopiesThatSomebodyElseSet(t *testing.T) {
+	f := newFixture(t)
+	tok := f.mint(f.s.Credential("writer"))
+	f.s.Put(map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "web"}, "spec": map[string]any{"replicas": 0}})
+	with := deploymentDoc("web", "web", 2)
+	without := strings.Replace(with, "  replicas: 2\n", "", 1)
+	if without == with {
+		t.Fatal("the document names no copies")
+	}
+	for i, c := range []struct {
+		doc  string
+		want any
+	}{{without, json.Number("0")}, {without, json.Number("0")}, {with, json.Number("2")}, {without, nil}} {
+		a := f.apply("/apis/apps/v1/namespaces/web/deployments/web", tok, c.doc)
+		wantCode(t, a, http.StatusOK)
+		if got := get(object(t, a), "spec", "replicas"); got != c.want {
+			t.Errorf("after apply %d it has %v copies, want %v", i+1, got, c.want)
+		}
+	}
+}
+
 type entry struct {
 	Manager     string          `json:"manager"`
 	Operation   string          `json:"operation"`

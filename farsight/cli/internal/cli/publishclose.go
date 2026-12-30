@@ -39,6 +39,7 @@ type publicWriter interface {
 	CreateMissing(ctx context.Context, manifest []byte) (made bool, err error)
 	CreateMissingConfigMap(ctx context.Context, manifest []byte) (made bool, err error)
 	WaitExternalIP(ctx context.Context, namespace, name string, timeout time.Duration) (string, error)
+	ReadyPod(ctx context.Context, namespace, deployment string) (cluster.PodVersion, bool, error)
 }
 
 var _ publicWriter = (*cluster.Client)(nil)

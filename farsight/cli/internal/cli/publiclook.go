@@ -45,6 +45,7 @@ type publicLook struct {
 	now  time.Time
 
 	record    *routes.Document // nil when there is none that can be used
+	version   string           // the resourceVersion at which it was read
 	recordErr error            // it could not be read. Then nothing else was
 	damaged   error            // it was read and cannot be used
 
@@ -69,11 +70,12 @@ type publicLook struct {
 // lookAtPublic takes the look. It never fails: what could not be read is in it.
 func lookAtPublic(ctx context.Context, rd publicLooker, as kube.Identity, meta *config.InstanceMetadata, now time.Time) publicLook {
 	k := publicLook{as: as, meta: meta, now: now.UTC(), status: &certstatus.Document{Version: certstatus.Version}}
-	data, _, found, err := readRoutesData(ctx, rd)
+	data, version, found, err := readRoutesData(ctx, rd)
 	if err != nil {
 		k.recordErr = err
 		return k
 	}
+	k.version = version
 	k.guard, k.guardErr = readGuard(ctx, rd, k.now)
 	k.parts, k.partsErr = deploymentsIn(ctx, rd, routes.Namespace)
 	_, entrance := k.parts[deploy.Entrance]
@@ -274,8 +276,10 @@ func (k *publicLook) seen() *kernel.PublicObservation {
 
 // blind reports whether TechnoCore could not list the Pods at its last look.
 // Then it counts none of them and no lease, and that says nothing.
-func (k *publicLook) blind() bool {
-	return slices.ContainsFunc(k.guard.cp.Observed.Unreachable, func(s string) bool { return strings.HasPrefix(s, routes.Namespace+": ") })
+func (k *publicLook) blind() bool { return k.guard.blind() }
+
+func (g guardLook) blind() bool {
+	return slices.ContainsFunc(g.cp.Observed.Unreachable, func(s string) bool { return strings.HasPrefix(s, routes.Namespace+": ") })
 }
 
 // publicSide is what TechnoCore said last about everything public together.
@@ -385,6 +389,18 @@ func reopening(name, reason string) string {
 		return fmt.Sprintf("Raise the limit with 'farcast kernel deploy %s --cost-limit <USD>', and then %s opens it again", name, budget)
 	}
 	return budget + " opens it again"
+}
+
+// reopeningAfter is reopening in the result of a command that has done one of its
+// steps: 'farcast redeploy', or 'farcast publish rekey' when rekeyed.
+func reopeningAfter(name, reason string, rekeyed bool) string {
+	if reason != kernel.StopReasonPublicMeter {
+		return reopening(name, reason)
+	}
+	if rekeyed {
+		return fmt.Sprintf("Somebody may have taken the visitors' entrance over. If you ran 'farcast redeploy %s' before this command, 'farcast publish budget %s <USD a month>' comes next. If not, run it now, then this command again, and then that one", name, name)
+	}
+	return fmt.Sprintf("Somebody may have taken the visitors' entrance over, and it is replaced now. So run 'farcast publish rekey %s' next, and then 'farcast publish budget %s <USD a month>'", name, name)
 }
 
 // partLines are the two parts that every public hostname needs. When nothing is
@@ -725,7 +741,7 @@ func (k *publicLook) certificateLine(hostname string) checkLine {
 		p := problemWords[h.Problem]
 		l.State, l.Says, l.Next = checkWrong, l.Says+". The last try failed: "+p.says, strings.ReplaceAll(p.next, "%s", k.meta.Name)
 		if stuck {
-			l.Next = "If it stays so: " + cannotWrite(k.record, hostname)
+			l.Next = "If it stays so: " + cannotWrite(k.meta.Name, k.record, hostname)
 		}
 	}
 	if !h.Next.IsZero() && h.Next.After(k.now) {

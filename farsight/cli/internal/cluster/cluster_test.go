@@ -1185,6 +1185,68 @@ func TestWhyNotReady(t *testing.T) {
 	}
 }
 
+// The public parts have no app's door of their own, so their Pods are found by the
+// name alone.
+func TestWhyAPublicPartIsNotReady(t *testing.T) {
+	s := kubetest.New(t)
+	p := podObject(routes.Namespace, "entrance-1", map[string]string{"app.kubernetes.io/name": "entrance"}, []string{"entrance"}, nil)
+	p["status"] = map[string]any{"containerStatuses": []any{map[string]any{"name": "entrance", "state": map[string]any{"waiting": map[string]any{"reason": "ErrImagePull"}}}}}
+	s.Put(p)
+	got, found, err := openReader(t, s, nil).WhyNotReady(t.Context(), routes.Namespace, "entrance")
+	if want := (NotReady{Container: "entrance", Reason: "ErrImagePull"}); err != nil || !found || got != want {
+		t.Errorf("%+v, %v, %v", got, found, err)
+	}
+}
+
+// What serves is the newest copy that is ready, and not the newest one.
+func TestReadyPod(t *testing.T) {
+	pod := func(name, created, image, replaced, ready string) map[string]any {
+		p := podObject("web", name, map[string]string{"app.kubernetes.io/name": "site"}, []string{"site"}, nil)
+		md := p["metadata"].(map[string]any)
+		md["creationTimestamp"] = created
+		if replaced != "" {
+			md["annotations"] = map[string]any{translate.ReplacedAnnotation: replaced}
+		}
+		p["spec"] = map[string]any{"containers": []any{map[string]any{"name": "site", "image": image}, map[string]any{"name": "meter", "image": image + "-meter"}}}
+		p["status"] = map[string]any{"conditions": []any{map[string]any{"type": "PodScheduled", "status": "True"}, map[string]any{"type": "Ready", "status": ready}}}
+		return p
+	}
+	leaving := pod("leaving", "2026-12-26T11:00:00Z", "leaving", "4", "True")
+	leaving["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-26T11:30:00Z"
+	old, oldest := pod("old", "2026-12-26T10:00:00Z", "old", "2", "True"), pod("oldest", "2026-12-26T09:00:00Z", "oldest", "", "True")
+	broken := pod("new", "2026-12-26T10:30:00Z", "new", "3", "False")
+	for _, row := range []struct {
+		name            string
+		pods            []map[string]any
+		image, replaced string // no image is no Pod
+	}{
+		{"no pod", nil, "", ""},
+		{"only one that is not ready", []map[string]any{broken}, "", ""},
+		{"only one that is leaving", []map[string]any{leaving}, "", ""},
+		{"beside a newer one that does not start", []map[string]any{oldest, old, broken, leaving}, "old", "2"},
+		{"one that no command replaced", []map[string]any{oldest}, "oldest", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := kubetest.New(t)
+			for _, p := range row.pods {
+				s.Put(p)
+			}
+			got, found, err := openReader(t, s, nil).ReadyPod(t.Context(), "web", "site")
+			if err != nil || found != (row.image != "") || got.Images["site"] != row.image || got.Replaced != row.replaced {
+				t.Fatalf("%+v, %v, %v", got, found, err)
+			}
+			if found && got.Images["meter"] != row.image+"-meter" {
+				t.Errorf("the other container's image: %q", got.Images["meter"])
+			}
+		})
+	}
+	s := kubetest.New(t)
+	s.Fail(http.MethodGet, "/api/v1/namespaces/web/pods", http.StatusForbidden, kube.Status{})
+	if _, found, err := openReader(t, s, nil).ReadyPod(t.Context(), "web", "site"); found || !errors.Is(err, tkube.ErrForbidden) {
+		t.Errorf("a refused read: %v, %v", found, err)
+	}
+}
+
 // ADR 0023 M2.6 (A23-46, A28-7): JobState is one GET of the Job, its warnings
 // written after it, and reads no pod. A Job that is there is found, with the
 // uid that GET read and whether it succeeded as WaitJob judges it, and never

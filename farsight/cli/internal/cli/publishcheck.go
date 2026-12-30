@@ -86,7 +86,7 @@ const (
 	msgCheckStoppedRm = "If you began to close it, run 'farcast publish rm %s https://%s' again. If it is to stay open, do the same, and then open it with 'farcast publish add'"
 	msgCheckHeld      = "This instance may still have a reserved address that costs money. Nobody could see whether something uses it, so no block is shown that gives it back."
 	msgCheckLogs      = "'farcast logs %s %s --namespace %s' shows what the application writes"
-	msgCheckDiffers   = "Not every part runs the image that this farcast carries. These do not: %s. Nothing here says which of the two is newer. 'farcast redeploy %s' brings the ones of this farcast."
+	msgCheckDiffers   = "Not every part runs the image that this farcast carries. These do not: %s. Nothing here says which of the two is newer. 'farcast redeploy %s' brings the ones of this farcast, with --embedded when another version of farcast put these there."
 	msgCheckTestSide  = "These certificates are for tests. 'farcast publish rekey %s --account --authority google' gets those that browsers accept"
 )
 

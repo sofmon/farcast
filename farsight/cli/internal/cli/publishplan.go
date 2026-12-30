@@ -169,12 +169,19 @@ func (c *publishAddCommand) decideImages(ctx context.Context, env *Env, meta *co
 	if err != nil {
 		return publicImages{}, err
 	}
+	return c.deployer.decidePublicImages(ctx, env, reg, meta)
+}
+
+// decidePublicImages decides the images of Concourse's three programs, by the
+// rules and flags of every other image.
+func (d *fatlineDeployer) decidePublicImages(ctx context.Context, env *Env, reg *registryAccess, meta *config.InstanceMetadata) (publicImages, error) {
 	i := publicImages{reg: reg}
 	for _, of := range []struct {
 		component components.Component
 		to        *imageDecision
 	}{{components.ConcourseDoor, &i.door}, {components.ConcourseEntrance, &i.entrance}, {components.ConcourseRenewer, &i.renewer}} {
-		if *of.to, err = c.deployer.of(of.component).decideImage(ctx, env, reg, meta); err != nil {
+		var err error
+		if *of.to, err = d.of(of.component).decideImage(ctx, env, reg, meta); err != nil {
 			return publicImages{}, err
 		}
 	}

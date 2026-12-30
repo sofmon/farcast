@@ -33,6 +33,10 @@ import (
 // the CA is the sovereign trust root, and neither should move because someone
 // rolled a new image.
 //
+// After the tunnel it starts everything public anew, where something is
+// (redeploypublic.go, redeployparts.go): a fix in the entrance, the door or the
+// renewer has to reach a running site too.
+//
 // The two certificates of the tunnel it makes new every time, from that CA:
 // FatLine's and the operator's. They last 90 days, and nothing else renews them.
 // Every time, and not only near an end, so that a plan does not depend on the
@@ -42,6 +46,10 @@ type redeployCommand struct {
 	// rather than copied so the two commands cannot drift on where the
 	// instance's network boundary gets its code from (ADR 0007).
 	fatlineDeployer
+
+	newReader func(clusterRef) (publicReader, error)     // default: publishReaderDefault
+	sleep     func(context.Context, time.Duration) error // default: sleepContext
+	readWait  time.Duration                              // default: publicReadWait
 }
 
 func newRedeployCommand() *redeployCommand {
@@ -50,9 +58,22 @@ func newRedeployCommand() *redeployCommand {
 	return c
 }
 
+func (c *redeployCommand) ensureDefaults() {
+	c.fatlineDeployer.ensureDefaults()
+	if c.newReader == nil {
+		c.newReader = publishReaderDefault
+	}
+	if c.sleep == nil {
+		c.sleep = sleepContext
+	}
+	if c.readWait == 0 {
+		c.readWait = publicReadWait
+	}
+}
+
 func (*redeployCommand) Name() string { return "redeploy" }
 func (*redeployCommand) Synopsis() string {
-	return "Re-apply FatLine's workload to a connected instance"
+	return "Re-apply FatLine's workload, and start everything public anew"
 }
 
 func (*redeployCommand) Usage() string {
@@ -105,8 +126,8 @@ without Shrike, and on an instance that records no registry it is no step
 at all, since that registry is created only once the change is confirmed.
 A registry whose ensure fails after the change is confirmed, recorded or
 to be created, refuses the redeploy, with nothing pushed or deployed.
-Otherwise Shrike's image is still resolved as above, so --embedded beside
-it replaces Shrike's alone, and needs the registry.
+Otherwise Shrike's image, and those of the public parts, are still resolved as
+above, so --embedded beside it replaces these alone, and needs the registry.
 
 Every redeploy makes the tunnel's two certificates new, FatLine's and this
 machine's own. They last 90 days, and nothing else renews them. FatLine
@@ -117,8 +138,26 @@ the rest. A redeploy does not use the tunnel, so it also works after the
 certificates have ended.
 
 It never provisions a carrier and never makes a new certificate authority —
-those stay 'farcast connect's job — so nothing new becomes billable and the
-public endpoint does not change. The instance must already be connected.
+those stay 'farcast connect's job — so the public endpoint does not change, and
+nothing new becomes billable but a public part that somebody deleted, whose
+price is in the question. The instance must already be connected.
+
+When something is public on the instance ('farcast publish'), the command then
+starts everything public anew with the images this farcast has: the certificate
+renewer, the app's door in every public application, the keys between
+TechnoCore and the visitors' entrance, and the entrance itself. The old copy of
+an application or of the entrance serves visitors until the new one is ready.
+What is stopped stays stopped. A part that somebody deleted comes back. When
+the new entrance does not start, the old one is put back. This can take half an
+hour or more, and when it is stopped on the way, the same command does
+everything again.
+
+The instance's reader looks at the public side before the question, so 'farcast
+reader grant' must have verified it. --yes covers the private tunnel alone, and
+the command then says that the public side was left as it is. It is left alone
+too when TechnoCore does not look at the instance, or when the record of what
+is public cannot be used. The tunnel is redeployed all the same, and the
+command ends with an error that says why.
 
 It re-applies even when the image digest is unchanged, because a fix can live
 in the workload template rather than in the image; it says so plainly when that
@@ -128,7 +167,8 @@ Flags:
   -y, --yes         The writer's consent: skip the confirmation of what will
                     change and, for --source or a source build, the build
                     confirmation (required non-interactively, unless --plan
-                    and then --confirm). It never implies --embedded
+                    and then --confirm). It never implies --embedded, and it
+                    leaves everything public as it is
   --fatline-image   FatLine image to deploy, digest-pinned
                     (repository@sha256:…) (default: the image this farcast
                     carries, pushed to the instance registry's system/fatline)
@@ -138,7 +178,7 @@ Flags:
   --embedded        Deploy the images this farcast carries, replacing an
                     operator-built image or one another farcast version
                     deployed (never implied by --yes). Beside --fatline-image
-                    it governs Shrike's image alone
+                    it governs every other image, and not FatLine's
   --plan            Print what this redeploy would do, and change nothing:
                     each image and where it comes from, its registry calls,
                     each document it would apply, and what it would print,
@@ -146,7 +186,8 @@ Flags:
                     registry as the instance's reader, where 'farcast reader
                     grant' granted it the registry, and otherwise nothing
                     there, the CA certificate on this machine (never its key),
-                    and no cluster; on a record that names no registry it
+                    and what is public in the cluster, as the instance's
+                    reader too; on a record that names no registry it
                     plans the registry's creation and reads none. It never
                     plans FatLine without Shrike
   --confirm <digest>
@@ -189,6 +230,8 @@ type preparedRedeploy struct {
 	carrier  deploy.Carrier
 	previous string
 	workloadImages
+	// public is the public side, which is started anew after the tunnel.
+	public publicPart
 }
 
 func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err error) {
@@ -339,7 +382,14 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return err
 	}
 
-	p, b, err := c.plan(ctx, env, meta, carrier, id, reg)
+	// What is public is read as the instance's reader before anything is asked. A
+	// run that asks nobody leaves it alone.
+	var public publicPart
+	if planAnswer(mode) || mode == consentAsk && isInteractive(env) {
+		public = c.publicBefore(ctx, env, meta, reg)
+	}
+
+	p, b, err := c.plan(ctx, env, meta, carrier, id, reg, public)
 	if err != nil {
 		if !planAnswer(mode) {
 			return p.refusal(env, c.embedded, err)
@@ -348,7 +398,7 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	}
 	switch mode {
 	case consentPlan:
-		return printPlan(env, b, c.now())
+		return printPlanSeen(env, b, c.now(), public.seen())
 	case consentConfirm:
 		if err := confirmPlan(b, digest); err != nil {
 			return err
@@ -373,23 +423,21 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	// like the apply. With no terminal and no answer the questions refuse,
 	// having read the registry the change's line names, if the record names
 	// one, and opened nothing of the writer.
-	switch mode {
-	case consentConfirm:
-		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
+	if mode != consentConfirm {
+		if err := c.consented(env, meta, p); err != nil {
 			return err
 		}
-	case consentAsk:
+	}
+	if mode != consentYes {
 		// The writer opens only once every question is answered yes, and
 		// reads once as it before anything is pushed or applied (ADR 0024
 		// M3b.8).
-		if err := c.consented(env, name, p); err != nil {
+		if cl, err = openConfirmed(ctx, env, meta, b, mode, writerConsent(mode, true), c.newCluster); err != nil {
 			return err
 		}
-		if cl, err = c.readyWriter(ctx, env, meta, writerConsent(mode, true)); err != nil {
-			return err
-		}
-	default:
-		if err := c.consented(env, name, p); err != nil {
+	}
+	if p.public.work != nil {
+		if p, err = c.again(ctx, meta, cl, p, b, mode); err != nil {
 			return err
 		}
 	}
@@ -407,7 +455,7 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 	// A redeploy is how an instance connected before the monitor shipped gets
 	// one: the sidecar's image is decided the same way FatLine's is, and
 	// pushed if the registry does not have it yet.
-	resolved, shrike, err := c.realizeWorkloadImages(ctx, env, name, meta, p.workloadImages, mode)
+	resolved, shrike, images, err := c.realizeWorkloadImages(ctx, env, name, meta, p.workloadImages, mode)
 	if err != nil {
 		return err
 	}
@@ -459,7 +507,7 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		return fmt.Errorf(msgRenewalUnsaved, name, err, name)
 	}
 
-	return env.Printer.Print(redeployResult{
+	result := redeployResult{
 		Name:              name,
 		Carrier:           meta.Carrier.Type,
 		Endpoint:          meta.Carrier.Endpoint,
@@ -469,7 +517,14 @@ func (c *redeployCommand) Run(ctx context.Context, env *Env, args []string) (err
 		ImageChanged:      previous != "" && previous != img,
 		CertificatesUntil: until.UTC().Format(time.DateOnly),
 		Status:            "redeployed",
-	})
+	}
+	// The tunnel is done, whatever becomes of the public side.
+	var unfinished error
+	result.Public, unfinished = c.publicSide(ctx, env, meta, cl, p.public, images, mode)
+	if err := env.Printer.Print(result); err != nil && unfinished == nil {
+		return err
+	}
+	return unfinished
 }
 
 const (
@@ -505,33 +560,61 @@ func renewLeaves(env *Env, name string, dec identityDecision, m consentMode) (co
 // images, the registry's cloud facts (the ensure, then the pushes), each
 // document of FatLine's workload rendered for the instance's carrier over
 // placeholder leaves and the instance's real CA certificate, the two
-// certificates it makes new with the restart that this brings, and its
-// notices. It reads the record, the CA certificate (never
-// ca.key, never a server key) and, through reg, the registry; it writes
-// nothing, and reads no cluster and no terminal. redeploy has no block.
+// certificates it makes new with the restart that this brings, everything
+// public that is started anew, and its notices. It reads the record, the CA
+// certificate (never ca.key, never a server key) and, through reg, the
+// registry; it writes nothing, and reads no terminal. The public side was read
+// before it (publicBefore). redeploy has no block.
 //
 // On an error the prepared decisions hold what was decided before it, so an
 // interactive or --yes run says what it always said first (refusal).
 func (c *redeployCommand) plan(ctx context.Context, env *Env, meta *config.InstanceMetadata, carrier deploy.Carrier,
-	id identityDecision, reg *registryAccess) (preparedRedeploy, plan.Bound, error) {
-	p := preparedRedeploy{identity: id, carrier: carrier, previous: deployedImage(meta)}
-	b := newBound("redeploy", meta, "none", "")
-	b.Options = sortedOptions(c.imageOptions())
-
+	id identityDecision, reg *registryAccess, public publicPart) (preparedRedeploy, plan.Bound, error) {
+	p := preparedRedeploy{identity: id, carrier: carrier, previous: deployedImage(meta), public: public}
 	var err error
 	if p.workloadImages, err = c.decideWorkloadImages(ctx, env, reg, meta); err != nil {
 		return p, plan.Bound{}, err
 	}
-	writes, err := p.writeFacts(carrier, placeholderMTLS(meta.Name, id))
+	if public.work != nil {
+		if p.public.images, err = c.decidePublicImages(ctx, env, reg, meta); err != nil {
+			return p, plan.Bound{}, err
+		}
+		p.more = p.public.images.all()
+		for _, dec := range p.more {
+			p.printed = append(p.printed, dec.said()...)
+		}
+	}
+	b, err := p.bound(c, meta)
+	return p, b, err
+}
+
+// bound is the plan of what was decided. It reads nothing.
+func (p preparedRedeploy) bound(c *redeployCommand, meta *config.InstanceMetadata) (plan.Bound, error) {
+	identity, uid := p.public.identity()
+	b := newBound("redeploy", meta, identity, uid)
+	b.Options = sortedOptions(c.imageOptions())
+	writes, err := p.writeFacts(p.carrier, placeholderMTLS(meta.Name, p.identity))
 	if err != nil {
-		return p, plan.Bound{}, err
+		return plan.Bound{}, err
+	}
+	public, err := p.public.facts(meta)
+	if err != nil {
+		return plan.Bound{}, err
 	}
 	facts := append(p.imageFacts(meta), leafMints(meta.Name)...)
 	facts = append(facts, plan.RestartFact{Type: plan.TypeRestart, Component: components.FatLine.Name, Because: plan.RestartBecause})
 	facts = append(facts, p.cloudFacts(meta)...)
 	facts = append(facts, writes...)
-	b.Facts = append(facts, p.noticeFacts()...)
-	return p, withIdentityRoute(b, meta), nil
+	notices := p.noticeFacts()
+	for _, f := range public {
+		if _, ok := f.(plan.NoticeFact); ok {
+			notices = append(notices, f)
+		} else {
+			facts = append(facts, f)
+		}
+	}
+	b.Facts = append(facts, notices...)
+	return withIdentityRoute(b, meta), nil
 }
 
 // consented is an interactive or --yes run's consent to its plan, asked from
@@ -541,14 +624,14 @@ func (c *redeployCommand) plan(ctx context.Context, env *Env, meta *config.Insta
 // build, and then the change, in the order the questions came before the
 // decisions were split from the pushes. Nothing is built or pushed until
 // every answer is in.
-func (c *redeployCommand) consented(env *Env, name string, p preparedRedeploy) error {
+func (c *redeployCommand) consented(env *Env, meta *config.InstanceMetadata, p preparedRedeploy) error {
 	if err := p.skewRefusal(c.embedded); err != nil {
 		return err
 	}
 	if err := c.buildConsents(env, p.workloadImages); err != nil {
 		return err
 	}
-	ok, err := c.confirm(env, name, p)
+	ok, err := c.confirm(env, meta, p)
 	if err != nil {
 		return err
 	}
@@ -562,23 +645,29 @@ func (c *redeployCommand) consented(env *Env, name string, p preparedRedeploy) e
 // confirm is redeploy's consent gate.
 //
 // It is deliberately *not* a cost gate. The load balancer already exists and a
-// redeploy makes nothing new billable, so re-asking the ~$18/mo question here
+// redeploy makes nothing new billable, but for a part of the public side that is
+// gone and comes back, which has its price in the question
+// (docs/design/concourse-p310-design.md). So re-asking the ~$18/mo question here
 // would spend the credibility of the one prompt that guards real money (ADR
 // 0005) on an answer that is always "yes, nothing changes". What it asks about
 // instead is the change itself: which image the instance's network boundary is
 // about to be told to run, as the plan decided it. --yes waives it; a
 // non-interactive session without --yes is a usage error, the same shape as
 // connect's gates, which names the plan's route too.
-func (c *redeployCommand) confirm(env *Env, name string, p preparedRedeploy) (bool, error) {
+func (c *redeployCommand) confirm(env *Env, meta *config.InstanceMetadata, p preparedRedeploy) (bool, error) {
 	if c.assumeYes {
 		return true, nil
 	}
-	change := describeRedeploy(name, p.previous, p.fatline)
+	change := describeRedeploy(meta.Name, p.previous, p.fatline)
 	if !isInteractive(env) {
 		return false, usagef(msgRedeployYes, change)
 	}
 	fprintf(env.Err, "%s.\n%s\n", change, msgRenewal)
-	return newPrompter(env.In, env.Err).yesNo("Re-apply FatLine's workload now?")
+	question, err := p.public.asks(env.Err, meta)
+	if err != nil {
+		return false, err
+	}
+	return newPrompter(env.In, env.Err).yesNo(question)
 }
 
 // describeRedeploy states what the redeploy will do, from FatLine's image as
@@ -635,6 +724,8 @@ type redeployResult struct {
 	// CertificatesUntil is the day on which the tunnel's two new certificates end.
 	CertificatesUntil string `json:"certificates_until"`
 	Status            string `json:"status"`
+	// Public is there when something is or was public on the instance.
+	Public *redeployedPublic `json:"public,omitempty"`
 }
 
 func (r redeployResult) Human(w io.Writer) error {
@@ -656,5 +747,8 @@ func (r redeployResult) Human(w io.Writer) error {
 	}
 	fprintf(w, "  tunnel:      both certificates are new, until %s\n", r.CertificatesUntil)
 	fprintln(w, "  rollout:     complete")
+	if r.Public != nil {
+		r.Public.human(func(format string, a ...any) { fprintf(w, format+"\n", a...) })
+	}
 	return nil
 }

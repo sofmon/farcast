@@ -361,7 +361,7 @@ func TestPublishRekeyWhenTheRenewerCannotOrder(t *testing.T) {
 		"good, after today's orders":   {certstatus.Hostname{State: certstatus.Good, Day: today, Orders: certstatus.OrdersADay}, usedUp, usedUp},
 		"refused":                      {certstatus.Hostname{State: certstatus.WaitingToRetry, Problem: certstatus.Refused, Next: pause}, fmt.Sprintf(msgSeenFailed, pubHost, problemWords[certstatus.Refused].says), ""},
 		"the pause of one hostname":    {certstatus.Hostname{State: certstatus.WaitingToRetry, Problem: certstatus.NoWay, Next: pause}, fmt.Sprintf(msgSeenFailed, pubHost, problemWords[certstatus.NoWay].says), ""},
-		"it cannot be written":         {certstatus.Hostname{State: certstatus.WaitingToRetry, Problem: certstatus.NoWrite}, fmt.Sprintf(msgSeenStuck, pubHost, msgStuckOne), fmt.Sprintf(msgSeenStuck, pubHost, msgStuckOne)},
+		"it cannot be written":         {certstatus.Hostname{State: certstatus.WaitingToRetry, Problem: certstatus.NoWrite}, fmt.Sprintf(msgSeenStuck, pubHost, fmt.Sprintf(msgStuckOne, writeName)), fmt.Sprintf(msgSeenStuck, pubHost, fmt.Sprintf(msgStuckOne, writeName))},
 		"good, after yesterday's":      {certstatus.Hostname{State: certstatus.Good, Day: "2026-01-01", Orders: certstatus.OrdersADay}, "", ""},
 		"good, and nobody asked yet":   {certstatus.Hostname{State: certstatus.Good}, "", ""},
 		"good, and both records right": {certstatus.Hostname{State: certstatus.Good, CAA: dnsrecords.Right, TXT: dnsrecords.Right, Day: today, Orders: 1}, "", ""},

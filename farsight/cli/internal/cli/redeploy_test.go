@@ -33,8 +33,12 @@ func testRedeploy(p planck.Provider, b imageBuilder) *redeployCommand {
 	}
 	c.findToolchain = fakeToolchain
 	asRelease(&c.fatlineDeployer, nil)
+	c.newReader = neverPublished
 	return c
 }
+
+// neverPublished is the reader of an instance on which nothing was ever public.
+func neverPublished(clusterRef) (publicReader, error) { return &fakeCluster{}, nil }
 
 // recordRunningImage puts a digest into local state as the one the cluster was
 // last told to run, so a redeploy has a "previous" to report against.

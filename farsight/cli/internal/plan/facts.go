@@ -247,16 +247,20 @@ func (MintFact) FactType() string { return TypeMint }
 // ------------------------------------------------------------------ restart
 
 // RestartFact is a component whose pods roll because the command re-mints
-// their mTLS material.
+// their mTLS material, or because it replaces everything public.
 type RestartFact struct {
 	Type      string `json:"type"`
 	Component string `json:"component"`
-	// Because is RestartBecause.
+	// Because is RestartBecause or RestartReplaced.
 	Because string `json:"because"`
 }
 
-// RestartBecause is why a re-mint restarts a component.
-const RestartBecause = "new mTLS material: the pod template's farcast.sofmon.com/mtls-hash changes"
+const (
+	// RestartBecause is why a re-mint restarts a component.
+	RestartBecause = "new mTLS material: the pod template's farcast.sofmon.com/mtls-hash changes"
+	// RestartReplaced is why everything public restarts, also with the same image.
+	RestartReplaced = "redeployed: the pod template's farcast.sofmon.com/replaced changes"
+)
 
 func (RestartFact) FactType() string { return TypeRestart }
 

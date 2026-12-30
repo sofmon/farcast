@@ -111,9 +111,10 @@ const (
 	msgSeenStuck   = "https://%s keeps its old certificate, which is not revoked either: the certificate renewer cannot write a new one into the cluster. %s"
 
 	// What brings back an application's certificate Secret and the renewer's right
-	// to it. Only the first hostname of an application makes them.
-	msgStuckOne  = "Close the hostname with 'farcast publish rm' and open it again with 'farcast publish add'"
-	msgStuckMany = "%s lead to the same application. Close all of them with 'farcast publish rm' first, and only then open them again with 'farcast publish add'"
+	// to it. 'farcast redeploy' makes them again, and so does the first hostname of
+	// an application.
+	msgStuckOne  = "Run 'farcast redeploy %s': it makes the Secret for the certificate and the renewer's right to it again, and closes nothing. If that does not help, close the hostname with 'farcast publish rm' and open it again with 'farcast publish add'"
+	msgStuckMany = "Run 'farcast redeploy %s': it makes the Secret for the certificate and the renewer's right to it again, and closes nothing. If that does not help: %s lead to the same application. Close all of them with 'farcast publish rm' first, and only then open them again with 'farcast publish add'"
 
 	msgRekeyQuestion        = "Make all certificates of instance %q new?"
 	msgRekeyAccountQuestion = "Replace the account of instance %q at the certificate authority?"
@@ -166,6 +167,7 @@ func (c *publishRekeyCommand) accounts() accountWork {
 
 // preparedRekey is what one reading of the instance says about the command.
 type preparedRekey struct {
+	name      string // the instance's
 	at        time.Time
 	side      publicSide
 	refused   []error
@@ -184,7 +186,7 @@ type preparedRekey struct {
 }
 
 func (c *publishRekeyCommand) prepare(ctx context.Context, env *Env, rd publicReader, as kube.Identity, meta *config.InstanceMetadata) (preparedRekey, error) {
-	p := preparedRekey{account: c.account, at: c.now().UTC()}
+	p := preparedRekey{name: meta.Name, account: c.account, at: c.now().UTC()}
 	failed := func(err error) (preparedRekey, error) { return p, planRead(as, err, meta) }
 	var err error
 	if p.side, err = readPublicSide(ctx, rd, meta, as, p.at); err != nil {
@@ -295,7 +297,7 @@ type waitingHostname struct {
 
 // cannotWrite is the way out for a hostname whose certificate the renewer cannot
 // write into the cluster.
-func cannotWrite(record *routes.Document, hostname string) string {
+func cannotWrite(instance string, record *routes.Document, hostname string) string {
 	var all []string
 	if to, open := pathOf(record, hostname); open {
 		for _, p := range openPaths(record, "") {
@@ -305,10 +307,10 @@ func cannotWrite(record *routes.Document, hostname string) string {
 		}
 	}
 	if len(all) < 2 {
-		return msgStuckOne
+		return fmt.Sprintf(msgStuckOne, instance)
 	}
 	slices.Sort(all)
-	return fmt.Sprintf(msgStuckMany, strings.Join(all, " and "))
+	return fmt.Sprintf(msgStuckMany, instance, strings.Join(all, " and "))
 }
 
 // cannotNow are those hostnames, as the renewer sees them. One whose certificate
@@ -327,7 +329,7 @@ func (p preparedRekey) cannotNow() []waitingHostname {
 		switch {
 		case !slices.Contains(open, h.Hostname):
 		case h.State == certstatus.WaitingToRetry && h.Problem == certstatus.NoWrite:
-			out = append(out, waitingHostname{h.Hostname, fmt.Sprintf(msgSeenStuck, h.Hostname, cannotWrite(p.side.record, h.Hostname))})
+			out = append(out, waitingHostname{h.Hostname, fmt.Sprintf(msgSeenStuck, h.Hostname, cannotWrite(p.name, p.side.record, h.Hostname))})
 		case h.Day == today && h.Orders >= certstatus.OrdersADay:
 			why = fmt.Sprintf(msgSeenToday, certstatus.OrdersADay)
 		case p.account:
@@ -581,10 +583,10 @@ func (c *publishRekeyCommand) rekey(ctx context.Context, env *Env, meta *config.
 	work := &closing{cl: cl, meta: meta, now: c.now, sleep: c.sleep, record: p.side.record, say: func(format string, a ...any) { fprintf(env.Err, format+"\n", a...) }}
 	r := publishRekeyResult{Instance: meta.Name, Authority: p.to.Name, Hostnames: p.hostnames(), Waiting: p.cannotNow(), DNS: []dnsRecord{}, account: p.account, unknown: p.statusErr != nil}
 	if reason, shut := p.shut(); shut {
-		r.shut = fmt.Sprintf("TechnoCore keeps everything public closed (%s). %s", kernel.StopReasonText(reason), reopening(meta.Name, reason))
+		r.shut = fmt.Sprintf("TechnoCore keeps everything public closed (%s). %s", kernel.StopReasonText(reason), reopeningAfter(meta.Name, reason, true))
 	}
 	if p.side.opened() {
-		if err := work.makeStatus(ctx); err != nil {
+		if _, err := work.makeStatus(ctx); err != nil {
 			return err
 		}
 	}

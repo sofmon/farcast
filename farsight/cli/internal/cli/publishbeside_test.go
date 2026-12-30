@@ -447,13 +447,13 @@ func TestPublishNamesEveryHostnameToClose(t *testing.T) {
 			}
 		}
 	}
-	says(msgStuckOne)
+	says(fmt.Sprintf(msgStuckOne, writeName))
 	if got := r.addAt(t, []string{writeName, "https://" + otherHost}, "--app", pubAppAt); got.err != nil {
 		t.Fatal(got.err)
 	}
 	both := []string{otherHost, pubHost}
 	slices.Sort(both)
-	says(fmt.Sprintf(msgStuckMany, strings.Join(both, " and ")))
+	says(fmt.Sprintf(msgStuckMany, writeName, strings.Join(both, " and ")))
 }
 
 // The plain rekey is named as the first step only where it would run.

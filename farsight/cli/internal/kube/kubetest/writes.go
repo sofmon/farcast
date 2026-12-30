@@ -233,9 +233,9 @@ func invalid(w http.ResponseWriter, k kube.Kind, name, format string, a ...any) 
 // status, and other managers' managed-fields entries (and, under
 // WithSettledWorkloads, a Job's selector and template labels). A real server
 // keeps every field another manager owns (kubectl's last-applied annotation,
-// the kernel's adapted-at annotation). It also keeps replicas set through
-// /scale, which no manager owns after a /scale of 0, against an apply that
-// omits it; an apply that carries it takes it back.
+// the kernel's adapted-at annotation). Of these it has only the number of
+// copies: one that Put set, as TechnoCore sets it through /scale, stays against
+// every apply that omits it, until an apply carries one and takes it back.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, req Request, ri requestInfo, k kube.Kind, caller tokenInfo, az *authorizer) {
 	partial, err := wantPartial(r.Header.Get("Accept"), false)
 	if err != nil {
@@ -327,6 +327,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, req Request, ri r
 		metadataOf(next)["resourceVersion"] = s.nextRV()
 		old.obj = next
 	}
+	if old != nil && namesCopies(applied) {
+		old.scaled = false
+	}
 	body := answerBody(next, partial)
 	s.mu.Unlock()
 	writeRaw(w, code, "application/json", body)
@@ -361,6 +364,9 @@ func (s *Server) appliedObject(old *stored, body map[string]any, k kube.Kind, ma
 		}
 		if st, ok := old.obj["status"]; ok {
 			next["status"] = st
+		}
+		if old.scaled && !namesCopies(next) {
+			childMap(next, "spec")["replicas"] = childMap(old.obj, "spec")["replicas"]
 		}
 		if s.opts.settled && k.Kind == "Job" {
 			keepJobSelector(next, old.obj)
@@ -405,6 +411,12 @@ func (s *Server) appliedObject(old *stored, body map[string]any, k kube.Kind, ma
 	}
 	withEntry(now)
 	return cloneObject(next), nil
+}
+
+// namesCopies reports whether a workload says how many copies it has.
+func namesCopies(obj map[string]any) bool {
+	spec, _ := obj["spec"].(map[string]any)
+	return spec["replicas"] != nil
 }
 
 // The settled values WithSettledWorkloads writes.

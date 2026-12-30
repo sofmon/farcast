@@ -1417,3 +1417,21 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 - **Where.** `readerInitTemplate` and `readerRotateTemplate` in `cli/readerinit.go`.
 - **Why it waits.** They serve only the uploaded-key route, which no install takes by default and which has not been walked. Nothing is made, gcloud's message is on the screen, and a second paste works.
 - **Fix.** The same first read and the same wait.
+
+## From the review of `redeploy` for the public side (2026-12-30)
+
+[Concourse's P3.10](design/concourse-p310-design.md), step c. Its three reviews found more than this. What could take a site down or say something untrue was fixed at once.
+
+### B313. The old entrance goes back with its image, and with this farcast's template
+- **What.** When the new visitors' entrance does not start, `redeploy` puts the old one back: its image and its number. Everything else in the Deployment comes from the farcast that runs the command. A later farcast that changes the template, a new flag for example, would give the old image a flag that it does not know.
+- **Why it waits.** There is one template today, so nothing differs. Kubernetes finds the old copies again only when the template is the same letter for letter.
+- **Fix.** Before the template changes for the first time: read the whole Deployment before the write, and put back that. Then the put-back needs no template.
+
+### B314. A second try on the same day has only what is left of the ten minutes
+- **What.** TechnoCore closes the site when a copy of the entrance has not answered for ten minutes in one day. A new entrance that does not start uses up to eight of them. The next try on the same day may close the site after two. `redeploy` says how many were counted when it puts the old one back, and not before its next question.
+- **Fix.** The question names the minutes that are left, when they are fewer than the command waits.
+
+### B315. A new entrance that fails where nobody could come in before stays
+- **What.** When visitors could not come in before the command either, or TechnoCore lets the old entrance serve no more, there is no old entrance worth going back to. So a new one that does not start stays, does not answer, and TechnoCore closes the site after ten minutes.
+- **Why it waits.** Nobody loses anything that worked, and the message says that visitors cannot come in and to run the same command again.
+- **Fix.** Give it no copy until the next run, once a walk has shown how it looks.

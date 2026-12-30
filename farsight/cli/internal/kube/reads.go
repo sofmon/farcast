@@ -160,7 +160,8 @@ type PodSpec struct {
 
 // PodContainer is a pod's container, by name.
 type PodContainer struct {
-	Name string `json:"name"`
+	Name  string `json:"name"`
+	Image string `json:"image,omitempty"`
 }
 
 // InitContainer is a pod's init container. A restartPolicy of Always makes it

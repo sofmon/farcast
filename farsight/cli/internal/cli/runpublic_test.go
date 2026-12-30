@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1512,12 +1513,18 @@ func TestThePlanBindsWhatIsPublic(t *testing.T) {
 	}
 }
 
-// Nothing but `farcast publish` writes the route record (ADR 0026 decision 2).
+// Nothing but `farcast publish` writes the route record (ADR 0026 decision 2),
+// except that 'farcast redeploy' puts the door's new image and its own number
+// there. It has no way to open or close a hostname, or to change the budget: the
+// one change it makes is routes.Replace.
 func TestNothingButPublishWritesTheRouteRecord(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatal(err)
 	}
+	changes, rendered := 0, 0
+	// The whole call, with this one change in it and no other.
+	replaces := regexp.MustCompile(`ecord\.Next\(routes\.Replace\([\w.]+(\(\))?\)\)`)
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "publish") {
 			continue
@@ -1526,9 +1533,21 @@ func TestNothingButPublishWritesTheRouteRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(name, "redeploy") {
+			all, replace := bytes.Count(b, []byte(".Next(")), len(replaces.FindAll(b, -1))
+			if all != replace {
+				t.Errorf("%s changes the route record %d times, and %d of them with routes.Replace", name, all, replace)
+			}
+			changes += replace
+			rendered += bytes.Count(b, []byte("routes.RenderConfigMap"))
+			continue
+		}
 		if bytes.Contains(b, []byte("routes.RenderConfigMap")) {
 			t.Errorf("%s renders the route record", name)
 		}
+	}
+	if changes != 2 || rendered != 1 { // the plan's and the command's, and the plan renders it itself
+		t.Errorf("redeploy changes the route record in %d places, and renders it in %d", changes, rendered)
 	}
 }
 

@@ -349,18 +349,34 @@ type NotReady struct {
 	AppLast string
 }
 
-// WhyNotReady reads the Pods of an application that has the app's door, and says
-// what keeps the newest one from getting ready. found is false when there is no
-// such Pod.
+// WhyNotReady reads the Pods of an application that has the app's door, or of one
+// of the public parts, and says what keeps the newest one from getting ready.
+// found is false when there is no such Pod.
 func (c *Client) WhyNotReady(ctx context.Context, namespace, application string) (why NotReady, found bool, err error) {
 	return c.whyNotReadyInProcess(ctx, namespace, application)
+}
+
+// PodVersion is which Pod it is, and what it was made from.
+type PodVersion struct {
+	UID string
+	// Images is each container's image, by container name.
+	Images map[string]string
+	// Replaced is [DeploymentState.Replaced] of the Pod's own template.
+	Replaced string
+}
+
+// ReadyPod reads what the newest Pod of a Deployment that is ready was made from.
+// After a rollout that did not end, that is not what the Deployment says. found
+// is false when no Pod is ready.
+func (c *Client) ReadyPod(ctx context.Context, namespace, deployment string) (v PodVersion, found bool, err error) {
+	return c.readyPodInProcess(ctx, namespace, deployment)
 }
 
 // NewestPod reads when the newest Pod of a Deployment was made. A container that
 // starts again and again stays in its Pod and does not change that. found is
 // false when there is no Pod.
 func (c *Client) NewestPod(ctx context.Context, namespace, deployment string) (made time.Time, found bool, err error) {
-	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": deployment})
+	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": deployment}, nil)
 	return p.Metadata.CreationTimestamp, found, err
 }
 
