@@ -28,7 +28,7 @@
 <li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
 <div class="family" id="menu-privacy" popover>
 <a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
-<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud provider still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud provider still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my device, or something breaks or is stolen?</small></a></li></ul></div>
 <div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/" aria-current="page"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
 </div></li>
 <li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
@@ -65,7 +65,7 @@
 <hgroup><p class="label"><a href="/how-it-works/">How it works</a></p>
 <h1>How your files are locked</h1></hgroup>
 <div>
-<p>A part called DataSphere scrambles each file and its name before the cloud stores it. The main keys stay on your Mac. The keys your apps work with are sent to your FarCast, which keeps them only in memory.</p>
+<p>A part called DataSphere scrambles each file and its name before the cloud stores it. The main keys stay on your device, the one you installed from. For now that is a Mac. The keys your apps work with are sent to your FarCast, which keeps them only in memory.</p>
 </div>
 </div>
 <nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#where">Where each key is</a></li><li><a href="#locking">What happens to a file</a></li><li><a href="#passwords">Your apps’ passwords</a></li><li><a href="#sealed">Why storage locks itself</a></li><li><a href="#new-keys">What changing keys repairs</a></li></ul></nav>
@@ -83,15 +83,15 @@
 <div class="pane"><div class="scroll" tabindex="0" role="region" aria-label="Where each key is"><table>
 <thead><tr><th scope="col">Key</th><th scope="col">Where it is</th><th scope="col">What it opens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Your main file keys</th><td>On your Mac only</td><td>Everything you ever stored</td></tr>
-<tr><th scope="row">The key that issues certificates</th><td>On your Mac only</td><td>The way in, for new devices and apps</td></tr>
-<tr><th scope="row">The keys for the cloud account</th><td>On your Mac only</td><td>Looking, and with a second key, changing things</td></tr>
-<tr><th scope="row">Your apps’ file keys</th><td>On your Mac, on each keeper, and in your FarCast’s memory, never written down in the cloud</td><td>One app’s own files each</td></tr>
+<tr><th scope="row">Your main file keys</th><td>On your device only</td><td>Everything you ever stored</td></tr>
+<tr><th scope="row">The key that issues certificates</th><td>On your device only</td><td>The way in, for new devices and apps</td></tr>
+<tr><th scope="row">The keys for the cloud account</th><td>On your device only</td><td>Looking, and with a second key, changing things</td></tr>
+<tr><th scope="row">Your apps’ file keys</th><td>On your device, on each keeper, and in your FarCast’s memory, never written down in the cloud</td><td>One app’s own files each</td></tr>
 <tr><th scope="row">Each app’s certificate</th><td>In your FarCast, where the cloud provider could read it</td><td>That app’s way to its own files, while storage is unlocked, and for 90 days after you last ran the app</td></tr>
 <tr><th scope="row">The key of a public website</th><td>In your FarCast, where the cloud provider could read it</td><td>That site’s certificate, no files</td></tr>
-<tr><th scope="row">The key that asks for website certificates</th><td>On your Mac, and in your FarCast, where the cloud provider could read it</td><td>New certificates for your public websites, no files</td></tr>
+<tr><th scope="row">The key that asks for website certificates</th><td>On your device, and in your FarCast, where the cloud provider could read it</td><td>New certificates for your public websites, no files</td></tr>
 </tbody></table></div></div>
-<div class="pane halves"><div class="flow"><h3>On your Mac they are files</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>They lie in one folder that only your user account may open. They are not in the Mac’s security chip yet. Anyone who can use your account, and any backup that copies the folder, has them.</p></div></div>
+<div class="pane halves"><div class="flow"><h3>On your device they are files</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>They lie in one folder that only your user account may open. They are not in the device’s security chip yet. Anyone who can use your account, and any backup that copies the folder, has them.</p></div></div>
 </section>
 
 <section class="section" id="locking">
@@ -99,7 +99,7 @@
 <hgroup><p class="label">Locking</p>
 <h2>What happens to a file</h2></hgroup>
 <div>
-<p>What you copy up from your Mac is locked before it leaves it. What an app saves is locked inside your FarCast.</p>
+<p>What you copy up is locked before it leaves your device. What an app saves is locked inside your FarCast.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
@@ -110,7 +110,7 @@
 <div class="pane halves"><h3>Questions about locking</h3><div>
 <details class="more"><summary>Which method is used?</summary><div class="flow"><p>AES-256-GCM, with a new 256-bit key for every version. It is a well-known standard. How FarCast applies it to files and names is its own design, which no outside expert has checked yet.</p></div></details>
 <details class="more"><summary>Can the size of a file give something away?</summary><div class="flow"><p>Yes. The locked file is almost exactly as long as the original. We looked at hiding that and found no way that really helps, so we say it instead.</p></div></details>
-<details class="more"><summary>How large can a file be?</summary><div class="flow"><p>From your Mac, any size. An app can write up to 64 megabytes at once, and keep 1 gigabyte in all unless you allow it more.</p></div></details>
+<details class="more"><summary>How large can a file be?</summary><div class="flow"><p>From your device, any size. An app can write up to 64 megabytes at once, and keep 1 gigabyte in all unless you allow it more.</p></div></details>
 </div></div>
 </section>
 
@@ -138,8 +138,8 @@
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3>Twice in memory</h3><p>Two copies run at the same time. After one restart your apps go on, but that copy stays locked until it gets the keys back.</p></div>
-<div class="pane"><h3>You give them back</h3><p>With one command from your Mac. Until then your apps cannot use their files, and nothing is lost.</p></div>
-<div class="pane"><h3>Or a second device does</h3><p>A keeper, a small device of yours that stays on, looks every 15 minutes and gives the keys back.</p></div>
+<div class="pane"><h3>You give them back</h3><p>With one command from your device. Until then your apps cannot use their files, and nothing is lost.</p></div>
+<div class="pane"><h3>Or a second device does</h3><p>A keeper, a small computer of yours that stays on, looks every 15 minutes and gives the keys back.</p></div>
 </div>
 <div class="pane closing"><p>If you lock your storage on purpose, a keeper leaves it locked.</p><a class="button" data-kind="quiet" href="/trouble/#locked">When storage has locked itself</a></div>
 </section>

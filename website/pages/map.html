@@ -3,7 +3,7 @@ rests: farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md,
 ---
 <section>
 <open label="Apps and AI" title="Everything on one map">
-<p>On your Mac, the FarCast app shows everything you run as places on one large map. Lines show which services each app contacts. So far the map is for looking: opening an app in its place, and using it there, comes later.</p>
+<p>The FarCast app, for now only on a Mac, shows everything you run as places on one large map. Lines show which services each app contacts. So far the map is for looking: opening an app in its place, and using it there, comes later.</p>
 </open>
 <contents/>
 </section>
@@ -61,12 +61,12 @@ rests: farsight/client/apple/README.md, docs/adr/0021-farsight-native-client.md,
 
 <section id="devices">
 <open label="Your devices" title="On the Mac first">
-<p>The app is made with Apple’s own tools, so that it can look at home on iPad and iPhone too. Those versions come later, and what the app may do there will differ, on purpose.</p>
+<p>One app, made with Apple’s own tools, can cover the Mac, iPad and iPhone, so we begin there. FarCast itself is not tied to Apple. One day you should be able to install it from the device you have, even if that is only a tablet or a phone.</p>
 </open>
 <cards n="3" parts="2">
 <card state="works" t="Mac"><p>Installs FarCast, holds your keys and shows the map. The map is for looking. Most changes after the installation, such as starting a new app or opening one to the internet, are still typed in the Mac’s Terminal.</p></card>
-<card state="planned" t="iPad and iPhone"><p>Will show the map and open your apps. They will never hold the keys to your cloud account, so a lost phone cannot change or delete the installation. But whoever can unlock it will be able to open your apps. On a phone you will see one app at a time.</p></card>
+<card state="planned" t="iPad and iPhone"><p>At first they will show the map and open your apps, and hold no key to your cloud account. So nobody will be able to change or delete your FarCast with a lost phone, but whoever can unlock the phone will be able to open your apps. On a phone you will see one app at a time. Installing FarCast from an iPad or iPhone is to come later. First we have to find out how to keep the main keys safe there.</p></card>
 <card state="planned" t="Android, Windows and Linux"><p>Come after the Apple apps. There is no date yet.</p></card>
 </cards>
-<close to="/open-source/" say="How to get the app">It is open source, and anyone can build it from the code for nothing. You need macOS 26.</close>
+<close to="/open-source/" say="How to get the app">It is open source, and anyone with a Mac can build it from the code for nothing. It takes macOS 26 or later.</close>
 </section>

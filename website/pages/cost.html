@@ -30,7 +30,7 @@ rests: technocore/pricing/pricing.go, farsight/cli/internal/cli/floor.go, techno
 <ask q="I already have a cluster in my cloud account. Does that change it?"><p>Yes. Google Cloud gives each billing account one free cluster, a group of machines run as one. If yours is taken, your FarCast costs about $73 a month more, and the limit does not count that.</p></ask>
 <ask q="What does it cost in Europe, or in Asia?"><p>Usually more than in the US region we calculate with. In Google Cloud’s own example Singapore is about a quarter dearer. FarCast has no price list for other regions yet, so there its estimate is too low.</p></ask>
 <ask q="And on another cloud?"><p>We have no figures yet. They will come with each cloud.</p></ask>
-<ask q="Can I change the limit later?"><p>Yes, with a command in the Mac’s Terminal: <code>farcast kernel deploy my-farcast --cost-limit 200</code>. A lower limit can stop your apps at once. A higher one starts nothing again: apps that were switched off, and websites that were closed, stay so until you start or open them.</p></ask>
+<ask q="Can I change the limit later?"><p>Yes, with a typed command: <code>farcast kernel deploy my-farcast --cost-limit 200</code>. A lower limit can stop your apps at once. A higher one starts nothing again: apps that were switched off, and websites that were closed, stay so until you start or open them.</p></ask>
 </div></div>
 </section>
 
@@ -40,7 +40,7 @@ rests: technocore/pricing/pricing.go, farsight/cli/internal/cli/floor.go, techno
 </open>
 <cards n="3">
 <card amount="From the code" t="€0"><p>Build it yourself and use it for as long as you like.</p></card>
-<card amount="From the App Store" t="€2.50 a month"><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. It is in no store yet. Your subscription will support the work.</p><p class="mark" data-state="planned">Planned</p></card>
+<card amount="From the App Store" t="€2.50 a month"><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. At first you will still need a Mac to install your FarCast. The app is in no store yet. Your subscription will support the work.</p><p class="mark" data-state="planned">Planned</p></card>
 <card amount="For companies" t="By contract"><p>With support and warranties. In the making. <a href="/about/#contact">Contact us</a></p></card>
 </cards>
 <close to="/open-source/" say="Why it is open, and what you pay for">The cloud provider’s bill is separate, and comes on top either way.</close>

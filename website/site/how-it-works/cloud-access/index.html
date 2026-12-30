@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The access you give it · FarCast</title>
-<meta name="description" content="You paste one text into the cloud provider’s own site, and it makes three limited accounts that trust your Mac’s certificate. What the text allows, what it cannot do, and how you take it back.">
+<meta name="description" content="You paste one text into the cloud provider’s own site, and it makes three limited accounts that trust your device’s certificate. What the text allows, what it cannot do, and how you take it back.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1519">
 <link rel="canonical" href="https://farcast.one/how-it-works/cloud-access/">
@@ -28,7 +28,7 @@
 <li><button type="button" popovertarget="menu-privacy" tabindex="0">Privacy</button>
 <div class="family" id="menu-privacy" popover>
 <a class="head" href="/privacy/"><b>What stays private</b> <small>Who can see my files, and what I do?</small></a>
-<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud provider still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my Mac, or something breaks or is stolen?</small></a></li></ul></div>
+<div class="pages"><p class="label" id="menu-privacy-pages">In this part</p><ul aria-labelledby="menu-privacy-pages"><li><a href="/privacy/what-the-cloud-sees/"><span><b>What the cloud provider still sees</b></span> <small>What exactly is not hidden?</small></a></li><li><a href="/trouble/"><span><b>When something goes wrong</b></span> <small>What if I lose my device, or something breaks or is stolen?</small></a></li></ul></div>
 <div class="also"><p class="label" id="menu-privacy-also">See also</p><ul aria-labelledby="menu-privacy-also"><li><a href="/how-it-works/files-and-keys/"><span><b>How your files are locked</b></span> <small>How are my files locked, and where are the keys?</small></a></li><li><a href="/how-it-works/in-and-out/"><span><b>What gets in and out</b></span> <small>How are my apps kept to what I agreed, and how do I get in?</small></a></li></ul></div>
 </div></li>
 <li><button type="button" popovertarget="menu-cost" tabindex="0">Cost</button>
@@ -65,7 +65,7 @@
 <hgroup><p class="label"><a href="/how-it-works/">How it works</a></p>
 <h1>The access you give it</h1></hgroup>
 <div>
-<p>FarCast has to work in your cloud account, but it never asks for your password there. Your Mac makes its own keys and shows you a text without any secret in it. You paste that into the cloud provider’s site, and from then on the provider trusts this one Mac, for a few things only.</p>
+<p>FarCast has to work in your cloud account, but it never asks for your password there. The device you install from, for now a Mac, makes its own keys and shows you a text without any secret in it. You paste that into the cloud provider’s site, and from then on the provider trusts this one device, for a few things only.</p>
 </div>
 </div>
 <nav class="way" aria-labelledby="here"><h2 class="label" id="here">On this page</h2><ul><li><a href="#how">How it is done</a></li><li><a href="#allows">Three accounts, each with one job</a></li><li><a href="#ends">Access that ends by itself</a></li><li><a href="#provider">What the provider learns</a></li></ul></nav>
@@ -81,7 +81,7 @@
 </div>
 </div>
 <ol class="cards counted" data-across="4" role="list" aria-label="How the access is given">
-<li class="pane"><h3>Your Mac makes keys</h3><p>Two pairs of them. The secret halves stay on the Mac.</p></li>
+<li class="pane"><h3>Your device makes keys</h3><p>Two pairs of them. The secret halves stay on the device.</p></li>
 <li class="pane"><h3>It shows you a text</h3><p>With the public halves in it, called certificates. You can read all of it first, and nothing in it is secret.</p></li>
 <li class="pane"><h3>You paste it</h3><p>Into a window for commands on the provider’s own site. On Google Cloud it is called Cloud Shell. It asks whether you agree, and runs.</p></li>
 <li class="pane"><h3>You bring back one line</h3><p>FarCast checks it by signing in. In our test this took seven seconds.</p></li>
@@ -99,7 +99,7 @@
 </div>
 <div class="cards" data-across="3" data-parts="2">
 <div class="pane"><h3>One that looks</h3><p>It reads what is running and what it costs. If it fetches your files, it gets them locked.</p></div>
-<div class="pane"><h3>One that changes</h3><p>It starts and stops things, and stores files. Your Mac signs in with this key once to check your line, and changes nothing. After that it uses it only when you said yes to something.</p></div>
+<div class="pane"><h3>One that changes</h3><p>It starts and stops things, and stores files. Your device signs in with this key once to check your line, and changes nothing. After that it uses it only when you said yes to something.</p></div>
 <div class="pane"><h3>One for the machines</h3><p>The machines themselves use it, to fetch the programs they should run.</p></div>
 </div>
 <div class="pane halves"><div class="flow"><h3>How far they reach</h3><p class="mark" data-state="limit">The limit</p></div><div class="flow"><p>The account that changes things may do so in the whole project, not only in your FarCast. So each FarCast should have a project of its own, a kind of separate drawer in your cloud account. The app’s text makes a new one and links it to your billing account there. If you have several billing accounts, you choose one by its number.</p></div></div>
@@ -110,15 +110,15 @@
 <hgroup><p class="label">It runs out</p>
 <h2>Access that ends by itself</h2></hgroup>
 <div>
-<p>After about 13 months the provider stops trusting this Mac. That is on purpose: a device you forgot in a drawer should not keep its rights forever.</p>
+<p>After about 13 months the provider stops trusting your device. That is on purpose: a device you forgot in a drawer should not keep its rights forever.</p>
 </div>
 </div>
 <div class="cards" data-across="3">
 <div class="pane"><h3>You renew it by a paste</h3><p>FarCast warns you from 45 days before, whenever you use it. We are still building the renewal, and nobody needs it in the first year.</p></div>
-<div class="pane"><h3>If you miss it</h3><p>This Mac is locked out, while your FarCast runs on and costs money. A late paste will repair that.</p></div>
-<div class="pane"><h3>You can end it at any time</h3><p>Delete this Mac’s two entries on the provider’s site, from any browser. In our test, new sign-ins stopped within two seconds.</p></div>
+<div class="pane"><h3>If you miss it</h3><p>Your device is locked out, while your FarCast runs on and costs money. A late paste will repair that.</p></div>
+<div class="pane"><h3>You can end it at any time</h3><p>Delete your device’s two entries on the provider’s site, from any browser. In our test, new sign-ins stopped within two seconds.</p></div>
 </div>
-<div class="pane closing"><p>A pass that was already given out can go on working for up to about two hours.</p><a class="button" data-kind="quiet" href="/trouble/#lost">If your Mac is lost</a></div>
+<div class="pane closing"><p>A pass that was already given out can go on working for up to about two hours.</p><a class="button" data-kind="quiet" href="/trouble/#lost">If your device is lost</a></div>
 </section>
 
 <section class="section" id="provider">
@@ -132,10 +132,10 @@
 <div class="pane halves"><h3>Questions about access</h3><div>
 <details class="more"><summary>What does the provider see each time?</summary><div class="flow"><p>The certificate, the internet address you come from, and the time. It can tell one of your devices from another by a number, not by a name.</p></div></details>
 <details class="more"><summary>Can someone else still get in through my cloud account?</summary><div class="flow"><p>Yes. Whoever can sign in to it can change or delete everything there, your FarCast included. Protect that account well, with a second factor.</p></div></details>
-<details class="more"><summary>Are the keys on my Mac safe?</summary><div class="flow"><p>They are files that only your user account may open. Someone who administers your Mac could open them too, and a backup may copy them. They do not sit in the Mac’s security chip yet.</p></div></details>
+<details class="more"><summary>Are the keys on my device safe?</summary><div class="flow"><p>They are files that only your user account may open. Someone who administers your device could open them too, and a backup may copy them. They do not sit in the device’s security chip yet.</p></div></details>
 <details class="more"><summary>What do the two pastes for websites do?</summary><div class="flow"><p>The first reserves an internet address, and lets FarCast sign up with the provider’s certificate authority. For that the provider makes a secret that works once, and FarCast does not keep it. The second gives the address back.</p></div></details>
-<details class="more"><summary>What if my company forbids this?</summary><div class="flow"><p>Some organisations allow no such certificates. Then a key made by the provider can be used instead, but only from the Terminal and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></div></details>
-<details class="more"><summary>Will it be the same on other clouds?</summary><div class="flow"><p>That is the plan: you paste something public, and nothing secret leaves your Mac. With some accounts on other clouds, a secret made by the provider may be needed.</p></div></details>
+<details class="more"><summary>What if my company forbids this?</summary><div class="flow"><p>Some organisations allow no such certificates. Then a key made by the provider can be used instead, but only with a typed command and only after you agreed to it. It does not run out by itself, which is why we do not like it.</p></div></details>
+<details class="more"><summary>Will it be the same on other clouds?</summary><div class="flow"><p>That is the plan: you paste something public, and nothing secret leaves your device. With some accounts on other clouds, a secret made by the provider may be needed.</p></div></details>
 </div></div>
 <div class="pane closing"><p>When you close your FarCast down, one last paste removes the accounts.</p><a class="button" data-kind="quiet" href="/leaving/">How it is taken away again</a></div>
 </section>

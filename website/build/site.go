@@ -34,7 +34,7 @@ var pages = []page{
 
 	{"/privacy/", "What stays private", "Who can see my files, and what I do?"},
 	{"/privacy/what-the-cloud-sees/", "What the cloud provider still sees", "What exactly is not hidden?"},
-	{"/trouble/", "When something goes wrong", "What if I lose my Mac, or something breaks or is stolen?"},
+	{"/trouble/", "When something goes wrong", "What if I lose my device, or something breaks or is stolen?"},
 
 	{"/cost/", "What it costs", "What will I pay, and can the bill run away?"},
 	{"/leaving/", "Closing it down", "How do I leave, and what stays behind?"},

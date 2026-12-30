@@ -5,7 +5,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <div class="pane flow">
 <h1>Turn a public cloud into <span class="keep">your own</span> <span class="keep">private space</span></h1>
 <p class="lead">FarCast is an operating system for a cloud. It turns the part you rent from a cloud provider into a sovereign private space for your apps and your files, under your keys and your rules.</p>
-<p>It is open source, free for everyone. Google Cloud is the first cloud it runs on, and others will follow.</p>
+<p>It is open source, free for everyone. For now it takes a Mac and an account at Google Cloud. Other devices and other clouds will follow.</p>
 <p class="row"><a class="button" href="/what-it-is/">What is FarCast?</a><a class="button" data-kind="quiet" href="/your-own/">Get your own</a></p>
 </div>
 </section>
@@ -17,7 +17,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <figure class="open">
 <svg class="drawing" data-lying viewBox="0 0 1160 316" role="img" aria-labelledby="picw-t picw-d">
 <title id="picw-t">FarCast in one picture</title>
-<desc id="picw-d">Your Mac holds the main keys and connects to your FarCast, which stands on the cloud provider’s machines. Inside it are your apps and your locked files. One app reaches a service you approved. Another tries to reach somewhere else and is refused at the wall.</desc>
+<desc id="picw-d">Your device holds the main keys and connects to your FarCast, which stands on the cloud provider’s machines. Inside it are your apps and your locked files. One app reaches a service you approved. Another tries to reach somewhere else and is refused at the wall.</desc>
 <g transform="translate(12)">
 <rect class="company" x="256" y="2" width="624" height="312" rx="20"/>
 <text class="quiet" x="568" y="296" text-anchor="middle">The cloud provider’s machines</text>
@@ -33,13 +33,13 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <rect class="inside" x="620" y="172" width="152" height="68" rx="12"/><text x="696" y="212" text-anchor="middle">An app</text>
 <circle class="gate" cx="300" cy="160" r="7"/><circle class="gate" cx="836" cy="114" r="7"/>
 </g>
-<rect class="place" x="2" y="122" width="238" height="76" rx="14"/><text x="121" y="156" text-anchor="middle">Your Mac</text><text class="quiet" x="121" y="179" text-anchor="middle">holds the main keys</text>
+<rect class="place" x="2" y="122" width="238" height="76" rx="14"/><text x="121" y="156" text-anchor="middle">Your device</text><text class="quiet" x="121" y="179" text-anchor="middle">holds the main keys</text>
 <rect class="place" x="920" y="80" width="238" height="68" rx="14"/><text x="1039" y="110" text-anchor="middle">A service</text><text x="1039" y="133" text-anchor="middle">you approved</text>
 <rect class="inside" x="920" y="172" width="238" height="68" rx="14"/><text class="quiet" x="1039" y="202" text-anchor="middle">Anywhere else</text><text class="refused" x="1039" y="225" text-anchor="middle">Refused</text>
 </svg>
 <svg class="drawing" viewBox="1 0 288 342" role="img" aria-labelledby="pic-t pic-d">
 <title id="pic-t">FarCast in one picture</title>
-<desc id="pic-d">Your Mac holds the main keys and connects to your FarCast, which stands on the cloud provider’s machines. Inside it are your apps and your locked files. One app reaches a service you approved. Another tries to reach somewhere else and is refused at the wall.</desc>
+<desc id="pic-d">Your device holds the main keys and connects to your FarCast, which stands on the cloud provider’s machines. Inside it are your apps and your locked files. One app reaches a service you approved. Another tries to reach somewhere else and is refused at the wall.</desc>
 <rect class="company" x="2" y="74" width="286" height="196" rx="18"/>
 <text class="quiet" x="167" y="257" text-anchor="middle" font-size="13">The cloud provider’s machines</text>
 <rect class="place" x="12" y="96" width="266" height="136" rx="14"/>
@@ -49,7 +49,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <path class="line" data-kind="storage" d="M84 165H97M193 165H206"/>
 <path class="line" data-kind="refused" d="M236 186V222"/>
 <path class="line" data-kind="refused" data-solid d="m229 225 14 14m0-14-14 14"/>
-<rect class="place" x="55" y="2" width="180" height="48" rx="12"/><text x="145" y="23" text-anchor="middle">Your Mac</text><text class="quiet" x="145" y="41" text-anchor="middle">holds the main keys</text>
+<rect class="place" x="55" y="2" width="180" height="48" rx="12"/><text x="145" y="23" text-anchor="middle">Your device</text><text class="quiet" x="145" y="41" text-anchor="middle">holds the main keys</text>
 <rect class="inside" x="24" y="144" width="60" height="42" rx="10"/><text x="54" y="170" text-anchor="middle">An app</text>
 <rect class="inside" x="97" y="144" width="96" height="42" rx="10"/><text x="145" y="170" text-anchor="middle">Files, locked</text>
 <rect class="inside" x="206" y="144" width="60" height="42" rx="10"/><text x="236" y="170" text-anchor="middle">An app</text>
@@ -90,7 +90,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 
 <section>
 <open label="The app" title="Everything on one map">
-<p>The FarCast app on your Mac shows everything you run as places on one map, with a line to each outside service an app may contact. So far the map is for looking. Opening an app in its place comes later.</p>
+<p>The FarCast app shows everything you run as places on one map, with a line to each outside service an app may contact. So far the map is for looking. Opening an app in its place comes later.</p>
 </open>
 <div class="open">
 <figure class="map" role="img" aria-label="The FarCast map, drawn with example data. One FarCast named home, with two groups of apps. Photos holds two apps and desk holds one. Lines show the outside services two of them may contact, each crossing the wall at a gate.">
@@ -108,7 +108,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 <div class="pane service">mail.example</div>
 </figure>
 </div>
-<close to="/map/" say="See what the map shows">The same app on the Mac guides you through the installation, from choosing a cloud to the finished map.</close>
+<close to="/map/" say="See what the map shows">The same app guides you through the installation, from choosing a cloud to the finished map. For now the app needs a Mac. Tablets, phones and other computers are to follow.</close>
 </section>
 
 <section>
@@ -117,7 +117,7 @@ rests: README.md, AGENTS.md, docs/adr/0026-publishing-an-application.md, allthin
 </open>
 <cards n="3">
 <card amount="From the code" t="€0"><p>Build it yourself. It is complete, with nothing held back, and nobody can take it away from you.</p></card>
-<card amount="From the App Store" t="€2.50 a month"><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. Your subscription will support the work. Android, Windows and Linux come after that.</p><p class="mark" data-state="planned">Planned</p></card>
+<card amount="From the App Store" t="€2.50 a month"><p>The app ready to use, on iPad and iPhone, and perhaps on the Mac as well. At first you will still need a Mac to install your FarCast. Your subscription will support the work. Android, Windows and Linux come after that.</p><p class="mark" data-state="planned">Planned</p></card>
 <card amount="For companies" t="By contract"><p>Extensive support and warranties are in the making. <a href="/about/#contact">Contact us</a></p></card>
 </cards>
 <close to="/open-source/" say="See how that works">Whichever you choose, it is the same FarCast.</close>
