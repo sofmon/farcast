@@ -397,7 +397,8 @@ func TestDigestIsTheFullSHA256(t *testing.T) {
 
 // The product text names the terminal as /dev/tty, and only in
 // TerminalOut and TerminalIn: each question printed on one and its answer
-// read on the other, on the next line. So a harness can replace the two in a
+// read on the other, on the next line, and what was typed during the wait
+// dropped from the other (dropTyped). So a harness can replace the two in a
 // copy, and the product keeps /dev/tty. No other device but /dev/null is
 // named.
 func TestProductTextNamesTheTerminal(t *testing.T) {
@@ -409,8 +410,8 @@ func TestProductTextNamesTheTerminal(t *testing.T) {
 	for _, name := range shellBlockNames {
 		text := tb.blocks[name].Text
 		outs, ins := strings.Count(text, TerminalOut), strings.Count(text, TerminalIn)
-		if outs == 0 || outs != ins || strings.Count(text, "/dev/tty") != outs+ins {
-			t.Errorf("%s names /dev/tty %d times, in %d prompts and %d reads", name, strings.Count(text, "/dev/tty"), outs, ins)
+		if outs == 0 || outs != ins-1 || strings.Count(text, "      python3 -I -c '"+dropTyped+"' "+TerminalIn+" >/dev/null 2>&1 || :\n") != 1 || strings.Count(text, "/dev/tty") != outs+ins {
+			t.Errorf("%s names /dev/tty %d times, in %d prompts and %d reads, one of them the wait's", name, strings.Count(text, "/dev/tty"), outs, ins)
 		}
 		for _, d := range dev.FindAllString(text, -1) {
 			if d != "/dev/tty" && d != "/dev/null" {
@@ -489,9 +490,14 @@ func TestSetupFollowsTheNineSteps(t *testing.T) {
 		`if [ "$INCOMPLETE" = yes ]; then`,
 		"printf '%s %s %s %s %s %s %s %s %s\\n' ",
 	}
-	prev := -1
+	// The head's wait for the account reads the project too (authorizedFunc).
+	head := index(p.lines, 0, "if ! authorized; then")
+	if head < 0 {
+		t.Fatal("setup does not wait for the account")
+	}
+	prev := head
 	for _, s := range steps {
-		i := index(p.lines, 0, s)
+		i := index(p.lines, head, s)
 		if i < 0 || i <= prev {
 			t.Errorf("setup: the step %q is at line %d, after line %d", s, i, prev)
 		}
@@ -573,7 +579,7 @@ func TestCountsReadWhatD4Counts(t *testing.T) {
 func TestAbandonDeletesThePoolOnlyWhenEmpty(t *testing.T) {
 	tb := newTestBlocks(t)
 	p := parse(t, "abandon", tb.blocks["abandon"].Text)
-	if index(p.lines, 0, "gcloud projects describe ") < 0 {
+	if index(p.lines, 0, `NUMBER="$(gcloud projects describe `) < 0 {
 		t.Error("abandon does not read the number")
 	}
 	del := index(p.lines, 0, "gcloud iam workload-identity-pools delete ")
@@ -583,7 +589,7 @@ func TestAbandonDeletesThePoolOnlyWhenEmpty(t *testing.T) {
 	if encl := enclosing(p.lines, del); len(encl) < 2 || encl[len(encl)-1] != `if [ "$LISTED" = yes ] && [ ! -s "$LIST" ]; then` {
 		t.Errorf("abandon deletes the pool other than when its listing is empty: %v", encl)
 	}
-	if !strings.Contains(tb.blocks["abandon"].Text, `awk -F '\t' '$1 != "" && $2 != "DELETED" { print $1 }'`) {
+	if !strings.Contains(tb.blocks["abandon"].Text, `awk -F '\t' '$1 != "" && $2 != "DELETED" && index(" " ENVIRON["GONE"] " ", " " $1 " ") == 0 { print $1 }'`) {
 		t.Error("abandon counts a DELETED provider as one the pool holds")
 	}
 	for _, a := range tb.dev.Roles {

@@ -210,6 +210,7 @@ struct InstallTroubles: View {
         case .end(let trouble):
             Text(verbatim: GoogleWords.advice(trouble, setup.origin))
             switch trouble {
+            case .notAuthorized: LandmarkAuthorize()
             case .noPolicy: LandmarkToolbar(marking: .accountPicture)
             case .numberNotRead: LandmarkToolbar(marking: setup.origin == .setup ? .accountPicture : .projectPicker)
             default: EmptyView()

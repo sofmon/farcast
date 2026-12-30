@@ -116,9 +116,9 @@ extension LandmarkTerminal {
         spoken: "it says Setup complete, asks for the next line to be pasted back, and prints that line, which begins with s1"
     )
 
-    /// How a teardown ends, the line that decides marked.
+    /// How a teardown ends, the two lines that decide marked.
     static let teardownEnd = LandmarkTerminal(
-        lines: [Line(says: "pool: deleted", isMarked: true), Line(says: "Teardown complete.")],
+        lines: [Line(says: "pool: deleted", isMarked: true), Line(says: "Teardown complete.", isMarked: true)],
         spoken: "it says pool: deleted, and at the end Teardown complete"
     )
 

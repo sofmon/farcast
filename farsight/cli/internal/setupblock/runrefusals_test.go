@@ -252,7 +252,7 @@ func TestTeardownsUnderRefusals(t *testing.T) {
 						t.Fatalf("exit %d, want the number's stop line last:\n%s", res.Code, res.Stdout)
 					}
 					for _, call := range after.Log {
-						if call.Verb != "projects describe" {
+						if call.Verb != "projects describe" && call.Verb != "projects list" {
 							t.Errorf("after the number's refusal, the block called %s", call.Verb)
 						}
 					}

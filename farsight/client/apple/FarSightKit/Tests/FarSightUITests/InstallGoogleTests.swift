@@ -66,6 +66,9 @@ import AppKit
             // The rare one is answered with a no.
             #expect(LandmarkTerminal.secondQuestion(setup).lines.map(\.types) == ["n"])
         }
+        // CLIInstallDocumentsTests holds farcast's own blocks to these words;
+        // the setups here are practice ones.
+        #expect(GoogleWords.seen(.notAuthorized) == ("does not let Cloud Shell act for this account", true))
         #expect(LandmarkTerminal.lineBack.lines.filter(\.isMarked).map(\.says) == [SetupLineKind.setup.tag], "another line is marked than the one to copy")
     }
 
@@ -122,15 +125,18 @@ import AppKit
         model.edit { $0.pasted = "" }
 
         // Copied first: opening the page after it takes nobody back.
-        journey.copy(try bench.setup.block, at: 3)
+        journey.copy(try bench.setup.block, at: 2)
         journey.openCloudShell()
-        #expect(journey.at == 3 && journey.isCopied)
+        #expect(journey.at == 2 && journey.isCopied)
         #expect(bench.log.opened == [.cloudShell])
-        // On to the question and back to the paste: the copy is asked for
-        // again, since the clipboard may hold something else by then.
+        // Nor does it from the question on; and from there back to the paste
+        // the copy is asked for again, since the clipboard may hold something
+        // else by then.
         journey.at = 4
-        journey.look(at: 3, copiesAt: 3, opens: false)
-        #expect(journey.at == 3 && !journey.isCopied)
+        journey.openCloudShell()
+        #expect(journey.at == 4)
+        journey.look(at: 2, copiesAt: 2, opens: false)
+        #expect(journey.at == 2 && !journey.isCopied)
         // Each of the five has words of its own.
         let titles = (1...5).map { number in
             journey.at = number
@@ -143,14 +149,14 @@ import AppKit
     @Test("in a narrow window a press on a step opens what it is about, a second closes it, and another step's takes its place")
     func helpOfAStep() async throws {
         let journey = try await Bench.atGoogle().journey
-        journey.look(at: 2, copiesAt: 3, opens: true)
+        journey.look(at: 2, copiesAt: 2, opens: true)
         #expect(journey.isHelpOpen && journey.at == 2)
-        journey.look(at: 4, copiesAt: 3, opens: true)
+        journey.look(at: 4, copiesAt: 2, opens: true)
         #expect(journey.isHelpOpen && journey.at == 4)
-        journey.look(at: 4, copiesAt: 3, opens: true)
+        journey.look(at: 4, copiesAt: 2, opens: true)
         #expect(!journey.isHelpOpen && journey.at == 4)
         // Beside the choices it is always there, and nothing opens.
-        journey.look(at: 2, copiesAt: 3, opens: false)
+        journey.look(at: 2, copiesAt: 2, opens: false)
         #expect(!journey.isHelpOpen && journey.at == 2)
     }
 
@@ -283,16 +289,17 @@ import AppKit
         #expect(try now() == ["Step 1: Open Cloud Shell, now"])
         try await hosted.press("Open")
         #expect(bench.log.opened == [.cloudShell])
-        #expect(try now() == ["Step 2: Authorize it, if it asks, now"])
+        #expect(try now() == ["Step 2: Copy the setup, paste it there, now"])
         #expect(try hosted.says(ConsoleAddress.cloudShell.rawValue), "where it goes is not said")
-        try await hosted.press("Done")
-        #expect(try now() == ["Step 3: Copy the setup, paste it there, now"])
         try await hosted.press(GoogleWords.copySetup)
         // The whole of it and nothing else, and the step waits to be told
         // that it was pasted.
         #expect(bench.log.copied == [setup.block])
-        #expect(try now() == ["Step 3: Copy the setup, paste it there, now"])
+        #expect(try now() == ["Step 2: Copy the setup, paste it there, now"])
         #expect(try !hosted.labels(of: .button).contains(GoogleWords.copySetup))
+        try await hosted.press("Done")
+        // Google asks once the setup needs the account, so after the paste.
+        #expect(try now() == ["Step 3: Authorize it, if it asks, now"])
         try await hosted.press("Done")
         #expect(try now() == ["Step 4: Answer y when it asks, now"])
         try await hosted.press("Done")
@@ -301,7 +308,7 @@ import AppKit
         #expect(buttons.contains("Step 5: Copy the last line it prints, now") && buttons.contains("Paste") && !buttons.contains("Done"))
 
         // Back to the setup, which can be copied once more.
-        try await hosted.press("Step 3")
+        try await hosted.press("Step 2")
         try await hosted.press(GoogleWords.copySetup)
         #expect(bench.log.copied == [setup.block, setup.block])
         #expect(bench.log.opened == [.cloudShell], "one press opens one page")
@@ -378,7 +385,7 @@ import AppKit
         var bench = Bench()
         let hosted = try await bench.hosted()
         let setup = try bench.setup
-        bench.journey.at = 3
+        bench.journey.at = 2
         try await hosted.press("Read it first…")
         let said = try hosted.labels()
         let texts = [setup.block, setup.blockSHA256, setup.readerCertificate, setup.writerCertificate]
@@ -409,8 +416,8 @@ import AppKit
         #expect(!after.contains("Copied") && names.isSubset(of: after))
 
         try await hosted.press("Close")
-        #expect(bench.journey.reading == nil && bench.journey.at == 3)
-        #expect(try hosted.labels(of: .button).contains("Step 3: Copy the setup, paste it there, now"))
+        #expect(bench.journey.reading == nil && bench.journey.at == 2)
+        #expect(try hosted.labels(of: .button).contains("Step 2: Copy the setup, paste it there, now"))
         #endif
     }
 
@@ -523,7 +530,7 @@ import AppKit
         let hosted = try await bench.hosted()
         let line = try bench.lines[0]
         #expect(try hosted.hasKeyboard("Paste"), "Command V goes nowhere")
-        bench.journey.at = 3
+        bench.journey.at = 2
         try await hosted.press("Read it first…")
         try await hosted.press("Close")
         #expect(try hosted.hasKeyboard("Paste"), "the reading kept it")

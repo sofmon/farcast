@@ -37,8 +37,8 @@ const (
 const runTimeout = 5 * time.Minute
 
 // Fake is one fake gcloud: a wrapper named gcloud, a sleep that only
-// records its argument, a python3 that looks names up in a list (SetNames), and a
-// mktemp that makes its file in the run's TMPDIR, in a directory first on the PATH blocks run with; and a state
+// records its argument, a python3 that looks names up in a list (SetNames) and
+// drops what was typed ahead (TypeAhead), and a mktemp that makes its file in the run's TMPDIR, in a directory first on the PATH blocks run with; and a state
 // file.
 type Fake struct {
 	t     testing.TB
@@ -46,6 +46,9 @@ type Fake struct {
 	bin   string
 	state string
 	runs  int
+	// typed is what TypeAhead gave, before the answer typedAt.
+	typedAt int
+	typed   string
 }
 
 // question is the end of a prompt: a y/N's, or, of a list the block numbered,
@@ -108,10 +111,16 @@ func New(t testing.TB, st State) *Fake {
 	}
 	mktemp := "#!/bin/sh\nif [ \"$#\" -eq 0 ]; then\n  exec " + shellQuote(system) + " \"${TMPDIR:?}/tmp.XXXXXXXXXX\"\nfi\nexec " + shellQuote(system) + " \"$@\"\n"
 	// python3 runs no program. It answers what the blocks' one program for names
-	// would, from the names that SetNames gave.
-	python := "#!/bin/sh\n[ \"$#\" -eq 4 ] && [ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 1\ncase \"$3\" in *socket.getaddrinfo*) ;; *) exit 1 ;; esac\n" +
+	// would, from the names that SetNames gave; and for the one that drops
+	// what was typed, it reads as much of its input as TypeAhead gave, unless
+	// that is a paste.
+	python := "#!/bin/sh\ncase \"$#$3\" in 3*tcflush*)\n  n=\"$(cat " + shellQuote(filepath.Join(dir, "typed")) + ")\"\n" +
+		"  [ \"$n\" -ge 20 ] || dd bs=1 count=\"$n\" of=/dev/null 2>/dev/null\n  exit ;;\nesac\n[ \"$#\" -eq 4 ] && [ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 1\ncase \"$3\" in *socket.getaddrinfo*) ;; *) exit 1 ;; esac\n" +
 		"N=\"$4\" awk '$2 == ENVIRON[\"N\"] { if ($1 == \"" + Unseen + "\") bad = 1; else print $1 } END { exit bad ? 3 : 0 }' " + shellQuote(filepath.Join(dir, "names")) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "names"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "typed"), []byte("0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, text := range map[string]string{"gcloud": gcloud, "sleep": sleep, "mktemp": mktemp, "python3": python} {
@@ -152,6 +161,11 @@ func (f *Fake) SetNames(names map[string][]string) {
 		f.t.Fatal(err)
 	}
 }
+
+// TypeAhead has text typed before the block asks anything after its first
+// answered questions: the next Run's answers from the one at have it before
+// them. It stays for that run alone.
+func (f *Fake) TypeAhead(at int, text string) { f.typedAt, f.typed = at, text }
 
 // State is the fake's state now.
 func (f *Fake) State() State {
@@ -230,9 +244,16 @@ func (f *Fake) run(text string, rest bool, answers []string) Result {
 	}
 	script, answerFile := filepath.Join(run, "block.sh"), filepath.Join(run, "answers")
 	var a string
-	for _, ans := range answers {
+	for i, ans := range answers {
+		if i == f.typedAt {
+			a += f.typed
+		}
 		a += ans + "\n"
 	}
+	if err := os.WriteFile(filepath.Join(f.dir, "typed"), []byte(strconv.Itoa(len(f.typed))), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.typedAt, f.typed = 0, ""
 	for p, b := range map[string]string{script: text, answerFile: a} {
 		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
 			f.t.Fatal(err)

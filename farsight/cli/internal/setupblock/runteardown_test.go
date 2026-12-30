@@ -291,3 +291,118 @@ func TestReleaseRemovesThePoolsPrincipalSets(t *testing.T) {
 func containsLine(out, line string) bool {
 	return slices.Contains(strings.Split(out, "\n"), line)
 }
+
+// Google's list may still name, as ACTIVE, a provider this paste has just
+// deleted. Release and Abandon complete in that one paste all the same: they
+// ask for no provider's delete twice, and Abandon does not take one that is
+// gone for one the pool still holds. A provider that was refused, or that
+// is another device's, still counts.
+func TestTeardownsOverALaggingList(t *testing.T) {
+	t.Parallel()
+	tb := newTestBlocks(t)
+	named, err := Release(tb.inst, providerIDs(tb.dev))
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := expectSetup(t, baseWorld(t, tb.inst.Project), tb.inst, tb.dev)
+	added := expectAddRoles(t, installed, tb.inst, tb.other.Roles)
+	const (
+		refusedLine = "provider: refused; the message names no policy"
+		deletedLine = "provider: deleted"
+		poolKept    = "pool: kept; it still holds a provider"
+		deleteVerb  = "iam workload-identity-pools providers delete"
+	)
+	count := func(out, line string) int {
+		n := 0
+		for l := range strings.SplitSeq(out, "\n") {
+			if l == line {
+				n++
+			}
+		}
+		return n
+	}
+	for _, m := range deletedModes {
+		for _, lag := range []int{1, 2} {
+			t.Run(m.name+"/"+strconv.Itoa(lag), func(t *testing.T) {
+				t.Parallel()
+				run := func(w gcloudtest.World, text, refuse string) (gcloudtest.Result, gcloudtest.State) {
+					st := m.state(w.Clone())
+					st.ListLag = lag
+					if refuse != "" {
+						st.Refusals = []gcloudtest.Refusal{{Verb: deleteVerb, Arg: refuse, Message: "PERMISSION_DENIED: Denied."}}
+					}
+					f := gcloudtest.New(t, st)
+					res := f.Run(text, "y")
+					return res, f.State()
+				}
+				deletes := func(st gcloudtest.State) int {
+					n := 0
+					for _, c := range st.Log {
+						if c.Verb == deleteVerb {
+							n++
+						}
+					}
+					return n
+				}
+
+				res, st := run(installed, named.Text, "")
+				complete(t, "release", res, "Teardown")
+				sameWorld(t, "release", st.World, expectRelease(t, installed, tb.inst))
+				if len(res.Sleeps) != 0 || deletes(st) != 2 || count(res.Stdout, deletedLine) != 2 {
+					t.Errorf("release: %d deletes, waits %v\n%s", deletes(st), res.Sleeps, res.Stdout)
+				}
+				// The providers the record does not name still go.
+				res, st = run(added, named.Text, "")
+				complete(t, "release beside another device", res, "Teardown")
+				sameWorld(t, "release beside another device", st.World, expectRelease(t, added, tb.inst))
+				if deletes(st) != 4 || count(res.Stdout, deletedLine) != 4 {
+					t.Errorf("release beside another device: %d deletes\n%s", deletes(st), res.Stdout)
+				}
+				// One of those refused stops the accounts.
+				res, st = run(added, named.Text, tb.other.Roles[0].Provider)
+				if res.Code != 1 || count(res.Stdout, refusedLine) != 1 || !containsLine(res.Stdout, accountsKept) || len(st.World.Accounts) != len(added.Accounts) {
+					t.Errorf("release, another device's provider refused: exit %d\n%s", res.Code, res.Stdout)
+				}
+				// So does one the record names, which the list then has tried
+				// once more.
+				res, st = run(installed, named.Text, tb.dev.Roles[0].Provider)
+				if res.Code != 1 || count(res.Stdout, refusedLine) != 2 || !containsLine(res.Stdout, accountsKept) || len(st.World.Accounts) != len(installed.Accounts) {
+					t.Errorf("release, a named provider refused: exit %d\n%s", res.Code, res.Stdout)
+				}
+
+				abandon := tb.blocks["abandon"].Text
+				res, st = run(installed, abandon, "")
+				complete(t, "abandon", res, "Teardown")
+				sameWorld(t, "abandon", st.World, expectAbandon(t, installed, tb.inst, tb.dev))
+				if !containsLine(res.Stdout, "pool: deleted") {
+					t.Errorf("abandon keeps an empty pool\n%s", res.Stdout)
+				}
+				res, st = run(added, abandon, "")
+				complete(t, "abandon beside another device", res, "Teardown")
+				sameWorld(t, "abandon beside another device", st.World, expectAbandon(t, added, tb.inst, tb.dev))
+				if !containsLine(res.Stdout, poolKept) {
+					t.Errorf("abandon beside another device\n%s", res.Stdout)
+				}
+				res, st = run(installed, abandon, tb.dev.Roles[0].Provider)
+				if res.Code != 1 || !containsLine(res.Stdout, poolKept) || st.World.PoolState(tb.inst.Pool) != gcloudtest.Active {
+					t.Errorf("abandon, its own provider refused: exit %d\n%s", res.Code, res.Stdout)
+				}
+
+				// A paste after one that stopped at the pool: what it reads
+				// gone, by its ID, it does not delete from the list either.
+				again := m.state(installed.Clone())
+				again.ListLag = lag
+				again.Refusals = []gcloudtest.Refusal{{Verb: "iam workload-identity-pools delete", Arg: tb.inst.Pool, Times: 5, Message: "UNAVAILABLE: Try again."}}
+				f := gcloudtest.New(t, again)
+				if first := f.Run(named.Text, "y"); first.Code != 1 || !containsLine(first.Stdout, teardownIncomplete) {
+					t.Fatalf("release, the pool refused: exit %d\n%s", first.Code, first.Stdout)
+				}
+				res = f.Run(named.Text, "y")
+				complete(t, "release pasted again", res, "Teardown")
+				if count(res.Stdout, "provider: absent") != 2 || count(res.Stdout, refusedLine) != 0 {
+					t.Errorf("release pasted again\n%s", res.Stdout)
+				}
+			})
+		}
+	}
+}

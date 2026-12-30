@@ -2,6 +2,9 @@
 /// operator sees it there: FarCast cannot read Cloud Shell, so the guide
 /// lists each by the words the block prints and says what to do (§4 S4).
 public enum BlockTrouble: Sendable, Equatable, Hashable, CaseIterable, Identifiable {
+    /// "Google does not let Cloud Shell act for this account yet. …", and,
+    /// where nobody pressed Authorize, "Stopped: Google still does not …".
+    case notAuthorized
     /// "… refused by policy: <names>".
     case policy
     /// "…; the message names billing", or no open billing account.
@@ -34,7 +37,7 @@ public enum BlockTrouble: Sendable, Equatable, Hashable, CaseIterable, Identifia
     public var remedy: Remedy {
         switch self {
         case .billing: .fixBilling
-        case .billingLinkRefused, .noPolicy, .numberNotRead, .other: .pasteAgain
+        case .notAuthorized, .billingLinkRefused, .noPolicy, .numberNotRead, .other: .pasteAgain
         case .policy, .projectRefused, .usedID: .startOver
         }
     }
@@ -45,7 +48,7 @@ public enum BlockTrouble: Sendable, Equatable, Hashable, CaseIterable, Identifia
         allCases.filter { trouble in
             switch trouble {
             case .projectRefused, .billingLinkRefused: origin == .setup
-            case .policy, .billing, .noPolicy, .usedID, .numberNotRead, .other: true
+            case .notAuthorized, .policy, .billing, .noPolicy, .usedID, .numberNotRead, .other: true
             }
         }
     }

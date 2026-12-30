@@ -288,21 +288,26 @@ extension InstallJourney {
             drawing: .toolbar(.accountPicture)
         )
         case 2: InstallHelp(
-            symbol: "2.circle", title: "Let it start", text: [
-                "Google may ask whether Cloud Shell can act for you. It is asking for itself, not for FarCast.",
+            symbol: "2.circle", title: "Paste the setup", text: [
+                "\(GoogleWords.paste) Nothing in the text is secret.",
                 "If no page opened, go to\n\(ConsoleAddress.cloudShell.rawValue)",
+            ],
+            drawing: .terminal(.paste), acts: [.init(title: "Read it first…") { [weak self] in self?.reading = .setup }, other]
+        )
+        // Google asks when the setup first needs the account: before the
+        // question where it makes the project, and after it where it does not.
+        case 3: InstallHelp(
+            symbol: "3.circle", title: "Let it act for you", text: [
+                "Google may now ask whether Cloud Shell can act for you. Press Authorize: it is asking for itself, not for FarCast, and the setup waits for it.",
+                setup.origin == .setup ? "If it does not ask, go on." : "It may ask only after the setup's own question. If it does not ask, go on.",
             ],
             drawing: .authorize, acts: [other]
         )
-        case 3: InstallHelp(
-            symbol: "3.circle", title: "Paste the setup", text: ["\(GoogleWords.paste) Nothing in the text is secret."],
-            drawing: .terminal(.paste), acts: [.init(title: "Read it first…") { [weak self] in self?.reading = .setup }]
-        )
         case 4: InstallHelp(
             symbol: "4.circle", title: "It asks once",
-            text: [setup.origin == .setup
-                ? "Type y and press Return. If it lists several billing accounts, type the number of yours."
-                : "Check that it names your project. Type y and press Return."],
+            text: setup.origin == .setup
+                ? ["Type y and press Return. If it lists several billing accounts, type the number of yours."]
+                : ["Check that it names your project. Type y and press Return.", "If Google then asks whether Cloud Shell can act for you, press Authorize."],
             drawing: .terminal(.question(setup)), acts: [other]
         )
         default: InstallHelp(

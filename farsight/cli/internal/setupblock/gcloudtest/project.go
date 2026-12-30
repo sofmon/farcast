@@ -199,9 +199,10 @@ func (st *State) namesProject(c command) bool {
 	return projectVerb(c.verb) || c.flags["--project"] == st.World.Project
 }
 
-// projectVerb is whether verb's positional argument is the project.
+// projectVerb is whether verb's positional argument is the project. The list
+// of projects takes none.
 func projectVerb(verb string) bool {
-	return strings.HasPrefix(verb, "projects ") || strings.HasPrefix(verb, "billing projects ")
+	return strings.HasPrefix(verb, "projects ") && verb != "projects list" || strings.HasPrefix(verb, "billing projects ")
 }
 
 // readsProject is whether c is a read of the project itself, its policy or

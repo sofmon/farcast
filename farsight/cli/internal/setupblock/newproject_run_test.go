@@ -138,6 +138,8 @@ var shownAccount = regexp.MustCompile(`^  (?:([0-9]+)\. )?.* \(([0-9A-Z]{6}-[0-9
 // runNew runs text, a block that makes its project, on f, and holds the run to
 // what each one must keep, whatever the project, the refusals and the answers:
 //
+//   - its first call is the wait's read, which every block makes and which is
+//     not among the calls it gives;
 //   - it changes something only after the question that says so, that it makes
 //     this project where it does and links it where it does, and only on y or,
 //     with several accounts shown, on the number of one;
@@ -153,6 +155,10 @@ func runNew(t *testing.T, f *gcloudtest.Fake, text string, answers ...string) ne
 	before := f.State()
 	r := newRun{Result: f.Run(text, answers...)}
 	r.calls = f.State().Log[len(before.Log):]
+	if len(r.calls) == 0 || r.calls[0].Verb != "projects list" {
+		t.Fatalf("the block does not begin with the read that waits for the account:\n%s%s", r.Stdout, r.Stderr)
+	}
+	r.calls = r.calls[1:]
 	project := before.World.Project
 
 	for _, l := range strings.Split(r.Stdout+r.Stderr, "\n") {
@@ -424,7 +430,7 @@ func TestNewProjectStopsWithNoAccountToShow(t *testing.T) {
 	text := tb.blocks["setup-new"].Text
 	const (
 		none   = "billing accounts: no open one that this account can see. Nothing was changed: check the account Cloud Shell is signed in with. If it is the right one, set up billing in the console, or in a company ask whoever runs its billing. Then paste this block again."
-		unread = "billing accounts: not read. Nothing was changed: check the account Cloud Shell is signed in with, allow Cloud Shell if it asks, then paste this block again."
+		unread = "billing accounts: not read. Nothing was changed: check the account Cloud Shell is signed in with, then paste this block again."
 		odd    = "billing accounts: the list was not understood. Nothing was changed: remove this install and start another in a project you already have."
 	)
 	shaped := func(id string) gcloudtest.BillingAccount {

@@ -1731,7 +1731,7 @@ M3b.5, the fifth of the M3b plan's nineteen steps, was built 2026-11-30 to 2026-
 - **The shell.**
   - `sh -s` with neutral here-document tags, `set -eu`, and a y/N for the project from `/dev/tty`.
   - Every gcloud line is `--quiet </dev/null`.
-  - `retry` makes 5 tries, sleeping 5, 10, 15 and 20 s between them; `retry_slow` makes 7, sleeping 10 s more each time, up to 60 s.
+  - `retry` makes 5 tries, sleeping 5, 10, 15 and 20 s between them; `retry_slow` makes 7, sleeping 10 s more each time, up to 60 s. *(2026-12-27, after the wizard's terminal walk (its T1), offline: before its first other call every block makes one harmless read, and where that is refused it asks the human to press Authorize and tries again every 5 s, 40 tries in all, then drops what was typed meanwhile, but not a paste. In the block that makes its project this comes before the question. `reader init`'s scripts do not (backlog B312).)*
   - Each trust store, from `devicekey.TrustStoreYAML`, and the storage condition, read through `--condition-from-file`, is written into a `mktemp` file the block removes.
   - A refusal names the policy it holds (fallback 4) and never prints Google's message.
 - **Setup** runs the plan's nine steps. The setup line is the only line a block prints for the installer: `s1 PROJECT NUMBER POOL READER_PROVIDER WRITER_PROVIDER|- READER_SA_ID WRITER_SA_ID NODE_SA_ID`, where `SetupLineTag` is "s1" and `AbsentField` is "-". `InstancePart` and `GoogleMadeKey` print it too, with "-" for the pool and both providers (departure 4).

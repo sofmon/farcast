@@ -324,7 +324,8 @@ func removeRoles(inst Instance, roles []role, question string, labelled bool) (B
 // number itself, since the line never came back; removes the device's
 // principals' bindings, then every grant of the role table; deletes the
 // device's providers, then the pool only if its providers were listed and no
-// other provider that is not DELETED is in it; then the three accounts, but
+// other is in it that is neither DELETED nor one this paste has just deleted
+// or found gone; then the three accounts, but
 // only when nothing above was incomplete. Each line skips what is absent (not
 // found, or DELETED) and keeps what it could not read, which marks the block
 // incomplete; so do a policy that cannot be read and a listing that fails.
@@ -382,7 +383,8 @@ func Abandon(inst Instance, dev Device) (Block, error) {
 // Release is release's teardown (D4), aware of the routes: with a pool, it
 // removes every binding of the pool's principals on the three accounts, then
 // every grant of the role table; deletes the providers the record names,
-// then every other provider still listed in the pool, then the pool; then
+// then every provider still listed in the pool but those it has just deleted
+// or found gone, then the pool; then
 // the three accounts, the node account last, after the cluster, but only
 // when nothing above was incomplete. Without a pool (a route with none), it
 // removes the grants and the accounts alone; an account's keys go with it.

@@ -106,6 +106,7 @@ enum GoogleWords {
     /// has fixed ones (`isPrinted`), and what happened where it has none.
     static func seen(_ trouble: BlockTrouble) -> (text: String, isPrinted: Bool) {
         switch trouble {
+        case .notAuthorized: ("does not let Cloud Shell act for this account", true)
         case .policy: ("refused by policy: …", true)
         case .billing: ("the message names billing", true)
         case .projectRefused: ("The new project was refused", false)
@@ -119,6 +120,9 @@ enum GoogleWords {
 
     static func advice(_ trouble: BlockTrouble, _ origin: ProjectOrigin) -> String {
         switch trouble {
+        case .notAuthorized:
+            "Press Authorize when Google's page asks, and the setup goes on by itself. "
+                + "If nothing asks within a minute, or it has stopped, press Control-C there and reload the page. Then paste the same setup again."
         case .policy:
             "An organization's policy does not allow this setup, so it cannot go on this way. Note the policy's name, then remove this install: "
                 + "its teardown takes back whatever was made. FarCast never asks you to relax a policy."

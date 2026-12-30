@@ -162,7 +162,7 @@ const nothingChanged = "Nothing was changed."
 // question, which leaves the account in $BILLING. It changes nothing.
 func (s *script) pickBilling() {
 	s.line(`  if ! gcloud billing accounts list --filter=open=true --format='value(name.basename(),displayName)' --quiet </dev/null >"$STATE" 2>/dev/null; then`)
-	s.line(`    echo 'billing accounts: not read. Nothing was changed: check the account Cloud Shell is signed in with, allow Cloud Shell if it asks, then paste this block again.'`)
+	s.line(`    echo 'billing accounts: not read. Nothing was changed: check the account Cloud Shell is signed in with, then paste this block again.'`)
 	s.line(`    exit 1`)
 	s.line(`  fi`)
 	s.line(`  `, billingAwk)

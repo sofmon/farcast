@@ -293,6 +293,16 @@ func TestSoftDeletedObjects(t *testing.T) {
 			if got := mustDo(t, &st, list, nil, 0); got != wantList {
 				t.Errorf("%s: the list %q, want %q", mode, got, wantList)
 			}
+			// A list that lags still names it as it was; without the lag it
+			// does not, whatever was deleted.
+			st.ListLag = 1
+			if got := mustDo(t, &st, list, nil, 0); got != "prov1234\tACTIVE\nprov5678\tACTIVE\n" {
+				t.Errorf("%s: the lagging list %q", mode, got)
+			}
+			st.ListLag = 0
+			if got := mustDo(t, &st, list, nil, 0); got != wantList {
+				t.Errorf("%s: the list after the lag %q, want %q", mode, got, wantList)
+			}
 			mustDo(t, &st, "iam workload-identity-pools providers delete prov1234 "+pool+"--quiet", nil, 1)
 			if _, errOut, code := do(&st, create, ts); code != 1 || !strings.Contains(errOut, "already exists") {
 				t.Errorf("%s: a deleted provider's ID created again: exit %d", mode, code)
@@ -312,6 +322,32 @@ func TestSoftDeletedObjects(t *testing.T) {
 			mustDo(t, &st, create, ts, 0)
 		}
 	}
+}
+
+// A Cloud Shell nobody has authorized fails its first calls, whatever they
+// ask, and changes nothing with them; an invocation that is not modelled is
+// not one of them.
+func TestUnauthorized(t *testing.T) {
+	const (
+		projects = "projects list --limit=1 --format=value(projectId) --quiet"
+		create   = "iam workload-identity-pools create pool1234 --location=global --project=probe-project-1 --quiet"
+	)
+	st := State{World: NewWorld(testProject, testNumber), Unauthorized: 2}
+	if _, _, code := do(&st, "projects list --quiet", nil); code != 2 || st.Unauthorized != 2 {
+		t.Errorf("an invocation that is not modelled: exit %d, %d left", code, st.Unauthorized)
+	}
+	for _, line := range []string{projects, create} {
+		if out, errOut, code := do(&st, line, nil); code != 1 || out != "" || !strings.Contains(errOut, "active account") {
+			t.Errorf("%s: exit %d %q %q", line, code, out, errOut)
+		}
+	}
+	if len(st.World.Pools) != 0 {
+		t.Error("a call with no account made a pool")
+	}
+	if got := mustDo(t, &st, projects, nil, 0); got != testProject+"\n" {
+		t.Errorf("the projects: %q", got)
+	}
+	mustDo(t, &st, create, nil, 0)
 }
 
 // A trust store is Google's YAML with one to three anchors, each one PEM

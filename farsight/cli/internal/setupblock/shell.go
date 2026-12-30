@@ -26,7 +26,8 @@ func newBlock(text string) Block {
 
 // The terminal, as every block names it: each question is printed with
 // TerminalOut and its answer read with TerminalIn, because the
-// here-document is the shell's standard input. No other byte of a block
+// here-document is the shell's standard input; what was typed during a wait is
+// dropped from TerminalIn too (dropTyped). No other byte of a block
 // names a terminal, so a test harness may replace each of the two forms in
 // a copy of a block (a prompt to standard error, an answer from a file
 // descriptor it holds open); the product text keeps both.
@@ -131,6 +132,63 @@ const refusedFunc = `refused() {
   INCOMPLETE=yes
 }`
 
+// dropTyped is a program that throws away what a human typed at its standard
+// input, a terminal, and that nothing has read. It leaves 20 characters or
+// more: that is a paste, whose first line alone is longer, and every question
+// takes that line for a no. Half a paste would run on in the human's own shell
+// with no question before it.
+const dropTyped = `import fcntl, struct, termios; struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, bytes(4)))[0] < 20 and termios.tcflush(0, termios.TCIFLUSH)`
+
+// authorizedFunc is signed_in, whether Google answers for the human's
+// account, and authorized, which waits until it does. Google asks to
+// authorize Cloud Shell when a command first needs the account, so after the
+// paste, and until the human presses Authorize every gcloud call fails. In
+// the paid walk of 2026-12-27 two windows read nothing that way, and nothing
+// said why.
+//
+// signed_in is one harmless read that needs no project and no role. Where it
+// is refused for want of Google's terms, no wait helps, so the block goes on;
+// only the block that makes its project then names them, at the create or at an
+// API. Where it is refused for another cause, a project that reads is an
+// answer as well. A project not made yet has no such second read: its block
+// waits, and stops with a cause that is not the one [inf: no such refusal has
+// been seen]. signed_in goes by no other word of gcloud's, since nobody has
+// seen what it says in a window that is not authorized, and prints none.
+//
+// authorized makes 40 tries, 5 s apart: 195 s of waits and up to 80 gcloud
+// calls, about 5 minutes if a refused call takes a second or so, which is not
+// measured. The walk needed 18 waits. It prints nothing where the first try
+// answers. After a wait it drops what was typed meanwhile (dropTyped), or a y
+// typed to wake the block up would answer the next question before anybody has
+// read it.
+var authorizedFunc = `signed_in() {
+  gcloud projects list --limit=1 --format='value(projectId)' --quiet </dev/null >"$OUT" 2>&1 && return 0
+  grep -qiE -e '` + termsRefusal.pattern + `' "$OUT" && return 0
+  gcloud projects describe "$PROJECT" --format='value(projectNumber)' --quiet </dev/null >"$OUT" 2>&1
+}
+authorized() {
+  signed_in && return 0
+  echo '` + askAuthorize + `'
+  n=1
+  while [ "$n" -lt 40 ]; do
+    sleep 5
+    if signed_in; then
+      python3 -I -c '` + dropTyped + `' ` + TerminalIn + ` >/dev/null 2>&1 || :
+      echo 'Cloud Shell: authorized'
+      return 0
+    fi
+    n=$((n + 1))
+  done
+  return 1
+}`
+
+// askAuthorize is the line a block prints before it waits.
+const askAuthorize = "Google does not let Cloud Shell act for this account yet. When this page asks to authorize Cloud Shell, press Authorize. This block then goes on by itself, so type nothing here. If no such question comes within a minute, press Ctrl-C, reload the page, and paste this block again."
+
+// notAuthorized is the line a block prints when Google still does not answer
+// for the account. It stands before the block's first change.
+const notAuthorized = "Stopped: Google still does not let Cloud Shell act for this account. This paste changed nothing. Reload the page, paste this block again, and press Authorize when Google asks. If Google never asks, type: gcloud projects list. Its answer says why."
+
 // stopLine is the line a block prints when a refusal stops it.
 const stopLine = "Stopped: nothing after this line was created."
 
@@ -218,7 +276,8 @@ func (s *script) block() (Block, error) {
 
 // open is every block's head: the here-document, set -eu, the y/N for the
 // project, the temporary files (OUT always) and their removal, retry,
-// retry_slow and refused, and the names the block uses: POOL when inst names
+// retry_slow and refused, the wait until Google answers for the human's
+// account (authorizedFunc), and the names the block uses: POOL when inst names
 // one, and each account's email that inst names. With no question it asks
 // none: the block's own head does, before it changes anything (newProject).
 //
@@ -246,6 +305,11 @@ func (s *script) open(inst Instance, tag, question string, temps ...string) {
 	s.line("trap 'rm -f", rm, "' EXIT")
 	s.line(retryFuncs)
 	s.line(refusedFunc)
+	s.line(authorizedFunc)
+	s.line(`if ! authorized; then`)
+	s.line(`  echo '`, s.fixed(notAuthorized), `'`)
+	s.line(`  exit 1`)
+	s.line(`fi`)
 	s.line("INCOMPLETE=no")
 	s.line(`TAB="$(printf '\t')"`)
 	if inst.Pool != "" {
@@ -798,8 +862,10 @@ func (s *script) iamEnabled(stop string) {
 // poolPresent reads the pool and sets POOL_PRESENT to its answer: yes when
 // it is found and not DELETED; no when it is absent; unread when it was not
 // read, which marks the block incomplete. It prints nothing: each line that
-// acts on the pool or one of its providers then says what it kept.
+// acts on the pool or one of its providers then says what it kept. It also
+// starts GONE, the providers this paste has seen gone (deleteProviderBy).
 func (s *script) poolPresent() {
+	s.line(`GONE=''`)
 	s.line(`if gcloud iam workload-identity-pools describe "$POOL" --location=global --project="$PROJECT" --format='value(state)' --quiet </dev/null >"$OUT" 2>"$ERR"; then`)
 	s.line(`  if grep -qxF -e DELETED "$OUT"; then`)
 	s.line(`    POOL_PRESENT=no`)
@@ -820,19 +886,30 @@ func (s *script) poolPresent() {
 // kept. A provider that is not read marks the block incomplete, and its line
 // ends in unread: "not read; kept" where nothing after it deletes it,
 // "not read" alone in Release, whose listing or pool delete may.
+//
+// A provider it deleted or found gone is added to GONE, for listProviders.
+// gcloud does not wait for the delete to be done, and Google's list may name
+// the provider for a while after: in the walk of 2026-12-27 a third provider
+// was refused where the setup had made two, most likely one of the two taken
+// from the list again [inf: its message was not seen]. One that was refused or not
+// read is not added.
 func (s *script) deleteProviderBy(label, id, unread string) {
+	gone := `      GONE="$GONE "` + id
 	s.line(`if [ "$POOL_PRESENT" = yes ]; then`)
 	s.line(`  if gcloud iam workload-identity-pools providers describe `, id,
 		` --workload-identity-pool="$POOL" --location=global --project="$PROJECT" --format='value(state)' --quiet </dev/null >"$OUT" 2>"$ERR"; then`)
 	s.line(`    if grep -qxF -e DELETED "$OUT"; then`)
+	s.line(gone)
 	s.line(`      echo '`, label, `: absent'`)
 	s.line(`    elif retry gcloud iam workload-identity-pools providers delete `, id,
 		` --workload-identity-pool="$POOL" --location=global --project="$PROJECT" --quiet </dev/null >"$OUT" 2>&1; then`)
+	s.line(gone)
 	s.line(`      echo '`, label, `: deleted'`)
 	s.line(`    else`)
 	s.line(`      refused '`, label, `'`)
 	s.line(`    fi`)
 	s.line(`  elif `, notFound, `; then`)
+	s.line(strings.TrimPrefix(gone, "  "))
 	s.line(`    echo '`, label, `: absent'`)
 	s.line(`  else`)
 	s.line(`    INCOMPLETE=yes`)
@@ -857,8 +934,8 @@ const (
 	unreadOnly = "not read"
 )
 
-// listProviders lists the pool's providers that are not DELETED, one ID a
-// line, into $LIST, and sets LISTED to yes when it has the list: with the
+// listProviders lists the pool's providers that are neither DELETED nor in
+// GONE, one ID a line, into $LIST, and sets LISTED to yes when it has the list: with the
 // pool absent, the list is empty. With the pool not read, or a listing that
 // fails, LISTED stays no; a listing that fails marks the block incomplete
 // (a pool not read has already).
@@ -869,7 +946,7 @@ func (s *script) listProviders() {
 	s.line(`  LISTED=yes`)
 	s.line(`elif [ "$POOL_PRESENT" = yes ]; then`)
 	s.line(`  if gcloud iam workload-identity-pools providers list --workload-identity-pool="$POOL" --location=global --project="$PROJECT" --format='value(name.basename(),state)' --quiet </dev/null >"$OUT" 2>/dev/null; then`)
-	s.line(`    awk -F '\t' '$1 != "" && $2 != "DELETED" { print $1 }' "$OUT" >"$LIST"`)
+	s.line(`    GONE="$GONE" awk -F '\t' '$1 != "" && $2 != "DELETED" && index(" " ENVIRON["GONE"] " ", " " $1 " ") == 0 { print $1 }' "$OUT" >"$LIST"`)
 	s.line(`    LISTED=yes`)
 	s.line(`  else`)
 	s.line(`    INCOMPLETE=yes`)

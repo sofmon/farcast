@@ -109,7 +109,7 @@ func TestAProjectThatIsNotMadeRefusesWhatNamesIt(t *testing.T) {
 			switch {
 			case ok:
 				refusedWith(t, &st, row.line, verb, row.want)
-			case verb != "projects create" && verb != "billing accounts list":
+			case verb != "projects create" && verb != "projects list" && verb != "billing accounts list":
 				t.Errorf("%s has no row", verb)
 			}
 		}
@@ -118,6 +118,9 @@ func TestAProjectThatIsNotMadeRefusesWhatNamesIt(t *testing.T) {
 		}
 		if got := mustDo(t, &st, listBilling, nil, 0); got != firstBilling+"\t\n" {
 			t.Errorf("the billing accounts, with no project: %q", got)
+		}
+		if got := mustDo(t, &st, "projects list --limit=1 --format=value(projectId) --quiet", nil, 0); got != "" {
+			t.Errorf("the projects, with none made: %q", got)
 		}
 		mustDo(t, &st, "iam roles describe roles/viewer --flatten=includedPermissions --format=value(includedPermissions) --quiet", nil, 0)
 	}

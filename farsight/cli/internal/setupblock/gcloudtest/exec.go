@@ -23,6 +23,12 @@ type State struct {
 	// their state, as a list with --show-deleted would [inf: without it, a
 	// list leaves them out].
 	ListShowsDeleted bool `json:"listShowsDeleted,omitempty"`
+	// ListLag is how many of the providers deleted last a providers list
+	// still names, as ACTIVE, while their pool is there [inf: the paid walk
+	// of 2026-12-27 met it once, for one provider]. JustDeleted is every
+	// provider the fake deleted, as pool/provider, in order.
+	ListLag     int      `json:"listLag,omitempty"`
+	JustDeleted []string `json:"justDeleted,omitempty"`
 	// MissingAccount is how an invocation naming an account the project
 	// does not hold answers; "" is AccountDenied, as gcloud answered in the
 	// install walk of 2026-12-21. A service-accounts list never names such
@@ -58,6 +64,12 @@ type State struct {
 	// container.googleapis.com, which is believed to bring it, make the
 	// accounts Google makes with it (addDefaultAccounts).
 	DefaultAccounts bool `json:"defaultAccounts,omitempty"`
+	// Unauthorized is how many invocations from now fail for want of an
+	// account, whatever they name, as they do in a Cloud Shell nobody has
+	// authorized; a number no block reaches is one nobody ever does. The
+	// words are gcloud's for a machine with no account [inf: nobody has seen
+	// them in such a Cloud Shell].
+	Unauthorized int `json:"unauthorized,omitempty"`
 	// Snapshots has every invocation that changes the world append the
 	// world after it to History.
 	Snapshots bool    `json:"snapshots,omitempty"`
@@ -159,6 +171,10 @@ func (st *State) Exec(args []string, readFile func(string) ([]byte, error)) (std
 	}
 	if err != nil {
 		return st.notModelled(call, err.Error())
+	}
+	if st.Unauthorized > 0 {
+		st.Unauthorized--
+		return st.failed(call, &apiError{text: "You do not currently have an active account selected.", detail: []string{"Please run:", "", "  $ gcloud auth login", "", "to obtain new credentials."}})
 	}
 	r := st.refusal(c)
 	if r != nil && !r.Applied {
@@ -417,6 +433,7 @@ var specs = map[string]spec{
 	"billing projects describe": {pos: 1, flags: map[string]flagSpec{"--format": fixed(formatBilling)}},
 	"billing projects link":     {pos: 1, flags: map[string]flagSpec{"--billing-account": req()}},
 
+	"projects list":           {flags: map[string]flagSpec{"--limit": fixed("1"), "--format": fixed("value(projectId)")}},
 	"projects create":         {pos: 1, flags: map[string]flagSpec{"--no-enable-cloud-apis": {kind: needBare}}},
 	"projects describe":       {pos: 1, flags: map[string]flagSpec{"--format": fixed(formatNumber, formatLifecycle)}},
 	"projects get-iam-policy": {pos: 1, flags: map[string]flagSpec{"--flatten": fixed(flattenPolicy), "--format": fixed(formatPolicy)}},
@@ -599,6 +616,11 @@ func (st *State) run(c command, readFile func(string) ([]byte, error)) (string, 
 		return st.linkBilling(c)
 	case "projects create":
 		return "", st.createProject(c)
+	case "projects list":
+		if w.Unmade || w.lifecycle() != Active {
+			return "", nil
+		}
+		return lines([]string{w.Project}), nil
 	case "projects describe":
 		if c.flags["--format"] == formatLifecycle {
 			return w.lifecycle() + "\n", nil
@@ -881,7 +903,10 @@ func (st *State) provider(c command, readFile func(string) ([]byte, error)) (str
 	if c.verb == "iam workload-identity-pools providers list" {
 		var out strings.Builder
 		for _, id := range sortedKeys(p.Providers) {
-			if pr := p.Providers[id]; pr.State != Deleted || st.ListShowsDeleted {
+			switch pr := p.Providers[id]; {
+			case pr.State == Deleted && p.State != Deleted && slices.Contains(st.JustDeleted[max(0, len(st.JustDeleted)-st.ListLag):], poolID+"/"+id):
+				out.WriteString(id + "\t" + Active + "\n")
+			case pr.State != Deleted || st.ListShowsDeleted:
 				out.WriteString(id + "\t" + pr.State + "\n")
 			}
 		}
@@ -943,6 +968,7 @@ func (st *State) provider(c command, readFile func(string) ([]byte, error)) (str
 			return "", errPrecondition("The provider is already deleted.")
 		}
 		w.DeleteProvider(poolID, id)
+		st.JustDeleted = append(st.JustDeleted, poolID+"/"+id)
 		return "", nil
 	}
 	return "", notModelledError(c.verb + " has no answer")

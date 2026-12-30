@@ -360,7 +360,8 @@ func splitWords(line string) ([]string, error) {
 func gcloudLines(p parsed) []string {
 	var out []string
 	for _, l := range p.lines {
-		if strings.Contains(l, "gcloud ") {
+		// notAuthorized tells the human a command to type; it is no call.
+		if strings.Contains(l, "gcloud ") && strings.TrimSpace(l) != "echo '"+notAuthorized+"'" {
 			out = append(out, l)
 		}
 	}

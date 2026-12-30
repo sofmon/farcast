@@ -50,8 +50,8 @@ func verbsOf(st gcloudtest.State) []string {
 }
 
 // Every teardown, in a project whose IAM API is not enabled, exits 1 with
-// its stop line last, having called nothing but the number's read and the API
-// list, and changed nothing: where the setup never ran, and where it ran and
+// its stop line last, having called nothing but the wait's read, the number's
+// and the API list, and changed nothing: where the setup never ran, and where it ran and
 // the API was disabled since, an API whose name holds the IAM API's enabled.
 // Once the API is enabled, the same block completes: where the setup never
 // ran, with nothing to remove; where it ran, leaving what a run that met no
@@ -78,8 +78,8 @@ func TestTeardownsWhereIAMIsOff(t *testing.T) {
 					if res.Code != 1 || lastLine(res.Stdout) != run.iamStop || containsLine(res.Stdout, teardownIncomplete) {
 						t.Fatalf("exit %d, want the IAM API's stop line last:\n%s", res.Code, res.Stdout)
 					}
-					if verbs := verbsOf(f.State()); !slices.Equal(verbs, []string{"projects describe", "services list"}) {
-						t.Errorf("with the IAM API off, the block called %q, want the number and the API list alone", verbs)
+					if verbs := verbsOf(f.State()); !slices.Equal(verbs, []string{"projects list", "projects describe", "services list"}) {
+						t.Errorf("with the IAM API off, the block called %q, want the wait's read, the number and the API list alone", verbs)
 					}
 					sameWorld(t, "with the IAM API off", f.State().World, c.off)
 					enableIAM(f)
@@ -202,19 +202,19 @@ func changeRuns(t *testing.T, tb *testBlocks) map[string]changeRun {
 		pr.Anchors = [][]byte{a.AnchorDER}
 		p.Providers[a.Provider] = pr
 	}
-	add := []string{"projects describe", "services list"}
+	add := []string{"projects list", "projects describe", "services list"}
 	return map[string]changeRun{
 		"add-device":        {tb.blocks["add-device"].Text, "Device addition", installed, expectAddRoles(t, installed, tb.inst, tb.other.Roles), add},
 		"add-device-reader": {tb.blocks["add-device-reader"].Text, "Device addition", installed, expectAddRoles(t, installed, tb.inst, tb.reader.Roles), add},
 		"add-writer":        {tb.blocks["add-writer"].Text, "Device addition", readerOnly, expectAddRoles(t, readerOnly, tb.inst, tb.other.Roles[1:]), add},
-		"renew":             {tb.blocks["renew"].Text, "Renewal", installed, renewed, []string{"services list"}},
+		"renew":             {tb.blocks["renew"].Text, "Renewal", installed, renewed, []string{"projects list", "services list"}},
 	}
 }
 
 // A block that adds to or renews the pool's providers, in a project whose
 // IAM API was disabled since the setup, an API whose name holds the IAM
 // API's enabled, exits 1 with iamOffChange last, having called nothing but
-// the number's read, where it reads it, and the API list, and changed
+// the wait's read, the number's, where it reads it, and the API list, and changed
 // nothing; once the API is enabled, it completes.
 func TestChangesWhereIAMIsOff(t *testing.T) {
 	t.Parallel()

@@ -1384,16 +1384,10 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 
 ## From the terminal walk of the whole install (2026-12-27)
 
-[The runbook](runbooks/install-wizard-terminal-walk.md#results), walked at 01f7e2c. Its two findings, T1 and T2.
+[The runbook](runbooks/install-wizard-terminal-walk.md#results), walked at 01f7e2c. Its two findings, T1 and T2, were B310 and B311, and were fixed offline the same day.
 
-### B310. A block pasted into a Cloud Shell that is not authorized does not wait, and does not say why (T1)
-- **What.** By Google's own page the question "Authorize Cloud Shell" comes when a command first needs the account, and in the walk every `gcloud` call failed until it was answered. Two windows read nothing, and nothing said why; the question was seen only after a reload, with a block that repeated one read. Tried offline with a stand-in for `gcloud`: the setup for a named project is silent for 50 seconds and then says `API iam.googleapis.com: refused; the message names no policy`; the setup for a new project stops at once and names the cause in passing; both teardowns stop at `project number: not read`. By then `release` or `--abandon` has removed this machine's record, so that block is the only copy.
-- **Where.** `open` in `setupblock/shell.go`; the app's guide puts Authorize before the paste (`GoogleChoices.swift`, `InstallJourneyHelp.swift`), and so does the design's S4.
-- **Why it waited.** Nothing is made or removed, and a second paste works. But it is the ordinary way of a first install, so it goes before W10 and W11.
-- **Fix.** One harmless read before anything else in every block. Where it fails, the block says to press Authorize, waits up to 5 minutes and goes on by itself; after that it stops and names the cause. Tried in a copy: one paste completes. It moves 20 vectors, and the blocks have to be walked again, at no cost.
-
-### B311. A teardown can count a provider it has just deleted as refused, or keep a pool for it (T2)
-- **What.** `release`'s block deletes the providers the record names, then lists the pool and deletes each that does not read `DELETED`. In the walk both named providers read `deleted`, then a third line was refused, though the setup had made two. Most likely the list still named one of them [inf: Google's message was not seen]. The block kept the accounts and ended `Teardown not complete`. In `install --abandon`'s block the same late list keeps the pool, and that block still ends `Teardown complete.` [tried offline], so an empty pool can stay in the project.
-- **Where.** `deleteProviderBy`, `poolPresent` and `listProviders` in `setupblock/shell.go`. The app's help says that the pool's line decides, not the last one (`InstallJourneyRemoval.swift`), which is wrong for `release`.
-- **Why it waited.** No access and no cost stays. `release`'s second paste ended complete.
-- **Fix.** The block remembers which providers this paste deleted or found absent, and leaves those out of the list. A provider the record does not name is still deleted, and a real refusal still keeps the accounts. Tried in a copy, both blocks: one paste completes. It moves 10 vectors and 4 of the app's copies.
+### B312. `reader init`'s scripts do not wait for Cloud Shell's authorization
+- **What.** Every block of `setupblock` waits since 2026-12-27 until Google lets Cloud Shell act for the human (T1). The two scripts of `farcast reader init`, the first setup and the new key, are not among them. In a window nobody has authorized the first reads both key-upload policies without an answer, silently, then stops at the account's create with gcloud's own message; the second tries its upload for about two minutes and stops the same way.
+- **Where.** `readerInitTemplate` and `readerRotateTemplate` in `cli/readerinit.go`.
+- **Why it waits.** They serve only the uploaded-key route, which no install takes by default and which has not been walked. Nothing is made, gcloud's message is on the screen, and a second paste works.
+- **Fix.** The same first read and the same wait.

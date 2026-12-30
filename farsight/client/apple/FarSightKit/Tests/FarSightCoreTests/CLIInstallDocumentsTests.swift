@@ -141,6 +141,9 @@ struct CLIInstallDocumentsTests {
             #expect(certificate.hasPrefix("-----BEGIN CERTIFICATE-----\n") && certificate.hasSuffix("-----END CERTIFICATE-----\n"))
             #expect(!certificate.contains("PRIVATE"))
         }
+        // What the block says while it waits for Authorize, and when it stopped
+        // for it: GoogleWords.seen(.notAuthorized) quotes these words.
+        #expect(setup.block.components(separatedBy: "does not let Cloud Shell act for this account").count == 3)
         // The line its block would print is this install's, and another
         // install's is not.
         let want = setup.expect

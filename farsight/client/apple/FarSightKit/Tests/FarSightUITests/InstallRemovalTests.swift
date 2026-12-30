@@ -526,7 +526,7 @@ import AppKit
         #endif
     }
 
-    @Test("the teardown's help names its project and its question, and says that the pool's line decides, not the last one")
+    @Test("the teardown's help names its project and its question, and says that the pool's line and the last one decide")
     func teardownHelp() async throws {
         let bench = Bench(), journey = bench.journey
         try await bench.ask(.abandon)
@@ -542,9 +542,11 @@ import AppKit
         #expect(try help(at: 1).said.contains("it must be the account that ran the setup"))
         #expect(try help(at: 2).said.contains("It takes out what the setup made, and nothing else."))
         #expect(try help(at: 3).drawn == "\(GoogleWords.teardownQuestion(.abandon)) (project \(project)) [y/N] y")
+        #expect(try help(at: 3).said.contains("press Authorize"))
         let end = try help(at: 4)
-        #expect(end.said.contains("The pool's line decides, not the last one") && end.said.contains("If it says the pool is kept, paste the same teardown again."))
+        #expect(["“pool: deleted” or “pool: absent”", "“Teardown complete.”", "names no policy, paste the same teardown again."].allSatisfy(end.said.contains))
         #expect(end.drawn == "pool: deleted\nTeardown complete.")
+        #expect(LandmarkTerminal.teardownEnd.lines.map(\.isMarked) == [true, true], "both lines decide")
         // A release's asks another question.
         journey.leave()
         try await bench.settle()

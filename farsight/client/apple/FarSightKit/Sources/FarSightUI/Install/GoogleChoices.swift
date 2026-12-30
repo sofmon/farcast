@@ -18,20 +18,20 @@ struct GoogleChoices: View {
                 row(1, "Open Cloud Shell") {
                     Button { journey.openCloudShell() } label: { Label("Open", systemImage: "arrow.up.forward.app") }
                 }
-                row(2, "Authorize it, if it asks") { done(2) }
-                row(3, "Copy the setup, paste it there") {
-                    if journey.isCopied, journey.at == 3 {
-                        done(3)
+                row(2, "Copy the setup, paste it there") {
+                    if journey.isCopied, journey.at == 2 {
+                        done(2)
                     } else {
-                        Button { journey.copy(setup.block, at: 3) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        Button { journey.copy(setup.block, at: 2) } label: { Label("Copy", systemImage: "doc.on.doc") }
                             .accessibilityLabel(Text(verbatim: GoogleWords.copySetup))
                     }
                 }
+                row(3, "Authorize it, if it asks") { done(3) }
                 row(4, "Answer y when it asks") { done(4) }
                 row(5, "Copy the last line it prints") { EmptyView() }
                 InstallPane(depth: 1.2, padding: 12, isChosen: !isPast && journey.at == 5, alignment: .leading, fills: false) { foot }
             } else if isPast {
-                ForEach(Array(["Open Cloud Shell", "Authorize it", "Copy the setup, paste it there", "Answer y", "Copy the last line it prints"].enumerated()), id: \.offset) { at, title in
+                ForEach(Array(["Open Cloud Shell", "Copy the setup, paste it there", "Authorize it", "Answer y", "Copy the last line it prints"].enumerated()), id: \.offset) { at, title in
                     row(at + 1, title) { EmptyView() }
                 }
                 InstallPane(depth: 1.2, padding: 12, alignment: .leading, fills: false) { foot }
@@ -57,7 +57,7 @@ struct GoogleChoices: View {
         let isNow = !isPast && journey.at == number
         return InstallRow(
             number: number, title: title, isNow: isNow, isBehind: isPast || number < journey.at, isOpen: !isPast,
-            isExplained: isNow && journey.isHelpOpen, press: { journey.look(at: number, copiesAt: 3, opens: size != .wide) }, act: act
+            isExplained: isNow && journey.isHelpOpen, press: { journey.look(at: number, copiesAt: 2, opens: size != .wide) }, act: act
         )
     }
 

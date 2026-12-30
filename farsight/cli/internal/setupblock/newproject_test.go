@@ -208,8 +208,9 @@ func walk(p parsed) *walker {
 }
 
 // headReads are the reads a block that makes its project makes before its
-// question, and all it does there but for its temporary files.
-var headReads = []string{"billing accounts list", "billing projects describe", "projects describe"}
+// question, and all it does there but for its temporary files: the wait's
+// (authorizedFunc), then its own.
+var headReads = []string{"billing accounts list", "billing projects describe", "projects describe", "projects list"}
 
 // askProblems is what is wrong with how a block asks: a call that changes
 // something on a way that passed no gate; a first change after other than one
@@ -615,8 +616,8 @@ func TestTheTeardownsAreTheSameForAProjectTheSetupMade(t *testing.T) {
 
 // Every gcloud call names the project the block is for, or takes none: with
 // --project, as the project a verb of projects or billing projects acts on, or
-// not at all in the list of billing accounts and in a role's description,
-// which no project holds. A call that named none would act on whatever project
+// not at all in the wait's list of projects, in the list of billing accounts and
+// in a role's description, which no project holds. A call that named none would act on whatever project
 // Cloud Shell has selected, or fail where it has none.
 func TestEveryGcloudCallNamesItsProject(t *testing.T) {
 	tb := newTestBlocks(t)
@@ -626,7 +627,8 @@ func TestEveryGcloudCallNamesItsProject(t *testing.T) {
 		for c := range gcloudCalls(t, name, parse(t, name, tb.blocks[name].Text)) {
 			flagged := strings.Count(c, ` --project="$PROJECT"`)
 			switch {
-			case strings.HasPrefix(c, "gcloud billing accounts list ") || strings.HasPrefix(c, `gcloud iam roles describe "$@" `):
+			case strings.HasPrefix(c, "gcloud projects list --limit=1 ") || strings.HasPrefix(c, "gcloud billing accounts list ") ||
+				strings.HasPrefix(c, `gcloud iam roles describe "$@" `):
 				free[c] = true
 				if flagged != 0 {
 					t.Errorf("%s names a project where the verb has none: %.100s", name, c)
@@ -639,8 +641,8 @@ func TestEveryGcloudCallNamesItsProject(t *testing.T) {
 				t.Errorf("%s: a call that does not name the block's project: %.100s", name, c)
 			}
 		}
-		if len(free) > 2 {
-			t.Errorf("%s makes %d calls that name no project, want at most two", name, len(free))
+		if len(free) > 3 {
+			t.Errorf("%s makes %d calls that name no project, want at most three", name, len(free))
 		}
 	}
 }

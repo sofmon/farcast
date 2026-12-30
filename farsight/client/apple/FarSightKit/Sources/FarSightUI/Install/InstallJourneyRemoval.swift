@@ -269,12 +269,13 @@ extension InstallJourney {
             drawing: .terminal(.paste), acts: [read]
         )
         case 3: InstallHelp(
-            symbol: "3.circle", title: "It asks once", text: ["It names the project. Type y and press Return."],
+            symbol: "3.circle", title: "It asks once", text: ["It names the project. Type y and press Return.", "If Google then asks whether Cloud Shell can act for you, press Authorize."],
             drawing: .terminal(.teardownQuestion(command, project: flow.plan.flatMap { $0.project.isEmpty ? nil : $0.project } ?? leftProject))
         )
         default: InstallHelp(
             symbol: "4.circle", title: "Read how it ends",
-            text: ["The pool's line decides, not the last one: it must say “pool: deleted” or “pool: absent”. If it says the pool is kept, paste the same teardown again."],
+            text: ["Two lines decide: the pool's must say “pool: deleted” or “pool: absent”, and the last one “Teardown complete.”",
+                   "If it says the pool is kept, or ends “Teardown not complete” and names no policy, paste the same teardown again. If it stopped before it removed anything because the setup made nothing, there is nothing to take out."],
             drawing: .terminal(.teardownEnd)
         )
         }

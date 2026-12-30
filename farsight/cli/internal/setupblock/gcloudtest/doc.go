@@ -18,7 +18,9 @@
 // project's IAM policy and each account's, with conditional bindings; and
 // roles describe, for the predefined and basic roles of Catalog and for custom
 // roles in a project or an organization, any of which may be unreadable to the
-// caller. How a describe answers for a soft-deleted pool or provider is one of
+// caller. A Cloud Shell that nobody has authorized fails every invocation for as
+// long as a test says (State.Unauthorized), and a providers list may name a
+// provider that was just deleted (State.ListLag). How a describe answers for a soft-deleted pool or provider is one of
 // two modes (DescribeDeleted, DescribeNotFound), because which Google does is
 // [unverified]. How an invocation naming an account the project does not
 // hold answers is one of two modes too: AccountDenied, PERMISSION_DENIED in
