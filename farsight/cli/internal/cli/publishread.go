@@ -34,6 +34,7 @@ type publicReader interface {
 	standingReader
 	DeploymentState(ctx context.Context, namespace, name string) (cluster.DeploymentState, error)
 	WhyNotReady(ctx context.Context, namespace, application string) (cluster.NotReady, bool, error)
+	NewestPod(ctx context.Context, namespace, deployment string) (made time.Time, found bool, err error)
 }
 
 var _ publicReader = (*cluster.Client)(nil)
@@ -178,7 +179,7 @@ const (
 		"--budget 10 is a good start"
 	msgPublicBudgetSet = "instance %q has a public budget already: %s a month and %d megabits a second, for all its sites together. " +
 		"Leave out --budget and --mbps here, and change them with 'farcast publish budget %s <USD a month>'"
-	msgPublicBudgetUsed = "a budget of %s would open nothing: this month, %s of it is used already. " +
+	msgPublicBudgetUsed = "a budget of %s would open nothing: this month, %s of it is used or promised to visitors already. " +
 		"The smallest one that opens the site is %s%s"
 	msgPublicClosed = "the public side of instance %q is closed (%s), so another hostname would not open it. " +
 		"'farcast publish budget %s <USD a month>' opens it again"

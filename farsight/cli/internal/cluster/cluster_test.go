@@ -1167,6 +1167,22 @@ func TestWhyNotReady(t *testing.T) {
 	if _, found, err := openReader(t, s, nil).WhyNotReady(t.Context(), "web", "site"); found || !errors.Is(err, tkube.ErrForbidden) {
 		t.Errorf("a refused read: %v, %v", found, err)
 	}
+	s.Fail(http.MethodGet, "/api/v1/namespaces/web/pods", http.StatusForbidden, kube.Status{})
+	if _, found, err := openReader(t, s, nil).NewestPod(t.Context(), "web", "site"); found || !errors.Is(err, tkube.ErrForbidden) {
+		t.Errorf("a refused read: %v, %v", found, err)
+	}
+
+	// When the newest one was made, with or without the app's door.
+	s = kubetest.New(t)
+	if _, found, err := openReader(t, s, nil).NewestPod(t.Context(), "web", "site"); found || err != nil {
+		t.Errorf("no Pod: %v, %v", found, err)
+	}
+	for _, p := range []map[string]any{pod("a", "2026-12-26T10:00:00Z", true), pod("b", "2026-12-26T10:05:00Z", false), leaving} {
+		s.Put(p)
+	}
+	if made, found, err := openReader(t, s, nil).NewestPod(t.Context(), "web", "site"); !found || err != nil || !made.Equal(time.Date(2026, 12, 26, 10, 5, 0, 0, time.UTC)) {
+		t.Errorf("the newest was made at %v, %v, %v", made, found, err)
+	}
 }
 
 // ADR 0023 M2.6 (A23-46, A28-7): JobState is one GET of the Job, its warnings

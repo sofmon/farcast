@@ -369,5 +369,6 @@ const (
 	warnTunnelExpired     = "tunnel_expired"
 	warnTunnelExpiring    = "tunnel_expiring"
 	warnPendingStale      = "pending_stale"
+	warnPublicSide        = "public_side"
 	warnOther             = "other"
 )

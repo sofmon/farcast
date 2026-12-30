@@ -90,7 +90,7 @@ func TestPublishBudgetOfAnOpenSite(t *testing.T) {
 	if got.err != nil || r.routes(t).Speed.TotalMbps != 50 {
 		t.Fatalf("%v, %+v", got.err, r.routes(t))
 	}
-	for _, w := range []string{`Set the public budget of instance "atlas" to USD 15.00 a month, at most 50 megabits a second? [y/N]`, "about 146 GiB", "no such limit", "USD 0.00 of the public budget are used this month"} {
+	for _, w := range []string{`Set the public budget of instance "atlas" to USD 15.00 a month, at most 50 megabits a second? [y/N]`, "about 146 GiB", "no such limit", "USD 0.00 of the public budget are used or promised to visitors this month"} {
 		if !strings.Contains(got.stderr, w) {
 			t.Errorf("it does not say %q:\n%s", w, got.stderr)
 		}
@@ -217,7 +217,7 @@ func TestPublishBudgetAfterAStopByTheMeter(t *testing.T) {
 	r.partsLook(t)
 	args := []string{writeName, "20"}
 	shown := r.run(t, output.ModeJSON, r.budget(t, "--plan"), args, nil)
-	for _, w := range []string{"One copy sent 5.0 MiB, and it was allowed 2.0 MiB", "'farcast redeploy atlas', then 'farcast publish rekey atlas'"} {
+	for _, w := range []string{"For one copy the count said 5.0 MiB, and it was allowed 2.0 MiB", "'farcast redeploy atlas', then 'farcast publish rekey atlas'"} {
 		if !strings.Contains(shown.stdout, w) {
 			t.Errorf("the plan does not say %q:\n%s", w, shown.stdout)
 		}
@@ -249,7 +249,7 @@ func TestPublishBudgetRefuses(t *testing.T) {
 			r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
 		}, kindNotFound, []string{"'farcast redeploy atlas'"}},
 		{"used already", "12.34", func(t *testing.T, r *publishRig) { used(r, 12.34); r.partsLook(t) }, "",
-			[]string{"a budget of USD 12.34 would open nothing: this month, USD 12.34 of it is used already", "The smallest one that opens the site is 12.35"}},
+			[]string{"a budget of USD 12.34 would open nothing: this month, USD 12.34 of it is used or promised to visitors already", "The smallest one that opens the site is 12.35"}},
 		{"above the limit", "60", nil, "", []string{"come to USD 146.25 a month", "take a budget of at most USD 48.75 (48.75)"}},
 		{"no TechnoCore", "20", func(_ *testing.T, r *publishRig) { r.s.Remove("apps/v1", "Deployment", routes.Namespace, "technocore") }, kindKernelAbsent, []string{"has no TechnoCore"}},
 		{"TechnoCore stopped looking", "20", func(_ *testing.T, r *publishRig) { r.now = r.now.Add(time.Hour) }, kindNotCheckpointed, []string{"nobody guards"}},

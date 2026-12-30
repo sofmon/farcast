@@ -73,7 +73,7 @@ const (
 		"Somebody may have taken the visitors' entrance over. So first run 'farcast redeploy %s', then 'farcast publish rekey %s', and then this command."
 	msgBudgetSilent = "TechnoCore closed the public side because %s, so nobody could check what the visitors' entrance says that it sent. " +
 		"If that happens again, run 'farcast redeploy %s'."
-	msgSeenUsed       = "%s of the public budget are used this month, %s of it today"
+	msgSeenUsed       = "%s of the public budget are used or promised to visitors this month, %s of it today"
 	msgBudgetQuestion = "Set the public budget of instance %q to %s a month, at most %d megabits a second?"
 	msgBudgetReopen   = " Everything public opens again."
 	msgBudgetTomorrow = " Everything public opens again at midnight UTC, because today's part of this budget is used already."

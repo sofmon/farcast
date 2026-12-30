@@ -811,18 +811,25 @@ func (c *closing) namespaces(ctx context.Context, more map[appAt]*publicApp) ([]
 // readCertificates reads what the certificate renewer says. An instance without
 // that record has no renewer yet, and an empty document says so.
 func readCertificates(ctx context.Context, rd configMapReader) (*certstatus.Document, error) {
+	d, _, err := lookAtCertificates(ctx, rd)
+	return d, err
+}
+
+// lookAtCertificates is readCertificates, and says too whether the ConfigMap is
+// there. Beside an open site a missing one is not an empty one: the renewer
+// cannot make it, and orders nothing without it.
+func lookAtCertificates(ctx context.Context, rd configMapReader) (d *certstatus.Document, there bool, err error) {
 	raw, found, err := rd.ConfigMapValue(ctx, routes.Namespace, routes.CertificatesConfigMap, certstatus.Key)
 	switch {
 	case err != nil && !found:
-		return nil, fmt.Errorf("read the certificate renewer's record: %w", err)
+		return nil, false, fmt.Errorf("read the certificate renewer's record: %w", err)
 	case err != nil || !found:
-		return &certstatus.Document{Version: certstatus.Version}, nil
+		return &certstatus.Document{Version: certstatus.Version}, found, nil
 	}
-	d, err := certstatus.Parse([]byte(raw))
-	if err != nil {
-		return nil, fmt.Errorf("the certificate renewer's record cannot be used: %w", err)
+	if d, err = certstatus.Parse([]byte(raw)); err != nil {
+		return nil, true, fmt.Errorf("the certificate renewer's record cannot be used: %w", err)
 	}
-	return d, nil
+	return d, true, nil
 }
 
 func inStatus(d *certstatus.Document, at appAt) (certstatus.Application, bool) {

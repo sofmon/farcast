@@ -356,6 +356,14 @@ func (c *Client) WhyNotReady(ctx context.Context, namespace, application string)
 	return c.whyNotReadyInProcess(ctx, namespace, application)
 }
 
+// NewestPod reads when the newest Pod of a Deployment was made. A container that
+// starts again and again stays in its Pod and does not change that. found is
+// false when there is no Pod.
+func (c *Client) NewestPod(ctx context.Context, namespace, deployment string) (made time.Time, found bool, err error) {
+	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": deployment})
+	return p.Metadata.CreationTimestamp, found, err
+}
+
 // ContainerArgs reads one Deployment, once, and returns the arguments of the
 // container named container in its Pod template, none when it has no such
 // container, and whether the Deployment is there. kernel deploy reads which

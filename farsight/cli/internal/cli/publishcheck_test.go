@@ -34,6 +34,7 @@ type checkRig struct {
 	*publishRig
 	dns     map[string]pubDNS // by hostname
 	visited visited
+	carries *fakeCarried // nil for a farcast that was built from source
 
 	mu     sync.Mutex // the hostnames are visited side by side
 	at     []string   // where the visits went
@@ -54,6 +55,7 @@ func newCheckRig(t *testing.T) *checkRig {
 	})
 	r.dns[pubHost] = r.rightDNS(t)
 	r.status(t, nil)
+	r.renewerPod(48 * time.Hour)
 	r.visited = visited{stage: visitAnswered, serial: "ab12", ends: r.now.AddDate(0, 0, 80), status: 200}
 	r.mark = len(r.s.Requests())
 	return r
@@ -86,6 +88,38 @@ func (r *checkRig) status(t *testing.T, edit func(*certstatus.Document, *certsta
 	r.configMap(routes.CertificatesConfigMap, certstatus.Key, string(raw))
 }
 
+// sees writes a look of TechnoCore at the public side, changed by edit.
+func (r *checkRig) sees(t *testing.T, edit func(*kernel.PublicObservation)) {
+	t.Helper()
+	r.partsLook(t)
+	raw := r.value(t, kernel.DefaultCheckpointName, kernel.CheckpointKey())
+	cp, err := kernel.DecodeCheckpoint([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.look(t, r.spent(t, 12), func(next *kernel.Checkpoint) {
+		next.Last, next.Observed, next.Public = cp.Last, cp.Observed, cp.Public
+		edit(next.Observed.Public)
+	})
+}
+
+// renewerPod is the certificate renewer's one Pod, made that long ago.
+func (r *checkRig) renewerPod(age time.Duration) {
+	r.s.Put(map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{
+		"name": deploy.Renewer + "-1", "namespace": routes.Namespace, "creationTimestamp": r.now.Add(-age).UTC().Format(time.RFC3339),
+		"labels": map[string]any{"app.kubernetes.io/name": deploy.Renewer}}})
+}
+
+// scaled gives one of Concourse's Deployments so many copies, and so many of
+// them ready.
+func (r *checkRig) scaled(t *testing.T, name string, desired, ready int) {
+	t.Helper()
+	d := storedAs[map[string]any](t, r.s, "apps/v1", "Deployment", routes.Namespace, name)
+	d["spec"].(map[string]any)["replicas"] = desired
+	d["status"] = map[string]any{"replicas": desired, "readyReplicas": ready, "availableReplicas": ready}
+	r.s.Put(d)
+}
+
 // Addresses, CAA and TXT are what DNS says about each hostname.
 func (r *checkRig) Addresses(ctx context.Context, h string) ([]netip.Addr, error) {
 	return r.dns[h].Addresses(ctx, h)
@@ -100,6 +134,9 @@ func (r *checkRig) TXT(ctx context.Context, name string) ([]string, error) {
 func (r *checkRig) check(t *testing.T, mode output.Mode) answered {
 	t.Helper()
 	c := &publishCheckCommand{dns: func() (publicDNS, error) { return r, nil }, now: func() time.Time { return r.now }}
+	if r.carries != nil {
+		c.carried = r.carries
+	}
 	c.visit = func(_ context.Context, hostname, address, serial string) visited {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -202,6 +239,12 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 		{"another account's TXT", "txt_record", checkWrong, "names another account", "at your DNS provider", true, dns(func(d *pubDNS) { d.txt = []string{"pki.goog; accounturi=https://dv.acme-v02.api.pki.goog/account/two"} })},
 		{"a second TXT for all names", "txt_record", checkRight, "take it away", "", true, dns(func(d *pubDNS) { d.txt = append(d.txt, d.txt[0]+"; policy=wildcard") })},
 
+		{"the renewer has let it go", "certificate", checkWaiting, "has not seen this hostname yet", "", false, func(t *testing.T, r *checkRig) {
+			r.visited = visited{stage: visitEnded}
+			r.status(t, func(_ *certstatus.Document, h *certstatus.Hostname) {
+				*h = certstatus.Hostname{Hostname: h.Hostname, State: certstatus.WasClosed, Day: r.now.UTC().Format(time.DateOnly), Orders: 1}
+			})
+		}},
 		{"the renewer does not know it", "certificate", checkWaiting, "has not seen this hostname yet", "", false, func(t *testing.T, r *checkRig) {
 			r.visited = visited{stage: visitEnded}
 			r.status(t, func(_ *certstatus.Document, h *certstatus.Hostname) { h.Hostname = "" })
@@ -216,9 +259,22 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 			none(h, certstatus.WaitingToRetry)
 			h.Problem, h.Next = certstatus.Refused, certstatus.At(r.now.Add(time.Hour))
 		})},
-		{"ended", "certificate", checkWrong, "it ended at", "", true, status(func(r *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
+		{"ended", "certificate", checkWrong, "it ended at", "'farcast redeploy atlas' starts the certificate renewer anew", true, status(func(r *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
 			h.Ends = certstatus.At(r.now.Add(-time.Hour))
 		})},
+		{"near its end, and the renewer does nothing", "certificate", checkWrong, "good until 2026-12-08T09:00:00Z. A new one was due from 2026-11-08T10:00:00Z, and there is none", "'farcast redeploy atlas' starts the certificate renewer anew", true, status(func(r *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
+			h.Ends, h.Renew = certstatus.At(r.now.AddDate(0, 0, 22).Add(-time.Hour)), certstatus.At(r.now.AddDate(0, 0, -8))
+		})},
+		{"near its end, and DNS is not right", "certificate", checkWrong, "it sees right for the CAA record, and missing for the TXT record. A new one was due from ", "orders the certificate by itself", true, status(func(r *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
+			h.State, h.TXT = certstatus.WaitingForDNS, dnsrecords.Missing
+			h.Ends, h.Renew = certstatus.At(r.now.AddDate(0, 0, 10)), certstatus.At(r.now.AddDate(0, 0, -20))
+		})},
+		{"it is being renewed, in time", "certificate", checkRight, "good until 2026-12-15T10:00:00Z. The renewer is ordering one", "", true, status(func(r *checkRig, _ *certstatus.Document, h *certstatus.Hostname) {
+			h.State, h.Ends, h.Renew = certstatus.Ordering, certstatus.At(r.now.AddDate(0, 0, 29)), certstatus.At(r.now.AddDate(0, 0, -1))
+		})},
+		{"the renewer's record is gone", "certificate", checkUnknown, "the certificate renewer's record is not there", "", true, func(_ *testing.T, r *checkRig) {
+			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.CertificatesConfigMap)
+		}},
 		{"the renewer is silent", "certificate", checkUnknown, "has written nothing since", "", true, status(func(r *checkRig, d *certstatus.Document, h *certstatus.Hostname) {
 			none(h, certstatus.Ordering)
 			d.Looked = certstatus.At(r.now.Add(-time.Hour))
@@ -228,10 +284,39 @@ func TestWhatPublishCheckFinds(t *testing.T) {
 			r.partsLook(t)
 			r.status(t, func(_ *certstatus.Document, h *certstatus.Hostname) { h.Rekey-- })
 		}},
+		{"a rekey that the renewer has not seen", "certificate", checkWaiting, ", from before the last rekey. The renewer replaces it", "", true, func(t *testing.T, r *checkRig) {
+			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
+			r.partsLook(t)
+			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
+				d.Rekey, h.Rekey, h.ToRevoke = h.Rekey-1, h.Rekey-1, 1
+			})
+		}},
+		{"a rekey whose new certificate is in use", "certificate", checkWaiting, "good until 2027-02-04T10:00:00Z. Not revoked yet: 1 older certificate, from before the last rekey", "", true, func(t *testing.T, r *checkRig) {
+			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
+			r.partsLook(t)
+			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
+				d.Rekey, h.Rekey, h.ToRevoke = h.Rekey, h.Rekey-1, 1
+			})
+		}},
+		{"a rekey, and the renewer cannot read what is there", "certificate", checkWrong, "from before the last rekey. It stays in use, and nobody revokes it, for as long as the renewer cannot write", msgStuckOne, true, func(t *testing.T, r *checkRig) {
+			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
+			r.partsLook(t)
+			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
+				d.Rekey, h.State, h.Problem, h.Rekey = h.Rekey, certstatus.WaitingToRetry, certstatus.NoWrite, h.Rekey-1
+			})
+		}},
+		{"a second rekey, and the renewer cannot read what is there", "certificate", checkWrong, "good until 2027-02-04T10:00:00Z. The renewer cannot read or write the application's certificates. So nobody can say now whether this one is from before the last rekey", msgStuckOne, true, func(t *testing.T, r *checkRig) {
+			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey += 2 })
+			r.partsLook(t)
+			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
+				d.Rekey, h.State, h.Problem, h.Rekey, h.ToRevoke = h.Rekey, certstatus.WaitingToRetry, certstatus.NoWrite, h.Rekey-2, 1
+			})
+		}},
 		{"a rekey that DNS keeps from its end", "certificate", checkWaiting, "and takes it away at 2026-11-16T10:55:00Z also when there is no new one by then. The renewer waits for DNS: it sees right for the CAA record, and missing", "orders the certificate by itself", true, func(t *testing.T, r *checkRig) {
 			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Rekey++ })
 			r.partsLook(t)
-			r.status(t, func(_ *certstatus.Document, h *certstatus.Hostname) {
+			r.status(t, func(d *certstatus.Document, h *certstatus.Hostname) {
+				d.Rekey, h.ToRevoke = h.Rekey, 1
 				h.State, h.TXT, h.Rekey = certstatus.WaitingForDNS, dnsrecords.Missing, h.Rekey-1
 				h.Since, h.Closes = certstatus.At(r.now.Add(-5*time.Minute)), certstatus.At(r.now.Add(55*time.Minute))
 			})
@@ -371,20 +456,20 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 		name, what, state, says, next string
 		edit                          func(*testing.T, *checkRig)
 	}{
-		{"closed by the budget", "public_side", checkWrong, "closed: the month's budget for public traffic was used", "'farcast publish budget atlas <USD a month>' opens it again", func(t *testing.T, r *checkRig) {
+		{"closed by the budget", "public_side", checkWrong, "closed, so visitors cannot come in: the month's budget for public traffic was used", "'farcast publish budget atlas <USD a month>' opens it again", func(t *testing.T, r *checkRig) {
 			r.state, r.reason = "closed", kernel.StopReasonPublicBudget
 			r.partsLook(t)
 		}},
-		{"closed by the meter", "public_side", checkWrong, "One copy sent 5.0 MiB, and it was allowed 2.0 MiB", "first run 'farcast redeploy atlas', then 'farcast publish rekey atlas'", func(t *testing.T, r *checkRig) {
+		{"closed by the meter", "public_side", checkWrong, "For one copy the count said 5.0 MiB, and it was allowed 2.0 MiB", "first run 'farcast redeploy atlas', then 'farcast publish rekey atlas'", func(t *testing.T, r *checkRig) {
 			r.state, r.reason = "closed", kernel.StopReasonPublicMeter
 			r.ledger = func(l *kernel.PublicLedger) { l.StopSent, l.StopAllowed = 5<<20, 2<<20 }
 			r.partsLook(t)
 		}},
-		{"closed by the limit", "public_side", checkWrong, "closed: ", "--cost-limit", func(t *testing.T, r *checkRig) {
+		{"closed by the limit", "public_side", checkWrong, "closed, so visitors cannot come in: the instance reached 90%", "--cost-limit", func(t *testing.T, r *checkRig) {
 			r.state, r.reason = "closed", kernel.StopReasonPublicLimit
 			r.partsLook(t)
 		}},
-		{"resting", "public_side", checkWaiting, "today's part of the budget is used. It opens again at ", "with at least USD 50.01 opens it at once", func(t *testing.T, r *checkRig) {
+		{"resting", "public_side", checkWaiting, "today's part of the budget is used, so visitors cannot come in. It opens again at ", "with at least USD 50.01 opens it at once", func(t *testing.T, r *checkRig) {
 			r.state, r.ledger = "resting", func(l *kernel.PublicLedger) { l.MonthUSD, l.DayUSD = 5, 5 }
 			r.partsLook(t)
 		}},
@@ -403,12 +488,54 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 		}},
 		{"an entrance with the record before", "visitors_entrance", checkWaiting, "has not said yet that it knows the last change", "", func(t *testing.T, r *checkRig) {
 			r.partsLook(t)
-			r.look(t, r.spent(t, 12), func(cp *kernel.Checkpoint) {
-				p := r.routes(t)
-				cp.Last = r.now
-				cp.Observed.Public = &kernel.PublicObservation{State: "open", Revision: p.Revision, EntranceRevision: uint64(p.Revision) - 1, Pods: 1, Leased: 1}
-				cp.Public = &kernel.PublicLedger{Published: true, State: "open", Month: r.now.UTC().Format("2006-01"), Day: r.now.UTC().Format(time.DateOnly)}
+			r.change(t, r.value(t, routes.ConfigMapName, routes.Key), func(d *routes.Document) { d.Revision++ })
+			r.sees(t, func(p *kernel.PublicObservation) { p.EntranceRevision-- })
+		}},
+		{"an entrance that nobody lets in", "public_side", checkWaiting, "a copy of the visitors' entrance is ready, and TechnoCore lets it serve nobody, or not yet", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.Leased = 0 })
+		}},
+		{"an entrance that is not ready", "public_side", checkWaiting, "It does so when a copy of it runs", "", func(t *testing.T, r *checkRig) {
+			r.scaled(t, deploy.Entrance, 1, 0)
+			r.sees(t, func(p *kernel.PublicObservation) { p.Leased = 0 })
+		}},
+		{"no copy is ready", "visitors_entrance", checkWaiting, "no copy is ready, so visitors cannot come in", "", func(t *testing.T, r *checkRig) {
+			r.scaled(t, deploy.Entrance, 1, 0)
+		}},
+		{"no copy", "visitors_entrance", checkWrong, "it has no copy, so visitors cannot come in", "'farcast publish budget atlas <USD a month>' starts it again", func(_ *testing.T, r *checkRig) {
+			r.entrance(0)
+		}},
+		{"TechnoCore cannot read the record", "public_side", checkWrong, "has not seen the last change yet, and lets no visitor in", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) {
+				p.Leased, p.Revision, p.Problems = 0, p.Revision-1, []string{"no right to read it"}
 			})
+		}},
+		{"a redeploy that did not end", "visitors_entrance", checkWrong, "since 2026-11-16T09:49:59Z it runs with keys from before the last 'farcast redeploy'", "Run 'farcast redeploy atlas' again, and do not restart TechnoCore before that", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.OldKeysSince = r.now.Add(-10*time.Minute - time.Second) })
+		}},
+		{"what was sent this month, without what a lease still allows", "public_side", checkRight, "open. USD 2.50 of USD 10.00 are used this month", "", func(t *testing.T, r *checkRig) {
+			r.ledger = func(l *kernel.PublicLedger) {
+				l.MonthUSD, l.Pods = 2.5, []*kernel.PublicPod{{UID: "one", High: 8 << 30, Until: r.now.Add(time.Minute)}}
+				if month, _ := l.UsedUSD(r.now); month < 3 {
+					t.Fatalf("the lease allows nothing: USD %.2f", month)
+				}
+			}
+			r.partsLook(t)
+		}},
+		{"a new month, before TechnoCore's next look", "public_side", checkRight, "open. USD 0.00 of USD 10.00 are used this month", "", func(t *testing.T, r *checkRig) {
+			r.ledger = func(l *kernel.PublicLedger) { l.Month, l.MonthUSD = "2026-10", 2.5 }
+			r.partsLook(t)
+		}},
+		{"an entrance that TechnoCore cannot ask without keys", "visitors_entrance", checkRight, "it runs", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.EntranceRevision, p.LeaseKeys = 0, kernel.NoLeaseKeys })
+		}},
+		{"an entrance without a lease, which has said nothing", "visitors_entrance", checkRight, "it runs", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.Leased, p.EntranceRevision = 0, 0 })
+		}},
+		{"an entrance that does not answer", "visitors_entrance", checkWaiting, "it runs, and at TechnoCore's last look it gave no usable answer, or had not read the route record yet", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.EntranceRevision = 0 })
+		}},
+		{"a redeploy that is under way", "visitors_entrance", checkRight, "it runs", "", func(t *testing.T, r *checkRig) {
+			r.sees(t, func(p *kernel.PublicObservation) { p.OldKeysSince = r.now.Add(-10 * time.Minute) })
 		}},
 		{"TechnoCore is away", "public_side", checkUnknown, "nobody guards it now", "farcast world atlas", func(t *testing.T, r *checkRig) { r.now = r.now.Add(time.Hour) }},
 		{"TechnoCore has not looked", "public_side", checkWaiting, "has not seen the last change yet", "", func(t *testing.T, r *checkRig) {
@@ -419,6 +546,31 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 		}},
 		{"no renewer", "certificate_renewer", checkWrong, "it is not there", "farcast redeploy atlas", func(_ *testing.T, r *checkRig) {
 			r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Renewer)
+		}},
+		{"a renewer without a copy", "certificate_renewer", checkWrong, "it has no copy, so no certificate is renewed", "farcast redeploy atlas", func(t *testing.T, r *checkRig) {
+			r.scaled(t, deploy.Renewer, 0, 0)
+		}},
+		{"a renewer without its record", "certificate_renewer", checkWrong, "it runs, and its record is not there", "'farcast redeploy atlas' makes it again", func(_ *testing.T, r *checkRig) {
+			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.CertificatesConfigMap)
+		}},
+		{"a renewer with an empty record", "certificate_renewer", checkWaiting, "it runs, and it has not looked yet", "", func(t *testing.T, r *checkRig) {
+			r.renewerPod(time.Minute)
+			empty, err := certstatus.EmptyConfigMap()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.s.Put(json.RawMessage(empty))
+		}},
+		{"a renewer that never gets ready", "certificate_renewer", checkWrong, "no copy is ready, and it has written nothing since 2026-11-16T09:00:00Z", "farcast redeploy atlas", func(t *testing.T, r *checkRig) {
+			r.scaled(t, deploy.Renewer, 1, 0)
+			r.status(t, func(d *certstatus.Document, _ *certstatus.Hostname) { d.Looked = certstatus.At(r.now.Add(-time.Hour)) })
+		}},
+		{"a renewer that starts", "certificate_renewer", checkWaiting, "no copy is ready, and it looked last at ", "", func(t *testing.T, r *checkRig) { r.scaled(t, deploy.Renewer, 1, 0) }},
+		{"a renewer that has only begun, beside an old record", "certificate_renewer", checkWaiting, "it runs, and it looked last at 2026-09-16T10:00:00Z", "", func(t *testing.T, r *checkRig) {
+			r.renewerPod(time.Minute)
+			r.status(t, func(d *certstatus.Document, _ *certstatus.Hostname) {
+				d.Looked = certstatus.At(r.now.AddDate(0, -2, 0))
+			})
 		}},
 		{"a silent renewer", "certificate_renewer", checkWrong, "has written nothing since", "farcast redeploy atlas", func(t *testing.T, r *checkRig) {
 			r.status(t, func(d *certstatus.Document, _ *certstatus.Hostname) { d.Looked = certstatus.At(r.now.Add(-time.Hour)) })
@@ -441,7 +593,7 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 	}{
 		{"damaged", `{"version":1,"revision":-4}`, kindDocumentUnreadable, "it cannot be used: ", "'farcast publish rm atlas --everything' closes everything public and writes a new record"},
 		{"gone", "", kindDocumentUnreadable, "somebody deleted the record", "'farcast publish rm atlas --everything' closes everything public and writes a new record"},
-		{"from a newer farcast", `{"version":2}`, kindVersionSkew, "this farcast cannot read it: ", "Update farcast"},
+		{"from a newer farcast", `{"version":2}`, kindVersionSkew, "or a newer one.\n", "Update farcast"},
 	} {
 		r := newCheckRig(t)
 		r.configMap(routes.ConfigMapName, routes.Key, c.record)
@@ -449,7 +601,7 @@ func TestPublishCheckOfWhatIsShared(t *testing.T) {
 			r.s.Remove("v1", "ConfigMap", routes.Namespace, routes.ConfigMapName)
 		}
 		got := r.check(t, output.ModeHuman)
-		if output.KindOf(classified(got.err)) != c.kind || !strings.Contains(got.stdout, "✗ route record: ") || !strings.Contains(got.stdout, c.says) || !strings.Contains(got.stdout, "    Next: "+c.next) || len(r.at) > 0 {
+		if output.KindOf(classified(got.err)) != c.kind || !strings.Contains(got.stdout, map[string]string{kindDocumentUnreadable: "✗", kindVersionSkew: "?"}[c.kind]+" route record: ") || !strings.Contains(got.stdout, c.says) || !strings.Contains(got.stdout, "    Next: "+c.next) || len(r.at) > 0 {
 			t.Errorf("%s: it ends with %v (%s), visits %v and says:\n%s", c.name, got.err, output.KindOf(classified(got.err)), r.at, got.stdout)
 		}
 		for _, w := range []string{"? public side: TechnoCore called it open at its last look", "visitors' entrance: 1 of 1 copies ready"} {
@@ -591,6 +743,37 @@ func TestPublishCheckGivesTheAddressBack(t *testing.T) {
 	res = carrier(kernel.CarrierLoadBalancer)
 	if l := lineOf(t, res.Checks, "visitors_entrance"); l.State != checkWrong || !strings.Contains(l.Says, "its load balancer is still there") || len(res.GiveBack) != 0 {
 		t.Errorf("%+v", res)
+	}
+
+	// Nobody could see whether anything was ever public, so nobody says that
+	// nothing uses an address.
+	r = closed(t)
+	none, err := routes.EmptyConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.Put(json.RawMessage(none))
+	r.forgotten(t)
+	r.s.Remove("apps/v1", "Deployment", routes.Namespace, deploy.Entrance)
+	r.before = func(q kubetest.Request) (int, []byte, bool) {
+		if !strings.HasSuffix(q.Path, "/namespaces/"+routes.Namespace+"/deployments") {
+			return 0, nil, false
+		}
+		return failedAt(http.StatusForbidden)
+	}
+	if res := r.checked(t); len(res.GiveBack) != 0 || !slices.Contains(res.Notes, msgCheckHeld) {
+		t.Errorf("it offers %+v and notes %q", res.GiveBack, res.Notes)
+	}
+
+	r = closed(t)
+	r.before = func(q kubetest.Request) (int, []byte, bool) {
+		if !strings.HasSuffix(q.Path, "/namespaces/"+routes.Namespace+"/deployments") {
+			return 0, nil, false
+		}
+		return failedAt(http.StatusInternalServerError)
+	}
+	if res := r.checked(t); len(res.GiveBack) != 0 || !slices.Contains(res.Notes, msgCheckHeld) {
+		t.Errorf("nobody could see whether it is used: it offers %+v and notes %q", res.GiveBack, res.Notes)
 	}
 
 	// The parts still run, so the address is in use.

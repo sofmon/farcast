@@ -1252,6 +1252,21 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Why it waited.** `farcast run` still refuses a manifest with such calls, so no application can call another one today.
 - **Fix.** Read FatLine's policy, which shows who may be called, in the plan of `add`. Before `run` accepts calls (step A8 there).
 
+### B307. A certificate that a rekey took away is not told from one that never was
+- **What.** When a rekey brings no new certificate, the renewer takes the old one away after an hour, or up to three, and the hostname is closed. `publish check` shows that, and other commands warn while the last order failed. But when the renewer waits for a DNS record at that moment, its record says the same as at a hostname that was opened a minute ago: no certificate, and it waits for DNS. So no other command warns.
+- **Why it waited.** `publish rekey` names every such hostname beside its question and in its result, and `publish check` names the DNS record. It needs a new field in the renewer's record.
+- **Fix.** The renewer notes since when a hostname has had no certificate after it had one. Then that is a warning like an ended one.
+
+### B308. `publish rekey` can call a renewer silent that has only begun
+- **What.** The renewer's record outlives the last `publish rm`. In the first minute or two after a site was opened again, `publish rekey` still sees the old one, refuses, and says that the renewer has written nothing since then. `publish check` and the warnings look at when the renewer's Pod was made and do not say that.
+- **Why it waited.** Somebody has to rekey in the minutes after an opening. The refusal harms nothing, and the same command works a little later.
+- **Fix.** The plan of `rekey` takes the same look as `publish check`.
+
+### B309. No warning when only TechnoCore's copy of the lease keys is gone
+- **What.** Somebody deletes or damages TechnoCore's Secret with the keys for the visitors' entrance while it runs. TechnoCore goes on with the last ones that it read, so the site stays open, and it closes when TechnoCore starts again. `publish check` prints TechnoCore's own sentence about that as a note, and `costs` prints it too. But every line of the check is right, `well` is true, and no command gives it as a warning.
+- **Why it waited.** No farcast command deletes that Secret or writes half of it, so it takes somebody's hand in the cluster. Nothing that is printed is false.
+- **Fix.** The kernel sets a field of its own in what it says about the public side, and the look makes it the warning `redeploy_unfinished`. The text of the note is no good for that, because the kernel in the cluster can be another version.
+
 ## From the helper's folder (2026-12-25)
 
 Found while the owner's helper was made to forget what the board forgets, in [`sdk/go/examples/site/helper`](../sdk/go/examples/site/README.md). None of these could be settled at night. The numbers were handed out that night, after B250 to B259 were used up.

@@ -523,25 +523,31 @@ func notReadyReason(word string) string {
 // that carry the app's door. Those from before the application's first door
 // have none.
 func (c *Client) whyNotReadyInProcess(ctx context.Context, namespace, application string) (NotReady, bool, error) {
-	selector, err := kube.SelectorString(&kube.LabelSelector{MatchLabels: map[string]string{
-		"app.kubernetes.io/name": application, translate.DoorLabel: "true",
-	}})
-	if err != nil {
+	p, found, err := c.newestPod(ctx, namespace, map[string]string{"app.kubernetes.io/name": application, translate.DoorLabel: "true"})
+	if err != nil || !found {
 		return NotReady{}, false, err
+	}
+	return whyNotReady(p), true, nil
+}
+
+// newestPod is the newest Pod with these labels that is not being deleted.
+func (c *Client) newestPod(ctx context.Context, namespace string, labels map[string]string) (kube.Pod, bool, error) {
+	selector, err := kube.SelectorString(&kube.LabelSelector{MatchLabels: labels})
+	if err != nil {
+		return kube.Pod{}, false, err
 	}
 	pods, err := c.kube.ListPods(ctx, namespace, selector)
 	c.flushWarnings()
 	if err != nil {
-		return NotReady{}, false, err
+		return kube.Pod{}, false, err
 	}
 	pods = slices.DeleteFunc(pods, func(p kube.Pod) bool { return p.Metadata.DeletionTimestamp != nil })
 	if len(pods) == 0 {
-		return NotReady{}, false, nil
+		return kube.Pod{}, false, nil
 	}
-	newest := slices.MaxFunc(pods, func(a, b kube.Pod) int {
+	return slices.MaxFunc(pods, func(a, b kube.Pod) int {
 		return a.Metadata.CreationTimestamp.Compare(b.Metadata.CreationTimestamp)
-	})
-	return whyNotReady(newest), true, nil
+	}), true, nil
 }
 
 // whyNotReady reads one Pod. The door comes last, because it waits for the

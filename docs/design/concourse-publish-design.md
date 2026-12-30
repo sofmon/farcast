@@ -236,13 +236,27 @@ It reads as the reader: the record, the checkpoint, the renewer's status, the De
 
 It prints for each hostname what is right, what is missing and the next step. A hostname that is recorded, with everything running and no answer, may be one whose `rm` was stopped: the next step is that `rm`. If the site is to stay open, it is that `rm` and then `add`, because nothing else opens the policy of 1 again.
 
+**Since P3.10, step b** *(2026-12-27, [its design](concourse-p310-design.md), *One look at the public side*)* the lines about the instance and about each certificate come from the one look that later commands take too, and these are new:
+- a renewer whose record is gone is told apart from one that has not looked yet. One that never writes, because it does not come up, is wrong after 20 minutes and no longer waits for ever. One that has only begun is not called silent because of an old record;
+- what a renewer was about to do is not told as the present when it is silent, not there or without a copy;
+- once the new certificate of a rekey is in use, the line no longer calls it old, and says that the one before is not revoked yet. Until step b it called the new one "from before the last rekey" until everything was revoked;
+- a renewer that still has to revoke certificates after the last closing, and says nothing, is wrong. The line names `farcast logs`, because `redeploy` leaves it alone while nothing is open;
+- the money is what the month was charged, as in `costs`, without what live leases still allow;
+- a hostname without a certificate whose last order failed says *there is none*, and no longer *none yet*;
+- when TechnoCore has said nothing for 15 minutes, visitors cannot come in any more, and the line says so;
+- when nobody could see whether the entrance still uses an address, no block gives it back, and a note says that one may cost money;
+- a certificate near its end is wrong, with the time from which a new one was due;
+- an entrance that still has the keys from before the last `redeploy` after 10 minutes, one that is ready and that TechnoCore lets serve nobody, and a TechnoCore without usable keys;
+- a note names each part that does not run the image which this farcast carries;
+- a record from a newer farcast is *not known* and no longer *wrong*. The command still ends with an error.
+
 `well` in the JSON is true when every line is right and every hostname serves. The next step of a hostname is there also while the site still serves: a renewal that fails is said weeks before the certificate ends. On the test side a visit takes the certificate that the renewer got and no other, and goes on to the application's answer.
 
 When nothing is open and no name of the record leads to the address, it prints the block that gives the address back. It says that after the paste the next `add` begins with `--setup-only` again. When the record has no names at all, or this machine has a name that was never used, the block's question says that nobody knows which hostnames lead there.
 
 ## `rekey`
 
-- **Plain:** it is refused while the renewer says that it can order nothing at all: the authority refuses the account or cannot be reached, it has a new agreement, or the account's key is missing. Every hostname would be closed an hour later. An account that is refused counts as soon as one hostname has met it, also in the pause after a failed order and at a renewal. An authority out of reach counts only when nothing is ordered at all, because a rekey ends the pause of one hostname. It is refused too while the renewer has no copy, or has written nothing for 15 minutes, because nobody knows then whether it would make the new ones, and names `redeploy`.
+- **Plain:** it is refused while the renewer says that it can order nothing at all: the authority refuses the account or cannot be reached, it has a new agreement, or the account's key is missing. Every hostname would be closed an hour later. An account that is refused counts as soon as one hostname has met it, also in the pause after a failed order and at a renewal. An authority out of reach counts only when nothing is ordered at all, because a rekey ends the pause of one hostname. It is refused too while the renewer has no copy, or has written nothing for 20 minutes, because nobody knows then whether it would make the new ones, and names `redeploy`.
   - What only one hostname waits for is said beside the question, and again in the result: a DNS record that is missing or wrong, a last order that failed, or its 6 orders of today. It is said also while its present certificate is good, because that one goes. The orders of today count with `--account` too. A hostname whose certificate the renewer cannot write into the cluster keeps the old one, which is not revoked either, also with `--account`. `rm` and then `add` helps there, but only when no other hostname leads to the application: the certificate's Secret and the right to it are made with an application's first hostname. So the text names all of them, to be closed first and opened again afterwards. From P3.10 on `redeploy` is to do it without closing anything.
   - Otherwise the status record is made again if it is missing. Then the record's number goes up by one. The renewer does the rest, and the command says what will happen: an old certificate goes an hour after the renewer saw the number, or up to three hours when many hostnames wait for their turn.
 - **`--account`:** the question says that every hostname is closed until the new DNS records stand.

@@ -1,6 +1,6 @@
 # After `farcast publish`: what the other commands do with a public site
 
-Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Step a is built** (2026-12-27, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
+Status: the plan of step P3.10 of [Concourse P3](concourse-p3-design.md), written 2026-12-27 before its code and corrected the same day after three reviews. **Steps a and b are built** (2026-12-27, offline). Nothing of the others is. That document and [ADR 0026](../adr/0026-publishing-an-application.md) say **what** `redeploy`, `ps`, `costs`, `world` and `release` do once something is public. This one says **how**, settles what they leave open, and splits the work. *What this changes* lists where it differs from them, and *What the operator decided* has the three questions that were not the author's.
 
 Marks: **[inf]** is a conclusion and not something read or tried. **[guess]** is a first number that a walk measures.
 
@@ -16,7 +16,7 @@ The operator agreed to all three recommendations on 2026-12-27. The plan below i
 
 ## One look at the public side
 
-Every command below needs the same things, so one piece of code reads them: the route record, TechnoCore's checkpoint, and the renewer's record. All three are ConfigMaps that the reader may read since P1. When the record is empty or not there, and the checkpoint has seen nothing public or cannot be read, it also asks whether the entrance's Deployment is there.
+Every command below needs the same things, so one piece of code reads them: the route record, TechnoCore's checkpoint, and the renewer's record. All three are ConfigMaps that the reader may read since P1. It also lists the Deployments in `farcast-system` once. That shows whether an entrance is there beside an empty record, and whether the entrance and the renewer have a copy, which no record says.
 
 **The instance's reader takes the look.** Where the writer reads a command's plan, under `--yes` or on a record that names no reader route, the writer takes it after its consent. So warning 8 does not come every time on such an instance.
 
@@ -28,28 +28,28 @@ It gives one of five answers, and no command makes two of them into one:
 | **nothing is open now** | the record says that something was published, and has no route | says so where it matters |
 | **open** | there is a route | the rest of this document |
 | **lost or damaged** | the record is empty or not there, but the checkpoint has seen something public, or the entrance is there. Or the record cannot be understood | says which of the two, and names `farcast publish rm <instance> --everything`. Never "nothing is public": until step a, a record that somebody deleted came back as "never published" |
-| **not read** | the reader may not (it was granted before P1), a read failed, the record is from a newer farcast, or it is empty and nothing else could be read | says that it is not known, and why. It names `farcast reader grant` once more, or a newer farcast |
+| **not read** | the reader may not (it was granted before P1), a read failed, the record is from a newer farcast, or it is empty and one of the other reads failed | says that it is not known, and why. It names `farcast reader grant` once more, or a newer farcast |
 
 - **"Published" is `there is a route`,** and not "the record is there": `kernel deploy` makes an empty one on every instance. It is not "this machine knows an address" either, because another machine may have published.
-- **A checkpoint older than 15 minutes** makes the state "as it was at …", and the renewer's record older than 15 minutes makes a certificate's state the same. Neither is shown as the present.
-- **A missing renewer's record is told apart from an empty one.** Today `publish check` says "it runs, and has not looked yet" in both cases.
+- **A checkpoint older than 15 minutes** makes the state "as it was at …", and the renewer's record older than 20 minutes makes a certificate's state the same. Neither is shown as the present. What the renewer was about to do then is left out, and so is its next step.
+- **A missing renewer's record is told apart from an empty one.** Until step b `publish check` said "it runs, and has not looked yet" in both cases. Without the record the renewer orders nothing, because it may change it and not make it.
 
-**The warnings are one list, made in one place,** from that look:
+**The warnings are one list, made in one place,** from that look. They are lines of `publish check`: it prints every line, and marks those that all other commands print too. So no two commands say different things about one instance *(settled when step b was built)*. In its JSON such a line has a member `warning`, with the same word that `world` uses for its alert. A line that is *not known* has no such member, and the others print the first of these too (number 8). The list:
 
-1. **Visitors cannot come in.** The site is closed, with the reason, both numbers when the reason is the meter, and what opens it. Or it is open, and no entrance runs or none may send. A site that rests has no lease on purpose, so there only a missing copy counts.
+1. **Visitors cannot come in.** The site is closed, with the reason, both numbers when the reason is the meter, and what opens it. Or it is open, and no entrance runs or none may send. A site that rests has no lease on purpose, so there only a missing copy counts. TechnoCore writes its checkpoint before each new lease, so "none may send" is true in it as soon as it stands there. When its last look could not list the entrance's Pods, it counts none, and then that is not known. The money beside it is what the month was charged, the same number as in `costs`: what was sent, and for a Pod that is gone also what it may have sent under its last lease.
 2. **The site rests** until midnight UTC.
-3. **A certificate** has ended, or is near its end. Near its end is when a quarter of the time that the renewer has for renewing is over and there is still no new one. The renewer starts when a third of the lifetime is left, so for a certificate of 90 days that is 22 days before the end, and for one of 47 days 12.
-4. **The certificate renewer** is not there, has no copy, has been silent for 15 minutes, or its record is missing, beside an open route.
-5. **Nobody guards the public side:** TechnoCore is not there or silent, so there are no new leases.
-6. **The last `redeploy` did not end.** An entrance runs that does not have the newest keys, for more than 10 minutes. Everything looks well then, and the site closes when TechnoCore starts again.
+3. **A certificate** has ended, or is near its end. Near its end is when a quarter of the time that the renewer has for renewing is over and there is still no new one. The renewer starts when a third of the lifetime is left, so for a certificate of 90 days that is 22 days before the end, and for one of 47 days 12. Or there is none, and the last order failed; or a rekey takes the old one away soon, and the last order failed. One that was taken away and then waits for DNS cannot be told from one that never was ([backlog](../backlog.md), B307).
+4. **The certificate renewer** is not there, has no copy, has been silent for 20 minutes, or its record is missing, beside an open route. The 20 minutes count from its last record, or from when its newest Pod was made, whichever is later. When nobody could read the Pods, it is not known and no warning of this kind. The record outlives the last `publish rm`, so without that every site that opens again would begin with a dead renewer. And one that never comes up has no record at all.
+5. **Nobody guards the public side:** TechnoCore is not there or silent, or it has no keys to give a lease with, so there are no new ones. After the 15 minutes the last lease has run out too, and the text says that visitors cannot come in, unless this machine's clock is ahead.
+6. **The last `redeploy` did not end.** An entrance runs that does not have the newest keys, for more than 10 minutes. Everything looks well then, and the site closes some minutes after TechnoCore has started again. If it has done that already, there is no lease, and the text says so. When only TechnoCore's own copy of the newest keys is damaged or gone, `publish check` has a note and there is no warning yet ([backlog](../backlog.md), B309).
 7. **The record is lost or damaged,** so nobody can say what is public.
-8. **It is not known,** with the reason.
+8. **It is not known,** with the reason. When several reads failed, the first one stands for all.
 
 **Which commands warn:** `world`, `ps`, `costs`, `usage`, `logs`, `publish check` and the other `publish` commands, `run`, `redeploy`, `kernel deploy`, `kernel confirm` and `storage deploy`. The last three look beside their plan and not inside it, because `install --plan` makes such plans without a cluster.
 
 - `costs`, `world` and `publish check` have them in their report. All others print them on stderr, as `warning: …`, also with `-o json`. `logs` prints them **before** the log, because with `--follow` nobody sees the end.
 - The list has one printer. Under `--events` it says each with the code `public_side`, a new one, and no hostname.
-- **A look that fails never fails a command that only shows something,** and neither does a lost record. The command prints the warning and goes on. The look has 5 seconds **[guess]**, and then the warning is number 8.
+- **A look that fails never fails a command that only shows something,** and neither does a lost record. The command prints the warning and goes on. The look has 5 seconds **[guess]**, and then the warning is number 8. `publish check` has no such limit, because the look is its own work.
 - **`run` refuses on a lost record.** Today it takes a missing one for "nothing is public" and takes the door out of the site.
 
 ## `redeploy`
@@ -154,7 +154,7 @@ Each write goes out only while the record is still the one that this command wro
 - **An application says where it is public,** and the app shows that on its panel and marks its tile. No new kind of line is drawn on the map yet.
 - **The new alerts** are the warnings of the look, one kind for each: `public_not_served`, `public_resting`, `site_certificate`, `renewer_down`, `public_unguarded`, `redeploy_unfinished`, `public_record_lost`. Warning 8 is the state of the section and no alert. `public_part_differs` comes on top. When only the total is over the limit, the alert that is there gets other words: applications go on, the amount, and which lever is left.
 - **The words when closed** are *visitors cannot come in*, never "Concourse has stopped". The renewer goes on.
-- **A part is "not the one that this farcast carries",** and not "older". Two digests only say that they differ. It is said only when this farcast carries its parts and the running one was not put there on purpose from source. It covers the door in each application, the entrance and the renewer, in `world` and in `publish check`.
+- **A part is "not the one that this farcast carries",** and not "older". Two digests only say that they differ. It is said only when this farcast carries its parts and the running one was not put there on purpose from source. It covers the door in each application, the entrance and the renewer, in `world` and in `publish check`. In `publish check` it is a note, and `well` stays true: nothing is broken, and on a second machine with an older farcast it would never be true again.
 - **The public address is not in the document.** The rule that `world` carries no address of the instance stays. `publish check` shows it.
 - **The renewer's entry in FatLine's policy** is no line of `world`, by namespace and name. Every other entry there is still told. When FatLine refuses something of the renewer, that is still counted, because then certificates cannot be renewed.
 - The numbers from the entrance can be anything. They are capped before they are written, because the app reads them as 64-bit numbers with a sign.
@@ -187,8 +187,8 @@ Each is whole: code, tests, documents, a review, and one commit on the operator'
 
 | Step | What | Needs |
 |---|---|---|
-| **a** | TechnoCore: both fields and the lost record; `kernel confirm` and `kernel deploy` for a lost record | the calls steps A4 to A6 on `main` |
-| **b** | the one look and its warnings; `publish check`: the renewer's missing record, certificates near their end, parts that differ, the block's rule as one function | a |
+| **a**, built | TechnoCore: both fields and the lost record; `kernel confirm` and `kernel deploy` for a lost record | the calls steps A4 to A6 on `main` |
+| **b**, built | the one look and its warnings; `publish check`: the renewer's missing record, certificates near their end, parts that differ, the block's rule as one function. The commands that print the warnings on stderr come with steps c to f | a |
 | **c** | `redeploy`, with the texts of `check`, `budget` and `rekey` that send there | a, b |
 | **d** | `ps`, `costs`, `usage`, `logs`, `run`, `storage deploy`, the warnings of `kernel deploy` and `kernel confirm`, the other `publish` commands, and the floor | b |
 | **e** | `world` and `instances` at schema 4, the rehearsal, and the Mac app | b |
@@ -219,7 +219,7 @@ Each is whole: code, tests, documents, a review, and one commit on the operator'
 5. **`world` does not show the public address.** The P3 design says that the address stands in the record for `publish check` and `world`.
 6. **`world` and `publish check` say that a part is not the one this farcast carries,** and not that it is older (ADR 0026, decision 12). A farcast built from source says nothing.
 7. **`connect`, `build`, `kernel meter`, `reader grant`, `storage key rotate` and `storage key pin` do not warn,** and `connect` and `build` do not count the public parts in the floor that they show. The ADR says "every command that reads the instance". These do their own work, and would need the reads for nothing else.
-8. **A renewer is silent after 15 minutes,** as `publish check` has it. The P3 design says 30.
+8. **A renewer is silent after 20 minutes.** The P3 design says 30, and `publish check` had 15 until step b. It writes at the first look after 10 minutes, and a look that revokes certificates can take 5, so 15 would now and then call a healthy one silent. `publish rekey` uses the same number.
 9. **`release` erases the account's keys and does not ask** (decision 2 above), **and closes no account at the authority.** That is the one exception to "no key goes away before the authority has answered". Both are in the backlog (B304, B305).
 10. **The warning before a published application's own storage certificate ends** (ADR 0026, decision 12) comes with the step that renews these, [instance certificates](instance-certificates-design.md) steps 3 and 4. Here it is only the site's certificate.
 
