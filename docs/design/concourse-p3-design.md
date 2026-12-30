@@ -375,7 +375,7 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | **P3.8** | the two Cloud Shell blocks and the call for the one-time secret | nothing here | built 2026-12-25; no command uses them yet |
 | **P3.9** | `farcast publish` | P3.6, P3.8 | [designed on its own](concourse-publish-design.md), 2026-12-26, in seven steps. Built, offline: all seven, `add`, `check`, `budget`, `rekey` and `rm` |
 | **P3.10** | `redeploy`, `ps`, `costs`, `world` with the app, `release` | P3.9, and P3.6b before `redeploy` makes new lease keys | [designed on its own](concourse-p310-design.md), 2026-12-27, in seven steps. Steps a to d are built, 2026-12-27 to 2026-12-30, offline: TechnoCore's half, `publish check`, `redeploy`, and the warnings of the other commands with `ps`, `costs`, `usage`, `logs` and the floor. The others are not |
-| **P3.11** | one rehearsal of the whole on one Mac: TechnoCore, entrance, meter, door, renewer and the test authority, with a browser | P3.10 | |
+| **P3.11** | one rehearsal of the whole on one Mac: TechnoCore, entrance, meter, door, renewer and the test authority, with a browser | P3.10 | Not begun. Since 2026-12-30 the free test at Google comes before it, below |
 
 **What "built" means here:** offline, on one Mac, with tests of their own. A release farcast carries the three images, about 10 MB more than before. No command of farcast deploys one, and none has run in a cluster. The authority in the renewer's tests is one that we wrote.
 
@@ -393,7 +393,7 @@ Each step is whole: code, tests, documents, reviewed, and it leaves the reposito
 | Every command that reads the instance warns about its public side | P3.10, step d, built, but for `world` (step e) and the commands that the plan leaves out |
 | The sentences in other documents that change when P3 is there | P3.10 |
 
-**The first thing that needs the operator** is the free test at Google (ADR 0026, *Phases*, P3): a test hostname, two DNS records and one paste. Its answers can change P3.4 and P3.8, so it is best done while those are built.
+**The first thing that needs the operator** is the free test at Google (ADR 0026, *Phases*, P3). Its answers can change P3.4 and P3.8, so on 2026-12-30 the operator put it before P3.11. Its programs and [its runbook](../runbooks/adr-0026-free-certificate-test.md) are written since that day, and it has not run: a test hostname, nine DNS records and two pastes. Two of the records are the ones that `publish add` prints. The others are there for the questions that a working site never asks.
 
 ## What is not built here
 
