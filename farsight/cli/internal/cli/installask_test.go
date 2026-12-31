@@ -36,7 +36,7 @@ var askGolden = map[string]string{
   The load balancer, the public address the instance is reached at: USD 18.25 a month
   FatLine, the private door at that address, which opens only to this instance's certificates, and its monitor Shrike: USD 11.09 a month, at most USD 19.82 a month
   The reader, an identity that looks and changes nothing: costs nothing
-  TechnoCore, which watches the spending: USD 3.70 a month, at most USD 9.91 a month
+  TechnoCore, which watches the spending: USD 3.69 a month, at most USD 9.91 a month
   DataSphere's keyholder, which the storage is opened with: USD 7.39 a month, at most USD 19.82 a month
   Opening the storage, with keys from this machine: costs nothing
 
@@ -313,7 +313,7 @@ var askStates = func() []askState {
 		{"a hand-off that stopped beside a cluster of its name", func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.fp.finding = planck.ClusterFinding{State: planck.ClusterAdoptable}
-		}, both, msgAskNoHandOff, []string{msgAskAgainLine, msgAskAloneLine, msgAskReleaseToo}},
+		}, both, msgAskNoHandOff, ofHandOff},
 		{"a create that failed", unfinished(config.InstanceError), both, msgAskNoCreate, ofCreate},
 		{"a create that did not end", unfinished(config.InstanceProvisioning), both, msgAskNoCreate, ofCreate},
 		{"a cluster alone", func(t *testing.T, r *planRig) {
@@ -380,6 +380,25 @@ func TestAskAnsweredNo(t *testing.T) {
 	}
 }
 
+// A no beside an entry that came back after its record asked for the cluster
+// does not say that none was asked for: the release it names deletes the
+// cluster of that name.
+func TestAskAnsweredNoOnceTheClusterWasAskedFor(t *testing.T) {
+	r := newPlanRig(t)
+	r.stop(t, "moved")
+	r.saveRecord(t, func(m *config.InstanceMetadata) { m.ClusterAsked = true })
+	_, stderr, code := r.atPrompt(t, "n\n")
+	if code != 0 || !strings.Contains(stderr, fmt.Sprintf(msgAskNoCreate, "atlas")+"\n") || !strings.HasSuffix(stderr, fmt.Sprintf(msgAskReleaseAll, "atlas")+"\n") {
+		t.Errorf("a no exited %d:\n%s", code, printable(stderr))
+	}
+	forgetRoleCredentials()
+	setInteractive(t, true)
+	stdout, stderr, code := routerInstall(t, r.dir, strings.NewReader("atlas\n"), "release", "atlas")
+	if code != 0 || r.fp.deleteCalls != 1 {
+		t.Errorf("the release exited %d, and asked %d times for the cluster's delete; want once:\n%s", code, r.fp.deleteCalls, printable(stdout+stderr))
+	}
+}
+
 // lineNamed is the line of a command a text names: its quotes and "farcast"
 // gone, and the setup's line given.
 func lineNamed(named string) []string {
@@ -401,6 +420,12 @@ func (r *planRig) works(t *testing.T, named string) {
 	if line[0] == "release" {
 		answers = "atlas\n"
 	}
+	// Beside its entry the instance never asked for a cluster, and a release of
+	// it deletes none.
+	deletes := 1
+	if pending, _ := r.dir.PendingExists("atlas"); pending {
+		deletes = 0
+	}
 	forgetRoleCredentials()
 	setInteractive(t, true)
 	defer setInteractive(t, false)
@@ -410,8 +435,8 @@ func (r *planRig) works(t *testing.T, named string) {
 	}
 	switch meta, err := r.dir.LoadInstanceMetadata("atlas"); {
 	case line[0] == "release":
-		if exists, _ := r.dir.InstanceExists("atlas"); exists || r.fp.deleteCalls != 1 {
-			t.Errorf("%s left the instance %t, and asked %d times for its cluster's delete", named, exists, r.fp.deleteCalls)
+		if exists, _ := r.dir.InstanceExists("atlas"); exists || r.fp.deleteCalls != deletes {
+			t.Errorf("%s left the instance %t, and asked %d times for its cluster's delete; want %d", named, exists, r.fp.deleteCalls, deletes)
 		}
 		pendingGone(t, r.dir, "atlas")
 	case slices.Contains(line, "--abandon"):
@@ -558,7 +583,7 @@ func TestAskLooksAgain(t *testing.T) {
 		}, kindPlanChanged, "The cluster, one that is there already: "},
 		{"a cluster it cannot take", func(_ *testing.T, r *planRig) {
 			r.fp.finding = planck.ClusterFinding{State: planck.ClusterOther, Why: "it is in an error state"}
-		}, kindClusterFailed, ""},
+		}, kindClusterForeign, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := terminalRig(t, nil)
@@ -899,68 +924,5 @@ func TestAskKeepsTheValues(t *testing.T) {
 	}
 	if r.fp.created != nil {
 		t.Error("a cluster was made")
-	}
-}
-
-// A release gives up an install whose hand-off stopped, which it finishes on
-// this machine once it is agreed to: by the retyped name and under --yes, in
-// every place the hand-off can have stopped. A no leaves it as it was. No plan
-// of a release shows that, so --plan and --confirm refuse it.
-func TestReleaseFinishesAStoppedHandOff(t *testing.T) {
-	for _, s := range askStates {
-		if !strings.HasPrefix(s.name, "a hand-off") {
-			continue
-		}
-		t.Run(s.name+", --yes", func(t *testing.T) {
-			r := s.at(t)
-			if stdout, stderr, code := routerInstall(t, r.dir, nil, "release", "atlas", "--yes"); code != 0 || !strings.Contains(stdout, r.e.p.Draw.Pool) {
-				t.Fatalf("release exited %d, or printed no block for the setup:\n%s", code, printable(stderr))
-			}
-			if exists, _ := r.dir.InstanceExists("atlas"); exists {
-				t.Error("the instance is still recorded")
-			}
-			pendingGone(t, r.dir, "atlas")
-		})
-		t.Run(s.name+", unchanged", func(t *testing.T) {
-			r := s.at(t)
-			before := treeOf(t, r.dir.Path())
-			setInteractive(t, true)
-			if _, stderr, code := routerInstall(t, r.dir, strings.NewReader("no\n"), "release", "atlas"); code != 0 || !strings.Contains(stderr, "Aborted.") {
-				t.Errorf("release answered with another name exited %d:\n%s", code, printable(stderr))
-			}
-			setInteractive(t, false)
-			for _, flags := range [][]string{{"--plan"}, {"--confirm", "sha256:" + strings.Repeat("0", 64)}} {
-				stdout, _, code := routerInstall(t, r.dir, nil, append([]string{"-o", "json", "release", "atlas"}, flags...)...)
-				if kind, message := envelopeOf(t, stdout); code != 1 || kind != kindInstallState || message != fmt.Sprintf(msgHandOffPlanned, "atlas", "atlas") {
-					t.Errorf("release %s exited %d, %s: %s", flags[0], code, kind, message)
-				}
-			}
-			sameTree(t, "a release that was not agreed to", before, treeOf(t, r.dir.Path()))
-			r.writerIdle(t, "a release that was not agreed to")
-			if r.fp.deleteCalls != 0 {
-				t.Error("a cluster's delete was asked for")
-			}
-		})
-	}
-}
-
-// A hand-off that release cannot finish on this machine is left as it is, and
-// nothing is deleted: with keys both in the entry and in the instance, neither
-// is moved over the other, and the refusal says so.
-func TestReleaseStopsWhereTheHandOffCannotFinish(t *testing.T) {
-	r := newPlanRig(t)
-	r.stop(t, "recorded")
-	if err := os.Mkdir(filepath.Join(r.dir.InstancePath("atlas"), "identity"), 0o700); err != nil {
-		t.Fatal("the instance's identity/ could not be made")
-	}
-	before := treeOf(t, r.dir.Path())
-	stdout, stderr, code := routerInstall(t, r.dir, nil, "release", "atlas", "--yes")
-	if code != 1 || stdout != "" || !strings.Contains(stderr, "instances/atlas/identity is there already, and the entry's keys are not moved over it") {
-		t.Errorf("release exited %d, with %d bytes on stdout:\n%s", code, len(stdout), printable(stderr))
-	}
-	sameTree(t, "a release that could not finish the hand-off", before, treeOf(t, r.dir.Path()))
-	r.writerIdle(t, "a release that could not finish the hand-off")
-	if r.fp.deleteCalls != 0 {
-		t.Error("a cluster's delete was asked for")
 	}
 }

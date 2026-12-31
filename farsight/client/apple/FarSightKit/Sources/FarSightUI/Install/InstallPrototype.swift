@@ -41,7 +41,7 @@ struct InstallPrototypeTools: View {
     @Environment(\.palette) private var palette
     @Environment(\.installSize) private var size
 
-    static let words = "Illustrative: nothing here runs farcast, opens a browser or reaches a cloud"
+    static let words = "Illustrative: nothing here runs farcast, opens a browser, saves a file or reaches a cloud"
 
     /// The setup whose line Cloud Shell would print, on the screen that
     /// waits for it.
@@ -66,7 +66,7 @@ struct InstallPrototypeTools: View {
                         .help("Copies what Cloud Shell would print, for you to paste below")
                 }
                 Menu("Play…") { courses }
-                    .help("Starts the prototype again, with another course of events")
+                    .help("Starts the prototype again, with another course of events, once no run is at work")
             }
         }
         .fixedSize()
@@ -94,6 +94,8 @@ struct InstallPrototypeTools: View {
                     Text(verbatim: course.title)
                 }
             }
+            // `InstallModel.restart` refuses it then.
+            .disabled(journey.flow.isBusy)
         }
     }
 }

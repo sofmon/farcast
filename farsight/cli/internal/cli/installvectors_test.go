@@ -32,14 +32,14 @@ import (
 // installVectorFiles are the vectors under testdata/install, each written by
 // one of this file's tests (TestEveryVectorFileIsProduced).
 var installVectorFiles = []string{
-	"check_offer", "check_ok", "check_new_project", "check_warned", "check_refused", // TestInstallCheckVectors
+	"check_offer", "check_ok", "check_new_project", "check_warned", "check_refused", "check_cannot_install", // TestInstallCheckVectors
 	"setup", "setup_new_project", // TestInstallSetupVector
 	"verified", "verified_before", // TestInstallVerifiedVectors, installverify_test.go
 	"result", "result_priced_elsewhere", // TestInstallResultVectors
 	"abandon", "abandon_never_shown", "abandon_ids_gone", "abandon_google_made_key", "abandon_raced", // TestInstallAbandonVectors
 	"error_line_refused", "error_setup_mismatch", "error_name_taken", // TestInstallErrorVectors
 	"error_install_pending", "error_install_state", "error_pending_unrecorded",
-	"release_result", "release_result_no_teardown", "release_result_finish", "error_bucket_holds_data", // releasevectors_test.go
+	"release_result", "release_result_no_teardown", "release_result_finish", "release_result_handoff", "error_bucket_holds_data", // releasevectors_test.go
 }
 
 // The vectors' two role IDs, and an anchor for each made once by devicekey's
@@ -170,6 +170,15 @@ func vectorRoles(t *testing.T) []setupRole {
 	return out
 }
 
+// carrying gives cmd the commands of a FarCast's parts, each of a farcast that
+// carries c and is a release. A plain test binary carries nothing, and says so.
+func carrying(cmd installCommand, c *fakeCarried) installCommand {
+	for _, d := range cmd.wholeCommands().deployers() {
+		asRelease(d, c)
+	}
+	return cmd
+}
+
 // installCheckOutput is 'install --check' of cmd against dir, in JSON, its
 // name drawn from vectorDraws, and what it said on stderr.
 func installCheckOutput(t *testing.T, dir config.Dir, cmd installCommand) []byte {
@@ -185,14 +194,18 @@ func installCheckOutput(t *testing.T, dir config.Dir, cmd installCommand) []byte
 	return out.Bytes()
 }
 
-// The check, alone and with each input: good, warned of, and refused. None
-// names a project, a number, or another instance on this machine.
+// The check, alone and with each input: good, warned of, and refused, each by a
+// release farcast; and alone by one built from source where there is no
+// checkout, as the app runs one. None names a project, a number, or another
+// instance on this machine.
 func TestInstallCheckVectors(t *testing.T) {
 	useVectorInstallStamp(t)
 	for _, v := range []struct {
 		name string
 		make func(t *testing.T, dir config.Dir)
 		cmd  installCommand
+		// source is a farcast that carries nothing.
+		source bool
 	}{
 		{name: "check_offer"},
 		{name: "check_ok", cmd: installCommand{name: "atlas", project: "proj-atlas", region: "us-central1", costLimit: 100}},
@@ -206,13 +219,16 @@ func TestInstallCheckVectors(t *testing.T) {
 			writeRecord(t, dir, meta)
 		}, cmd: installCommand{name: "atlas", project: vecPendingProject, region: "me-central2", costLimit: 30}},
 		{name: "check_refused", cmd: installCommand{name: "farcast-atlas", project: "Proj_Atlas", region: "us-central1-a", costLimit: math.NaN()}},
+		{name: "check_cannot_install", source: true},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			dir := vectorConfigDir(t)
 			if v.make != nil {
 				v.make(t, dir)
 			}
-			got := installCheckOutput(t, dir, v.cmd)
+			carried := newFakeCarried()
+			carried.none = v.source
+			got := installCheckOutput(t, dir, carrying(v.cmd, carried))
 			quotesNoneOf(t, "the check", string(got), append(vecCertSecrets(t), "proj-atlas", "Proj_Atlas", vectorMeta().Project, "beacon", dir.Path()))
 			checkVector(t, "install", v.name, got)
 		})

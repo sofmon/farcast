@@ -151,7 +151,7 @@ struct VectorTests {
         for name in try Vectors.names("world") where name != "error_not_found.json" {
             #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("world/\(name)")).schema == 3, "\(name)")
         }
-        #expect(try Vectors.names("instances") == ["certificate.json", "empty.json", "pending.json", "unreadable.json"])
+        #expect(try Vectors.names("instances") == ["certificate.json", "empty.json", "handoff.json", "pending.json", "unreadable.json"])
         for name in try Vectors.names("instances") {
             #expect(try JSONDecoder().decode(Head.self, from: try Vectors.data("instances/\(name)")).schema == 3, "\(name)")
         }
@@ -548,6 +548,10 @@ struct VectorTests {
         #expect(atlas.identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader], anchor: .noAnchor))
         #expect(lab.identity == InstanceIdentity(readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [], anchor: .noAnchor))
         #expect(broken.identity == nil && blank.identity == nil)
+        // Whether a cluster may be there is said of one that could not be
+        // read too: nobody knows that none is.
+        #expect(listing.instances.map(\.clusterAsked) == [true, true, true, true])
+        #expect(try Self.keys("instances/unreadable.json", "instances")[1][""] == ["busy", "cluster_asked", "error", "name"])
         #expect(listing.pending.isEmpty)
         #expect(listing.readableNames == ["atlas", "broken", "empty", "lab"])
     }
@@ -561,7 +565,7 @@ struct VectorTests {
     func everyErrorKindMaps() throws {
         struct Kinds: Decodable { let kinds: [String] }
         let wire = try JSONDecoder().decode(Kinds.self, from: try Vectors.data("kinds/kinds.json")).kinds
-        #expect(wire.count == 30)
+        #expect(wire.count == 32)
         #expect(wire.contains("credential_expired"))
         #expect(!wire.contains { ["kubectl_missing", "kubectl_failed", "gcloud_mismatch", "gcloud_signed_out", "auth_tool_missing", "not_migrated"].contains($0) })
         let mapped = wire.map(CLIDocuments.kind)
@@ -704,6 +708,10 @@ struct VectorTests {
         #expect(pending.map(\.state) == [.keysMade, .setupShown, .coordinatesReceived, .unknown, .unknown])
         #expect(pending.map(\.ageDays) == [1, 8, 2, nil, nil])
         #expect(pending.map(\.stale) == [false, true, false, false, false])
+        // Another farcast was at work on two of them, one of which cannot be
+        // read.
+        #expect(pending.map(\.busy) == [false, true, false, false, true])
+        #expect(listing.instances.map(\.busy) == [false])
         #expect(pending.map(\.since) == [
             Date(timeIntervalSince1970: 1_794_391_200), Date(timeIntervalSince1970: 1_793_786_400),
             Date(timeIntervalSince1970: 1_794_304_800), nil, nil,
@@ -716,12 +724,15 @@ struct VectorTests {
         #expect(ember.problem?.message.hasPrefix("pending/ember/pending.yaml") == true)
         #expect(ember.problem?.readerRoute == nil)
         // An entry whose pending.yaml is gone is no unreadable one: only its
-        // removal is left, and the wizard offers that.
-        let finch = pending[4]
+        // removal is left, and the wizard offers that, once the farcast that
+        // is at work on it is done.
+        var finch = pending[4]
         #expect(finch.problem?.section == .record && finch.problem?.kind == .pendingUnrecorded)
         #expect(pending.map { InstallResume($0) } == [
-            .showSetup, .showSetup, .explain(.deviceAdd), .explain(.unreadable), .removeOnly,
+            .showSetup, .atWork, .explain(.deviceAdd), .explain(.unreadable), .atWork,
         ])
+        finch.busy = false
+        #expect(InstallResume(finch) == .removeOnly)
         #expect(pending.map(\.note) == [
             "pending install · keys made · 1 day",
             "pending install · setup shown · 8 days · stale",
@@ -730,11 +741,11 @@ struct VectorTests {
         ])
         // Pending names are never read.
         #expect(listing.readableNames == ["atlas"])
-        // Go wrote an errored entry as its name and its error alone, and
-        // every other entry with its five keys.
+        // Go wrote an errored entry as its name, `busy` and its error alone,
+        // and every other entry with its six keys.
         #expect(try Self.keys("instances/pending.json", "pending").map { $0[""] ?? [] } == [
-            ["kind", "name", "since", "stale", "state"], ["kind", "name", "since", "stale", "state"],
-            ["kind", "name", "since", "stale", "state"], ["error", "name"], ["error", "name"],
+            ["busy", "kind", "name", "since", "stale", "state"], ["busy", "kind", "name", "since", "stale", "state"],
+            ["busy", "kind", "name", "since", "stale", "state"], ["busy", "error", "name"], ["busy", "error", "name"],
         ])
     }
 
@@ -749,11 +760,13 @@ struct VectorTests {
         // beacon's kernel was deployed and its apply failed, which only
         // `missing` tells.
         #expect(listing.instances.map(\.missing) == [[], ["technocore"]])
+        #expect(listing.instances.map(\.busy) == [false, true])
+        #expect(listing.instances.map(\.clusterAsked) == [true, true])
         #expect(listing.instances[1].components[.kernel] == true)
         // JSONDecoder passes over a key it does not decode, so a key Go
         // added by mistake, an ID say, would never show here: the keys are
         // held to the three, and the routes to the two.
-        for name in ["certificate.json", "pending.json", "unreadable.json"] {
+        for name in ["certificate.json", "handoff.json", "pending.json", "unreadable.json"] {
             for entry in try Self.keys("instances/\(name)", "instances") where entry["identity"] != nil {
                 #expect(entry["identity"] == ["anchor", "roles", "routes"], "\(name)")
                 #expect(entry["routes"] == ["reader", "writer"], "\(name)")
@@ -765,17 +778,21 @@ struct VectorTests {
         #expect(ReaderStep.writer(for: listing.instances[1]) == "writer: none on this Mac")
     }
 
-    @Test("the app's argv: three commands, flags first, -- before the instance")
-    func appArgv() throws {
-        let argv = try Vectors.argv()
-        #expect(Set(argv.keys) == ["version", "instances", "world"])
-        for command in [CLICommand.version, .instances, .world("atlas")] {
-            let name = switch command {
-            case .version: "version"
-            case .instances: "instances"
-            case .world: "world"
-            }
-            #expect(command.arguments(configDirectory: "/c") == (try Vectors.argv(name, config: "/c", instance: "atlas")))
-        }
+    @Test("instances/handoff.json: a cluster may bill unless farcast says that none was asked for, whatever the status is and what stands beside the record")
+    func handOffVector() throws {
+        let document = try CLIDocuments.instances(try Vectors.data("instances/handoff.json"))
+        #expect(document.instances.map(\.name) == ["alder", "birch", "cedar"])
+        #expect(document.instances.map(\.status) == [.deleting, .deleting, .provisioning])
+        #expect(document.instances.map(\.clusterAsked) == [true, false, false])
+        #expect(document.pending.map(\.name) == ["alder", "cedar"])
+        let listing = InstallListing(instances: document.instances, pending: document.pending)
+        func standing(_ name: String) -> InstallStanding { InstallStanding(name, in: listing) }
+        // A release that stopped at the cluster's delete, beside an entry with
+        // no pending.yaml, which is what one of a hand-off leaves as well.
+        #expect(!standing("alder").isHandOff && standing("alder").clusterMayExist && standing("alder").canBeReleased)
+        // One that has only this Mac left to do, and a hand-off as it stopped.
+        #expect(standing("birch").isHandOff && !standing("birch").clusterMayExist && standing("birch").canBeReleased)
+        #expect(standing("cedar").isHandOff && !standing("cedar").clusterMayExist && standing("cedar").canBeReleased)
+        #expect(document.instances.map { InstallResume($0.name, in: listing) } == [.finishRelease, .finishRelease, .plan])
     }
 }

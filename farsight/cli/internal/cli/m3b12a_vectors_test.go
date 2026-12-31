@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -275,6 +276,54 @@ func instancesCertificateVectorDir(t *testing.T) (dir config.Dir, log *identityL
 		}
 	}
 	return dir, useCertificateSeams(t, fake), roleIDs
+}
+
+// instancesHandOffVectorDir is a config directory with three installs on the
+// certificate route that stopped once their record was written: alder, whose
+// cluster was asked for and whose release then stopped, beside an entry with
+// no pending.yaml; birch, whose release found that none was asked for and
+// stopped once its keys and its entry were gone; and cedar, as its hand-off
+// left it. secrets are the values no listing may carry.
+func instancesHandOffVectorDir(t *testing.T) (dir config.Dir, secrets []string) {
+	t.Helper()
+	dir = vectorConfigDir(t)
+	useCertificateSeams(t, kubetest.NewFederation(t))
+	for _, v := range []struct {
+		name string
+		left func(m *config.InstanceMetadata, entry, instance string) error
+	}{
+		{"alder", func(m *config.InstanceMetadata, entry, instance string) error {
+			m.Status, m.ClusterAsked = config.InstanceDeleting, true
+			return errors.Join(os.Rename(filepath.Join(entry, "identity"), filepath.Join(instance, "identity")),
+				os.Remove(filepath.Join(entry, "pending.yaml")))
+		}},
+		{"birch", func(m *config.InstanceMetadata, entry, _ string) error {
+			m.Status, m.CloudDeleted, m.ClusterNeverAsked = config.InstanceDeleting, true, true
+			return os.RemoveAll(entry)
+		}},
+		{"cedar", func(*config.InstanceMetadata, string, string) error { return nil }},
+	} {
+		e := m3b14cPending(t, dir, v.name, "gke", config.RouteCertificate, config.PendingVerified, nil)
+		e.p.CreatedAt = vectorNow.Add(-time.Hour)
+		if err := dir.SavePending(v.name, e.p); err != nil {
+			stepFailed(t, "dir.SavePending", err)
+		}
+		meta, err := handOffMeta(e.p, map[string]time.Time{config.RoleReader: vecAnchorOK, config.RoleWriter: vecAnchorOK}, vectorNow)
+		if err != nil {
+			stepFailed(t, "handOffMeta", err)
+		}
+		if err := dir.CreateInstance(v.name); err != nil {
+			stepFailed(t, "dir.CreateInstance", err)
+		}
+		if err := v.left(meta, filepath.Join(dir.PendingDir(), v.name), dir.InstancePath(v.name)); err != nil {
+			t.Fatal("the vector's directory could not be made")
+		}
+		if err := dir.SaveInstanceMetadata(v.name, meta); err != nil {
+			stepFailed(t, "dir.SaveInstanceMetadata", err)
+		}
+		secrets = append(append(secrets, m3b14cValues(e)...), meta.Project, meta.Cluster)
+	}
+	return dir, secrets
 }
 
 // certificateStateCalls is what the identity seam logs for one instance on

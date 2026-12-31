@@ -104,18 +104,23 @@ func TestInstancesVectors(t *testing.T) {
 	// device adds, a fresh one, a stale one, a device add, one whose
 	// pending.yaml does not parse and one with no pending.yaml, by name, the
 	// last two of different kinds. No pending entry's project or drawn ID is
-	// carried.
+	// carried. Another farcast is at work on comet, and on finch, which
+	// cannot be read.
 	t.Run("pending", func(t *testing.T) {
 		dir := instancesPendingVectorDir(t)
+		beingWorkedOn(t, dir, "comet")
+		beingWorkedOn(t, dir, "finch")
 		got := runInstancesJSON(t, dir)
 		instancesLeakCheck(t, dir, got, vecCertSecrets(t))
 		checkVector(t, "instances", "pending", got)
 	})
 	// V2: two records on the certificate route, one holding both roles and
 	// its writer's anchor 30 days from its end, one holding the reader
-	// alone; no pending entry. The identity store is told by stats.
+	// alone; no pending entry. The identity store is told by stats. Another
+	// farcast is at work on beacon.
 	t.Run("certificate", func(t *testing.T) {
 		dir, log, roleIDs := instancesCertificateVectorDir(t)
+		beingWorkedOn(t, dir, "beacon")
 		got := runInstancesJSON(t, dir)
 		secrets := roleIDs
 		for _, name := range []string{"atlas", "beacon"} {
@@ -132,6 +137,27 @@ func TestInstancesVectors(t *testing.T) {
 		}
 		checkVector(t, "instances", "certificate", got)
 	})
+	// What is left of installs and releases that stopped, and whether a cluster
+	// may have been asked for: of a release whose cluster's delete failed,
+	// beside an entry that was never recorded, it may; of a hand-off that
+	// stopped, and of one whose release has only this machine left to do, none
+	// was. The status alone tells none of it.
+	t.Run("handoff", func(t *testing.T) {
+		dir, secrets := instancesHandOffVectorDir(t)
+		got := runInstancesJSON(t, dir)
+		instancesLeakCheck(t, dir, got, secrets)
+		checkVector(t, "instances", "handoff", got)
+	})
+}
+
+// beingWorkedOn is dir with another farcast at work on name, until the test ends.
+func beingWorkedOn(t *testing.T, dir config.Dir, name string) {
+	t.Helper()
+	letGo, err := dir.LockRun(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(letGo)
 }
 
 // instancesLeakCheck fails t if the listing got carries the config

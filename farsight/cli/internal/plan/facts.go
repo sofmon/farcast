@@ -71,9 +71,15 @@ type CostFact struct {
 	OneOff   []OneOffCost   `json:"one_off"`
 	// StandingMonthCents is what Standing comes to a month together: what
 	// this plan's own workloads cost, where FloorMonthCents is the
-	// instance's. It is rounded once, from the amounts before rounding, so
-	// it can be a cent or so beside the sum of the lines.
+	// instance's. It is rounded once, from the amounts before rounding, and
+	// the lines add up to it, so a line can be a cent beside what the same
+	// workload costs in another plan.
 	StandingMonthCents int64 `json:"standing_month_cents"`
+	// StandingMaxMonthCents is the most that Standing comes to a month
+	// together: each line's MaxMonthCents, or its MonthCents where it has
+	// none, and these add up to it too. It is null where no line has a
+	// maximum. An app that shows it need not add money up itself.
+	StandingMaxMonthCents *int64 `json:"standing_max_month_cents"`
 	// FloorMonthCents and BelowFloor come from the command's own floor.
 	// BelowFloor is consented to by confirming the plan; it is never a block.
 	FloorMonthCents int64   `json:"floor_month_cents"`

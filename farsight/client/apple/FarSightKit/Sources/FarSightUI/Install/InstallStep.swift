@@ -81,6 +81,9 @@ enum InstallReading: Equatable {
     /// The plan as farcast states it, and its digest.
     case plan
     case teardown
+    /// What farcast printed as a removal ended, where the app could not read
+    /// it.
+    case answer
 }
 
 extension InstallPart {

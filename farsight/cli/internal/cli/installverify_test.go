@@ -116,8 +116,9 @@ type joinedVector struct {
 }
 
 // TestStdinAnswerVectors writes testdata/coordinates/joined.json: an answer
-// that arrives whole, all of stdin, taken and refused, as the FarSight app is
-// to read a paste too (B152). Each is run through checkCoordinates.
+// that arrives whole, all of stdin, taken and refused. The FarSight app reads
+// a paste by the same rules, and its tests hold it to this file
+// (SetupAnswerTests.swift). Each is run through checkCoordinates.
 func TestStdinAnswerVectors(t *testing.T) {
 	s := m3b6Setup
 	drawn := s
@@ -686,6 +687,21 @@ func TestInstallKeepsAnEntryAnotherRunChanged(t *testing.T) {
 		}
 		m3b14cPending(t, r.dir, "atlas", r.prov, config.RouteCertificate, config.PendingSetupShown, nil)
 	}
+	// The new install's keys can still be enrolled: the run that read its line
+	// for the old one closed nothing of it.
+	stillEnrolling := func(t *testing.T, r verifyRig, _ m3b14cEntry) {
+		p, err := r.dir.LoadPending("atlas")
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := openStoreOf(r.dir, "atlas")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openPendingEnrolment(store, p, time.Now()); err != nil {
+			t.Errorf("the new install's keys: %s", printable(err.Error()))
+		}
+	}
 	shown, back := config.PendingSetupShown, config.PendingCoordinatesReceived
 	for _, row := range []struct {
 		name  string
@@ -702,6 +718,7 @@ func TestInstallKeepsAnEntryAnotherRunChanged(t *testing.T) {
 		{"verified while a resume read its line", shown, []string{"--yes"}, "read", otherVerifies, verified},
 		{"begun again while it read its line", shown, []string{"--verify-only"}, "read", otherBeginsAgain, nil},
 		{"begun again while a resume read its line", shown, []string{"--yes"}, "read", otherBeginsAgain, nil},
+		{"begun again while a resume of a verified install read its line", config.PendingVerified, []string{"--yes"}, "read", otherBeginsAgain, stillEnrolling},
 		{"begun again while it waited for Google", shown, []string{"--verify-only"}, "settle", otherBeginsAgain, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

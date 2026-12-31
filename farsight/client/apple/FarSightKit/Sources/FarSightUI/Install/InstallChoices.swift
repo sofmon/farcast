@@ -60,7 +60,7 @@ struct InstallWaiting: View {
             if journey.trouble == nil {
                 InstallWorking(text)
             } else {
-                InstallGlance(symbol: "exclamationmark.triangle", title: "That did not work", text: "Nothing was changed", symbolSize: 48)
+                InstallGlance(symbol: "exclamationmark.triangle", title: "That did not work", text: "FarCast changed nothing", symbolSize: 48)
             }
         }
         .frame(maxHeight: 260)

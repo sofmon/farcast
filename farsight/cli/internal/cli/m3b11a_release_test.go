@@ -125,7 +125,7 @@ func m3b11aPlanck(consent devicekey.ConsentKind, when string) string {
 }
 
 // m3b11aCountLine is confirm's line for the counted bucket.
-const m3b11aCountLine = "  storage:     " + m3b11aBucket + " (1 objects, 10 B) — PERMANENTLY UNREADABLE after this\n"
+const m3b11aCountLine = "  storage:     " + m3b11aBucket + " (1 objects, 10 B, counted now) — whatever it holds when it is deleted is PERMANENTLY UNREADABLE after this\n"
 
 // m3b11aUncountedLine is confirm's line for a bucket not counted before the
 // question, for why, with --delete-data or without.
@@ -143,9 +143,10 @@ var m3b11aWriterRoutes = []config.Route{config.RouteGoogleMadeKey, config.RouteC
 // Test 4a (N11): with a reader that may read the bucket, on the
 // uploaded-key route and on the certificate route, release reads its gate
 // as the reader before the retype, which shows the count; then, after the
-// retyped name, planck as the writer, the cluster's and the registry's
-// deletes, and the bucket's delete as the writer, which opens its storage
-// then. credentials.yaml is not read before the retype.
+// retyped name, the writer counts the bucket again, in the session it then
+// deletes the bucket through, and planck is opened as the writer, for the
+// cluster's and the registry's deletes. credentials.yaml is not read before the
+// retype.
 func TestM3b11ReleaseReadsAsTheReaderBeforeTheRetype(t *testing.T) {
 	for _, reader := range []config.Route{config.RouteUploadedKey, config.RouteCertificate} {
 		t.Run(string(reader), func(t *testing.T) {
@@ -168,7 +169,7 @@ func TestM3b11ReleaseReadsAsTheReaderBeforeTheRetype(t *testing.T) {
 			if err := r.release(t, "--delete-data"); err != nil {
 				t.Fatalf("release: %s", m3b9dSaid(err))
 			}
-			want := []string{"storage reader before the answer", m3b11aPlanck(devicekey.ConsentAnswered, "after"), "cluster", "registry", "storage writer after the answer"}
+			want := []string{"storage reader before the answer", "storage writer after the answer", m3b11aPlanck(devicekey.ConsentAnswered, "after"), "cluster", "registry"}
 			if got := r.steps(); !slices.Equal(got, want) {
 				t.Errorf("release made %q; want %q", got, want)
 			}

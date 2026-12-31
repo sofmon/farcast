@@ -41,6 +41,7 @@ const (
 	kindClusterRejected    = "cluster_rejected"
 	kindCreateUnfinished   = "create_unfinished"
 	kindClusterFailed      = "cluster_failed"
+	kindClusterForeign     = "cluster_foreign"
 	kindDocumentUnreadable = "document_unreadable"
 	kindRolloutStalled     = "rollout_stalled"
 	kindPlanChanged        = "plan_changed"
@@ -51,6 +52,7 @@ const (
 	kindInstallState       = "install_state"
 	kindPendingUnrecorded  = "pending_unrecorded"
 	kindBucketHoldsData    = "bucket_holds_data"
+	kindRunInProgress      = "run_in_progress"
 	kindTimeout            = "timeout"
 	kindInternal           = output.KindInternal
 )
@@ -65,8 +67,10 @@ var errorKinds = []string{
 	// install's, of the instance's cluster at Google (2026-12-24), so the
 	// FarSight app tells a create that may still finish from one that timed
 	// out or failed, and a cluster install cannot finish from one to look at
-	// again, without reading prose.
-	kindCreateUnfinished, kindClusterFailed,
+	// again, without reading prose. The third (2026-12-30) is a cluster of its
+	// name that this install did not make: the app must not send its reader to
+	// a release, which deletes the cluster of that name.
+	kindCreateUnfinished, kindClusterFailed, kindClusterForeign,
 	kindDocumentUnreadable, kindRolloutStalled, kindPlanChanged,
 	// install's own (2026-12-23), so the FarSight app tells a line to paste
 	// again from a setup that can never verify, and a taken name from an
@@ -75,6 +79,9 @@ var errorKinds = []string{
 	// release's own (2026-12-24), so the FarSight app offers to copy the data
 	// out or to destroy it with the instance, without reading prose.
 	kindBucketHoldsData,
+	// install's and release's (2026-12-30): another farcast is at work on the
+	// instance, so there is nothing to put right, only to look again.
+	kindRunInProgress,
 	kindTimeout, kindInternal,
 }
 

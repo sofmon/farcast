@@ -161,7 +161,8 @@ import AppKit
     )
     func raced(window: String, refusal: InstallFailure.Kind, isPlannedAgain: Bool) async throws {
         #if os(macOS)
-        let bench = Bench(isPlannedAgain ? Farcast(plans: [.plays, .fails(refusal)], confirms: [.fails(.planChanged)]) : Farcast(confirms: [.fails(refusal)]))
+        let refused = Farcast.Turn.finds(refusal, InstallListing(instances: [InstanceListing(name: Self.shown, status: .provisioning)]))
+        let bench = Bench(isPlannedAgain ? Farcast(plans: [.plays, refused], confirms: [.fails(.planChanged)]) : Farcast(confirms: [refused]))
         let hosted = try await InstallHosted(bench.model, size: InstallWalkTests.size(window))
         try await hosted.confirm(.remove(Self.shown)) { bench.giveWord() }
         let seen = try hosted.seen()
@@ -223,7 +224,7 @@ import AppKit
     @Test("the only copy left of a teardown is not left behind unsaid, and nothing is said to be unchanged once an erasing began", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
     func onlyCopy() async throws {
         #if os(macOS)
-        let bench = Bench(Farcast(plans: [.plays, .fails(.installState)], confirms: [.fails(.internal)]))
+        let bench = Bench(Farcast(plans: [.plays, .fails(.notFound)], confirms: [.fails(.internal)]))
         let hosted = try await InstallHosted(bench.model)
         try await hosted.confirm(.remove(Self.shown)) { hosted.journey.removesAnyway = true }
         try await hosted.press("Try again")
@@ -239,11 +240,125 @@ import AppKit
         let other = try await InstallHosted(begun.model)
         try await other.confirm(.remove("copper-kettle")) {}
         try await other.press("Try again")
-        #expect(try !other.says("Nothing was changed") && other.says("Some of it may be gone already"))
+        #expect(try !other.says("FarCast changed nothing") && other.says("Some of it may be gone already"))
         let never = Bench(Farcast(plans: [.fails(.timeout)]))
         let first = try await InstallHosted(never.model)
         try await first.ask(.remove("copper-kettle"))
-        #expect(try first.says("Nothing was changed"))
+        #expect(try first.says("FarCast changed nothing"))
+        #endif
+    }
+
+    @Test(
+        "an erasing that lost its IDs half way is planned again with no text: the old one stays the only copy, over that plan, while it is carried out, and until it is left",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac)
+    )
+    func onlyCopyOverANewPlan() async throws {
+        #if os(macOS)
+        let gone = Teardown.idsGone(reason: "its IDs are gone"), gate = Gate(), only = "This may be the only copy left of this text."
+        let none = PlanDocument(command: .abandon, instance: Self.shown, digest: "none", project: "", region: "", cluster: "", facts: [.teardown(gone), .erases([.pendingInstall])])
+        let bench = Bench(Farcast(plans: [.plays, .answers(.plan(none))], confirms: [.fails(.internal), .waits(gate, .abandoned(AbandonDocument(name: Self.shown, teardown: gone)))]))
+        let hosted = try await InstallHosted(bench.model), journey = hosted.journey
+        try await hosted.confirm(.remove(Self.shown)) { journey.removesAnyway = true }
+        try await hosted.press("Try again")
+        var seen = try hosted.seen()
+        #expect(bench.model.flow.canConfirm && seen.says(only) && seen.isEnabled(GoogleWords.copyTeardown) == true)
+        #expect(seen.isEnabled("Leave anyway") == true && seen.isEnabled("Keep it") == nil && seen.says("This text may be gone once you leave"), "\(seen.labels)")
+        // It can be agreed to all the same, once the text has run or is of
+        // no use.
+        #expect(seen.isEnabled("Remove it") == false && seen.isEnabled(Self.neverPasted) == true && seen.says("This Mac erases"))
+        try await hosted.press(Self.neverPasted)
+        #expect(try hosted.isEnabled("Remove it"))
+        journey.act()
+        #expect(journey.isErasing && journey.isLastCopyErasing && journey.whileErasing.contains("it may have the only copy left"))
+        #expect(try hosted.says(only) && hosted.isEnabled("Read it…"))
+        gate.open()
+        try await hosted.settle()
+        seen = try hosted.seen()
+        #expect(bench.model.flow.screen == .removed(.abandon) && seen.isEnabled(GoogleWords.copyTeardown) == true, "\(seen.labels)")
+        #expect(bench.model.flow.onlyCopy != nil && seen.isEnabled("Leave anyway") == true)
+        try await hosted.press("Leave anyway")
+        #expect(bench.model.flow.screen == .start && bench.model.flow.lastTeardown == nil && bench.model.flow.onlyCopy == nil)
+        #endif
+    }
+
+    @Test(
+        "while another farcast is at work the only copy of a teardown is kept and not shown, the page says so, and it is back once that one is done",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: InstallWalkTests.sizes
+    )
+    func onlyCopyKeptBack(_ size: CGSize) async throws {
+        #if os(macOS)
+        func held(busy: Bool) -> InstallListing { InstallListing(pending: [PendingInstall(name: Self.shown, kind: .install, state: .setupShown, busy: busy)]) }
+        let bench = Bench(Farcast(plans: [.plays, .finds(.runInProgress, held(busy: true))], confirms: [.fails(.internal)]))
+        let hosted = try await InstallHosted(bench.model, size: size), journey = hosted.journey
+        try await hosted.confirm(.remove(Self.shown)) { journey.removesAnyway = true }
+        #expect(journey.keptBack == nil && journey.isLastCopy)
+        try await hosted.press("Try again")
+        let kept = try #require(journey.keptBack)
+        var seen = try hosted.seen()
+        #expect(bench.model.flow.isAnotherAtWork && seen.says(kept) && kept.contains("shows it again once the other farcast is done"), "\(seen.said)")
+        #expect(seen.isEnabled(GoogleWords.copyTeardown) == nil && !seen.says("gone once you leave"), "it may not be pasted now")
+        #expect(seen.isEnabled("Leave anyway") == true && seen.isEnabled("Back to the start") == nil && seen.isEnabled("Look again") == true, "\(seen.labels)")
+        #expect((journey.overflow[.removal] ?? 0) <= 0, "its words are cut off")
+        bench.farcast.lists(held(busy: false), after: .listing)
+        try await hosted.press("Look again")
+        seen = try hosted.seen()
+        #expect(journey.keptBack == nil && seen.isEnabled(GoogleWords.copyTeardown) == true && journey.teardownBlock != nil, "\(seen.labels)")
+        #endif
+    }
+
+    @Test(
+        "the operator's word that the teardown ran stands for as long as that text does, over a new plan too, and for no other text",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [false, true]
+    )
+    func seenOnce(isNewer: Bool) async throws {
+        #if os(macOS)
+        let teardown = isNewer ? Teardown.block(text: "a newer teardown", sha256: "newer") : .idsGone(reason: "its IDs are gone")
+        let next = PlanDocument(command: .abandon, instance: Self.shown, digest: "next", project: "", region: "", cluster: "", facts: [.teardown(teardown), .erases([.pendingInstall])])
+        let bench = Bench(Farcast(plans: [.plays, .answers(.plan(next))], confirms: [.fails(.internal)]))
+        let hosted = try await InstallHosted(bench.model), journey = hosted.journey
+        try await hosted.confirm(.remove(Self.shown)) { journey.removesAnyway = true }
+        try await hosted.tick()
+        #expect(bench.model.flow.teardownSeen && bench.model.flow.onlyCopy == nil)
+        try await hosted.press("Try again")
+        let seen = try hosted.seen()
+        #expect(bench.model.flow.canConfirm && seen.ticks == [!isNewer] && seen.isEnabled("Remove it") == !isNewer, "\(seen.labels)")
+        #expect(bench.model.flow.onlyCopy == nil && !seen.says("Google still keeps the setup") && seen.isEnabled("Leave anyway") == nil, "\(seen.said)")
+        // It is of this removal alone.
+        bench.model.send(.home)
+        #expect(!bench.model.flow.teardownSeen)
+        #endif
+    }
+
+    @Test("a teardown kept over a plan that changed is said to be from before, until farcast has a newer one", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
+    func olderTeardown() async throws {
+        #if os(macOS)
+        let gone = Teardown.idsGone(reason: "its IDs are gone")
+        let none = PlanDocument(command: .abandon, instance: Self.shown, digest: "none", project: "", region: "", cluster: "", facts: [.teardown(gone)])
+        let bench = Bench(Farcast(
+            plans: [.plays, .answers(.plan(none))],
+            confirms: [.fails(.planChanged), .answers(.abandoned(AbandonDocument(name: Self.shown, teardown: gone)))]
+        ))
+        let hosted = try await InstallHosted(bench.model)
+        try await hosted.ask(.remove(Self.shown))
+        #expect(try !hosted.says(InstallJourney.olderTeardown), "it is the plan's own")
+        bench.giveWord()
+        hosted.journey.act()
+        try await hosted.settle()
+        var seen = try hosted.seen()
+        // The next plan has none, and the one text there is stays, to be used
+        // and seen to end before anything is erased.
+        #expect(seen.says(InstallJourney.olderTeardown) && seen.isEnabled(GoogleWords.copyTeardown) == true && seen.ticks == [false])
+        #expect(seen.says(InstallWords.planChanged) && seen.isEnabled("Remove it") == false)
+        try await hosted.tick()
+        try await hosted.press("Remove it")
+        seen = try hosted.seen()
+        #expect(bench.model.flow.screen == .removed(.abandon) && seen.says(InstallJourney.olderTeardown), "\(seen.labels)")
+
+        // farcast has a newer one: nothing is said of the old.
+        let renewed = Bench(Farcast(confirms: [.fails(.planChanged)]))
+        let other = try await InstallHosted(renewed.model)
+        try await other.confirm(.remove(Self.shown)) { renewed.giveWord() }
+        #expect(try other.says(InstallWords.planChanged) && !other.says(InstallJourney.olderTeardown))
         #endif
     }
 
@@ -264,7 +379,7 @@ import AppKit
     @Test("a release's teardown names its project once the plan is done, and nothing is left to do once it is seen to end complete")
     func afterRelease() async throws {
         let bench = Bench(), journey = bench.journey
-        try await bench.ask(.release)
+        try await bench.ask(Self.release)
         #expect(journey.help(.removal).text.contains { $0.contains("one more paste at Google") })
         let project = try #require(bench.model.flow.plan?.project)
         bench.giveWord()
@@ -279,6 +394,55 @@ import AppKit
         #expect(terminal.lines.contains { $0.says.contains(project) })
         bench.model.edit { $0.teardownSeen = true }
         #expect(journey.about(.removal) == "Nothing is left for you to do.")
+    }
+
+    @Test("what a release leaves elsewhere is said, for only its result says it: other devices, a keeper here, Google's logs, an account of the reader's")
+    func stays() async throws {
+        func said(_ change: (inout ReleaseDocument) -> Void) async throws -> [String] {
+            var document = ReleaseDocument(name: Self.made, project: "p", origin: .setup, teardown: .init(text: "t", sha256: "s"))
+            change(&document)
+            let bench = Bench(Farcast(confirms: [.answers(.released(document))]))
+            try await bench.ask(Self.release)
+            bench.giveWord()
+            bench.journey.act()
+            try await bench.settle()
+            #expect(bench.model.flow.screen == .removed(Self.release))
+            bench.journey.explain("stays", on: .removal, opens: false)
+            #expect(bench.journey.stays.isEmpty || bench.journey.help(.removal).text == bench.journey.stays)
+            return bench.journey.stays
+        }
+        let here = InstallWords.here("This Mac")
+        #expect(try await said { _ in }.isEmpty)
+        #expect(try await said { $0.deletedObjects = 2; $0.keepersElsewhere = ["phone", "old-mini"] } == [
+            "2 stored objects were deleted with it, for good.", "phone and old-mini still hold its keys: a release cannot reach another device.",
+        ])
+        #expect(try await said { $0.keeper = .init(isWiped: false, reason: "It is another instance's.") } == ["\(here)'s keeper still holds its keys. It is another instance's."])
+        #expect(try await said { $0.keeper = .init(isWiped: true) }.isEmpty)
+        #expect(try await said { $0.logs = .init(auditUntil: "2027-12-17", systemUntil: nil, metricsUntil: "2028-11-12", mayHoldAppOutput: true) } == [
+            "Google keeps what it logged and measured, and nothing here can remove that: the changes to its cluster until 2027-12-17 and its measurements until 2028-11-12.",
+            "What your applications printed may be in those logs.",
+        ])
+        #expect(try await said { $0.readerCommands = ["one", "two"] }.first?.hasSuffix("in Cloud Shell: one; two") == true)
+        #expect(try await said { $0.readerUnprintable = "why" }.first?.hasSuffix("how to delete it: why") == true)
+    }
+
+    @Test("files that a removal could not take off this Mac are said, and it is not called gone", arguments: InstallLeftover.allCases)
+    func filesLeft(_ leftover: InstallLeftover) async throws {
+        let word = switch leftover { case .keysAndEntry: "keys_and_entry"; case .entry: "entry"; case .record: "record"; case .other: "later" }
+        let bench = Bench(Farcast(says: [.warned(.filesLeft, left: word)]))
+        try await bench.ask(Self.release)
+        bench.giveWord()
+        bench.journey.act()
+        try await bench.settle()
+        #expect(bench.model.flow.screen == .removed(Self.release))
+        let journey = bench.journey, words = InstallWords.left(leftover)
+        #expect(journey.removalTitle == "Not all of \(Self.made) is removed")
+        // One paste is left first, and what stays here is said beside it.
+        #expect(journey.removalAbout == "One paste is left, and only you can do it.")
+        #expect(journey.help(.removal).notice?.text == words && words.hasSuffix("The start still shows it: remove it there once more."))
+        #expect(words.contains("keys are erased") == [.entry, .record].contains(leftover))
+        bench.model.edit { $0.teardownSeen = true }
+        #expect(journey.removalAbout == "Some of it is still on this \(InstallWords.device).")
     }
 
     @Test("with no teardown to paste there is nothing to tick, and the reason is said", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
@@ -341,20 +505,22 @@ import AppKit
         var seen = try hosted.seen()
         for said in [
             "It deletes this FarCast at Google, which ends its billing. It cannot be undone.",
-            "Everything in its encrypted storage", "What its applications keep in the cluster",
+            "Its image registry, builds included", "What its applications keep in the cluster", "Its storage holds nothing.",
             "The cluster farcast-\(Self.made) is deleted, with everything that runs in it.", "The instance's encrypted storage is deleted.",
             "The storage keys on this \(InstallWords.device)",
         ] {
             #expect(seen.says(said), "\(said)")
         }
+        // The storage holds nothing, so nothing in it is lost.
+        #expect(!seen.says("Everything in its encrypted storage"))
         // VoiceOver reads what the page says, and then one list at a time.
-        let order = ["ends its billing", "Nobody can read again", "Its image registry", "Everything in its encrypted storage", "Deleted at Google"]
+        let order = ["ends its billing", "Nobody can read again", "What its applications keep", "Its image registry", "Deleted at Google"]
             .map { said in seen.said.firstIndex { $0.contains(said) } ?? -1 }
         #expect(order.first != -1 && order == order.sorted(), "\(seen.said)")
         // Pasted first, the teardown takes away the access a release needs.
         #expect(!seen.labels.contains { $0.localizedCaseInsensitiveContains("teardown") || $0.hasPrefix("Open") || $0.hasPrefix("Step") }, "\(seen.labels)")
         #expect(seen.ticks.isEmpty)
-        #expect(try hosted.frame("Its name").maxY < hosted.frame("Not now").minY)
+        #expect(try hosted.frame("Its name").maxY < hosted.frame("Not now").minY && !hosted.canScroll)
 
         // The keyboard is in the field already.
         try hosted.type(String(Self.made.dropLast()))
@@ -371,19 +537,89 @@ import AppKit
         #expect(seen.isEnabled("Remove it") == true && seen.says("That is its name."))
         #expect(bench.confirms.isEmpty, "the name alone deleted it")
         try await hosted.press("Remove it")
-        #expect(bench.confirms == [.confirm(.release, name: Self.made, digest: plan.digest)])
+        #expect(bench.confirms == [.confirm(Self.release, name: Self.made, digest: plan.digest)])
 
-        #expect(bench.model.flow.screen == .removed(.release))
+        #expect(bench.model.flow.screen == .removed(Self.release))
         seen = try hosted.seen()
         #expect(seen.says("\(Self.made) is removed") && seen.says("One paste is left, and only you can do it."))
         #expect(seen.says("Google still keeps the setup. This text is gone once you leave"))
         #expect(seen.isEnabled("Done") == false && seen.isEnabled("Leave anyway") == true)
         try await hosted.press(GoogleWords.copyTeardown)
-        #expect(try bench.copied == [Self.block(plan.teardown)])
+        // The text is the result's, which is the one copy of it there is,
+        // and the one whose hash the plan stated.
+        let block = try #require(bench.model.flow.released?.teardown)
+        #expect(bench.copied == [block.text] && plan.teardown == .hashOnly(sha256: block.sha256))
         #endif
     }
 
-    @Test("a release that failed says that it may still be there and bill, and is looked at again before it takes the name anew")
+    /// A release's plan with a keeper here or not, and other devices that
+    /// keep the keys.
+    private static func plan(_ data: StoredData, _ keeper: KeeperHere, _ elsewhere: [KeeperDevice] = [], erases: [EraseItem]) -> PlanDocument {
+        PlanDocument(
+            command: release, instance: made, digest: "d", project: "p", region: "r", cluster: "farcast-\(made)",
+            facts: [
+                .cloud(service: "container", action: "delete_cluster", target: "farcast-\(made)"),
+                .cloud(service: "artifactregistry", action: "delete_repository", target: "farcast-\(made)"),
+                .storedData(bucket: "", data), .keepers(here: keeper, elsewhere: elsewhere), .erases(erases), .teardown(.hashOnly(sha256: "ab"), origin: .given),
+            ]
+        )
+    }
+
+    @Test("what to look for before a release erases the keys, and who keeps them all the same, is said where there is any of it, and nothing where there is none")
+    func first() {
+        let keys: [EraseItem] = [.storageKeys, .instanceRecord], look = "for a bucket named farcast-\(Self.made)-*."
+        func said(_ data: StoredData, _ keeper: KeeperHere = .none, _ elsewhere: [KeeperDevice] = [], erases: [EraseItem] = keys) -> [String] {
+            PlanWords.first(Self.plan(data, keeper, elsewhere, erases: erases))
+        }
+        for data in StoredData.allCases {
+            #expect(said(data).filter { $0.contains(look) }.count == (data == .noBucket ? 1 : 0), "\(data)")
+        }
+        // With no keys to erase there is nothing to look for first.
+        #expect(said(.noBucket, erases: [.instanceRecord]).isEmpty)
+        #expect(said(.empty, .keep).count == 1 && said(.empty, .untouched).count == 1)
+        // A keeper that is wiped is among what is erased.
+        #expect(said(.empty, .wipe, erases: keys + [.keeperBundle]).isEmpty && said(.empty, .wipe).count == 1)
+        #expect(said(.empty, .none, [KeeperDevice(device: "phone")]) == ["phone holds the instance's keys too, and keeps them: a release cannot reach another device."])
+        #expect(said(.noBucket, .keep, [KeeperDevice(device: "phone")]).count == 3)
+    }
+
+    @Test("a release that keeps the data is not said to take it: it stops where the storage holds some, and is said to", arguments: StoredData.allCases.filter { $0 != .holdsData })
+    func keepsTheData(_ data: StoredData) async throws {
+        let plan = Self.plan(data, .none, erases: [.readerKeys, .writerKeys, .instanceRecord])
+        let bench = Bench(Farcast(plans: [.answers(.plan(plan))])), journey = bench.journey
+        try await bench.ask(Self.release)
+        let said = journey.help(.removal).text
+        #expect(said.first == "The cluster and everything on it. Nobody can get any of it back.", "\(said)")
+        // Where there is no storage to be found, there is none to look into.
+        #expect(said.contains(InstallJourney.stopsAtData) == ![.noBucket, .gone].contains(data), "\(said)")
+        #expect(!said.contains { $0.contains("stored") } && !plan.losses.map(PlanWords.lost).contains { $0.contains("encrypted storage") }, "\(said)")
+    }
+
+    @Test(
+        "a release of a FarCast whose storage cannot be found names the bucket to look for, and who keeps the keys, on the page and before the name is typed",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [1, 3]
+    )
+    func firstOnThePage(_ size: Int) async throws {
+        #if os(macOS)
+        let plan = Self.plan(.noBucket, .keep, [KeeperDevice(device: "phone")], erases: [.readerKeys, .writerKeys, .storageKeys, .instanceRecord])
+        let bench = Bench(Farcast(plans: [.answers(.plan(plan))]))
+        let hosted = try await InstallHosted(bench.model, size: InstallHosted.sizes[size])
+        try await hosted.ask(.release(Self.made))
+        let seen = try hosted.seen()
+        let order = [
+            "Nobody can read again", "Before you remove it", "a bucket named farcast-\(Self.made)-*", "keeper keeps the instance's keys", "phone holds the instance's keys too",
+            "Type \(Self.made) to remove it",
+        ].map { said in seen.said.firstIndex { $0.contains(said) } ?? -1 }
+        #expect(!order.contains(-1) && order == order.sorted(), "\(seen.said)")
+        #expect(seen.isEnabled("Remove it") == false && bench.confirms.isEmpty)
+        // More than either window has room for: the field for the name is
+        // reached all the same, and the help beside it is whole.
+        #expect(hosted.canScroll)
+        if size == 1 { #expect((hosted.journey.overflow[.removal] ?? 0) <= 0, "its words are cut off") }
+        #endif
+    }
+
+    @Test("a release that failed before it began says that all of it is there and bills, and is looked at again before it takes the name anew")
     func releaseFailed() async throws {
         let bench = Bench(Farcast(confirms: [.fails(.internal)])), journey = bench.journey
         try await bench.ask(.release(Self.made))
@@ -391,22 +627,323 @@ import AppKit
         journey.act()
         try await bench.settle()
         let notice = try #require(journey.help(.removal).notice?.text)
-        #expect(notice.contains(Farcast.message(.internal)) && notice.contains("It may still be there, and bill"), "\(notice)")
-        // It only looks: the old plan is spent, and the name with it.
-        #expect(journey.actName == "Try again" && journey.canAct && !journey.isActDestructive)
-        journey.act()
-        try await bench.settle()
-        #expect(bench.asked.last == .plan(.release, name: Self.made) && bench.confirms.count == 1)
+        #expect(notice.contains(Farcast.message(.internal)) && notice.contains("Nothing was deleted: it is still there, and bills."), "\(notice)")
+        // It was planned again by itself, and the name is spent with the plan
+        // that it was typed for.
+        #expect(bench.asked.suffix(2) == [.listing, .plan(Self.release, name: Self.made)] && bench.confirms.count == 1)
         #expect(bench.model.flow.retypedName.isEmpty)
         #expect(journey.actName == "Remove it" && !journey.canAct && journey.removalHint?.text == "Type its name to remove it")
         journey.act()
         try await bench.settle()
         #expect(bench.confirms.count == 1, "the name was not typed again")
+        bench.giveWord()
+        journey.act()
+        try await bench.settle()
+        #expect(bench.confirms.count == 2 && bench.model.flow.screen == .removed(Self.release))
+    }
+
+    @Test(
+        "a release that would delete another install's cluster says so first of all and over the box for the name, and calls that cluster this one's nowhere",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: InstallWalkTests.sizes
+    )
+    func anothersCluster(_ size: CGSize) async throws {
+        #if os(macOS)
+        // farcast says so as the release is agreed to, and all is there yet.
+        let bench = Bench(Farcast(listing: InstallListing(instances: [InstanceListing(name: Self.made, status: .running)]), confirms: [.fails(.clusterForeign)]))
+        let hosted = try await InstallHosted(bench.model, size: size), journey = hosted.journey
+        try await hosted.ask(.release(Self.made))
+        #expect(try journey.warnsOfAnothers == nil && !hosted.says(InstallWords.deletesAnothers))
+        #expect(journey.about(.removal) == "It deletes this FarCast at Google, which ends its billing. It cannot be undone.")
+        bench.giveWord()
+        try await hosted.settle()
+        try await hosted.press("Remove it")
+        #expect(bench.model.flow.screen == .release && bench.model.flow.isPlanOpen)
+        #expect(journey.about(.removal) == "The cluster it deletes at Google is another FarCast install's, and so is its bill. It cannot be undone.")
+        let seen = try hosted.seen()
+        let order = [InstallWords.deletesAnothers, "Type \(Self.made) to remove it"].map { said in seen.said.firstIndex { $0.contains(said) } ?? -1 }
+        #expect(!order.contains(-1) && order == order.sorted(), "\(seen.said)")
+        #expect(seen.says("the other install's applications keep in the cluster"), "\(seen.said)")
+        #expect(!seen.says("this FarCast at Google") && !seen.says("ends its billing") && !seen.says("What its applications keep in the cluster"), "\(seen.said)")
+        #expect(journey.help(.removal).text.first == "The other install's cluster, with everything on it. Nobody can get any of it back.")
+        #expect(journey.help(.removal).notice?.text.hasSuffix("Nothing was deleted: the other install's cluster is still there.") == true)
+        // In a lower window it scrolls, as after any failure.
+        if size == InstallHosted.sizes[0] { #expect((journey.overflow[.removal] ?? 0) <= 0, "its words are cut off") }
+        #expect(seen.isEnabled("Not now") == true && seen.isEnabled("Remove it") == false)
+        #endif
+    }
+
+    @Test("once such a release has begun nobody says that the other install's cluster still stands, nor that leaving keeps it", arguments: [
+        InstallRemovalTests.Farcast.Turn.plays, .fails(.timeout), .blocked(.bucketHoldsData),
+    ])
+    func anothersBegun(_ next: Farcast.Turn) async throws {
+        let going = InstallListing(instances: [InstanceListing(name: Self.made, status: .deleting)])
+        let bench = Bench(Farcast(
+            listing: InstallListing(instances: [InstanceListing(name: Self.made, status: .running)]),
+            plans: [.plays, .plays, next], confirms: [.fails(.clusterForeign), .finds(.bucketHoldsData, going)]
+        )), journey = bench.journey
+        try await bench.ask(Self.release)
+        for _ in 0..<2 {
+            bench.giveWord()
+            journey.act()
+            try await bench.settle()
+        }
+        #expect(bench.confirms.count == 2 && bench.model.flow.screen == .release && journey.deletesAnothers && bench.model.flow.standing?.isBeingReleased == true)
+        #expect(journey.warnsOfAnothers == InstallWords.mayHaveDeletedAnothers)
+        let help = journey.help(.removal), hasData = bench.model.flow.foundData != nil
+        if case .blocked = next { #expect(hasData) } else { #expect(!hasData) }
+        let page = ([journey.about(.removal), help.notice?.text, journey.warnsOfAnothers].compactMap(\.self) + help.text + journey.foundData).joined(separator: "\n")
+        for said in ["and bills", "so is its bill", "Leave here to keep it", "belongs to another", "is still there."] { #expect(!page.contains(said), "\(said): \(page)") }
+        #expect(journey.about(.removal).contains("was another") && ["may be gone already", "If it is still there"].contains(where: journey.about(.removal).contains), "\(page)")
+        // After a sentence about the other's cluster the box names the data.
+        if hasData { #expect(journey.foundData.first == journey.warnsOfAnothers && journey.foundData[1].hasPrefix("The data is what your applications stored.")) }
+        // What is left on the start says it so too.
+        bench.model.send(.home)
+        try await bench.settle()
+        let entry = try #require(journey.entry)
+        #expect(entry.short == "The cluster there was another install's" && entry.standing == InstallWords.removingAnothers)
+        #expect(entry.standing.contains("may be gone already") && !entry.standing.contains("belongs to"))
+    }
+
+    @Test("a release whose plan deletes a cluster is warned of, though the last listing says that none was asked for")
+    func anothersAskedMeanwhile() async throws {
+        let handOff = InstallListing(instances: [InstanceListing(
+            name: Self.made, status: .provisioning, missing: ["cluster"],
+            identity: InstanceIdentity(readerRoute: .certificate, writerRoute: .certificate, roles: [.reader, .writer], anchor: .ok), clusterAsked: false
+        )])
+        let bench = Bench(Farcast(listing: handOff, plans: [.fails(.clusterForeign)])), journey = bench.journey
+        try await bench.ask(.goOn(Self.made))
+        #expect(bench.model.flow.anothers == [Self.made] && !bench.model.flow.wouldDeleteAnothers)
+        // A terminal has gone on with it since, and this plan deletes one.
+        try await bench.ask(Self.release)
+        #expect(bench.model.flow.plan?.deletesAtTheProvider == true && bench.model.flow.standing?.isHandOff == true)
+        #expect(journey.warnsOfAnothers == InstallWords.deletesAnothers && journey.about(.removal).contains("another FarCast install's"))
+        #expect(!journey.about(.removal).contains("ends its billing"))
+    }
+
+    @Test("once farcast has said that the other install's cluster is deleted, what is left is this FarCast's own, and is to be removed")
+    func anothersDeleted() async throws {
+        let going = InstallListing(instances: [InstanceListing(name: Self.made, status: .deleting)])
+        let bench = Bench(Farcast(
+            listing: InstallListing(instances: [InstanceListing(name: Self.made, status: .running)]),
+            confirms: [.fails(.clusterForeign), .finds(.forbidden, going)], says: [.began(.clusterDelete), .ended(.clusterDelete)]
+        )), journey = bench.journey
+        try await bench.ask(Self.release)
+        bench.giveWord()
+        journey.act()
+        try await bench.settle()
+        #expect(journey.deletesAnothers, "it was told so after that step")
+        bench.giveWord()
+        journey.act()
+        try await bench.settle()
+        #expect(bench.confirms.count == 2 && bench.model.flow.standing?.isBeingReleased == true)
+        #expect(!journey.deletesAnothers && journey.warnsOfAnothers == nil && !journey.about(.removal).contains("another"))
+        bench.model.send(.home)
+        try await bench.settle()
+        let entry = try #require(journey.entry)
+        #expect(entry.resume == .finishRelease && !entry.standing.contains("another") && entry.short.contains("may bill"), "\(entry.short)")
+    }
+
+    @Test(
+        "a FarCast whose storage holds data says so, what that means and what was deleted by then, and is removed with it only after a second plan and the name typed again",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [
+            (InstallCourse.dataStored, false, "Its storage holds data. Nothing is deleted yet."),
+            (.dataUncounted, false, "Nothing was deleted before that."),
+            (.dataFoundLate, true, "Its cluster and its image registry may be gone already. Its storage is not."),
+        ]
+    )
+    func dataFound(_ course: InstallCourse, begun: Bool, _ then: String) async throws {
+        #if os(macOS)
+        let deletes = PlanCommand.release(deletesData: true), isRefused = course != .dataStored
+        let bench = Bench(Farcast(course)), offer = "Delete its data too…"
+        let hosted = try await InstallHosted(bench.model, size: InstallHosted.sizes[1]), journey = hosted.journey
+        try await hosted.ask(.release(Self.made))
+        if isRefused {
+            #expect(try hosted.seen().isEnabled(offer) == nil, "nobody has found any yet")
+            bench.giveWord()
+            try await hosted.settle()
+            try await hosted.press("Remove it")
+        }
+        var seen = try hosted.seen()
+        #expect(seen.says("Its storage holds data") && seen.says("that cannot be undone: nobody can read it again.") && seen.says(then), "\(seen.said)")
+        #expect(seen.says("FarCast found it only after you said yes.") == isRefused)
+        #expect(seen.says("so it cannot say here whether the data is still there") == (course == .dataUncounted))
+        #expect(journey.about(.removal) == (begun ? "Its removal began, and its storage still holds data." : "Its storage holds data. Nothing is deleted yet."))
+        #expect(journey.help(.removal).title == "Keep it, or delete it" && seen.says("farcast storage cp"))
+        #expect(seen.isEnabled(offer) == true && !bench.asked.contains(.plan(deletes, name: Self.made)))
+        #expect((journey.overflow[.removal] ?? 0) <= 0, "its words are cut off")
+
+        // It asks for a plan, and deletes nothing.
+        let before = bench.confirms.count
+        try await hosted.press(offer)
+        #expect(bench.asked.last == .plan(deletes, name: Self.made) && bench.confirms.count == before)
+        seen = try hosted.seen()
+        #expect(seen.says("It deletes this FarCast at Google, and everything it stored, which ends its billing. It cannot be undone."))
+        #expect(seen.says("Type steady-anchor to remove it and everything it stored") && seen.isEnabled(offer) == nil)
+        #expect(seen.says(course == .dataUncounted ? "Whatever its encrypted storage holds" : "Everything in its encrypted storage"), "\(seen.said)")
+        #expect(seen.says("The cluster, everything on it and everything it stored. Nobody can get any of it back.") && !seen.says(InstallJourney.stopsAtData))
+        #expect(bench.model.flow.retypedName.isEmpty && seen.isEnabled("Remove it") == false)
+        #expect(journey.removalHint?.text == "Type its name to remove it and what it stored")
+        bench.giveWord()
+        try await hosted.settle()
+        let digest = try #require(bench.model.flow.plan?.digest)
+        try await hosted.press("Remove it")
+        #expect(bench.confirms.last == .confirm(deletes, name: Self.made, digest: digest) && bench.model.flow.screen == .removed(deletes))
+        #expect(journey.stays.contains("12 stored objects were deleted with it, for good."))
+        #endif
+    }
+
+    @Test("a FarCast that is not here any more is not said to be there and bill, and leads back to the start", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
+    func releasedMeanwhile() async throws {
+        #if os(macOS)
+        let bench = Bench(Farcast(listing: InstallListing(instances: [InstanceListing(name: Self.made, status: .running)]), plans: [.fails(.notFound)]))
+        bench.farcast.lists(InstallListing(), after: .plan(Self.release, name: Self.made))
+        let hosted = try await InstallHosted(bench.model), journey = hosted.journey
+        try await hosted.ask(.release(Self.made))
+        #expect(bench.asked.suffix(2) == [.plan(Self.release, name: Self.made), .listing])
+        let seen = try hosted.seen()
+        #expect(journey.isGone && seen.says(Farcast.message(.notFound)) && seen.says("This Mac holds no such FarCast any more.") && seen.says("It is not here any more"))
+        #expect(!seen.says("bill") && !seen.says("Try again") && !seen.says("when this is done"), "\(seen.said)")
+        #expect((journey.overflow[.removal] ?? 0) <= 0, "its words are cut off")
+        #expect(Set(seen.labels).subtracting(["Explain this step"]) == ["Back to the start"])
+        try await hosted.press("Back to the start")
+        // With nothing left here, that is a new install's first step.
+        #expect(!journey.isRemoving && journey.step == .welcome && bench.model.flow.name == nil)
+        #endif
+    }
+
+    @Test(
+        "a removal that is done, and whose answer never came, says so: an abandon's teardown is still here, and a release's is lost and what it left is to be looked for",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [(PlanCommand.abandon, false), (release, false), (release, true)]
+    )
+    func unheard(_ command: PlanCommand, isUnread: Bool) async throws {
+        #if os(macOS)
+        // The app could not read what came of it, where something did.
+        let came = isUnread ? UnreadAnswer(Data("{\"teardown\":{\"block\":\"set -eu\\nPRO".utf8)) : nil
+        let bench = Bench(Farcast(confirms: [.unheard(came)]))
+        let hosted = try await InstallHosted(bench.model), journey = hosted.journey
+        try await hosted.confirm(command.isRelease ? .release(Self.made) : .remove(Self.shown)) { bench.giveWord() }
+        let seen = try hosted.seen(), flow = bench.model.flow
+        #expect(flow.screen == .removed(command) && seen.says(Farcast.message(.answerUnread)))
+        #expect((journey.overflow[.removal] ?? 0) <= 0, "its words are cut off")
+        #expect(!seen.says("It may still be there") && seen.isEnabled("Try again") == nil && seen.isEnabled("Done") == true)
+        let help = journey.help(.removal)
+        if command.isRelease {
+            #expect(journey.isSetupLost && journey.about(.removal) == "What its setup made is still in Google. Only you can remove it.")
+            // A phone has the notice alone on the screen.
+            #expect(help.title == "Look in Google yourself" && help.address == .projects && help.notice?.text.hasPrefix("What its setup made is still there.") == true)
+            #expect(seen.says(isUnread ? InstallJourney.unreadTeardown : InstallJourney.unheardTeardown), "\(seen.said)")
+            #expect(seen.says("remove a workload identity pool, its two providers and three service accounts"), "\(seen.said)")
+            #expect((seen.isEnabled(InstallReadingPane.copyAnswer) != nil) == isUnread && seen.says("What farcast said is gone once you leave") == isUnread)
+            if let came {
+                try await hosted.press(InstallReadingPane.copyAnswer)
+                #expect(bench.copied == [came.text])
+                try await hosted.press("Read it…")
+                #expect(try hosted.says(came.text) && hosted.says(InstallReadingPane.aboutAnswer))
+                try await hosted.press("Close")
+            }
+        } else {
+            // The operator tore it down before, and its text is in reach.
+            #expect(!journey.isSetupLost && journey.about(.removal) == "Nothing is left for you to do." && journey.teardownBlock != nil)
+        }
+        try await hosted.press("Done")
+        #expect(bench.model.flow.screen == .start)
+        #endif
+    }
+
+    @Test("what a release printed that nobody could read is offered on its own page where the look after it fails, and leaving it is said to lose it", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
+    func unreadAndUnseen() async throws {
+        #if os(macOS)
+        let came = try #require(UnreadAnswer(Data("{\"teardown\":{\"block\":\"set -eu\\nPRO".utf8)))
+        let bench = Bench(Farcast(plans: [.plays, .fails(.notFound)], confirms: [.unheard(came)])), hosted = try await InstallHosted(bench.model), journey = hosted.journey
+        try await hosted.confirm(.release(Self.made)) {
+            bench.giveWord()
+            bench.farcast.losesLooks()
+        }
+        let seen = try hosted.seen()
+        #expect(bench.model.flow.screen == .release && journey.title(.removal) == "\(Self.made) may be removed")
+        #expect(seen.says(RemovalChoices.unreadSaid) && !seen.says("Nothing to remove") && (journey.overflow[.removal] ?? 0) <= 0, "\(seen.said)")
+        #expect(seen.isEnabled("Leave anyway") == true && seen.isEnabled("Not now") == nil && seen.isEnabled("Try again") == true)
+        try await hosted.press(InstallReadingPane.copyAnswer)
+        #expect(bench.copied == [came.text])
+        try await hosted.press("Read it…")
+        #expect(try hosted.says(came.text))
+        try await hosted.press("Close")
+        // Another try does not find it, and nobody can look why: then this may
+        // be all there is of it.
+        try await hosted.press("Try again")
+        let again = try hosted.seen()
+        #expect(bench.model.flow.plan == nil && again.says(RemovalChoices.unreadSaid) && again.isEnabled("Read it…") == true)
+        #expect(!again.says("Nothing to remove") && !again.says("It is not here"), "\(again.said)")
+        #endif
+    }
+
+    @Test("an install that stopped as it was handed over is removed as a FarCast that has no cluster, and nothing is said to be deleted at Google or to bill")
+    func handOff() async throws {
+        let bench = Bench(Farcast(plans: [.fails(.installState)], confirms: [.fails(.internal)])), journey = bench.journey
+        // Asked for as an install, it says how it is removed, and by what.
+        try await bench.ask(.remove("tin-lantern"))
+        #expect(journey.isGone && journey.isInstance && journey.title(.removal) == "tin-lantern is a FarCast now")
+        #expect(journey.help(.removal).title == "It is removed another way" && journey.help(.removal).text.first?.hasSuffix("so nothing bills.") == true)
+        #expect(journey.leaveName == "Back to the start" && journey.actName == nil && journey.removalHint == nil)
+        journey.leave()
+        try await bench.settle()
+        let entry = try #require(journey.held.first { $0.name == "tin-lantern" })
+        journey.pick = .held(entry.id)
+        try #require(journey.help(.welcome).acts.first).run()
+        try await bench.settle()
+        #expect(bench.model.flow.screen == .release && journey.isOnlyHere && journey.about(.removal).hasPrefix("There is no cluster to delete at Google."))
+        var said = journey.help(.removal).text.joined(separator: " ")
+        #expect(said.contains("Its install stopped before it asked for a cluster, so nothing bills.") && !said.contains("everything on it") && !said.contains("earlier try"), "\(said)")
+        bench.model.edit { $0.retypedName = "tin-lantern" }
+        journey.act()
+        try await bench.settle()
+        said = try #require(journey.help(.removal).notice?.text)
+        #expect(said.hasSuffix("Its install never asked for a cluster, so nothing bills."), "\(said)")
+        journey.act()
+        try await bench.settle()
+        bench.model.edit { $0.retypedName = "tin-lantern" }
+        journey.act()
+        try await bench.settle()
+        #expect(bench.model.flow.screen == .removed(Self.release) && journey.teardownBlock != nil && !journey.stays.contains { $0.contains("logged") })
+    }
+
+    @Test("a release that stopped on a FarCast that runs is never said to bill nothing, whatever stands beside its record", arguments: [
+        SectionProblem.Kind.recordUnreadable, .pendingUnrecorded,
+    ])
+    func stoppedBesideAnEntry(_ kind: SectionProblem.Kind) async throws {
+        let name = "paper-boat", bench = Bench(Farcast(.madeElsewhere, confirms: [.fails(.internal)]))
+        try await bench.ask(InstallAction.release(name))
+        bench.model.edit { $0.retypedName = name }
+        let plan = try #require(bench.model.flow.plan), listing = try #require(bench.model.flow.listing)
+        var record = try #require(listing.instances.first { $0.name == name }), entry = try #require(listing.pending.first { $0.name == name })
+        record.status = .deleting
+        entry.problem = SectionProblem(section: .record, kind: kind, message: "its pending.yaml")
+        bench.farcast.lists(InstallListing(instances: [record], pending: [entry]), after: .confirm(plan.command, name: name, digest: plan.digest))
+        bench.journey.act()
+        try await bench.settle()
+        let said = try #require(bench.journey.help(.removal).notice?.text)
+        #expect(bench.model.flow.screen == .release && said.contains("Its removal began. What is left may still bill") && !said.contains("nothing bills"), "\(said)")
+    }
+
+    @Test("while FarCast looks what a removal that failed left, it offers another try and not the removal, and neither can be pressed yet", arguments: [PlanCommand.abandon, release])
+    func looking(_ command: PlanCommand) async throws {
+        let gate = Gate(), farcast = Farcast(confirms: [.fails(.internal)], looks: gate), bench = Bench(farcast), journey = bench.journey
+        try await bench.ask(command)
+        bench.giveWord()
+        farcast.holdsLooks()
+        journey.act()
+        try await bench.until { bench.model.flow.isLooking }
+        #expect(journey.actName == "Try again" && !journey.canAct && !journey.isActDestructive && !journey.isErasing)
+        #expect(journey.removalHint?.text == "Looking what is left of it…" && journey.help(.removal).notice?.text.hasPrefix(Farcast.message(.internal)) == true)
+        gate.open()
+        try await bench.settle()
+        // A release is planned again by itself, and waits for its name.
+        #expect(journey.actName == (command.isRelease ? "Remove it" : "Try again") && journey.canAct == !command.isRelease)
     }
 
     // MARK: - Either
 
-    @Test("a removal whose plan changed did nothing, says so, and takes the operator's word anew", arguments: [PlanCommand.abandon, .release])
+    @Test("a removal whose plan changed did nothing, says so, and takes the operator's word anew", arguments: [PlanCommand.abandon, release])
     func planChanged(_ command: PlanCommand) async throws {
         let bench = Bench(Farcast(confirms: [.fails(.planChanged)])), journey = bench.journey
         try await bench.ask(command)
@@ -424,7 +961,7 @@ import AppKit
         #expect(bench.confirms.count == 2 && bench.model.flow.screen == .removed(command))
     }
 
-    @Test("a removal farcast would refuse says why, and can only be looked at again", arguments: [PlanCommand.abandon, .release])
+    @Test("a removal farcast would refuse says why, and can only be looked at again", arguments: [PlanCommand.abandon, release])
     func blocked(_ command: PlanCommand) async throws {
         let bench = Bench(Farcast(plans: [.blocked(.installState)])), journey = bench.journey
         try await bench.ask(command)
@@ -439,13 +976,13 @@ import AppKit
 
     @Test(
         "while farcast reads what there is to remove, nothing is offered that would do nothing",
-        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [PlanCommand.abandon, .release]
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac), arguments: [PlanCommand.abandon, release]
     )
     func reading(_ command: PlanCommand) async throws {
         #if os(macOS)
         let bench = Bench(Farcast(plans: [.holds]))
         let hosted = try await InstallHosted(bench.model)
-        bench.model.send(command == .release ? .release(Self.made) : .remove(Self.shown))
+        bench.model.send(command.isRelease ? .release(Self.made) : .remove(Self.shown))
         try await bench.until { if case .plan = bench.asked.last { true } else { false } }
         let seen = try hosted.seen()
         #expect(seen.says("Reading what there is to remove…"))
@@ -453,7 +990,7 @@ import AppKit
         #endif
     }
 
-    @Test("what is being erased is not to be stopped, left or asked for again", arguments: [PlanCommand.abandon, .release])
+    @Test("what is being erased is not to be stopped, left or asked for again", arguments: [PlanCommand.abandon, release])
     func erasing(_ command: PlanCommand) async throws {
         let bench = Bench(Farcast(confirms: [.holds])), journey = bench.journey
         try await bench.ask(command)
@@ -461,14 +998,27 @@ import AppKit
         journey.act()
         try await bench.until { bench.confirms.count == 1 }
         let screen = bench.model.flow.screen
-        #expect(journey.isErasing && journey.title(.removal) == "Removing \(command == .release ? Self.made : Self.shown)")
+        #expect(journey.isErasing && journey.title(.removal) == "Removing \(command.isRelease ? Self.made : Self.shown)")
         #expect(journey.leaveName == nil && journey.actName == nil && journey.removalHint?.isWorking == true)
         journey.leave()
         journey.act()
         for action in [InstallAction.home, .look, .tryAgain, .confirm] { bench.model.send(action) }
         #expect(bench.model.flow.screen == screen && journey.isErasing)
         #expect(bench.confirms.count == 1 && bench.asked.last == bench.confirms.last, "a second run began beside it")
-        if command == .release { #expect(journey.about(.removal) == "It cannot be stopped once it has begun.") }
+        if command.isRelease { #expect(journey.about(.removal) == "It can take a few minutes, and cannot be stopped once it has begun.") }
+    }
+
+    @Test("a release that has nothing to delete at Google does not say that it takes minutes")
+    func quickRelease() async throws {
+        let bench = Bench(Farcast(confirms: [.holds])), journey = bench.journey
+        // A hand-off that stopped: no cluster was ever asked for.
+        try await bench.ask(InstallAction.release("tin-lantern"))
+        try #require(bench.model.flow.plan?.deletesAtTheProvider == false)
+        bench.model.edit { $0.retypedName = "tin-lantern" }
+        journey.act()
+        try await bench.until { bench.confirms.count == 1 }
+        #expect(journey.isErasing && journey.about(.removal) == "It cannot be stopped once it has begun.")
+        #expect(journey.removalHint?.text == "Erasing it from this \(InstallWords.device)…")
     }
 
     @Test(
@@ -541,7 +1091,7 @@ import AppKit
         }
         #expect(try help(at: 1).said.contains("it must be the account that ran the setup"))
         #expect(try help(at: 2).said.contains("It takes out what the setup made, and nothing else."))
-        #expect(try help(at: 3).drawn == "\(GoogleWords.teardownQuestion(.abandon)) (project \(project)) [y/N] y")
+        #expect(try help(at: 3).drawn == "\(CloudShellWords.teardownQuestion(.abandon)) (project \(project)) [y/N] y")
         #expect(try help(at: 3).said.contains("press Authorize"))
         let end = try help(at: 4)
         #expect(["“pool: deleted” or “pool: absent”", "“Teardown complete.”", "names no policy, paste the same teardown again."].allSatisfy(end.said.contains))
@@ -550,12 +1100,12 @@ import AppKit
         // A release's asks another question.
         journey.leave()
         try await bench.settle()
-        try await bench.ask(.release)
+        try await bench.ask(Self.release)
         bench.giveWord()
         journey.act()
         try await bench.settle()
         #expect(journey.at == 1, "it begins again")
-        #expect(try help(at: 3).drawn.hasPrefix(GoogleWords.teardownQuestion(.release)))
+        #expect(try help(at: 3).drawn.hasPrefix(CloudShellWords.teardownQuestion(Self.release)))
     }
 
     // MARK: - What cannot be gone on with
@@ -567,13 +1117,18 @@ import AppKit
             ("torn-page", "FarCast cannot read torn-page", ["a cluster named farcast-torn-page. While it is there, it bills.", "To end the billing"], true),
             ("second-window", "second-window is not an install", ["Leave it as it is."], false),
             ("odd-lamp", "FarCast does not know where odd-lamp stands", ["a farcast from the same release"], false),
+            // farcast has commands of its own for the parts that are missing,
+            // and for those alone.
+            ("amber-mill", "FarCast cannot finish amber-mill here", ["farcast kernel deploy amber-mill", "farcast storage deploy amber-mill", "Or remove it"], false),
+            ("silent-harbor", "FarCast cannot finish silent-harbor here", ["Open FarCast where it was installed", "a cluster named farcast-silent-harbor"], true),
         ]
     )
     func explained(name: String, title: String, ways: [String], opensProjects: Bool) async throws {
         let bench = Bench(Farcast(listing: Self.stuck)), journey = bench.journey
         try await bench.begin()
         let entry = try #require(journey.held.first { $0.name == name })
-        #expect(entry.exit == nil && entry.action == "What to do")
+        let isTorn = entry.resume == .explain(.unreadable), canRemove = name == "amber-mill"
+        #expect(entry.exit == (canRemove ? .release : nil) && entry.action == "What to do")
         journey.pick = .held(entry.id)
         journey.next()
         try await bench.settle()
@@ -584,9 +1139,11 @@ import AppKit
         #expect(journey.isRemoving && journey.title(.removal) == title)
         let steps = journey.ways(out: reason).joined(separator: "\n"), help = journey.help(.removal)
         for way in ways { #expect(steps.contains(way), "\(steps)") }
-        #expect(!help.text.isEmpty && help.acts.isEmpty && help.address == (opensProjects ? .projects : nil))
+        #expect(!steps.contains("farcast connect") && !steps.contains("farcast reader"), "it names a part that is there")
+        #expect(!help.text.isEmpty && help.acts.map(\.title) == (canRemove ? ["Remove it…"] : []) && help.address == (opensProjects ? .projects : nil))
+        #expect(help.text.contains("What is there of it bills.") == ["amber-mill", "silent-harbor"].contains(name))
         // farcast's own reason, where it gave one.
-        #expect(help.notice?.text == (opensProjects ? "The reason: \(Self.unread)" : nil))
+        #expect(help.notice?.text == (isTorn ? "The reason: \(Self.unread)" : nil))
         #expect(journey.teardownBlock == nil && journey.leaveName == nil && journey.removalHint == nil)
         #expect(journey.actName == "Back to the start" && journey.canAct && !journey.isActDestructive)
         journey.act()
@@ -620,14 +1177,24 @@ extension InstallRemovalTests {
     /// Of the fixtures' unfinished installs: one whose setup was shown and
     /// may never have been pasted, and a FarCast with all of its parts.
     nonisolated static let shown = "misty-garden", made = "steady-anchor"
+    /// The release an instance is first asked for: one that keeps its data.
+    nonisolated static let release = PlanCommand.release(deletesData: false)
     nonisolated static let neverPasted = "I never pasted the setup, or it made nothing"
 
     /// One of each thing the wizard cannot go on with.
     nonisolated static let unread = "it could not be read"
     nonisolated static let stuck: InstallListing = {
-        let unreadable = SectionProblem(section: .record, kind: .recordUnreadable, message: unread)
+        let unreadable = SectionProblem(section: .record, kind: .recordUnreadable, message: unread), missing = ["technocore", "keyholder"]
         return InstallListing(
-            instances: [InstanceListing(name: "torn-page", problem: unreadable)],
+            instances: [
+                InstanceListing(name: "torn-page", problem: unreadable),
+                InstanceListing(name: "amber-mill", status: .running, missing: missing, identity: InstanceIdentity(
+                    readerRoute: .uploadedKey, writerRoute: .googleMadeKey, roles: [.reader, .writer], anchor: .noAnchor
+                )),
+                InstanceListing(name: "silent-harbor", status: .running, missing: missing, identity: InstanceIdentity(
+                    readerRoute: .certificate, writerRoute: .certificate, anchor: .noAnchor
+                )),
+            ],
             pending: [
                 PendingInstall(name: "hollow-pine", problem: unreadable),
                 PendingInstall(name: "second-window", kind: .deviceAdd, state: .setupShown),
@@ -648,47 +1215,85 @@ extension InstallRemovalTests {
     nonisolated final class Farcast: InstallRunner {
         enum Turn {
             case plays, holds
-            /// As the fixtures play it, once this opens.
-            case waits(Gate)
+            /// As the fixtures play it once this opens, or with this answer.
+            case waits(Gate, InstallReply? = nil)
             case fails(InstallFailure.Kind)
+            /// Refused so, over what it lists from then on.
+            case finds(InstallFailure.Kind, InstallListing)
+            case answers(InstallReply)
             /// A plan with this against it.
             case blocked(InstallFailure.Kind)
+            /// Done as the fixtures do it, and its answer lost.
+            case unheard(UnreadAnswer?)
         }
 
-        private let fixtures = InstallFixtureRunner(course: .unfinishedInstalls, pace: 0)
-        private let listing: InstallListing?
+        private let fixtures: InstallFixtureRunner
+        private let listing: Mutex<InstallListing?>
+        /// What it lists once it was asked this.
+        private let later = Mutex<(after: InstallCommand, listing: InstallListing)?>(nil)
+        /// What a look waits for, once it is told to.
+        private let looks: Gate?
+        private let isLookHeld = Mutex(false)
+        private let isBlind = Mutex(false)
         private let plans: Mutex<[Turn]>
         private let confirms: Mutex<[Turn]>
+        /// What each confirm says before it does anything.
+        private let says: [InstallProgress]
         private let runs = Mutex<[InstallCommand]>([])
 
-        init(listing: InstallListing? = nil, plans: [Turn] = [], confirms: [Turn] = []) {
-            self.listing = listing
+        init(
+            _ course: InstallCourse = .unfinishedInstalls, listing: InstallListing? = nil, plans: [Turn] = [], confirms: [Turn] = [],
+            says: [InstallProgress] = [], looks: Gate? = nil
+        ) {
+            fixtures = InstallFixtureRunner(course: course, pace: 0)
+            self.says = says
+            self.looks = looks
+            self.listing = Mutex(listing)
             self.plans = Mutex(plans)
             self.confirms = Mutex(confirms)
         }
 
         var asked: [InstallCommand] { runs.withLock { $0 } }
 
+        func lists(_ listing: InstallListing, after command: InstallCommand) { later.withLock { $0 = (command, listing) } }
+        func holdsLooks() { isLookHeld.withLock { $0 = true } }
+        /// No look brings a list from here on.
+        func losesLooks() { isBlind.withLock { $0 = true } }
+
         static func message(_ kind: InstallFailure.Kind) -> String { "farcast's own words for \(kind)." }
         private static func failure(_ kind: InstallFailure.Kind) -> InstallFailure { InstallFailure(kind: kind, message: message(kind)) }
 
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             runs.withLock { $0.append(command) }
+            if let later = later.withLock({ $0 }), later.after == command { listing.withLock { $0 = later.listing } }
             let turn: Turn
             switch command {
             case .listing:
-                if let listing { return .listing(listing) }
+                if let looks, isLookHeld.withLock({ $0 }) { await looks.wait() }
+                if isBlind.withLock({ $0 }) { return .failed(Self.failure(.timeout)) }
+                if let listing = listing.withLock({ $0 }) { return .listing(listing) }
                 turn = .plays
             case .plan: turn = plans.withLock { $0.isEmpty ? .plays : $0.removeFirst() }
-            case .confirm: turn = confirms.withLock { $0.isEmpty ? .plays : $0.removeFirst() }
+            case .confirm:
+                says.forEach(progress)
+                turn = confirms.withLock { $0.isEmpty ? .plays : $0.removeFirst() }
             default: turn = .plays
             }
             switch turn {
             case .plays: return await fixtures.run(command, progress: progress)
-            case .waits(let gate):
+            case .waits(let gate, let reply):
                 await gate.wait()
-                return await fixtures.run(command, progress: progress)
+                return if let reply { reply } else { await fixtures.run(command, progress: progress) }
             case .fails(let kind): return .failed(Self.failure(kind))
+            case .finds(let kind, let found):
+                listing.withLock { $0 = found }
+                return .failed(Self.failure(kind))
+            case .answers(let reply): return reply
+            case .unheard(let came):
+                _ = await fixtures.run(command, progress: progress)
+                var failure = Self.failure(.answerUnread)
+                failure.answer = came
+                return .failed(failure)
             case .blocked(let kind):
                 guard case .plan(var plan) = await fixtures.run(command, progress: progress) else { return .failed(Self.failure(.internal)) }
                 plan.blocks = [Self.failure(kind)]
@@ -710,7 +1315,7 @@ extension InstallRemovalTests {
 
         let model: InstallModel
         private(set) lazy var journey = InstallJourney(model: model)
-        private let farcast: Farcast
+        let farcast: Farcast
         private let desk: Desk
 
         init(_ farcast: Farcast = Farcast()) {
@@ -743,7 +1348,7 @@ extension InstallRemovalTests {
 
         /// The removal of the one kind or the other, as far as its question.
         func ask(_ command: PlanCommand) async throws {
-            try await ask(command == .release ? InstallAction.release(InstallRemovalTests.made) : .remove(InstallRemovalTests.shown))
+            try await ask(command.isRelease ? InstallAction.release(InstallRemovalTests.made) : .remove(InstallRemovalTests.shown))
             try #require(model.flow.plan?.command == command)
         }
 
@@ -803,6 +1408,15 @@ private extension InstallHosted {
         word()
         journey.act()
         try await settle()
+    }
+
+    /// Something in the window is more than it shows, and scrolls.
+    var canScroll: Bool {
+        func scrolls(_ view: NSView) -> Bool {
+            if let pane = view as? NSScrollView, let content = pane.documentView, content.frame.height > pane.contentView.bounds.height + 1 { return true }
+            return view.subviews.contains(where: scrolls)
+        }
+        return scrolls(tree.host.root)
     }
 
     func seen() throws -> Seen {

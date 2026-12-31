@@ -11,11 +11,7 @@ import FarSightFixtures
 /// assistive client for that reading alone, since other suites run between a
 /// press and its answer.
 struct InstallHosted {
-    /// The Mac's window as it opens, a smaller one beside a browser, one too
-    /// narrow for the help beside the choices, and a phone's.
-    nonisolated static let sizes = [
-        CGSize(width: 1440, height: 900), CGSize(width: 1100, height: 700), CGSize(width: 680, height: 860), CGSize(width: 393, height: 852),
-    ]
+    nonisolated static let sizes = InstallWalkTests.sizes
 
     let model: InstallModel
     let journey: InstallJourney

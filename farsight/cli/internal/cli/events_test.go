@@ -565,7 +565,7 @@ func TestVerifyEventsWithoutAnEnd(t *testing.T) {
 	quotesNoneOf(t, "stderr", stderr, m3b14cValues(e))
 }
 
-// The warnings a fresh install can give and the router's three, by code, in
+// The warnings a fresh install can give and the router's five, by code, in
 // one run; and the same run without --events says them in words.
 func TestWarningEventsVector(t *testing.T) {
 	setRouterNow(t, vectorNow)
@@ -573,6 +573,8 @@ func TestWarningEventsVector(t *testing.T) {
 	make := func(t *testing.T) config.Dir {
 		dir := vectorConfigDir(t)
 		anchorRecord(t, dir, "beacon", vectorCertIdentity(config.RouteCertificate, vectorNow.Add(-day), vectorNow.Add(30*day)))
+		tunnelRecord(t, dir, "ember", vectorNow.Add(-day))
+		tunnelRecord(t, dir, "fjord", vectorNow.Add(20*day))
 		for _, e := range []pendingVectorEntry{
 			{"comet", config.PendingInstall, config.PendingSetupShown, vectorNow.Add(-8 * day)},
 			{"delta", config.PendingDeviceAdd, config.PendingSetupShown, vectorNow.Add(-9 * day)},
@@ -590,7 +592,8 @@ func TestWarningEventsVector(t *testing.T) {
 	for _, l := range eventLines(t, said) {
 		got = append(got, strings.TrimRight(strings.Join([]string{l.Code, l.Instance, l.Role + l.Entry}, " "), " "))
 	}
-	want := []string{"anchor_expired beacon reader", "anchor_expiring beacon writer", "pending_stale comet install", "pending_stale delta device",
+	want := []string{"anchor_expired beacon reader", "anchor_expiring beacon writer", "tunnel_expired ember", "tunnel_expiring fjord",
+		"pending_stale comet install", "pending_stale delta device",
 		"below_floor", "not_in_catalogue", "not_region_shaped"}
 	if !slices.Equal(got, want) {
 		t.Errorf("said\n%q\nwant\n%q", got, want)
@@ -599,8 +602,22 @@ func TestWarningEventsVector(t *testing.T) {
 	checkEventsVector(t, "warnings", said)
 
 	_, words, code := routerRun(t, make(t), append([]string{"-o", "json"}, args...)...)
-	if n := len(warningLines(words)); code != 0 || n != 4 || !strings.Contains(words, floorWarning) || strings.Count(words, "Warning: region ") != 2 {
+	if n := len(warningLines(words)); code != 0 || n != 6 || !strings.Contains(words, floorWarning) || strings.Count(words, "Warning: region ") != 2 {
 		t.Errorf("without --events: exit %d, %d of the router's warnings:\n%s", code, n, printable(words))
+	}
+}
+
+// tunnelRecord writes an instance whose anchors are far from their end, and
+// whose private tunnel's two certificates end at end.
+func tunnelRecord(t *testing.T, dir config.Dir, name string, end time.Time) {
+	t.Helper()
+	far := vectorNow.AddDate(1, 0, 0)
+	anchorRecord(t, dir, name, vectorCertIdentity(config.RouteCertificate, far, far))
+	cert, key := endingAuthority(t, end)
+	if err := dir.SaveInstanceMTLS(name, config.MTLSMaterial{
+		CACertPEM: cert, CAKeyPEM: key, ClientCertPEM: cert, ClientKeyPEM: key, ServerCertPEM: cert, ServerKeyPEM: key,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -101,6 +101,9 @@ func (f *dataCloud) DeleteBucket(_ context.Context, ref datasphere.BucketRef) er
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ref.OnlyIfEmpty && len(f.objects) != 0 {
+		return fmt.Errorf("%w: %s", datasphere.ErrBucketNotEmpty, ref.Name)
+	}
 	f.objects = map[string]dataBlob{}
 	return nil
 }

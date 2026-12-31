@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sofmon/farcast/datasphere"
@@ -33,6 +35,9 @@ type releaseRig struct {
 	// onWriter, when set, is called each time a storage session is opened as
 	// the writer, before it is answered.
 	onWriter func()
+	// onQuestion, when set, is called as do's answer is first read, the
+	// question shown.
+	onQuestion func()
 	// onPlanck, when set, is called as planck is opened: after the plan's
 	// comparison and the writer's count, before the status write.
 	onPlanck func()
@@ -44,6 +49,18 @@ type releaseBucket struct {
 	rig *releaseRig
 	// refuse is a call refused to one identity, as the journal words it.
 	refuse map[string]error
+	// atDelete, when set, is called as the bucket's delete comes in, and its
+	// answer, if it is one, is the cloud's.
+	atDelete func() error
+}
+
+func (b *releaseBucket) DeleteBucket(ctx context.Context, ref datasphere.BucketRef) error {
+	if b.atDelete != nil {
+		if err := b.atDelete(); err != nil {
+			return err
+		}
+	}
+	return b.fakeStorage.DeleteBucket(ctx, ref)
 }
 
 func (b *releaseBucket) note(call string) error {
@@ -115,6 +132,12 @@ func (r *releaseRig) command(flags ...string) *releaseCommand {
 func (r *releaseRig) do(mode output.Mode, flags ...string) (*m3b13bRun, error) {
 	r.t.Helper()
 	run := r.run(mode, "atlas\n")
+	if shown := run.answers.at; r.onQuestion != nil {
+		run.answers.at = func() {
+			shown()
+			r.onQuestion()
+		}
+	}
 	return run, r.command(flags...).Run(r.t.Context(), run.env, []string{"atlas"})
 }
 
@@ -324,7 +347,39 @@ func TestReleaseConfirmChecksItsRecordOnceMore(t *testing.T) {
 	})
 }
 
-// TestReleaseDeletesNothingWhenItsRecordCannotBeMarked (backlog B51): the
+// TestReleaseAtATerminalChecksItsRecordOnceMore: the count of a large bucket
+// takes time after the answer, and a registry, a bucket or a keeper recorded
+// meanwhile is one the question did not name. Another limit stops nothing.
+func TestReleaseAtATerminalChecksItsRecordOnceMore(t *testing.T) {
+	for name, row := range map[string]struct {
+		edit func(m *config.InstanceMetadata)
+		goes bool
+	}{
+		"a registry": {func(m *config.InstanceMetadata) {
+			m.Registry = &config.Registry{Prefix: "elsewhere.example/p/another", Repository: "another"}
+		}, false},
+		"a bucket":    {func(m *config.InstanceMetadata) { m.Storage.Bucket = "farcast-atlas-0ther0ne" }, false},
+		"a keeper":    {func(m *config.InstanceMetadata) { m.Keepers = []config.Keeper{{Device: "north-window"}} }, false},
+		"other limit": {func(m *config.InstanceMetadata) { m.CostLimit.Amount = 75 }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setInteractive(t, true)
+			r := newReleaseRig(t)
+			r.onPlanck = func() { r.edit(row.edit) }
+			from := r.here()
+			run, err := r.do(output.ModeHuman)
+			if row.goes {
+				if got := r.deleted(from); err != nil || !slices.Equal(got, releaseDeletes) {
+					t.Errorf("release = %v, and deleted %q", err, got)
+				}
+				return
+			}
+			r.refused(run, err, from, r.record(), kindPlanChanged, fmt.Sprintf(msgReleaseMovedWhileAsked, "atlas"))
+		})
+	}
+}
+
+// TestReleaseDeletesNothingWhenItsRecordCannotBeMarked: the
 // save of the record at deleting comes before the first delete, and a release
 // that cannot make it deletes nothing, in every mode. A conflict is
 // plan_changed under --confirm, whose plan it breaks, and an instance's
@@ -368,7 +423,7 @@ func TestReleaseDeletesNothingWhenItsRecordCannotBeMarked(t *testing.T) {
 	t.Run("--confirm, a conflict between the check and the save", func(t *testing.T) {
 		r := newReleaseRig(t)
 		meta := r.record()
-		step := releaseStep{unchanged: func(releaseStorage) error {
+		step := releaseStep{unchanged: func() error {
 			r.edit(func(m *config.InstanceMetadata) { m.Status = config.InstanceProvisioning })
 			return nil
 		}}
@@ -410,10 +465,10 @@ func TestReleaseConfirmCountsBeforeItDeletes(t *testing.T) {
 		{name: "counted empty, an object before the writer counts, --delete-data", flags: []string{"--delete-data"}, set: none, late: func(r *releaseRig) { r.put(7) },
 			state: plan.StoredDataFact{State: plan.StoredEmpty}, kind: kindPlanChanged, words: `farcast-atlas-0badc0de is no longer as the plan says, empty or gone`},
 		{name: "the writer cannot open the bucket", set: func(r *releaseRig) { r.store.refuse["writer opens"] = errors.New("the bucket is refused") },
-			state: plan.StoredDataFact{State: plan.StoredEmpty}, kind: kindInternal, words: `inspect the storage for "atlas": `},
+			state: plan.StoredDataFact{State: plan.StoredEmpty}, kind: kindInternal, words: `release of "atlas" stopped before anything was deleted (inspect the storage for "atlas": `},
 		{name: "the writer cannot count the bucket, --delete-data", sizes: []int{10}, flags: []string{"--delete-data"},
 			set:   func(r *releaseRig) { r.store.refuse["writer counts"] = errors.New("the count is refused") },
-			state: plan.StoredDataFact{State: plan.StoredHoldsData}, kind: kindInternal, words: `count the stored objects for "atlas": `},
+			state: plan.StoredDataFact{State: plan.StoredHoldsData}, kind: kindInternal, words: `release of "atlas" stopped before anything was deleted (count the stored objects for "atlas": `},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setInteractive(t, true)
@@ -449,12 +504,13 @@ func TestReleaseConfirmCountsBeforeItDeletes(t *testing.T) {
 	}
 }
 
-// TestReleaseCountsOnceMoreBeforeTheBucketsDelete (backlog B16): the cluster's
+// TestReleaseCountsOnceMoreBeforeTheBucketsDelete: the cluster's
 // delete takes minutes, and another device can write meanwhile. In every mode
 // a release without --delete-data counts the bucket as the writer just before
 // its delete, and an object found there, or a count that failed, keeps the
 // bucket, the record, unmarked, and this machine's keys. A rerun with
-// --delete-data finishes it.
+// --delete-data finishes it. One with --delete-data counts it again too where
+// the question or the plan said that nothing is stored.
 func TestReleaseCountsOnceMoreBeforeTheBucketsDelete(t *testing.T) {
 	for _, how := range []string{"a terminal", "--yes", "--confirm"} {
 		for name, tc := range map[string]struct {
@@ -515,17 +571,167 @@ func TestReleaseCountsOnceMoreBeforeTheBucketsDelete(t *testing.T) {
 			})
 		}
 	}
-	t.Run("--delete-data does not count again", func(t *testing.T) {
-		setInteractive(t, false)
-		r := newReleaseRig(t, 10)
-		r.deleting = func() { r.put(5) }
-		if _, err := r.do(output.ModeHuman, "--yes", "--delete-data"); err != nil {
-			t.Fatalf("release: %s", printable(err.Error()))
+	for _, row := range []struct {
+		how   string
+		sizes []int
+		kept  bool
+	}{
+		{"--yes", nil, false}, {"--yes", []int{10}, false}, {"a terminal", []int{10}, false}, {"--confirm", []int{10}, false},
+		{"a terminal", nil, true}, {"--confirm", nil, true},
+	} {
+		t.Run(fmt.Sprintf("--delete-data, %s, %d objects told of", row.how, len(row.sizes)), func(t *testing.T) {
+			setInteractive(t, row.how == "a terminal")
+			r := newReleaseRig(t, row.sizes...)
+			flags := r.answers(row.how, "--delete-data")
+			r.deleting = func() { r.put(5) }
+			from := r.here()
+			_, err := r.do(output.ModeHuman, flags...)
+			counts := len(slices.DeleteFunc(r.steps(from), func(s string) bool { return s != "writer counts" }))
+			if !row.kept {
+				if err != nil || counts != 1 || !slices.Equal(r.deleted(from), releaseDeletes) {
+					t.Errorf("release = %v after %d of the writer's counts, and deleted %q; want one count and every delete", err, counts, r.deleted(from))
+				}
+				return
+			}
+			if err == nil || kindOf(classified(err)) != kindBucketHoldsData || !strings.Contains(err.Error(), "held nothing when release first looked, and now holds 1 object(s) (5 B)") {
+				t.Errorf("release = %v; want it stopped before the bucket", err)
+			}
+			if got := r.deleted(from); counts != 2 || !slices.Equal(got, []string{"cluster", "registry"}) {
+				t.Errorf("release deleted %q after %d of the writer's counts; want the bucket kept after the second", got, counts)
+			}
+		})
+	}
+}
+
+// answers is flags with what answers a release in the way how names: nothing
+// for a terminal, whose question do answers, "--yes", or "--confirm" with the
+// digest of the plan made now.
+func (r *releaseRig) answers(how string, flags ...string) []string {
+	r.t.Helper()
+	switch how {
+	case "--yes":
+		return append(flags, "--yes")
+	case "--confirm":
+		doc, _ := r.plan(flags...)
+		return append(flags, "--confirm", doc.Digest)
+	}
+	return flags
+}
+
+// TestReleaseCountsAfterEveryAnswer: whichever way a release is answered, and
+// whatever the human was told of the bucket, the writer looks into it after the
+// answer and before anything is deleted. What it then finds stops the release
+// with nothing deleted where it holds data and --delete-data was not given, and
+// where the human was told of none of it, with --delete-data too. The result
+// has the writer's count and not the reader's. Under --yes nobody is told
+// anything.
+func TestReleaseCountsAfterEveryAnswer(t *testing.T) {
+	const (
+		empty, data, gone, uncounted = "empty", "holds data", "gone", "not counted"
+		goes, holds, moved           = "goes on", "holds data", "moved"
+	)
+	// be makes the bucket what the state says, for the reader and the writer.
+	be := func(r *releaseRig, state string) {
+		r.store.refuse = map[string]error{}
+		clear(r.store.objects)
+		switch state {
+		case gone:
+			r.store.refuse["reader opens"], r.store.refuse["writer opens"] = datasphere.ErrBucketNotFound, datasphere.ErrBucketNotFound
+		case data:
+			r.put(7)
 		}
-		if got := r.steps(0); !slices.Equal(got, []string{"writer opens", "writer counts", "planck", "cluster", "registry", "bucket", "erase"}) {
-			t.Errorf("release made %q", got)
+	}
+	for _, row := range []struct{ told, found, plain, deleteData string }{
+		{empty, empty, goes, goes},
+		{empty, data, holds, moved},
+		{empty, gone, goes, goes},
+		{gone, empty, moved, moved},
+		{gone, data, holds, moved},
+		{gone, gone, goes, goes},
+		{uncounted, empty, goes, goes},
+		{uncounted, data, holds, goes},
+		{uncounted, gone, goes, goes},
+		{data, empty, "", goes}, // refused before the question, and blocked
+		{data, data, "", goes},
+		{data, gone, "", goes},
+	} {
+		for _, how := range []string{"a terminal", "--yes", "--confirm"} {
+			for flag, want := range map[string]string{"": row.plain, "--delete-data": row.deleteData} {
+				if want == "" || how == "--yes" && row.told != uncounted {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s %s, told %s, then %s", how, flag, row.told, row.found), func(t *testing.T) {
+					setInteractive(t, how == "a terminal")
+					r := newReleaseRig(t)
+					if row.told == uncounted {
+						r.edit(func(m *config.InstanceMetadata) { m.Reader.Bucket = "" })
+					}
+					be(r, row.told)
+					if row.told == data {
+						r.store.objects["another"] = datasphere.Object{Name: "another", Data: make([]byte, 9)}
+					}
+					var flags []string
+					if flag != "" {
+						flags = []string{flag}
+					}
+					flags = r.answers(how, flags...)
+					later := func() { be(r, row.found) }
+					switch how {
+					case "a terminal":
+						r.onQuestion = later
+					case "--confirm": // after its plan is made again, and compared
+						r.onWriter = sync.OnceFunc(later)
+					default:
+						later()
+					}
+					before, from := r.record(), r.here()
+					run, err := r.do(output.ModeJSON, flags...)
+
+					steps := r.steps(from)
+					looked := slices.Index(steps, "writer opens")
+					first := slices.IndexFunc(steps, func(s string) bool { return s == "planck" || slices.Contains(releaseDeletes, s) })
+					if looked < 0 || first >= 0 && first < looked || row.found != gone && (looked+1 >= len(steps) || steps[looked+1] != "writer counts") {
+						t.Errorf("release made %q; want the writer's look and count before planck and every delete", steps)
+					}
+					if n := strings.Count(run.errb.String(), "no longer exists; nothing to delete."); row.found == gone && n != 1 {
+						t.Errorf("stderr says %d times that the bucket is gone; want it said once", n)
+					}
+					switch want {
+					case holds:
+						kind := kindInternal
+						if how == "--confirm" {
+							kind = kindBucketHoldsData
+						}
+						r.refused(run, err, from, before, kind, `"atlas" still holds 1 object(s) (7 B) in storage bucket farcast-atlas-0badc0de.`)
+					case moved:
+						words := fmt.Sprintf(msgReleaseMovedWhileAsked, "atlas")
+						if how == "--confirm" {
+							words = fmt.Sprintf(msgReleaseBucketChanged, "atlas", "farcast-atlas-0badc0de")
+						}
+						r.refused(run, err, from, before, kindPlanChanged, words)
+					default:
+						wantDeletes, wantBucket, wantObjects := releaseDeletes, "farcast-atlas-0badc0de", int64(0)
+						if row.found == gone {
+							wantDeletes, wantBucket = []string{"cluster", "registry", "erase"}, ""
+						}
+						if row.found == data {
+							wantObjects = 1
+						}
+						if err != nil {
+							t.Fatalf("release: %s", printable(err.Error()))
+						}
+						if got := r.deleted(from); !slices.Equal(got, wantDeletes) {
+							t.Errorf("release deleted %q; want %q", got, wantDeletes)
+						}
+						var res releaseResult
+						if err := json.Unmarshal([]byte(run.out.String()), &res); err != nil || res.Bucket != wantBucket || res.DeletedData != wantObjects {
+							t.Errorf("the result names the bucket %q and %d objects, %v; want %q and the writer's %d", res.Bucket, res.DeletedData, err, wantBucket, wantObjects)
+						}
+					}
+				})
+			}
 		}
-	})
+	}
 }
 
 // TestReleaseLooksOnceMoreForABucketThatWasGone: a bucket that was not there
@@ -587,6 +793,52 @@ func TestReleaseLooksOnceMoreForABucketThatWasGone(t *testing.T) {
 	}
 }
 
+// TestReleaseSaysWhatIsKeptWhereTheWriterMayNotLook: where the writer cannot
+// open the bucket, or cannot count it, no answer takes a release past it. Each
+// refusal says that nothing was deleted and that the cluster may be running and
+// bill, and on a record that an earlier release began, that the cluster may be
+// gone already.
+func TestReleaseSaysWhatIsKeptWhereTheWriterMayNotLook(t *testing.T) {
+	for _, how := range []string{"a terminal", "--yes", "--confirm"} {
+		for step, inner := range map[string]string{
+			"writer opens":  `inspect the storage for "atlas": the recorded storage bucket for "atlas" did not validate: the bucket is refused; re-run once it can be reached, or the bucket may be left behind`,
+			"writer counts": `count the stored objects for "atlas": the bucket is refused; re-run once it can be reached`,
+		} {
+			for _, began := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, begun before %t", how, step, began), func(t *testing.T) {
+					setInteractive(t, how == "a terminal")
+					r := newReleaseRig(t)
+					want := `release of "atlas" stopped before anything was deleted (` + inner + `); ` +
+						`cluster "farcast-atlas" was not deleted and may still be running and billing; the instance is kept`
+					if began {
+						r.edit(func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
+						want = `release of "atlas" stopped before this run deleted anything (` + inner + `); ` +
+							`an earlier release of it began, so cluster "farcast-atlas" may already be deleted or may still be running and billing; the instance is kept`
+					}
+					flags := r.answers(how, "--delete-data")
+					r.store.refuse[step] = errors.New("the bucket is refused")
+					before, from := r.record(), r.here()
+					run, err := r.do(output.ModeHuman, flags...)
+					r.refused(run, err, from, before, kindInternal, want)
+				})
+			}
+		}
+	}
+}
+
+// TestReleaseRefusedAtItsQuestionSpeaksOfThisRunAlone: an object that came
+// while the question of a rerun waited stops that run. The run before it may
+// have deleted the cluster, so the words do not say that nothing was deleted.
+func TestReleaseRefusedAtItsQuestionSpeaksOfThisRunAlone(t *testing.T) {
+	setInteractive(t, true)
+	r := newReleaseRig(t)
+	r.edit(func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
+	r.onQuestion = func() { r.put(7) }
+	before, from := r.record(), r.here()
+	run, err := r.do(output.ModeHuman, "--delete-data")
+	r.refused(run, err, from, before, kindPlanChanged, `what a release of instance "atlas" deletes changed while the question waited, so this run deleted nothing`)
+}
+
 // TestReleaseConfirmRefusesABucketThePlanSaidWasGone: one there when the
 // writer looks stops --confirm before anything is deleted, empty or not: the
 // plan names no delete of it.
@@ -607,8 +859,8 @@ func TestReleaseConfirmRefusesABucketThePlanSaidWasGone(t *testing.T) {
 }
 
 // TestReleaseNamesNoDeleteDataItWasNotGiven: a bucket that could not be
-// opened or deleted once the cluster is gone is told of with the command as
-// it was given: --delete-data would pass over the second count.
+// deleted once the cluster is gone is told of with the command as it was given:
+// --delete-data would pass over the second count.
 func TestReleaseNamesNoDeleteDataItWasNotGiven(t *testing.T) {
 	for _, deleteData := range []bool{false, true} {
 		setInteractive(t, true)
@@ -617,7 +869,7 @@ func TestReleaseNamesNoDeleteDataItWasNotGiven(t *testing.T) {
 		if deleteData {
 			flags, want = []string{"--delete-data"}, "re-run 'farcast release atlas --delete-data'"
 		}
-		r.deleting = func() { r.store.refuse["writer opens"] = errors.New("the bucket is refused") }
+		r.deleting = func() { r.store.deleteErr = errors.New("the bucket is refused") }
 		if _, err := r.do(output.ModeHuman, flags...); err == nil || !strings.HasSuffix(err.Error(), want) {
 			t.Errorf("--delete-data=%t: %v; want it to end with %q", deleteData, err, want)
 		}

@@ -304,7 +304,7 @@ func TestM3b10bReleaseOnTheCertificateRouteWithABucketCountsAsTheReaderOrTheWrit
 			c := &releaseCommand{assumeYes: row.yes, deleteData: row.deleteData, openProvider: opens.wrap(defaultProviderOpener)}
 			before := treeOf(t, dir.Path())
 			err := c.Run(t.Context(), env, []string{"atlas"})
-			const lead = `inspect the storage for "atlas": `
+			const lead = `release of "atlas" stopped before anything was deleted (inspect the storage for "atlas": `
 			switch {
 			case err == nil:
 				t.Fatal("release with a bucket whose provider refuses every open went through")
@@ -1089,7 +1089,7 @@ func TestM3b10bReleaseConfirmationIsWholeAtTheRetypedName(t *testing.T) {
 				"  cluster:   farcast-prod\n" +
 				"  registry:  farcast-prod (and every image in it)\n" +
 				"This deletes the cloud cluster and the instance's images, and cannot be undone.\n" +
-				"  storage:     farcast-prod-0badc0de (3 objects, 3.0 KiB) — PERMANENTLY UNREADABLE after this\n" +
+				"  storage:     farcast-prod-0badc0de (3 objects, 3.0 KiB, counted now) — whatever it holds when it is deleted is PERMANENTLY UNREADABLE after this\n" +
 				"  keepers:     2 other device(s) hold this instance's bundle; release cannot reach them\n" +
 				readerLine +
 				`Retype the instance name "prod" to confirm destruction: `

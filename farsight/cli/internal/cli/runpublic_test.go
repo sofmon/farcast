@@ -1266,7 +1266,8 @@ func TestAPublicApplicationIsPricedWithItsDoor(t *testing.T) {
 	if s := after.Standing[1]; s.What != "web" || s.CPUMilli != 125 || s.MemMiB != 192 || s.MonthCents != cents(door) || s.Replicas != appReplicas {
 		t.Errorf("web is priced as %+v; want one Pod of 125m and 192 MiB at %d cents", s, cents(door))
 	}
-	if after.Standing[0] != before.Standing[0] || before.Standing[0].MonthCents != cents(plain) || before.Standing[1].MonthCents != cents(plain) ||
+	// Two of USD 3.6956 are USD 7.39, so the second is a cent less than alone.
+	if after.Standing[0] != before.Standing[0] || before.Standing[0].MonthCents != cents(plain) || before.Standing[1].MonthCents != cents(plain)-1 ||
 		before.Standing[1].CPUMilli != 100 || before.Standing[1].MemMiB != 128 {
 		t.Errorf("the applications that are not public are priced as %+v and %+v", before.Standing, after.Standing[0])
 	}

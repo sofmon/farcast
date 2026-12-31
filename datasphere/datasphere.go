@@ -98,6 +98,11 @@ var (
 	// stop.
 	ErrBucketNotFound = errors.New("datasphere: bucket does not exist")
 
+	// ErrBucketNotEmpty reports that the cloud refused to delete a bucket that
+	// was to be deleted only if it is empty (BucketRef.OnlyIfEmpty). The bucket
+	// and what it holds are there as before.
+	ErrBucketNotEmpty = errors.New("datasphere: bucket is not empty")
+
 	// ErrRetentionForced reports that the cloud is holding — and billing for —
 	// copies of objects the operator ordered destroyed, because a policy
 	// outside FarCast's control forces a soft-delete retention window that the

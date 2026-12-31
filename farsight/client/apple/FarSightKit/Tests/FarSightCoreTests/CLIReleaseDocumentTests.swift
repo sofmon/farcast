@@ -7,7 +7,7 @@ import Testing
 @Suite("The CLI's release document")
 struct CLIReleaseDocumentTests {
     /// Its vectors among install's (CLIInstallDocumentsTests lists the rest).
-    static let vectors = ["release_result", "release_result_finish", "release_result_no_teardown"]
+    static let vectors = ["release_result", "release_result_finish", "release_result_handoff", "release_result_no_teardown"]
 
     static func vector(_ name: String) throws -> Data { try Vectors.data("install/\(name).json") }
 
@@ -38,6 +38,21 @@ struct CLIReleaseDocumentTests {
         #expect(bare.readerCommands.allSatisfy { $0.hasPrefix("gcloud ") } && bare.readerUnprintable == nil)
         let unprintable = try CLIDocuments.release(Self.edited(#""teardown":{"#, #""reader":{"unprintable":"why"},"teardown":{"#), of: "atlas").document
         #expect(unprintable.readerCommands.isEmpty && unprintable.readerUnprintable == "why")
+    }
+
+    @Test("an install that stopped before it asked for its cluster says that nothing in the cloud was deleted")
+    func neverAsked() throws {
+        let document = try CLIDocuments.release(Self.vector("release_result_handoff"), of: "atlas").document
+        let teardown = try #require(document.teardown)
+        #expect(teardown.sha256 == InstallFixtures.sha256(teardown.text))
+        // The provider logged nothing of a cluster that never was.
+        let logs = ReleaseDocument.Logs(auditUntil: nil, systemUntil: nil, metricsUntil: nil, mayHoldAppOutput: false)
+        #expect(document == ReleaseDocument(
+            name: "atlas", project: "proj-atlas", origin: .given, clusterWasNeverAsked: true, logs: logs, teardown: teardown
+        ))
+        for name in Self.vectors where name != "release_result_handoff" {
+            #expect(try !CLIDocuments.release(Self.vector(name), of: "atlas").document.clusterWasNeverAsked, "\(name)")
+        }
     }
 
     @Test("a word this build does not know never loses the teardown")

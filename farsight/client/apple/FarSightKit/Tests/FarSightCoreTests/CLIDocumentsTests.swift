@@ -347,6 +347,28 @@ struct CLIDocumentsTests {
         #expect(try missing("") == nil)
     }
 
+    @Test("whether a farcast is at work on an entry: as it says, beside an error too, and no where an older farcast did not say")
+    func busy() throws {
+        let error = #","error":{"kind":"record_unreadable","message":"m"}"#
+        for (member, busy) in [(#","busy":true"#, true), (#","busy":false"#, false), (#","busy":null"#, false), ("", false)] {
+            let entries = #"[{"name":"a","status":"running"\#(member)},{"name":"b"\#(member)\#(error)}]"#
+            let pending = #"[{"name":"c","kind":"install","state":"verified"\#(member)},{"name":"d"\#(member)\#(error)}]"#
+            let listing = try CLIDocuments.instances(Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":\#(entries),"pending":\#(pending)}"#.utf8))
+            #expect(listing.instances.map(\.busy) == [busy, busy], "\(member)")
+            #expect(listing.pending.map(\.busy) == [busy, busy], "\(member)")
+        }
+    }
+
+    @Test("whether a cluster may have been asked for: as it says, and yes beside an error, for null and where an older farcast did not say")
+    func clusterAsked() throws {
+        let error = #","error":{"kind":"record_unreadable","message":"m"}"#
+        for (member, asked) in [(#","cluster_asked":true"#, true), (#","cluster_asked":false"#, false), (#","cluster_asked":null"#, true), ("", true)] {
+            let entries = #"[{"name":"a","status":"deleting"\#(member)},{"name":"b"\#(error)}]"#
+            let listing = try CLIDocuments.instances(Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":\#(entries)}"#.utf8))
+            #expect(listing.instances.map(\.clusterAsked) == [asked, true], "\(member)")
+        }
+    }
+
     @Test("a listing entry carries only what it has: one omitted field never fails the listing")
     func sparseListing() throws {
         let data = Data(#"{"schema":3,"generated_at":"2026-11-12T10:00:00Z","farcast":{"version":"v0","commit":"0e54eb1"},"instances":[{"name":"atlas"},{"name":"Bad_Name","status":"running","components":{"fatline":true,"kernel":false,"keyholder":false}},{"name":"x","error":{"kind":"record_unreadable","message":"m"}}]}"#.utf8)

@@ -16,6 +16,13 @@ struct RemovalChoices: View {
     var body: some View {
         Group {
             switch flow.screen {
+            // With what was found in its storage, or what there is to know
+            // first, it is more than a small window has.
+            case .release where size == .wide:
+                ViewThatFits(in: .vertical) {
+                    release
+                    ScrollView { release }.scrollIndicators(.never)
+                }
             case .release: release
             case .removed: removed
             case .explain(let reason): explain(reason)
@@ -30,27 +37,44 @@ struct RemovalChoices: View {
 
     @ViewBuilder private var abandon: some View {
         if journey.isErasing {
-            running
-        } else if flow.plan == nil, journey.teardownBlock == nil {
-            waiting
+            VStack(spacing: gap) {
+                if journey.isLastCopyErasing { lastCopy(Self.onlyCopy) }
+                running
+            }
+        } else if flow.isAnotherAtWork || (flow.plan == nil && journey.teardownBlock == nil) {
+            VStack(spacing: gap) {
+                unread
+                if let kept = journey.keptBack {
+                    InstallPane(padding: 14, fills: false) { InstallNotice(.warning, kept).font(size == .phone ? .callout : .title3) }
+                }
+                waiting
+            }
         } else {
             VStack(spacing: gap) {
+                unread
                 if let block = journey.teardownBlock {
-                    if journey.isLastCopy { lastCopy("This may be the only copy left of this text.") }
+                    if journey.isLastCopy { lastCopy(Self.onlyCopy) } else if flow.isTeardownOlder { lastCopy(nil) }
                     teardown(block)
-                    if flow.plan != nil, !flow.teardownSeen, !journey.isLastCopy { anyway }
+                    if flow.plan != nil, !flow.teardownSeen, !journey.isLastCopySpent { anyway }
                 }
                 // What a plan already agreed to erases is no offer any more.
-                if let plan = flow.plan, !journey.isLastCopy { erased(plan) }
+                if let plan = flow.plan, !journey.isLastCopySpent { erased(plan) }
             }
         }
     }
+
+    static let onlyCopy = "This may be the only copy left of this text."
 
     /// farcast is reading what there is, or could not, or finds nothing.
     private var waiting: some View {
         InstallPane {
             if journey.isGone {
-                InstallGlance(symbol: "questionmark.folder", title: "It is not here any more", text: "The start shows what is", symbolSize: 48)
+                InstallGlance(
+                    symbol: "questionmark.folder", title: journey.isInstance ? "It is no pending install any more" : "It is not here any more",
+                    text: journey.isInstance ? "The start shows what it is" : "The start shows what is", symbolSize: 48
+                )
+            } else if flow.isAnotherAtWork, flow.running == nil {
+                InstallGlance(symbol: "hourglass", title: "Another farcast is at work on it", text: flow.failure?.kind == .runInProgress ? "Nothing was done now" : "It finishes by itself", symbolSize: 48)
             } else if flow.running == nil {
                 InstallGlance(symbol: "exclamationmark.triangle", title: "FarCast could not look", text: journey.couldNotLook, symbolSize: 48)
             } else {
@@ -93,7 +117,7 @@ struct RemovalChoices: View {
 
     /// The operator's word on what Cloud Shell said, the only one there is:
     /// FarCast cannot read it.
-    static let tick = "I saw “Teardown complete.”, and the pool's line says deleted or absent"
+    static let tick = "I saw “\(CloudShellWords.teardownComplete)”, and the pool's line says deleted or absent"
 
     private func row(_ number: Int, _ title: String, _ isPast: Bool, @ViewBuilder _ act: () -> some View) -> some View {
         let isNow = !isPast && journey.at == number
@@ -120,10 +144,7 @@ struct RemovalChoices: View {
     }
 
     private func erased(_ plan: PlanDocument) -> some View {
-        let things = plan.facts.flatMap { fact -> [String] in if case .erases(let things) = fact { things } else { [] } }
-        return Group {
-            if !things.isEmpty { list("This \(InstallWords.device) erases", "trash", things.map(InstallWords.here)) }
-        }
+        list("This \(InstallWords.device) erases", "trash", plan.erased.map(PlanWords.erased).map(InstallWords.here))
     }
 
     // MARK: - A FarCast that was made
@@ -131,46 +152,88 @@ struct RemovalChoices: View {
     @ViewBuilder private var release: some View {
         if journey.isErasing {
             running
-        } else if let plan = flow.plan {
+        } else if let plan = flow.plan, !flow.isAnotherAtWork {
             VStack(spacing: size.gap) {
+                unread
+                if !journey.foundData.isEmpty { found }
                 let layout = size == .wide ? AnyLayout(HStackLayout(alignment: .top, spacing: size.gap)) : AnyLayout(VStackLayout(spacing: size.gap))
-                layout {
-                    list("Nobody can read again", "eye.slash", Self.lost(plan))
-                    list("Deleted at Google", "cloud", Self.deleted(plan))
+                if plan.deletesAtTheProvider {
+                    layout {
+                        list("Nobody can read again", "eye.slash", journey.lost(by: plan))
+                        list("Deleted at Google", "cloud", Self.deleted(plan))
+                    }
                 }
                 erased(plan)
-                if case .block? = flow.teardown {
-                    EmptyView()
-                } else if let teardown = flow.teardown {
+                list("Before you remove it", "exclamationmark.circle", PlanWords.first(plan).map(InstallWords.here), isWhole: true)
+                if let teardown = flow.teardown, teardown.reason != nil {
                     InstallPane(padding: 14, fills: false) { InstallNotice(.information, Self.reason(teardown)) }
                 }
-                if plan.isConfirmable, flow.failure == nil { retype(plan) }
+                if flow.isPlanOpen { retype(plan) }
             }
         } else {
-            waiting
+            VStack(spacing: size.gap) {
+                unread
+                waiting
+            }
         }
     }
 
-    private static func lost(_ plan: PlanDocument) -> [String] {
-        plan.facts.flatMap { fact -> [String] in if case .unreadable(let items) = fact { items } else { [] } }
+    /// What farcast said as a removal ended, where nobody could read it and
+    /// nobody knows yet that the removal is done.
+    @ViewBuilder private var unread: some View {
+        if let answer = journey.unreadAnswer {
+            InstallPane(depth: 1.8, padding: 14, alignment: .leading, fills: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    InstallNotice(.warning, Self.unreadSaid)
+                    answerButtons(answer)
+                }
+                .font(size == .phone ? .callout : .title3)
+            }
+        }
+    }
+
+    static let unreadSaid = "This app could not read what farcast said as it ended. The text that takes the setup out of Google may be in it, and is gone once you leave."
+
+    private func answerButtons(_ answer: UnreadAnswer) -> some View {
+        HStack(spacing: 12) {
+            CopyButton(model: model, name: InstallReadingPane.copyAnswer, text: answer.text).hudButton(prominent: true)
+            Button("Read it…") { journey.reading = .answer }.hudButton()
+        }
+    }
+
+    /// Its storage holds data: what that means, and the one way to a removal
+    /// that deletes it too.
+    private var found: some View {
+        InstallPane(depth: 1.8, padding: 16, fills: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label { Text(verbatim: "Its storage holds data") } icon: { Image(systemName: "externaldrive").foregroundStyle(palette.warning) }
+                    .font(size == .phone ? .headline : .title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(journey.foundData, id: \.self) { line in
+                    Text(verbatim: line).font(size == .phone ? .callout : .title3).fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Delete its data too…") { journey.deleteData() }.hudButton()
+            }
+        }
     }
 
     private static func deleted(_ plan: PlanDocument) -> [String] {
         PlanWords.groups(plan).first { $0.place == .google }?.lines ?? []
     }
 
+    /// Why there is nothing to paste; "" where there is.
     static func reason(_ teardown: Teardown) -> String {
-        switch teardown {
-        case .block: ""
-        case .neverShown(let reason), .idsGone(let reason): "There is no teardown to paste. \(Display.message(reason))"
-        }
+        teardown.reason.map { "There is no teardown to paste. \(Display.message($0))" } ?? ""
     }
 
     /// The one thing the app has and still asks for.
     private func retype(_ plan: PlanDocument) -> some View {
         InstallPane(depth: 1.8, padding: 16, fills: false) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: "Type \(Display.name(plan.instance)) to remove it").font(size == .phone ? .headline : .title3.weight(.semibold))
+                if let warns = journey.warnsOfAnothers { InstallNotice(.warning, warns).font(size == .phone ? .callout : .title3) }
+                Text(verbatim: "Type \(Display.name(plan.instance)) to remove it\(journey.deletesData ? " and everything it stored" : "")")
+                    .font(size == .phone ? .headline : .title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 14) {
                     TextField("Its name", text: Binding(get: { flow.retypedName }, set: { typed in model.edit { $0.retypedName = typed } }))
                         .textFieldStyle(.roundedBorder)
@@ -194,10 +257,10 @@ struct RemovalChoices: View {
     private var running: some View {
         InstallPane {
             VStack(alignment: .leading, spacing: 16) {
-                if flow.phases.isEmpty { InstallWorking(flow.screen == .release ? "Google is deleting it…" : "Erasing it from this \(InstallWords.device)…") }
-                PhaseList(phases: flow.phases, since: model.runningSince)
+                if flow.phases.isEmpty { InstallWorking(journey.erasing) }
+                PhaseList(phases: flow.phases, since: model.runningSince, lastWordAt: flow.lastWordAt)
                 if !InstallWords.isTouch {
-                    Text(verbatim: "You may close this window. Keep FarCast itself running until it is done.").foregroundStyle(palette.secondaryText)
+                    Text(verbatim: "You may close this window. \(journey.whileErasing)").foregroundStyle(palette.secondaryText)
                 }
             }
             .font(size == .phone ? .callout : .title3)
@@ -213,20 +276,27 @@ struct RemovalChoices: View {
                 HStack(spacing: gap) {
                     more("project", "folder", "The project stays")
                     if !journey.didSetupRun { more("policy", "building.columns", "Did a policy refuse it?") }
+                    if !journey.stays.isEmpty { more("stays", "archivebox", "What else stays") }
                 }
             }
         } else {
             VStack(spacing: gap) {
                 gone
+                if !journey.stays.isEmpty { more("stays", "archivebox", "What else stays") }
                 if journey.teardownBlock != nil, !journey.didSetupRun { more("policy", "building.columns", "Did a policy refuse it?") }
             }
         }
     }
 
-    private func lastCopy(_ text: String) -> some View {
+    /// What there is to know of the text itself: `text`, and that it is from
+    /// before something changed where it is.
+    private func lastCopy(_ text: String?) -> some View {
         InstallPane(padding: 14, fills: false) {
             HStack(spacing: 12) {
-                InstallNotice(.warning, text)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let text { InstallNotice(.warning, text) }
+                    if flow.isTeardownOlder { InstallNotice(.warning, InstallJourney.olderTeardown) }
+                }
                 Button("Read it…") { journey.reading = .teardown }.hudButton()
             }
             .font(size == .phone ? .callout : .title3)
@@ -237,15 +307,20 @@ struct RemovalChoices: View {
     private var gone: some View {
         InstallPane {
             VStack(alignment: .leading, spacing: 18) {
-                Image(systemName: journey.isSetupLost ? "exclamationmark.triangle" : "checkmark.circle")
+                let isAllDone = !journey.isSetupLost && flow.leftover == nil
+                Image(systemName: isAllDone ? "checkmark.circle" : "exclamationmark.triangle")
                     .font(.system(size: 64, weight: .thin))
-                    .foregroundStyle(journey.isSetupLost ? palette.warning : palette.running)
+                    .foregroundStyle(isAllDone ? palette.running : palette.warning)
                     .accessibilityHidden(true)
                 if let teardown = flow.lastTeardown, journey.teardownBlock == nil {
-                    Text(verbatim: Self.reason(teardown)).font(.title3)
+                    Text(verbatim: journey.isTeardownUnheard ? journey.unheard : Self.reason(teardown)).font(.title3)
+                }
+                if let answer = journey.unreadAnswer {
+                    answerButtons(answer).controlSize(.large)
                 }
                 if journey.teardownBlock != nil {
                     Text(verbatim: "You saw the teardown end complete. You should not need its text again; FarCast has no other copy.").font(.title3)
+                    if flow.isTeardownOlder { InstallNotice(.warning, InstallJourney.olderTeardown).font(.title3) }
                     Button("Read it once more…") { journey.reading = .teardown }.hudButton().controlSize(.large)
                 }
             }
@@ -275,17 +350,21 @@ struct RemovalChoices: View {
 
     // MARK: - Lists
 
-    private func list(_ title: String, _ symbol: String, _ lines: [String]) -> some View {
-        InstallPane(depth: 1.4, padding: 16, fills: false) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label { Text(verbatim: title) } icon: { Image(systemName: symbol).foregroundStyle(palette.focus) }
-                    .font(size == .phone ? .headline : .title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(lines.indices, id: \.self) { i in
-                    Text(verbatim: CostWords.capitalised(Display.message(lines[i])))
-                        .font(size == .phone ? .subheadline : .body)
-                        .foregroundStyle(palette.text.opacity(0.86))
-                        .fixedSize(horizontal: false, vertical: true)
+    /// Nothing at all where there is nothing to list. Whole sentences stand as
+    /// they are, since one may begin with a device's name.
+    @ViewBuilder private func list(_ title: String, _ symbol: String, _ lines: [String], isWhole: Bool = false) -> some View {
+        if !lines.isEmpty {
+            InstallPane(depth: 1.4, padding: 16, fills: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label { Text(verbatim: title) } icon: { Image(systemName: symbol).foregroundStyle(palette.focus) }
+                        .font(size == .phone ? .headline : .title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(lines.indices, id: \.self) { i in
+                        Text(verbatim: isWhole ? Display.message(lines[i]) : CostWords.capitalised(Display.message(lines[i])))
+                            .font(size == .phone ? .subheadline : .body)
+                            .foregroundStyle(palette.text.opacity(0.86))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }

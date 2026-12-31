@@ -67,35 +67,64 @@ const (
 	msgReleasePlanWorkloadLogs = " This instance was not verified as system-only logging: its applications' output may be among them."
 	msgReleasePlanGone         = "An earlier release deleted this instance's cloud resources and stopped before it finished on this machine: " +
 		"nothing is left to delete in the cloud, and no cloud API is called."
+	// An install that stopped before it asked for a cluster: the cluster's
+	// name, where its hand-off is still to be finished; and nothing, where an
+	// earlier release did that and stopped after it.
+	msgReleasePlanHandOff = "This instance's install stopped before it asked for a cluster, so nothing is deleted in the cloud, and no cloud API is called: " +
+		"a cluster named %s, if one is there, is not this instance's and stays. " +
+		"This machine finishes the instance's record first, and then erases what this plan names."
+	msgReleasePlanNeverAsked = "An earlier release of this instance stopped before it finished on this machine. The instance's install never asked for a cluster: " +
+		"nothing was deleted in the cloud, nothing is left to delete there, and no cloud API is called."
 )
 
 // releaseStep is what a release decided before its consent, for destroy.
 type releaseStep struct {
-	stored    releaseStorage
-	plan      *keeperPlan
-	reader    *releaseReader
-	teardown  *releaseTeardown
-	finishing bool
-	// handOff is that destroy first finishes the hand-off of the install
-	// that recorded the instance (handOffUnfinished).
-	handOff bool
-	// unchanged, under --confirm alone, refuses just before the status write
-	// if the confirmed plan is no longer the instance's, given what the writer
-	// found in its bucket. nil otherwise.
-	unchanged func(releaseStorage) error
+	stored   releaseStorage
+	plan     *keeperPlan
+	reader   *releaseReader
+	teardown *releaseTeardown
+	// finishing is that an earlier release did the cloud part (branch F of
+	// Run), and handOff that the install that recorded the instance stopped in
+	// its hand-off (handOffUnfinished), so that there is no cloud part.
+	finishing, handOff bool
+	// unchanged refuses just before the status write if the confirmed plan, or
+	// what the question was about, is no longer the instance's. It is nil under
+	// --yes, and for the question of a hand-off, which endHandOff looks at.
+	unchanged func() error
+}
+
+// local reports whether the release has no part in the cloud: it opens no
+// writer, reads no bucket, and deletes nothing but this machine's files.
+func (s releaseStep) local() bool { return s.finishing || s.handOff }
+
+// neverAsked reports whether the release takes the instance that meta records
+// for one whose install never asked for a cluster: now, or as an earlier
+// release found and marked it.
+func (s releaseStep) neverAsked(meta *config.InstanceMetadata) bool {
+	return s.handOff || s.finishing && meta.ClusterNeverAsked
+}
+
+// releaseStepOf is a release of instance name as far as its record and the
+// entry beside it tell: whether it has a part in the cloud, and why not. Its
+// error is a record that no release goes on from (handOffUnfinished).
+func releaseStepOf(dir config.Dir, name string, meta *config.InstanceMetadata) (releaseStep, error) {
+	handOff, err := handOffUnfinished(dir, name, meta)
+	if err != nil {
+		return releaseStep{}, err
+	}
+	return releaseStep{finishing: releaseFinishing(meta), handOff: handOff}, nil
 }
 
 // planned is release under --plan or --confirm, once its record is loaded and
 // checked.
-func (c *releaseCommand) planned(ctx context.Context, env *Env, mode consentMode, digest, name string, meta *config.InstanceMetadata) error {
-	teardown, err := releaseTeardownOf(name, meta)
-	if err != nil {
+func (c *releaseCommand) planned(ctx context.Context, env *Env, mode consentMode, digest, name string, meta *config.InstanceMetadata, step releaseStep) error {
+	var err error
+	if step.teardown, err = releaseTeardownOf(name, meta); err != nil {
 		return err
 	}
 	checked := env.Events.checking(mode)
-	step := releaseStep{teardown: teardown, finishing: releaseFinishing(meta)}
 	var found plan.StoredDataFact
-	if !step.finishing {
+	if !step.local() {
 		if found, err = c.storedDataAsReader(ctx, env, name, meta); err != nil {
 			return err
 		}
@@ -114,12 +143,14 @@ func (c *releaseCommand) planned(ctx context.Context, env *Env, mode consentMode
 	printNotices(env.Err, b)
 
 	step.reader = releaseReaderOf(name, meta)
+	if !step.local() {
+		// What the plan said of the bucket, for the writer's count after it: the
+		// plan's answer is a moment old.
+		step.stored.gone = found.State == plan.StoredGone
+		step.stored.nothing = step.stored.gone || found.State == plan.StoredEmpty
+	}
 	if !step.finishing {
-		// Whatever the reader found, the writer opens the bucket and counts it
-		// before anything is deleted: the plan's answer is a moment old, and a
-		// bucket the writer cannot open must not outlive its cluster.
-		step.stored.afterConsent = found.State != plan.StoredNone
-		step.unchanged = func(counted releaseStorage) error { return c.stillPlanned(env, digest, name, meta, found, counted) }
+		step.unchanged = func() error { return c.stillPlanned(env, digest, name, meta, found) }
 	}
 	return c.destroy(ctx, env, mode, name, meta, step)
 }
@@ -129,14 +160,9 @@ func (c *releaseCommand) planned(ctx context.Context, env *Env, mode consentMode
 // another. A save of the record alone would not tell: it merges what another
 // command wrote meanwhile (config's SaveInstanceMetadata), so a bucket or a
 // keeper recorded since the plan would go unsaid. The bucket is not read
-// again: the writer just counted the one the plan named, and a record that
-// names another is refused, as is a bucket that holds data, or is there at
-// all, where the plan said that it does not: with --delete-data nothing else
-// would stop at it.
-func (c *releaseCommand) stillPlanned(env *Env, digest, name string, meta *config.InstanceMetadata, found plan.StoredDataFact, counted releaseStorage) error {
-	if found.State == plan.StoredEmpty && counted.Objects > 0 || found.State == plan.StoredGone && !counted.gone {
-		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgReleaseBucketChanged, name, found.Bucket))
-	}
+// again: the writer just counted the one the plan named, and was held to the
+// plan's word of it (stillToldOf), and a record that names another is refused.
+func (c *releaseCommand) stillPlanned(env *Env, digest, name string, meta *config.InstanceMetadata, found plan.StoredDataFact) error {
 	now, err := loadRecord(env.ConfigDir, name)
 	if err != nil {
 		return releaseNothingDeleted(name, meta, err)
@@ -148,8 +174,12 @@ func (c *releaseCommand) stillPlanned(env *Env, digest, name string, meta *confi
 	if recordedBucket(now) != found.Bucket {
 		return changedAfterPlan(consentConfirm, fmt.Sprintf(msgReleaseRecordChanged, name))
 	}
-	step := releaseStep{teardown: teardown, finishing: releaseFinishing(now)}
-	if !step.finishing {
+	step, err := releaseStepOf(env.ConfigDir, name, now)
+	if err != nil {
+		return err
+	}
+	step.teardown = teardown
+	if !step.local() {
 		step.plan = planKeeper(env, name, now)
 	}
 	b, err := c.releaseBound(env, name, now, step, found)
@@ -206,22 +236,26 @@ func (c *releaseCommand) storedDataAsReader(ctx context.Context, env *Env, name 
 // releaseBound is release's plan: pure of the cloud, from the record, this
 // machine's files by stats, step's teardown and keeper, and what the reader
 // found. A blocked plan carries no facts. A finish is a plan of its own: what
-// it erases, the block it prints, and that the cloud part is done.
+// it erases, the block it prints, and that the cloud part is done. So is the
+// release of an install whose hand-off stopped, which had no cloud part.
 func (c *releaseCommand) releaseBound(env *Env, name string, meta *config.InstanceMetadata, step releaseStep, found plan.StoredDataFact) (plan.Bound, error) {
 	b := newBound("release", meta, "none", "")
 	b.Options = []plan.Option{{Flag: "delete-data", Value: strconv.FormatBool(c.deleteData)}}
-	if !step.finishing {
+	if !step.local() {
 		if b.Blocked = c.releaseBlocks(env, name, meta, found); len(b.Blocked) > 0 {
 			return b, nil
 		}
 	}
-	items, err := releaseErases(env.ConfigDir, name, meta, step.plan)
+	items, err := releaseErases(env.ConfigDir, name, meta, step)
 	if err != nil {
 		return plan.Bound{}, err
 	}
 	erase := plan.EraseFact{Type: plan.TypeErase, Items: items}
-	if step.finishing {
-		b.Facts = []plan.Fact{erase, releaseTeardownFact(meta, step.teardown), noticeFact(msgReleasePlanGone)}
+	if step.local() {
+		b.Facts = []plan.Fact{erase, releaseTeardownFact(meta, step.teardown)}
+		for _, text := range localNotices(name, meta, step) {
+			b.Facts = append(b.Facts, noticeFact(text))
+		}
 		return b, nil
 	}
 	b.Facts = []plan.Fact{
@@ -283,9 +317,19 @@ func keepersFact(keepers []config.Keeper, p *keeperPlan) plan.KeepersFact {
 // releaseErases is what release erases of instance name on this machine, in
 // the order plan's Erase* constants have, told by stats alone. The instance's
 // directory goes whole; these are the things in it that cannot be made again.
-func releaseErases(dir config.Dir, name string, meta *config.InstanceMetadata, p *keeperPlan) ([]string, error) {
+// The keys of a hand-off that stopped are named the same whether they have
+// moved into that directory yet or not.
+func releaseErases(dir config.Dir, name string, meta *config.InstanceMetadata, step releaseStep) ([]string, error) {
 	var items []string
 	reader, writer := roleKeysToErase(dir, name, meta)
+	staged := false
+	if step.handOff {
+		pending, err := pendingKeysToErase(dir, name)
+		if err != nil {
+			return nil, err
+		}
+		reader, writer, staged = reader || pending.reader, writer || pending.writer, pending.staged
+	}
 	if reader {
 		items = append(items, plan.EraseReaderKeys)
 	}
@@ -295,7 +339,7 @@ func releaseErases(dir config.Dir, name string, meta *config.InstanceMetadata, p
 	switch ok, err := installerKeyHere(dir, name); {
 	case err != nil:
 		return nil, err
-	case ok:
+	case ok || staged:
 		items = append(items, plan.EraseGoogleMadeKey)
 	}
 	for _, f := range []struct {
@@ -321,7 +365,7 @@ func releaseErases(dir config.Dir, name string, meta *config.InstanceMetadata, p
 	} else if len(files) > 0 {
 		items = append(items, plan.EraseAccountKeys)
 	}
-	if p != nil && p.store != nil {
+	if p := step.plan; p != nil && p.store != nil {
 		items = append(items, plan.EraseKeeperBundle)
 	}
 	return append(items, plan.EraseInstanceRecord), nil
@@ -350,18 +394,42 @@ func releaseNotices(env *Env, name string, meta *config.InstanceMetadata, teardo
 		out = append(out, fmt.Sprintf(msgReleasePlanNoBucket, name, name))
 	}
 	if teardown != nil {
-		out = append(out, teardown.gateLine(name)) // it names a project the setup made
+		out = append(out, teardown.gateLine(name, false)) // it names a project the setup made
 	}
-	switch {
-	case releaseProjectOrigin(meta) == projectGiven:
-		out = append(out, msgReleasePlanProjectGiven)
-	case teardown == nil:
-		out = append(out, msgReleasePlanProjectMade)
-	}
+	out = append(out, projectNotice(meta, teardown)...)
 	if releaseReaderOf(name, meta) != nil {
 		out = append(out, msgReleasePlanReader)
 	}
 	return append(out, releaseLogsNotice(meta))
+}
+
+// projectNotice is that the instance's project stays, where the teardown's
+// notice does not say so already.
+func projectNotice(meta *config.InstanceMetadata, teardown *releaseTeardown) []string {
+	switch {
+	case releaseProjectOrigin(meta) == projectGiven:
+		return []string{msgReleasePlanProjectGiven}
+	case teardown == nil:
+		return []string{msgReleasePlanProjectMade}
+	}
+	return nil
+}
+
+// localNotices is what the plan of a release with no part in the cloud says
+// beside its facts: of a finish, what an earlier release did; of a hand-off
+// that stopped, that no cluster was asked for, and what stays in Google.
+func localNotices(name string, meta *config.InstanceMetadata, step releaseStep) []string {
+	switch {
+	case !step.handOff && meta.ClusterNeverAsked:
+		return []string{msgReleasePlanNeverAsked}
+	case !step.handOff:
+		return []string{msgReleasePlanGone}
+	}
+	out := []string{fmt.Sprintf(msgReleasePlanHandOff, meta.Cluster)}
+	if step.teardown != nil {
+		out = append(out, step.teardown.gateLine(name, true))
+	}
+	return append(append(out, projectNotice(meta, step.teardown)...), msgReleasePlanLogsUnknown)
 }
 
 // releaseLogsNotice is what the provider keeps of the instance, by how long:

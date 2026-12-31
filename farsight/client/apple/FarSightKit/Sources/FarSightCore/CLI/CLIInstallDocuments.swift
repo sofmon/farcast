@@ -8,8 +8,8 @@ public struct CLIStamped<Document: Sendable & Equatable>: Sendable, Equatable {
 }
 
 /// `farcast install`'s five documents, into the wizard's model. They share
-/// one schema and are told apart by their kind. Nothing runs these commands
-/// yet (docs/design/install-wizard-design.md §11, W10).
+/// one schema and are told apart by their kind. `CLIOperator` runs the
+/// commands that print them (docs/design/install-wizard-design.md §11, W10).
 ///
 /// A word is refused, not read as unknown, where what the operator is shown
 /// or let do rests on it, and each table says what rests there. The words
@@ -28,7 +28,8 @@ extension CLIDocuments {
         }
         return CLIStamped(stamp: CLIStamp(wire.farcast), document: InstallOffer(
             catalogue: try catalogue(wire.catalogue), floor: try floor(wire.floor),
-            costChoicesCents: choices, suggestedName: wire.suggestedName
+            costChoicesCents: choices, suggestedName: wire.suggestedName,
+            ability: ability(wire.ownParts?.verdict ?? "")
         ))
     }
 
@@ -141,6 +142,9 @@ extension CLIDocuments {
         )
     }
 
+    /// Whether a refusal is all there is on stdout, and nothing came before it.
+    static func isRefusalAlone(_ stdout: Data) -> Bool { envelope(stdout) != nil }
+
     private static func envelope(_ data: Data) -> WireEnvelope? {
         try? World.decoder().decode(WireEnvelope.self, from: data)
     }
@@ -157,7 +161,7 @@ extension CLIDocuments {
         try document(type, data, what, schema: installSchema, kind: kind)
     }
 
-    private static func hold(_ answered: String, to asked: String) throws(ReadFailure) {
+    static func hold(_ answered: String, to asked: String) throws(ReadFailure) {
         guard answered == asked else { throw refusal("asked for \(asked); farcast answered about \(answered)") }
     }
 
@@ -193,8 +197,9 @@ extension CLIDocuments {
         )
     }
 
-    /// Its lines are each rounded, so they may add up to a cent or so beside
-    /// the total: the total is farcast's own, and never summed here.
+    /// farcast makes its lines add up to its total, and the metered ones to
+    /// the metered total, so both are taken as they come and never summed
+    /// here.
     private static func floor(_ wire: WireInstallFloor) throws(ReadFailure) -> InstallFloor {
         guard wire.currency == currency else { throw notInDollars(wire.currency) }
         var lines: [InstallFloor.Line] = []
@@ -207,22 +212,22 @@ extension CLIDocuments {
         )
     }
 
-    private static func pricing(_ wire: WirePricing) -> PricingBasis {
+    static func pricing(_ wire: WirePricing) -> PricingBasis {
         PricingBasis(region: wire.region, asOf: wire.asOf)
     }
 
     /// The one currency farcast writes, and the one the wizard's words give
     /// every figure in.
-    private static let currency = "USD"
+    static let currency = "USD"
 
-    private static func notInDollars(_ currency: String) -> ReadFailure {
+    static func notInDollars(_ currency: String) -> ReadFailure {
         refusal("farcast's figures are in '\(currency)', and this FarCast writes dollars")
     }
 
     /// A sum of money the wizard can state. What an install costs is agreed
     /// to on these, so one out of range fails the read, where the map leaves
     /// out one figure.
-    private static func cents(_ value: Int, _ what: String, from least: Int = 0) throws(ReadFailure) -> Int {
+    static func cents(_ value: Int, _ what: String, from least: Int = 0) throws(ReadFailure) -> Int {
         guard (least...World.maxCents).contains(value) else { throw refusal("\(what) is not one: \(value) cents") }
         return value
     }
@@ -267,21 +272,38 @@ extension CLIDocuments {
     /// The block, or why there is none: `never_shown` tells the operator that
     /// nothing is left at the provider, and `ids_gone` to look there. So a
     /// word this build does not know, one beside a block, and neither, fail
-    /// the read. The reasons are farcast's own of each, in short (Go:
-    /// `msgAbandonNoBlock`, `msgAbandonNoYaml`).
+    /// the read.
     private static func teardown(_ block: WireInstallAbandon.Block?, none: String?) throws(ReadFailure) -> Teardown {
         switch (block, none) {
         case (let block?, nil): return .block(text: block.block, sha256: block.sha256)
-        case (nil, "never_shown"): return .neverShown(reason: "The setup was never shown, so nothing of it is in Google.")
-        case (nil, "ids_gone"):
-            return .idsGone(reason: "The pending install's IDs are gone from this Mac, so no teardown can be written.")
+        case (nil, "never_shown"): return .neverShown(reason: neverShownReason)
+        case (nil, "ids_gone"): return .idsGone(reason: idsGoneReason)
         case (nil, nil): throw refusal("farcast's abandon has no teardown and does not say why")
         case (nil, let word?): throw refusal("farcast's abandon has no teardown, for '\(word)', which this FarCast does not know")
         case (_?, _?): throw refusal("farcast's abandon has a teardown and says that there is none")
         }
     }
 
+    /// Why an abandon has no teardown: farcast's own reason for each, in short
+    /// (Go: `msgAbandonNoBlock`, `msgAbandonNoYaml`). Its plan and its result
+    /// say the same.
+    static let neverShownReason = "The setup was never shown, so nothing of it is in Google."
+    static let idsGoneReason = "The pending install's IDs are gone from this Mac, so no teardown can be written."
+
     // MARK: - Tables
+
+    /// Whether a farcast can install, by its own word (Go: `partsVerdict`). A
+    /// word this build does not know is unknown, on which nothing is
+    /// installed. The rest of the offer is still read.
+    static func ability(_ wire: String) -> InstallOffer.Ability {
+        switch wire {
+        case "carried": .carried
+        case "not_release": .notRelease
+        case "from_checkout": .fromCheckout
+        case "no_source": .noSource
+        default: .unknown
+        }
+    }
 
     /// Strict: nil fails the read. The list beside the map is made of these
     /// six, so a region in a seventh would be on the map and in no list.
@@ -370,15 +392,23 @@ extension CLIDocuments {
         case .planChanged: .planChanged
         case .createUnfinished: .createUnfinished
         case .clusterFailed: .clusterFailed
+        case .clusterForeign: .clusterForeign
         case .clusterUnreachable: .clusterUnreachable
         // The provider refused the credential, or a token made from it.
         case .credentialRefused, .unauthorized: .credentialRefused
         case .credentialMissing: .credentialMissing
+        case .credentialExpired: .credentialExpired
         case .forbidden: .forbidden
+        case .clusterRejected: .clusterRejected
+        case .bucketHoldsData: .bucketHoldsData
+        case .runInProgress: .runInProgress
+        case .notFound: .notFound
+        case .versionSkew: .versionSkew
+        case .recordUnreadable: .recordUnreadable
         case .timeout: .timeout
-        case .recordUnreadable, .notFound, .notConnected, .tunnelUnreachable, .kernelAbsent, .notCheckpointed,
-             .versionSkew, .credentialExpired, .unsafeEnvironment, .endpointRefused, .clusterRejected,
-             .documentUnreadable, .rolloutStalled, .bucketHoldsData, .internal, .unknown: .internal
+        case .rolloutStalled: .rolloutStalled
+        case .tunnelUnreachable: .tunnelUnreachable
+        case .notConnected, .kernelAbsent, .notCheckpointed, .unsafeEnvironment, .endpointRefused, .documentUnreadable, .internal, .unknown: .internal
         }
     }
 }

@@ -55,25 +55,39 @@ const (
 	ClusterStopping ClusterState = "stopping"
 	// ClusterFailed is a cluster in an error state: a create refuses it.
 	ClusterFailed ClusterState = "failed"
-	// ClusterOther is a cluster that runs as the node account asked for and
-	// with other logging, which a create refuses.
+	// ClusterOther is a cluster that runs and is not as asked, which a create
+	// refuses, and that says nothing of whose it is: its nodes run as the
+	// account asked for and its logging is another, or it reports no node
+	// account at all.
 	ClusterOther ClusterState = "other"
-	// ClusterForeign is a cluster whose nodes run as another account than
+	// ClusterForeign is a cluster that reports another node account than
 	// asked, and that is neither being deleted nor in a state the adapter
 	// does not know: a create refuses it, or, while it is still being made or
 	// changed, waits for it and then refuses it. Each
 	// install asks for a node account of its own, so this one is another
 	// install's, or nobody's of FarCast, and must not be deleted as one's own.
+	// The one exception is a cluster the same create just made, whatever it
+	// reads back as, and only the create can tell (ErrClusterForeign).
 	ClusterForeign ClusterState = "foreign"
 	// ClusterUnknown is a cluster whose status the adapter does not know: a
 	// create waits for a status it does know.
 	ClusterUnknown ClusterState = "unknown"
 )
 
-// ErrClusterForeign is CreateCluster's refusal of a cluster under the spec's
-// name that is a ClusterForeign one, and what ended its wait for one that was
-// there before it. It is matched with errors.Is and adds no words of its own.
-var ErrClusterForeign = errors.New("planck: the cluster of that name is not this spec's")
+// The marks CreateCluster leaves on an error over a cluster it did not make.
+// Each is matched with errors.Is and adds no words of its own. A cluster the
+// call itself asked for gets neither, whatever it reads back as: it is the
+// caller's, and bills.
+var (
+	// ErrClusterForeign is the refusal of a ClusterForeign cluster that was
+	// there before the call, and what ended the wait for one.
+	ErrClusterForeign = errors.New("planck: the cluster of that name is not this spec's")
+	// ErrClusterFound is the refusal of any cluster that was there before the
+	// call, a ClusterForeign one among them. It says only that this call did
+	// not make it. A caller that knows of no earlier create of its own knows
+	// then that the cluster is not its own.
+	ErrClusterFound = errors.New("planck: the cluster of that name was there before this create")
+)
 
 // The cloud's two refusals of ReadCluster's credential. Each is matched with
 // errors.Is and adds no words of its own to the error that wraps it.

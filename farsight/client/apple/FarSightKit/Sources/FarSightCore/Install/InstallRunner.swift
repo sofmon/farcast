@@ -2,9 +2,12 @@ import Foundation
 
 /// One run of farcast the wizard asks for: a step of one install, and never
 /// an argv. The wizard's core knows no command line; whoever runs these
-/// does, and until farcast has the forms §5 proposes that is a fixture,
-/// which runs nothing (§11, W1 and W10).
-public enum InstallCommand: Sendable, Equatable {
+/// does: `CLIOperator`, which runs the operator's own farcast, or a fixture,
+/// which runs nothing. Until W11 the window has the fixture alone.
+///
+/// Its description names what it is and whose, and never the line or the
+/// digest it carries.
+public enum InstallCommand: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// `instances`.
     case listing
     /// `install --check` alone.
@@ -22,26 +25,66 @@ public enum InstallCommand: Sendable, Equatable {
     case plan(PlanCommand, name: String)
     /// `--confirm <digest>`.
     case confirm(PlanCommand, name: String, digest: String)
+    /// `world`, of one instance, for how its storage stands. It is the one
+    /// run that reads the cluster and changes nothing, so it follows only
+    /// what the operator asked for: their install, or going on with one
+    /// (ADR 0021 decision 9). The first screen never starts it by itself.
+    case storage(String)
+    /// `storage key export`: one new file at `path` with the instance's storage
+    /// keys, locked with a passphrase. That stands beside this command and
+    /// never in it, since the flow keeps its commands and compares them.
+    case copyKeys(name: String, path: String)
 
-    /// Whether it makes keys or sends anything, so that no second one may
-    /// run beside it (§6): all but the reads of this Mac's own files.
-    public var isWrite: Bool {
+    /// What farcast does for it: the kind of the one line that it becomes. All
+    /// that hangs on it is `RunKind`'s to say: whether another may run beside
+    /// it, and what stops it (`RunRules`).
+    public var kind: RunKind {
         switch self {
-        case .listing, .offer, .check, .show: false
-        case .setup, .verify, .plan, .confirm: true
+        case .listing, .offer, .check, .show, .storage: .read
+        case .setup, .verify, .plan: .step
+        case .confirm: .confirm
+        case .copyKeys: .copy
         }
     }
 
-    /// The steps it goes through, in order, which its progress marks off.
-    public var phases: [InstallPhase] {
+    /// The install or FarCast it is about, by a name that this device may hold;
+    /// nil for one that is about none, or none yet.
+    public var about: String? {
+        switch self {
+        case .listing, .offer, .check, .setup: nil
+        case .show(let name), .verify(let name, _), .plan(_, let name), .confirm(_, let name, _), .storage(let name), .copyKeys(let name, _): name
+        }
+    }
+
+    /// Whether it makes keys or sends anything, so that no second one may
+    /// run beside it (§6): all but the reads of this Mac's own files, and
+    /// the look at how the storage stands.
+    public var isWrite: Bool { kind.isWrite }
+
+    public var description: String {
+        switch self {
+        case .listing: "listing"
+        case .offer: "offer"
+        case .check(let inputs): "check \(inputs.name)"
+        case .setup(let inputs): "setup \(inputs.name)"
+        case .show(let name): "show \(name)"
+        case .verify(let name, let line): "verify \(name)\(line == nil ? " again" : "")"
+        case .plan(let planned, let name): "plan \(planned) of \(name)"
+        case .confirm(let planned, let name, _): "confirm \(planned) of \(name)"
+        case .storage(let name): "storage of \(name)"
+        case .copyKeys(let name, _): "copy of the keys of \(name)"
+        }
+    }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: []) }
+
+    /// The steps known before it has begun, which its list shows from the
+    /// start. What an install or a removal goes through hangs on what is
+    /// there already, so theirs are listed as farcast comes to them.
+    public var phases: [ProgressPhase] {
         switch self {
         case .verify: [.verifyTokens, .verifyReadBack]
-        case .confirm(.install, _, _): [
-            .handOff, .writerOpen, .clusterCreate, .clusterWait, .registry, .health,
-            .mint, .push, .deploy, .loadBalancerWait, .warmUp, .clusterReadWait, .grant, .probeWait, .rolloutWait, .storageWait,
-            .storageUnseal,
-        ]
-        case .listing, .offer, .check, .setup, .show, .plan, .confirm: []
+        case .listing, .offer, .check, .setup, .show, .plan, .confirm, .storage, .copyKeys: []
         }
     }
 }
@@ -54,67 +97,44 @@ public enum InstallReply: Sendable, Equatable {
     case setup(SetupDocument)
     case verified
     case plan(PlanDocument)
-    /// A confirm that did what its plan said.
-    case done
+    /// A confirm that did what its plan said, by what it was a plan of. Each
+    /// brings farcast's own result: how the parts of a FarCast stand, and
+    /// what a removal leaves at the provider.
+    case installed(ResultDocument)
+    case abandoned(AbandonDocument)
+    case released(ReleaseDocument)
+    /// How the storage stands, read in the instance itself.
+    case storage(StorageState)
+    /// The copy of the storage keys is whole, and where farcast says it is.
+    case copied(path: String)
     case failed(InstallFailure)
 }
 
-/// The steps farcast says it is at, by the names §5.8 gives them.
-public enum InstallPhase: String, Sendable, Equatable, Hashable, CaseIterable {
-    case verifyTokens = "verify.tokens"
-    case verifyReadBack = "verify.read_back"
-    case handOff = "hand_off"
-    case writerOpen = "writer.open"
-    case clusterCreate = "cluster.create"
-    case clusterWait = "cluster.wait"
-    case registry
-    case health
-    case mint
-    case push
-    case deploy
-    case loadBalancerWait = "lb.wait"
-    case warmUp = "warm_up"
-    case clusterReadWait = "cluster_read.wait"
-    case grant
-    case probeWait = "probe.wait"
-    case rolloutWait = "rollout.wait"
-    case storageWait = "storage.wait"
-    case storageUnseal = "storage.unseal"
-}
-
-/// One line of farcast's progress (§5.8). None names a project, an account,
-/// a number or an ID.
-public enum InstallEvent: Sendable, Equatable {
-    case began(InstallPhase)
-    /// Still at it: which try this was, and how long until the next.
-    case waiting(InstallPhase, attempt: Int, retryIn: Int)
-    case ended(InstallPhase)
-    case warning(InstallWarning)
-}
-
-/// What a run went on past, by farcast's code.
-public enum InstallWarning: Sendable, Equatable, Hashable, CaseIterable {
-    /// The instance's image registry was not made; a later command makes it.
-    case registryNotCreated
-    /// The cluster was already there, and is the one asked for.
-    case clusterAdopted
-    /// DataSphere did not answer in time, so nothing opened its storage.
-    case storageLate
-    /// DataSphere answered, and its storage was not opened.
-    case storageNotOpened
-
-    /// The part that is there and not open when a run that said so is done.
-    /// farcast made every part by then, and calls the run no failure.
-    var leavesLocked: InstallPart? {
-        switch self {
-        case .storageLate, .storageNotOpened: .datasphere
-        case .registryNotCreated, .clusterAdopted: nil
-        }
-    }
+/// One thing that is said while a run goes on: by farcast, but for `begun`. It
+/// names no project, account, number or ID. A line this build does not know is
+/// no part of it: whoever runs farcast passes that over.
+public enum InstallProgress: Sendable, Equatable {
+    /// farcast is started on a confirm now, and a quit leaves it at work from
+    /// here on. Until then a confirm is only looked into, and a quit ends it
+    /// with nothing done. Whoever runs farcast says it, of no other kind of
+    /// run, once, and just before the start: so no confirm is ever at work that
+    /// this was not said of.
+    case begun
+    case event(ProgressEvent)
+    case warning(ProgressWarning)
 }
 
 /// Runs the wizard's steps, one at a time. `progress` is called in order,
-/// from any thread, and never after `run` returns.
+/// from any thread, and never after `run` returns. `secret` is what a run
+/// needs that must be nowhere else: it stands beside the command, which the
+/// flow keeps and compares.
 public protocol InstallRunner: Sendable {
-    func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply
+    func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply
+}
+
+extension InstallRunner {
+    /// A run that needs no secret, as all but the copy of the keys.
+    public func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
+        await run(command, secret: nil, progress: progress)
+    }
 }

@@ -49,7 +49,7 @@ func TestEveryVectorKeepsTheWireRules(t *testing.T) {
 		vecs = append(vecs, vec{v.name, func(t *testing.T) []byte { return vectorBytes(t, buildWorld(v.inputs(t))) }})
 	}
 	// ADR 0024 M3b.12: the instances vectors keep them too.
-	for _, name := range []string{"empty", "unreadable", "pending", "certificate"} {
+	for _, name := range []string{"empty", "unreadable", "pending", "certificate", "handoff"} {
 		vecs = append(vecs, vec{"instances " + name, func(t *testing.T) []byte {
 			raw, err := os.ReadFile(filepath.Join("testdata", "instances", name+".json"))
 			if err != nil {

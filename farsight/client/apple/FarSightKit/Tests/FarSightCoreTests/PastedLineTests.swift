@@ -3,7 +3,8 @@ import Testing
 
 /// What is pasted into the wizard's box, read before anything runs
 /// (docs/design/install-wizard-design.md §4 S5): the line however a terminal
-/// broke it, and a refusal that names a field and never a value.
+/// broke it, and a refusal that names a field and never a value. The rule is
+/// farcast's, which SetupAnswerTests holds to Go's cases.
 @Suite("The pasted line")
 struct PastedLineTests {
     typealias R = InstallReplies
@@ -35,9 +36,12 @@ struct PastedLineTests {
         #expect(Self.read(Self.line).line == Self.line)
     }
 
-    @Test("a break at any one place is put together again")
+    @Test("a break at any one place after the tag is put together again")
     func brokenAnywhere() {
-        for at in 1..<Self.line.count {
+        for join in Self.breaks {
+            #expect(Self.read("s" + join + Self.line.dropFirst()) == Self.refused(.line, .shape), "farcast does not join a tag that is broken")
+        }
+        for at in 2..<Self.line.count {
             for join in Self.breaks {
                 let text = Self.line.prefix(at) + join + Self.line.dropFirst(at)
                 #expect(Self.read(String(text)) == .joined(Self.line), "broken at \(at)")
@@ -59,7 +63,7 @@ struct PastedLineTests {
         #expect(PastedLine.inBox("s1", after: "s1 ") == "s1")
     }
 
-    @Test("a window of any width, a very narrow one included", arguments: [1, 7, 20, 40, 57, 80, 132])
+    @Test("a window of any width, a very narrow one included", arguments: [2, 7, 20, 40, 57, 80, 132])
     func window(_ width: Int) {
         for join in Self.breaks { #expect(Self.read(Self.wrapped(Self.line, width, join)) == .joined(Self.line)) }
     }
@@ -83,12 +87,20 @@ struct PastedLineTests {
     func another() {
         let other = R.line("cedar")
         #expect(Self.read(other) == Self.refused(.project, .mismatch))
-        for at in 1..<other.count {
-            #expect(Self.read(other.prefix(at) + "\n" + other.dropFirst(at)) == Self.refused(.project, .mismatch), "broken at \(at)")
+        // Broken where a space was it still has its nine words, and so its
+        // fields. Broken anywhere else, farcast counts ten and names none.
+        let spaces = Set(other.enumerated().filter { $0.element == " " }.map(\.offset))
+        for at in 2..<other.count {
+            let isAtSpace = spaces.contains(at) || spaces.contains(at - 1)
+            #expect(
+                Self.read(other.prefix(at) + "\n" + other.dropFirst(at)) == (isAtSpace ? Self.refused(.project, .mismatch) : Self.refused(.fields, .count)),
+                "broken at \(at)"
+            )
         }
         // An earlier install in the same project.
         let earlier = other.replacing("made-up-cedar", with: Self.want.project)
-        for text in [earlier, Self.wrapped(earlier, 57, "\n")] { #expect(Self.read(text) == Self.refused(.pool, .mismatch)) }
+        #expect(Self.read(earlier) == Self.refused(.pool, .mismatch))
+        #expect(Self.read(Self.wrapped(earlier, 57, "\n")) == Self.refused(.fields, .count))
         // A project whose ID goes on where this one's ends.
         let longer = R.line("birch").replacing(Self.want.project, with: Self.want.project + "7")
         #expect(Self.read(longer) == Self.refused(.project, .mismatch))
@@ -101,7 +113,7 @@ struct PastedLineTests {
             #expect(Self.read(part).line == nil, "\(count) characters")
             #expect(Self.read(Self.wrapped(part, 57, "\n")).line == nil, "\(count) characters, broken")
         }
-        #expect(Self.read(Self.wrapped(String(Self.line.dropLast(5)), 57, "\n")) == Self.refused(.nodeAccount, .absent))
+        #expect(Self.read(Self.wrapped(String(Self.line.dropLast(5)), 57, "\n")) == Self.refused(.fields, .count))
         for gone in 0..<9 {
             var fields = Self.line.split(separator: " ")
             fields.remove(at: gone)
@@ -123,7 +135,7 @@ struct PastedLineTests {
     }
 
     @Test("digits and spaces that only look like the line's are refused", arguments: [
-        ("123", "\u{FF11}\u{FF12}\u{FF13}"), ("123", "\u{0661}\u{0662}\u{0663}"), ("s1", "\u{0455}1"), (" ", "\u{00A0}"), ("made", "ma\u{200B}de"),
+        ("123", "\u{FF11}\u{FF12}\u{FF13}"), ("123", "\u{0661}\u{0662}\u{0663}"), ("s1", "\u{0455}1"), ("made", "ma\u{200B}de"),
     ])
     func lookAlikes(_ real: String, _ fake: String) {
         let text = R.line("birch", number: "123").replacing(real, with: fake, maxReplacements: 1)
@@ -131,12 +143,21 @@ struct PastedLineTests {
         #expect(Self.read("\u{0661}\u{0662}\u{0663}") == Self.refused(.line, .shape))
     }
 
+    @Test("white space of any kind is white space, as it is to farcast", arguments: ["\u{00A0}", "\u{0085}", "\u{2028}", "\u{3000}", "\t"])
+    func otherSpaces(_ space: String) {
+        #expect(Self.read(Self.line.replacing(" ", with: space)) == .joined(Self.line))
+        #expect(Self.read(space + Self.line + space) == .whole(Self.line))
+        #expect(Self.read(space) == .empty)
+    }
+
     @Test("nothing, and far too much")
     func extremes() {
         for text in ["", " ", "\r\n\t "] { #expect(Self.read(text) == .empty) }
-        #expect(Self.read(String(repeating: "x", count: 200_000)) == Self.refused(.tag, .shape))
-        #expect(Self.read(String(repeating: Self.line + "\n", count: 500)) == Self.refused(.fields, .count))
-        #expect(Self.read(String(repeating: "\n", count: 200_000) + Self.line) == .whole(Self.line))
+        // More than 4 KiB is more than farcast reads, whatever it holds.
+        for text in [
+            String(repeating: "x", count: 200_000), String(repeating: Self.line + "\n", count: 500), String(repeating: "\n", count: 200_000) + Self.line,
+        ] { #expect(Self.read(text) == Self.refused(.line, .shape)) }
+        #expect(Self.read(String(repeating: "\n", count: SetupLines.maxAnswerBytes - Self.line.utf8.count) + Self.line) == .whole(Self.line))
     }
 
     @Test("a refusal says nothing that was pasted")

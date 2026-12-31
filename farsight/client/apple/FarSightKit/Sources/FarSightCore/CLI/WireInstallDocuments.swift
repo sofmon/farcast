@@ -15,9 +15,16 @@ import Foundation
 // MARK: - farcast install --check
 
 /// `installCheck`: the offer always, and the verdicts where an input was
-/// given.
+/// given. farcast always writes `own_parts`; without it the offer is read, and
+/// nothing is installed on it.
 struct WireInstallCheck: Decodable {
+    /// `checkOwnParts`: a word mapped by a table (`CLIDocuments.ability`).
+    struct OwnParts: Decodable {
+        let verdict: String
+    }
+
     let farcast: WireStamp
+    let ownParts: OwnParts?
     let catalogue: WireCatalogue
     let floor: WireInstallFloor
     let costChoices: [Int]?
@@ -25,7 +32,9 @@ struct WireInstallCheck: Decodable {
     let check: WireVerdicts?
 
     enum CodingKeys: String, CodingKey {
-        case farcast, catalogue, floor
+        case farcast
+        case ownParts = "own_parts"
+        case catalogue, floor
         case costChoices = "cost_choices"
         case suggestedName = "suggested_name"
         case check

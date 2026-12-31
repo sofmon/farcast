@@ -417,6 +417,21 @@ type InstanceMetadata struct {
 	// confirms at a question that says so.
 	CloudDeleted bool `yaml:"cloud_deleted,omitempty"`
 
+	// ClusterAsked is that the instance's cluster may have been asked for:
+	// install saves it before every create, has the disk take it
+	// (SyncInstance), and only then asks, and a release that deletes the
+	// cluster by its name saves it with Status deleting. Nothing takes it away
+	// again. So an entry of a hand-off found beside a record with it is what a
+	// power cut or a hand brought back, and never a sign that no cluster is
+	// there.
+	ClusterAsked bool `yaml:"cluster_asked,omitempty"`
+
+	// ClusterNeverAsked is release's mark, saved together with CloudDeleted,
+	// that the instance's install stopped before it asked for a cluster or for
+	// anything else that bills. No release has deleted anything in the cloud
+	// for it, and every later run of release says so.
+	ClusterNeverAsked bool `yaml:"cluster_never_asked,omitempty"`
+
 	// Reader is the instance's read-only identity (ADR 0023 M2.3): a
 	// per-instance service account whose key this machine made. Nil until
 	// 'farcast reader init'. Pointer-typed like Registry, so a record written

@@ -53,8 +53,9 @@ public struct CLIWorld: Sendable, Equatable {
 /// or alert — reads as unknown. A figure the map cannot draw becomes a
 /// problem with that figure, never a refusal of the instance.
 ///
-/// `farcast install`'s documents are the install wizard's, and are read in
-/// an extension (CLIInstallDocuments.swift).
+/// The install wizard's documents are read in extensions:
+/// CLIInstallDocuments.swift, CLIPlanDocument.swift and
+/// CLIReleaseDocument.swift.
 public enum CLIDocuments {
     /// The one schema this build reads of `instances` and `world` (Go:
     /// `worldSchema`). Schema 3 is ADR 0024 M3b.12's: the instances document
@@ -126,6 +127,7 @@ public enum CLIDocuments {
         case "cluster_rejected": .clusterRejected
         case "create_unfinished": .createUnfinished
         case "cluster_failed": .clusterFailed
+        case "cluster_foreign": .clusterForeign
         case "document_unreadable": .documentUnreadable
         case "rollout_stalled": .rolloutStalled
         case "plan_changed": .planChanged
@@ -136,6 +138,7 @@ public enum CLIDocuments {
         case "install_state": .installState
         case "pending_unrecorded": .pendingUnrecorded
         case "bucket_holds_data": .bucketHoldsData
+        case "run_in_progress": .runInProgress
         case "timeout": .timeout
         case "internal": .internal
         default: .unknown
@@ -240,7 +243,9 @@ public enum CLIDocuments {
         if let error = entry.error {
             return InstanceListing(
                 name: entry.name,
-                problem: SectionProblem(section: .record, kind: kind(error.kind), message: error.message)
+                problem: SectionProblem(section: .record, kind: kind(error.kind), message: error.message),
+                clusterAsked: entry.clusterAsked ?? true,
+                busy: entry.busy ?? false
             )
         }
         var components: [SystemRole: Bool] = [:]
@@ -270,18 +275,21 @@ public enum CLIDocuments {
                     roles: Set(identity.roles.map(identityRole)),
                     anchor: anchorState(identity.anchor)
                 )
-            }
+            },
+            clusterAsked: entry.clusterAsked ?? true,
+            busy: entry.busy ?? false
         )
     }
 
     /// A pending entry, its age counted from the listing's own time, as
     /// farcast counts it: whole days, never fewer than none. An entry with
-    /// an error is its name and that.
+    /// an error is its name, that, and whether a farcast is at work on it.
     private static func pendingInstall(_ entry: WirePending, at listed: Date) -> PendingInstall {
         if let error = entry.error {
             return PendingInstall(
                 name: entry.name,
-                problem: SectionProblem(section: .record, kind: kind(error.kind), message: error.message)
+                problem: SectionProblem(section: .record, kind: kind(error.kind), message: error.message),
+                busy: entry.busy ?? false
             )
         }
         return PendingInstall(
@@ -290,7 +298,8 @@ public enum CLIDocuments {
             state: entry.state.map(pendingState) ?? .unknown,
             since: entry.since,
             ageDays: entry.since.map { ageDays(from: $0, to: listed) },
-            stale: entry.stale ?? false
+            stale: entry.stale ?? false,
+            busy: entry.busy ?? false
         )
     }
 

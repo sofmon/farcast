@@ -39,18 +39,17 @@ public actor CLIReader: WorldReader {
 
     public nonisolated let source: World.Source = .live
 
-    private let settings: CLISettings
-    private let appCommit: String?
-    private let parentEnvironment: [String: String]
-    private let executor: any Executor
-    private let probe: any FileProbe
-    private let bundlePath: String
+    private let gate: CLIGate
     private let timeouts: Timeouts
     /// The readable names from the latest successful listing, less its
     /// pending names; empty before one, and after any listing that failed:
     /// the reader fails closed.
     private var allowed: Set<String> = []
 
+    /// `directoryMayBeNew` is for the install wizard's own list of what this
+    /// Mac holds, which on a Mac that holds nothing yet has no configuration
+    /// directory to read (`CLISettings.problems`): `version` and `instances`
+    /// run without one, and make none.
     public init(
         settings: CLISettings,
         appCommit: String?,
@@ -58,14 +57,13 @@ public actor CLIReader: WorldReader {
         executor: any Executor,
         probe: any FileProbe,
         bundlePath: String,
+        directoryMayBeNew: Bool = false,
         timeouts: Timeouts = Timeouts()
     ) {
-        self.settings = settings
-        self.appCommit = appCommit
-        self.parentEnvironment = parentEnvironment
-        self.executor = executor
-        self.probe = probe
-        self.bundlePath = bundlePath
+        gate = CLIGate(
+            settings: settings, appCommit: appCommit, parentEnvironment: parentEnvironment, executor: executor,
+            probe: probe, bundlePath: bundlePath, directoryMayBeNew: directoryMayBeNew
+        )
         self.timeouts = timeouts
     }
 
@@ -73,17 +71,13 @@ public actor CLIReader: WorldReader {
     /// listing `listInstances()` makes, and it sets the names `readWorld` and
     /// `terminalCommand` accept, exactly as that does.
     public func listing() async throws(ReadFailure) -> CLIListing {
-        do throws(ReadFailure) {
-            let (environment, commit) = try preflight()
-            let stamp = try CLIDocuments.version(try await run(.version, environment, timeouts.version))
-            try check(stamp, against: commit)
-            let listing = try CLIDocuments.instances(try await run(.instances, environment, timeouts.instances))
-            try check(listing.stamp, against: commit)
+        do throws(CLIStop) {
+            let listing = try await gate.listing(try gate.pass(), version: timeouts.version, instances: timeouts.instances)
             allowed = listing.readableNames
             return listing
         } catch {
             allowed = []
-            throw error
+            throw error.failure
         }
     }
 
@@ -94,23 +88,27 @@ public actor CLIReader: WorldReader {
 
     public func readWorld(_ instance: String) async throws(ReadFailure) -> World {
         try refuseUnlisted(instance)
-        let (environment, commit) = try preflight()
-        let document = try CLIDocuments.world(
-            try await run(.world(instance), environment, timeouts.world),
-            asReadOf: instance
-        )
-        try check(document.stamp, against: commit)
-        return document.world
+        do throws(CLIStop) {
+            let pass = try gate.pass()
+            let said = try await gate.read(.world(instance), pass, timeout: timeouts.world)
+            let document: CLIWorld
+            do { document = try CLIDocuments.world(said, asReadOf: instance) } catch { throw .unread(error) }
+            try gate.check(document.stamp, pass)
+            return document.world
+        } catch {
+            throw error.failure
+        }
     }
 
     /// The exact command a read of `instance` runs, for a terminal: `env -i 'K=V' … '<farcast>' '--config' … '--' '<instance>'`,
     /// each word single-quoted (' as '\''). Refuses, as readWorld does, a name the last listing did not return.
     public func terminalCommand(for instance: String) throws(ReadFailure) -> String {
         try refuseUnlisted(instance)
-        let (environment, _) = try preflight()
+        let environment: [String: String]
+        do { environment = try gate.pass().environment } catch { throw error.failure }
         let words = environment.keys.sorted().map { "\($0)=\(environment[$0] ?? "")" }
-            + [settings.farcast]
-            + CLICommand.world(instance).arguments(configDirectory: settings.configDirectory)
+            + [gate.settings.farcast]
+            + CLICommand.world(instance).arguments(configDirectory: gate.settings.configDirectory)
         return (["env", "-i"] + words.map(Self.quoted)).joined(separator: " ")
     }
 
@@ -123,100 +121,6 @@ public actor CLIReader: WorldReader {
                 message: "\(instance) was not in the last listing of this Mac's instances, so it is not read"
             )
         }
-    }
-
-    /// Runs nothing: the settings are checked, the environment built, and
-    /// the app's own commit known, or the read stops here.
-    private func preflight() throws(ReadFailure) -> (environment: [String: String], commit: String) {
-        if let problem = settings.problems(probe: probe, bundlePath: bundlePath).first {
-            throw ReadFailure(kind: .internal, message: "Settings need attention: \(problem.field.title): \(problem.message)")
-        }
-        let environment = try ChildEnvironment.build(parent: parentEnvironment)
-        guard let appCommit else {
-            throw ReadFailure(
-                kind: .versionSkew,
-                message: "This FarCast was built without its commit (a build from Xcode's Run button), so it cannot check "
-                    + "that the farcast at \(settings.farcast) is the same commit, and reads nothing. "
-                    + "Build it as the README says: FARCAST_COMMIT=<commit> on the xcodebuild line."
-            )
-        }
-        return (environment, appCommit)
-    }
-
-    private func check(_ stamp: CLIStamp, against commit: String) throws(ReadFailure) {
-        guard let theirs = BuildCommit.parse(stamp.commit) else {
-            throw ReadFailure(
-                kind: .versionSkew,
-                message: "farcast at \(settings.farcast) reports no commit ('\(stamp.commit)') and this FarCast is "
-                    + "commit \(commit); build both from the same commit"
-            )
-        }
-        guard theirs == commit else {
-            throw ReadFailure(
-                kind: .versionSkew,
-                message: "farcast at \(settings.farcast) is commit \(theirs) (\(stamp.version)) and this FarCast is "
-                    + "commit \(commit); build both from the same commit"
-            )
-        }
-    }
-
-    /// Runs one command and returns what it printed on stdout when it exited
-    /// 0; every other ending is a failure with a kind.
-    private func run(_ command: CLICommand, _ environment: [String: String], _ timeout: Duration) async throws(ReadFailure) -> Data {
-        let invocation = Invocation(
-            executable: settings.farcast,
-            arguments: command.arguments(configDirectory: settings.configDirectory),
-            environment: environment,
-            timeout: timeout,
-            outputLimit: CLILimits.output,
-            errorLimit: CLILimits.error
-        )
-        let result = await executor.run(invocation)
-        let label = command.label
-        switch result.outcome {
-        case .exited(0):
-            return result.stdout
-        case .exited(let code):
-            if let failure = CLIDocuments.failure(result.stdout) { throw failure }
-            let stderr = Self.text(result.stderr)
-            if code == 2 {
-                throw ReadFailure(
-                    kind: .internal,
-                    message: "farcast refused the command line FarCast gave it (exit 2)" + (stderr.isEmpty ? "" : ": \(stderr)")
-                )
-            }
-            throw ReadFailure(
-                kind: .internal,
-                message: "farcast \(label) exited \(code)" + (stderr.isEmpty ? " and printed nothing" : ": \(stderr)")
-            )
-        case .signalled(let signal):
-            throw ReadFailure(kind: .internal, message: "farcast \(label) was stopped by signal \(signal)")
-        case .timedOut:
-            throw ReadFailure(
-                kind: .timeout,
-                message: "farcast \(label) did not finish within \(timeout.components.seconds) seconds and was stopped"
-            )
-        case .outputTooLarge:
-            throw ReadFailure(
-                kind: .internal,
-                message: "farcast \(label) printed more than \(CLILimits.output >> 20) MiB, so nothing it printed was read"
-            )
-        case .cancelled:
-            throw ReadFailure(kind: .timeout, message: "farcast \(label) was stopped before it finished")
-        case .launchFailed(let why):
-            throw ReadFailure(kind: .internal, message: "farcast at \(settings.farcast) could not be started: \(why)")
-        }
-    }
-
-    /// What farcast wrote on stderr, as text, less its progress lines
-    /// (`--events`), which no one is to read as they are: trimmed, and cut
-    /// to 1000 characters. Drawn through `Display.message` where it is shown.
-    static func text(_ stderr: Data) -> String {
-        let text = String(decoding: stderr, as: UTF8.self)
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { if case .text = CLIDocuments.progress(String($0)) { true } else { false } }
-            .joined(separator: "\n")
-        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
     }
 
     /// One word for a POSIX shell: single-quoted, each ' written '\''.

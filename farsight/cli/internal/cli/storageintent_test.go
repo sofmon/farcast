@@ -16,7 +16,7 @@ import (
 // whose create failed leaves a record that names a bucket nobody made. The
 // next deploy makes it: its plan says so, reads no policy of a bucket that is
 // not there, and every way of doing it goes through the mint, which finishes
-// the recorded name (backlog B17).
+// the recorded name.
 func TestStorageDeployFinishesABucketAnEarlierOneOnlyNamed(t *testing.T) {
 	const named = "farcast-atlas-0a1b2c3d"
 	rig := func(t *testing.T) (*storageRig, func(c *storageDeployCommand) *storageDeployCommand) {

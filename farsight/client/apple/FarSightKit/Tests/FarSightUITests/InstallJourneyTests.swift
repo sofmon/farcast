@@ -14,7 +14,7 @@ struct InstallJourneyTests {
         let farcast: InstallFixtureRunner
         let answer: @Sendable (InstallCommand) async -> InstallReply?
 
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             if let said = await answer(command) { return said }
             return await farcast.run(command, progress: progress)
         }
@@ -154,7 +154,7 @@ struct InstallJourneyTests {
         #expect(walk.journey.step == .keys)
     }
 
-    @Test("a check that failed goes back to all five steps with an empty box, so the setup can be copied again", arguments: [InstallCourse.neverSettles, .anotherSetup])
+    @Test("a check that failed goes back to all five steps with an empty box, so the setup can be copied again, and needs its line no more", arguments: [InstallCourse.neverSettles, .anotherSetup])
     func again(_ course: InstallCourse) async throws {
         let walk = try await Walk(course)
         try await walk.go(to: .google)
@@ -165,6 +165,10 @@ struct InstallJourneyTests {
         GoogleChoices(journey: walk.journey).showAgain()
         try await walk.settle()
         #expect(walk.flow.screen == .google && walk.flow.pasted.isEmpty && !walk.journey.isLineGood && walk.journey.at == 1)
+        // farcast kept the line that came before, so the check needs none; one
+        // that is pasted counts first.
+        #expect(walk.flow.isLineKept && walk.journey.canGoOn && walk.journey.hint == nil)
+        walk.model.edit { $0.pasted = "not a setup's line" }
         #expect(!walk.journey.canGoOn && walk.journey.hint?.text == "It needs the line Cloud Shell prints")
         try walk.paste()
         #expect(walk.journey.canGoOn)
@@ -195,7 +199,7 @@ struct InstallJourneyTests {
         try await walk.go(to: .install)
         let step = AgreeChoices(journey: walk.journey)
         let before = InstallPart.allCases.map { step.price($0, isShort: false) }
-        #expect(before == ["$37.00 a month", "$18.25 a month", "$11.09 a month", "part of FatLine", "$3.70 a month", "$7.38 a month"])
+        #expect(before == ["$37.00 a month", "$18.25 a month", "$11.09 a month", "part of FatLine", "$3.69 a month", "$7.39 a month"])
         let planned = try await Walk()
         try await planned.go(to: .install)
         #expect(InstallPart.allCases.map { AgreeChoices(journey: planned.journey).price($0, isShort: false) } == before)
@@ -217,16 +221,20 @@ struct InstallJourneyTests {
 
     @Test("while it installs, FarCast is to keep running; stopped with nothing up yet, the cluster may bill, and every other step says where to look")
     func stopped() async throws {
-        let gate = Gate()
+        let gate = Gate(), isMade = Mutex(false)
         let walk = try await Walk { command in
+            if command == .listing, isMade.withLock({ $0 }) {
+                return .listing(InstallListing(instances: [InstanceListing(name: "quiet-harbor", status: .error)]))
+            }
             guard case .confirm = command else { return nil }
             await gate.pass()
-            return .failed(InstallFailure(kind: .clusterFailed, message: "The cluster is in an error state."))
+            isMade.withLock { $0 = true }
+            return .failed(InstallFailure(kind: .internal, message: "Google could not finish the cluster."))
         }
         try await walk.go(to: .install)
         walk.journey.agree()
         try await walk.settle { $0.running != nil }
-        #expect(walk.says.contains("keep FarCast running") || walk.says.contains("Keep FarCast open"))
+        #expect(walk.says.contains(InstallWords.isTouch ? "Keep FarCast open." : "farcast goes on even if you quit FarCast."))
         walk.journey.go(to: .welcome)
         #expect(walk.says.contains("bills until you remove it") && walk.journey.hint == nil)
         await gate.open()
@@ -254,15 +262,22 @@ struct InstallJourneyTests {
         #expect(walk.flow.screen == .removed(.abandon))
     }
 
-    @Test("leaving a release is never called keeping it, and one that failed may still be there and bill, also once farcast cannot look")
-    func release() async throws {
+    @Test("leaving a release is never called keeping it, and one that failed says what is there and bills by what this Mac holds, also once farcast cannot look", arguments: [
+        // farcast marks the record before it deletes anything.
+        (Instance.Status.running, "Nothing was deleted: it is still there, and bills."), (.error, "Nothing was deleted: its cluster may still be there, and bill."),
+        (.deleting, "Its removal began. What is left may still bill"), (nil, "It may still be there, and bill"),
+    ])
+    func release(_ status: Instance.Status?, _ says: String) async throws {
         let isBroken = Mutex(false)
         let walk = try await Walk(.unfinishedInstalls) { command in
             switch command {
-            case .confirm(.release, _, _):
+            case .listing where isBroken.withLock({ $0 }):
+                guard let status else { return .failed(InstallFailure(kind: .internal, message: "The records could not be read.")) }
+                return .listing(InstallListing(instances: [InstanceListing(name: "steady-anchor", status: status)]))
+            case .confirm(.release(_), _, _):
                 isBroken.withLock { $0 = true }
                 return .failed(InstallFailure(kind: .forbidden, message: "Google refused to delete the registry."))
-            case .plan(.release, _) where isBroken.withLock({ $0 }):
+            case .plan(.release(_), _) where isBroken.withLock({ $0 }):
                 return .failed(InstallFailure(kind: .timeout, message: "Google did not answer."))
             default: return nil
             }
@@ -274,7 +289,7 @@ struct InstallJourneyTests {
             walk.journey.act()
             try await walk.settle()
             #expect(walk.journey.leaveName == "Not now" && walk.journey.actName == "Try again" && walk.journey.canAct)
-            #expect(walk.says.contains("It may still be there, and bill") && !walk.says.contains("Nothing was changed"))
+            #expect(walk.says.contains(says) && !walk.says.contains("FarCast changed nothing"), "\(walk.says)")
         }
         #expect(walk.flow.plan == nil)
     }
@@ -424,6 +439,100 @@ struct InstallJourneyTests {
         await gate.open()
         try await walk.settle()
         #expect(walk.journey.step == .limit && walk.journey.hint?.text == "The check with Google stopped. Go to Connect")
+    }
+
+    @Test("a FarCast that is gone as its storage is looked at is not called ready on the other steps")
+    func goneSince() async throws {
+        let isGone = Mutex(false)
+        let walk = try await Walk(.storageLocked) { command in
+            if case .storage = command {
+                isGone.withLock { $0 = true }
+                return .failed(InstallFailure(kind: .notFound, message: "farcast's words"))
+            }
+            return command == .listing && isGone.withLock({ $0 }) ? .listing(InstallListing()) : nil
+        }
+        try await walk.go(to: .install)
+        walk.journey.agree()
+        try await walk.settle()
+        try #require(walk.flow.screen == .ready && walk.flow.isGone)
+        walk.journey.go(to: .google)
+        #expect(walk.journey.step == .google && walk.journey.hint?.text == "It is not here any more. Go to Install")
+        walk.journey.go(to: .install)
+        #expect(walk.journey.title(.install) == "It is not here any more" && walk.journey.hint == nil)
+    }
+
+    @Test("an install farcast ended without all of its parts is said to be one on every step, and is never called ready")
+    func notWhole() async throws {
+        let isMade = Mutex(false)
+        let walk = try await Walk { command in
+            guard case .confirm = command, !isMade.withLock({ $0 }) else { return nil }
+            isMade.withLock { $0 = true }
+            return .installed(ResultDocument(name: "quiet-harbor", region: "europe-west4", status: .running, parts: [
+                "cluster", "carrier", "fatline", "reader", "technocore", "keyholder",
+            ].map { .init(name: $0, state: $0 == "keyholder" ? .missing : .up) }))
+        }
+        try await walk.go(to: .install)
+        walk.journey.agree()
+        walk.journey.go(to: .limit)
+        try await walk.settle()
+        #expect(walk.journey.step == .limit && walk.journey.hint?.text == "Not all of it was made. Go to Install")
+        #expect(!walk.journey.isDone(.install) && !walk.journey.spoken.contains("is ready"), "\(walk.journey.spoken)")
+        walk.journey.go(to: .welcome)
+        #expect(walk.journey.help(.welcome).text == ["Not all of it was made. What is there bills until you remove it."])
+        // A storage that was not made is not one that is locked.
+        #expect(!walk.journey.isStorageShut && walk.journey.late.isEmpty)
+    }
+
+    @Test("a check that Google accepted and farcast did not get to say goes on to the cost, and one whose install is gone goes back to the start")
+    func acceptedUnheard() async throws {
+        for state in [PendingState.verified, nil] {
+            let hasRun = Mutex(false)
+            let walk = try await Walk { command in
+                if case .verify = command {
+                    hasRun.withLock { $0 = true }
+                    return .failed(InstallFailure(kind: .answerUnread, message: "farcast's answer could not be read."))
+                }
+                guard command == .listing, hasRun.withLock({ $0 }) else { return nil }
+                return .listing(InstallListing(pending: state.map { [PendingInstall(name: "quiet-harbor", kind: .install, state: $0)] } ?? []))
+            }
+            try await walk.go(to: .google)
+            try walk.paste()
+            try await walk.next()
+            #expect(walk.flow.screen == .checking && walk.flow.failure?.kind == .answerUnread)
+            let title = walk.journey.title(.google)
+            if state == nil {
+                #expect(title == "It is not here any more" && walk.journey.nextName == "Back to the start" && walk.says.contains("holds nothing of quiet-harbor"))
+                try await walk.next()
+                #expect(walk.flow.name == nil)
+            } else {
+                #expect(title == "Google accepted it" && walk.journey.nextName == "Go on" && walk.says.contains("asks before it makes anything"))
+                try await walk.next()
+                #expect(walk.journey.step == .install && walk.flow.screen == .cost)
+            }
+        }
+    }
+
+    @Test("while FarCast looks how far a run that failed got, it says so, and not that it does the run's work")
+    func looking() async throws {
+        let gate = Gate(), hasFailed = Mutex(false)
+        let walk = try await Walk { command in
+            if case .verify = command {
+                hasFailed.withLock { $0 = true }
+                return .failed(InstallFailure(kind: .internal, message: "farcast's words"))
+            }
+            if command == .listing, hasFailed.withLock({ $0 }) { await gate.pass() }
+            return nil
+        }
+        try await walk.go(to: .google)
+        try walk.paste()
+        walk.journey.next()
+        try await walk.settle { $0.isLooking }
+        #expect(walk.journey.hint?.text == "Looking how far it got…" && walk.journey.hint?.isWorking == true && !walk.journey.canGoOn)
+        #expect(walk.flow.failure?.message == "farcast's words" && walk.journey.title(.google) == "Not yet")
+        await gate.open()
+        try await walk.settle()
+        // What kind it was says what to do, and not only that Google is slow.
+        #expect(walk.journey.nextName == "Try again" && walk.says.contains(InstallWords.meaning(.internal)))
     }
 
     @Test("a name that is refused has no tick, and one typed after a draw that failed is kept")

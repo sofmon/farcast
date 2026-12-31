@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/planck"
@@ -15,13 +16,14 @@ import (
 // is made. The FarSight app's wizard is built from its JSON document, so the
 // app offers what this farcast would take rather than a copy of its rules.
 //
-// It reads this machine's files alone. It sends nothing, opens no key, asks
-// nothing and writes nothing, and a verdict is an answer, not a failure: it
-// exits 0 whatever it finds. It says of a name, a project and a region what
-// is known here, never what the provider would answer.
+// It reads this machine's files alone. It sends nothing, opens no key, runs no
+// other program, asks nothing and writes nothing, and a verdict is an answer,
+// not a failure: it exits 0 whatever it finds. It says of a name, a project
+// and a region what is known here, never what the provider would answer.
 //
 // This file imports neither devicekey nor setupblock. What it decides it
-// shares with the install itself: a name's state (nameState.state), a
+// shares with the install itself: whether this farcast can make FarCast's
+// parts (wholeCommands.partsVerdict), a name's state (nameState.state), a
 // region's warnings (regionWarnings), the floor's comparison (belowFloor).
 
 const (
@@ -58,12 +60,14 @@ const (
 	verdictNotFinite      = "not_finite"
 )
 
-// installCheck is install --check's document: the provider's regions, what a
-// fully provisioned instance costs standing still, the cost limits and the
-// name an operator may choose, and a verdict on each input given. It never
-// holds a project, a number, or another instance's name.
+// installCheck is install --check's document: whether this farcast can make
+// FarCast's parts, the provider's regions, what a fully provisioned instance
+// costs standing still, the cost limits and the name an operator may choose,
+// and a verdict on each input given. It never holds a project, a number, or
+// another instance's name.
 type installCheck struct {
 	installDocument
+	OwnParts  checkOwnParts  `json:"own_parts"`
 	Provider  string         `json:"provider"`
 	Catalogue checkCatalogue `json:"catalogue"`
 	Floor     checkFloor     `json:"floor"`
@@ -78,6 +82,17 @@ type installCheck struct {
 	// form's lines.
 	name, region string
 	limit        float64
+}
+
+// checkOwnParts is whether this farcast can make FarCast's own parts, which an
+// install of the whole needs: Verdict is one of the parts* words. A setup is
+// pasted at the provider before any plan is made, so the app asks here first.
+type checkOwnParts struct {
+	Verdict string `json:"verdict"`
+	// The checkout, or the refusal, for the human form alone: the document
+	// names no path on this machine.
+	checkout string
+	refusal  error
 }
 
 // checkCatalogue is planck's catalogue of the provider's regions.
@@ -112,7 +127,8 @@ type checkFloor struct {
 }
 
 // checkFloorLine is one of the floor's lines; Metered says whether
-// TechnoCore counts it against the limit.
+// TechnoCore counts it against the limit. The lines add up to the total, and
+// the metered ones to the metered total (instanceFloor.lineCents).
 type checkFloorLine struct {
 	Name       string `json:"name"`
 	MonthCents int64  `json:"month_cents"`
@@ -191,8 +207,11 @@ func (c *installCommand) runCheck(env *Env) error {
 	if rnd == nil {
 		rnd = rand.Reader
 	}
+	var own checkOwnParts
+	own.Verdict, own.checkout, own.refusal = c.preparedParts(env).partsVerdict()
 	return env.Printer.Print(installCheck{
 		installDocument: installDocumentOf(installCheckKind),
+		OwnParts:        own,
 		Provider:        provider,
 		Catalogue:       catalogueOf(cat),
 		Floor:           checkFloorOf(floor),
@@ -426,8 +445,8 @@ func catalogueOf(cat planck.Regions) checkCatalogue {
 func checkFloorOf(f instanceFloor) checkFloor {
 	out := checkFloor{Lines: make([]checkFloorLine, 0, len(f.Items)), TotalCents: cents(f.Total), MeteredCents: cents(f.Metered),
 		Currency: costCurrency, Pricing: currentPricing(), floor: f}
-	for _, it := range f.Items {
-		out.Lines = append(out.Lines, checkFloorLine{Name: it.Name, MonthCents: cents(it.MonthlyUSD), Metered: !it.Unmetered})
+	for i, month := range f.lineCents() {
+		out.Lines = append(out.Lines, checkFloorLine{Name: f.Items[i].Name, MonthCents: month, Metered: !f.Items[i].Unmetered})
 	}
 	return out
 }
@@ -526,9 +545,13 @@ var continentNames = map[planck.Continent]string{
 	planck.MiddleEast: "Middle East", planck.NorthAmerica: "North America", planck.SouthAmerica: "South America",
 }
 
-// Human writes the check for a terminal: the regions by continent, the
-// floor, the amounts, the name, then a line for each input given.
+// Human writes the check for a terminal: what this farcast lacks for the
+// whole FarCast, the regions by continent, the floor, the amounts, the name,
+// then a line for each input given.
 func (r installCheck) Human(w io.Writer) error {
+	if said := r.OwnParts.words(); said != "" {
+		fprintf(w, "%s\n\n", said)
+	}
 	r.humanCatalogue(w)
 	fprintf(w, "\nWhat a fully provisioned instance costs standing still, with no application, at %s prices as of %s:\n",
 		r.Floor.Pricing.Region, r.Floor.Pricing.AsOf)
@@ -542,6 +565,19 @@ func (r installCheck) Human(w io.Writer) error {
 	}
 	r.humanVerdicts(w)
 	return nil
+}
+
+// words is what p lacks, or "" for a farcast that carries the parts, of which
+// there is nothing to say.
+func (p checkOwnParts) words() string {
+	switch {
+	case p.refusal != nil:
+		return "This farcast cannot make a whole FarCast: " + terminalText(strings.Replace(p.refusal.Error(), msgMadeNothing, "", 1)) + "."
+	case p.Verdict == partsFromCheckout:
+		return "This farcast was built from source: an install compiles FarCast's parts from " + terminalText(p.checkout) +
+			", and needs Go for that. This check did not look for one."
+	}
+	return ""
 }
 
 // humanCatalogue lists the regions under their continents, each with its

@@ -358,7 +358,7 @@ func TestSaveInstanceMetadataTwiceInARow(t *testing.T) {
 
 // A command that saves more than once is merged each time against what it
 // wrote itself, whatever other commands write in between: only a field both
-// moved is a conflict, and that one still is (B62).
+// moved is a conflict, and that one still is.
 func TestSaveInstanceMetadataTwiceWithOthersBetween(t *testing.T) {
 	d := testDir(t)
 	if err := d.Ensure(); err != nil {

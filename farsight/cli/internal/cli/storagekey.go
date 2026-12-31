@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -239,7 +240,10 @@ that holds your cloud credentials or shelling out to stty, and neither is
 worth it for one command. Use a mode-0600 file you delete afterwards, or pipe
 it in.
 
-The export is written 0600 and refuses to overwrite an existing file.`)
+The export is written 0600 and refuses to overwrite an existing file. It is
+reported only once the disk has been told to keep all of it, and its name in
+its directory where the disk can be asked for that; where one of these fails,
+what was written of it is removed.`)
 }
 
 func (c *keyExportCommand) SetFlags(fs *flag.FlagSet) {
@@ -267,20 +271,105 @@ func (c *keyExportCommand) Run(_ context.Context, env *Env, args []string) error
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(c.out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createExport(c.out)
 	if err != nil {
 		if os.IsExist(err) {
 			return fmt.Errorf("%s already exists; refusing to overwrite it", c.out)
 		}
 		return err
 	}
-	defer func() { _ = file.Close() }()
-	if _, err := file.Write(armored); err != nil {
+	// The copy is said to be there only once the disk was told to keep it, and
+	// its name.
+	if err := writeWhole(c.out, file, armored); err != nil {
 		return err
 	}
 	fprintln(env.Err, "The passphrase is the only thing protecting this file.")
 	warnKeyLoss(env.Err)
-	return env.Printer.Print(keySimpleResult{Instance: instance, Path: c.out, Status: "exported"})
+	return env.Printer.Print(keyExportResult{
+		installDocument: installDocument{Schema: keyExportSchema, Kind: keyExportKind, FarCast: installStamp()},
+		keySimpleResult: keySimpleResult{Instance: instance, Path: c.out, Status: "exported"},
+	})
+}
+
+// wholeFile is what writeWhole asks of the file it writes.
+type wholeFile interface {
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+// createExport makes the file of an export, and only where nothing is there:
+// the file it would replace could be the only copy of another keyring. It is
+// a variable so that a test can have a disk that fails at each step.
+var createExport = func(path string) (wholeFile, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// The refusals of an export that was not written whole. msgExportNotWhole
+// takes the path and what failed; msgExportLeft those two, what kept the file
+// from being removed, and the path again.
+const (
+	msgExportNotWhole = "the copy of the storage keys could not be written whole to %s (%w), and what was written of it is removed: " +
+		"make room there, or choose another place, and export again"
+	msgExportLeft = "the copy of the storage keys could not be written whole to %s (%w), and what was written of it could not be removed (%v): " +
+		"a file at %s is no copy, so delete it, and export again to another place"
+)
+
+// writeWhole writes data to f, the new file at path, and returns nil only
+// once the disk has all of it: written, synced and closed, each looked at,
+// since a full or a network disk can say only at the last of them that it
+// kept less; and its directory synced after it, since a new name can be lost
+// in a power cut that the file's bytes outlive (keepName). On any failure it
+// removes the file, which this run alone made (createExport), so that nothing
+// is left there that looks like a copy.
+//
+// It writes in place, and under no other name first: neither a hard link nor
+// a rename that replaces nothing works on every disk a copy is saved to. So a
+// farcast that is killed half way leaves half a file, which 'key import'
+// refuses. A Ctrl-C or a SIGTERM does not stop it.
+func writeWhole(path string, f wholeFile, data []byte) error {
+	n, err := f.Write(data)
+	if err == nil && n < len(data) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = keepName(path)
+	}
+	if err == nil {
+		return nil
+	}
+	if left := os.Remove(path); left != nil {
+		return fmt.Errorf(msgExportLeft, path, withoutPath(err), withoutPath(left), path)
+	}
+	return fmt.Errorf(msgExportNotWhole, path, withoutPath(err))
+}
+
+// keepName has the disk keep the name of the new file at path, by a sync of the
+// directory it is in. Where the disk cannot be asked (config's SyncDir), or
+// this farcast may write into the directory and not read it, as macOS can
+// decide of a folder of the person's, there is no more to do, and that is no
+// failure: the file itself is synced.
+func keepName(path string) error {
+	err := config.SyncDir(filepath.Dir(path))
+	if errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	return err
+}
+
+// withoutPath is err with no path before it, for a text that names the path
+// itself.
+func withoutPath(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Err
+	}
+	return err
 }
 
 // ---------------------------------------------------------------- import
@@ -2181,7 +2270,28 @@ func (r keySimpleResult) Human(w io.Writer) error {
 	return nil
 }
 
-// readPassphrase reads a passphrase from a file or stdin.
+// keyExportSchema and keyExportKind are the export's own, in the words
+// install's documents begin with (installDocument), so that the FarSight app
+// holds its result to the farcast it checked, as it does every document.
+const (
+	keyExportSchema = 1
+	keyExportKind   = "storage_key_export"
+)
+
+// keyExportResult is key export's result: where the copy is, and which
+// farcast wrote it.
+type keyExportResult struct {
+	installDocument
+	keySimpleResult
+}
+
+// maxStdinPassphrase is the longest passphrase stdin may give, in bytes, its
+// line's end not counted.
+const maxStdinPassphrase = 4 << 10
+
+// readPassphrase reads a passphrase from a file or stdin. One on stdin that is
+// longer than farcast reads is refused, never cut: a copy made under the cut
+// one would open with no passphrase its owner knows.
 //
 // Never from a terminal prompt: doing that portably means either a new
 // dependency in the binary that holds the operator's cloud credentials and the
@@ -2197,7 +2307,7 @@ func readPassphrase(env *Env, path string) (string, error) {
 		err  error
 	)
 	if path == "-" {
-		data, err = io.ReadAll(io.LimitReader(env.In, 4096))
+		data, err = io.ReadAll(io.LimitReader(env.In, maxStdinPassphrase+3)) // a line's end, and one byte that is too many
 	} else {
 		data, err = os.ReadFile(path)
 	}
@@ -2205,8 +2315,11 @@ func readPassphrase(env *Env, path string) (string, error) {
 		return "", err
 	}
 	passphrase := strings.TrimRight(string(data), "\r\n")
-	if passphrase == "" {
+	switch {
+	case passphrase == "":
 		return "", usagef("the passphrase is empty")
+	case path == "-" && (len(passphrase) > maxStdinPassphrase || len(data) > maxStdinPassphrase+2):
+		return "", usagef("the passphrase on stdin is longer than %d bytes, the most farcast reads there; '--passphrase-file <path>' reads a longer one from a file", maxStdinPassphrase)
 	}
 	return passphrase, nil
 }

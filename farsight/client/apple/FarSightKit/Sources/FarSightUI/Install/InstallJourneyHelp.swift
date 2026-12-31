@@ -21,21 +21,23 @@ extension InstallJourney {
 
     func title(_ step: InstallStep) -> String {
         switch step {
-        case .welcome: !flow.isFarcastConfirmed ? "Where is farcast?" : held.isEmpty ? "Your own FarCast" : "Welcome back"
+        case .welcome: !flow.isFarcastConfirmed ? "Where is farcast?" : flow.cannotInstall != nil ? FarcastWords.cannotInstall : held.isEmpty ? "Your own FarCast" : "Welcome back"
         case .cloud: "Choose your cloud"
         case .place: "Where should it run?"
         case .limit: "Set a limit"
         case .name: "Give it a name"
         case .keys: "Keys for this \(InstallWords.device)"
         case .google:
-            if flow.screen == .checking { flow.failure == nil ? "Asking Google" : "Not yet" } else { "Introduce this \(InstallWords.device)" }
+            if flow.screen == .checking { flow.failure == nil ? "Asking Google" : flow.isAnotherAtWork ? Self.atWork : isLost ? Self.lost : wasAccepted ? "Google accepted it" : "Not yet" } else { "Introduce this \(InstallWords.device)" }
         case .install:
             switch state {
             case .asking, .question: isGoingOn ? "Finish \(name)?" : "Install \(name)?"
-            case .held: "Not yet"
+            case .held where flow.isAnotherAtWork, .stopped where flow.isAnotherAtWork: Self.atWork
+            case .held: isLost ? Self.lost : "Not yet"
             case .working: "Installing \(name)"
-            case .stopped: "It stopped"
-            case .ready: "\(name) is ready"
+            case .stopped: isLost ? Self.lost : "It stopped"
+            // It is not said to be ready before its storage is known to be.
+            case .ready: !isFinished ? "\(name) is not finished" : isStorageShut ? "\(name) is installed" : "\(name) is ready"
             }
         case .removal: removalTitle
         }
@@ -45,8 +47,10 @@ extension InstallJourney {
         switch step {
         case .welcome:
             if !flow.isFarcastConfirmed { return "FarCast works through it. Pick the copy on this \(InstallWords.device)." }
+            if flow.cannotInstall != nil { return flow.askedFor.map { "\(Display.name($0)) needs another one to go on." } ?? "Your install needs another one." }
             if held.count > 1 { return "This \(InstallWords.device) holds these already." }
             guard let held = held.first else { return "A private cloud, on the provider you choose." }
+            if held.group == .atWork { return "farcast is still working on \(Display.name(held.name))." }
             return "\(Display.name(held.name)) is \(held.group == .ready ? "ready" : held.group == .stuck ? "here, and needs a look" : "not finished")."
         case .cloud: return "FarCast belongs to none of them."
         case .place: return "Near you is quickest."
@@ -58,17 +62,55 @@ extension InstallJourney {
         case .google:
             if isDone(.google) { return "Google knows this \(InstallWords.device)." }
             guard flow.screen == .checking else { return "Five small steps in your browser." }
-            return flow.failure == nil ? "Usually a few seconds." : "Nothing costs anything yet."
+            if flow.failure == nil { return "Usually a few seconds." }
+            if flow.isAnotherAtWork { return Self.finishesItself }
+            return isLost ? holdsNothing : !flow.nothingBills ? mayBill : wasAccepted ? "FarCast stopped before it could say so." : "Nothing costs anything yet."
         case .install:
             return switch state {
             case .asking, .question: !isGoingOn ? "One yes installs all of it." : flow.up.isEmpty ? "Its cluster may be there already, and bill." : "What is up bills already. One yes installs the rest."
-            case .held: isGoingOn ? "Its cluster may be there, and bill." : "Nothing was made, and nothing bills."
-            case .working: InstallWords.isTouch ? "About 12 minutes. Keep FarCast open." : "About 12 minutes. You may close this window, but keep FarCast running."
+            case .held where flow.isAnotherAtWork, .stopped where flow.isAnotherAtWork: Self.finishesItself
+            case .held where isLost, .stopped where isLost: holdsNothing
+            case .held where flow.wouldDeleteAnothers, .stopped where flow.wouldDeleteAnothers:
+                hasBegun ? "The cluster there was another install's. It may be gone already, or still there and bill." : Self.anothers
+            case .held: flow.nothingBills ? Self.nothingMade : mayBill
+            case .working: "About 12 minutes. \(InstallWords.whileInstalling)"
+            // What this device holds says whether a cluster was asked for.
+            case .stopped where flow.nothingBills: Self.nothingMade
             case .stopped: flow.up.isEmpty ? "Its cluster may be there already, and bill." : "What is up stays up, and bills."
-            case .ready: isLocked ? "All of it is made. Its storage is still locked." : "All of it is up."
+            case .ready where !isFinished: "\(missing) not there. What is there bills already."
+            case .ready where !late.isEmpty: "All of it is made. \(lateParts) not answer yet."
+            case .ready:
+                switch storage {
+                case .open, nil: "All of it is up."
+                case .starting: "All of it is made. Its storage is not open yet."
+                case .locked: "All of it is made. Its storage is still locked."
+                case .unknown: isLookingAtStorage ? "All of it is made. FarCast looks whether its storage is open." : "All of it is made. Nobody could say whether its storage is open."
+                }
             }
         case .removal: return removalAbout
         }
+    }
+
+    /// The one sentence that says so. It stands only where `flow.nothingBills`
+    /// does: farcast lists the install as one that never asked for a cluster.
+    private static let nothingMade = "Nothing was made, and nothing bills."
+    /// What stands in its place: that a cluster may be there, or that nobody
+    /// knows, with what to do about that.
+    private var mayBill: String {
+        guard flow.isUnseen, !isGoingOn else { return "Its cluster may be there, and bill." }
+        return flow.isLooking ? "FarCast looks what is there." : "FarCast could not see what is there, and it may bill. Try again."
+    }
+    /// A cluster of its name is there, and is not what this install made.
+    static let anothers = "The cluster there is another install's, and bills."
+    static let atWork = "farcast is still at work"
+    static let finishesItself = "It finishes by itself. Until then you can only look."
+    static let lost = "It is not here any more"
+    private var holdsNothing: String { "This \(InstallWords.device) holds nothing of \(name) any more." }
+
+    /// What farcast says was not made, as a sentence begins.
+    private var missing: String {
+        let names = InstallWords.missing(flow.lacking)
+        return "\(CostWords.capitalised(PlanWords.list(names))) \(names.count == 1 ? "is" : "are")"
     }
 
     // MARK: - The help
@@ -88,7 +130,7 @@ extension InstallJourney {
         }
         if step < .keys, step > .welcome, isFixed {
             help.notice = (.information, "The keys were made for this choice, so it stays.")
-            if flow.screen != .creating, !flow.isBusy { help.acts = [.init(title: "Remove this install…", run: remove)] }
+            if flow.screen != .creating, !flow.isBusy, mayRemove { help.acts = [.init(title: "Remove this install…", run: remove)] }
         }
         if step == self.step, let trouble { help.notice = (.problem, Display.message(trouble.message)) }
         return help
@@ -96,12 +138,20 @@ extension InstallJourney {
 
     private func welcomeHelp(_ pick: String?) -> InstallHelp {
         if !flow.isFarcastConfirmed { return finderHelp }
+        if flow.cannotInstall != nil {
+            return InstallHelp(symbol: "hammer", title: "How to build one that can", text: FarcastWords.howToBuild)
+        }
         if isFixed {
             return InstallHelp(
                 symbol: "arrow.uturn.forward", title: name,
                 text: [
-                    isReady ? "All of it is \(isLocked ? "made" : "up"), and bills until you remove it."
-                        : flow.screen == .creating || isGoingOn
+                    // The rest speaks of what this device holds.
+                    isLost ? "\(holdsNothing) The start shows what it holds now."
+                        : isReady && !isFinished ? "Not all of it was made. What is there bills until you remove it."
+                        : isReady ? "All of it is \(isStorageShut || !late.isEmpty ? "made" : "up"), and bills until you remove it."
+                        : flow.wouldDeleteAnothers ? "This \(InstallWords.device) keeps it as far as it got. A cluster of its name at Google \(hasBegun ? "was" : "is") another install's."
+                        // While it installs, the cluster comes at any moment.
+                        : state == .working || isGoingOn
                         ? "This \(InstallWords.device) keeps it as far as it got. Its cluster may be there, and bills until you remove it."
                         : "This \(InstallWords.device) keeps it as far as it got. Go on now, or another day.",
                 ],
@@ -123,7 +173,7 @@ extension InstallJourney {
         case "browser":
             return InstallHelp(symbol: "safari", title: "Your browser", text: ["You paste one text into a page of your provider's, and bring one line back. FarCast never signs in as you."])
         case "time":
-            return InstallHelp(symbol: "clock", title: "About 20 minutes", text: ["Once its keys are made you can stop, and go on another day. While it installs, keep FarCast open."])
+            return InstallHelp(symbol: "clock", title: "About 20 minutes", text: ["Once its keys are made you can stop, and go on another day.", InstallWords.beforeInstalling])
         default:
             return InstallHelp(
                 symbol: "signpost.right", title: "How it goes",
@@ -136,7 +186,8 @@ extension InstallJourney {
         InstallHelp(
             symbol: entry.symbol, title: Display.name(entry.name), text: [entry.standing, entry.age].compactMap(\.self),
             notice: entry.isStale ? (.warning, "It was begun a week ago or more. Go on with it, or remove it.") : nil,
-            acts: entry.exit == nil ? [] : [.init(title: "Remove it…", run: remove)]
+            acts: (flow.mayCopyKeys(of: entry.name) ? [.init(title: KeyCopyWords.openFromStart) { [weak self] in self?.openCopy(of: entry.name) }] : [])
+                + (entry.exit == nil ? [] : [.init(title: "Remove it…", run: remove)])
         )
     }
 
@@ -276,9 +327,15 @@ extension InstallJourney {
         if isDone(.google) {
             return InstallHelp(symbol: "checkmark.seal", title: "Google knows this \(InstallWords.device)", text: ["It lets this \(InstallWords.device) in by its certificates. FarCast sent nothing secret."])
         }
-        guard let setup = flow.setup else { return InstallHelp(symbol: "cloud", title: "One moment", text: ["Reading this install's setup."]) }
+        guard let setup = flow.setup else {
+            guard let failure = flow.failure, flow.running == nil else { return InstallHelp(symbol: "cloud", title: "One moment", text: ["Reading this install's setup."]) }
+            return flow.isAnotherAtWork ? atWorkHelp : isLost ? lostHelp : InstallHelp(
+                symbol: "exclamationmark.triangle", title: "FarCast could not show the setup",
+                text: [meaning(failure), "Try again only reads it: that makes nothing."]
+            )
+        }
         if isLineGood {
-            return InstallHelp(symbol: "checkmark.seal", title: "That is all of it", text: ["Now let FarCast check it with Google. It still makes nothing, and nothing costs anything."])
+            return InstallHelp(symbol: "checkmark.seal", title: "That is all of it", text: ["Now let FarCast check it with Google. The check makes nothing, and costs nothing."])
         }
         let other = InstallHelp.Act(title: "Something else happened…") { [weak self] in self?.reading = .troubles }
         return switch at {
@@ -311,7 +368,8 @@ extension InstallJourney {
             drawing: .terminal(.question(setup)), acts: [other]
         )
         default: InstallHelp(
-            symbol: "5.circle", title: "Bring one line back", text: ["After “Setup complete.” it prints one line that begins with s1. Copy all of it, and paste it here."],
+            symbol: "5.circle", title: "Bring one line back",
+            text: ["It can take a few minutes: leave its page open. After “\(CloudShellWords.setupComplete)” it prints one line that begins with s1. Copy all of it, and paste it here."],
             drawing: .terminal(.lineBack), acts: [other]
         )
         }
@@ -324,34 +382,85 @@ extension InstallJourney {
                 text: ["It can take a few minutes to let new certificates in. FarCast asks again by itself, and you may close this window."]
             )
         }
+        if flow.isAnotherAtWork { return atWorkHelp }
         if failure.kind == .setupMismatch {
             return InstallHelp(
                 symbol: "exclamationmark.triangle", title: "Another setup is there",
                 text: ["Trying again does not change it. Remove this install and start again.", "Or, if you pasted another \(InstallWords.device)'s setup, paste this one's."]
             )
         }
+        if isLost { return lostHelp }
+        if wasAccepted {
+            return InstallHelp(
+                symbol: "checkmark.seal", title: flow.nothingBills ? "On to the cost" : "It went on without this app",
+                text: [meaning(failure)] + (flow.nothingBills
+                    ? ["Since then this \(InstallWords.device) has noted that Google accepted the setup. Go on: FarCast shows you the cost, and asks before it makes anything."]
+                    // Its record is there, so a yes was given to it.
+                    : ["Since then another farcast went on with it. Go on: FarCast looks how far it is, and asks before it makes anything."])
+            )
+        }
+        // Google's own delays need only another try. What else went wrong
+        // says itself what to do.
+        let isSlow = [.timeout, .credentialRefused, .forbidden].contains(failure.kind)
         return InstallHelp(
             symbol: "exclamationmark.triangle", title: "It has not worked yet",
-            text: ["It may only need longer: try again.", "If it ends the same way, look in Cloud Shell. Did the setup end with “Setup complete.”?"],
+            text: [
+                isSlow ? "It may only need longer: try again." : meaning(failure),
+                "If it ends the same way, look in Cloud Shell. Did the setup end with “\(CloudShellWords.setupComplete)”?",
+            ],
             acts: flow.setup == nil ? [] : [.init(title: "It said something else…") { [weak self] in self?.reading = .troubles }]
+        )
+    }
+
+    /// Another farcast is at work on the install on screen: whatever failed
+    /// here, there is only to wait for that one.
+    var atWorkHelp: InstallHelp {
+        InstallHelp(symbol: "hourglass", title: "Another farcast is at work", text: [
+            flow.failure?.kind == .runInProgress ? InstallWords.meaning(.runInProgress) : InstallWords.anotherAtWork,
+            "It is one in Terminal, or one that went on after FarCast was quit. What there is of \(name) may bill meanwhile.",
+        ])
+    }
+
+    /// Whatever failed, farcast lists nothing of it now.
+    private var lostHelp: InstallHelp {
+        // What is held here no more is not in `flow.anothers` either. What
+        // failed still stands, and says so.
+        let isAnothers = flow.failure?.kind == .clusterForeign
+        return InstallHelp(
+            symbol: "questionmark.folder", title: "What happened",
+            text: ["It was removed since, most likely from a terminal. The start shows what this \(InstallWords.device) holds now."]
+                // Another install's cluster is nobody's here to look for.
+                + (isAnothers ? ["The cluster at Google with its name belongs to another FarCast install. Leave that one as it is."]
+                    : isGoingOn ? ["FarCast cannot say whether its cluster is gone too. Look for one named farcast-\(name) in Google's console: while it is there, it bills."] : []),
+            address: isGoingOn && !isAnothers ? .projects : nil
         )
     }
 
     // MARK: - Install
 
+    /// A cluster of its name stands in the way for good, whoever's it is.
+    private func isOfACluster(_ failure: InstallFailure) -> Bool { failure.kind == .clusterFailed || failure.kind == .clusterForeign }
+
     private func installHelp(_ pick: String?) -> InstallHelp {
         if let pick, let part = InstallPart.allCases.first(where: { "part-\($0.id)" == pick }) {
-            return InstallHelp(symbol: part.symbol, title: part.name, text: part.text)
+            let most = flow.plan?.cost?.standing.first { $0.name != nil && $0.name == part.floorLine }?.maxMonthCents
+            return InstallHelp(symbol: part.symbol, title: part.name, text: part.text + [most.map(CostWords.most)].compactMap(\.self))
         }
         if let pick, let term = InstallTerm.allCases.first(where: { "term-\($0.id)" == pick }) {
             return InstallHelp(symbol: term.symbol, title: term.title, text: term.text(offer?.floor))
         }
         switch state {
-        case .ready where isLocked:
-            return InstallHelp(symbol: "lock", title: "Its storage is locked", text: [
-                "Until it is opened, your applications can store nothing.",
-                "Once DataSphere runs, open it in Terminal on this \(InstallWords.device), with “farcast storage unseal \(name)”.",
+        case .ready where !isFinished:
+            return InstallHelp(symbol: "exclamationmark.triangle", title: "Not all of it was made", text: [
+                "\(missing) not there, by farcast's own word. The rest is, and bills.",
+                "Finish it: FarCast looks what is missing, shows you what that costs, and asks you before it makes it.",
             ], notice: met)
+        case .ready where !late.isEmpty:
+            return InstallHelp(symbol: "hourglass", title: "Not all of it answers yet", text: [
+                "\(PlanWords.list(late.map(\.name))) did not answer when FarCast last looked. It can need a few minutes more.",
+                "Nothing more is made or asked for. It bills already.",
+            ] + (storage == .locked || storage == .starting ? ["Its storage is not open either, so your applications can store nothing yet."] : []), notice: met, acts: looks)
+        case .ready where isStorageShut: return storageHelp
         case .ready:
             return InstallHelp(symbol: "checkmark.seal", title: "It is yours", text: [
                 "Its address lets only this \(InstallWords.device) in.",
@@ -359,21 +468,46 @@ extension InstallJourney {
             ], notice: met)
         case .working:
             if let building { return InstallHelp(symbol: building.symbol, title: "Now: \(building.name)", text: building.text, notice: met) }
-        case .held(let failure) where failure.kind == .clusterFailed, .stopped(let failure) where failure.kind == .clusterFailed:
+        case .held where flow.isAnotherAtWork, .stopped where flow.isAnotherAtWork: return atWorkHelp
+        case .held where isLost, .stopped where isLost: return lostHelp
+        case .held(let failure) where flow.wouldDeleteAnothers, .stopped(let failure) where flow.wouldDeleteAnothers:
+            // What another try met since does not say that it is gone. Two of
+            // its meanings end in a removal, and nothing here may.
+            let since = [.clusterForeign, .setupMismatch, .pendingUnrecorded].contains(failure.kind) ? [] : [meaning(failure)]
             return InstallHelp(
-                symbol: "exclamationmark.triangle", title: "This cluster cannot be saved",
-                text: ["Trying again does not mend it. Remove it, which ends its billing, and start again."]
-            )
-        case .stopped:
-            return InstallHelp(
-                symbol: "exclamationmark.triangle", title: "Look again, or remove it",
-                text: ["FarCast looks where it stands, and asks you before it goes on.", "Removing it ends the billing."],
+                symbol: "exclamationmark.triangle", title: "This cluster \(hasBegun ? "was" : "is") another install's",
+                text: [saysAnothers] + since + ["Look again if the other one is gone: FarCast asks Google, and asks you before it goes on."],
                 notice: met
             )
-        case .held:
+        case .held(let failure) where isOnlyRemovable(failure) && isOfACluster(failure), .stopped(let failure) where isOnlyRemovable(failure) && isOfACluster(failure):
+            // One that is there under the name of an install that made
+            // nothing is not its own, and stays.
+            return !flow.nothingBills ? InstallHelp(
+                symbol: "exclamationmark.triangle", title: "This cluster cannot be saved",
+                text: ["Trying again does not mend it. Remove it, which ends its billing, and start again."]
+            ) : InstallHelp(
+                symbol: "exclamationmark.triangle", title: "Its name is in use at Google",
+                text: ["This install cannot use the cluster that is there, and made none itself. Remove this install, and start again under another name. That leaves the cluster as it is."]
+            )
+        case .held(let failure) where isOnlyRemovable(failure), .stopped(let failure) where isOnlyRemovable(failure):
+            return InstallHelp(
+                symbol: "trash", title: "Its removal began",
+                text: ["It cannot be gone on with any more. Remove it\(flow.nothingBills ? ". No cluster was asked for, so nothing bills meanwhile." : ": what is left of it may still bill.")"], notice: met
+            )
+        case .stopped(let failure):
+            return InstallHelp(
+                symbol: "exclamationmark.triangle", title: "Look again, or remove it",
+                text: [
+                    meaning(failure), "FarCast looks where it stands, and asks you before it goes on.",
+                    flow.nothingBills ? "No cluster was asked for yet, so nothing bills meanwhile." : "Removing it ends the billing.",
+                ],
+                notice: met
+            )
+        case .held(let failure):
             return InstallHelp(
                 symbol: "exclamationmark.triangle", title: "FarCast could not look",
-                text: ["It asks Google what is there before it makes anything. Google can need a few minutes: wait a little, then try again."]
+                text: ["It asks Google what is there before it makes anything.", meaning(failure)]
+                    + (flow.isUnseen && !flow.isLooking ? ["It could not read what this \(InstallWords.device) holds of it either. Try again looks at both."] : [])
             )
         case .asking, .question: break
         }
@@ -385,14 +519,59 @@ extension InstallJourney {
         )
     }
 
+    /// An install that is done, and whose storage is not known to be open.
+    /// The app has no line that opens it (ADR 0021 decision 9), so it names
+    /// farcast's own.
+    private var storageHelp: InstallHelp {
+        let open = "open it in Terminal on this \(InstallWords.device), with “\(Self.unseal(name))”."
+        if isLookingAtStorage, storage == .unknown {
+            return InstallHelp(symbol: "lock.open.rotation", title: "Is its storage open?", text: [
+                "FarCast looks into the cluster for it. That can take a minute, and changes nothing.",
+                "Until it is open, your applications can store nothing.",
+            ])
+        }
+        let (title, text): (String, [String]) = switch storage {
+        case .starting: ("Its storage is not open yet", [
+            "Until all of it is open, your applications can store nothing, or only at times.", "It can need a few minutes more. If it stays so, \(open)",
+        ])
+        case .locked: ("Its storage is locked", ["Until it is opened, your applications can store nothing.", "Once DataSphere runs, \(open)"])
+        case .unknown, .open, nil: ("Is its storage open?", [
+            "FarCast looked, and could not tell. While it is locked, your applications can store nothing.", "Look again. If it is locked, \(open)",
+        ])
+        }
+        // Why a look failed is said before what the install met on its way.
+        let notice: InstallHelp.Notice? = if let failure = flow.failure { (.problem, Display.message(failure.message)) } else {
+            flow.note == .storageNotSeen ? (.warning, "FarCast looked again, and could not tell. This is what it knew before.") : met
+        }
+        return InstallHelp(symbol: "lock", title: title, text: text, notice: notice, acts: looks + [
+            .init(title: "Copy the command") { [model, name] in model.copy(Self.unseal(name)) },
+        ])
+    }
+
+    /// What opens a storage that is locked, in a terminal.
+    private static func unseal(_ name: String) -> String { "farcast storage unseal \(name)" }
+
+    /// Another look at the storage; none while one is under way, or needed.
+    private var looks: [InstallHelp.Act] {
+        isStorageShut && flow.running == nil ? [.init(title: "Look again") { [model] in model.send(.tryAgain) }] : []
+    }
+
+    /// Those of its parts that do not answer yet, as a sentence begins.
+    private var lateParts: String {
+        let names = PlanWords.list(late.map(\.name))
+        return "\(names) \(late.count == 1 ? "does" : "do")"
+    }
+
     /// What the run met on its way and went on from.
     private var met: InstallHelp.Notice? {
-        flow.warnings.isEmpty ? nil : (isLocked ? .warning : .information, flow.warnings.map(InstallWords.warning).joined(separator: " "))
+        let words = flow.warnings.compactMap(InstallWords.warning)
+        return words.isEmpty ? nil : (isStorageShut || !late.isEmpty ? .warning : .information, words.joined(separator: " "))
     }
 
     /// Whose figures they are.
     private var prices: String {
         guard let pricing = flow.plan?.cost?.pricing ?? offer?.floor.pricing else { return "" }
-        return " The figures are FarCast's own, from its prices of \(Display.name(pricing.asOf))."
+        let most = flow.plan?.cost?.standingMaxCents.map { " \(CostWords.most($0))" } ?? ""
+        return " The figures are FarCast's own, from its prices of \(Display.name(pricing.asOf)).\(most)"
     }
 }

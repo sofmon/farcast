@@ -4,9 +4,8 @@
 /// by a value.
 ///
 /// A terminal wraps the setup's line when it is copied, so a broken one is
-/// put together again. The join here is the wizard's own reading, whatever
-/// the pieces; Go's cases are ported into `SetupLines` with the live app
-/// (docs/backlog.md B152).
+/// put together again, by farcast's own rule (`SetupLines.answer`): what is
+/// taken here farcast takes, and what farcast would refuse is refused here.
 public enum PastedLine: Sendable, Equatable {
     case empty
     /// This install's line, as farcast takes it.
@@ -35,69 +34,19 @@ public enum PastedLine: Sendable, Equatable {
         return added.drop(while: \.isWhitespace).hasPrefix(SetupLineKind.setup.tag + " ") ? String(added) : text
     }
 
+    /// The paste as farcast would read it. Two things are told apart that
+    /// farcast has no word for: a box with nothing in it, and the project's
+    /// number alone.
     public static func read(_ text: String, want: SetupLines.SetupLine) -> PastedLine {
-        let space: Set<UInt8> = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20]
-        let bytes = Array(text.utf8)
-        guard let first = bytes.firstIndex(where: { !space.contains($0) }),
-              let last = bytes.lastIndex(where: { !space.contains($0) })
-        else { return .empty }
-        let held = String(decoding: bytes[first...last], as: UTF8.self)
+        let held = SetupLines.trimmed(text)
+        if held.isEmpty { return .empty }
         if SetupLines.matches(.number, held) { return .bareNumber }
         do throws(SetupLineFailure) {
-            _ = try SetupLines.checkSetupLine(held, want: want)
-            return .whole(held)
-        } catch .line(let error) {
-            // It read as a line with a value of another install's: nothing
-            // broke it, and joining it could move a digit between fields.
-            if error.reason == .mismatch { return .refused(error) }
-            let squeezed = held.utf8.filter { !space.contains($0) }
-            switch rejoined(squeezed, want: want) {
-            case .success(let line): return .joined(line)
-            case .failure(let found):
-                // A paste over more than one line is refused as no line at
-                // all, whosever it is, so it is the walk that knows the field.
-                let broken = held.utf8.contains { space.contains($0) && $0 != 0x20 }
-                let plain = squeezed.allSatisfy { (0x21...0x7E).contains($0) }
-                return .refused(broken && plain ? found : error)
-            }
+            let line = try SetupLines.answer(text, want: want).line
+            return SetupLines.same(line, held) ? .whole(line) : .joined(line)
         } catch {
             return .refused(refusal(error))
         }
-    }
-
-    /// The paste with all its white space gone, walked along `want`: its own
-    /// fields in their order, with a number where `want` has none. The line
-    /// put together again, or the first field that is not this install's.
-    private static func rejoined(_ squeezed: [UInt8], want: SetupLines.SetupLine) -> Result<String, SetupLineError> {
-        func refused(_ field: SetupLineField, _ reason: SetupLineReason) -> Result<String, SetupLineError> {
-            .failure(SetupLineError(line: .setup, field: field, reason: reason))
-        }
-        let digits = UInt8(ascii: "0")...UInt8(ascii: "9")
-        let fields: [(SetupLineField, String)] = [
-            (.tag, SetupLineKind.setup.tag), (.project, want.project), (.number, ""), (.pool, want.pool),
-            (.readerProvider, want.readerProvider), (.writerProvider, want.writerProvider),
-            (.readerAccount, want.readerAccount), (.writerAccount, want.writerAccount), (.nodeAccount, want.nodeAccount),
-        ]
-        var rest = squeezed[...]
-        var line: [String] = []
-        for (field, value) in fields {
-            let piece: String
-            if field == .number {
-                // What follows the number starts with a letter, or is
-                // absent, so it is every digit here.
-                piece = String(decoding: rest.prefix(while: digits.contains), as: UTF8.self)
-                guard SetupLines.matches(.number, piece) else { return refused(field, piece.isEmpty ? .absent : .shape) }
-            } else {
-                piece = value.isEmpty ? SetupLines.absentField : value
-                guard rest.starts(with: piece.utf8) else {
-                    // Nothing left but a field's own beginning: cut off there.
-                    return refused(field, field == .tag ? .shape : piece.utf8.starts(with: rest) ? .absent : .mismatch)
-                }
-            }
-            line.append(piece)
-            rest = rest.dropFirst(piece.utf8.count)
-        }
-        return rest.isEmpty ? .success(line.joined(separator: " ")) : refused(.fields, .count)
     }
 
     private static func refusal(_ failure: SetupLineFailure) -> SetupLineError {

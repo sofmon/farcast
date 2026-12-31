@@ -24,6 +24,8 @@ type Env struct {
 	// --events; nil without it, and nil says nothing. Err then takes any
 	// other text and passes none of it on (events.go).
 	Events *eventLog
+	// holds is the instance whose lock this run holds (holdRun), "" for none.
+	holds string
 
 	// Argv is the command line after the program name, verbatim: the global
 	// flags before the command name included. Flags is the command's own

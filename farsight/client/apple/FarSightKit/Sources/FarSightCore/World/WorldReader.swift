@@ -57,6 +57,17 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
     /// its anchor is to its end (ADR 0024 M3b.12); nil when the record
     /// could not be read, or farcast did not say.
     public var identity: InstanceIdentity?
+    /// Whether its cluster may have been asked for, and so be there and bill.
+    /// False only where farcast itself releases it as one whose install never
+    /// asked for one: the status does not tell, since a release of one that
+    /// runs says `deleting` as well. True where the record could not be read,
+    /// or an older farcast did not say, since nobody knows then.
+    public var clusterAsked: Bool
+    /// Whether a farcast on this Mac was at work on it as it was listed: an
+    /// install or a release that has its answer and has not ended. Another
+    /// one of either would be refused (`runInProgress`). False where an older
+    /// farcast did not say.
+    public var busy: Bool
 
     public var id: String { name }
 
@@ -94,7 +105,9 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         missing: [String]? = nil,
         problem: SectionProblem? = nil,
         reader: ReaderState? = nil,
-        identity: InstanceIdentity? = nil
+        identity: InstanceIdentity? = nil,
+        clusterAsked: Bool = true,
+        busy: Bool = false
     ) {
         self.name = name
         self.status = status
@@ -105,6 +118,8 @@ public struct InstanceListing: Sendable, Equatable, Identifiable {
         self.problem = problem
         self.reader = reader
         self.identity = identity
+        self.clusterAsked = clusterAsked
+        self.busy = busy
     }
 }
 
@@ -125,8 +140,11 @@ public struct PendingInstall: Sendable, Equatable, Identifiable {
     /// worked out here.
     public var stale: Bool
     /// Set when its `pending.yaml` could not be read: the entry is then its
-    /// name and this.
+    /// name, this and `busy`.
     public var problem: SectionProblem?
+    /// Whether a farcast on this Mac was at work on it as it was listed, as
+    /// `InstanceListing.busy`: an install or an abandon that has its answer.
+    public var busy: Bool
 
     public var id: String { name }
 
@@ -137,7 +155,8 @@ public struct PendingInstall: Sendable, Equatable, Identifiable {
         since: Date? = nil,
         ageDays: Int? = nil,
         stale: Bool = false,
-        problem: SectionProblem? = nil
+        problem: SectionProblem? = nil,
+        busy: Bool = false
     ) {
         self.name = name
         self.kind = kind
@@ -146,6 +165,7 @@ public struct PendingInstall: Sendable, Equatable, Identifiable {
         self.ageDays = ageDays
         self.stale = stale
         self.problem = problem
+        self.busy = busy
     }
 
     /// What Settings says after its name, with no command: its kind, its

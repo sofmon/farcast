@@ -3,41 +3,18 @@ import FarSightCore
 
 /// All of something, for whoever wants to read it first: the setup and its
 /// certificates, a teardown, or a plan as farcast states it with its digest;
-/// and what to do when Cloud Shell says something else.
+/// what farcast printed that the app could not read; and what to do when Cloud
+/// Shell says something else.
 struct InstallReadingPane: View {
     let journey: InstallJourney
     let reading: InstallReading
-    @Environment(\.installSize) private var size
     @Environment(\.palette) private var palette
 
     private var model: InstallModel { journey.model }
     private var flow: InstallFlow { journey.flow }
 
     var body: some View {
-        InstallPane {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: title)
-                        .font(size == .phone ? .title2.weight(.semibold) : .title.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 12)
-                    Button { journey.reading = nil } label: { Label("Close", systemImage: "xmark") }
-                        .hudButton()
-                        .keyboardShortcut(.cancelAction)
-                }
-                .controlSize(.large)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) { content }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 8)
-                }
-            }
-        }
-        .frame(maxWidth: 860)
-        .padding(.horizontal, size == .phone ? 14 : 24)
-        .frame(maxWidth: .infinity)
-        .background { Color.black.opacity(0.35).ignoresSafeArea().padding(-200) }
-        .accessibilityAddTraits(.isModal)
+        InstallOverPane(title: title) { journey.reading = nil } content: { content }
     }
 
     private var title: String {
@@ -46,6 +23,7 @@ struct InstallReadingPane: View {
         case .troubles: "It said something else"
         case .plan: "Every detail"
         case .teardown: "The teardown"
+        case .answer: "What farcast said"
         }
     }
 
@@ -58,8 +36,23 @@ struct InstallReadingPane: View {
             if let block = journey.teardownBlock {
                 CopyBlock(model: model, name: GoogleWords.copyTeardown, text: block.text, sha256: block.sha256, height: 360)
             }
+        case .answer: if let answer = journey.unreadAnswer { self.answer(answer) }
         }
     }
+
+    // MARK: - What nobody could read
+
+    /// The most of it that is drawn, in characters. All of it is copied.
+    private static let mostDrawn = 20_000
+
+    @ViewBuilder private func answer(_ answer: UnreadAnswer) -> some View {
+        Text(verbatim: Self.aboutAnswer)
+        CopyBlock(model: model, name: Self.copyAnswer, text: answer.text, shown: Display.message(String(answer.text.prefix(Self.mostDrawn))), height: 300)
+    }
+
+    static let aboutAnswer = "This app could not read it, so it stands here as it came. The text that takes the setup out of Google may be in it, after the word “block”, "
+        + "with \\n where a line of it ends. It cannot be pasted into Cloud Shell as it stands."
+    static let copyAnswer = "Copy what farcast said"
 
     // MARK: - The setup
 
@@ -105,6 +98,45 @@ struct InstallReadingPane: View {
     }
 }
 
+/// A pane over the step, with a title and one way out, which takes every press
+/// while it is there.
+struct InstallOverPane<Content: View>: View {
+    let title: String
+    /// False while what it shows is under way: it stands until that is over.
+    var canClose = true
+    let close: () -> Void
+    @ViewBuilder let content: Content
+    @Environment(\.installSize) private var size
+
+    var body: some View {
+        InstallPane {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: title)
+                        .font(size == .phone ? .title2.weight(.semibold) : .title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 12)
+                    Button(action: close) { Label("Close", systemImage: "xmark") }
+                        .hudButton()
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(!canClose)
+                }
+                .controlSize(.large)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 8)
+                }
+            }
+        }
+        .frame(maxWidth: 860)
+        .padding(.horizontal, size == .phone ? 14 : 24)
+        .frame(maxWidth: .infinity)
+        .background { Color.black.opacity(0.35).ignoresSafeArea().padding(-200) }
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
 /// Short sentences, one under another.
 struct PlanBullets: View {
     let lines: [String]
@@ -145,9 +177,21 @@ struct InstallTroubles: View {
     private var model: InstallModel { journey.model }
 
     var body: some View {
-        Text(verbatim: "Pick what you see in the browser.").foregroundStyle(palette.secondaryText)
+        Text(verbatim: "Pick what you see in the browser. Where the setup stopped, the reason stands above its last lines.").foregroundStyle(palette.secondaryText)
         VStack(alignment: .leading, spacing: 4) {
-            ForEach([.noTerminal, .secondQuestion] + BlockTrouble.possible(setup.origin).map(Seen.end), id: \.self) { row($0) }
+            row(.noTerminal)
+            row(.secondQuestion)
+            // A setup that makes no project has too few ends to need sorting.
+            ForEach(BlockTrouble.Stage.allCases, id: \.self) { stage in
+                let troubles = BlockTrouble.possible(setup.origin).filter { $0.stage == stage }
+                if setup.origin == .setup, !troubles.isEmpty, let title = GoogleWords.stage(stage) {
+                    Text(verbatim: title)
+                        .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, 12)
+                }
+                ForEach(troubles) { row(.end($0)) }
+            }
         }
     }
 
@@ -211,18 +255,23 @@ struct InstallTroubles: View {
             Text(verbatim: GoogleWords.advice(trouble, setup.origin))
             switch trouble {
             case .notAuthorized: LandmarkAuthorize()
-            case .noPolicy: LandmarkToolbar(marking: .accountPicture)
+            case .noPolicy, .projectIDTaken, .billingAccountsNotRead, .noBillingAccount: LandmarkToolbar(marking: .accountPicture)
             case .numberNotRead: LandmarkToolbar(marking: setup.origin == .setup ? .accountPicture : .projectPicker)
             default: EmptyView()
             }
+            if trouble.remedy == .seeConsole { InstallOpenButton(.projects, model: model) }
             HStack(alignment: .top, spacing: 10) {
                 switch trouble.remedy {
-                case .pasteAgain:
+                case .pasteAgain, .seeConsole:
                     copy
                     remove
                 case .fixBilling:
                     InstallOpenButton(.billing, model: model)
                     copy
+                // The next thing to do is neither of the two.
+                case .askFirst:
+                    CopyButton(model: model, name: GoogleWords.copySetup, text: setup.block).hudButton()
+                    remove
                 case .startOver: remove
                 }
             }

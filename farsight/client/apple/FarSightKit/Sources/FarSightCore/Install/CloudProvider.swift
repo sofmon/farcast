@@ -21,4 +21,13 @@ public enum CloudProvider: String, Sendable, Equatable, Hashable, CaseIterable, 
     /// Whether FarCast can be installed there: Planck, DataSphere and the
     /// installer each have an adapter for it. The others are in development.
     public var isReady: Bool { self == .google }
+
+    /// What `farcast --provider` calls it, where farcast has an adapter for
+    /// it. A cloud without one can be shown, and no command is made for it.
+    public var farcastID: String? {
+        switch self {
+        case .google: "gke"
+        case .amazon, .microsoft: nil
+        }
+    }
 }

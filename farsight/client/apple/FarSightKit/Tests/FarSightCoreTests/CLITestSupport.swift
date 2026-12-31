@@ -25,21 +25,20 @@ enum Vectors {
             .sorted()
     }
 
-    /// `app/argv.json`: every command line the app runs, `<config>` and
-    /// `<instance>` to fill in.
+    /// `app/argv.json`: every command line the app runs, its values left as
+    /// placeholders to fill in.
     static func argv() throws -> [String: [String]] {
         try JSONDecoder().decode([String: [String]].self, from: data("app/argv.json"))
     }
 
-    /// One of argv.json's command lines, filled in.
-    static func argv(_ command: String, config: String, instance: String = "") throws -> [String] {
+    /// One of argv.json's command lines, filled in: `more` holds what goes in
+    /// the placeholders that not every line has, by name.
+    static func argv(_ command: String, config: String, instance: String = "", _ more: [String: String] = [:]) throws -> [String] {
         let words = try #require(argv()[command], "argv.json has no \(command)")
-        return words.map { word in
-            switch word {
-            case "<config>": config
-            case "<instance>": instance
-            default: word
-            }
+        let values = more.merging(["config": config, "instance": instance]) { _, given in given }
+        return try words.map { word in
+            guard word.hasPrefix("<"), word.hasSuffix(">") else { return word }
+            return try #require(values[String(word.dropFirst().dropLast())], "\(command) has \(word), which the test gives no value")
         }
     }
 
@@ -52,11 +51,27 @@ enum Vectors {
     }
 }
 
-/// An executor that runs nothing: it records every invocation and answers
-/// from a script keyed by the arguments.
+/// An executor that runs nothing: it records every invocation, its stdin
+/// among it, and answers from a script keyed by the arguments.
 final class ScriptedExecutor: Executor {
+    /// One line of a run's stderr, `after` the one before it.
+    struct Said: Sendable {
+        var after: Duration = .zero
+        var line: String
+
+        init(_ line: String, after: Duration = .zero) {
+            self.line = line
+            self.after = after
+        }
+    }
+
     enum Step: Sendable {
         case result(ExecutionResult)
+        /// Says each line in its time, then answers.
+        case said([Said], then: ExecutionResult)
+        /// Answers once the latch is open, whoever has stopped waiting by
+        /// then, as an executor that lets its child run does.
+        case held(Latch, then: ExecutionResult)
         /// Waits until the task running it is cancelled, then answers
         /// `.cancelled`, as an executor that stopped its child does.
         case hangUntilCancelled
@@ -86,6 +101,11 @@ final class ScriptedExecutor: Executor {
         state.withLock { $0.invocations }
     }
 
+    /// What each run was given on stdin, as text; nil for none.
+    var inputs: [String?] {
+        invocations.map { $0.input.map { String(decoding: $0.bytes, as: UTF8.self) } }
+    }
+
     /// Whether a hanging step saw its task cancelled.
     var sawCancellation: Bool {
         state.withLock { $0.cancelled }
@@ -102,13 +122,22 @@ final class ScriptedExecutor: Executor {
         }
     }
 
-    func run(_ invocation: Invocation) async -> ExecutionResult {
+    func run(_ invocation: Invocation, line: @escaping @Sendable (String) -> Void) async -> ExecutionResult {
         let step = state.withLock { state in
             state.invocations.append(invocation)
             return state.script[invocation.arguments]
         }
         switch step {
         case .result(let result)?:
+            return result
+        case .said(let lines, let result)?:
+            for said in lines {
+                if said.after > .zero { try? await Task.sleep(for: said.after) }
+                line(said.line)
+            }
+            return result
+        case .held(let latch, let result)?:
+            await latch.pass()
             return result
         case .hangUntilCancelled?:
             await withTaskCancellationHandler {
@@ -136,6 +165,35 @@ final class ScriptedExecutor: Executor {
         case nil:
             return ExecutionResult(outcome: .launchFailed("the test scripted no answer to \(invocation.arguments)"))
         }
+    }
+}
+
+/// Holds whoever comes to it until it is opened, and tells when someone has
+/// come. A cancelled task waits like any other.
+actor Latch {
+    private var isOpen = false
+    private var hasCome = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var watchers: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        hasCome = true
+        for watcher in watchers { watcher.resume() }
+        watchers = []
+        guard !isOpen else { return }
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    /// Returns once someone has come to it.
+    func reached() async {
+        guard !hasCome else { return }
+        await withCheckedContinuation { watchers.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for one in held { one.resume() }
+        held = []
     }
 }
 
@@ -199,7 +257,8 @@ enum Fixture {
         settings: CLISettings = settings,
         appCommit: String? = appCommit,
         parent: [String: String] = parent,
-        probe: FakeProbe? = nil
+        probe: FakeProbe? = nil,
+        directoryMayBeNew: Bool = false
     ) -> CLIReader {
         CLIReader(
             settings: settings,
@@ -207,7 +266,21 @@ enum Fixture {
             parentEnvironment: parent,
             executor: executor,
             probe: probe ?? Self.probe(for: settings),
-            bundlePath: bundlePath
+            bundlePath: bundlePath,
+            directoryMayBeNew: directoryMayBeNew
+        )
+    }
+
+    /// The one that runs the wizard's steps, on the same Mac.
+    static func `operator`(
+        _ executor: ScriptedExecutor,
+        appCommit: String? = appCommit,
+        probe: FakeProbe? = nil,
+        deadlines: CLIDeadlines = CLIDeadlines()
+    ) -> CLIOperator {
+        CLIOperator(
+            settings: settings, appCommit: appCommit, parentEnvironment: parent, executor: executor,
+            probe: probe ?? Self.probe(), bundlePath: bundlePath, deadlines: deadlines
         )
     }
 

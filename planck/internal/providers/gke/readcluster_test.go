@@ -91,8 +91,10 @@ func readRows() []readRow {
 		{name: "running, the default compute account", state: running(func(st *clusterState) { st.NodeServiceAccount = "default" }),
 			want:    foreign(whyNodes("the project's default compute account")),
 			refused: nodes("the project's default compute account")},
+		// It says nothing of whose it is, so an install that asked for one is
+		// not told that this one is another's.
 		{name: "running, no node account reported", state: running(func(st *clusterState) { st.NodeServiceAccount = "" }),
-			want:    foreign(whyNodes("no account (the cluster reports none)")),
+			want:    other(whyNodes("no account (the cluster reports none)")),
 			refused: nodes("no account (the cluster reports none)")},
 		{name: "running, neither as asked", state: running(func(st *clusterState) {
 			st.SystemLogsOnly, st.Logging, st.NodeServiceAccount = false, both, otherAccount
@@ -164,8 +166,9 @@ func TestReadClusterSaysWhatACreateWouldMeet(t *testing.T) {
 
 // CreateCluster does with each cluster what ReadCluster says of it: it makes
 // an absent one, returns an adoptable one as found, refuses a failed one, an
-// other one and a foreign one that is not still being made, the last by its
-// sentinel too, and waits on the rest, asking again.
+// other one and a foreign one that is not still being made, each by the
+// sentinel of a cluster that was there before and the last by its own too, and
+// waits on the rest, asking again.
 func TestCreateClusterDoesWhatReadClusterSays(t *testing.T) {
 	errAskedAgain := errors.New("the cloud was asked again")
 	for _, row := range readRows() {
@@ -190,6 +193,9 @@ func TestCreateClusterDoesWhatReadClusterSays(t *testing.T) {
 				if foreign := row.want.State == planck.ClusterForeign; errors.Is(err, planck.ErrClusterForeign) != foreign {
 					t.Errorf("the refusal matches ErrClusterForeign: %t, for one that is %s", !foreign, row.want.State)
 				}
+				if !errors.Is(err, planck.ErrClusterFound) {
+					t.Error("the refusal does not say that the cluster was there before")
+				}
 			default:
 				if c != nil || !errors.Is(err, errAskedAgain) || api.getCalls != 3 {
 					t.Errorf("CreateCluster = %v, %v after %d gets; want it still waiting", c, err, api.getCalls)
@@ -200,6 +206,34 @@ func TestCreateClusterDoesWhatReadClusterSays(t *testing.T) {
 				t.Errorf("the row's refusal %q does not fit its state, %s", row.refused, row.want.State)
 			}
 		})
+	}
+}
+
+// A cluster that the call itself made is its caller's, whatever it reads back
+// as: a create refuses it in the same words as any other, and marks it neither
+// as another's nor as found, or its caller would leave it to bill.
+func TestCreateClusterNeverCallsItsOwnClusterAnothers(t *testing.T) {
+	refused := 0
+	for _, row := range readRows() {
+		if row.refused == "" {
+			continue
+		}
+		refused++
+		t.Run(row.name, func(t *testing.T) {
+			making := stateResult{state: clusterState{RawStatus: "PROVISIONING"}, exists: true}
+			api := &fakeClient{states: []stateResult{{}, making, {state: row.state, exists: true}}}
+			c, err := newTestProvider(api).CreateCluster(context.Background(), planck.ClusterSpec{Name: "demo", NodeServiceAccount: testNodeAccount})
+			if api.created == nil || c != nil || err == nil || err.Error() != row.refused {
+				t.Fatalf("CreateCluster made one: %t, and returned %v, %v\nwant it refused with %q", api.created != nil, c, err, row.refused)
+			}
+			if errors.Is(err, planck.ErrClusterForeign) || errors.Is(err, planck.ErrClusterFound) {
+				t.Errorf("the refusal of the call's own cluster says foreign %t, found %t; want neither",
+					errors.Is(err, planck.ErrClusterForeign), errors.Is(err, planck.ErrClusterFound))
+			}
+		})
+	}
+	if refused == 0 {
+		t.Error("no row is a cluster that a create refuses")
 	}
 }
 

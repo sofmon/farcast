@@ -1,5 +1,4 @@
 #if os(macOS)
-import AppKit
 import Observation
 import SwiftUI
 import FarSightCore
@@ -18,30 +17,32 @@ final class InstallPrototypeApp {
     let model: InstallModel
     /// Which step the window is on, kept with the wizard for the same reason.
     let journey: InstallJourney
+    /// It also stands in for the panel that asks where a file goes.
+    private var runner: InstallFixtureRunner
 
     init() {
+        let runner = InstallFixtureRunner(course: .smooth)
+        self.runner = runner
         let model = InstallModel(
             flow: InstallFixtures.flow(farcastConfirmed: true),
-            runner: InstallFixtureRunner(course: .smooth),
+            runner: runner,
             // The wizard says which address it would open, and the words at
             // the top of the window that none is.
             open: { _ in },
-            copy: { text in
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
+            pasteboard: SystemPasteboard()
         )
         self.model = model
         journey = InstallJourney(model: model)
+        journey.choosesPlace = { [weak self] suggested in await self?.runner.choosePlace(suggested) }
     }
 
-    /// Starts the wizard again, on another course of events.
+    /// Starts the wizard again, on another course of events; not while a run
+    /// makes or sends something.
     func play(_ course: InstallCourse) {
+        let next = InstallFixtureRunner(course: course)
+        guard model.restart(flow: InstallFixtures.flow(farcastConfirmed: course != .noFarcast), runner: next) else { return }
+        runner = next
         self.course = course
-        model.restart(
-            flow: InstallFixtures.flow(farcastConfirmed: course != .noFarcast),
-            runner: InstallFixtureRunner(course: course)
-        )
     }
 }
 

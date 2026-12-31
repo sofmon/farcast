@@ -3,7 +3,11 @@ package cli
 import (
 	"bytes"
 	"math"
+	"math/rand/v2"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -85,6 +89,126 @@ func TestTheKernelLineMatchesItsManifest(t *testing.T) {
 	}
 	if tcdeploy.Replicas != 1 {
 		t.Errorf("the floor assumes one kernel replica, the manifest renders %d", tcdeploy.Replicas)
+	}
+}
+
+// Amounts in cents add up to the total they are given: rounded down, and what
+// is left goes to those that lost most.
+func TestCentsAddingUp(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		usd   []float64
+		total int64
+		want  []int64
+	}{
+		{"none", nil, 0, []int64{}},
+		{"one", []float64{3.6956}, 370, []int64{370}},
+		{"exact amounts stay as they are", []float64{37, 18.25, 0.5}, 5575, []int64{3700, 1825, 50}},
+		{"the one that lost most", []float64{1.002, 1.007, 1.004}, 301, []int64{100, 101, 100}},
+		{"the first of three alike", []float64{1.004, 1.004, 1.004}, 301, []int64{101, 100, 100}},
+		{"an amount that no float holds", []float64{0.29, 0.29, 1.15}, 173, []int64{29, 29, 115}},
+		{"a cent less than they are rounded down", []float64{1.001, 1, 1.002}, 299, []int64{100, 99, 100}},
+		{"more left than there are amounts", []float64{1.001, 1.002}, 205, []int64{102, 103}},
+	} {
+		if got := centsAddingUp(row.usd, row.total); !slices.Equal(got, row.want) {
+			t.Errorf("%s: %v of %d cents are %v; want %v", row.name, row.usd, row.total, got, row.want)
+		}
+	}
+}
+
+// The floor's lines add up to its total, and those that TechnoCore counts to
+// what it counts, in the figures and as an operator reads them.
+func TestFloorLinesAddUp(t *testing.T) {
+	full := floorFull(&config.InstanceMetadata{})
+	if got, want := full.lineCents(), []int64{3700, 1825, 1109, 739, 369}; !slices.Equal(got, want) {
+		t.Errorf("the floor's lines are %v cents; want %v", got, want)
+	}
+	// All together the cent that is left would be the unmetered line's, and
+	// the two others would come to 200 of 201.
+	var first instanceFloor
+	first.add("one", 1.004, "")
+	first.addUnmetered("beside", 1.006, "")
+	first.add("two", 1.004, "")
+	if got, want := first.lineCents(), []int64{101, 100, 100}; !slices.Equal(got, want) {
+		t.Errorf("the lines are %v cents; want %v, the metered ones 201 together", got, want)
+	}
+
+	usd := regexp.MustCompile(`~USD +([0-9]+)\.([0-9]{2})/mo`)
+	draw := rand.New(rand.NewPCG(1, 2))
+	for n := range 200 {
+		f := instanceFloor{}
+		if n > 0 { // none, then up to 11 lines
+			f = floorFull(nil)
+			for range draw.IntN(7) {
+				f.add("shop/web", draw.Float64()*20, "")
+			}
+		}
+		var total, metered int64
+		for i, c := range f.lineCents() {
+			total += c
+			if !f.Items[i].Unmetered {
+				metered += c
+			}
+			if math.Abs(float64(c)-f.Items[i].MonthlyUSD*100) >= 1 {
+				t.Errorf("a line of %v is %d cents", f.Items[i].MonthlyUSD, c)
+			}
+		}
+		if total != cents(f.Total) || metered != cents(f.Metered) {
+			t.Fatalf("%d lines add up to %d cents, %d of them metered; the floor is %v, %v of it metered", len(f.Items), total, metered, f.Total, f.Metered)
+		}
+		var text bytes.Buffer
+		f.print(&text, "USD")
+		read := usd.FindAllStringSubmatch(text.String(), -1)
+		var said []int64
+		for _, m := range read {
+			c, err := strconv.ParseInt(m[1]+m[2], 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said = append(said, c)
+		}
+		if len(said) != len(f.Items)+1 {
+			t.Fatalf("the floor prints %d amounts for %d lines and a total:\n%s", len(said), len(f.Items), text.String())
+		}
+		for _, c := range said[:len(said)-1] {
+			total -= c
+		}
+		if total != 0 || said[len(said)-1] != cents(f.Total) {
+			t.Fatalf("the printed lines are %d cents short of the printed total:\n%s", total, text.String())
+		}
+	}
+}
+
+// A limit is compared with the floor in cents, which is what an operator is
+// shown: USD 77.42 is not below a floor that is said to be USD 77.42.
+func TestTheFloorIsComparedInCents(t *testing.T) {
+	f := floorFull(&config.InstanceMetadata{})
+	total, metered := float64(cents(f.Total))/100, float64(cents(f.Metered))/100
+	if total >= f.Total || metered >= f.Metered {
+		t.Fatalf("the floor %v, %v of it metered, no longer has a part of a cent to round away: take other amounts", f.Total, f.Metered)
+	}
+	for _, row := range []struct {
+		amount float64
+		below  bool
+		meters string // what the warning says of what TechnoCore meters
+	}{
+		{total, false, ""},
+		{total - 0.01, true, "clears what TechnoCore meters"},
+		{metered, true, "clears what TechnoCore meters"},
+		{metered - 0.01, true, "never stops the tunnel"},
+		{0, false, ""},
+		{math.MaxFloat64, false, ""},
+		{math.Inf(1), false, ""},
+		{math.NaN(), false, ""},
+	} {
+		var said bytes.Buffer
+		limit := config.CostLimit{Amount: row.amount, Currency: "USD", Period: "monthly"}
+		if got := warnIfBelowFloor(&said, limit, f, "x"); got != row.below || belowFloor(row.amount, f) != row.below || !strings.Contains(said.String(), row.meters) {
+			t.Errorf("a limit of %v: warned %t, below %t; want %t and %q:\n%s", row.amount, got, belowFloor(row.amount, f), row.below, row.meters, said.String())
+		}
+		if got := floorCost(&config.InstanceMetadata{CostLimit: limit}, f).BelowFloor; got != row.below {
+			t.Errorf("a plan's cost fact says a limit of %v is below the floor: %t; want %t", row.amount, got, row.below)
+		}
 	}
 }
 

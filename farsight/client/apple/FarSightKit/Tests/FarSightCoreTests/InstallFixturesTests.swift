@@ -55,7 +55,7 @@ struct InstallFixturesTests {
     @Test("the floor adds up to farcast's own figure, the cluster alone unmetered")
     func floor() {
         let floor = InstallFixtures.floor
-        #expect(floor.lines.map(\.monthCents) == [3700, 1825, 1109, 738, 370])
+        #expect(floor.lines.map(\.monthCents) == [3700, 1825, 1109, 739, 369])
         #expect(floor.lines.map(\.monthCents).reduce(0, +) == floor.totalCents)
         #expect(floor.totalCents == 7742)
         #expect(floor.lines.filter { !$0.metered }.map(\.name) == ["cluster"])
@@ -89,17 +89,21 @@ struct InstallFixturesTests {
         if course == .noFarcast {
             for action in [InstallAction.pickFarcast(InstallFixtureProbe.farcast), .checkFarcast] { await walk.act(action) }
         }
-        if course == .unfinishedInstalls {
-            #expect(walk.flow.listing?.pending.count == 8)
-            #expect(walk.flow.listing?.instances.count == 4)
-        } else {
-            #expect(walk.flow.listing == InstallListing())
+        let begun: (entries: Int, records: Int) = switch course {
+        case .unfinishedInstalls: (10, 5)
+        case .madeElsewhere: (2, 4)
+        case .dataStored, .dataUncounted, .dataFoundLate, .copyPlaceTaken, .copyFails: (0, 1)
+        case .anotherAtWork: (1, 1)
+        default: (0, 0)
         }
+        #expect(walk.flow.listing?.pending.count == begun.entries && walk.flow.listing?.instances.count == begun.records)
+        #expect(walk.ran == [.listing], "a cluster was looked into before the operator asked")
         try await walk.toTheLine()
         await walk.act(.goAhead)
 
         switch course {
-        case .smooth, .slowCertificates, .unfinishedInstalls, .noFarcast:
+        case .smooth, .slowCertificates, .unfinishedInstalls, .madeElsewhere, .noFarcast, .removalStops, .removalUnheard, .dataStored, .dataUncounted,
+             .dataFoundLate, .anotherAtWork, .copyPlaceTaken, .copyFails:
             let tries = walk.waits(.verifyTokens) + walk.waits(.verifyReadBack)
             #expect(course == .slowCertificates ? tries >= 4 : tries == 0)
         case .neverSettles:
@@ -124,7 +128,7 @@ struct InstallFixturesTests {
             await walk.act(.confirm)
             #expect(walk.flow.note == .planChanged)
             #expect(walk.flow.plan?.digest != reviewed?.digest)
-        case .createUnfinished, .createFails, .clusterUnreachable, .storageLate:
+        case .refusedAtOnce, .createUnfinished, .createFails, .clusterUnreachable, .kernelStalls, .storageLate, .storageLocked, .openingStops:
             break
         }
 
@@ -133,21 +137,43 @@ struct InstallFixturesTests {
         #expect(walk.flow.canConfirm)
         await walk.act(.confirm)
 
-        // What stops it part way leaves the wizard where it stopped, a
-        // cluster billing maybe, and another try plans before it does more.
-        let stopped: InstallFailure.Kind? = switch course {
-        case .createUnfinished: .createUnfinished
-        case .createFails: .clusterFailed
-        case .clusterUnreachable: .clusterUnreachable
-        case .smooth, .slowCertificates, .neverSettles, .anotherSetup, .readerRefused, .planChanges, .storageLate, .unfinishedInstalls, .noFarcast: nil
+        // What stops it leaves the wizard where it stopped, and what is there
+        // and may bill is what the listing after it says; another try plans
+        // before it does more.
+        let stopped: (kind: InstallFailure.Kind, up: Set<InstallPart>)? = switch course {
+        case .refusedAtOnce: (.clusterUnreachable, [])
+        case .createUnfinished: (.createUnfinished, [])
+        // farcast has no kind for it, and the next plan is what names it.
+        case .createFails: (.internal, [])
+        case .clusterUnreachable: (.clusterUnreachable, [.cluster])
+        case .kernelStalls: (.rolloutStalled, [.cluster, .address, .fatline, .shrike])
+        // Its record names every part, and nothing is known of the storage.
+        case .openingStops: (.answerUnread, Set(InstallPart.allCases))
+        // Another farcast was given the same yes first, and is at it still.
+        case .anotherAtWork: (.runInProgress, [])
+        case .smooth, .slowCertificates, .neverSettles, .anotherSetup, .readerRefused, .planChanges, .storageLate, .storageLocked,
+             .unfinishedInstalls, .madeElsewhere, .noFarcast, .removalStops, .removalUnheard, .dataStored, .dataUncounted, .dataFoundLate,
+             .copyPlaceTaken, .copyFails: nil
         }
-        #expect(walk.flow.failure?.kind == stopped)
-        #expect(walk.flow.clusterMayExist == (stopped != nil))
-        if stopped != nil {
-            #expect(walk.flow.screen == .creating)
+        // Another try finds nothing missing: it was done, and this run did
+        // not get to say so, or was not the one that did it.
+        let isDoneAlready = course == .openingStops || course == .anotherAtWork
+        // One refused before it was recorded made nothing.
+        let isMade = stopped != nil && course != .refusedAtOnce
+        #expect(walk.flow.failure?.kind == stopped?.kind)
+        #expect(walk.flow.clusterMayExist == isMade)
+        if let stopped {
+            #expect(walk.flow.screen == .creating && walk.ran.last == .listing)
+            #expect(walk.flow.up == stopped.up)
+            #expect(walk.flow.standing?.clusterMayExist == isMade && walk.flow.standing?.isGone == false)
+            #expect(walk.flow.isAnotherAtWork == (course == .anotherAtWork))
             await walk.act(.tryAgain)
+        }
+        // farcast says to the next plan of it that nothing is missing, or its
+        // listing does.
+        if let stopped, !isDoneAlready {
             #expect(walk.flow.screen == .cost)
-            #expect(walk.flow.clusterMayExist)
+            #expect(walk.flow.clusterMayExist == isMade && walk.flow.up == stopped.up)
             if course == .createFails {
                 #expect(walk.flow.plan?.blocks.map(\.kind) == [.clusterFailed], "a failed cluster is only released")
                 #expect(!walk.flow.canConfirm)
@@ -157,25 +183,51 @@ struct InstallFixturesTests {
             // One the create left is taken, and one that runs already is not
             // asked for again.
             let plan = try #require(walk.flow.plan)
-            #expect(plan.targets(of: "create_cluster").isEmpty)
+            #expect(plan.targets(of: "create_cluster").isEmpty == isMade)
             #expect(plan.targets(of: "adopt_cluster") == (course == .createUnfinished ? [plan.cluster] : []))
             #expect(walk.flow.canConfirm)
             await walk.act(.confirm)
-            #expect(walk.flow.warnings == (course == .createUnfinished ? [.clusterAdopted] : []))
+            // It is this instance's own, so farcast says nothing of having
+            // found it.
+            #expect(walk.flow.warnings.isEmpty)
         }
 
         #expect(walk.flow.screen == .ready)
         #expect(walk.flow.failure == nil)
         #expect(walk.flow.note == nil)
         #expect(!walk.flow.clusterMayExist)
-        #expect(walk.yeses == (stopped != nil || course == .planChanges ? 2 : 1), "one yes is asked for, and another only after a stop or a change")
-        // The same yes opens the storage, last of all. One that is late stops
-        // nothing, and is left locked.
-        let isLate = course == .storageLate
-        #expect(walk.flow.up == Set(InstallPart.allCases).subtracting(isLate ? [.datasphere] : []))
-        #expect(walk.flow.warnings.contains(.storageLate) == isLate)
-        #expect(walk.events.suffix(2) == (isLate
-            ? [.waiting(.storageWait, attempt: 5, retryIn: 2), .warning(.storageLate)] : [.began(.storageUnseal), .ended(.storageUnseal)]))
+        #expect(walk.yeses == (stopped != nil && !isDoneAlready || course == .planChanges ? 2 : 1), "one yes is asked for, and another only after a stop or a change")
+        // The same yes opens the storage, last of all. One that did not open
+        // stops nothing: it is looked at once more, and the operator is told
+        // how it stands.
+        let (stands, warned): (StorageState, [ProgressWarning.Code]) = switch course {
+        case .storageLate: (.starting, [.rolloutUnfinished])
+        case .storageLocked: (.locked, [.storageNotOpened])
+        case .openingStops: (.locked, [])
+        default: (.open, [])
+        }
+        #expect(walk.flow.storage == stands && walk.flow.warnings.map(\.code) == warned)
+        #expect(walk.flow.up == Set(InstallPart.allCases).subtracting(stands == .open ? [] : [.datasphere]))
+        let last: [InstallProgress] = switch course {
+        case .storageLate: [.waiting(.storageWait, .dataSphere, attempt: 5, retryIn: 10), .warned(.rolloutUnfinished, .dataSphere)]
+        case .storageLocked: [.began(.storageUnseal, .dataSphere), .warned(.storageNotOpened, .dataSphere)]
+        case .openingStops: [.ended(.storageWait, .dataSphere), .began(.storageUnseal, .dataSphere)]
+        default: [.began(.storageUnseal, .dataSphere), .ended(.storageUnseal, .dataSphere)]
+        }
+        // What another farcast did, this one's steps say nothing of.
+        let isOnesOwn = course != .anotherAtWork
+        #expect(!isOnesOwn || walk.events.suffix(2) == last)
+        let looks: [InstallCommand] = stands == .open && isOnesOwn ? [] : [.storage(try #require(walk.flow.name))]
+        #expect(walk.ran.filter(\.isStorage) == looks)
+        if stands != .open {
+            // The operator looks again until it is open.
+            await walk.act(.tryAgain)
+            if course == .storageLate {
+                #expect(walk.flow.storage == .locked, "no run opened it")
+                await walk.act(.tryAgain)
+            }
+            #expect(walk.flow.storage == .open && walk.flow.up == Set(InstallPart.allCases) && walk.flow.warnings.isEmpty)
+        }
 
         let name = try #require(walk.flow.name)
         await walk.act(.home)
@@ -189,11 +241,134 @@ struct InstallFixturesTests {
         #expect(instance.status == (course == .clusterUnreachable ? .unreachable : .running))
     }
 
+    @Test("a FarCast made another way, or on another Mac, is found and not finished here, and an entry beside one hides nothing of it", arguments: [
+        ("amber-mill", InstallScreen.explain(.anotherRoute), true),
+        ("silent-harbor", .explain(.keysElsewhere), false),
+        ("north-window", .cost, true),
+        ("paper-boat", .ready, true),
+    ])
+    func elsewhere(name: String, screen: InstallScreen, canBeReleased: Bool) async throws {
+        var walk = Walk(.madeElsewhere)
+        await walk.act(.look)
+        #expect(walk.flow.listing.map { InstallStanding(name, in: $0).canBeReleased } == canBeReleased)
+        await walk.act(.goOn(name))
+        #expect(walk.flow.screen == screen && walk.flow.failure == nil)
+        switch screen {
+        case .cost: #expect(walk.flow.canConfirm)
+        case .ready: #expect(walk.flow.storage == .open)
+        default:
+            // farcast refuses the plan too, so nothing is asked of it.
+            #expect(walk.ran == [.listing])
+            await walk.say(.plan(.install, name: name))
+            guard case .plan(let refused)? = walk.replies.last else { Issue.record("no plan"); return }
+            #expect(refused.blocks.map(\.kind) == [screen == .explain(.anotherRoute) ? .installState : .credentialMissing])
+        }
+        guard canBeReleased else { return }
+        await walk.act(.release(name))
+        #expect(walk.flow.plan?.isConfirmable == true)
+        walk.flow.retypedName = name
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .removed(.release(deletesData: false)))
+        await walk.act(.home)
+        #expect(walk.flow.listing?.instances.contains { $0.name == name } == false)
+        #expect(walk.flow.listing?.pending.count == 2, "a release took an entry that is not its instance's")
+    }
+
+    @Test("another farcast at work is listed, refuses whoever agrees to something beside it, and does by itself what it was asked")
+    func anotherAtWork() async throws {
+        // As the app finds it that is opened again: two looks, and then it
+        // is a FarCast like any other.
+        var walk = Walk(.anotherAtWork)
+        await walk.act(.look)
+        let busy = try #require(walk.flow.listing?.pending.first).name
+        #expect(walk.flow.isAtWork(on: busy) && walk.flow.listing?.instances.contains(where: \.busy) == false)
+        await walk.act(.goOn(busy))
+        #expect(walk.flow.screen == .start && walk.ran == [.listing])
+        await walk.act(.look)
+        #expect(walk.flow.isAtWork(on: busy))
+        await walk.act(.look)
+        #expect(!walk.flow.isAtWork(on: busy) && walk.flow.listing?.instances.first { $0.name == busy }.map(InstallResume.init) == .done)
+        await walk.act(.goOn(busy))
+        #expect(walk.flow.screen == .ready && walk.flow.storage == .open)
+
+        // A release agreed to while another one runs.
+        await walk.act(.home)
+        let name = "steady-anchor"
+        await walk.act(.release(name))
+        walk.flow.retypedName = name
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .release && walk.flow.failure?.kind == .runInProgress && walk.flow.isAnotherAtWork)
+        await walk.act(.tryAgain)
+        #expect(walk.flow.screen == .removed(.release(deletesData: false)) && walk.flow.failure?.kind == .runInProgress)
+        guard case .hashOnly? = walk.flow.lastTeardown else { Issue.record("\(String(describing: walk.flow.lastTeardown))"); return }
+
+        // A removal of an install that nobody finished, the same way: its
+        // teardown is at hand, since its plan held it.
+        await walk.act(.home)
+        try await walk.toTheLine()
+        let begun = try #require(walk.flow.name)
+        await walk.act(.remove(begun))
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .abandon && walk.flow.isAnotherAtWork)
+        await walk.act(.tryAgain)
+        #expect(walk.flow.screen == .removed(.abandon))
+        guard case .block? = walk.flow.lastTeardown else { Issue.record("\(String(describing: walk.flow.lastTeardown))"); return }
+        // The next yes under a name it met before is taken.
+        await walk.act(.home)
+        await walk.act(.release(busy))
+        walk.flow.retypedName = busy
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .removed(.release(deletesData: false)) && walk.flow.failure == nil)
+    }
+
+    @Test("a look at the storage of a FarCast that is gone, or has none, finds none")
+    func nothingToLookAt() async {
+        let runner = InstallFixtureRunner(course: .madeElsewhere, pace: 0)
+        guard case .failed(let gone) = await runner.run(.storage("nothing-here"), progress: { _ in }) else { Issue.record("it was found"); return }
+        #expect(gone.kind == .notFound)
+        #expect(await runner.run(.storage("north-window"), progress: { _ in }) == .storage(.unknown))
+    }
+
+    @Test("the fixtures say an install and a release as farcast does, line by line", arguments: ["install.txt", "release.txt"])
+    func farcastsLines(_ file: String) async throws {
+        var walk = Walk(.smooth)
+        await walk.act(.look)
+        await walk.act(.startNew)
+        try await walk.toTheLine()
+        await walk.act(.goAhead)
+        var from = walk.lines.count
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .ready)
+        if file == "release.txt" {
+            let name = try #require(walk.flow.name)
+            await walk.act(.home)
+            from = walk.lines.count
+            try await walk.release(name)
+        }
+        let read = try CLIProgressTests.lines(file).map(CLIDocuments.progress), played = walk.lines[from...]
+        #expect(played.count == read.count)
+        for (said, line) in zip(played, read) {
+            guard case .event(let mine) = said, case .event(let farcasts) = line else {
+                Issue.record("\(said), and farcast says \(line)")
+                continue
+            }
+            #expect(said.timeless == InstallProgress.event(farcasts).timeless)
+            // As long before it gives up as farcast.
+            #expect(Self.patience(mine) == Self.patience(farcasts), "\(mine.phase)")
+        }
+    }
+
+    /// How long farcast still waits, in minutes.
+    private static func patience(_ event: ProgressEvent) -> Int? {
+        guard case .waiting(_, _, let until?) = event.state else { return nil }
+        return Int((until.timeIntervalSince(event.at) / 60).rounded())
+    }
+
     @Test("an install left on this Mac goes on from where it stopped", arguments: [
         ("copper-kettle", InstallScreen.google), ("misty-garden", .google), ("wooden-spoon", .google),
         ("velvet-canyon", .cost), ("tidy-compass", .cost), ("lost-button", .abandon),
         ("hollow-pine", .explain(.unreadable)), ("second-window", .explain(.deviceAdd)),
-        ("patient-otter", .cost), ("broken-wheel", .cost), ("half-moon", .cost), ("steady-anchor", .ready),
+        ("patient-otter", .cost), ("broken-wheel", .cost), ("half-moon", .cost), ("steady-anchor", .ready), ("tin-lantern", .cost),
     ])
     func resumed(name: String, screen: InstallScreen) async {
         var walk = Walk(.unfinishedInstalls)
@@ -202,6 +377,120 @@ struct InstallFixturesTests {
         #expect(walk.flow.screen == screen)
         #expect(walk.flow.failure == nil)
         #expect(walk.flow.plan?.isConfirmable != (name == "broken-wheel"))
+    }
+
+    @Test("an install whose setup cannot be shown is left its removal alone, with farcast's reason over it")
+    func neverShown() async throws {
+        var walk = Walk(.unfinishedInstalls)
+        await walk.act(.look)
+        await walk.act(.goOn("early-robin"))
+        #expect(walk.flow.screen == .abandon && walk.flow.failure?.kind == .installState && walk.flow.canConfirm)
+        guard case .neverShown = walk.flow.plan?.teardown else { Issue.record("it has a teardown to paste"); return }
+        try await walk.confirmRemoval(of: "early-robin")
+    }
+
+    @Test("an install handed over and stopped there bills nothing, is gone on with as a new one, and is released without a cluster to delete")
+    func handedOver() async throws {
+        var walk = Walk(.unfinishedInstalls)
+        await walk.act(.look)
+        #expect(walk.flow.listing.map { InstallStanding("tin-lantern", in: $0).isHandOff } == true)
+        await walk.act(.goOn("tin-lantern"))
+        #expect(!walk.flow.clusterMayExist && walk.flow.plan?.targets(of: "create_cluster").count == 1)
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .ready)
+
+        var removed = Walk(.unfinishedInstalls)
+        await removed.act(.look)
+        await removed.act(.remove("tin-lantern"))
+        #expect(removed.flow.failure?.kind == .installState && removed.flow.teardown == nil, "farcast abandons no instance")
+        await removed.act(.home)
+        await removed.act(.release("tin-lantern"))
+        let plan = try #require(removed.flow.plan)
+        #expect(!plan.deletesAtTheProvider && plan.isConfirmable && plan.erased.contains(.instanceRecord))
+        removed.flow.retypedName = "tin-lantern"
+        await removed.act(.confirm)
+        #expect(removed.flow.released?.clusterWasNeverAsked == true && removed.flow.released?.logs == nil)
+        let steps: [ProgressPhase] = removed.events.suffix(4).compactMap { said in if case .event(let event) = said { event.phase } else { nil } }
+        #expect(steps == [.handOff, .handOff, .localErase, .localErase])
+        guard case .block = removed.flow.lastTeardown else { Issue.record("its setup's teardown is lost"); return }
+        await removed.act(.home)
+        #expect(removed.flow.listing.map { InstallStanding("tin-lantern", in: $0).isGone } == true)
+    }
+
+    @Test("a removal that stops half way is gone on with, from what is left", arguments: [false, true])
+    func removalStops(isMade: Bool) async throws {
+        var walk = Walk(.removalStops)
+        await walk.act(.look)
+        try await walk.toTheLine()
+        let name = try #require(walk.flow.name)
+        if isMade {
+            for action in [InstallAction.goAhead, .confirm, .release(name)] { await walk.act(action) }
+            walk.flow.retypedName = name
+        } else {
+            await walk.act(.remove(name))
+        }
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == (isMade ? .release : .abandon) && walk.flow.failure?.kind == (isMade ? .timeout : .internal))
+        #expect(walk.flow.standing?.isGone == false && walk.flow.standing?.isBeingReleased == isMade)
+        // What takes the setup out is kept, where there is a text of it.
+        if case .block = walk.flow.teardown { #expect(!isMade) } else { #expect(isMade) }
+        // A release is planned again by itself, an abandon when it is asked.
+        #expect(walk.flow.isPlanOpen == isMade)
+        if !isMade { await walk.act(.tryAgain) }
+        #expect(walk.flow.plan?.isConfirmable == true && walk.flow.retypedName.isEmpty)
+        walk.flow.retypedName = name
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .removed(isMade ? .release(deletesData: false) : .abandon) && walk.flow.failure == nil)
+        guard case .block = walk.flow.lastTeardown else { Issue.record("the teardown is lost"); return }
+    }
+
+    @Test("a removal whose answer is lost is done, with the teardown this app had, or with none", arguments: [false, true])
+    func removalUnheard(isMade: Bool) async throws {
+        var walk = Walk(.removalUnheard)
+        await walk.act(.look)
+        try await walk.toTheLine()
+        let name = try #require(walk.flow.name)
+        if isMade {
+            for action in [InstallAction.goAhead, .confirm, .release(name)] { await walk.act(action) }
+            walk.flow.retypedName = name
+        } else {
+            await walk.act(.remove(name))
+        }
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .removed(isMade ? .release(deletesData: false) : .abandon) && walk.flow.failure?.kind == .answerUnread)
+        if case .block = walk.flow.lastTeardown { #expect(!isMade) } else { #expect(isMade) }
+    }
+
+    @Test("a FarCast that stored something is removed only by a second plan, wherever the data was found", arguments: [
+        (InstallCourse.dataStored, FoundData.byThePlan, false), (.dataUncounted, .byTheRun, false), (.dataFoundLate, .byThePlan, true),
+    ])
+    func dataFound(_ course: InstallCourse, _ found: FoundData, begun: Bool) async throws {
+        let name = "steady-anchor", keeps = PlanCommand.release(deletesData: false), deletes = PlanCommand.release(deletesData: true)
+        var walk = Walk(course)
+        for action in [InstallAction.look, .release(name)] { await walk.act(action) }
+        let isRefused = course != .dataStored
+        #expect(walk.flow.wasRefusedForData == false && (walk.flow.foundData == nil) == isRefused)
+        if isRefused {
+            walk.flow.retypedName = name
+            await walk.act(.confirm)
+            #expect(walk.flow.failure?.kind == .bucketHoldsData && walk.flow.wasRefusedForData)
+        }
+        #expect(walk.flow.foundData == found && walk.flow.standing?.isBeingReleased == begun)
+        let steps = walk.events.compactMap { if case .event(let event) = $0 { event.phase } else { nil } }
+        #expect(steps.contains(.clusterDelete) == begun && steps.contains(.registryDelete) == begun && !steps.contains(.bucketDelete))
+        #expect(!walk.ran.contains(.plan(deletes, name: name)))
+
+        await walk.act(.deleteData)
+        let plan = try #require(walk.flow.plan)
+        #expect(plan.command == deletes && plan.isConfirmable && walk.flow.retypedName.isEmpty && !walk.flow.canConfirm)
+        #expect(plan.losses.contains(found == .byThePlan ? .storage : .storageNotCounted), "what is lost is not said")
+        walk.flow.retypedName = name
+        await walk.act(.confirm)
+        #expect(walk.flow.screen == .removed(deletes) && walk.flow.released?.deletedObjects == 12)
+        #expect(walk.ran.count { if case .confirm(deletes, _, _) = $0 { true } else { false } } == 1)
+        #expect(walk.ran.count { if case .confirm(keeps, _, _) = $0 { true } else { false } } == (isRefused ? 1 : 0))
+        await walk.act(.home)
+        #expect(walk.flow.listing == InstallListing())
     }
 
     @Test("a pending install is removed, its setup's teardown shown when there is one", arguments: ["copper-kettle", "misty-garden", "lost-button"])
@@ -232,11 +521,13 @@ struct InstallFixturesTests {
         #expect(walk.flow.screen == .ready)
         #expect(walk.yeses == 1)
         #expect(walk.events.contains(.began(.clusterCreate)) == !runs, "one that runs already is not made again")
-        #expect(walk.flow.warnings == (runs ? [] : [.clusterAdopted]))
+        #expect(walk.flow.warnings.isEmpty, "a cluster of its own is not called found")
+        #expect(walk.events.contains(.ended(.warmUp)) == runs && walk.events.contains(.ended(.warmUp, .fatLine)) != runs, "a tunnel that is there is only asked")
 
         await walk.act(.home)
         await walk.act(.goOn(name))
         #expect(walk.flow.screen == .ready, "nothing of it is left to install")
+        #expect(walk.ran.last == .storage(name) && walk.flow.storage == .open)
     }
 
     // MARK: - The one plan
@@ -285,30 +576,59 @@ struct InstallFixturesTests {
     }
 
     @Test("a fresh install's plan does what farcast's does, in farcast's order")
-    func farcastsOrder() {
-        // From cli/testdata/plan/install.json, less the facts
-        // `PlanFact` has no case for. That vector, decoded, is to take this
-        // list's place once the app decodes the plan of a whole FarCast.
-        let farcasts = """
-            create_cluster create_repository set_pull_grant region
-            image:fatline image:shrike mint:instance_ca mint:fatline_leaf mint:operator_leaf push_image push_image
-            Namespace/farcast-system Secret/fatline-mtls Deployment/fatline PodDisruptionBudget/fatline Service/fatline-egress Service/fatline
-            reader ClusterRole/farcast-reader-namespaces ClusterRoleBinding/farcast-reader-namespaces ClusterRole/farcast-reader
-            Role/farcast-reader-serviceaccounts RoleBinding/farcast-reader-serviceaccounts RoleBinding/farcast-reader
-            set_reader_repository_grant
-            image:technocore push_image ConfigMap/farcast-routes ConfigMap/technocore-confirmed ServiceAccount/farcast-builder ServiceAccount/technocore ClusterRole/technocore RoleBinding/technocore
-            Role/technocore-ledger RoleBinding/technocore-ledger Deployment/technocore ConfigMap/technocore-namespaces
-            image:datasphered push_image create_bucket mint:keyholder_leaf mint:keyring ServiceAccount/datasphered set_bucket_grant
-            ConfigMap/datasphered-pin Secret/datasphered-mtls NetworkPolicy/datasphered StatefulSet/datasphered PodDisruptionBudget/datasphered
-            Service/datasphered Service/datasphered-status Service/datasphered-unseal
-            set_reader_bucket_grant unseal identity_route
-            """.split { $0 == " " || $0 == "\n" }.map(String.init)
+    func farcastsOrder() throws {
+        let farcasts = try CLIPlanDocumentTests.plan("install", of: .install)
         let plan = InstallFixtures.plan(.install, for: InstallFixtures.setup())
-        #expect(plan.steps == ["cost", "setup"] + farcasts)
+        #expect(plan.steps == farcasts.steps && plan.steps.first == "cost" && plan.steps.last == "identity_route")
+        #expect(plan.cost?.standing == farcasts.cost?.standing && plan.cost?.standingMaxCents == farcasts.cost?.standingMaxCents)
+        #expect(plan.reads == farcasts.reads)
         // What it says beside them comes last, and the bill last of all.
         #expect(plan.facts.count == plan.steps.count + plan.notices.count)
         #expect(Array(plan.facts.suffix(plan.notices.count)) == plan.notices.map(PlanFact.notice))
         #expect(plan.notices.last?.hasPrefix("Billing starts when the cluster is created") == true)
+        // Each part's most, and all of them together, are the vector's.
+        #expect(plan.cost?.standing.map(\.maxMonthCents) == [nil, nil, 1982, 1982, 991])
+        #expect(plan.cost?.standingCents == 7742 && plan.cost?.standingMaxCents == 10_480)
+        // What is given to whom is the call's own, and nobody's number shows.
+        for fact in plan.facts {
+            switch fact {
+            case .readerGrant(let grant):
+                #expect(plan.targets(of: "set_reader_\(grant.resource)_grant") == [grant.target] && !grant.roles.isEmpty)
+            case .grant(let grant):
+                #expect(plan.targets(of: "set_bucket_grant") == [grant.target] && grant.applies && grant.state == .missing)
+                #expect(grant.principal.contains("/projects/farcast-placeholder:project_number/") && grant.principal != grant.sharedPrincipal)
+            default: break
+            }
+        }
+    }
+
+    @Test("a release's plan does what farcast's does, in farcast's order, and one that would lose data is refused")
+    func farcastsRelease() throws {
+        let setup = InstallFixtures.setup()
+        func plan(_ stored: StoredData?, deletesData: Bool = false) -> PlanDocument {
+            let extent = InstallFixtures.Extent(
+                cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasKernel: true, hasStorage: stored != nil, stored: stored ?? .empty
+            )
+            return InstallFixtures.plan(.release(deletesData: deletesData), for: setup, extent: extent)
+        }
+        func farcasts(_ name: String, deletesData: Bool = false) throws -> PlanDocument {
+            try CLIPlanDocumentTests.plan(name, of: .release(deletesData: deletesData))
+        }
+        #expect(try plan(.empty).steps == farcasts("release").steps && plan(.empty).storedData == .empty)
+        #expect(try plan(nil).steps == farcasts("release_no_bucket").steps && plan(nil).storedData == .noBucket)
+        #expect(try plan(.notCounted(.readerFailed)).steps == farcasts("release_not_counted").steps)
+        #expect(try plan(.holdsData, deletesData: true).steps == farcasts("release_delete_data", deletesData: true).steps)
+        // No vector has a bucket that is gone: nothing of it is deleted.
+        #expect(plan(.gone).steps == plan(nil).steps && plan(.gone).storedData == .gone)
+        #expect(plan(.empty).erased == [.readerKeys, .writerKeys, .storageKeys, .tunnelKeys, .instanceRecord])
+        #expect(!plan(nil).erased.contains(.storageKeys))
+        // Nobody's data goes without the word for it.
+        let refused = plan(.holdsData)
+        #expect(try refused.blocks.map(\.kind) == farcasts("release_blocked").blocks.map(\.kind))
+        #expect(refused.facts.isEmpty && refused.blocks.map(\.kind) == [.bucketHoldsData] && !refused.isConfirmable)
+        #expect(plan(.holdsData, deletesData: true).isConfirmable)
+        // Each says whether data goes, and so has a digest of its own.
+        #expect(plan(.empty).digest != plan(.empty, deletesData: true).digest)
     }
 
     @Test("what a plan cannot know yet it says so of, each for as long as it is so")
@@ -436,13 +756,18 @@ struct InstallFixturesTests {
                 plan.notices.filter { $0.contains("working key") || $0.contains("locked again") }
             )
         }
-        for extent in [InstallFixtures.Extent(), .init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasKernel: true)] {
+        for (extent, none) in [
+            (InstallFixtures.Extent(), "has no application yet, so no working key is sent now"),
+            // One that is up already may run applications, from before it had
+            // a storage.
+            (.init(cluster: .running, hasRegistry: true, isConnected: true, mayRead: true, hasKernel: true), "One that runs already must be run once more"),
+        ] {
             let (opens, notices) = said(extent)
             #expect(opens == [.unseal(component: "datasphered", replicas: 2, applications: [])])
             #expect(notices.count == 3)
             for words in [
                 "go from this Mac", "into the memory of DataSphere's key holder in the cluster", "The provider runs the machines that memory is in",
-                "stay on this Mac", "has no application yet, so no working key is sent now", "restarts is locked again",
+                "stay on this Mac", none, "restarts is locked again",
             ] {
                 #expect(notices.contains { $0.contains(words) }, "\(words)")
             }
@@ -482,8 +807,18 @@ struct InstallFixturesTests {
             Issue.record("no setup")
             return
         }
-        #expect(kind(await run(.setup(inputs))) == .installPending)
+        // Begun with these choices, it is shown again; with others farcast
+        // calls it a use it was not made for.
+        #expect(await run(.setup(inputs)) == .setup(setup))
+        for change in [{ $0.costLimitCents += 100 }, { $0.region = "us-east4" }, { $0.project = .existing("another-project-1") }] as [(inout InstallInputs) -> Void] {
+            var other = inputs
+            change(&other)
+            #expect(kind(await run(.setup(other))) == .usage)
+        }
         #expect(await run(.show(inputs.name)) == .setup(setup))
+        for command in [InstallCommand.show("nothing-here"), .plan(.install, name: "nothing-here"), .plan(.abandon, name: "nothing-here"), .plan(.release(deletesData: false), name: "nothing-here")] {
+            #expect(kind(await run(command)) == .notFound, "\(command)")
+        }
         #expect(kind(await run(.verify(name: inputs.name, line: nil))) == .installState)
 
         let lines = InstallFixtures.cloudShellLines(setup).map(\.text)
@@ -499,10 +834,12 @@ struct InstallFixturesTests {
             return
         }
         #expect(kind(await run(.confirm(.install, name: inputs.name, digest: "sha256:0"))) == .planChanged)
-        #expect(await run(.confirm(.install, name: inputs.name, digest: plan.digest)) == .done)
+        #expect(await run(.confirm(.install, name: inputs.name, digest: plan.digest)) == .installed(InstallFixtures.result(setup)))
         #expect(kind(await run(.setup(inputs))) == .nameTaken)
-        #expect(kind(await run(.confirm(.install, name: inputs.name, digest: plan.digest))) == .installState)
-        #expect(kind(await run(.plan(.install, name: inputs.name))) == .installState, "nothing of it is left to install")
+        #expect(kind(await run(.confirm(.install, name: inputs.name, digest: plan.digest))) == .nameTaken)
+        #expect(kind(await run(.plan(.install, name: inputs.name))) == .nameTaken, "nothing of it is left to install")
+        // It is no pending install any more.
+        #expect(kind(await run(.plan(.abandon, name: inputs.name))) == .notFound)
     }
 
     // MARK: - What Cloud Shell would print
@@ -529,8 +866,8 @@ struct InstallFixturesTests {
     func finder() async {
         #expect(InstallFixtures.candidates == [
             FarcastCandidate(path: "/usr/local/bin/farcast"),
-            FarcastCandidate(path: "/Users/example/bin/farcast-darwin-arm64", problem: "is not executable by you"),
-            FarcastCandidate(path: "/Users/example/.local/bin/farcast", problem: "it links to a file in a directory anyone on this Mac can write"),
+            FarcastCandidate(path: "/Users/example/bin/farcast-darwin-arm64", verdict: .refused(.notExecutable)),
+            FarcastCandidate(path: "/Users/example/.local/bin/farcast", file: "/Users/Shared/farcast/farcast", verdict: .refused(.linksIntoAnOpenDirectory)),
         ])
         var walk = Walk(.smooth, farcastConfirmed: false)
         await walk.act(.look)
@@ -546,13 +883,13 @@ struct InstallFixturesTests {
     func harmless() throws {
         let setup = InstallFixtures.setup()
         var blocks = [setup.block]
-        for command in [PlanCommand.abandon, .release] {
-            guard case .block(let text, let sha256)? = InstallFixtures.plan(command, for: setup).teardown else {
-                Issue.record("\(command) has no teardown")
-                continue
-            }
-            #expect(sha256.count == 64)
-            blocks.append(text)
+        for command in PlanCommand.allCases where command != .install {
+            // A release's plan names the text by its hash alone.
+            let block = InstallFixtures.released(setup, now: .now).teardown
+            let stated = InstallFixtures.plan(command, for: setup).teardown
+            #expect(block?.sha256.count == 64)
+            #expect(stated == (command.isRelease ? .hashOnly(sha256: block?.sha256 ?? "") : .block(text: block?.text ?? "", sha256: block?.sha256 ?? "")), "\(command)")
+            blocks.append(block?.text ?? "")
         }
         for block in blocks {
             let lines = block.split(separator: "\n", omittingEmptySubsequences: false).dropLast()
@@ -584,8 +921,10 @@ struct InstallFixturesTests {
         let ids = /[a-z][a-z0-9]{29,31}/
         for reply in walk.replies {
             let text = String(describing: reply)
-            // An image is named by its digest behind the same sign.
-            #expect(!text.replacing("\u{40}sha256:", with: "").contains("\u{40}"), "an address")
+            // An image is named by its digest behind the same sign, and the
+            // made-up project's own accounts by its ID.
+            let named = text.replacing("\u{40}sha256:", with: "").replacing(/\x40exampleproject[a-z0-9]*\.iam\.gserviceaccount\.com/, with: "")
+            #expect(!named.contains("\u{40}"), "an address")
             #expect(!text.contains("/Users/") && !text.contains(NSHomeDirectory()), "a home")
             guard case .setup(let setup) = reply else { continue }
             let want = setup.expect
@@ -603,7 +942,9 @@ private struct Walk {
     var flow: InstallFlow
     let runner: InstallFixtureRunner
     private(set) var ran: [InstallCommand] = []
-    private(set) var events: [InstallEvent] = []
+    /// What farcast said, without its times.
+    private(set) var events: [InstallProgress] = []
+    private(set) var lines: [InstallProgress] = []
     private(set) var replies: [InstallReply] = []
 
     init(_ course: InstallCourse, farcastConfirmed: Bool = true) {
@@ -617,17 +958,19 @@ private struct Walk {
             ran.append(command)
             let (reply, said) = await run(command)
             for event in said { flow.progress(event, of: command) }
-            // Every step a run that ended well has is marked off, but those
-            // of a storage that was late.
-            let isLate = said.contains(.warning(.storageLate))
+            // Every step a run that ended well has is marked off, but the one
+            // that a storage did not get past.
+            let warnings = said.map(\.timeless)
+            let open: [ProgressPhase] = warnings.contains(.warned(.rolloutUnfinished, .dataSphere)) ? [.storageWait]
+                : warnings.contains(.warned(.storageNotOpened, .dataSphere)) ? [.storageUnseal] : []
             switch reply {
-            case .verified, .done:
-                #expect(flow.phases.filter { $0.state != .done }.map(\.phase) == (isLate ? [.storageWait, .storageUnseal] : []), "\(command) left a step open")
+            case .verified, .installed:
+                #expect(flow.phases.filter { $0.state != .done }.map(\.phase) == open, "\(command) left a step open")
             default: break
             }
             // Its steps brought every other part up, before the wizard says so.
-            if reply == .done, case .confirm(.install, _, _) = command {
-                #expect(flow.up == Set(InstallPart.allCases).subtracting(isLate ? [.datasphere] : []))
+            if case .installed = reply {
+                #expect(flow.up == Set(InstallPart.allCases).subtracting(open.isEmpty ? [] : [.datasphere]))
             }
             next = flow.receive(reply, to: command)
         }
@@ -638,17 +981,21 @@ private struct Walk {
         _ = await run(command)
     }
 
-    private mutating func run(_ command: InstallCommand) async -> (InstallReply, [InstallEvent]) {
-        let heard = Mutex<[InstallEvent]>([])
+    private mutating func run(_ command: InstallCommand) async -> (InstallReply, [InstallProgress]) {
+        let heard = Mutex<[InstallProgress]>([])
         let reply = await runner.run(command) { event in heard.withLock { $0.append(event) } }
         let said = heard.withLock { $0 }
-        events += said
+        lines += said
+        events += said.map(\.timeless)
         replies.append(reply)
         return (reply, said)
     }
 
-    func waits(_ phase: InstallPhase) -> Int {
-        events.count { if case .waiting(phase, _, _) = $0 { true } else { false } }
+    func waits(_ phase: ProgressPhase) -> Int {
+        events.count { said in
+            guard case .event(let event) = said, case .waiting = event.state else { return false }
+            return event.phase == phase
+        }
     }
 
     /// How many times an install was agreed to.
@@ -684,13 +1031,17 @@ private struct Walk {
         #expect(flow.screen == .removed(.abandon))
     }
 
-    mutating func release() async throws {
-        let name = try #require(flow.name)
+    mutating func release(_ named: String? = nil) async throws {
+        let name = try #require(named ?? flow.name)
         await act(.release(name))
         #expect(!flow.canConfirm, "a release waits for the name typed again")
         flow.retypedName = name
         await act(.confirm)
-        #expect(flow.screen == .removed(.release))
+        #expect(flow.screen == .removed(.release(deletesData: false)))
+        guard case .block? = flow.lastTeardown else {
+            Issue.record("the teardown is lost")
+            return
+        }
         await act(.home)
         #expect(flow.listing == InstallListing())
     }
@@ -698,11 +1049,11 @@ private struct Walk {
 
 /// A plan's facts, asked for by what they are.
 private extension PlanDocument {
-    /// What it adds a month.
+    /// What it adds a month, line by line.
     var standingCents: Int? { cost?.standing.map(\.monthCents).reduce(0, +) }
 
     var images: [String] {
-        facts.compactMap { if case .image(let component) = $0 { component } else { nil } }
+        facts.compactMap { if case .image(let image) = $0 { image.component } else { nil } }
     }
 
     var mints: [String] {
@@ -728,14 +1079,21 @@ private extension PlanDocument {
             case .cloud(_, let action, _): action
             case .region: "region"
             case .identityRoute: "identity_route"
-            case .image(let component): "image:\(component)"
+            case .image(let image): "image:\(image.component)"
             case .mint(let what): "mint:\(what)"
-            case .write(let kind, _, let name): "\(kind)/\(name)"
+            case .write(let kind, _, let name, _): "\(kind)/\(name)"
             case .readerMayRead: "reader"
+            case .readerGrant(let grant): "reader_grant:\(grant.resource)"
+            case .grant(let grant): "grant:\(grant.name)"
+            case .kernelSettings: "kernel_settings"
+            case .costLimit: "cost_limit"
+            case .pin: "pin"
+            case .restart(let component, _): "restart:\(component)"
             case .unseal: "unseal"
+            case .storedData: "stored_data"
+            case .keepers: "keepers"
             case .teardown: "teardown"
             case .erases: "erases"
-            case .unreadable: "unreadable"
             case .notice: nil
             }
         }
@@ -745,6 +1103,11 @@ private extension PlanDocument {
     func targets(of action: String) -> [String] {
         facts.compactMap { if case .cloud(_, action, let target) = $0 { target } else { nil } }
     }
+}
+
+private extension InstallCommand {
+    /// It looks into a cluster.
+    var isStorage: Bool { if case .storage = self { true } else { false } }
 }
 
 private extension InstallFixtureRunner {

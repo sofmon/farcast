@@ -72,6 +72,7 @@ struct CLIProgressTests {
         #expect(try Self.lines("warnings.txt").map(CLIDocuments.progress) == [
             warning(.anchorExpired, "beacon", role: "reader"),
             warning(.anchorExpiring, "beacon", role: "writer"),
+            warning(.tunnelExpired, "ember"), warning(.tunnelExpiring, "fjord"),
             warning(.pendingStale, "comet", entry: "install"),
             warning(.pendingStale, "delta", entry: "device"),
             warning(.belowFloor), warning(.regionNotInCatalogue), warning(.regionNotShaped),
@@ -138,7 +139,5 @@ struct CLIProgressTests {
             if case .event(let event) = CLIDocuments.progress(Self.event("begin", phase: word)) { event.phase } else { nil }
         }
         #expect(read == ProgressPhase.allCases)
-        // The wizard's own steps go by the same words.
-        #expect(Set(words).isSuperset(of: InstallPhase.allCases.map(\.rawValue)))
     }
 }

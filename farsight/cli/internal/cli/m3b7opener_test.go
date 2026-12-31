@@ -191,6 +191,11 @@ func treeOf(t *testing.T, root string) map[string]string {
 			out[rel] = info.Mode().String()
 			return nil
 		}
+		// The lock of a run at work is no part of what is kept, but one that a
+		// run left behind is told as any other file.
+		if name, lock := strings.CutPrefix(rel, "run-"); lock && config.Dir(root).RunInProgress(strings.TrimSuffix(name, ".lock")) {
+			return nil
+		}
 		b, err := os.ReadFile(p)
 		if errors.Is(err, fs.ErrPermission) {
 			// A file the test made unreadable is told by its mode.

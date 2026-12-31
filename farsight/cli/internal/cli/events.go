@@ -269,7 +269,7 @@ const (
 	phasePlanCheck      = "plan.check"        // --confirm: the plan made again
 	phaseVerifyTokens   = "verify.tokens"     // install: each role's exchange
 	phaseVerifyReadBack = "verify.read_back"  // install: each provider read back
-	phaseHandOff        = "hand_off"          // install: the record, its keys moved in
+	phaseHandOff        = "hand_off"          // install: the record, its keys moved in; release: one that stopped, finished
 	phaseWriterOpen     = "writer.open"       // install: the writer's keys; its first token is the create's
 	phaseClusterCreate  = "cluster.create"    // install: the create asked for
 	phaseClusterWait    = "cluster.wait"      // install: Google makes the cluster

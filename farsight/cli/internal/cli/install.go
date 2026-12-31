@@ -121,6 +121,8 @@ type installCommand struct {
 	// consent is --plan and --confirm (the wizard's W4): install's own plan
 	// of a verified pending install, and, with --abandon, the abandon's.
 	consent consentFlags
+	// workDone ends the hold of a run that asks nothing (atWork).
+	workDone func()
 	// connect, readerGrant, kernel and storage are the commands whose steps
 	// make a whole FarCast after its cluster. ensureDefaults makes them for
 	// the runs that plan the whole, a terminal's question among them, and for
@@ -213,7 +215,8 @@ Modes:
                          install that was verified, that stopped, or that
                          lacks a part: it asks about what is still missing.
   --check                Say what an install can be given, and make nothing:
-                         the regions farcast knows, what an instance costs
+                         whether this farcast can make FarCast's parts, the
+                         regions farcast knows, what an instance costs
                          standing still, cost limits and a name to choose,
                          and what it makes of the --name, --project or
                          --new-project, --region or --cost-limit beside it.
@@ -699,6 +702,16 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 	if c.abandon {
 		return runAbandon(ctx, env, c.name, mode, digest)
 	}
+	// A run that asks nothing more has its answer: from here on it is at work
+	// on the name, and no other farcast is (holdRun). One whose line is still
+	// to come on stdin is so once it has read it (checkCoordinates).
+	c.workDone = func() {}
+	defer func() { c.workDone() }()
+	if mode == consentConfirm || c.hasCoordinates() && c.assumeYes && !c.readsStdin() {
+		if err := c.atWork(env); err != nil {
+			return err
+		}
+	}
 	// 2: the name's state.
 	st, err := readNameState(env.ConfigDir, c.name)
 	if err != nil {
@@ -708,6 +721,15 @@ func (c *installCommand) Run(ctx context.Context, env *Env, args []string) error
 		return c.planned(ctx, env, mode, digest, st)
 	}
 	return c.dispatch(ctx, env, interactive, prompt, st)
+}
+
+// atWork has the run hold the name until its end (Run lets go).
+func (c *installCommand) atWork(env *Env) error {
+	done, err := env.holdRun(c.name)
+	if err == nil {
+		c.workDone = done
+	}
+	return err
 }
 
 // resolveName is §3.1's step 1: --name, or its prompt at a terminal, then
@@ -1111,6 +1133,13 @@ func (c *installCommand) fresh(ctx context.Context, env *Env, interactive bool, 
 	if err != nil {
 		return err
 	}
+	if c.assumeYes { // the line was the last thing it asked for
+		done, err := env.holdRun(name)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	if err := stillPending(dir, p); err != nil {
 		return err
 	}
@@ -1169,7 +1198,9 @@ func pendingNotSaved(name, what string, err error) error {
 // for a line or for Google, and before the entry is saved. Without it a run
 // that waited would put its old copy over an entry another farcast had since
 // verified, whose enrolment is closed, or over a new install's of the same
-// name, whose IDs this machine alone holds. It is a look, not a lock (B79).
+// name, whose IDs this machine alone holds. It is a look, and it stays beside
+// the lock of a run that is at work (holdRun): nobody holds that while a line
+// or a question is waited for.
 func stillPending(dir config.Dir, p *config.Pending) error {
 	now, err := dir.LoadPending(p.Name)
 	if err != nil || !sameEntry(now, p) {
@@ -1536,8 +1567,11 @@ func provision(ctx context.Context, env *Env, interactive bool, meta *config.Ins
 }
 
 // provisionAsked is provision, told whether an earlier run asked for the
-// cluster already (asked): one that is there is then taken for that run's,
-// and not warned of as one farcast knows nothing of.
+// cluster already (asked), as the record can say too (ClusterAsked): one that
+// is there is then taken for that run's, and not warned of as one farcast
+// knows nothing of. The record says that it is asked for before it is, and the
+// disk has that (recordAsked), on every way of install that comes here, which
+// is every one that creates a cluster.
 func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *config.InstanceMetadata, consent roleConsent, asked bool, next afterCluster) error {
 	dir, name := env.ConfigDir, meta.Name
 	wayOn := createWayOn(meta)
@@ -1563,7 +1597,9 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 	if err != nil {
 		return fmt.Errorf(msgProvisionUnopened, err, wayOn, name)
 	}
-	if err := recordProvisioning(dir, meta, consent); err != nil {
+	// An earlier run asked where the record says so, whichever way led here.
+	asked = asked || meta.ClusterAsked
+	if err := recordAsked(dir, meta, consent); err != nil {
 		return err
 	}
 	// P2, P3.
@@ -1577,7 +1613,9 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 	created := env.Events.creating(&spec, wait)
 	cluster, err := createWithin(ctx, p, spec, wait)
 	created(err)
-	foreign := errors.Is(err, planck.ErrClusterForeign)
+	// A cluster that was there before a create is not this install's either
+	// where no run of it asked for one, whatever account its nodes run as.
+	foreign := errors.Is(err, planck.ErrClusterForeign) || !asked && errors.Is(err, planck.ErrClusterFound)
 	if err != nil {
 		// The words below name commands that know the instance no more once
 		// a release has it.
@@ -1593,7 +1631,7 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		// The record stays at provisioning, as it is on disk: the create
 		// may still finish.
 		if foreign {
-			return withKind(kindCreateUnfinished, fmt.Errorf(msgForeignUnfinished, meta.Cluster, waitWords(wait), wayOn))
+			return withKind(kindClusterForeign, fmt.Errorf(msgForeignUnfinished, meta.Cluster, waitWords(wait), wayOn))
 		}
 		return withKind(kindCreateUnfinished, fmt.Errorf(msgCreateUnfinished, name, waitWords(wait), wayOn, name))
 	}
@@ -1602,7 +1640,7 @@ func provisionAsked(ctx context.Context, env *Env, interactive bool, meta *confi
 		meta.UpdatedAt = time.Now().UTC()
 		_ = dir.SaveInstanceMetadata(name, meta)
 		if foreign {
-			return fmt.Errorf(msgCreateForeign, err, wayOn)
+			return withKind(kindClusterForeign, fmt.Errorf(msgCreateForeign, err, wayOn))
 		}
 		return fmt.Errorf(msgProvisioningFailed, err, wayOn, name)
 	}
@@ -1850,7 +1888,10 @@ func (c *installCommand) resume(ctx context.Context, env *Env, interactive bool,
 		}
 		reader = v.reader
 	} else {
-		// R6.
+		// R6. The line can have waited on stdin.
+		if err := stillPending(dir, p); err != nil {
+			return err
+		}
 		if store, err = verifiedStore(dir, name); err != nil {
 			return err
 		}
@@ -2159,8 +2200,15 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 	if c.asksWhole(interactive, routeOf(meta, config.RoleWriter)) {
 		return c.askWhole(ctx, env, prompt)
 	}
-	// H4.
-	if err := env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name)); err != nil {
+	// H4. It moves this machine's keys, so no other run is at work on them
+	// then; the question after it holds nothing.
+	done, err := env.holdRun(name)
+	if err != nil {
+		return err
+	}
+	err = env.Events.step(phaseHandOff, "")(dir.ResumeAdoption(name))
+	done()
+	if err != nil {
 		return handOffStopped(meta, err)
 	}
 	// H5.
@@ -2172,6 +2220,10 @@ func (c *installCommand) resumeHandOff(ctx context.Context, env *Env, interactiv
 		}
 		return err
 	}
+	if done, err = env.holdRun(name); err != nil {
+		return err
+	}
+	defer done()
 	return provisionRecorded(ctx, env, interactive, name, consent, printInstalled(env))
 }
 
@@ -2307,6 +2359,15 @@ func (c *installCommand) handOffGoogleMadeKey(ctx context.Context, env *Env, int
 		if err == nil {
 			fprintf(env.Err, msgStillPending+"\n", name, name, name)
 		}
+		return err
+	}
+	// The question can have waited, so the entry is looked at once more.
+	done, err := env.holdRun(name)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := stillPending(env.ConfigDir, p); err != nil {
 		return err
 	}
 	// G10, G11.

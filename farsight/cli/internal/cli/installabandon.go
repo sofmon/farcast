@@ -27,6 +27,11 @@ import (
 // install off prints nothing (H5); the print, its error checked; the erase;
 // the entry's removal; and a last look for a record, which another
 // farcast's hand-off would have made while this one ran.
+//
+// The abandon holds the name's lock (holdRun) from its answer on, which under
+// --yes and --confirm is before the checks. So no install that farcast is at
+// work on is abandoned, and none is handed off between the entry's second
+// reading and its removal. The last look stays for a system with no lock.
 
 // The abandon's texts (§2.8). None names an ID, an email, a number, the
 // project or an absolute path: the block alone names the setup's objects,
@@ -34,8 +39,7 @@ import (
 const (
 	msgAbandonNoPending = "instance %q has no pending install on this machine; nothing was removed"
 	msgAbandonRecorded  = "instance %q is recorded on this machine, and --abandon acts on a pending install alone; nothing was removed: " +
-		"'farcast release %s' at a terminal, or with --yes, releases it and deletes the cluster of its name if one is there, " +
-		"and first finishes the install's hand-off where that did not finish"
+		"'farcast release %s' releases it, and deletes nothing in the cloud where its install stopped before it asked for a cluster"
 	msgAbandonDeviceAdd  = "instance %q's pending entry is a device add; 'farcast device add %s --abandon' removes it, from M3b.16; nothing was removed"
 	msgAbandonUnreadable = "instance %q's pending install cannot be read (%v), so its teardown block cannot be printed; nothing was removed: " +
 		"restore its pending.yaml, or remove pending/%s/ under the config directory by hand, and what its setup made in Google in the console"
@@ -107,7 +111,7 @@ var abandonAfterPrint, abandonAfterCompare func()
 // what the roles that did not read made). The block goes last in the human
 // form, at column 0. Where there is none, NoTeardown says why in the plan's
 // words (plan.TeardownNeverShown, plan.TeardownIDsGone), so a reader of the
-// JSON tells "nothing is in Google" from "remove it in the console" (B103).
+// JSON tells "nothing is in Google" from "remove it in the console".
 type installAbandonResult struct {
 	installDocument
 	Name      string           `json:"name"`
@@ -177,6 +181,13 @@ func (r installAbandonResult) Human(w io.Writer) error {
 // another directory renamed to pending/<name> after them.
 func runAbandon(ctx context.Context, env *Env, name string, m consentMode, digest string) error {
 	dir := env.ConfigDir
+	if m == consentYes || m == consentConfirm {
+		done, err := env.holdRun(name)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	// 1. The checks.
 	if err := dir.PendingOnly(name); err != nil {
 		return abandonCheckRefused(name, err)
@@ -270,6 +281,11 @@ func runAbandon(ctx context.Context, env *Env, name string, m consentMode, diges
 			fprintln(env.Err, "Aborted.")
 			return nil
 		}
+		done, err := env.holdRun(name)
+		if err != nil {
+			return err
+		}
+		defer done()
 	}
 
 	// 5. The entry read again (H5): a record, no entry, or an entry that is

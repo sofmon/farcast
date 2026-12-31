@@ -602,8 +602,8 @@ func TestReleaseSaysThatTheProjectStays(t *testing.T) {
 // the operator named has no such sentence.
 func TestReleaseQuestionSaysThatTheProjectStays(t *testing.T) {
 	for _, pool := range []bool{false, true} {
-		named := (&releaseTeardown{pool: pool}).gateLine("atlas")
-		made := (&releaseTeardown{pool: pool, ownProject: true}).gateLine("atlas")
+		named := (&releaseTeardown{pool: pool}).gateLine("atlas", false)
+		made := (&releaseTeardown{pool: pool, ownProject: true}).gateLine("atlas", false)
 		if made != named+msgTeardownGateProject || strings.Contains(named, "project its setup made") || !strings.HasPrefix(named, `instance "atlas"'s `) {
 			t.Errorf("pool %t: the question says\n%s\nand of a project the operator named\n%s", pool, made, named)
 		}

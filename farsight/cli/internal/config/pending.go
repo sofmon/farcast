@@ -1247,70 +1247,19 @@ func (d Dir) AdoptPending(name string, meta *InstanceMetadata) error {
 //
 // An entry whose pending.yaml is gone beside a record is the hand-off's
 // step 4 stopped inside RemovePending, which unlinks the entry's files
-// before the entry, and ResumeAdoption finishes it (finishRemoval).
+// before the entry, and ResumeAdoption finishes it (onlyRemovalLeft).
 func (d Dir) ResumeAdoption(name string) error {
-	if err := ValidateInstanceName(name); err != nil {
-		return err
-	}
-	p, err := d.LoadPending(name)
-	switch {
-	case err == nil:
-	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrNoPending):
-		return d.finishRemoval(name, err)
-	default:
-		return err
-	}
-	src, dst, err := d.adoptionPaths(name)
+	left, err := d.leftToAdopt(name)
 	if err != nil {
 		return err
 	}
-	meta, err := d.LoadInstanceMetadata(name)
-	if errors.Is(err, ErrNoInstanceRecord) {
-		return fmt.Errorf("resume instance %q's hand-off: %w; its hand-off stopped before its record, and adopting the entry again finishes it", name, err)
-	}
-	if err != nil {
-		return fmt.Errorf("resume instance %q's hand-off: %w", name, err)
-	}
-	id, err := CheckedIdentity(meta)
-	if err != nil {
-		return err
-	}
-	if err := adoptionMatches(p, meta); err != nil {
-		return err
-	}
-	srcPresent, err := d.checkDir(src, true)
-	if err != nil {
-		return err
-	}
-	keyPresent, err := d.pendingKeyPresent(name)
-	if err != nil {
-		return err
-	}
-	if keyPresent {
-		if writer, _ := id.RouteOf(RoleWriter); writer != RouteGoogleMadeKey {
-			return fmt.Errorf("resume instance %q's hand-off: its pending entry holds a %s, and its record's writer is not on %s", name, credentialsFile, RouteGoogleMadeKey)
-		}
-		instKey := filepath.Join(d.instanceDir(name), credentialsFile)
-		if err := d.checkFile(instKey); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(instKey); !errors.Is(err, fs.ErrNotExist) {
-			if err != nil {
-				return d.relPath(err)
-			}
-			return fmt.Errorf("resume instance %q's hand-off: both its pending entry and the instance hold a %s, and neither is moved over the other", name, credentialsFile)
-		}
-	}
-	if err := requireVerified(p, id, srcPresent || keyPresent); err != nil {
-		return err
-	}
-	if keyPresent {
+	if left.key {
 		if err := d.moveCredentials(name); err != nil {
 			return err
 		}
 	}
-	if srcPresent {
-		if err := d.moveIdentity(name, src, dst); err != nil {
+	if left.identity {
+		if err := d.moveIdentity(name, left.src, left.dst); err != nil {
 			return err
 		}
 	}
@@ -1320,18 +1269,97 @@ func (d Dir) ResumeAdoption(name string) error {
 	return d.RemovePending(name)
 }
 
-// finishRemoval is ResumeAdoption for name's entry whose pending.yaml is
-// gone (loadErr, LoadPending's fs.ErrNotExist). Beside a record that
+// CheckAdoption is what ResumeAdoption would refuse of name now, or nil, and
+// changes nothing. A release asks it before it marks the record of a hand-off
+// that stopped (ADR 0024 M3b.13): one it cannot finish on this machine is
+// refused while the record still says what it said.
+func (d Dir) CheckAdoption(name string) error {
+	_, err := d.leftToAdopt(name)
+	return err
+}
+
+// adoptionLeft is what a stopped hand-off has still to do before its entry is
+// removed: the entry's credentials.yaml to move (key), and its identity/, from
+// src to dst (identity).
+type adoptionLeft struct {
+	key, identity bool
+	src, dst      string
+}
+
+// leftToAdopt is name's adoptionLeft, or ResumeAdoption's refusal. It changes
+// nothing.
+func (d Dir) leftToAdopt(name string) (left adoptionLeft, err error) {
+	if err := ValidateInstanceName(name); err != nil {
+		return left, err
+	}
+	p, err := d.LoadPending(name)
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrNoPending):
+		return left, d.onlyRemovalLeft(name, err)
+	default:
+		return left, err
+	}
+	if left.src, left.dst, err = d.adoptionPaths(name); err != nil {
+		return left, err
+	}
+	meta, err := d.LoadInstanceMetadata(name)
+	if errors.Is(err, ErrNoInstanceRecord) {
+		return left, fmt.Errorf("resume instance %q's hand-off: %w; its hand-off stopped before its record, and adopting the entry again finishes it", name, err)
+	}
+	if err != nil {
+		return left, fmt.Errorf("resume instance %q's hand-off: %w", name, err)
+	}
+	id, err := CheckedIdentity(meta)
+	if err != nil {
+		return left, err
+	}
+	if err := adoptionMatches(p, meta); err != nil {
+		return left, err
+	}
+	if left.identity, err = d.checkDir(left.src, true); err != nil {
+		return left, err
+	}
+	if left.key, err = d.pendingKeyPresent(name); err != nil {
+		return left, err
+	}
+	if left.key {
+		if writer, _ := id.RouteOf(RoleWriter); writer != RouteGoogleMadeKey {
+			return left, fmt.Errorf("resume instance %q's hand-off: its pending entry holds a %s, and its record's writer is not on %s", name, credentialsFile, RouteGoogleMadeKey)
+		}
+		instKey := filepath.Join(d.instanceDir(name), credentialsFile)
+		if err := d.checkFile(instKey); err != nil {
+			return left, err
+		}
+		if _, err := os.Lstat(instKey); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return left, d.relPath(err)
+			}
+			return left, fmt.Errorf("resume instance %q's hand-off: both its pending entry and the instance hold a %s, and neither is moved over the other", name, credentialsFile)
+		}
+	}
+	if err := requireVerified(p, id, left.identity || left.key); err != nil {
+		return left, err
+	}
+	if left.identity {
+		return left, d.identityFree(name, left.dst)
+	}
+	return left, nil
+}
+
+// onlyRemovalLeft is leftToAdopt for name's entry whose pending.yaml is
+// gone (loadErr, LoadPending's fs.ErrNotExist): nil where nothing is left of
+// the hand-off but the entry's removal. Beside a record that
 // CheckedIdentity passes and that names this instance, with no identity/
 // and no credentials.yaml in the entry, it is the hand-off's step 4 stopped
 // inside RemovePending, after the keys moved and pending.yaml was removed
 // (RemovePending removes identity/ and credentials.yaml before pending.yaml),
-// and it removes the entry, as step 4 would have: the entry holds nothing
-// step 4 does not remove. With no record it is a CreatePending that stopped
+// and ResumeAdoption removes the entry, as step 4 would have: the entry holds
+// nothing step 4 does not remove. With no record it is a CreatePending that stopped
 // before its write, which is abandoned, not handed off; and keys or a
 // Google-made key in an entry with no pending record are left to the
 // operator. Each is refused with nothing changed.
-func (d Dir) finishRemoval(name string, loadErr error) error {
+func (d Dir) onlyRemovalLeft(name string, loadErr error) error {
 	meta, err := d.LoadInstanceMetadata(name)
 	if errors.Is(err, ErrNoInstanceRecord) {
 		return fmt.Errorf("resume instance %q's hand-off: %w; the entry holds no pending record and the instance no record, and an entry that was never written is abandoned, not handed off", name, loadErr)
@@ -1362,10 +1390,7 @@ func (d Dir) finishRemoval(name string, loadErr error) error {
 		}
 		return fmt.Errorf("resume instance %q's hand-off: %w; the entry still holds a %s with no pending record beside it, and nothing is moved or removed", name, loadErr, credentialsFile)
 	}
-	if err := stopAt(adoptRemove); err != nil {
-		return err
-	}
-	return d.RemovePending(name)
+	return nil
 }
 
 // requireVerified refuses, as ErrPendingUnverified, a hand-off of p before
@@ -1431,17 +1456,26 @@ func (d Dir) moveCredentials(name string) error {
 // dst that is there, whatever it is. rename(2) would put a directory over an
 // empty one, and a directory there is not the hand-off's to replace.
 func (d Dir) moveIdentity(name, src, dst string) error {
-	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
-		if err != nil {
-			return d.relPath(err)
-		}
-		return fmt.Errorf("adopt instance %q's pending entry: %s is there already, and the entry's keys are not moved over it", name, d.rel(dst))
+	if err := d.identityFree(name, dst); err != nil {
+		return err
 	}
 	if err := stopAt(adoptIdentity); err != nil {
 		return err
 	}
 	if err := os.Rename(src, dst); err != nil {
 		return fmt.Errorf("adopt instance %q's pending entry: move its keys: %w", name, d.relPath(err))
+	}
+	return nil
+}
+
+// identityFree refuses to move the entry's keys to dst, the instance's
+// identity/, where anything is there already.
+func (d Dir) identityFree(name, dst string) error {
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return d.relPath(err)
+		}
+		return fmt.Errorf("adopt instance %q's pending entry: %s is there already, and the entry's keys are not moved over it", name, d.rel(dst))
 	}
 	return nil
 }

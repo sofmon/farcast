@@ -593,16 +593,6 @@ enum FarCastCard {
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    /// Puts `text` on the clipboard, as "Copy" does.
-    static func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
-    }
-
     /// The colour a card's border takes.
     nonisolated enum BorderTone: Equatable {
         case severity(WorldAlert.Severity)
@@ -1558,7 +1548,7 @@ private struct FarCastCardOnSheet: View {
     /// The `i`th of `card.actionNames`: "Copy", then each link.
     private func act(_ i: Int) {
         if i == 0 {
-            FarCastCard.copy(card.copyText)
+            SystemPasteboard().write(card.copyText)
         } else if card.links.indices.contains(i - 1) {
             model.follow(card.links[i - 1].url)
         }

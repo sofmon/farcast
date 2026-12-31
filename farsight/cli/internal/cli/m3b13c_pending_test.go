@@ -320,6 +320,31 @@ func m3b13cKeysPending(t *testing.T, dir config.Dir) {
 	}
 }
 
+// m3b13cMovesTheEntry does what release said of a pending install that did not
+// hand off to the record, and the instance is released: the entry moved away,
+// and the keys, where release misses them, taken from it.
+func m3b13cMovesTheEntry(t *testing.T, r *m3b13bRig, s *fakeStorage, yes bool) {
+	t.Helper()
+	away := filepath.Join(t.TempDir(), "kept")
+	if err := os.Rename(filepath.Join(r.dir.PendingDir(), "atlas"), away); err != nil {
+		stepFailed(t, "os.Rename", err)
+	}
+	release := func() error { return r.release(r.run(output.ModeHuman, "atlas\n"), yes, true) }
+	err := release()
+	if _, statErr := os.Lstat(filepath.Join(away, "identity")); statErr == nil {
+		if kindOf(classified(err)) != kindCredentialMissing {
+			t.Fatalf("release without the instance's keys said %s", m3b9dSaid(err))
+		}
+		if err := os.Rename(filepath.Join(away, "identity"), filepath.Join(r.dir.InstancePath("atlas"), "identity")); err != nil {
+			stepFailed(t, "os.Rename", err)
+		}
+		err = release()
+	}
+	if err != nil || r.fp.deleteCalls != 1 || s.deletes != 1 {
+		t.Errorf("release then said %s, and deleted the cluster %d times and the bucket %d times", m3b9dSaid(err), r.fp.deleteCalls, s.deletes)
+	}
+}
+
 // T9 (G4): on a record whose writer and reader are on the certificate
 // route, with a bucket, three records beside an install's unfinished
 // hand-off are refused in their own words, the cluster's clause included,
@@ -336,9 +361,10 @@ func m3b13cKeysPending(t *testing.T, dir config.Dir) {
 // release under --yes, printing the block, and leave the pending state as
 // it was.
 func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
-	const handOffInstall = `instance "atlas"'s record has a pending install beside it, so its hand-off did not finish; release deleted nothing, ` +
-		`and cluster "farcast-atlas", if the install created it, was not deleted: 'farcast install --name atlas --coordinates <line>' resumes the install, ` +
-		`and 'farcast release atlas' then releases it`
+	const handOffInstall = `instance "atlas"'s record has a pending install beside it that did not hand off to it, which no run of farcast leaves; ` +
+		`release deleted nothing, and cluster "farcast-atlas", if an install created it, was not deleted and may be running and billing: ` +
+		`move pending/atlas/ out of farcast's configuration directory and keep it, and 'farcast release atlas' then releases the instance; ` +
+		`if release then misses the instance's keys, they are that entry's identity/ or credentials.yaml, which belong in instances/atlas/`
 	const handOffUnreadable = `instance "atlas"'s record has a pending entry beside it, which 'farcast instances' lists, so its install's hand-off ` +
 		`did not finish; release deleted nothing, and cluster "farcast-atlas", if an install created it, was not deleted: ` +
 		`restore the entry's pending.yaml, and 'farcast release atlas' then releases it`
@@ -425,6 +451,9 @@ func TestReleaseRefusesAnInstallsUnfinishedHandOff(t *testing.T) {
 						t.Errorf("release asked %t, and printed %d bytes on stdout and %d on stderr", run.asked, len(run.out.String()), run.errb.Len())
 					}
 					sameTree(t, "a refused release", before, treeOf(t, r.dir.Path()))
+					if row.refusal == handOffInstall {
+						m3b13cMovesTheEntry(t, r, s, yes)
+					}
 				case row.step7:
 					if err == nil || !strings.HasPrefix(err.Error(), writerStat) || kindOf(classified(err)) != kindCredentialMissing {
 						t.Fatalf("release said %s; want the writer's stat's refusal, credential_missing", m3b9dSaid(err))

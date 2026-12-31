@@ -45,6 +45,7 @@ struct CLIReaderTests {
             #expect(invocation.executable == Fixture.settings.farcast)
             #expect(invocation.environment == environment)
             #expect(invocation.outputLimit == CLILimits.output && invocation.errorLimit == CLILimits.error)
+            #expect(invocation.kind == .read && invocation.input == nil, "a read may be stopped, and is given nothing")
         }
         #expect(invocations.map(\.timeout) == [.seconds(5), .seconds(10)] + Array(repeating: .seconds(75), count: 4))
     }
@@ -175,6 +176,9 @@ struct CLIReaderTests {
         (ExecutionResult(outcome: .signalled(9)), .internal, "farcast world atlas was stopped by signal 9"),
         (ExecutionResult(outcome: .timedOut), .timeout, "farcast world atlas did not finish within 75 seconds and was stopped"),
         (ExecutionResult(outcome: .outputTooLarge), .internal, "farcast world atlas printed more than 8 MiB, so nothing it printed was read"),
+        // However it ended: a document cut short is none.
+        (ExecutionResult(outcome: .exited(0), isOutputTooLarge: true), .internal,
+         "farcast world atlas printed more than 8 MiB, so nothing it printed was read"),
         (ExecutionResult(outcome: .cancelled), .timeout, "farcast world atlas was stopped before it finished"),
         (ExecutionResult(outcome: .launchFailed("no such file")), .internal,
          "farcast at /Users/op/src/farcast/bin/farcast could not be started: no such file"),
@@ -224,6 +228,18 @@ struct CLIReaderTests {
         let noHome = await awaitFailure { _ = try await Fixture.reader(executor, parent: homeless).listInstances() }
         #expect(noHome == ReadFailure(kind: .internal, message: "FarCast has no home directory to give farcast"))
         #expect(executor.invocations.isEmpty)
+    }
+
+    @Test("what farcast says while it reads changes nothing of the read")
+    func linesOfAReadArePassedOver() async throws {
+        let executor = try Fixture.executor(worlds: ["atlas": .said(
+            [.init("warning: something"), .init("", after: .milliseconds(1)), .init(#"{"schema":1,"kind":"event"}"#)],
+            then: Fixture.exited(0, try Vectors.data("world/healthy.json"))
+        )])
+        let reader = Fixture.reader(executor)
+        _ = try await reader.listInstances()
+        #expect(try await reader.readWorld("atlas").instances.map(\.id) == ["atlas"])
+        #expect(executor.inputs == [nil, nil, nil])
     }
 
     @Test("cancelling a read reaches the executor, and the reader says it was stopped")
@@ -312,6 +328,26 @@ struct CLIReaderTests {
             message: "Settings need attention: farcast configuration directory: is writable by anyone on this Mac"
         ))
         #expect(executor.invocations.isEmpty)
+    }
+
+    @Test("the install wizard's list is read on a Mac with no configuration directory yet, by the same two lines; any other reader runs nothing there")
+    func directoryNotThereYet() async throws {
+        let executor = try Fixture.executor()
+        var new = Fixture.probe()
+        new.entries[Fixture.settings.configDirectory] = nil
+        new.entries["/Users/op/Library/Application Support"] = Fixture.directory
+        let refusal = await awaitFailure { _ = try await Fixture.reader(executor, probe: new).listing() }
+        #expect(refusal == ReadFailure(kind: .internal, message: "Settings need attention: farcast configuration directory: is not a directory"))
+        #expect(executor.invocations.isEmpty)
+
+        _ = try await Fixture.reader(executor, probe: new, directoryMayBeNew: true).listing()
+        #expect(executor.invocations.map(\.arguments) == [try Self.argv("version"), try Self.argv("instances")])
+
+        // Nor does that let a farcast through that Settings refuses.
+        new.entries[Fixture.settings.farcast] = .file(executable: true, worldWritable: true)
+        let replaceable = await awaitFailure { _ = try await Fixture.reader(executor, probe: new, directoryMayBeNew: true).listing() }
+        #expect(replaceable?.message == "Settings need attention: farcast: anyone on this Mac can replace it")
+        #expect(executor.invocations.count == 2)
     }
 
     @Test("the reader's deadlines sit under the feed's")

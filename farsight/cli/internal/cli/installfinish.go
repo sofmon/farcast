@@ -26,7 +26,10 @@ import (
 // second cluster.
 //
 // Another farcast on this machine may still be waiting for the same create:
-// the two look alike on disk, and no lock tells them apart. So the
+// the two look alike in the record, and the lock that the other one holds
+// tells them apart (holdRun). A plan and a question that find it held say what
+// they always do, and the run after them is refused. Where the system has no
+// such lock, and for what changed while a question waited, the
 // record is read again after the consent, before the writer opens, and one
 // that says anything else than what was agreed to is refused; and what a run
 // saves after its create is merged into the record as it is then (config's
@@ -72,7 +75,9 @@ const (
 	// waited, outside --confirm, whose words are msgPlanInstallChanged's.
 	msgCreateMoved = "instance %q's record changed on this machine while this run waited, so this run asked for no cluster and saved nothing: " +
 		"'farcast instances' shows what is there now"
-	msgNotProvisioning = "instance %q's record could not be set back to provisioning (%s), so this run asked for no cluster: %s, " +
+	// msgNotAsked is a record that could not be made to say, and to keep, that
+	// its cluster is asked for.
+	msgNotAsked = "instance %q's record could not say that its cluster is asked for (%s), so this run asked for no cluster: %s, " +
 		"and 'farcast release %s' releases it"
 	// msgRecordNotWhole is a record that no cluster can be asked for from,
 	// which no second try mends.
@@ -91,12 +96,17 @@ const (
 	msgAskedReleased = "cluster %q was asked for and had not come up when its instance was released, so this run stopped: %w; " +
 		"then look for the cluster in the provider's console: one that is there bills until it is deleted"
 	// msgForeignReleased is msgAskedReleased where the cluster is not this
-	// install's, so none was asked for.
+	// install's, so none was asked for. Its kind is the release's refusal's:
+	// what there is to know is that the instance is on its way out.
 	msgForeignReleased = "a cluster named %q, which this install did not make, was in the way, and its instance was released meanwhile, so this run stopped: %w"
 	// msgCreateForeign is a create refused by a cluster that is not this
 	// install's, or stopped while it waited for one: what ended it, and the
-	// way on once it is gone. msgForeignUnfinished is the same at --confirm's
-	// bound.
+	// way on once it is gone. It is never said of a cluster that the same run
+	// made, whatever that one reads back as (planck.ErrClusterForeign), nor of
+	// one that names no account beside an install that has asked for its own.
+	// msgForeignUnfinished is the same at --confirm's bound. Both are
+	// cluster_foreign, as msgPlanClusterUnusable is, and not
+	// create_unfinished: the cluster that may still come up is another's.
 	msgCreateForeign     = "provisioning failed: %w. " + foreignWayOut
 	msgForeignUnfinished = "a cluster named %q was there already, and was not ready %s after this run found it, so it stopped waiting. " + foreignWayOut
 	foreignWayOut        = "This install did not make that cluster and has not touched it. Look at it in the provider's console: " +
@@ -215,6 +225,11 @@ func (c *installCommand) finishCreate(ctx context.Context, env *Env, interactive
 		}
 		return err
 	}
+	done, err := env.holdRun(w.name)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if !w.unchanged(env.ConfigDir) {
 		return createMoved(w.name, consent)
 	}
@@ -231,28 +246,42 @@ func createMoved(name string, consent roleConsent) error {
 	return withKind(kindInstallState, fmt.Errorf(msgCreateMoved, name))
 }
 
-// recordProvisioning saves meta at provisioning where it says error, right
-// before its cluster is asked for: a run that ends in the create, or at its
-// bound, then leaves what is true. A save that fails asks for nothing. One
-// that conflicts, or finds nothing to save to, is a record another farcast
-// moved on or released in the meantime.
-func recordProvisioning(dir config.Dir, meta *config.InstanceMetadata, consent roleConsent) error {
-	if meta.Status == config.InstanceProvisioning {
-		return nil
+// recordAsked writes down that meta's cluster is asked for, right before it is:
+// the record says provisioning and cluster_asked, and the disk has it
+// (config's SyncInstance). So whatever ends the run from here on, a power cut among it,
+// leaves a record that says a cluster may be there, and no release takes the
+// instance for one that never asked (handOffUnfinished). A save that fails, or
+// a disk that does not take it, asks for nothing. A save that conflicts, or
+// finds nothing to save to, is a record another farcast moved on or released in
+// the meantime; so is one whose status is another once it is saved, since a
+// save is merged onto what another wrote.
+func recordAsked(dir config.Dir, meta *config.InstanceMetadata, consent roleConsent) error {
+	unsaid := func(err error) error {
+		return fmt.Errorf(msgNotAsked, meta.Name, localWords(err), createWayOn(meta), meta.Name)
 	}
-	meta.Status, meta.UpdatedAt = config.InstanceProvisioning, time.Now().UTC()
-	switch err := dir.SaveInstanceMetadata(meta.Name, meta); {
-	case err == nil:
-		return nil
-	case errors.Is(err, config.ErrMetadataConflict), errors.Is(err, fs.ErrNotExist):
-		return createMoved(meta.Name, consent)
-	default:
-		return fmt.Errorf(msgNotProvisioning, meta.Name, localWords(err), createWayOn(meta), meta.Name)
+	if meta.Status != config.InstanceProvisioning || !meta.ClusterAsked {
+		meta.Status, meta.ClusterAsked, meta.UpdatedAt = config.InstanceProvisioning, true, time.Now().UTC()
+		switch err := dir.SaveInstanceMetadata(meta.Name, meta); {
+		case errors.Is(err, config.ErrMetadataConflict), errors.Is(err, fs.ErrNotExist):
+			return createMoved(meta.Name, consent)
+		case err != nil:
+			return unsaid(err)
+		}
+		if err := releasingRefused(meta.Name, meta); err != nil {
+			return err
+		}
+		if meta.Status != config.InstanceProvisioning {
+			return createMoved(meta.Name, consent)
+		}
 	}
+	if err := dir.SyncInstance(meta.Name); err != nil {
+		return unsaid(err)
+	}
+	return nil
 }
 
 // createReleased ends a run whose cluster is there, where the instance is
-// being released or its record is gone (B89): with err, the refusal the run
+// being released or its record is gone: with err, the refusal the run
 // met, where it is that one, and otherwise with what the record on disk says
 // now, since a release can mark it at any moment. It is nil for an instance
 // nobody released, whatever err is.

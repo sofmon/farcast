@@ -139,10 +139,10 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **Why it waited.** The behaviour is right today.
 - **Fix.** A terminal `release` row, without `--yes`, whose reader state fails, asserting that the writer counts the bucket after the retype and that a bucket holding objects stops the release without `--delete-data`.
 
-### B28. After the retype, two of `release`'s storage refusals do not say the cluster is still billing
-- **What.** On a terminal `release` whose bucket the reader did not count, the writer counts it after the retype. If the writer cannot open the bucket or count it, the refusal says to re-run, but not that nothing was deleted or that the cluster may still be running and billing, as `release`'s other refusals do. Before M3b.11 these refusals came before the question in a terminal.
-- **Why it waited.** Nothing is deleted, and the exit is non-zero. Wording on the cost pillar.
-- **Fix.** Wrap both refusals in the "stopped before anything was deleted … may still be running and billing" text, and add a row for a failed count.
+### B28. No answer to `release` ends the cluster's cost where the writer cannot look into the bucket
+- **What.** Where the instance's writer may not open or may not count the storage bucket, for example after its storage role was taken away, `release` stops before it deletes anything, however it is answered and with `--delete-data` too. The cluster bills on. Until 2026-12-30 a release at a terminal whose reader had counted the bucket deleted the cluster and the registry and stopped at the bucket. *(The words are done, 2026-12-30: both refusals say that nothing was deleted and that the cluster may still be running and billing.)*
+- **Why it waits.** It is for the operator to decide. The way out is to give the writer its role back, or to delete the cluster in the provider's console and run `release` again once the bucket can be reached.
+- **Fix.** Decide whether `release` needs a way to end the cluster's cost and leave a bucket that nobody can count, with the bucket, this machine's keys and the record kept at `deleting`. If so, by a flag of its own or by an answer, and what the question and the plan then say. Cost control speaks for it. Against it speaks that every release now counts before it deletes anything, which is one rule for all answers.
 
 ### B29. `reader grant` grants on the record's repository field without checking it is the instance's
 - **What.** `reader grant`'s plan, its question and the record name the registry by its prefix, but the grant and the probe go to the repository the record's repository and location fields name, and nothing checks that the two agree or that the repository belongs to the instance. A hand-edited record whose repository field names another instance's repository in the same project would grant this instance's reader read access to that repository. `release` deletes the repository by the same field, and its ownership check takes the instance from that same name, so it would not catch such an edit either.
@@ -380,11 +380,6 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 
 ## From ADR 0024's M3b.14 (build, 2026-12-18)
 
-### B79. An abandon and a hand-off of the same pending install can still race for milliseconds
-- **What.** `install --abandon` reads its entry again after its question and before it prints, and checks for a record after its removal, so an install that hands off while the question waits is refused with nothing printed or removed, and one that hands off after the print is an error that says not to paste the block. Between that re-check and the removal a few milliseconds remain: an `Erase` whose directory handle was opened before the hand-off's rename can erase the keys the new record names. No cluster is then created, because the writer finds no keys, but `release` is refused at the writer's stat, and the record must be removed by hand.
-- **Why it waited.** Only the same account can race, inside the 0700 configuration directory, and no interleaving found reaches a billable create without keys. The operator chose the re-check over a lock on 2026-12-18 (H5), following M3b.13's "Re-check on disk".
-- **Fix.** A per-entry lock, `pending/<name>/lock`, taken with a non-blocking `flock` by every install, resume, re-show and abandon of the entry and held across a question, with a refusal naming another farcast; a non-blocking twin of config's `lockFile` and a Windows stub. An interleaving test that holds the lock in one process and runs the other.
-
 ### B80. GKE's errors may name the project's number
 - **What.** planck's `withheldStatus` and the registry's `parseAPIError` withhold accounts from Google's error texts, not project numbers. A container or registry API refusal can name `projects/<number>/…`, for example in a network or operation path [inf], and would then reach `install`'s and the other commands' errors with the number in it. farcast's own operation paths are built from the project's ID.
 - **Why it waited.** It predates M3b.14, no such message is known, and it is not critical by this file's rule. M3b.14's `install` makes the first certificate-route clusters, so M3b's walk should look for it.
@@ -422,7 +417,7 @@ Each item names its origin, what is wrong, why it waited and the fix it needs. W
 - **What.** `msgAbandonLeft` ("teardown block was printed ... paste the block printed above") and `msgAbandonRacedAfter` ("do not paste the block printed above") are fixed texts that do not depend on whether a block was printed. `msgAbandonLeft` follows a failed `RemovePending` on every path. It also follows a failed erase of an entry whose `pending.yaml` was gone while keys remained. So on the paths with no block (no `pending.yaml`, or a certificate entry at `keys_made` with no store), stdout says "teardown: none" while stderr says to paste a block. `msgAbandonRacedAfter` is the error wherever the abandon finds the entry gone after its print, with a record on disk or not. With no record, the cause is another abandon of the same entry, or a removal by hand. The text still says the install was handed off to its record, and it tells the human not to paste a block that is in fact the right teardown. It also names `release`, which finds no instance.
 - **Why it waited.** Wording, reached by a rare failure or by two abandons of one entry at once. The remedy `msgAbandonLeft` names, a rerun of `--abandon`, is right on the paths this entry covers, and nothing is lost or done without consent. At worst, following the wrong words leaves free IAM objects in Google. The remedy is not right after `RemovePendingIn` refuses a directory that is not the entry the abandon holds, which B107 records.
 - **Fix.** Pass whether a block was printed (`res.Teardown != nil`), and use forms of both texts for when none was. `msgAbandonLeft`'s form says the files on this machine were not all removed and a rerun of `--abandon` removes them, with no clause about pasting. `msgAbandonRacedAfter`'s form drops its clause about the block. Split the check for another farcast, after a failed erase and after the removal. With a record on disk, return `msgAbandonRacedAfter`. With the entry gone and no record, return a text saying another farcast removed the entry and the block printed above is still the teardown to paste. Add rows for both paths with no block, each with a failed removal (a 0500 entry, and a 0500 `identity/` with no `pending.yaml`), and a row for two abandons of one entry.
-- *(2026-12-24: the same texts are reached by `install --abandon --confirm` too, W4 of the install wizard.)*
+- *(2026-12-24: the same texts are reached by `install --abandon --confirm` too, W4 of the install wizard.)* *(2026-12-30, its W10: a second abandon, or an install of the name, is refused while one is at work. So `msgAbandonRacedAfter` is met only where the system has no such lock, or where somebody removed the entry by hand.)*
 
 ### B90. No test pins the fixed words of nine pending-store refusals
 - **What.** Nine refusals pass a pending store's error through `pendingStoreWords`: `readNameState`'s `msgInstallPendingUnsafe`; `fresh`'s two `msgKeysNotMade`, after `PendingIdentityDir` and after `enrolDevice`; and the `msgPendingKeys` of `closeEnrolment`, `pendingAnchorEnds`, `wholeRoles`, `resume`'s R5 after `openPendingEnrolment`, `openStoreOf` and `pendingReaderCredential`. devicekey's raw errors of the forms "devicekey: %s: %w" and "devicekey: erase %s: %w" name the store's absolute directory; at R5, a widened key file in the pending store is refused in such words. config's raw errors, at `readNameState`'s and `PendingIdentityDir`'s sites, name their paths relative to the configuration directory. The code is right, but no test would see a raw error at any of the nine. A mutant that passes it at the seven sites other than `PendingIdentityDir`'s and R5's at once survives every install, pending, abandon, enrolment, setup and release test, and one that passes it at those two survives the whole cli package. No test names `msgKeysNotMade` or `msgPendingKeys`. The abandon's own two sites are pinned by `TestInstallAbandonRefusals`. M3b.15 and M3b.16 reuse these helpers for device add.
@@ -755,11 +750,6 @@ ADR 0024's M3b install walk of 2026-12-21, at 4edf229 ([the runbook](runbooks/ad
 - **Why it waited.** Wording: nothing is quoted, no other install's IDs are taken, and a line copied whole, or passed with `--coordinates`, is taken.
 - **Fix.** Give the bound its own fixed refusal, quoting nothing: the line came in more than four pieces; copy it from a wider window, or pass it with `--coordinates`. Name the least window width in the setup's guide. For the wait, a line on stderr after the first piece saying the rest of the line is awaited, or a whole line read during a join taken as a fresh answer: either changes what the operator sees at the prompt, so it is the operator's choice.
 
-### B152. The app's parser does not join a setup line a terminal broke
-- **What.** Since 9d45b75 (J3) `farcast install`'s prompt joins a setup line that Cloud Shell's copy broke into up to four lines. The app's port of the pasted lines' parser, `SetupLines` (`farsight/client/apple/FarSightKit/Sources/FarSightCore/Setup/SetupLines.swift`), does not: each piece alone is refused, and so are the pieces given together, whose line end inside is a byte its `split` refuses. In the walk and in the re-walk Cloud Shell's copy broke the line in two, inside a field.
-- **Why it waited.** The app takes no pasted line yet; the macOS install wizard, next by the operator's decision of 2026-12-19, will. J3 left the Swift parser unchanged.
-- **Fix.** With the wizard, the same join in `SetupLines`: pieces that begin with the tag, joined while their text without white space is a proper prefix of this install's line, up to four, then the rebuilt line checked; and `cli/m3b14walk_line_test.go`'s cases ported to `SetupLinesTests`, as M3b.12 ported the parser's. *(2026-12-24, the wizard's W3: the join's cases are now data too, `cli/testdata/coordinates/joined.json`, copied to the app's vectors. They are the rule of an answer that comes whole, on stdin or as the flag's value, which joins any number of pieces.)*
-
 ### B153. Code comments still mark as inferred what the walk answered
 - **What.** A search of the Go and Swift sources for comments that leave something to a walk ("until a walk", "walk settles", `[inf]`, `[unverified]`) found these, which the walk or the re-walk of 2026-12-21 answered against Google; no Swift comment is among them:
   - `planck/internal/providers/gke/client.go:286`: that Autopilot takes the node account at creation "is [inf] until a walk shows it". W2.1: Autopilot took the node account and read it back.
@@ -818,41 +808,6 @@ The build that folds the Connections legend and the minimap, by the operator's t
 
 [The wizard's design](design/install-wizard-design.md); W numbers are its steps (§11).
 
-### B162. A running instance beside a device add or an unreadable entry shows no Release
-- **What.** On the wizard's first screen, `StartEntry.init(both:)` never offers a way out for an instance that also has a pending entry, and `InstallResume` lets an unreadable entry win over a running instance, so its line says only that what this Mac holds cannot be read, with no word that the instance bills. farcast refuses a release only beside a readable pending install, or beside an unreadable entry while the record is at `provisioning` (`handOffUnfinished`, release.go); since 2026-12-25 one at a terminal or under `--yes` first finishes a hand-off that had stopped, and only `release --plan` and `--confirm`, the app's way, still refuse it (B296).
-- **Why it waited.** No fixture has such a pair, and farcast has no device add before M3b.16.
-- **Fix.** In `InstallResume.init?(_:in:)` let an unreadable entry win only at `provisioning`; in `StartEntry.init(both:)` take the standing and the way out from the instance, and drop the way out only where farcast refuses. Correct the comment there, and add both pairs to the resume tests.
-
-### B164. A create refused before it began is told as one that may bill
-- **What.** Any failure of the install's confirm but a changed plan sets `clusterMayExist`, so a refusal before anything was made says the cluster may be there and bill, and offers a removal that fails `install_state`.
-- **Why it waited.** It errs on the safe side, and the prototype cannot reach it. Due with W10: the design's §5.9 already has the wizard read `instances` after a failure.
-- **Fix.** After a failed confirm, run the listing and keep the failure on screen, and set `clusterMayExist` from whether the record exists. Never decide it from the phases alone: a lost event stream would hide a cluster that bills.
-
-### B165. Keep it, after a failed erase, drops the last copy of the teardown without a word
-- **What.** On the removal's page Keep it goes back to the start, which forgets the teardown the flow kept after a failed erase. The last page guards the same loss with a warning.
-- **Why it waited.** Rare: farcast erases before it removes the entry, so a rerun prints a block again.
-- **Fix.** In `InstallJourney.leaveName` and `removalHint`, when a teardown is kept, a failure stands and it was not ticked, say "Leave anyway" and the last page's warning, and give the button no shortcut.
-
-### B166. After a check that failed, going back to the setup means pasting its line again
-- **What.** "Show the setup again" shows the five steps with an empty box, and Check it stays closed until the line is pasted again, though farcast holds the line. So it is too for an install resumed at `coordinates_received`.
-- **Why it waited.** Not a dead end: Try again stands on the check, and the setup prints its line each time it is pasted.
-- **Fix.** Keep in `InstallFlow` that farcast holds an accepted line. With it and an empty box, let the main button check with no line, and have the box say the line is already on this Mac.
-
-### B167. An instance that farcast cannot finish is offered the rest of its install
-- **What.** `InstallResume` gives `.finishParts` wherever the listing's `missing` is not empty. farcast plans no rest for an instance whose reader or writer is not on the certificate route: its plan is blocked, `install_state`, with the four commands to run. Nor for one whose keys this machine does not hold.
-- **Why it waited.** farcast's side is settled since W5b (2026-12-25): nothing is planned there that would always fail. What stays is the app's, and it takes an instance installed in a terminal with `--google-made-key`, or one whose reader has an uploaded key. Due with W10, which asks for the first real plan.
-- **Fix.** Offer the rest only where the listing names both roles on the certificate route and this Mac's keys for them. Otherwise say on the instance's line that this Mac cannot finish it, and name the commands. Add the rows to the design's §9 and the resume tests.
-
-### B168. The prototype cannot play a stop after the cluster, a failed removal or release, or a hand-off left unfinished
-- **What.** `InstallFixtureRunner`'s install stops at the cluster or not at all, its abandon and release cannot fail, and no listing holds one name both pending and recorded.
-- **Why it waited.** A gap in what the fixtures show. The flow's tests cover the states.
-- **Fix.** Add a course where the install stops once at the load balancer or at TechnoCore, one where a removal's or a release's confirm fails once, and to the unfinished installs a `provisioning` record beside a verified entry of its name and a `keys_made` entry with no setup.
-
-### B171. The app's advice does not follow what the block says of a refused project
-- **What.** Since W2b (2026-12-24) the block names why a project's create or its billing link was refused, and what to do. For a refused create `BlockTrouble` has one case, `.projectRefused`, which sends the operator to a project of their own. For a taken ID, terms not accepted and a create that may still be running, the block says to paste again first. `.usedID`'s words, "the ID may be a deleted one", are the block's for a pool or a provider, and it says others of a project's ID.
-- **Why it waited.** The app runs no `farcast` before W10 and so shows no real block, and the words did not exist before W2b.
-- **Fix.** In W10, a case for each cause, found by the line's beginning, with the block's own remedy, and the app's quotes held to `setup_new_project.json`.
-
 ### B174. A changed plan does not say what changed
 - **What.** When farcast answers `plan_changed`, the new plan is shown under one sentence, and nothing marks the lines that differ.
 - **Why it waited.** The consent is sound: nothing was done, and only the new plan's digest can be confirmed.
@@ -874,14 +829,14 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Fix.** Clear it in `hover(_:in:)` when the pointer leaves the map, and add the case to `RegionMapTests.scroll()`.
 
 ### B180. The wizard shows no way to choose a `farcast` it did not find
-- **What.** With none found the first step names Settings (⌘,) and has no Choose…, no dropped file and no Look again, so the operator leaves the window to go on.
-- **Why it waited.** The prototype's finder is a fixture that lists three copies, one of them usable, and no course plays none found. Due with W10 and W11.
-- **Fix.** The three ways of the design's §6, under the same rules as a found one.
+- **What.** With none found the first step names Settings (⌘,) and has no Choose…, no dropped file and no Look again, so the operator leaves the window to go on. The wizard's core takes a file the operator chose, and looks again, since 2026-12-30 (`InstallAction.offer` and `.lookAgain`, `FarcastFinder.candidate`). Nothing on the screen asks it to.
+- **Why it waits.** It belongs to the live window (the wizard's W11), and no course of the prototype plays none found.
+- **Fix.** The three ways of the design's §6 on the first step, under the same rules as a found one, and a course where none is found.
 
 ### B181. The operator cannot leave while a plan is being made
 - **What.** `InstallFlow.isBusy` counts making a plan as a run that sends something, so Not now and Keep it are out until it answers. Back and the steps still show what was chosen.
-- **Why it waited.** A plan takes seconds, and the design lets a read be left but not a run that reaches Google.
-- **Fix.** Decide it with W10, when the plans' real times are known.
+- **Why it waits.** A plan takes seconds, and the design lets a read be left but not a run that reaches Google.
+- **Fix.** Decide it when the plans' real times are known, which no walk has measured yet (the wizard's W8).
 
 ### B182. The flow forgets that Google refused the setup by policy
 - **What.** Where the setup stopped at an organization's policy, the operator says so on the Google step, and the choice is gone once they leave it. So the removal's last page asks "Did a policy refuse it?" of everyone whose setup is not known to have run, instead of telling the one it concerns.
@@ -892,11 +847,6 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **What.** `HUDStripTests` (two lines) does not compile for visionOS. `./check.sh` never builds it there.
 - **Why it waited.** It predates W1.
 - **Fix.** Put the two lines under the platform they need.
-
-### B185. One cost is called by two names
-- **What.** The Install step's tiles call a part by the wizard's name ("The way in from here · Front door"), and "Every detail…" (`PlanWords.swift`) lists the plan's costs in farcast's words ("the public mTLS load balancer").
-- **Why it waited.** farcast's side is done: since W5b (2026-12-25) each cost line of a plan carries the floor's name for its part. The app reads no plan of farcast's before W10.
-- **Fix.** "Every detail…" says the wizard's own words for a cost line by its name, and farcast's where it knows no such name.
 
 ### B186. A record farcast cannot read stays on the first screen for good
 - **What.** For an instance whose record cannot be read, the wizard explains how to end its billing in Google's console. Afterwards the entry is still listed, and nothing says how to clear it.
@@ -974,35 +924,20 @@ The build that folds the Connections legend and the minimap, by the operator's t
 - **Why it waited.** It takes an absurd amount typed at a terminal. The app cannot send one, and a terminal can still go on or abandon.
 - **Fix.** One rule for a limit, at least a cent and at most what the app draws, at the flag, the prompt, `--check` and wherever a kept limit is used again. Not in the entry's own reading: an abandon must still open it.
 
-### B211. A limit equal to the total shown is called below it
-- **What.** The floor's total is USD 77.42375 and is shown as 77.42, so `--cost-limit 77.42` is said to be below it, by the install's warning and by `--check`.
-- **Why it waited.** It is a warning at one amount, over less than half a cent, and the comparison predates W2.
-- **Fix.** Compare both rounded to cents, in `belowFloor`.
-
 ### B212. A listing that is refused has two kinds
 - **What.** Where `pending/` or `instances/` cannot be listed, `install --check --project` says `record_unreadable` and `instances` says `internal`.
 - **Why it waited.** Both refuse, in the same words.
 - **Fix.** Give `instances`' two listing errors `record_unreadable`, with its comment, its test and the README's row.
 
-### B213. An abandon's document does not say what stayed on this machine
-- **What.** It is printed before anything is erased, so `abandoned` is true even where the keys or the entry stayed, which only stderr says: a text, or under `--events` the warning `files_left`, whose `left` names what stayed. No vector holds `partial`. *(2026-12-24: why there is no teardown is said since W4, `no_teardown`; the warning came with W5.)*
-- **Why it waited.** The order is right, since the block must not be lost, and the listing shows an entry that stayed.
-- **Fix.** A vector of a partial teardown. W10 reads the warning, or `instances` after an abandon, before the app says that the install is gone; `InstallFlow` says it at once today.
-
-### B214. A setup run that finds the name taken by a pending install is a usage error
-- **What.** The form's check says the name is free, a terminal begins an install by that name, and then the wizard's `--setup-only` with its values is refused as a usage error, exit 2 with no envelope, since a pending install keeps its own values. The app cannot tell it from its own mistake, and Try again repeats it.
-- **Why it waited.** It is safe, nothing being made or overwritten, and the app runs nothing before W10.
-- **Fix.** In W10: after an exit 2 from the setup run, ask `install --check` for the name and go back to the Name step where it is held.
+### B213. No golden vector shows an abandon that could not remove everything
+- **What.** An abandon's document is printed before anything is erased, so `abandoned` is true even where the keys or the entry stayed. Under `--events` the warning `files_left` names what stayed, and since 2026-12-30 the app reads it and says that not all of it is removed. A setup that is taken out only in part, `partial`, stands in no vector: the app's test makes one by editing `install_abandon.json`.
+- **Why it waits.** The document and the decoder are each tested.
+- **Fix.** A vector of a partial teardown, written by Go's own test.
 
 ### B215. The list of install's vectors is kept by hand
 - **What.** `TestEveryVectorFileIsProduced` compares the directory with a list in the test, so a vector whose test row was deleted stays, and the app's decoder is held to a document nothing prints.
 - **Why it waited.** Every vector in the list is written by a test today.
 - **Fix.** Build the list from the tests' own tables, as `worldVectors` does.
-
-### B216. The floor's lines add up to a cent more than its total
-- **What.** Each line is rounded to cents by itself: the five add up to USD 77.43 beside a total of 77.42, and the metered ones to 40.43 beside 40.42. Since W5b (2026-12-25) a plan's `standing_month_cents` can differ from the sum of its lines by a cent in the same way, since it is rounded once from the unrounded sum (`withStanding`, `connect.go`). The prototype's fixture hides it with a line a cent lower.
-- **Why it waited.** Both are farcast's own figures, and nothing sums them. The app shows farcast's total.
-- **Fix.** Before W10 shows the real offer, round the lines so that they add up to the total, in the CLI's document.
 
 ## From the install wizard's W2b (build and review, 2026-12-24)
 
@@ -1085,14 +1020,14 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 ## From W4 of the install wizard (its review, 2026-12-24)
 
 ### B224. Plans of a damaged pending install that `--confirm` cannot carry out, and words of its blocks
-- **What.** In each of these `install --plan` prints a plan with no block, and `--confirm` of its digest then fails with nothing created: a stopped hand-off whose record and entry were edited apart; another program's file in `instances/$INSTANCE`; an `identity/` in both the entry and the instance; an entry whose `pending.yaml` is gone while its `identity/` stands beside a record. The error names `farcast install --name $INSTANCE` and `--plan`, which fail the same way, and `release` cannot finish such a hand-off either. A writer key file that is missing or widened while its certificates are whole is not seen either: there `--confirm` records the instance, cannot open the writer, and names `release`, which needs the same key; a widened file is mended with `chmod`, a missing one leaves the free setup in Google with no block to remove it. In words: a 429 or a 5xx of Google's token services is a block, `credential_refused`, where "try again" would be right; the blocks for an ended anchor and for a key that cannot be opened do not name `--abandon`; those of an install at `keys_made` and of one on fallback 3 name a command that then refuses and names the right one; the block of a stopped hand-off in a region Google refuses names `release`, whose own look-up may be refused there too; the setup line names no `--name`, and an abandon's plan leaves to its result that an earlier block, a project the setup made or a downloaded key file may be there; a provider's FailedPrecondition or Unimplemented is told as a region it may not know; the plan's human cost line of an install says "1 replica(s) at 0m CPU and 0 MiB"; and an entry with no usable date is called pending since year 1.
+- **What.** In each of these `install --plan` prints a plan with no block, and `--confirm` of its digest then fails with nothing created: a stopped hand-off whose record and entry were edited apart; another program's file in `instances/$INSTANCE`; an `identity/` in both the entry and the instance; an entry whose `pending.yaml` is gone while its `identity/` stands beside a record. The error names `farcast install --name $INSTANCE` and `--plan`, which fail the same way, and `release` cannot finish such a hand-off either. A writer key file that is missing or widened while its certificates are whole is not seen either: there `--confirm` records the instance, cannot open the writer, and names `release`, which needs the same key; a widened file is mended with `chmod`, a missing one leaves the free setup in Google with no block to remove it. In words: a 429 or a 5xx of Google's token services is a block, `credential_refused`, where "try again" would be right; the blocks for an ended anchor and for a key that cannot be opened do not name `--abandon`; those of an install at `keys_made` and of one on fallback 3 name a command that then refuses and names the right one; the setup line names no `--name`, and an abandon's plan leaves to its result that an earlier block, a project the setup made or a downloaded key file may be there; a provider's FailedPrecondition or Unimplemented is told as a region it may not know; the plan's human cost line of an install says "1 replica(s) at 0m CPU and 0 MiB"; and an entry with no usable date is called pending since year 1.
 - **Why it waited.** Each needs farcast's own files to have been changed or removed by hand, or is wording. Nothing is created, billed or deleted, and what a wrong hint names refuses too.
 - **Fix.** Make `adoptionMatches`' and the adoption's own checks in the plan, as `install_state` blocks that name the path in the way; look at the writer's four files by stats in `anchorEnds`; give a token service's 429 and 5xx a kind of their own in `kube`; and the texts. Test rows with them, for what is right today: only the writer's anchor ended; the caller's own stop and the bound at once; a record that names another instance; keys and certificates that do not belong together.
 
-### B225. An install and another run, or a full disk, at once
-- **What.** (1) If the record cannot be saved after the cluster was made, the error is the file's alone: it does not say that a cluster runs and bills, or name `release`. (2) Two confirms of one digest at once can, rarely, leave a running cluster under a record at `provisioning`, and neither answer says so; `release` takes it. (3) `release` deletes the cluster of the instance's name without looking whether it is the one this instance's setup made, and the text of a failed create names `release` also where the cluster was there before. *(2026-12-25: not where its nodes run as another account. But that is not recorded, so the next run on such an instance, and a "no" to its question, still name `release`.)*
-- **Why it waited.** (1) and (3) are older than W4, and (2) needs two runs within about a millisecond (B79).
-- **Fix.** Wrap the save's error; take the hand-off exclusively, with a lock held from the last look to its end; and in `release` compare the cluster's node account with the record's before its delete. The app starts no second confirm while one runs.
+### B225. A record that cannot be saved after the cluster was made says nothing of the cluster
+- **What.** The error is the file's alone: it does not say that a cluster runs and bills, or name `release`. Since 2026-12-30 the record is saved to the disk before a cluster is asked for, so a disk that is full by then is met first.
+- **Why it waited.** It is older than the wizard's W4, and needs a disk that fills up during the create.
+- **Fix.** Wrap the save's error.
 
 ## From W5 of the install wizard (its review, 2026-12-24)
 
@@ -1104,7 +1039,7 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 ## From W7 of the install wizard (its reviews, 2026-12-24 to 2026-12-25)
 
 ### B227. What `release`'s plan and result say in rare states
-- **What.** (1) A keeper that this machine keeps, because the instance has a keyring and no bucket or its CA is gone, is listed under `elsewhere` too, as a device release cannot reach. (2) For a record that names no registry the plan's delete names the instance (`atlas`) where the repository deleted is `farcast-atlas`. (3) A record that another release removed just before this one's status write is refused as `not_found`, in words that say the cluster may still be billing and the instance is kept; nothing was deleted, and `plan_changed` would be right. (4) A finish's plan still says "once everything in the cloud is gone" and why the block is not shown before that. (5) A file of the instance that cannot be looked at refuses the plan, kind `internal`, naming the file and the cause. (6) The result's count and "it held nothing" are of the first look, so with `--delete-data` an object written after it is destroyed and not counted.
+- **What.** (1) A keeper that this machine keeps, because the instance has a keyring and no bucket or its CA is gone, is listed under `elsewhere` too, as a device release cannot reach. (2) For a record that names no registry the plan's delete names the instance (`atlas`) where the repository deleted is `farcast-atlas`. (3) A record that another release removed just before this one's status write is refused as `not_found`, in words that say the cluster may still be billing and the instance is kept; nothing was deleted, and `plan_changed` would be right. (4) A finish's plan still says "once everything in the cloud is gone" and why the block is not shown before that. (5) A file of the instance that cannot be looked at refuses the plan, kind `internal`, naming the file and the cause. (6) The result's count is the writer's, taken after the answer and before the first delete *(since 2026-12-30)*. With `--delete-data` an object written after it is destroyed and not counted, unless the human was told that the bucket is empty or gone.
 - **Why it waited.** Words and rare states. No delete is wrong in any of them, and with (6) the flag was given for whatever the bucket holds.
 - **Fix.** Leave this machine's device out of `elsewhere` whenever the plan's `here` speaks of it, but not where the keeper is another instance's of the same name. The provider's own name of the repository in the fact. `changedAfterPlan` for a record that went away. The finish's own words. An item that cannot be looked at listed as there. The count from the drain itself.
 
@@ -1116,9 +1051,9 @@ The program behind farcast.one and its discussion board, [`sdk/go/examples/site`
 - **Fix.** Refuse the three on such a record, in words that name the resume and `release`, or block the plan.
 
 ### B229. What a create that did not finish still says wrongly, and one case no command gets past
-- **What.** (1) In a region Google refuses, the plan's way out is `release`, whose own look-up of the cluster is refused the same way: it fails each time, prints no teardown block, and leaves the record at `deleting`, which no command then gets past. The setup's pool and accounts stay at Google. (2) With two runs on one record, one that failed saves `error`; if the other's cluster then comes up and its registry is refused, its last save ends in config's raw conflict, the endpoint not saved, though a third run mends it. (3) On the route of a Google-made key, a cluster that failed is answered with "`--coordinates` finishes it", which it cannot. (4) Where the reader cannot be used, only `farcast install --name $INSTANCE` and `--plan` are named, not `--coordinates <line> --yes`, which needs the writer alone; and the plan's block then says to paste a setup block that `--setup-only` no longer shows. (5) `--abandon` on such a record names `release` alone, and not the way on, against the README. (6) The app's prototype plays the warning `cluster_adopted` on a create gone on with, which farcast does not say there.
-- **Why it waited.** In (1) no cluster can be there and what stays costs nothing; what Google answers for such a region is not known before the walk, W8. The rest is words, or needs two runs and a refusal at once.
-- **Fix.** (1) After the walk: `release` takes a look-up refused in that way as no cluster, where a create in that region was refused the same way. (2) Load the record again and put the endpoint and the status onto it. (3) to (5) the words, each with a row. (6) with W10.
+- **What.** (1) In a region Google refuses, the plan's way out is `release`, whose own look-up of the cluster is refused the same way: it fails each time, prints no teardown block, and leaves the record at `deleting`, which no command then gets past. The setup's pool and accounts stay at Google. (2) On the route of a Google-made key, a cluster that failed is answered with "`--coordinates` finishes it", which it cannot. (3) Where the reader cannot be used, only `farcast install --name $INSTANCE` and `--plan` are named, not `--coordinates <line> --yes`, which needs the writer alone; and the plan's block then says to paste a setup block that `--setup-only` no longer shows. (4) `--abandon` on such a record names `release` alone, and not the way on, against the README.
+- **Why it waited.** In (1) no cluster can be there and what stays costs nothing; what Google answers for such a region is not known before the walk, W8. The rest is words.
+- **Fix.** (1) After the walk: `release` takes a look-up refused in that way as no cluster, where a create in that region was refused the same way. (2) to (4) the words, each with a row.
 
 ## From ADR 0026's P1 (build and review, 2026-12-24)
 
@@ -1307,12 +1242,6 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 - **Why it waited.** Only tests, and no run that does one of these is known.
 - **Fix.** Refuse an object whose namespace is not there; take the expected values from the pending entry the rig began with; verify both certificates against the CA; keep the project a provider was opened for, and compare it; note a write once the cluster took it; and keep a cluster that is still being made.
 
-### B285. An install whose storage is still locked looks finished in the app
-- **What.** In the app an empty `missing` is an install that is done. So once the wizard is left, the start list says that all of it is up, also where DataSphere was late or its storage was not opened: `farcast instances` does not say that a storage is sealed.
-- **Where.** `InstallResume.swift`.
-- **Why it waited.** Nothing is lost, the FarCast is whole, and `farcast storage unseal $INSTANCE` works.
-- **Fix.** After an install that ended without a result, or with the keyholder at `starting` or `sealed`, the app reads `farcast world` before it says that it is done (W10).
-
 ### B286. The table of `farcast instances` does not say that parts are missing
 - **What.** Its columns come from what the record calls deployed, which is written before an apply. So after a stop at the keyholder's apply an instance looks as a whole one does, while `-o json` names the keyholder and the reader's read of the bucket in `missing`.
 - **Where.** `humanInstances` in `instances.go`.
@@ -1363,29 +1292,17 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 
 ## From W5c of the install wizard (2026-12-25)
 
-### B294. The copy of the storage keys can be reported as written though it is not whole
-- **What.** `storage key export` does not look at the error of closing the file, and leaves a file behind where a write failed. So a copy on a full or a network disk can be cut short, and is then reported as exported, or stays there looking like one.
-- **Where.** `keyExportCommand.Run` in `storagekey.go`.
-- **Why it waited.** It predates the install wizard, and nothing has met it. The keys on the Mac are untouched.
-- **Fix.** Sync and close with both errors looked at, and remove the file where any of it failed. It is to be done before the app offers the copy (the wizard's W10).
-
 ### B295. The opening's look at a replaced keyholder has never met a real cluster
 - **What.** Where an install deploys a keyholder that its record already names, the cluster replaces the replicas one after another, and each new one comes up sealed. So the opening ends only once the cluster says that it has replaced them all. That look was tried against scripted answers alone. A replacement that never ends uses the whole 5 minutes, though every replica is open meanwhile, and the run then warns `storage_not_opened` and says `starting`.
 - **Where.** `wholeRun.settled` in `storageopen.go` and `StatefulSetSettled` in `farsight/cli/internal/cluster/cluster.go`.
 - **Why it waited.** A first install does not make this look. It takes a stop at DataSphere's apply and a run that goes on. The warning says why, and `storage unseal` opens what is left.
 - **Fix.** Meet it at W13, by stopping a run at DataSphere's part. *(2026-12-27: W13's terminal walk was a first install and was not stopped, so it did not meet it.)* Then decide whether replicas that are all open deserve a warning of their own.
 
-### B296. `release --plan` cannot give up an install whose hand-off stopped, and the question does not say that one is finished
-- **What.** Such an instance is released at a terminal or under `--yes`: the hand-off is finished on this machine first. `release --plan` and `--confirm` refuse it, `install_state`, so the app, which has no other way, cannot remove it before its install has gone on. The terminal's question does not say that the hand-off will be finished. And where a pending install stands beside a record that is past `provisioning`, `release` names `install --coordinates`, which refuses such a record in words that name `release`. After a hand-off that stopped, `release` also deletes the cluster of the instance's name, though this install never asked for one: a cluster of that name is then another's. It looks at no cluster before it deletes, so a record whose create met another install's cluster deletes that one too.
-- **Where.** `handOffUnfinished` and `msgHandOffInstall` in `release.go`, with `step.handOff` and the call of `DeleteCluster` there, the plan in `releaseplan.go`, `resumeHandOff` in `install.go`, and `msgAskReleaseToo` in `installask.go`.
-- **Why it waited.** Nothing in the cloud bills yet at a hand-off that stopped, unless a cluster of the name was there before, and the terminal has a way. No run of farcast leaves a pending install beside such a record. Another's cluster under the name takes two installs of one name in one project and region, and `release` names the cluster in its question and says that it deletes it. *(Since 2026-12-25 the refusal of `install --abandon` for a recorded instance says so too.)*
-- **Fix.** A notice in `release`'s plan and a line before its question, that this machine finishes the install's record first; then let `--confirm` do it (W10). For a pending install beside such a record one text that names a way which works. After a stopped hand-off delete nothing in the cloud: save the record once as `deleting` with `cloud_deleted`, so that a run that fails on this machine is not followed by one that deletes by name, go on to the local files, and let the question and the result say that no cluster was asked for and none is deleted. No writer is needed for it, and `msgAskReleaseToo` goes. For every other record `release` reads the cluster first (`planck.ClusterReader`), and refuses one whose nodes run as another install's account.
-
-### B297. The app does not play every way the opening can end
-- **What.** The prototype's courses have a DataSphere that does not answer in time. They have none for one that answers and is not opened, for a run that stops during the opening, or for storage keys that are on another machine, where the plan opens nothing and says so. farcast's code `rollout_unfinished` for `datasphered` means two things, replicas that did not answer in time and an open storage whose replacement could not be looked at, while the app's `storageLate` leaves the part locked. Its words for a plan that sends no working key say "since there is no application yet", which is not known where the cluster was up before; farcast says something else there.
-- **Where.** `InstallCourse.swift`, `InstallFixtureRunner.swift`, `InstallWarning` in `InstallRunner.swift`, `PlanWords.swift`, and `sayOpening` in `storageopen.go`.
-- **Why it waited.** The app runs no install yet. Its flow is tested with both warnings.
-- **Fix.** With W10: take the part's state from the result's `parts`, never from the code; and a course for each. Say "since no application has working keys yet".
+### B296. `release` deletes a cluster by its name alone
+- **What.** `release` hands planck the cluster's name and region, and the GKE adapter's `DeleteCluster` deletes what stands there. Its look-up brings the account that the cluster's nodes run as, and nothing compares it with the instance's own. So a release of an instance beside another install's cluster of the same name, in the same project and region, deletes the other's, and its plan does not say so. The registry's delete checks a mark, but the mark is the instance's name, so another install's registry of the same name passes it. An install that stopped in its hand-off deletes nothing in the cloud since 2026-12-30. A record at `provisioning` with neither `cluster_asked` nor an entry beside it, as after a "no" to the cost question of such a hand-off on a Google-made key, may have asked for no cluster either, and is still released by name; `instances` says `cluster_asked: true` of it.
+- **Where.** `DeleteCluster` in `planck/internal/providers/gke/gke.go`, and `destroy` in `cli/release.go`.
+- **Why it waited.** It is older than W10, and takes two installs of one name in one project. Where farcast can tell that the cluster is another's (`cluster_foreign`), its words and the app's no longer send anybody there; B329 and B332 are where it cannot. But `farcast release <name>` typed by hand still does it, and so will a removal from an app started anew, which has not heard farcast say so yet, once the app runs one (W11).
+- **Fix.** Hand the delete the expected node account, which the record has. Refuse a cluster that reports another one with `planck.ErrClusterForeign`, before anything is sent and before the wait for a delete that already runs. Look as the reader too, for the plan and before the question. A cluster that reports no account, as a broken one may, is deleted as now, and the words say that farcast cannot tell. `release` then needs a way to leave a foreign cluster and take the rest, and the registry the same thought. The look-up and the delete stay two calls, so a cluster replaced between them would still be deleted.
 
 ### B299. Smaller things around the question of the whole
 - **What.** (1) The warning of a limit below the floor says that TechnoCore would reach it "before a single application ran". It compares what the month has cost so far, so it reaches such a limit some days before the month's end; the question of the whole says that rightly. (2) Where some applications have working keys and another ran before there was a keyholder, neither the question nor the plan says that the other needs `farcast run` once more. It takes a `storage deploy` that failed halfway, and a `run` after it. (3) On Windows what was typed before a question is not dropped.
@@ -1435,3 +1352,139 @@ Found while the owner's helper was made to forget what the board forgets, in [`s
 - **What.** When visitors could not come in before the command either, or TechnoCore lets the old entrance serve no more, there is no old entrance worth going back to. So a new one that does not start stays, does not answer, and TechnoCore closes the site after ten minutes.
 - **Why it waits.** Nobody loses anything that worked, and the message says that visitors cannot come in and to run the same command again.
 - **Fix.** Give it no copy until the next run, once a walk has shown how it looks.
+
+## From the Mac app's core, the install wizard's W10 (2026-12-30)
+
+[The design](design/install-wizard-design.md), §11. Built offline and not walked, and the app starts none of it before its live window (W11).
+
+### B316. What does not take the lock of an instance
+- **What.** `install`, its abandon and `release` hold a lock on the instance's name while they work, so a second one is refused (`run_in_progress`). (1) `connect`, `reader grant`, `kernel deploy`, `storage deploy`, the uploads and the other commands that write to an instance take none, and can run beside them. What keeps a bucket from being made beside a release is only that the record says `deleting` by then. (2) `install --verify-only`, and an `install` that waits for its line or its answer, look at the pending entry again just before they save it, and hold no lock. Between that look and the save another run can move or remove the entry.
+- **Where.** `holdRun` in `cli/runlock.go` and who calls it; `stillPending` and its callers in `cli/install.go`.
+- **Why it waits.** It was so before. Each of the others reads the record again before it writes, and the app runs none of them. In (2) the time is very short, and nothing is asked of Google in it that costs money.
+- **Fix.** (1) The same lock, from the command's answer to its end, with a row for each in the lock's tests. (2) The lock around the look and the save alone.
+
+### B317. A verification can run out of time while the Mac sleeps
+- **What.** The app counts a run's time with a clock that goes on while the Mac sleeps. A read is not harmed. A verification may take minutes, and one that slept past its limit is stopped as soon as the Mac wakes.
+- **Where.** `ProcessExecutor.swift`.
+- **Why it waits.** Nothing is lost: `farcast` keeps the setup's line, and the same check runs again with no paste. The app starts no verification before W11.
+- **Fix.** Keep the Mac awake while a run that is not a read is at work, as the design's §6 has it, or count only the time the Mac was awake.
+
+### B318. No test that runs by itself starts a process through the app's executor
+- **What.** The rules of stopping, the splitting of lines and the keeping of output are tested values in FarSightCore. `ProcessExecutor.swift`, which starts the process, fills its stdin and sends the signals, is in the app target and was tried by hand alone, a start that fails too.
+- **Why it waits.** The app target has no tests of its own, and what the project may hold is a fixed list in `check.sh`.
+- **Fix.** Move the file into a target that the package's tests can reach on macOS, or give the app target a test bundle, with a small program that prints, waits and ignores SIGTERM.
+
+### B319. Nothing in the source gate holds the pasteboard and the browser to their one file each
+- **What.** One file writes to the pasteboard (`Pasteboard.swift`, which keeps a copy on this device) and one opens an address (`SystemAddressOpener.swift`, one of three fixed ones). A second writer or opener would pass `./check.sh`.
+- **Why it waits.** There is no second one, and a review would see it.
+- **Fix.** Refuse `NSPasteboard`, `UIPasteboard` and `NSWorkspace` in every other Swift file, tests aside.
+
+### B320. The only copy of a teardown can be lost
+- **What.** `release` prints the text that takes the setup out of Google once, in its result, and then removes the record it was made from. Its plan names the text by its SHA-256 alone. An abandon that is done prints it no more either. So it is gone where (1) that answer never comes, since the app crashed or `farcast` was killed; (2) the app ends by the Dock's Quit, a logout or a forced quit before anybody copied it, since only the menu's Quit asks; (3) the operator leaves a page whose answer nobody could read with "Leave anyway". The app can then only say what to look for in Google.
+- **Where.** `cli/release.go`, `cli/releaseplan.go` and `cli/installabandon.go`; `OnlyCopy.swift` and `ConnectedApp.swift`.
+- **Why it waits.** What stays at Google costs nothing. (1) takes a run that is cut off at its very end. The app starts no removal before W11.
+- **Fix.** Print the text in the release's plan too, or keep it on this machine until somebody has copied it. That is a new file that names accounts, so it is the operator's choice, and it would end all three. For (2) alone an app delegate would do, which needs an attribute that `check.sh`'s source gate refuses today.
+
+### B321. `farcast` does not tell the app that the storage keys are not on this Mac
+- **What.** (1) Where the storage is locked and its keys are on another machine, the way on is `farcast storage key import` and then `farcast storage unseal`. The wizard names `unseal` alone, and `unseal` refuses there. `install`'s plan says it in a sentence, and neither a fact nor `world` has a code for it. (2) Where `keys.yaml` is missing or cannot be read, the page for a copy of the keys is offered all the same, says that they are in a file on this Mac, and after the failure says to choose another place, which cannot help. The news stands only in `farcast`'s own words.
+- **Why it waits.** It takes an instance whose keys are elsewhere or damaged, and `farcast` itself names what is wrong when it refuses.
+- **Fix.** A kind of its own for a keyring that is not here or cannot be read, and a code in `world`'s alert or a fact in the plan. Then the app's words, "another place" only where the failure is about the place, and a course of the prototype.
+
+### B322. The notices in a plan have no codes
+- **What.** A plan's notices are `farcast`'s own sentences. Some name a flag or a command, which means nothing to somebody who uses the app alone, and the app shows them under "Every detail…" as they are. One it has to act on: where an instance has storage keys and its record names no bucket, `release` says in a notice which buckets to look for. The app tells that case from two facts and writes the pattern `farcast-<name>-*` itself. If `farcast` changes the pattern, the app is wrong and no test says so.
+- **Where.** `PlanWords.swift`.
+- **Why it waits.** What the operator must know before the yes is said in the app's own words, and both sides say the one pattern there is today.
+- **Fix.** A code for each notice, as the warnings have one, with the pattern in the one about the bucket, and the app's words for each.
+
+### B323. What a plan may say is held to Go's by hand
+- **What.** The app refuses a plan with a word, a fact or a member that it does not know, on purpose: one yes covers everything a plan states. Its lists of them are written in Swift, and a Swift test writes Go's lists of words out again. One that Go gains closes the app's yes, and no check fails until a golden plan has it.
+- **Where.** `WirePlanDocument.swift` (`WirePlanOdd.members`), `CLIPlanDocument.swift` and `CLIPlanDocumentTests.swift`.
+- **Why it waits.** Every one that a golden plan uses is covered, and an unknown one refuses and is not passed over.
+- **Fix.** Files written by Go's tests, as `kinds.json` is, with every word a plan can use and every member it can have, copied to the app's vectors.
+
+### B324. The boxes for the passphrase take what cannot be typed later, and misjudge a line's end
+- **What.** (1) A passphrase of 1024 bytes or more, or one with a carriage return inside, opens the copy of the storage keys from a file or a pipe, and cannot be typed into `farcast storage key import` at a terminal, which the page names as the way back. The page does not say so. (2) One pasted with the end of its line is called one that ends with a space, "and it counts", and one with an unusual character. Both are untrue: the end of a line is dropped.
+- **Where.** `PassphraseEntry` in `KeyCopy.swift`.
+- **Why it waits.** Nobody types 1024 bytes, and the copy is not lost. The page saves nothing before W11.
+- **Fix.** Take the cautions from the passphrase after its line ends are dropped, as `Passphrase` drops them. A caution for one too long to type, or a limit of 1023 bytes. Refuse a carriage return inside.
+
+### B325. A place for the copy is called free that `farcast` then refuses
+- **What.** A folder that cannot be written or read, a name that is too long, and a link that leads nowhere all count as free. `farcast` refuses after the passphrase was typed twice, and it has to be typed again.
+- **Where.** `KeyCopyPlace` in `KeyCopy.swift`, and `LocalFileProbe`, which follows links.
+- **Why it waits.** Nothing false is said of the copy, and nothing is written.
+- **Fix.** With W11's save panel: ask whether the folder can be written and whether the name fits, and take a link of any kind as taken. `farcast`'s own refusal stays the last word.
+
+### B326. When the page for a copy of the keys is offered, and when it closes
+- **What.** (1) If a press on the first screen is still being answered as the page is opened, that answer can move the screen and close the page, over what it has just said ("The copy is saved") or while somebody types. (2) The last page of an install offers a copy of an instance that is being released or has a pending entry beside it. The first screen does not.
+- **Where.** `mayCopyKeys` and the reads that are made again in `InstallFlow.swift`; `KeyCopy.isOffered`.
+- **Why it waits.** (1) is rare, since that read asks this machine alone. In (2) the copy is a true one of the keys still there.
+- **Fix.** (1) Hold such a read back until the page is left. (2) One rule for both screens.
+
+### B327. Nothing says that a copy of the storage keys is out of date
+- **What.** A copy holds the keys there are that day. A new application's keys, made at its first `run`, and the new ones of `storage key rotate` are in no older copy. `run` says so on stderr, `rotate` does not, and the app's page says it once, for applications alone. The app cannot tell whether a copy is out of date.
+- **Why it waits.** The live keyring has them all. Only a lost Mac with an old copy meets it.
+- **Fix.** `rotate` says it too, and `instances` says when the keyring last changed, so that the first screen can offer another copy. A page that brings a copy back, in the place of a command for Terminal, belongs to 7.1.
+
+### B328. Smaller things in the app's core
+- **What.** (1) A `farcast` that crashes ends with exit 2, as a refused command line does. The app tells the two apart for runs that write, and not for a read, whose message then calls the crash a refused command. (2) After an abandon whose plan changed, the page can show the teardown from before beside a new plan that has none, and does not give `farcast`'s reason for that. (3) `SetupLines.SetupLine`, the value of a parsed setup line, has Swift's own description, with the line's IDs. Nothing keeps or prints one.
+- **Why it waits.** (1) A read does nothing. (2) The older text is the useful thing, and the page says that it may not name everything. (3) Nothing holds the value.
+- **Fix.** (1) A kind of its own for a crash. (2) Show the reason beside the older text. (3) The same description as `PastedLine`'s.
+
+### B329. The record says that a cluster was asked for, and not whether it is this install's
+- **What.** (1) An `install --yes` that asked for no cluster before and finds one under its name says `cluster_foreign`, but the record was marked `cluster_asked` before planck looked. So the next plan calls that cluster, where it failed, logs otherwise or reports no node account, `cluster_failed`, most likely this install's own, and names `release`, which deletes it. A wait that is cut or reaches its bound over such a cluster says "its cluster" too. (2) An instance whose own cluster read back with another node account is told by the run that made it that the cluster may be there and bill. Every later plan says `cluster_foreign` and to leave it, and the app offers no removal.
+- **Where.** `provisionAsked` in `cli/install.go`, `cluster` in `cli/installplan.go`, and `waitReady` in the GKE adapter.
+- **Why it waits.** (1) takes two installs of one name in one project, and the app always plans first, whose plan before such a run is right. (2) Nobody has seen GKE read an account back differently, and the words name the provider's console.
+- **Fix.** Keep in the record that Google took this install's create, which planck's progress says (`CreateAsked`), and not only that one was asked for, and let the plan, the create and the app's list go by it. In (1) save the record without the mark again where the cluster was there before. The new mark must not outlive the cluster: where the own one was deleted by hand, one of the same name is another's.
+
+### B330. A hand-off that came back with its keys is told to release, and `release` refuses it
+- **What.** Where a power cut brings a pending entry back whole beside a record that says `cluster_asked`, the plan's block and the words after a "no" name `farcast release <name>`. `release` refuses such an entry while it holds the keys, with nothing deleted, and says how to go on by hand.
+- **Where.** `mayHaveAsked` in `cli/installplan.go`, `handOffUnfinished` in `cli/release.go`.
+- **Why it waits.** It needs that power cut and a cluster that cannot be used.
+- **Fix.** Let the words ask what `release` asks (`releaseStepOf`), and where it refuses, give its own way on.
+
+### B331. Words around an upload that meets a release
+- **What.** (1) An upload whose bucket was made while the record was being marked says that it created the bucket, and then that farcast creates nothing for the instance. (2) A bucket that has only a name in the record, and is being made at that moment, is said to "no longer exist". (3) Three of `release`'s stops say that it deleted "its cluster and its image registry" on a record that names no registry. (4) An upload that meets the moment in which a release counts a bucket recorded late is told to finish the release, though the release may refuse, take its mark back, and the instance go on.
+- **Where.** `ensureBucket` in `farsight/cli/internal/storage/storage.go`; `msgReleaseBucketAppeared`, `msgReleaseBucketFilled` and `msgReleaseNotRecounted` in `cli/release.go`.
+- **Why it waits.** Words only: nothing is lost or left billing, and whoever follows (4) is asked again.
+- **Fix.** (1) Words of its own after a create: the bucket was made, nothing was written into it, and the release deletes it. (2) "was not found" for a bucket that the record does not call created. (3) Name the registry only where there is one. (4) Say that the upload can be tried again if the release stops.
+
+### B332. A create that finds its cluster's name taken in between names `release`
+- **What.** Where planck's look finds no cluster and Google then answers the create with AlreadyExists, `install` says that "its cluster may be there all the same, and bill" and names `release`, which would delete a cluster that another run made in between.
+- **Why it waits.** It is older than W10, and the answer is ambiguous: a create whose first answer was lost can get it for its own cluster. `release` asks for the typed name first.
+- **Fix.** Say there that farcast cannot tell whose the cluster is, and to look at it in the provider's console before a release.
+
+### B333. An instance that farcast no longer finds still reads as installed and billing
+- **What.** Where farcast answers `not_found` and the look after it fails, the removal pages say that it found no such FarCast here and that what there is may still bill. Three other pages do not say so. (1) The ready page, after a look at the storage: "All of it is made", and that it bills. (2) The same page, after a copy of the storage keys that ended so: that answer is followed by no look at all, so "All of it is up" stays until something else is pressed. (3) The install's page, after a yes that ended so.
+- **Where.** `doubtListing` and `asksForLook` in `InstallFlow.swift`, and the ready and install pages in `InstallJourney.swift` and `InstallJourneyHelp.swift`.
+- **Why it waits.** It takes a removal in a terminal while the app stands on that page, and then a look that fails. The page errs toward "it bills", and nothing is deleted or left without a word.
+- **Fix.** Take a `not_found` of a storage read, a copy or an install's confirm as doubt in what was listed, look after a copy that ends so, and say the removal pages' sentence where that look fails.
+
+### B334. A refused copy of the storage keys always advises another place
+- **What.** "No copy was made" ends with "Choose another place to try again", also where no place helps: another farcast is at work, the instance is not there, its record cannot be read, or farcast could not be started or is of another build.
+- **Where.** `again` in `KeyCopyWords.swift`.
+- **Why it waits.** Words only. farcast's own reason stands above them, and the keys are as safe as before.
+- **Fix.** Keep "another place" for a failure of the file itself. For the kinds that `InstallWords.meaning` has words for, say those, and only that the passphrase is typed again.
+
+### B335. A new plan with a partial teardown takes the place of the whole one
+- **What.** An abandon that is cut off while it erases the keys can leave the pending entry without all of them. The next plan's teardown is then a partial one, which may leave the identity pool and some of its providers in Google. The app shows that text in the place of the whole one from before, does not say that a better one was there, and a quit does not ask about it. `farcast`'s own words in a terminal say the opposite: paste the block of the earlier abandon.
+- **Where.** `receive` in `InstallFlow.swift`, for the plan and the result of an abandon, and `isTeardownLastCopy` in `OnlyCopy.swift`.
+- **Why it waits.** What stays in Google is free, and the page names it. It takes a removal that is cut off while it erases.
+- **Fix.** Take a new text over the one held only where it may not leave the pool (`mayLeaveThePool`). Otherwise keep and show the one held, and count it as the last copy. `teardown` then prefers it to a partial plan's.
+
+### B336. "This may be the only copy left" stands where nothing is at stake
+- **What.** (1) Where the first confirm of an abandon never began (`farcast` could not be started, is of another commit, or was refused beside another farcast), nothing is erased, and any plan prints the text again. The page still says that this may be the only copy, and a quit asks. (2) So they do over a new plan that has a text of its own and is blocked.
+- **Where.** `isTeardownLastCopy` in `OnlyCopy.swift`, which goes by whether the plan can be agreed to.
+- **Why it waits.** It is on the careful side, and ends with the next good plan.
+- **Fix.** No last copy where the plan on screen, not agreed to yet, has a text of its own, blocked or not, nor where the run ended before anything of it began.
+
+### B337. Three rare turns in which the app's words about another install's cluster are not right
+- **What.** After farcast has answered `cluster_foreign` for a name, the app keeps that for as long as it runs (`anothers`), until farcast says otherwise. (1) The other cluster goes, the install is gone on with in a terminal, and its own create ends in an error state. farcast then blocks every plan as `cluster_failed`: most likely this install's own, but it cannot tell. The page shows that, and beside it still says for certain that the cluster is another install's, and to keep this one. No removal is offered here until the app is started anew. (2) Where a release's plan and the look after it both fail, the page says that "this removal may have deleted it already", though none was begun, and no longer says that leaving keeps the cluster. (3) On the install's page of one whose removal has begun, "going on would delete it" stands beside "Look again ... FarCast asks Google, and asks you before it goes on".
+- **Where.** `noteAnothers` in `InstallFlow.swift`, `saysAnothers` and `mayHaveDeleted` in `InstallJourneyRemoval.swift`, `installHelp` in `InstallJourneyHelp.swift`, and `StartEntry.swift`.
+- **Why it waits.** Words only, and on the careful side: nothing is deleted by them. (1) takes two installs of one name in one project and a create in a terminal that fails, all while the app runs, and farcast's own words on the same page name the way out.
+- **Fix.** (1) Remember where the last word was `cluster_failed`, say "may be another install's" there, that farcast cannot tell now, and to look at it in the provider's console, on the install's page and on the start, and still offer no removal. (2) Say that a removal may have deleted it only where one was confirmed since the last listing, or the record is at `deleting`. (3) Leave the last sentence out once a removal has begun, and say that the start goes on with it. B296 makes most of this unnecessary. Whoever builds that one looks at `noteAnothers` too, since a listing that shows an instance whole takes its name out.
+
+### B338. With the box ticked, the page still says to take the setup out now
+- **What.** Where the only copy of a teardown stands on the page and the operator has said that it ran, the first line still says to take the setup out of Google now, and the pane still warns that this may be the only copy left.
+- **Where.** `removalAbout` in `InstallJourneyRemoval.swift`, and the last copy's pane in `RemovalChoices.swift`.
+- **Why it waits.** Words only: the hint, the quit and the button already go by the tick, and nobody is held up.
+- **Fix.** Say what is left instead: the setup is out of Google, and this device still has to forget it. Keep the pane's button to read the text, without the warning.

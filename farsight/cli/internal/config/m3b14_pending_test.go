@@ -304,11 +304,11 @@ func TestAdoptPendingMovesTheStagedKey(t *testing.T) {
 				}
 			} else {
 				clear := stopBefore(t, adoptRemove)
-				if err := d.ResumeAdoption("atlas"); !errors.Is(err, errInjected) {
+				if err := resumed(t, d); !errors.Is(err, errInjected) {
 					t.Fatalf("ResumeAdoption = %v; want the injected stop", err)
 				}
 				clear()
-				if err := d.ResumeAdoption("atlas"); err != nil {
+				if err := resumed(t, d); err != nil {
 					t.Fatalf("ResumeAdoption: %v", err)
 				}
 			}
@@ -324,7 +324,7 @@ func TestAdoptPendingMovesTheStagedKey(t *testing.T) {
 // a key in both the entry and the instance (ResumeAdoption);
 // a staged key under a record whose writer is not on google_made_key
 // (ResumeAdoption); and a key in an entry with no pending.yaml beside a
-// record (finishRemoval).
+// record (onlyRemovalLeft).
 func TestTheHandOffRefusesAKeyOutOfPlace(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -360,7 +360,7 @@ func TestTheHandOffRefusesAKeyOutOfPlace(t *testing.T) {
 			}
 			adoptFault.Store(nil)
 			editPending(func(p *Pending) { p.State = PendingCoordinatesReceived })(t, d)
-		}, func(d Dir) error { return d.ResumeAdoption("atlas") }, "", ErrPendingUnverified},
+		}, func(d Dir) error { return resumed(t, d) }, "", ErrPendingUnverified},
 		{"a key in the entry and the instance", func(t *testing.T, d Dir) {
 			stagedEntry(t, d, "atlas")
 			stopBefore(t, adoptCredentials)
@@ -371,7 +371,7 @@ func TestTheHandOffRefusesAKeyOutOfPlace(t *testing.T) {
 			if err := d.SaveInstanceCredentials("atlas", &InstanceCredentials{Provider: "gke", ServiceAccountKey: "other"}); err != nil {
 				t.Fatal(err)
 			}
-		}, func(d Dir) error { return d.ResumeAdoption("atlas") },
+		}, func(d Dir) error { return resumed(t, d) },
 			`resume instance "atlas"'s hand-off: both its pending entry and the instance hold a credentials.yaml, and neither is moved over the other`, nil},
 		{"a staged key under a certificate record", func(t *testing.T, d Dir) {
 			verifiedEntry(t, d, "atlas")
@@ -381,8 +381,24 @@ func TestTheHandOffRefusesAKeyOutOfPlace(t *testing.T) {
 			}
 			adoptFault.Store(nil)
 			stageKey(t, d, "atlas")
-		}, func(d Dir) error { return d.ResumeAdoption("atlas") },
+		}, func(d Dir) error { return resumed(t, d) },
 			`resume instance "atlas"'s hand-off: its pending entry holds a credentials.yaml, and its record's writer is not on google_made_key`, nil},
+		// Nothing has moved when the keys that cannot be are found.
+		{"a staged key to move, and keys in the entry and the instance", func(t *testing.T, d Dir) {
+			verifiedEntry(t, d, "atlas")
+			editPending(func(p *Pending) { p.Draw.WriterProvider = "" })(t, d)
+			stageKey(t, d, "atlas")
+			m := adoptMeta("atlas")
+			m.Identity.Roles[1] = DeviceRole{Role: RoleWriter, Route: RouteGoogleMadeKey}
+			stopBefore(t, adoptCredentials)
+			if err := d.AdoptPending("atlas", m); !errors.Is(err, errInjected) {
+				t.Fatal(err)
+			}
+			adoptFault.Store(nil)
+			if err := os.Mkdir(filepath.Join(d.InstancePath("atlas"), identitySubdir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, func(d Dir) error { return resumed(t, d) }, "instances/atlas/identity is there already, and the entry's keys are not moved over it", nil},
 		{"a staged key and no pending.yaml beside the record", func(t *testing.T, d Dir) {
 			stagedEntry(t, d, "atlas")
 			stopBefore(t, adoptCredentials)
@@ -393,7 +409,7 @@ func TestTheHandOffRefusesAKeyOutOfPlace(t *testing.T) {
 			if err := os.Remove(filepath.Join(d.PendingDir(), "atlas", pendingFile)); err != nil {
 				t.Fatal(err)
 			}
-		}, func(d Dir) error { return d.ResumeAdoption("atlas") }, "the entry still holds a credentials.yaml with no pending record beside it", nil},
+		}, func(d Dir) error { return resumed(t, d) }, "the entry still holds a credentials.yaml with no pending record beside it", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := pendingDir(t)

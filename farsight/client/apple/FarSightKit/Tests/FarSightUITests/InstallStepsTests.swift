@@ -78,7 +78,7 @@ extension InstallSeat {
 
     /// A farcast that holds nothing, and is still finding out what it offers.
     struct Silent: InstallRunner {
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             if command != .listing { try? await Task.sleep(for: .seconds(600)) }
             return .listing(InstallListing())
         }
@@ -101,17 +101,42 @@ extension InstallSeat {
 
         func letGo() { holdsChecks = false }
 
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             let run: Run? = switch command {
             case .listing: .listing
             case .offer: .offer
             case .check: .check
             case .setup: .setup
-            case .show, .verify, .plan, .confirm: nil
+            case .show, .verify, .plan, .confirm, .storage, .copyKeys: nil
             }
             while run == .check, holdsChecks { try? await Task.sleep(for: .milliseconds(5)) }
             if let run, let failure = refusals.removeValue(forKey: run) { return .failed(failure) }
             return await inner.run(command, progress: progress)
+        }
+    }
+
+    /// farcast as the fixtures play it, but that it says once each of
+    /// `abilities` of itself, and only when it is let go, before it can
+    /// install.
+    actor Unable: InstallRunner {
+        private let inner: InstallFixtureRunner
+        private var abilities: [InstallOffer.Ability]
+        private var isHeld: Bool
+
+        init(_ abilities: [InstallOffer.Ability], course: InstallCourse = .smooth, isHeld: Bool = false) {
+            inner = InstallFixtureRunner(course: course, pace: 0)
+            self.abilities = abilities
+            self.isHeld = isHeld
+        }
+
+        func letGo() { isHeld = false }
+
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
+            while command == .offer, isHeld { try? await Task.sleep(for: .milliseconds(5)) }
+            let reply = await inner.run(command, progress: progress)
+            guard case .offer(var offer) = reply, !abilities.isEmpty else { return reply }
+            offer.ability = abilities.removeFirst()
+            return .offer(offer)
         }
     }
 
@@ -122,7 +147,7 @@ extension InstallSeat {
 
         init(cents: Int) { self.cents = cents }
 
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             if case .check(let inputs) = command, inputs.costLimitCents == cents { return .checked(InstallCheck(limit: .notALimit)) }
             return await inner.run(command, progress: progress)
         }
@@ -134,15 +159,15 @@ extension InstallSeat {
     func entries() async throws {
         let sitting = try await Sitting(.unfinishedInstalls), journey = sitting.journey
         let entries = Dictionary(uniqueKeysWithValues: journey.held.map { ($0.name, $0) })
-        #expect(entries.count == 12)
+        #expect(entries.count == 14)
         #expect(entries.mapValues(\.action) == [
-            "copper-kettle": "Go on", "misty-garden": "Go on", "velvet-canyon": "Go on", "tidy-compass": "Go on", "wooden-spoon": "Go on",
+            "copper-kettle": "Go on", "early-robin": "Go on", "tin-lantern": "Go on", "misty-garden": "Go on", "velvet-canyon": "Go on", "tidy-compass": "Go on", "wooden-spoon": "Go on",
             "hollow-pine": "What to do", "lost-button": "Remove it", "second-window": "What to do",
             "patient-otter": "Go on", "broken-wheel": "Go on", "half-moon": "Go on", "steady-anchor": "Open it",
         ])
-        #expect(entries.filter { $0.value.exit == .remove }.keys.sorted() == ["copper-kettle", "misty-garden", "tidy-compass", "velvet-canyon", "wooden-spoon"])
-        #expect(entries.filter { $0.value.exit == .release }.keys.sorted() == ["broken-wheel", "half-moon", "patient-otter", "steady-anchor"])
-        #expect(journey.held.prefix(4).allSatisfy { $0.id.hasPrefix("instance/") })
+        #expect(entries.filter { $0.value.exit == .remove }.keys.sorted() == ["copper-kettle", "early-robin", "misty-garden", "tidy-compass", "velvet-canyon", "wooden-spoon"])
+        #expect(entries.filter { $0.value.exit == .release }.keys.sorted() == ["broken-wheel", "half-moon", "patient-otter", "steady-anchor", "tin-lantern"])
+        #expect(Set(journey.held.prefix(5).map(\.name)) == ["patient-otter", "broken-wheel", "half-moon", "steady-anchor", "tin-lantern"])
         for name in ["broken-wheel", "half-moon", "patient-otter"] {
             #expect(entries[name]?.short.contains("bill") == true, "\(name) may bill, and its line does not say so")
         }
@@ -153,24 +178,43 @@ extension InstallSeat {
             let help = journey.help(.welcome)
             #expect(journey.nextName == entry.action && journey.canGoOn, "\(entry.name)")
             #expect(help.title == entry.name && help.text.contains(entry.standing), "\(entry.name)")
-            #expect(help.acts.map(\.title) == (entry.exit == nil ? [] : ["Remove it…"]), "\(entry.name)")
+            // One alone has storage keys to copy.
+            let copies = entry.name == "steady-anchor" ? [KeyCopyWords.openFromStart] : []
+            #expect(help.acts.map(\.title) == copies + (entry.exit == nil ? [] : ["Remove it…"]), "\(entry.name)")
             #expect((help.notice != nil) == entry.isStale, "\(entry.name)")
         }
         #expect(entries["wooden-spoon"]?.age == "Begun 9 days ago")
         journey.pick = .new
         #expect(journey.nextName == "Start" && journey.help(.welcome).acts.isEmpty)
+        // Whether its storage is open, no file here says, and nobody asked.
+        #expect(entries["steady-anchor"]?.standing.contains("is installed") == true && entries["steady-anchor"]?.short.contains("up") == false)
+
+        // Those made another way, or elsewhere: one line each, and never as
+        // something that can simply go on.
+        let others = try await Sitting(.madeElsewhere).journey.held
+        #expect(Dictionary(uniqueKeysWithValues: others.map { ($0.name, $0.action) }) == [
+            "amber-mill": "What to do", "silent-harbor": "What to do", "north-window": "Go on", "paper-boat": "Open it",
+        ])
+        #expect(others.filter { $0.exit == .release }.map(\.name).sorted() == ["amber-mill", "north-window", "paper-boat"])
+        for name in ["amber-mill", "silent-harbor"] { #expect(others.first { $0.name == name }?.standing.contains("bills") == true, "\(name)") }
     }
 
-    @Test("a name both recorded and begun is one line, going on where the flow does, with no way out farcast would refuse")
+    @Test("a name both recorded and begun is one line, going on where the flow does, and removed as an instance, which farcast alone does then")
     func both() throws {
         var listing = InstallListing(
-            instances: [InstanceListing(name: "tin-lantern", status: .provisioning)],
+            instances: [InstanceListing(name: "tin-lantern", status: .provisioning, clusterAsked: false)],
             pending: [PendingInstall(name: "tin-lantern", kind: .install, state: .verified)]
         )
         let entry = try #require(StartEntry.all(listing).first)
         #expect(StartEntry.all(listing).count == 1)
         #expect(entry.resume == InstallResume("tin-lantern", in: listing))
-        #expect(entry.exit == nil)
+        #expect(entry.exit == .release)
+        // farcast releases none beside an install that never was verified.
+        listing.pending[0].state = .setupShown
+        #expect(StartEntry.all(listing).first?.exit == nil)
+        listing.instances[0].clusterAsked = true
+        listing.pending = [PendingInstall(name: "tin-lantern", kind: .deviceAdd, state: .setupShown)]
+        #expect(StartEntry.all(listing).first?.exit == .release)
         listing.pending = []
         #expect(StartEntry.all(listing).first?.exit == .release)
     }
@@ -179,11 +223,11 @@ extension InstallSeat {
     func goesOn() async throws {
         let landings: [(name: String, screen: InstallScreen, step: InstallStep?)] = [
             ("copper-kettle", .google, .google), ("misty-garden", .google, .google), ("wooden-spoon", .google, .google),
-            ("velvet-canyon", .cost, .install), ("tidy-compass", .cost, .install),
+            ("velvet-canyon", .cost, .install), ("tidy-compass", .cost, .install), ("tin-lantern", .cost, .install),
             ("patient-otter", .cost, .install), ("broken-wheel", .cost, .install), ("half-moon", .cost, .install),
             ("steady-anchor", .ready, .install),
             // No step: a removal, or why there is nothing to go on with.
-            ("lost-button", .abandon, nil), ("hollow-pine", .explain(.unreadable), nil), ("second-window", .explain(.deviceAdd), nil),
+            ("early-robin", .abandon, nil), ("lost-button", .abandon, nil), ("hollow-pine", .explain(.unreadable), nil), ("second-window", .explain(.deviceAdd), nil),
         ]
         for (name, screen, step) in landings {
             let sitting = try await Sitting(.unfinishedInstalls), journey = sitting.journey
@@ -193,7 +237,7 @@ extension InstallSeat {
             #expect(journey.isRemoving == (step == nil), "\(name)")
             if let step { #expect(journey.step == step, "\(name) is at \(journey.step)") }
             if screen == .cost {
-                let isNew = ["velvet-canyon", "tidy-compass"].contains(name)
+                let isNew = ["velvet-canyon", "tidy-compass", "tin-lantern"].contains(name)
                 #expect(journey.isGoingOn == !isNew, "\(name)")
                 if case .held(let failure) = journey.state {
                     #expect(name == "broken-wheel" && failure.kind == .clusterFailed, "\(name): \(failure)")
@@ -210,11 +254,15 @@ extension InstallSeat {
         let held = journey.held
         for entry in held where entry.exit != nil {
             journey.pick = .held(entry.id)
-            try #require(journey.help(.welcome).acts.first).run()
+            try #require(journey.help(.welcome).acts.first { $0.title == "Remove it…" }).run()
             try await sitting.settle()
             #expect(sitting.flow.screen == (entry.exit == .release ? .release : .abandon), "\(entry.name)")
             #expect(sitting.flow.name == entry.name)
-            if entry.exit == .release { #expect(journey.removalAbout.contains("ends its billing")) }
+            if entry.exit == .release {
+                // The one that never asked for a cluster has none to end.
+                #expect(journey.removalAbout.contains("ends its billing") == (entry.name != "tin-lantern"))
+                #expect(journey.removalAbout.contains("There is no cluster to delete at Google") == (entry.name == "tin-lantern"))
+            }
             journey.leave()
             try await sitting.settle()
             #expect(journey.step == .welcome && journey.held == held, "\(entry.name) is not as it was")
@@ -281,7 +329,7 @@ extension InstallSeat {
         #expect(beside.journey.step == .welcome && beside.journey.held.isEmpty && beside.journey.canGoBack)
         beside.journey.back()
         try await beside.settle()
-        #expect(beside.journey.held.count == 12)
+        #expect(beside.journey.held.count == 14)
 
         let alone = try await Sitting()
         #expect(!alone.journey.canGoBack)
@@ -650,7 +698,7 @@ extension InstallStepsTests {
         #expect(model.flow.farcast == nil, "none is picked for the operator")
         var seen = try hosted.seen()
         #expect(try !seen.button("Check it").isEnabled && seen.says("Pick a copy to go on"))
-        let refused = InstallFixtures.candidates.filter { $0.problem != nil }
+        let refused = InstallFixtures.candidates.filter { !$0.isUsable }
         #expect(refused.count == 2)
         for candidate in refused {
             let line = try seen.button(candidate.path)
@@ -666,6 +714,152 @@ extension InstallStepsTests {
         #expect(model.flow.isFarcastConfirmed)
         #expect(try seen.button("Start").isEnabled)
         #endif
+    }
+
+    @Test("a farcast that says it cannot install brings whoever went on already back to the first step, and says why once")
+    func cannotInstallSaid() async throws {
+        let farcast = Unable([.noSource, .noSource], isHeld: true)
+        let sitting = try await Sitting(runner: farcast, at: InstallFixtures.flow(farcastConfirmed: true)), model = sitting.model, journey = sitting.journey
+        model.send(.look)
+        for _ in 0..<4_000 where model.flow.running != .offer { try await Task.sleep(for: .milliseconds(5)) }
+        journey.next()
+        #expect(journey.step == .cloud && model.flow.screen == .basics)
+        await farcast.letGo()
+        try await sitting.settle()
+        let why = try #require(FarcastWords.why(.noSource))
+        #expect(journey.step == .welcome && model.flow.screen == .before)
+        #expect(journey.spoken == "\(FarcastWords.cannotInstall). \(why)")
+        #expect(journey.title(.welcome) == FarcastWords.cannotInstall && journey.nextName == "Try again" && journey.canGoOn)
+        #expect(!journey.canShow(.keys))
+        journey.go(to: .cloud)
+        try await sitting.settle()
+        #expect(journey.step == .welcome, "the bar goes past it")
+        // The second is no better, and the third installs.
+        journey.next()
+        try await sitting.settle()
+        #expect(model.flow.cannotInstall == .noSource)
+        journey.next()
+        try await sitting.settle()
+        #expect(model.flow.cannotInstall == nil && journey.title(.welcome) == "Your own FarCast" && journey.nextName == "Start")
+        journey.next()
+        #expect(journey.step == .cloud)
+    }
+
+    @Test(
+        "the first step of a farcast that cannot install says which one, why, and how one that can is built, and goes back to what is here",
+        .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac)
+    )
+    func cannotInstallShown() async throws {
+        #if os(macOS)
+        let farcast = Unable([.fromCheckout], course: .unfinishedInstalls)
+        let hosted = try await InstallHosted(
+            InstallModel(flow: InstallFixtures.flow(farcastConfirmed: true), runner: farcast, open: { _ in }, copy: { _ in })
+        ), journey = hosted.journey
+        #expect(journey.held.count > 1)
+        var seen = try await hosted.press(hosted.seen().button("Start a new one"))
+        seen = try await hosted.press(#require(seen.buttons.first { $0.label == "Start" }))
+        let why = try #require(FarcastWords.why(.fromCheckout)), path = try #require(hosted.model.flow.farcast)
+        for words in [FarcastWords.cannotInstall, path, why, FarcastWords.stillReads] + FarcastWords.howToBuild {
+            #expect(seen.says(words), "\(words)")
+        }
+        #expect(try seen.button("Try again").isEnabled)
+        seen = try await hosted.press(seen.button("Back"))
+        #expect(journey.held.count > 1 && hosted.model.flow.screen == .start, "what is here is shut out too")
+        #endif
+    }
+
+    @Test("an install not finished is gone on with once farcast has said that it can, and the button waits for that and says so")
+    func asksWhetherItCanFinish() async throws {
+        let farcast = Unable([.carried], course: .unfinishedInstalls, isHeld: true)
+        let sitting = try await Sitting(runner: farcast), model = sitting.model, journey = sitting.journey
+        journey.pick = .held(try #require(journey.held.first { $0.name == "copper-kettle" }).id)
+        #expect(journey.nextName == "Go on" && journey.canGoOn && journey.hint == nil)
+        journey.next()
+        #expect(model.flow.running == .offer && journey.step == .welcome && !journey.canGoOn)
+        #expect(try #require(journey.hint).isWorking && journey.hint?.text.contains("whether it can finish this") == true)
+        // Another one of the list is not what it is asked about.
+        journey.pick = .held(try #require(journey.held.first { $0.name == "patient-otter" }).id)
+        #expect(journey.canGoOn && journey.hint == nil)
+        journey.pick = .held(try #require(journey.held.first { $0.name == "copper-kettle" }).id)
+        await farcast.letGo()
+        try await sitting.settle()
+        #expect(model.flow.screen == .google && model.flow.name == "copper-kettle" && journey.step == .google)
+    }
+
+    @Test("a farcast that cannot finish an install says so before anything is pasted, of that install, and leaves its removal", .enabled(if: LegendFilterTests.onTheMac, InstallWalkTests.mac))
+    func cannotFinishShown() async throws {
+        #if os(macOS)
+        let farcast = Unable([.noSource], course: .unfinishedInstalls)
+        let hosted = try await InstallHosted(
+            InstallModel(flow: InstallFixtures.flow(farcastConfirmed: true), runner: farcast, open: { _ in }, copy: { _ in })
+        ), journey = hosted.journey
+        journey.pick = .held(try #require(journey.held.first { $0.name == "copper-kettle" }).id)
+        try await hosted.settle()
+        var seen = try await hosted.press(hosted.seen().button("Go on"))
+        for words in [FarcastWords.cannotInstall, "copper-kettle needs another one to go on.", try #require(FarcastWords.why(.noSource)), FarcastWords.staysAsItIs] + FarcastWords.howToBuild {
+            #expect(seen.says(words), "\(words)")
+        }
+        #expect(!seen.says(FarcastWords.stillReads) && hosted.model.flow.setup == nil, "that is said of a new install")
+        seen = try await hosted.press(seen.button("Back"))
+        journey.pick = .held(try #require(journey.held.first { $0.name == "copper-kettle" }).id)
+        #expect(journey.canGoOn && journey.help(.welcome).acts.map(\.title) == ["Remove it…"])
+        // It is not asked again, and one that may bill is gone on with.
+        journey.next()
+        #expect(hosted.model.flow.screen == .before && hosted.model.flow.running == nil && journey.nextName == "Try again")
+        journey.back()
+        try await hosted.settle()
+        journey.pick = .held(try #require(journey.held.first { $0.name == "patient-otter" }).id)
+        journey.next()
+        try await hosted.settle()
+        #expect(hosted.model.flow.plan?.instance == "patient-otter")
+        #endif
+    }
+
+    /// Two copies of farcast behind one runner, as the app has it. Each check
+    /// waits until it is let go of: the first then lists, and the second is
+    /// refused.
+    actor TwoCopies: InstallRunner {
+        private var isFree = [false, false]
+        private(set) var begun = 0
+        private(set) var done = 0
+
+        func letGo(_ check: Int) { isFree[check] = true }
+
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
+            let mine = begun
+            begun += 1
+            while !isFree[mine] { try? await Task.sleep(for: .milliseconds(5)) }
+            done += 1
+            return mine == 0 ? .listing(InstallListing()) : .failed(InstallFailure(kind: .versionSkew, message: "another release"))
+        }
+
+        /// Until so many have begun and so many are done, and the wizard had
+        /// the time to hear of it.
+        func wait(begun: Int, done: Int) async throws {
+            for _ in 0..<4_000 where self.begun < begun || self.done < done { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(self.begun == begun && self.done == done)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    @Test("what one copy of farcast answers late does not confirm the copy picked since, whichever of the two answers first", arguments: [[0, 1], [1, 0]])
+    func lateCopy(_ order: [Int]) async throws {
+        let copies = ["/opt/homebrew/bin/farcast", "/usr/local/bin/farcast"], farcast = TwoCopies()
+        let flow = InstallFlow(timeZone: "Europe/Amsterdam", farcast: nil, candidates: copies.map { FarcastCandidate(path: $0) })
+        let sitting = try await Sitting(runner: farcast, at: flow), model = sitting.model
+        model.send(.pickFarcast(copies[0]))
+        model.send(.checkFarcast)
+        try await farcast.wait(begun: 1, done: 0)
+        model.send(.pickFarcast(copies[1]))
+        model.send(.checkFarcast)
+        try await farcast.wait(begun: 2, done: 0)
+        await farcast.letGo(order[0])
+        try await farcast.wait(begun: 2, done: 1)
+        // The second one's own answer counts, and the first one's never does.
+        #expect(!model.flow.isFarcastConfirmed && (model.flow.running == .listing) == (order[0] == 0))
+        await farcast.letGo(order[1])
+        try await farcast.wait(begun: 2, done: 2)
+        #expect(!model.flow.isFarcastConfirmed && model.flow.failure?.kind == .versionSkew && model.flow.running == nil && model.flow.farcast == copies[1])
     }
 
     @Test(

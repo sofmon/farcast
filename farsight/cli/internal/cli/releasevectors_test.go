@@ -3,7 +3,10 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 	"github.com/sofmon/farcast/farsight/cli/internal/devicekey"
@@ -49,22 +52,24 @@ func releaseVectorKeys(t *testing.T, dir config.Dir) {
 	}
 }
 
-// releaseVectorBucket makes the recorded bucket a fake one holding objects of
-// the sizes given, whose count fails with listErr.
-func releaseVectorBucket(t *testing.T, dir config.Dir, listErr error, sizes ...int) {
+// releaseVectorBucket makes the recorded bucket a fake one, which it returns,
+// holding objects of the sizes given, whose count fails with listErr.
+func releaseVectorBucket(t *testing.T, dir config.Dir, listErr error, sizes ...int) *fakeStorage {
 	t.Helper()
 	meta, err := dir.LoadInstanceMetadata("atlas")
 	if err != nil {
 		stepFailed(t, "dir.LoadInstanceMetadata", err)
 	}
 	bucket := meta.Storage.Bucket
-	giveStorage(t, dir, "atlas", sizes...).listErr = listErr
+	f := giveStorage(t, dir, "atlas", sizes...)
+	f.listErr = listErr
 	if _, err := dir.UpdateInstanceMetadata("atlas", func(m *config.InstanceMetadata) error {
 		m.Storage.Bucket = bucket
 		return nil
 	}); err != nil {
 		stepFailed(t, "dir.UpdateInstanceMetadata", err)
 	}
+	return f
 }
 
 // releasePlanVectors are planVectors' release rows.
@@ -99,7 +104,34 @@ func releasePlanVectors() []planVector {
 			releaseVectorIdentity(m)
 			m.Status, m.CloudDeleted = config.InstanceDeleting, true
 		}, releaseVectorCommand, []string{"atlas"}, nil, releaseVectorKeys, false},
+		// An install that stopped in its hand-off, before it asked for a
+		// cluster.
+		{"release_handoff_stopped", releaseVectorHandOff, releaseVectorCommand, []string{"atlas"}, nil, func(t *testing.T, dir config.Dir) {
+			useCertificateSeams(t, kubetest.NewFederation(t))
+			p := vectorPending(config.PendingVerified)
+			p.PlanKey = testPlanKey(t)
+			// No entry is made beside a record, so the record steps aside.
+			record, aside := dir.InstancePath("atlas"), filepath.Join(t.TempDir(), "atlas")
+			if err := os.Rename(record, aside); err != nil {
+				stepFailed(t, "os.Rename", err)
+			}
+			makeVectorPending(t, dir, p, true)
+			if err := os.Rename(aside, record); err != nil {
+				stepFailed(t, "os.Rename", err)
+			}
+		}, false},
 	}
+}
+
+// releaseVectorHandOff makes meta the record that the vectors' pending install
+// hands off to.
+func releaseVectorHandOff(meta *config.InstanceMetadata) {
+	made, err := handOffMeta(vectorPending(config.PendingVerified),
+		map[string]time.Time{config.RoleReader: vecAnchorOK, config.RoleWriter: vecAnchorOK}, vectorNow)
+	if err != nil {
+		panic("the vectors' pending install makes no record")
+	}
+	*meta = *made
 }
 
 // TestReleaseBlockedPlanVector is the plan of a bucket that holds data
@@ -161,14 +193,15 @@ func releaseVectorRun(t *testing.T, v planVector) (dir config.Dir, out *bytes.Bu
 
 // TestReleaseResultVectors: the result of a release on the certificate route,
 // its teardown block with it; of one with the Google-made key and an uploaded
-// reader, which prints no block; and of a finish.
+// reader, which prints no block; of a finish; and of an install that stopped
+// in its hand-off, where there was no cluster to delete.
 func TestReleaseResultVectors(t *testing.T) {
 	useVectorInstallStamp(t)
 	rows := releasePlanVectors()
 	for _, tc := range []struct {
 		name string
 		v    planVector
-	}{{"release_result", rows[1]}, {"release_result_no_teardown", rows[3]}, {"release_result_finish", rows[4]}} {
+	}{{"release_result", rows[1]}, {"release_result_no_teardown", rows[3]}, {"release_result_finish", rows[4]}, {"release_result_handoff", rows[5]}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, out, err := releaseVectorRun(t, tc.v)
 			if err != nil {

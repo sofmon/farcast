@@ -556,8 +556,7 @@ func TestAbandonRefusesBeforeItPlans(t *testing.T) {
 			m3b14bMade(t, dir, config.RouteCertificate, config.PendingVerified, true)
 			m3b14bRecord(t, dir)
 		}, "instance \"atlas\" is recorded on this machine, and --abandon acts on a pending install alone; nothing was removed: " +
-			"'farcast release atlas' at a terminal, or with --yes, releases it and deletes the cluster of its name if one is there, " +
-			"and first finishes the install's hand-off where that did not finish", kindInstallState},
+			"'farcast release atlas' releases it, and deletes nothing in the cloud where its install stopped before it asked for a cluster", kindInstallState},
 		{"a device add", func(t *testing.T, dir config.Dir) {
 			p := m3b14bPending(t, "atlas", config.RouteCertificate, config.PendingSetupShown)
 			p.Kind = config.PendingDeviceAdd

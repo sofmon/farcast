@@ -1,0 +1,1 @@
+{"error":{"message":"\"atlas\" still holds 2 object(s) (30 B) in storage bucket farcast-atlas-5f3a9c21.\nStored data derives from nothing and soft delete is disabled on this bucket, so deleting it is immediate and final.\nCopy it out first with 'farcast storage cp -r atlas: <dir>', or pass --delete-data to destroy it with the instance.","code":1,"kind":"bucket_holds_data"}}

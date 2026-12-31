@@ -83,6 +83,9 @@ public struct InstallWindow: View {
         }
     }
 
+    /// Something is open over the step, and only that takes a press.
+    private var isCovered: Bool { journey.reading != nil || journey.flow.keyCopy != nil }
+
     private func room(_ full: CGSize, _ safe: EdgeInsets, at date: Date) -> some View {
         let t = journey.progress(at: date)
         let from = journey.flight?.from ?? journey.step, to = journey.step
@@ -113,20 +116,23 @@ public struct InstallWindow: View {
                     .transition(.opacity)
                 }
             }
-            .disabled(journey.reading != nil)
-            .accessibilityHidden(journey.reading != nil)
+            .disabled(isCovered)
+            .accessibilityHidden(isCovered)
             InstallBar(journey: journey, bottom: max(26, safe.bottom))
-                .disabled(journey.reading != nil)
+                .disabled(isCovered)
                 .accessibilityElement(children: .contain)
-                .accessibilityHidden(journey.reading != nil)
+                .accessibilityHidden(isCovered)
                 // After the step it is under.
                 .accessibilitySortPriority(-1)
-            if let reading = journey.reading {
-                InstallReadingPane(journey: journey, reading: reading)
-                    .padding(.top, top)
-                    .padding(.bottom, max(safe.bottom, 20))
-                    .transition(.opacity)
+            Group {
+                if let reading = journey.reading {
+                    InstallReadingPane(journey: journey, reading: reading).transition(.opacity)
+                } else if let copy = journey.flow.keyCopy {
+                    InstallKeyCopyPane(journey: journey, copy: copy).transition(.opacity)
+                }
             }
+            .padding(.top, top)
+            .padding(.bottom, max(safe.bottom, 20))
             if let prototype {
                 InstallPrototypeTools(journey: journey, prototype: prototype)
                     .padding(.top, max(safe.top - 22, 0))
@@ -134,6 +140,7 @@ public struct InstallWindow: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: journey.isRemoving)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: journey.reading)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: journey.flow.keyCopy == nil)
         .frame(width: full.width, height: full.height)
         .coordinateSpace(.named(InstallGlass.space))
         .environment(\.installGlass, InstallGlass(pictures: pictures.map { InstallGlass.Picture(id: $0.id, frosted: $0.frosted, rect: $0.rect) }))

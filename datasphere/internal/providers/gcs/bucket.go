@@ -184,6 +184,10 @@ func (p *provider) adoptBucket(ctx context.Context, spec datasphere.BucketSpec) 
 // be too late for everything already gone. Only then are objects removed, and
 // only then the bucket.
 //
+// With ref.OnlyIfEmpty no object is removed, and Google decides at the delete:
+// buckets.delete refuses a bucket that holds a live object, so there is no
+// moment in which one could be written and lost.
+//
 // An absent bucket is success. Any failure leaves the caller's record in place
 // so a re-run converges.
 func (p *provider) DeleteBucket(ctx context.Context, ref datasphere.BucketRef) error {
@@ -212,8 +216,10 @@ func (p *provider) DeleteBucket(ctx context.Context, ref datasphere.BucketRef) e
 		}
 	}
 
-	if err := p.drainObjects(ctx, ref.Name); err != nil {
-		return err
+	if !ref.OnlyIfEmpty {
+		if err := p.drainObjects(ctx, ref.Name); err != nil {
+			return err
+		}
 	}
 	if err := p.doJSON(ctx, http.MethodDelete, p.base+"b/"+url.PathEscape(ref.Name), nil, nil); err != nil {
 		if isHTTPStatus(err, http.StatusNotFound) {
@@ -222,6 +228,9 @@ func (p *provider) DeleteBucket(ctx context.Context, ref datasphere.BucketRef) e
 		// A 409 here means the bucket is not empty. It must never be read as
 		// "already gone": GCS has no force-delete, and reporting success would
 		// leave billable storage behind with nobody watching it.
+		if ref.OnlyIfEmpty && isHTTPStatus(err, http.StatusConflict) {
+			return fmt.Errorf("gcs: delete bucket %q: %w (%w)", ref.Name, datasphere.ErrBucketNotEmpty, err)
+		}
 		return fmt.Errorf("gcs: delete bucket %q: %w", ref.Name, err)
 	}
 	return notice

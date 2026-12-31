@@ -1526,11 +1526,12 @@ func TestM3b10eUsageSaysWhoWritesAndWhen(t *testing.T) {
 			"name. It destroys as the instance's writer, opened only after the retyped name or --yes: on an instance " +
 			"installed with a Google-made key the installer's key in credentials.yaml, whose presence is told by a stat " +
 			"before the question and which is read only after it; and on the certificate route this machine's writer " +
-			"certificate, exchanged only after the retyped name or --yes. With --yes, a recorded bucket's object count is " +
-			"read as the instance's writer before anything is deleted. Otherwise it is read before the question as the " +
-			"instance's reader, where 'farcast reader grant' has verified it and granted it the bucket; where no reader " +
-			"may, or the reader's count fails, it is read after the retyped name, as the writer, before anything is " +
-			"deleted, and the question says it was not counted.", nil},
+			"certificate, exchanged only after the retyped name or --yes. However release is answered, the writer counts a " +
+			"recorded bucket's objects after the answer and before anything is deleted. Before the question the instance's " +
+			"reader counts them, where 'farcast reader grant' has verified it and granted it the bucket; where no reader " +
+			"may, or the reader's count fails, the question says that the bucket was not counted. Where the question named " +
+			"no stored data and the writer then finds some, or finds a bucket that was not there, release stops with " +
+			"nothing deleted, with --delete-data too.", nil},
 		{"storage ls", read, []string{"  -y, --yes      Read as the instance's writer where its reader may not read the bucket"}},
 		{"storage ls", "List the logical keys stored under a prefix, sorted. Under an application's prefix it lists that " +
 			"application's key space alone: an object the instance's own key space holds there, written before the application's " +

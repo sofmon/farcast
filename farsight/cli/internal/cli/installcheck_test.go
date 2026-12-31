@@ -348,6 +348,7 @@ func TestInstallCheckJudgesALimit(t *testing.T) {
 		{1, limitVerdict{Verdict: verdictOK, BelowFloor: true}},
 		{floor.Total - 0.01, limitVerdict{Verdict: verdictOK, BelowFloor: true}},
 		{floor.Total, limitVerdict{Verdict: verdictOK}},
+		{float64(cents(floor.Total)) / 100, limitVerdict{Verdict: verdictOK}}, // what the check says the floor is
 		{1000, limitVerdict{Verdict: verdictOK}},
 	} {
 		if got := judgeLimit(row.amount, floor); got != row.want {
@@ -383,9 +384,7 @@ func TestCostChoices(t *testing.T) {
 			metered += l.MonthCents
 		}
 	}
-	// Each line is rounded on its own, so their sum may be a cent a line off.
-	near := func(a, b int64) bool { return a-b <= int64(len(doc.Floor.Lines)) && b-a <= int64(len(doc.Floor.Lines)) }
-	if !near(lines, doc.Floor.TotalCents) || !near(metered, doc.Floor.MeteredCents) || doc.Floor.MeteredCents >= doc.Floor.TotalCents {
+	if lines != doc.Floor.TotalCents || metered != doc.Floor.MeteredCents || metered >= lines {
 		t.Errorf("the floor's lines come to %d cents, %d of them metered; the document says %d and %d",
 			lines, metered, doc.Floor.TotalCents, doc.Floor.MeteredCents)
 	}

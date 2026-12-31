@@ -319,11 +319,14 @@ func (p *provider) planCreate(spec planck.ClusterSpec) (createInput, error) {
 // found, and is gone will not come up, so that ends the wait. progress, when
 // it is not nil, is told of each poll that another follows.
 //
-// A wait that ctx or a failed poll ends over a cluster that was there before
-// it, and that the last poll found to be a ClusterForeign one, says so and
-// matches planck.ErrClusterForeign too: its caller must not take it for its
-// own because it did not come to the refusal. One this call asked for is its
-// own, whatever it reads back as while it is made.
+// The refusal of a cluster that was there before the wait matches
+// planck.ErrClusterFound, and planck.ErrClusterForeign where it is a
+// ClusterForeign one. So does, of the second alone, a wait that ctx or a
+// failed poll ends over a cluster that was there before it and that the last
+// poll found to be a ClusterForeign one, and it says so: its caller must not
+// take it for its own because it did not come to the refusal. One this call
+// asked for is its own, whatever it reads back as, while it is made and once
+// it runs: it gets no mark, since its caller would leave it to bill.
 func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.ClusterRef, nodeAccount string, seen bool,
 	progress func(planck.CreateProgress)) (*planck.Cluster, error) {
 	found, before := planck.ClusterFinding{}, seen
@@ -345,6 +348,12 @@ func (p *provider) waitReady(ctx context.Context, api clusterAPI, ref planck.Clu
 		var refused error
 		found, refused = judge(ref.Name, st, exists, nodeAccount)
 		if refused != nil {
+			if before {
+				refused = &marked{planck.ErrClusterFound, refused}
+				if found.State == planck.ClusterForeign {
+					refused = &marked{planck.ErrClusterForeign, refused}
+				}
+			}
 			return nil, refused
 		}
 		if found.State == planck.ClusterAdoptable {
@@ -400,7 +409,9 @@ const (
 // identity, or none, is not adopted (ADR 0024, D4). planCreate has refused a
 // spec that names no account, so the comparison is made every time.
 // Another account comes before the logging: whose the cluster is matters more
-// to who reads this than how it is set up.
+// to who reads this than how it is set up. A cluster that reports none says
+// nothing of whose it is, so it is ClusterOther: an install that asked for a
+// cluster is then not told that this one is another's.
 //
 // One still being created or changed, which is what GKE calls a running
 // cluster under maintenance too, is ClusterForeign already where it reports
@@ -414,25 +425,29 @@ func judge(name string, st clusterState, exists bool, nodeAccount string) (found
 	}
 	foreign := st.NodeServiceAccount != "" && st.NodeServiceAccount != nodeAccount
 	nodes := describeNodeAccount(st.NodeServiceAccount)
+	otherNodes := func() error {
+		return fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
+			"FarCast refuses a cluster whose nodes hold another identity (ADR 0024, D4)", name, nodes)
+	}
 	switch mapStatus(st.RawStatus) {
 	case planck.StatusRunning:
-		if !foreign && !st.SystemLogsOnly {
+		if foreign {
+			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyNodes, nodes)}, otherNodes()
+		}
+		if !st.SystemLogsOnly {
 			return planck.ClusterFinding{State: planck.ClusterOther, Why: whyLogging},
 				fmt.Errorf("gke: cluster %q is running but its logging config reads back as %s, not system logs only: "+
 					"its applications' output would be sent to the provider's logging, which FarCast refuses (ADR 0019)",
 					name, st.Logging)
 		}
-		if st.NodeServiceAccount != nodeAccount { // or none is reported
-			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyNodes, nodes)},
-				&marked{planck.ErrClusterForeign, fmt.Errorf("gke: cluster %q is running but its nodes read back as running as %s, not the node account asked for: "+
-					"FarCast refuses a cluster whose nodes hold another identity (ADR 0024, D4)",
-					name, nodes)}
+		if st.NodeServiceAccount != nodeAccount { // none is reported
+			return planck.ClusterFinding{State: planck.ClusterOther, Why: fmt.Sprintf(whyNodes, nodes)}, otherNodes()
 		}
 		return planck.ClusterFinding{State: planck.ClusterAdoptable}, nil
 	case planck.StatusError:
 		if foreign {
 			return planck.ClusterFinding{State: planck.ClusterForeign, Why: fmt.Sprintf(whyFailedAs, nodes)},
-				&marked{planck.ErrClusterForeign, fmt.Errorf("gke: cluster %q is in an error state, and its nodes run as %s, not the node account asked for", name, nodes)}
+				fmt.Errorf("gke: cluster %q is in an error state, and its nodes run as %s, not the node account asked for", name, nodes)
 		}
 		return planck.ClusterFinding{State: planck.ClusterFailed, Why: whyFailed},
 			fmt.Errorf("gke: cluster %q entered an error state", name)

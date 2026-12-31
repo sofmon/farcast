@@ -132,8 +132,8 @@ func TestCanonicalWritesEmptyArraysNotNull(t *testing.T) {
 		t.Errorf("nil slices and empty ones encode differently:\n  nil %s\nempty %s", got, want)
 	}
 
-	// Only the optional objects, which are pointers, may be null.
-	optional := map[string]bool{"current": true, "source": true, "replicas_live": true, "requests_live": true}
+	// Only the optional members, which are pointers, may be null.
+	optional := map[string]bool{"current": true, "source": true, "replicas_live": true, "requests_live": true, "standing_max_month_cents": true}
 	for _, m := range regexp.MustCompile(`"([a-z_]+)":null`).FindAllStringSubmatch(string(got), -1) {
 		if !optional[m[1]] {
 			t.Errorf("%q encodes as null, not []: %s", m[1], got)
@@ -417,7 +417,7 @@ func TestFactFieldsFollowTheFactTable(t *testing.T) {
 		TypeCost: "type currency period limit_cents " +
 			"standing standing[].name standing[].what standing[].replicas standing[].cpu_milli standing[].mem_mib standing[].month_cents standing[].max_month_cents " +
 			"one_off one_off[].what one_off[].jobs one_off[].cpu_milli one_off[].mem_mib one_off[].deadline_s " +
-			"standing_month_cents floor_month_cents below_floor pricing pricing.region pricing.as_of",
+			"standing_month_cents standing_max_month_cents floor_month_cents below_floor pricing pricing.region pricing.as_of",
 		TypeImage: "type component action target go current current.image current.origin current.farcast current.go " +
 			"replaces_other_version source source.dir source.go_path source.go_version",
 		TypeWrite:          "type api kind namespace name method force resource_version sha256",

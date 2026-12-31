@@ -83,7 +83,7 @@ func installedBlank(t *testing.T, dir config.Dir, name, key string) {
 // ADR 0024 M3b.10 release reads the key only through loadInstallerKey, at
 // its gate or when its writer opens, and its rows are
 // TestM3b10bReleaseRefusesAnUnusableKeyAfterTheRetypeWithNothingChanged's
-// and TestM3b10bReleaseWithABucketReadsTheKeyBeforeTheRetype's.
+// and TestM3b10bReleaseWithABucketReadsNoKeyBeforeTheRetype's.
 func TestCredentialsParseFaultQuotesNoKey(t *testing.T) {
 	const secret = "MIIEvSECRETSECRET"
 	body := "provider: gke\nservice_account_key: |\n  {\"private_key\": \"-----BEGIN PRIVATE KEY-----\\n" + secret + "\"}\n bad: [\n"

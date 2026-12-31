@@ -15,6 +15,8 @@ struct WelcomeChoices: View {
         Group {
             if !journey.flow.isFarcastConfirmed {
                 finder
+            } else if let ability = journey.flow.cannotInstall {
+                refusal(ability)
             } else if journey.held.count > 1 {
                 list
             } else if let entry = journey.held.first {
@@ -126,11 +128,11 @@ struct WelcomeChoices: View {
                 } content: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: Display.name(candidate.path)).font(.title3.monospaced())
-                        Text(verbatim: candidate.problem.map(Self.refusal) ?? "Can be used").foregroundStyle(palette.secondaryText)
+                        Text(verbatim: FarcastWords.verdict(candidate.verdict)).foregroundStyle(palette.secondaryText)
                     }
                     .multilineTextAlignment(.leading)
                 }
-                .disabled(candidate.problem != nil)
+                .disabled(!candidate.isUsable)
             }
             if model.flow.candidates.isEmpty {
                 InstallPane { InstallGlance(symbol: "magnifyingglass", title: "No farcast here", text: "Pick one in Settings (⌘,)", symbolSize: 48) }
@@ -138,8 +140,17 @@ struct WelcomeChoices: View {
         }
     }
 
-    /// Settings' words follow a file's name; here they are a sentence.
-    static func refusal(_ problem: String) -> String {
-        "Cannot be used: \(problem.hasPrefix("is ") ? "it " : "")\(Display.message(problem))."
+    /// What the copy that answered cannot do. What can be done about it is
+    /// the help's.
+    private func refusal(_ ability: InstallOffer.Ability) -> some View {
+        InstallPane(fills: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                if let farcast = model.flow.farcast { Text(verbatim: Display.name(farcast)).font(.title3.monospaced()) }
+                if let why = FarcastWords.why(ability) { InstallNotice(.problem, why) }
+                Text(verbatim: model.flow.askedFor == nil ? FarcastWords.stillReads : FarcastWords.staysAsItIs).foregroundStyle(palette.secondaryText)
+            }
+            .font(size == .phone ? .callout : .title3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

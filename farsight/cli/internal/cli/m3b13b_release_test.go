@@ -420,7 +420,7 @@ var m3b13bModes = []struct {
 // the block is rendered before the question and shown only in the result.
 // In a terminal, stderr when the answer is first read ends with the
 // teardown's gate line and the question, and holds nothing of the block; a
-// row with no reader block recorded asks the same (B5). The result's block
+// row with no reader block recorded asks the same. The result's block
 // is the generator's of the record as it loaded before the run, its
 // sha256 the generator's, the human block at column 0 and the end of
 // stdout. When the result is written, the record still loads, marked

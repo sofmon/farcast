@@ -77,8 +77,9 @@ struct CountedByTests {
 struct ReaderDeadlineTests {
     /// The most the macOS app's executor takes to end a run once its timeout
     /// has passed: `ProcessExecutor.grace` (3 s from SIGTERM to SIGKILL) and
-    /// `ProcessExecutor.drain` (up to 1 s for the output to end after the
-    /// exit). ProcessExecutor names this test, so the two change together.
+    /// `ProcessExecutor.drain` with its `lastLook` (up to 1 s together for the
+    /// output to end after the exit). ProcessExecutor names this test, so the
+    /// two change together.
     static let stopping: Duration = .seconds(4)
 
     @Test("each command's timeout, and the time to stop it, ends before the feed gives up")

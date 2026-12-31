@@ -11,7 +11,11 @@
 /// is wrong without running farcast. The CLI's vectors
 /// (`coordinates/lines.json`) hold the two to one another, every case. It
 /// works on the line's bytes, never its characters: CR LF is one Swift
-/// `Character`, and Go reads bytes. Unused until the wizard.
+/// `Character`, and Go reads bytes.
+///
+/// `answer` is what farcast's own reader of its stdin does with a paste
+/// (cli/installsetup.go): a setup line that a terminal broke is put together
+/// again. `coordinates/joined.json` holds the two to one another.
 public enum SetupLines {
     /// What stands for a value the line does not have.
     public static let absentField = "-"
@@ -158,6 +162,125 @@ public enum SetupLines {
         }
         return got
     }
+
+    // MARK: - A line that a human pastes back
+
+    /// The most bytes of an answer that are read, farcast's own bound on its
+    /// stdin. A setup line is under 300 bytes, and a copy of one that is
+    /// broken into pieces and indented is far under this.
+    public static let maxAnswerBytes = 4 << 10
+
+    /// What a human pasted back for a setup, held to `want` as farcast holds
+    /// its stdin: the line that farcast is to be given, and the project's
+    /// number that it names. White space around the answer is dropped, and a
+    /// setup line that a terminal broke, into any number of pieces, is put
+    /// together again. Where `verified` is not "", the number must be that
+    /// one. The project's number alone is an answer only where
+    /// `takesBareNumber` says so, and is then the line too.
+    ///
+    /// A refusal is Go's. `.input` is `want`'s own fault, as it is for
+    /// `checkSetupLine`.
+    public static func answer(
+        _ text: String, want: SetupLine, verified: String = "", takesBareNumber: Bool = false
+    ) throws(SetupLineFailure) -> (line: String, number: String) {
+        if text.utf8.count > maxAnswerBytes { throw refuse(.setup, .line, .shape) }
+        do throws(SetupLineFailure) {
+            return try check(answer: text, want: want, verified: verified, takesBareNumber: takesBareNumber)
+        } catch {
+            guard let broken = BrokenLine(want), broken.starts(text) else { throw error }
+            return try check(answer: broken.whole(text), want: want, verified: verified, takesBareNumber: takesBareNumber)
+        }
+    }
+
+    /// Go's `checkAnswer`: the answer as it stands, with nothing joined.
+    private static func check(
+        answer: String, want: SetupLine, verified: String, takesBareNumber: Bool
+    ) throws(SetupLineFailure) -> (line: String, number: String) {
+        let line = trimmed(answer)
+        let number: String
+        if matches(.number, line) {
+            // Without the line's other fields it proves no setup.
+            guard takesBareNumber else { throw refuse(.setup, .fields, .count) }
+            number = line
+        } else {
+            number = try checkSetupLine(line, want: want).number
+        }
+        if !verified.isEmpty, !same(number, verified) { throw refuse(.setup, .number, .mismatch) }
+        return (line, number)
+    }
+
+    /// The one setup line that `want` takes, as Go's `brokenLine` joins it.
+    /// The line is rebuilt from the values that this install has drawn:
+    /// nothing but the number is taken from the paste.
+    private struct BrokenLine {
+        /// The line's nine fields. The first is the tag, and the third is the
+        /// number's place, the one that is not known before the line comes.
+        let fields: [String]
+
+        /// Nil where `want` is no setup line's: every line is refused against
+        /// it anyway.
+        init?(_ want: SetupLine) {
+            guard SetupLines.check(want, number: .optional) == nil else { return nil }
+            fields = [SetupLineKind.setup.tag] + [
+                want.project, "", want.pool, want.readerProvider, want.writerProvider,
+                want.readerAccount, want.writerAccount, want.nodeAccount,
+            ].map { $0.isEmpty ? absentField : $0 }
+        }
+
+        /// Whether the answer begins with the line's tag as a word of its
+        /// own. Anything else is not joined.
+        func starts(_ answer: String) -> Bool {
+            SetupLines.words(answer).first.map { same($0, fields[0]) } ?? false
+        }
+
+        /// The number in `text`, a line after its tag with no white space
+        /// left; nil unless the text is the whole line and nothing else. The
+        /// field after the number begins with a letter or is absent, never
+        /// with a digit, so where the number ends is never in doubt.
+        func match(_ text: String) -> String? {
+            let bytes = Array(text.utf8), project = fields[1].utf8
+            guard bytes.starts(with: project) else { return nil }
+            let rest = bytes.dropFirst(project.count)
+            let number = String(decoding: rest.prefix { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }, as: UTF8.self)
+            guard matches(.number, number), rest.dropFirst(number.utf8.count).elementsEqual(fields[3...].joined().utf8) else { return nil }
+            return number
+        }
+
+        /// The line with `number` in its place, its fields one space apart.
+        func line(number: String) -> String {
+            var line = fields
+            line[2] = number
+            return line.joined(separator: " ")
+        }
+
+        /// What `answer` comes to: the line put together again, or its words
+        /// one space apart, for the check to refuse. A break only adds white
+        /// space, so a broken line of this install's has more words than a
+        /// line has fields, or is whole as it stands. One of as many words or
+        /// fewer is not joined: that could move a digit from one field to the
+        /// next, and make another project's line this one's.
+        func whole(_ answer: String) -> String {
+            let words = SetupLines.words(answer)
+            if words.count > fields.count, let number = match(words.dropFirst().joined()) { return line(number: number) }
+            return words.joined(separator: " ")
+        }
+    }
+
+    /// Go's `strings.TrimSpace`.
+    static func trimmed(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        guard let first = scalars.firstIndex(where: { !isSpace($0) }), let last = scalars.lastIndex(where: { !isSpace($0) }) else { return "" }
+        return String(scalars[first...last])
+    }
+
+    /// Go's `strings.Fields`.
+    static func words(_ text: String) -> [String] {
+        text.unicodeScalars.split(whereSeparator: isSpace).map { String($0) }
+    }
+
+    /// Go's `unicode.IsSpace`: Unicode's White_Space, of one scalar and never
+    /// of a character, since CR LF is one Swift `Character`.
+    static func isSpace(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isWhitespace }
 
     // MARK: - Splitting
 

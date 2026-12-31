@@ -176,7 +176,7 @@ type m3b14bResult struct {
 // for none), at the end of human output, its teardown line naming its
 // digest, the partial and key-file lines where asked; none, the line
 // that says why there is none; and in JSON the same fields and no other,
-// none's reason as no_teardown (B103).
+// none's reason as no_teardown.
 func m3b14bPrinted(t *testing.T, mode output.Mode, out string, want *setupblock.Block, partial, keyFile bool, none string) {
 	t.Helper()
 	if mode == output.ModeHuman {

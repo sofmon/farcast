@@ -577,6 +577,30 @@ func roleKeysToErase(dir config.Dir, name string, meta *config.InstanceMetadata)
 	return !errors.Is(roleStateIn(store, devicekey.Reader), devicekey.ErrNoRole), !errors.Is(roleStateIn(store, devicekey.Writer), devicekey.ErrNoRole)
 }
 
+// pendingKeys is what a pending entry holds of this machine's keys.
+type pendingKeys struct {
+	reader, writer bool // a role's
+	staged         bool // the one Google made
+}
+
+// pendingKeysToErase is roleKeysToErase of the keys that name's stopped
+// hand-off has not moved into the instance yet, and of the staged key, by
+// stats alone.
+func pendingKeysToErase(dir config.Dir, name string) (held pendingKeys, err error) {
+	store, here, err := openPendingStore(dir, name)
+	if err != nil {
+		return held, fmt.Errorf(msgHandOffStuck, name, errors.New(localWords(err)), name)
+	}
+	if here {
+		held.reader = !errors.Is(store.RoleState(devicekey.Reader), devicekey.ErrNoRole)
+		held.writer = !errors.Is(store.RoleState(devicekey.Writer), devicekey.ErrNoRole)
+	}
+	if held.staged, err = dir.PendingCredentialsExist(name); err != nil {
+		return held, fmt.Errorf(msgHandOffStuck, name, err, name)
+	}
+	return held, nil
+}
+
 // writerStep is the clause that says when meta's writer opens, for a writer
 // this machine does not open (writerOpensHere): the step that opens its
 // route, or that this machine's record names none (and that 'device add'

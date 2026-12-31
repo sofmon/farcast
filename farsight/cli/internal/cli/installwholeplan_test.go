@@ -20,6 +20,7 @@ import (
 	"github.com/sofmon/farcast/farsight/cli/internal/buildinfo"
 	"github.com/sofmon/farcast/farsight/cli/internal/components"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
+	"github.com/sofmon/farcast/farsight/cli/internal/image"
 	"github.com/sofmon/farcast/farsight/cli/internal/kube"
 	"github.com/sofmon/farcast/farsight/cli/internal/output"
 	"github.com/sofmon/farcast/farsight/cli/internal/plan"
@@ -449,12 +450,13 @@ func wholeRules(t *testing.T, p preparedWhole, b plan.Bound) {
 		}
 	}
 	var lines []string
-	for i, line := range costs[0].Standing {
+	for _, line := range costs[0].Standing {
 		lines = append(lines, line.Name)
-		if i < len(names) && line.MonthCents != cents(itemOf(meta, names[i])) || line.What == "" || line.Replicas == 0 {
+		if line.What == "" || line.Replicas == 0 {
 			t.Errorf("the cost line %+v is not the floor's", line)
 		}
 	}
+	costAddsUp(t, "the plan of the whole", costs[0])
 	if !slices.Equal(lines, names) || costs[0].StandingMonthCents != cents(sum) {
 		t.Errorf("the cost lines are %q, %d cents together; want %q, %d", lines, costs[0].StandingMonthCents, names, cents(sum))
 	}
@@ -1003,7 +1005,7 @@ var wholeHeads = map[string]string{
 The load balancer, the public address the instance is reached at: USD 18.25 a month
 FatLine, the private door at that address, which opens only to this instance's certificates, and its monitor Shrike: USD 11.09 a month, at most USD 19.82 a month
 The reader, an identity that looks and changes nothing: costs nothing
-TechnoCore, which watches the spending: USD 3.70 a month, at most USD 9.91 a month
+TechnoCore, which watches the spending: USD 3.69 a month, at most USD 9.91 a month
 DataSphere's keyholder, which the storage is opened with: USD 7.39 a month, at most USD 19.82 a month
 Opening the storage, with keys from this machine: costs nothing
 The whole FarCast, with no application on it: USD 77.42 a month, at most USD 104.80 a month
@@ -1154,5 +1156,113 @@ func TestWholePlanPrinted(t *testing.T) {
 				t.Errorf("the headings are %q; want %q", headings, want)
 			}
 		})
+	}
+}
+
+// install --check says whether this farcast can make FarCast's parts by the
+// rule that a new install (canMake) and every plan refuse by: the check and
+// the plan of one farcast never differ. The check alone does not look for a
+// Go, which it would have to run.
+func TestInstallCheckSaysWhatThePlanWouldOfThisFarcast(t *testing.T) {
+	none := func(d *fatlineDeployer) {
+		d.carried = &fakeCarried{none: true}
+		d.findSource = func(string) (string, error) { return "", os.ErrNotExist }
+	}
+	checkout := func(d *fatlineDeployer) {
+		none(d)
+		d.findSource = func(string) (string, error) { return routerCheckout, nil }
+	}
+	without := func(missing ...components.Component) func(d *fatlineDeployer) {
+		return func(d *fatlineDeployer) {
+			for _, c := range missing {
+				delete(d.carried.(*fakeCarried).arts, c.Name)
+			}
+		}
+	}
+	verdicts := map[string]bool{}
+	for _, row := range []struct {
+		name    string
+		edit    func(d *fatlineDeployer)
+		goes    bool // there is a Go
+		verdict string
+		said    string // how the human form begins; "" where it says nothing of it
+		refusal string // how the refusals begin; "" for none
+	}{
+		{"a release", func(*fatlineDeployer) {}, false, partsCarried, "", ""},
+		{"an unclean commit", func(d *fatlineDeployer) {
+			d.build = func() buildinfo.Info { return buildinfo.Info{Version: "v1.2.3+dirty", Commit: "none", Date: "unknown"} }
+		}, true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast is version v1.2.3+dirty, which is not a release (", "this farcast is version v1.2.3+dirty"},
+		{"components of another revision", func(d *fatlineDeployer) { d.carried.(*fakeCarried).revision = strings.Repeat("9", 40) },
+			true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast was built at ", "this farcast was built at "},
+		{"components on another base", func(d *fatlineDeployer) { d.carried.(*fakeCarried).base = "elsewhere" },
+			true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast's components were assembled against ", "this farcast's components were assembled against "},
+		{"no fatline", without(components.FatLine), true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast carries FarCast's components without its fatline", fmt.Sprintf(msgNotAllCarried, "fatline")},
+		{"no shrike", without(components.Shrike), true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast carries FarCast's components without its shrike", fmt.Sprintf(msgNotAllCarried, "shrike")},
+		{"no technocore", without(components.TechnoCore), true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast carries FarCast's components without its technocore", fmt.Sprintf(msgNotAllCarried, "technocore")},
+		{"no datasphered", without(components.Datasphered), true, partsNotRelease, "This farcast cannot make a whole FarCast: this farcast carries FarCast's components without its datasphered", fmt.Sprintf(msgNotAllCarried, "datasphered")},
+		// None of Concourse's three is deployed by an install.
+		{"none of the public side's", without(components.ConcourseDoor, components.ConcourseEntrance, components.ConcourseRenewer), false, partsCarried, "", ""},
+		{"no checkout", none, true, partsNoSource, "This farcast cannot make a whole FarCast: this farcast was built from source and carries no images", msgInstallNoSource},
+		{"a checkout and a Go", checkout, true, partsFromCheckout, "This farcast was built from source: an install compiles FarCast's parts from " + routerCheckout + ", and needs Go for that.", ""},
+		{"a checkout and no Go", checkout, false, partsFromCheckout, "This farcast was built from source: an install compiles FarCast's parts from " + routerCheckout + ", and needs Go for that.",
+			msgInstallNoGo[:strings.Index(msgInstallNoGo, "%s")]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			verdicts[row.verdict] = true
+			r, c := wholeAt(t, wholeState{name: "pending", up: -1})
+			for _, d := range c.deployers() {
+				row.edit(d)
+				d.findToolchain = func(context.Context, []string, string) (image.Toolchain, error) {
+					t.Error("the check looked for a Go")
+					return image.Toolchain{}, image.ErrNoGo
+				}
+			}
+			check := func(mode output.Mode) string {
+				env, out, errb := installEnvAt(r.dir, mode, nil)
+				cmd := installCommand{check: true, provider: "gke", connect: c.connect, readerGrant: c.reader, kernel: c.kernel, storage: c.storage}
+				if err := cmd.Run(t.Context(), env, nil); err != nil || errb.Len() != 0 {
+					t.Fatalf("install --check: %s, %d bytes on stderr", m3b9dSaid(err), errb.Len())
+				}
+				return out.String()
+			}
+			var doc struct {
+				OwnParts map[string]string `json:"own_parts"`
+			}
+			if err := json.Unmarshal([]byte(check(output.ModeJSON)), &doc); err != nil {
+				stepFailed(t, "json.Unmarshal", err)
+			}
+			if want := map[string]string{"verdict": row.verdict}; !reflect.DeepEqual(doc.OwnParts, want) {
+				t.Errorf("own_parts = %v; want %v", doc.OwnParts, want)
+			}
+			first, _, _ := strings.Cut(check(output.ModeHuman), "\n")
+			if row.said == "" && !strings.HasPrefix(first, "Regions of provider gke") || !strings.HasPrefix(first, row.said) || strings.Contains(first, msgMadeNothing) {
+				t.Errorf("the check begins %q; want %q", first, row.said)
+			}
+
+			for _, d := range c.deployers() {
+				d.findToolchain = noToolchain
+				if row.goes {
+					d.findToolchain = fakeToolchain
+				}
+			}
+			_, b, planErr := wholePlan(t, r.dir, c)
+			for what, err := range map[string]error{"a new install": c.canMake(t.Context()), "the plan": planErr} {
+				if row.refusal == "" {
+					if err != nil {
+						t.Errorf("%s = %s; want no refusal", what, m3b9dSaid(err))
+					}
+				} else if err == nil || !strings.HasPrefix(err.Error(), row.refusal) || !strings.Contains(err.Error(), msgMadeNothing) {
+					t.Errorf("%s = %s; want %q", what, m3b9dSaid(err), row.refusal)
+				}
+			}
+			if made := len(b.Facts) > 0; made != (row.refusal == "") || len(b.Blocked) != 0 {
+				t.Errorf("the plan has %d facts and %d blocks", len(b.Facts), len(b.Blocked))
+			}
+		})
+	}
+	for _, verdict := range []string{partsCarried, partsNotRelease, partsFromCheckout, partsNoSource} {
+		if !verdicts[verdict] {
+			t.Errorf("no farcast here is %s", verdict)
+		}
 	}
 }

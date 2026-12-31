@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"cmp"
 	"io"
+	"math"
 	"slices"
 	"sort"
 
@@ -73,12 +75,74 @@ const (
 )
 
 func (f instanceFloor) print(w io.Writer, currency string) {
-	items := append([]floorItem(nil), f.Items...)
-	sort.SliceStable(items, func(i, j int) bool { return items[i].MonthlyUSD > items[j].MonthlyUSD })
-	for _, it := range items {
-		fprintf(w, "  %-14s ~%s %6.2f/mo  %s\n", it.Name, currency, it.MonthlyUSD, it.Why)
+	each := f.lineCents()
+	order := make([]int, len(f.Items))
+	for i := range order {
+		order[i] = i
 	}
-	fprintf(w, "  %-14s ~%s %6.2f/mo\n", "total", currency, f.Total)
+	sort.SliceStable(order, func(i, j int) bool { return f.Items[order[i]].MonthlyUSD > f.Items[order[j]].MonthlyUSD })
+	for _, i := range order {
+		fprintf(w, "  %-14s ~%s %6s/mo  %s\n", f.Items[i].Name, currency, amount(each[i]), f.Items[i].Why)
+	}
+	fprintf(w, "  %-14s ~%s %6s/mo\n", "total", currency, amount(cents(f.Total)))
+}
+
+// lineCents is each of f's lines in cents, in f's order, so that they add up:
+// all of them to f.Total in cents, and those that TechnoCore counts to
+// f.Metered in cents. Lines rounded each on its own come to a cent or so
+// beside their total, and whoever adds them up finds farcast wrong. So a line
+// can be a cent beside what it is said to cost alone: TechnoCore is USD 3.69
+// of the whole FarCast, and USD 3.70 in its own plan.
+func (f instanceFloor) lineCents() []int64 {
+	var counted, rest []float64
+	for _, it := range f.Items {
+		if it.Unmetered {
+			rest = append(rest, it.MonthlyUSD)
+		} else {
+			counted = append(counted, it.MonthlyUSD)
+		}
+	}
+	metered := cents(f.Metered)
+	countedCents, restCents := centsAddingUp(counted, metered), centsAddingUp(rest, cents(f.Total)-metered)
+	out := make([]int64, 0, len(f.Items))
+	for _, it := range f.Items {
+		from := &countedCents
+		if it.Unmetered {
+			from = &restCents
+		}
+		out = append(out, (*from)[0])
+		*from = (*from)[1:]
+	}
+	return out
+}
+
+// centsAddingUp is usd in cents, in order and together exactly total, which is
+// their sum in cents, give or take a cent or so: each is rounded down, and the
+// cents that are left go one by one to those that lost most by it, the first
+// of two alike first. Where total is less than that, the cents are taken from
+// those that lost least.
+func centsAddingUp(usd []float64, total int64) []int64 {
+	out, lost, order := make([]int64, len(usd)), make([]float64, len(usd)), make([]int, len(usd))
+	left := total
+	for i, v := range usd {
+		down := math.Floor(v * 100)
+		out[i], lost[i], order[i] = int64(down), v*100-down, i
+		left -= out[i]
+	}
+	if len(usd) == 0 {
+		return out
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(lost[b], lost[a]) })
+	step := int64(1)
+	if left < 0 {
+		step = -1
+		slices.Reverse(order)
+	}
+	for i := 0; left != 0; i++ {
+		out[order[i%len(order)]] += step
+		left -= step
+	}
+	return out
 }
 
 // floorNow is the standing cost of what this instance actually runs today.
@@ -166,9 +230,18 @@ func (f *instanceFloor) addUnmetered(name string, usd float64, why string) {
 }
 
 // belowFloor reports whether amount is a limit, and below what f comes to:
-// the one comparison the warning and install --check's below_floor share.
-// No limit at all is not below it: that is another refusal's to say.
-func belowFloor(amount float64, f instanceFloor) bool { return amount > 0 && amount < f.Total }
+// the one comparison that the warning, install --check's below_floor and every
+// cost fact share. No limit at all is not below it: that is another refusal's
+// to say.
+func belowFloor(amount float64, f instanceFloor) bool {
+	return amount > 0 && lessInCents(amount, f.Total)
+}
+
+// lessInCents reports whether a is less than b where both are in cents, as an
+// operator is shown them: the floor's USD 77.42375 is said to be 77.42, so a
+// limit of 77.42 is not below it. It rounds as cents does, and makes no
+// integer of the amount: a limit too large for one could come out below zero.
+func lessInCents(a, b float64) bool { return math.Round(a*100) < math.Round(b*100) }
 
 // warnIfBelowFloor tells the operator when a limit cannot be met, and says by
 // how much and out of what.
@@ -198,7 +271,7 @@ func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what
 	public, apps := f.stops()
 	closes := limit.Amount * publicShare
 	switch {
-	case limit.Amount < f.Metered-public-apps:
+	case lessInCents(limit.Amount, f.Metered-public-apps):
 		fprintf(w, "\nTechnoCore would reach the limit before a single application ran, stop every\n"+
 			"application it is allowed to stop, and still be over — it never stops the tunnel\n"+
 			"or the key holder, because that would make storage impossible to unseal while the\n"+
@@ -214,7 +287,7 @@ func warnIfBelowFloor(w io.Writer, limit config.CostLimit, f instanceFloor, what
 		if closes+(f.Metered-public)*(1-closes/f.Metered) >= limit.Amount {
 			fprintf(w, "What runs on would still reach the limit. TechnoCore then stops every application too.\n")
 		}
-	case limit.Amount < f.Metered:
+	case lessInCents(limit.Amount, f.Metered):
 		fprintf(w, "\nWith these applications running, TechnoCore would reach the limit before the month\n"+
 			"ends, and stop them.\n")
 	default:

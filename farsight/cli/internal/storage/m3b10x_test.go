@@ -76,11 +76,13 @@ func (p *m3b10xProvider) Validate(ctx context.Context, ref datasphere.BucketRef)
 // m3b10xRig is prod on the Google-made-key route with store as its storage
 // block, and no keyring, its storage an m3b10xProvider registered under a
 // name unique to the test, whose factory notes, at each Config it is
-// handed, whether this machine held prod's keyring then.
+// handed, whether this machine held prod's keyring then. atConfig, when set,
+// runs at each: after Open read the record, and before anything is made.
 type m3b10xRig struct {
 	dir          config.Dir
 	p            *m3b10xProvider
 	heldAtConfig []bool
+	atConfig     func()
 	record       string
 }
 
@@ -93,6 +95,9 @@ func newM3b10xRig(t *testing.T, store *config.Storage) *m3b10xRig {
 	datasphere.Register(storageName, func(datasphere.Config) (datasphere.Provider, error) {
 		held, err := dir.InstanceKeyringExists("prod")
 		r.heldAtConfig = append(r.heldAtConfig, err == nil && held)
+		if r.atConfig != nil {
+			r.atConfig()
+		}
 		return r.p, nil
 	})
 	storageProviders[computeName] = storageName

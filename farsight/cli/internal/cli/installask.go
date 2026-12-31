@@ -85,7 +85,6 @@ const (
 	msgAskAloneLine  = "    'farcast install --name %s --coordinates <line> --yes' makes the cluster and its image registry alone"
 	msgAskAbandon    = "    'farcast install --name %s --abandon' removes it"
 	msgAskRelease    = "    'farcast release %s' removes it, and prints the block that removes its setup"
-	msgAskReleaseToo = "    'farcast release %s' removes it, deletes the cluster of its name that is there, and prints the block that removes its setup"
 	msgAskReleaseAll = "    'farcast release %s' deletes what was created, and prints the block that removes its setup"
 )
 
@@ -160,6 +159,12 @@ func (c *installCommand) askWhole(ctx context.Context, env *Env, prompt *prompte
 			}
 			return nil
 		}
+		// Asked once, so held once: to the end of the run.
+		done, err := env.holdRun(c.name)
+		if err != nil {
+			return err
+		}
+		defer done()
 		agreed = digest
 		fprintln(env.Err, msgAskChecking)
 	}
@@ -343,13 +348,10 @@ func (p preparedWhole) declined(b plan.Bound) []string {
 	switch {
 	case w.st.state() == stateRecorded:
 		head, ways = msgAskNoRest, []string{msgAskAgainLine, msgAskReleaseAll}
-	case w.asked:
+	case w.mayHaveAsked():
 		head, ways = msgAskNoCreate, []string{msgAskAgainLine, msgAskAloneLine, msgAskReleaseAll}
 	case w.recorded:
 		head, ways = msgAskNoHandOff, []string{msgAskAgainLine, msgAskAloneLine, msgAskRelease}
-		if clusterAction(b.Facts) == plan.CloudAdoptCluster {
-			ways[2] = msgAskReleaseToo
-		}
 	case clusterAction(b.Facts) == plan.CloudAdoptCluster:
 		head = msgAskNoAdopt
 	}

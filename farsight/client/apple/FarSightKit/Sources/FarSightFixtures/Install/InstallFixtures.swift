@@ -36,11 +36,11 @@ public enum InstallFixtures {
     static let clusterCents = 3700
     static let tunnelAddressCents = 1825
     static let tunnelCents = 1109
-    static let kernelCents = 370
-    static let keyHolderCents = 738
+    static let kernelCents = 369
+    static let keyHolderCents = 739
 
     public static func offer(name: String = suggestedNames[0]) -> InstallOffer {
-        InstallOffer(catalogue: catalogue, floor: floor, costChoicesCents: [10_000, 20_000, 40_000], suggestedName: name)
+        InstallOffer(catalogue: catalogue, floor: floor, costChoicesCents: [10_000, 20_000, 40_000], suggestedName: name, ability: .carried)
     }
 
     /// Two plain words each, as farcast is to draw them (§5.2), here in a
@@ -92,9 +92,6 @@ public enum InstallFixtures {
     /// this one is comments, so pasted into any shell it does nothing.
     private static func setupBlock(_ ids: SetupLines.SetupLine, _ origin: ProjectOrigin) -> String {
         let made = origin == .setup
-        let question = made
-            ? "Make this new project, link it to the billing account above, and create a workload identity pool, its providers, three service accounts and their roles in it?"
-            : "Create a workload identity pool, its providers, three service accounts and their roles in this project?"
         let steps = (made ? ["The new project, made and linked to the billing account you pick."] : []) + [
             "The Google services an instance needs, turned on.",
             "The project's number, read.",
@@ -111,16 +108,21 @@ public enum InstallFixtures {
             illustration("setup"),
             "",
             "Project: \(ids.project)",
-            "It would ask once: \(question)",
+            "It would ask once: \(CloudShellWords.question(origin))",
             "",
         ] + steps.enumerated().map { "\($0.offset + 1). \($0.element)" } + [
             "",
-            "Then it would say \"Setup complete.\" and print the one line to paste back.",
+            "Then it would say \"\(CloudShellWords.setupComplete)\" and print the one line to paste back.",
         ])
     }
 
     /// What removes the setup again, as harmless.
     static func teardown(_ setup: SetupDocument) -> Teardown {
+        let block = teardownBlock(setup)
+        return .block(text: block.text, sha256: block.sha256)
+    }
+
+    static func teardownBlock(_ setup: SetupDocument) -> ReleaseDocument.Block {
         let ids = setup.expect
         let text = comments([
             illustration("teardown"),
@@ -133,9 +135,32 @@ public enum InstallFixtures {
             "4. The accounts, deleted: \(ids.readerAccount), \(ids.writerAccount), \(ids.nodeAccount)",
             "",
             setup.origin == .setup ? "It leaves the project the setup made, with nothing of this setup in it." : "It leaves the project itself as it was.",
-            "Then it would say \"Teardown complete.\"",
+            "Then it would say \"\(CloudShellWords.teardownComplete)\"",
         ])
-        return .block(text: text, sha256: sha256(text))
+        return ReleaseDocument.Block(text: text, sha256: sha256(text))
+    }
+
+    /// What an install that is done says of the instance: every part up, but
+    /// the storage as `storage` says.
+    public static func result(_ setup: SetupDocument, storage: ResultDocument.Part.State = .up) -> ResultDocument {
+        ResultDocument(
+            name: setup.name, region: setup.region, status: .running, pricing: setup.region == pricing.region ? nil : pricing,
+            parts: ["cluster", "carrier", "fatline", "reader", "technocore", "keyholder"].map { .init(name: $0, state: $0 == "keyholder" ? storage : .up) },
+            // One of those set aside for documents: nothing is there.
+            address: "203.0.113.10:8443", missing: []
+        )
+    }
+
+    /// What a release leaves: the setup, which its teardown removes, and
+    /// what the provider keeps of its logs, by its own days. One that never
+    /// had a cluster has no logs either.
+    public static func released(_ setup: SetupDocument, hadCluster: Bool = true, deletedObjects: Int = 0, now: Date) -> ReleaseDocument {
+        func day(after days: Double) -> String { now.addingTimeInterval(86_400 * days).formatted(.iso8601.year().month().day()) }
+        return ReleaseDocument(
+            name: setup.name, project: setup.project, origin: setup.origin, clusterWasNeverAsked: !hadCluster, deletedObjects: deletedObjects,
+            logs: hadCluster ? .init(auditUntil: day(after: 400), systemUntil: day(after: 30), metricsUntil: day(after: 730), mayHoldAppOutput: false) : nil,
+            teardown: teardownBlock(setup)
+        )
     }
 
     private static func illustration(_ what: String) -> String {
@@ -227,19 +252,24 @@ public struct InstallFixtureProbe: FileProbe {
     /// The copy that may be run.
     public static let farcast = "/usr/local/bin/farcast"
 
+    /// Files that a course puts there, beside what the finder finds.
+    private let files: Set<String>
+
     /// A release put in place and never made executable.
     private static let notExecutable = "\(home)/bin/farcast-darwin-arm64"
     /// A link to a file in a folder anyone on the Mac can write.
     private static let link = "\(home)/.local/bin/farcast"
     private static let linked = "/Users/Shared/farcast/farcast"
 
-    public init() {}
+    public init(files: Set<String> = []) { self.files = files }
 
     public func entry(at path: String) -> FileEntry {
-        switch path {
+        if files.contains(path) { return .file(executable: false, worldWritable: false) }
+        return switch path {
         case Self.farcast, Self.link, Self.linked: .file(executable: true, worldWritable: false)
         case Self.notExecutable: .file(executable: false, worldWritable: false)
         case "/usr/local/bin", "\(Self.home)/bin", "\(Self.home)/.local/bin": .directory(worldWritable: false)
+        case "\(Self.home)/Documents", "\(Self.home)/Desktop": .directory(worldWritable: false)
         case "/Users/Shared/farcast": .directory(worldWritable: true)
         default: .missing
         }

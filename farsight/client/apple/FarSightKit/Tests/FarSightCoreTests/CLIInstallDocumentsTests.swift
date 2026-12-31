@@ -35,12 +35,12 @@ struct CLIInstallDocumentsTests {
 
     @Test("every install vector is read by its decoder, or is a refusal by its kind")
     func everyVector() throws {
-        let checks = ["check_new_project", "check_offer", "check_ok", "check_refused", "check_warned"]
+        let checks = ["check_cannot_install", "check_new_project", "check_offer", "check_ok", "check_refused", "check_warned"]
         let refusals: [String: (kind: InstallFailure.Kind, field: SetupLineField?)] = [
             "error_install_pending": (.installPending, nil), "error_install_state": (.installState, nil),
             "error_line_refused": (.lineRefused, .project), "error_name_taken": (.nameTaken, nil),
             "error_pending_unrecorded": (.pendingUnrecorded, nil), "error_setup_mismatch": (.setupMismatch, nil),
-            "error_bucket_holds_data": (.internal, nil), // release's, whose results are CLIReleaseDocumentTests'
+            "error_bucket_holds_data": (.bucketHoldsData, nil), // release's, whose results are CLIReleaseDocumentTests'
         ]
         let documents = checks + ["abandon", "abandon_google_made_key", "abandon_ids_gone", "abandon_never_shown", "result", "result_priced_elsewhere", "setup", "setup_new_project", "verified", "verified_before"]
         // A new one in Go fails here until it gains an expectation.
@@ -88,14 +88,36 @@ struct CLIInstallDocumentsTests {
         let offer = try CLIDocuments.offer(Self.vector("check_offer")).document
         #expect(offer.costChoicesCents == [10_000, 20_000, 40_000])
         #expect(offer.suggestedName.map(InstanceName.isReadable) == true)
-        #expect(offer.floor.lines.map(\.name) == InstallFixtures.floor.lines.map(\.name))
+        #expect(offer.floor == InstallFixtures.floor)
         #expect(offer.floor.lines.filter { !$0.metered }.map(\.name) == ["cluster"])
-        #expect(offer.floor.totalCents == InstallFixtures.floor.totalCents)
-        #expect(offer.floor.meteredCents == InstallFixtures.floor.meteredCents)
-        #expect(offer.floor.pricing == InstallFixtures.pricing)
-        // farcast rounds each line, so they need not add up to its total.
-        #expect(abs(offer.floor.lines.map(\.monthCents).reduce(0, +) - offer.floor.totalCents) <= offer.floor.lines.count)
+        // Whoever adds up what the app shows comes to farcast's totals.
+        #expect(offer.floor.lines.map(\.monthCents).reduce(0, +) == offer.floor.totalCents)
+        #expect(offer.floor.lines.filter(\.metered).map(\.monthCents).reduce(0, +) == offer.floor.meteredCents)
         #expect(try CLIDocuments.offer(Self.edited("check_offer", #","suggested_name":"mellow-mitten""#, "")).document.suggestedName == nil)
+    }
+
+    @Test("whether this farcast can install: by its own word, and with none or one this build does not know the app does not")
+    func ability() throws {
+        for vector in ["check_new_project", "check_offer", "check_ok", "check_refused", "check_warned"] {
+            #expect(try CLIDocuments.offer(Self.vector(vector)).document.ability == .carried, "\(vector)")
+        }
+        let cannot = try CLIDocuments.offer(Self.vector("check_cannot_install")).document
+        #expect(cannot.ability == .noSource)
+        // It is the same offer but for that, so a form can still show it.
+        var able = cannot
+        able.ability = .carried
+        #expect(try able == CLIDocuments.offer(Self.vector("check_offer")).document)
+
+        let said = #""own_parts":{"verdict":"carried"},"#
+        for (own, ability) in [
+            (said, InstallOffer.Ability.carried), (#""own_parts":{"verdict":"not_release"},"#, .notRelease),
+            (#""own_parts":{"verdict":"from_checkout"},"#, .fromCheckout), (#""own_parts":{"verdict":"no_source"},"#, .noSource),
+            (#""own_parts":{"verdict":"Carried"},"#, .unknown), (#""own_parts":{"verdict":""},"#, .unknown),
+            (#""own_parts":null,"#, .unknown), ("", .unknown),
+        ] {
+            #expect(try CLIDocuments.offer(Self.edited("check_offer", said, own)).document.ability == ability, "\(own)")
+        }
+        #expect(InstallOffer.Ability.allCases.filter(\.canInstall) == [.carried])
     }
 
     @Test("the check: nothing against the form, warned of, and refused")
@@ -141,9 +163,6 @@ struct CLIInstallDocumentsTests {
             #expect(certificate.hasPrefix("-----BEGIN CERTIFICATE-----\n") && certificate.hasSuffix("-----END CERTIFICATE-----\n"))
             #expect(!certificate.contains("PRIVATE"))
         }
-        // What the block says while it waits for Authorize, and when it stopped
-        // for it: GoogleWords.seen(.notAuthorized) quotes these words.
-        #expect(setup.block.components(separatedBy: "does not let Cloud Shell act for this account").count == 3)
         // The line its block would print is this install's, and another
         // install's is not.
         let want = setup.expect
@@ -421,10 +440,18 @@ struct CLIInstallDocumentsTests {
             "line_refused": .lineRefused, "setup_mismatch": .setupMismatch, "name_taken": .nameTaken,
             "install_pending": .installPending, "install_state": .installState, "pending_unrecorded": .pendingUnrecorded,
             "plan_changed": .planChanged, "create_unfinished": .createUnfinished, "cluster_failed": .clusterFailed,
-            "cluster_unreachable": .clusterUnreachable,
+            "cluster_foreign": .clusterForeign, "cluster_unreachable": .clusterUnreachable,
             "credential_refused": .credentialRefused, "unauthorized": .credentialRefused,
             "credential_missing": .credentialMissing, "forbidden": .forbidden, "timeout": .timeout,
+            "credential_expired": .credentialExpired, "cluster_rejected": .clusterRejected, "bucket_holds_data": .bucketHoldsData,
+            "run_in_progress": .runInProgress,
+            "not_found": .notFound, "version_skew": .versionSkew, "record_unreadable": .recordUnreadable,
+            "rollout_stalled": .rolloutStalled, "tunnel_unreachable": .tunnelUnreachable,
         ]
+        #expect(Set(ruled.keys).isSubset(of: wire), "a kind that farcast does not send")
+        // Those that farcast cannot say of itself are nobody's word for it.
+        let ofTheRun: Set<InstallFailure.Kind> = [.usage, .notStarted, .answerUnread, .otherCommit, .internal]
+        #expect(Set(ruled.values).union(ofTheRun) == Set(InstallFailure.Kind.allCases) && ofTheRun.isDisjoint(with: ruled.values))
         for kind in wire + ["a_new_one"] {
             let failure = CLIDocuments.installFailure(Data("{\"error\":{\"message\":\"m\",\"code\":1,\"kind\":\"\(kind)\"}}".utf8))
             #expect(failure == InstallFailure(kind: ruled[kind] ?? .internal, message: "m"), "\(kind)")

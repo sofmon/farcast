@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import FarSightCore
 
@@ -6,25 +7,12 @@ import Testing
 /// what a press means.
 @Suite("The region map")
 struct RegionTests {
-    /// Google's public regions and the whole degrees of each place, read
-    /// 2026-12-22: the real crowd, Europe's above all, that a press has to
-    /// tell apart.
-    static let regions: [Region] = [
-        ("africa-south1", -26, 28),
-        ("asia-east1", 24, 121), ("asia-east2", 22, 114),
-        ("asia-northeast1", 36, 140), ("asia-northeast2", 35, 136), ("asia-northeast3", 38, 127),
-        ("asia-south1", 19, 73), ("asia-south2", 29, 77),
-        ("asia-southeast1", 1, 104), ("asia-southeast2", -6, 107), ("asia-southeast3", 14, 101),
-        ("australia-southeast1", -34, 151), ("australia-southeast2", -38, 145),
-        ("europe-central2", 52, 21), ("europe-north1", 61, 27), ("europe-north2", 59, 18), ("europe-southwest1", 40, -4),
-        ("europe-west1", 50, 4), ("europe-west2", 52, 0), ("europe-west3", 50, 9), ("europe-west4", 53, 7),
-        ("europe-west6", 47, 9), ("europe-west8", 45, 9), ("europe-west9", 49, 2), ("europe-west10", 53, 13), ("europe-west12", 45, 8),
-        ("me-central1", 25, 52), ("me-central2", 26, 50), ("me-west1", 32, 35),
-        ("northamerica-northeast1", 46, -74), ("northamerica-northeast2", 44, -79), ("northamerica-south1", 21, -100),
-        ("southamerica-east1", -24, -47), ("southamerica-west1", -33, -71),
-        ("us-central1", 41, -96), ("us-east1", 33, -80), ("us-east4", 39, -77), ("us-east5", 40, -83), ("us-south1", 33, -97),
-        ("us-west1", 46, -121), ("us-west2", 34, -118), ("us-west3", 41, -112), ("us-west4", 36, -115),
-    ].map { region($0.0, $0.1, $0.2) }
+    /// The regions that farcast offers, and the whole degrees of each place:
+    /// the real crowd, Europe's above all, that a press has to tell apart. The
+    /// app has no list of its own. None where farcast's offer does not read,
+    /// which `offered` says.
+    static let regions: [Region] = catalogue?.regions ?? []
+    static let catalogue = try? CLIDocuments.offer(Vectors.data("install/check_offer.json")).document.catalogue
 
     static func region(_ id: String, _ latitude: Int, _ longitude: Int) -> Region {
         Region(id: id, place: id, country: "", continent: .europe, latitude: latitude, longitude: longitude)
@@ -219,10 +207,33 @@ struct RegionTests {
 
     /// The wizard's map in its window at its narrowest, at its first size and
     /// at its widest.
-    @Test("every region Google has is selected by pressing its own dot, from the whole map, in three presses at most",
-          arguments: [CGSize(width: 468, height: 172), CGSize(width: 592, height: 217), CGSize(width: 768, height: 282)])
+    static let windows = [CGSize(width: 468, height: 172), CGSize(width: 592, height: 217), CGSize(width: 768, height: 282)]
+
+    @Test("every region that farcast offers has its place on the map and in the list, once, and may be the one that is asked for")
+    func offered() throws {
+        struct Printed: Decodable {
+            struct Catalogue: Decodable { var regions: [Entry] }
+            struct Entry: Decodable { var id: String }
+            var catalogue: Catalogue
+        }
+        let printed = try JSONDecoder().decode(Printed.self, from: Vectors.data("install/check_offer.json")).catalogue.regions.map(\.id)
+        let catalogue = try #require(Self.catalogue)
+        #expect(!printed.isEmpty && catalogue.regions.map(\.id) == printed)
+        #expect(catalogue.sections.flatMap(\.regions).map(\.id).sorted() == printed.sorted())
+        // Two at one place would be one dot, and only one of them could ever
+        // be pressed.
+        let places = catalogue.regions.map { WorldProjection.point($0) }
+        #expect(Set(places.map { "\($0.x) \($0.y)" }).count == printed.count && places.allSatisfy(WorldProjection.shown.contains))
+        for id in printed {
+            var draft = InstallDraft()
+            draft.pick(id)
+            #expect(draft.regionID == id && !draft.needs(in: catalogue).contains(.region), "\(id)")
+        }
+    }
+
+    @Test("every region that farcast offers is selected by pressing its own dot, from the whole map, in three presses at most", arguments: windows)
     func everyRegionCanBePicked(viewport: CGSize) {
-        #expect(Self.regions.count == 43)
+        #expect(!Self.regions.isEmpty)
         let bounds = RegionCamera(viewport: viewport)
         let map = CGRect(origin: .zero, size: viewport)
         for region in Self.regions {
@@ -243,6 +254,46 @@ struct RegionTests {
             }
             #expect(picked == region.id, "\(region.id) after \(presses) presses")
         }
+    }
+
+    @Test("wherever the map is pressed, it means regions of the offer near there, or nothing", arguments: windows)
+    func nothingElseIsPicked(viewport: CGSize) throws {
+        let regions = Dictionary(uniqueKeysWithValues: Self.regions.map { ($0.id, $0) }), bounds = RegionCamera(viewport: viewport)
+        var picked: Set<String> = [], failures: [String] = []
+        // From the whole map, and from as near as each region can be shown.
+        for camera in [bounds.whole] + Self.regions.map({ bounds.fitting([$0]) }) {
+            for x in stride(from: 0, through: viewport.width, by: 10) {
+                for y in stride(from: 0, through: viewport.height, by: 10) {
+                    let press = CGPoint(x: x, y: y), ids: [String]
+                    switch RegionPick.at(press, in: Self.regions, camera: camera, viewport: viewport) {
+                    case .region(let id): ids = [id]
+                    case .closer(let several): ids = several
+                    case .nothing: continue
+                    }
+                    picked.formUnion(ids)
+                    for id in ids {
+                        guard let region = regions[id] else { failures.append("\(id) is in no offer"); continue }
+                        let dot = camera.screen(WorldProjection.point(region), in: viewport)
+                        if hypot(dot.x - press.x, dot.y - press.y) > RegionPick.reach { failures.append("\(id) from \(press)") }
+                    }
+                }
+            }
+        }
+        #expect(failures.isEmpty, "\(failures.count): \(failures.prefix(4))")
+        #expect(picked == Set(regions.keys))
+    }
+
+    @Test("of a region that the offer does not name there is nothing to ask farcast for")
+    func notOffered() throws {
+        let catalogue = try #require(Self.catalogue)
+        var draft = InstallDraft()
+        draft.cloud = .google
+        draft.name = "atlas"
+        draft.cost = .amount(10_000)
+        draft.pick("mars-north1")
+        #expect(draft.needs(in: catalogue) == [.region] && draft.inputs(in: catalogue) == nil)
+        draft.pick(catalogue.defaultID)
+        #expect(draft.inputs(in: catalogue)?.region == catalogue.defaultID)
     }
 
     @Test("the time zone suggests its region, and the catalogue's default stands in for one it lacks or a restricted one")

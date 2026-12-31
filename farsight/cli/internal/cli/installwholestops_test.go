@@ -200,14 +200,15 @@ func (left stopLeft) plansTheRest(t *testing.T, b plan.Bound, adopts bool) {
 	}
 	got, want = nil, nil
 	for _, line := range costs[0].Standing {
-		got = append(got, fmt.Sprint(line.Name, " ", line.MonthCents))
+		got = append(got, line.Name)
 	}
 	floor, sum := floorFull(nil), 0.0
 	for _, it := range floor.Items {
 		if slices.Contains(left.missing(), it.Name) {
-			want, sum = append(want, fmt.Sprint(it.Name, " ", cents(it.MonthlyUSD))), sum+it.MonthlyUSD
+			want, sum = append(want, it.Name), sum+it.MonthlyUSD
 		}
 	}
+	costAddsUp(t, "the next plan", costs[0])
 	if !slices.Equal(got, want) || costs[0].StandingMonthCents != cents(sum) || costs[0].FloorMonthCents != cents(floor.Total) || len(costs[0].OneOff) != 0 {
 		t.Errorf("the next plan costs %q, %d cents of %d; want %q, %d of %d",
 			got, costs[0].StandingMonthCents, costs[0].FloorMonthCents, want, cents(sum), cents(floor.Total))
@@ -240,6 +241,34 @@ func ownGoLogger() (restore func()) {
 	before := goLogger
 	goLogger = log.New(io.Discard, "", 0)
 	return func() { goLogger = before }
+}
+
+// ownRunLock notes the lock that the next run holds on its instance, until
+// restore. The system frees what a process holds however it ends, but a run
+// that is gone here is still this process. So ended does what the system does
+// then: it frees the lock and leaves its file, which the next run finds.
+func ownRunLock() (ended, restore func()) {
+	before := lockRun
+	var held []func()
+	lockRun = func(d config.Dir, name string) (func(), error) {
+		letGo, err := before(d, name)
+		if err != nil {
+			return nil, err
+		}
+		its := true
+		held = append(held, func() {
+			if its {
+				letGo()
+				_ = os.WriteFile(filepath.Join(d.Path(), "run-"+name+".lock"), nil, 0o600)
+			}
+		})
+		return func() { its = false; letGo() }, nil
+	}
+	return func() {
+		for _, free := range held {
+			free()
+		}
+	}, func() { lockRun = before }
 }
 
 func (s *stopRun) Write(p []byte) (int, error) {
@@ -279,6 +308,8 @@ func (s *stopRun) confirm(t *testing.T, r *wholeRig, digest string, stop func(*t
 	defer hook(mend)
 	forgetRoleCredentials()
 	defer ownGoLogger()()
+	gone, restore := ownRunLock()
+	defer restore()
 	var out bytes.Buffer
 	end := make(chan int, 1)
 	go func() {
@@ -289,6 +320,7 @@ func (s *stopRun) confirm(t *testing.T, r *wholeRig, digest string, stop func(*t
 	case code = <-end:
 		return out.String(), s.stderr(), code, true
 	case <-s.over:
+		gone()
 		return out.String(), s.stderr(), 0, false
 	}
 }

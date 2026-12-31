@@ -1,8 +1,8 @@
 #if os(macOS)
-import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import FarSightCore
+import FarSightUI
 
 /// Settings' Command line tab: the paths the Connected view runs `farcast`
 /// with, confirmed once (ADR 0021 decision 9, amended 2026-11-12). The
@@ -74,11 +74,15 @@ struct CLISettingsView: View {
                         .disabled(!problems.isEmpty || checking)
                     Button("Confirm") { app.confirm(draft) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!canConfirm)
+                        .disabled(!canConfirm || !app.mayChangePaths)
                     if checking { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Forget…", role: .destructive) { forgetting = true }
-                        .disabled(app.confirmed == nil)
+                        .disabled(app.confirmed == nil || !app.mayChangePaths)
+                }
+                if !app.mayChangePaths {
+                    Text("farcast is at work with these paths. They stay as they are until it is done.")
+                        .foregroundStyle(.secondary)
                 }
                 if !problems.isEmpty {
                     Text("Check runs once every path above is fine.")
@@ -106,6 +110,8 @@ struct CLISettingsView: View {
         }
         .confirmationDialog("Forget the confirmed paths?", isPresented: $forgetting) {
             Button("Forget", role: .destructive) {
+                // A run may have begun while the question was open.
+                guard app.mayChangePaths else { return }
                 app.forget()
                 draft = CLISettings.suggested(home: NSHomeDirectory())
                 checked = nil
@@ -322,8 +328,7 @@ struct CLISettingsView: View {
         Task {
             do throws(ReadFailure) {
                 let command = try await reader.terminalCommand(for: name)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
+                SystemPasteboard().write(command)
                 copyNote = "Copied the command that reads \(Display.name(name))."
             } catch {
                 copyNote = "\(error.kind.label): \(Display.message(error.message))"

@@ -32,7 +32,7 @@ func releaseResultKeys(t *testing.T, out string) map[string]string {
 	return keys
 }
 
-// TestReleaseResultNamesItsKeepersAndRegistry (backlog B2): 'release -o json
+// TestReleaseResultNamesItsKeepersAndRegistry: 'release -o json
 // --yes' of an instance with a recorded registry, whose keeper is this
 // machine and two others, compared whole but for the provider's log dates.
 func TestReleaseResultNamesItsKeepersAndRegistry(t *testing.T) {
@@ -73,7 +73,7 @@ func TestReleaseResultNamesItsKeepersAndRegistry(t *testing.T) {
 	}
 }
 
-// TestReleaseFinishSaysItsKeeperWasWiped (backlog B53): a release that wiped
+// TestReleaseFinishSaysItsKeeperWasWiped: a release that wiped
 // this machine's keeper and then stopped on this machine never printed its
 // result, so the run that finishes it says the wipe, and leaves this machine
 // out of the devices that still hold the bundle, whether the instance's CA
@@ -166,7 +166,7 @@ func TestReleaseFinishSaysItsKeeperWasWiped(t *testing.T) {
 	}
 }
 
-// TestReleaseFinishRefusesARecordInItsOwnWords (backlog B52): a marked record
+// TestReleaseFinishRefusesARecordInItsOwnWords: a marked record
 // the block cannot be rendered from is refused as every such record is, but
 // not told that its cluster may still be billing: an earlier run deleted it.
 func TestReleaseFinishRefusesARecordInItsOwnWords(t *testing.T) {

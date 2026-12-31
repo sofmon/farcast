@@ -76,13 +76,16 @@ struct GoogleChoices: View {
                 VStack(alignment: .leading, spacing: 10) {
                     InstallFailureNotice(failure: failure).font(size == .phone ? .callout : .title3)
                     HStack(spacing: 10) {
-                        if isOther { Button("Remove this install…") { journey.remove() }.hudButton(prominent: true) }
-                        Button("Show the setup again") { showAgain() }.hudButton()
+                        // Beside another farcast there is only to look again.
+                        if !journey.flow.isAnotherAtWork {
+                            if isOther { Button("Remove this install…") { journey.remove() }.hudButton(prominent: true) }
+                            Button("Show the setup again") { showAgain() }.hudButton()
+                        }
                     }
                     .controlSize(.large)
                 }
             } else {
-                PhaseList(phases: journey.flow.phases, since: model.runningSince).font(size == .phone ? .callout : .title3)
+                PhaseList(phases: journey.flow.phases, since: model.runningSince, lastWordAt: journey.flow.lastWordAt).font(size == .phone ? .callout : .title3)
             }
         } else if journey.isDone(.google) {
             InstallNotice(.good, "Google lets this \(InstallWords.device) in.").font(size == .phone ? .callout : .title3)
@@ -102,6 +105,9 @@ struct GoogleLine: View {
     @Environment(\.palette) private var palette
     @Environment(\.installSize) private var size
 
+    /// There is nothing to paste: farcast kept the line.
+    private var isKept: Bool { model.flow.isLineKept }
+
     private var verdict: (tone: InstallNotice.Tone, text: String)? {
         if isRefused { return (.problem, GoogleWords.refusedByFarcast(model.flow.failure?.field)) }
         if model.flow.isSetupInTheBox { return (.problem, GoogleWords.setupInTheBox) }
@@ -120,19 +126,20 @@ struct GoogleLine: View {
                     InstallNotice(verdict.tone, verdict.text)
                 } else {
                     HStack(spacing: size == .phone ? 10 : 14) {
-                        Image(systemName: "arrow.turn.down.right").foregroundStyle(palette.focus).frame(width: 28).accessibilityHidden(true)
-                        Text(verbatim: "Then paste it here").fontWeight(isNow ? .semibold : .regular)
+                        Image(systemName: isKept ? "checkmark.circle" : "arrow.turn.down.right")
+                            .foregroundStyle(palette.focus).frame(width: 28).accessibilityHidden(true)
+                        Text(verbatim: isKept ? GoogleWords.keptLine : "Then paste it here").fontWeight(isNow ? .semibold : .regular)
                     }
                 }
             }
-            .font(size == .phone ? .callout : verdict == nil || verdict?.tone == .good ? .title2 : .title3)
+            .font(size == .phone ? .callout : verdict?.tone == .good || (verdict == nil && !isKept) ? .title2 : .title3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             if verdict?.tone == .good {
-                Button("Clear") { put("") }.hudButton()
+                Button("Clear") { model.edit { $0.pasted = "" } }.hudButton()
             } else {
                 PasteButton(payloadType: String.self) { strings in
-                    if let text = strings.first { put(text) }
+                    if let text = strings.first { model.paste(text) }
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
@@ -146,13 +153,11 @@ struct GoogleLine: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
-        .pasteDestination(for: String.self) { strings in if let text = strings.first { put(text) } }
+        .pasteDestination(for: String.self) { strings in if let text = strings.first { model.paste(text) } }
         .onAppear { isFocused = true }
         #endif
         .onChange(of: verdict?.text) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
     }
-
-    private func put(_ text: String) { model.edit { $0.pasted = text } }
 }

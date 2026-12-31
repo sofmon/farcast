@@ -13,7 +13,7 @@ import (
 	"github.com/sofmon/farcast/planck"
 )
 
-// B62 at release: two commands that do not look at the status, as a scheduled
+// Merged saves at release: two commands that do not look at the status, as a scheduled
 // 'kernel confirm' does not, write the record while one release runs, one
 // while its question waits and one while the cluster is deleted, moving the
 // same field each time. The release's second save is merged against what its

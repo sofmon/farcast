@@ -1198,7 +1198,7 @@ const costWhatKernel = "the kernel"
 // deploys past it, never a block. The question and the refusals are asked
 // from it, so they say what the plan binds.
 func kernelCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact {
-	return withStanding(floorCost(meta, floor), standingLine{kernelMonthlyUSD, plan.StandingCost{
+	return withStanding(floorCost(meta, floor), standingLine{monthlyUSD: kernelMonthlyUSD, cost: plan.StandingCost{
 		Name: floorTechnoCore, What: costWhatKernel, Replicas: tcdeploy.Replicas,
 		CPUMilli: int64(tcdeploy.RequestCPUMilli), MemMiB: int64(tcdeploy.RequestMemMiB)}})
 }

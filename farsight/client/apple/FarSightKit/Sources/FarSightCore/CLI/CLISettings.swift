@@ -61,63 +61,65 @@ public struct CLISettings: Codable, Sendable, Equatable {
     /// not print, so what Settings shows and a terminal command carries is
     /// the path itself; not inside FarCast.app, as typed or resolved,
     /// against the bundle as given or resolved. farcast: an executable file
-    /// that only its owner can replace, in a directory only its owner can
-    /// write, both where it is typed and where its links lead; it may have
-    /// any name, since it is run by its path. The directory: a directory
-    /// only its owner can write. Group-writable is not refused: Homebrew's
-    /// own directories are.
-    public func problems(probe: any FileProbe, bundlePath: String) -> [SettingsProblem] {
+    /// that is not everybody's to change, in a directory that is not
+    /// everybody's to write in, both where it is typed and where its links
+    /// lead; it may have any name, since it is run by its path. The directory:
+    /// one that is not everybody's to write in. What a group can write is not
+    /// refused: Homebrew's own directories are its group's.
+    ///
+    /// `directoryMayBeNew` is for an install alone, whose farcast makes the
+    /// directory with its first keys: one that is not there yet is then no
+    /// problem, in a directory that is there and that is not everybody's to
+    /// write in. The app itself makes none. Settings, and every read, ask for
+    /// one that is there.
+    public func problems(probe: any FileProbe, bundlePath: String, directoryMayBeNew: Bool = false) -> [SettingsProblem] {
         // Both forms of the bundle, so a path in either form is caught:
         // URL's symlink resolution drops a leading /private, and the
         // caller's bundlePath may not have been resolved the same way.
         let bundles = bundlePath.isEmpty ? [] : [bundlePath, probe.resolved(bundlePath)].compactMap { $0 }
         var problems: [SettingsProblem] = []
         for field in Field.allCases {
-            if let message = problem(field, probe: probe, bundles: bundles) {
-                problems.append(SettingsProblem(field: field, message: message))
+            if let reason = problem(field, probe: probe, bundles: bundles, mayBeNew: directoryMayBeNew) {
+                problems.append(SettingsProblem(field: field, reason: reason))
             }
         }
         return problems
     }
 
-    private func problem(_ field: Field, probe: any FileProbe, bundles: [String]) -> String? {
+    private func problem(_ field: Field, probe: any FileProbe, bundles: [String], mayBeNew: Bool) -> SettingsProblem.Reason? {
         let path = self[field]
-        if path.isEmpty { return "not set" }
-        if !Self.isCanonicalAbsolute(path) {
-            return "must be an absolute path, with no \"~\", \".\", \"..\", empty part or trailing \"/\""
-        }
-        if path.unicodeScalars.contains(where: { $0 == ":" || ($0 != " " && !Display.isPrintable($0)) }) {
-            return "holds a \":\" or a character that does not print"
-        }
+        if path.isEmpty { return .notSet }
+        if !Self.isCanonicalAbsolute(path) { return .notCanonical }
+        if path.unicodeScalars.contains(where: { $0 == ":" || ($0 != " " && !Display.isPrintable($0)) }) { return .notPrintable }
         let resolved = probe.resolved(path)
-        let forms = [path, resolved].compactMap { $0 }
-        if forms.contains(where: { form in bundles.contains { Self.isInside(form, $0) } }) {
-            return "is inside FarCast.app"
+        func isInTheApp(_ forms: [String?]) -> Bool {
+            forms.contains { form in form.map { form in bundles.contains { Self.isInside(form, $0) } } ?? false }
         }
+        if isInTheApp([path, resolved]) { return .insideTheApp }
         let entry = probe.entry(at: path)
         guard field.isTool else {
             switch entry {
             case .directory(worldWritable: false): return nil
-            case .directory(worldWritable: true): return "is writable by anyone on this Mac"
-            case .missing, .other, .file: return "is not a directory"
+            case .directory(worldWritable: true): return .openDirectory
+            case .missing where mayBeNew:
+                guard let parent = ChildEnvironment.directory(of: path), case .directory(let isOpen) = probe.entry(at: parent) else { return .notADirectory }
+                // Whoever can write there could put one of their own first.
+                return isInTheApp([probe.resolved(parent)]) ? .insideTheApp : isOpen ? .inAnOpenDirectory : nil
+            case .missing, .other, .file: return .notADirectory
             }
         }
         switch entry {
-        case .missing: return "nothing is at this path"
-        case .other, .directory: return "is not a file"
-        case .file(executable: false, worldWritable: _): return "is not executable by you"
-        case .file(executable: true, worldWritable: true): return "anyone on this Mac can replace it"
+        case .missing: return .missing
+        case .other, .directory: return .notAFile
+        case .file(executable: false, worldWritable: _): return .notExecutable
+        case .file(executable: true, worldWritable: true): return .replaceable
         case .file(executable: true, worldWritable: false): break
         }
-        if Self.inWorldWritableDirectory(path, probe) {
-            return "its directory is writable by anyone on this Mac"
-        }
+        if Self.inWorldWritableDirectory(path, probe) { return .inAnOpenDirectory }
         // A link is checked where it leads too: the file that runs is the
         // target, and anyone who can write the target's directory can
         // replace it.
-        if let resolved, resolved != path, Self.inWorldWritableDirectory(resolved, probe) {
-            return "it links to a file in a directory anyone on this Mac can write"
-        }
+        if let resolved, resolved != path, Self.inWorldWritableDirectory(resolved, probe) { return .linksIntoAnOpenDirectory }
         return nil
     }
 
@@ -147,8 +149,34 @@ public struct CLISettings: Codable, Sendable, Equatable {
 
 /// One field's problem, said in Settings beside its row.
 public struct SettingsProblem: Sendable, Equatable {
+    /// The rule a path breaks. "Open" is what anyone on this Mac can write.
+    public enum Reason: Sendable, Equatable, Hashable, CaseIterable {
+        case notSet, notCanonical, notPrintable, insideTheApp
+        case missing, notAFile, notExecutable, replaceable, inAnOpenDirectory, linksIntoAnOpenDirectory
+        case notADirectory, openDirectory
+
+        /// What follows the path's name, or the row it stands in.
+        public var words: String {
+            switch self {
+            case .notSet: "not set"
+            case .notCanonical: "must be an absolute path, with no \"~\", \".\", \"..\", empty part or trailing \"/\""
+            case .notPrintable: "holds a \":\" or a character that does not print"
+            case .insideTheApp: "is inside FarCast.app"
+            case .missing: "nothing is at this path"
+            case .notAFile: "is not a file"
+            case .notExecutable: "is not executable by you"
+            case .replaceable: "anyone on this Mac can replace it"
+            case .inAnOpenDirectory: "its directory is writable by anyone on this Mac"
+            case .linksIntoAnOpenDirectory: "it links to a file in a directory anyone on this Mac can write"
+            case .notADirectory: "is not a directory"
+            case .openDirectory: "is writable by anyone on this Mac"
+            }
+        }
+    }
+
     public var field: CLISettings.Field
-    public var message: String
+    public var reason: Reason
+    public var message: String { reason.words }
 }
 
 /// Settings as the operator confirmed them, and when.

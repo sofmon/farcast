@@ -1662,10 +1662,9 @@ const costWhatKeyholder = "the keyholder"
 // floor fully provisioned (floor). The question and the refusal are
 // asked from it, so they say what the plan binds.
 func keyholderCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact {
-	return withStanding(floorCost(meta, floor), standingLine{keyholderMonthlyUSD, plan.StandingCost{
+	return withStanding(floorCost(meta, floor), standingLine{monthlyUSD: keyholderMonthlyUSD, mostUSD: keyholderMonthlyUSDMax, cost: plan.StandingCost{
 		Name: floorKeyholder, What: costWhatKeyholder, Replicas: keyholderReplicas,
-		CPUMilli: dsdeploy.RequestCPUMilli, MemMiB: dsdeploy.RequestMemMiB,
-		MaxMonthCents: ptr(cents(keyholderMonthlyUSDMax))}})
+		CPUMilli: dsdeploy.RequestCPUMilli, MemMiB: dsdeploy.RequestMemMiB}})
 }
 
 // keyholderCostQuestion is the cost gate's question, from the cost fact, in

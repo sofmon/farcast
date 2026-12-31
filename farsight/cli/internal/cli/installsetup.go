@@ -653,7 +653,8 @@ const maxStdinAnswer = 4 << 10
 // the flag's own value, or all of stdin, read here and not before, so a run
 // refused earlier reads nothing. A run stopped while it reads takes no
 // answer, whatever stdin held by then. A refusal is answerRefused's. Nothing
-// returned quotes the answer.
+// returned quotes the answer. Under --yes a run is at work once it has read
+// its line, and not while it waits for it.
 func (c *installCommand) checkCoordinates(ctx context.Context, env *Env, w setupWant) (number string, err error) {
 	answer := c.coordinates
 	if c.readsStdin() {
@@ -671,6 +672,11 @@ func (c *installCommand) checkCoordinates(ctx context.Context, env *Env, w setup
 	}
 	if number, err = checkWholeAnswer(answer, w); err != nil {
 		return "", answerRefused(c.name, err)
+	}
+	if c.readsStdin() && c.assumeYes { // --yes and its line are the whole answer
+		if err := c.atWork(env); err != nil {
+			return "", err
+		}
 	}
 	return number, nil
 }

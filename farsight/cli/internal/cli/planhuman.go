@@ -416,7 +416,11 @@ func costLines(f plan.CostFact) []string {
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, fmt.Sprintf("  standing together: %s a month", money(cur, f.StandingMonthCents)))
+	together := fmt.Sprintf("  standing together: %s a month", money(cur, f.StandingMonthCents))
+	if f.StandingMaxMonthCents != nil {
+		together += fmt.Sprintf(", at most %s a month", money(cur, *f.StandingMaxMonthCents))
+	}
+	lines = append(lines, together)
 	for _, o := range f.OneOff {
 		lines = append(lines, fmt.Sprintf("  one-off: %s, %d job(s) at %dm CPU and %d MiB, each stopped after %d s",
 			terminalText(o.What), o.Jobs, o.CPUMilli, o.MemMiB, o.DeadlineS))

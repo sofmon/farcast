@@ -839,6 +839,14 @@ func installBlocks() []installBlock {
 		"An earlier run of this install most likely made it, but farcast cannot tell", "'farcast release atlas' deletes it", "a new install can then begin"}
 	unusable := []string{`a cluster named "farcast-atlas"`, "in region us-central1 already and cannot be used: it is in an error state.",
 		"This install did not make it and will not touch it. Look at it in the provider's console", "delete it there and try this install again"}
+	kept := append(slices.Clone(unusable), "otherwise leave this install as it is, since releasing it would delete that cluster, and begin another, under another name")
+	askedHandOff := func(state planck.ClusterState) func(t *testing.T) *planRig {
+		return verified(func(t *testing.T, r *planRig) {
+			r.stop(t, "moved")
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.ClusterAsked = true })
+			r.fp.finding = planck.ClusterFinding{State: state, Why: "it is in an error state"}
+		})
+	}
 	return []installBlock{
 		{"keys_made", at(config.RouteCertificate, config.PendingKeysMade), kindInstallState, []string{verify}, false},
 		{"setup_shown", at(config.RouteCertificate, config.PendingSetupShown), kindInstallState, []string{verify}, false},
@@ -877,19 +885,27 @@ func installBlocks() []installBlock {
 		{"a region refused", readFails(leaky(status.Error(codes.InvalidArgument, "location is not valid"))), kindClusterRejected,
 			[]string{"region us-central1 (InvalidArgument)", "'farcast install --name atlas --abandon'"}, true},
 		{"a region not found", readFails(leaky(status.Error(codes.NotFound, "no location"))), kindClusterRejected, []string{"region us-central1 (NotFound)"}, true},
-		{"a cluster that failed", found(planck.ClusterFailed, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
-		{"a cluster not as asked", found(planck.ClusterOther, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
-		{"another install's cluster", found(planck.ClusterForeign, "it is in an error state"), kindClusterFailed, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
+		{"a cluster that failed", found(planck.ClusterFailed, "it is in an error state"), kindClusterForeign, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
+		{"a cluster not as asked", found(planck.ClusterOther, "it is in an error state"), kindClusterForeign, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
+		{"another install's cluster", found(planck.ClusterForeign, "it is in an error state"), kindClusterForeign, append(slices.Clone(unusable), "'farcast install --name atlas --abandon'"), true},
 		{"another install's cluster, beside an instance whose own create did not finish", unfinished(planck.ClusterFinding{State: planck.ClusterForeign, Why: "it is in an error state"}, nil),
-			kindClusterFailed, append(slices.Clone(unusable), "otherwise leave this install as it is, since releasing it would delete that cluster, and begin another, under another name"), true},
+			kindClusterForeign, kept, true},
+		{"another install's cluster, a hand-off stopped", verified(func(t *testing.T, r *planRig) {
+			r.stop(t, "moved")
+			r.fp.finding = planck.ClusterFinding{State: planck.ClusterForeign, Why: "it is in an error state"}
+		}), kindClusterForeign, append(slices.Clone(unusable), "otherwise 'farcast release atlas' releases this install and deletes nothing in the cloud"), true},
+		// An entry that came back after it was removed: release takes the
+		// instance for any other, and deletes the cluster of its name.
+		{"another install's cluster, beside a hand-off whose record asked for one", askedHandOff(planck.ClusterForeign), kindClusterForeign, kept, true},
+		{"a cluster that failed, a create unfinished whose entry came back", askedHandOff(planck.ClusterFailed), kindClusterFailed, itsOwn, true},
 		{"a cluster that failed, a hand-off stopped", verified(func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.fp.finding = planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}
-		}), kindClusterFailed, append(slices.Clone(unusable), "otherwise leave this install as it is, since releasing it would delete that cluster, and begin another, under another name"), true},
+		}), kindClusterForeign, append(slices.Clone(unusable), "otherwise 'farcast release atlas' releases this install and deletes nothing in the cloud, and another can begin, under another name"), true},
 		{"a region refused, a hand-off stopped", verified(func(t *testing.T, r *planRig) {
 			r.stop(t, "moved")
 			r.fp.findingErr = leaky(status.Error(codes.InvalidArgument, "location is not valid"))
-		}), kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast release atlas' at a terminal, or with --yes, releases this install"}, true},
+		}), kindClusterRejected, []string{"region us-central1 (InvalidArgument)", "'farcast release atlas' releases this install and deletes nothing in the cloud"}, true},
 		{"a cluster that failed, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterFailed, Why: "it is in an error state"}, nil),
 			kindClusterFailed, itsOwn, true},
 		{"a cluster not as asked, a create unfinished", unfinished(planck.ClusterFinding{State: planck.ClusterOther, Why: "it is in an error state"}, nil),
@@ -958,7 +974,8 @@ func TestInstallPlanBlocks(t *testing.T) {
 					t.Errorf("the block does not say %q: %s", words, printable(b.Blocked[0].Message))
 				}
 			}
-			if row.kind == kindClusterFailed && !strings.Contains(row.name, "a create unfinished") && strings.Contains(b.Blocked[0].Message, "farcast release") {
+			releasable := strings.Contains(row.name, "a create unfinished") || strings.Contains(row.name, "a hand-off stopped")
+			if (row.kind == kindClusterFailed || row.kind == kindClusterForeign) && !releasable && strings.Contains(b.Blocked[0].Message, "farcast release") {
 				t.Error("the block sends its reader to release, which deletes a cluster that is not known to be the install's")
 			}
 			if b.Target.Cluster != "farcast-atlas" || b.Target.Region != "us-central1" || b.Target.CreatedAt != plan.Time(r.e.p.CreatedAt) {
@@ -1094,8 +1111,10 @@ func TestInstallPlanRefusesTheNamesAResumeRefuses(t *testing.T) {
 
 // What another farcast changes after the comparison is seen before anything
 // is done: --confirm refuses it as a changed plan, in words that say it
-// recorded and created nothing, and leaves what it found.
+// recorded and created nothing, and leaves what it found. The lock of a run
+// keeps the abandons away, so this is a system that has none.
 func TestInstallConfirmLooksAgainAfterTheComparison(t *testing.T) {
+	noRunLock(t)
 	for _, row := range []struct {
 		name string
 		stop string

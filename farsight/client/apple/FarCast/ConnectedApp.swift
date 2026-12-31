@@ -11,8 +11,16 @@ import FarSightUI
 ///
 /// There is a feed only while there are confirmed paths. It lists the
 /// instances at launch, which reads only files on this Mac, and reads them
-/// only when the operator presses Refresh. Quitting stops a read that is
-/// running, and the `farcast` it started; closing a window never does.
+/// only when the operator presses Refresh.
+///
+/// Closing a window stops no run. What quitting does to one is its kind's
+/// (`RunRules`): a read is stopped, and so is a step on the way to a yes; a
+/// copy of the storage keys is asked to end; and a confirm is left alone, so
+/// that `farcast` goes on after the app, finishes, and records what it did.
+/// The Quit item and ⌘Q say so first (`quit()`), and ask before a text goes
+/// that only the app has (`OnlyCopy`), and before a confirm is dropped that
+/// farcast has not begun. A Quit from the Dock and a logout do
+/// not pass here: they do the same, and say nothing.
 @Observable
 @MainActor
 final class ConnectedApp {
@@ -25,9 +33,16 @@ final class ConnectedApp {
     /// inside it.
     let bundlePath: String
 
+    /// The runs that the operator began in this app, for the paths and the
+    /// quit. No window begins one with a real farcast yet: the prototype's
+    /// runs are made up, and so is any text that they end with, so it has a
+    /// ledger of its own.
+    let runs = AppRuns()
+
     @ObservationIgnored let executor = ProcessExecutor()
     @ObservationIgnored private let store = CLISettingsStore()
     @ObservationIgnored private var quitObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var isAskingToQuit = false
 
     init() {
         appCommit = BuildCommit.parse(Bundle.main.object(forInfoDictionaryKey: BuildCommit.infoKey) as? String)
@@ -36,8 +51,9 @@ final class ConnectedApp {
         if let confirmed {
             feed = WorldFeed(reader: reader(for: confirmed.settings))
         }
-        // Will-terminate returns straight into exit, so the read is stopped
-        // here, synchronously, and with it every farcast still running.
+        // Will-terminate returns straight into exit, so what a quit stops is
+        // stopped here, synchronously. The executor knows which that is: a
+        // farcast that does what the operator agreed to is not among them.
         quitObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
@@ -63,8 +79,13 @@ final class ConnectedApp {
         )
     }
 
+    /// Whether the paths may change now. While a run makes or sends
+    /// something they stay as they are.
+    var mayChangePaths: Bool { runs.ledger.mayChangePaths }
+
     /// Keeps `settings` as confirmed, and starts a new feed on them.
     func confirm(_ settings: CLISettings) {
+        guard mayChangePaths else { return }
         let next = ConfirmedCLISettings(settings: settings, confirmedAt: Date())
         store.save(next)
         confirmed = next
@@ -75,10 +96,48 @@ final class ConnectedApp {
     /// Forgets the confirmed paths: nothing is read until paths are
     /// confirmed again.
     func forget() {
+        guard mayChangePaths else { return }
         store.clear()
         confirmed = nil
         feed?.cancel()
         feed = nil
+    }
+
+    /// Quits, once the operator was told what goes on without the app, or has
+    /// said that what is at work may stop, or that a text may be lost.
+    func quit() {
+        // ⌘Q again, while the first one still asks.
+        guard !isAskingToQuit else { return }
+        isAskingToQuit = true
+        defer { isAskingToQuit = false }
+        guard runs.mayQuit(asks: Self.asks, mayStart: executor.letStart) else { return }
+        NSApplication.shared.terminate(nil)
+        // Still here, so something keeps the app open, as an open sheet does.
+        executor.letStart(true)
+    }
+
+    private static func asks(_ words: QuitWords) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = words.title
+        alert.informativeText = words.text
+        // The first is the one that Return presses.
+        alert.addButton(withTitle: words.isQuitFirst ? words.quit : words.stay)
+        let second = alert.addButton(withTitle: words.isQuitFirst ? words.stay : words.quit)
+        if words.isQuitFirst { second.keyEquivalent = "\u{1b}" }
+        return (alert.runModal() == .alertFirstButtonReturn) == words.isQuitFirst
+    }
+}
+
+/// The app's own Quit item, in place of the system's: it says what a quit
+/// does to a run at work.
+struct QuitCommands: Commands {
+    let app: ConnectedApp
+
+    var body: some Commands {
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit FarCast") { app.quit() }
+                .keyboardShortcut("q")
+        }
     }
 }
 

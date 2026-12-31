@@ -69,9 +69,12 @@ const (
 		"if the region is not one of its regions, %s"
 
 	// A cluster found under the name, by its name, its region and why it
-	// stands in the way. Nothing here says it is this install's: neither a
-	// pending install nor a hand-off that stopped has asked for a cluster yet.
-	// Of an instance that has, msgPlanClusterAsked is said (installfinish.go).
+	// stands in the way. It is not this install's: neither a pending install
+	// nor a hand-off that stopped has asked for a cluster yet, and beside an
+	// instance that has, it is said of a foreign one alone, whose nodes run as
+	// another account. So its kind is cluster_foreign. Of any other beside such
+	// an instance, one that names no account among them, msgPlanClusterAsked is
+	// said (installfinish.go).
 	msgPlanClusterUnusable = "a cluster named %q, the name this install needs, is in region %s already and cannot be used: %s. " +
 		"This install did not make it and will not touch it. Look at it in the provider's console: " +
 		"if nobody needs it, delete it there and try this install again; otherwise %s, under another name"
@@ -79,14 +82,14 @@ const (
 		"try this install again later, and look at the cluster in the provider's console if that does not change"
 
 	// The ways out of an install, as msgPlanReadRefused and
-	// msgPlanClusterUnusable end: a pending install is abandoned; one that
-	// stopped in its hand-off is released, which finishes the hand-off first.
-	// Beside a cluster that is in the way such an install is kept
-	// (handOffKept): a release would delete the cluster of the record's name,
-	// which is not known to be its own.
+	// msgPlanClusterUnusable end: a pending install is abandoned, and one that
+	// stopped in its hand-off is released, which deletes nothing in the cloud,
+	// so that a cluster that is in the way stays (endHandOff). An instance that
+	// asked for its cluster is kept beside one that is not its own (askedKept):
+	// a release would delete the cluster of the record's name.
 	installWayOut = "'farcast install --name %s --abandon' removes this install, and another can begin"
-	handOffWayOut = "'farcast release %s' at a terminal, or with --yes, releases this install, and another can begin"
-	handOffKept   = "leave this install as it is, since releasing it would delete that cluster, and begin another"
+	handOffWayOut = "'farcast release %s' releases this install and deletes nothing in the cloud, and another can begin"
+	askedKept     = "leave this install as it is, since releasing it would delete that cluster, and begin another"
 )
 
 // The plan's failures, which are no blocks: nothing was learned, so there is
@@ -152,7 +155,8 @@ type installWork struct {
 	// for an instance whose cluster is up (stateRecorded, wholeOf).
 	recorded bool
 	// asked is an instance whose create did not finish: there is a record and
-	// no entry, and an earlier run may have asked for its cluster.
+	// no entry, and an earlier run may have asked for its cluster. What is said
+	// of a cluster goes by mayHaveAsked, which knows one case more.
 	asked bool
 	// meta is the record: a stopped hand-off's own, or the one the hand-off
 	// of st's entry would write, but created when the entry was. Before the
@@ -164,6 +168,12 @@ type installWork struct {
 	// ends are the anchors' ends, which the record keeps.
 	ends map[string]time.Time
 }
+
+// mayHaveAsked reports whether an earlier run may have asked for the cluster:
+// asked, and a hand-off whose record says so, which is one whose entry came
+// back after it was removed. A release of that one deletes the cluster of its
+// name as any other does (handOffUnfinished).
+func (w *installWork) mayHaveAsked() bool { return w.asked || w.recorded && cloudRecorded(w.meta) }
 
 // planned is install --plan and --confirm <digest> on c.name, whose state
 // is st: its plan, printed, or compared and done.
@@ -392,11 +402,12 @@ func (w *installWork) cluster(ctx context.Context, keys installKeys) (action, no
 	if why == "" {
 		why = "it is in a state this farcast does not know"
 	}
+	asked := w.mayHaveAsked()
 	switch found.State {
 	case planck.ClusterAbsent:
 		return plan.CloudCreateCluster, "", nil
 	case planck.ClusterAdoptable:
-		if w.asked {
+		if asked {
 			return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanAdoptAsked, name, region), nil
 		}
 		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanAdopt, name, region), nil
@@ -404,21 +415,21 @@ func (w *installWork) cluster(ctx context.Context, keys installKeys) (action, no
 		return plan.CloudAdoptCluster, fmt.Sprintf(msgPlanStarting, name, region), nil
 	case planck.ClusterFailed, planck.ClusterOther, planck.ClusterForeign:
 		// A foreign one was not asked for by an earlier run either.
-		if w.asked && found.State != planck.ClusterForeign {
+		if asked && found.State != planck.ClusterForeign {
 			return "", "", &planBlocked{withKind(kindClusterFailed, fmt.Errorf(msgPlanClusterAsked, name, region, why, w.name))}
 		}
 		otherwise := w.wayOut()
-		if w.recorded {
-			otherwise = handOffKept
+		if asked {
+			otherwise = askedKept
 		}
-		return "", "", &planBlocked{withKind(kindClusterFailed, fmt.Errorf(msgPlanClusterUnusable, name, region, why, otherwise))}
+		return "", "", &planBlocked{withKind(kindClusterForeign, fmt.Errorf(msgPlanClusterUnusable, name, region, why, otherwise))}
 	}
 	return "", "", &planBlocked{withKind(kindClusterRejected, fmt.Errorf(msgPlanClusterLater, name, region, why))}
 }
 
 // wayOut is how this install is left for another.
 func (w *installWork) wayOut() string {
-	if w.asked {
+	if w.mayHaveAsked() {
 		return fmt.Sprintf(finishWayOut, w.name)
 	}
 	if w.recorded {

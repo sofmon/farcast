@@ -262,7 +262,7 @@ var eventWords = map[string][]string{
 	"connect":       {phasePlanCheck, phaseMint, phaseRegistry, phasePush, phaseDeploy, phaseRolloutWait, phaseLBWait, phaseWarmUp},
 	"reader grant":  {phasePlanCheck, phaseDeploy, phaseClusterRead, phaseReadOnly, phaseGrant, phaseProbe},
 	"kernel deploy": {phasePlanCheck, phaseRegistry, phasePush, phaseDeploy, phaseRolloutWait},
-	"release":       {phasePlanCheck, phaseClusterDelete, phaseRegistryDelete, phaseBucketDelete, phaseLocalErase},
+	"release":       {phasePlanCheck, phaseHandOff, phaseClusterDelete, phaseRegistryDelete, phaseBucketDelete, phaseLocalErase},
 }
 
 // onlyEventWords holds a run's lines to the contract's own words, so none

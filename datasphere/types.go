@@ -60,7 +60,9 @@ type Provider interface {
 
 	// DeleteBucket verifies full ownership (both labels, including the
 	// instance in ref), deletes every object, then deletes the bucket,
-	// blocking until removal completes. An absent bucket is success.
+	// blocking until removal completes. An absent bucket is success. With
+	// ref.OnlyIfEmpty it deletes no object: a bucket that holds one is
+	// refused with ErrBucketNotEmpty, by the cloud's own check at the delete.
 	DeleteBucket(ctx context.Context, ref BucketRef) error
 
 	// Put stores an object (ciphertext, opaque name) with its small metadata
@@ -111,10 +113,15 @@ type BucketSpec struct {
 // required for the ownership check: the bucket name is NOT invertible to the
 // instance name (the name's instance segment may be truncated to fit the
 // cloud's length cap), so the caller supplies it from the local record.
+//
+// OnlyIfEmpty is read by DeleteBucket alone, for a caller that nobody told to
+// destroy data. A count made before the delete cannot stand in for it: an
+// object written between the two would be destroyed.
 type BucketRef struct {
-	Name     string
-	Location string
-	Instance string
+	Name        string
+	Location    string
+	Instance    string
+	OnlyIfEmpty bool
 }
 
 // Bucket is an ensured instance bucket.

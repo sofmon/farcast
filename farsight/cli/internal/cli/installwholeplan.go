@@ -119,39 +119,93 @@ func (c wholeCommands) prepare(env *Env) {
 	c.storage.grantBucket = true
 }
 
-// precheck refuses a farcast whose carried components it must not push,
-// before anything is planned: a cluster made first would bill for nothing.
+// deployers are the three of the commands that deploy an image.
+func (c wholeCommands) deployers() []*fatlineDeployer {
+	return []*fatlineDeployer{&c.connect.fatlineDeployer, &c.kernel.deployer, &c.storage.deployer}
+}
+
+// wholeImages are the components whose images the whole deploys: FatLine with
+// Shrike beside it, TechnoCore and the keyholder.
+var wholeImages = []components.Component{components.FatLine, components.Shrike, components.TechnoCore, components.Datasphered}
+
+// precheck refuses a farcast whose carried components it must not push, or
+// that carries some and not all that the whole deploys, before anything is
+// planned: a cluster made first would bill for nothing. Only a release that
+// was not built whole lacks one, and decideCarried would refuse it at that
+// part.
 func (c wholeCommands) precheck() error {
-	for _, d := range []*fatlineDeployer{&c.connect.fatlineDeployer, &c.kernel.deployer, &c.storage.deployer} {
+	for _, d := range c.deployers() {
 		if err := d.precheck(); err != nil {
-			return &notReleaseError{strings.TrimSuffix(err.Error(), msgOrSource) + "; this run made nothing"}
+			return &notReleaseError{strings.TrimSuffix(err.Error(), msgOrSource) + msgMadeNothing}
+		}
+		if !d.carried.Embedded() {
+			continue
+		}
+		for _, image := range wholeImages {
+			if _, ok := d.carried.Lookup(image.Name); !ok {
+				return &notReleaseError{fmt.Sprintf(msgNotAllCarried, image.Name) + msgMadeNothing}
+			}
 		}
 	}
 	return nil
 }
 
+// msgNotAllCarried is a farcast that carries FarCast's components without the
+// one named.
+const msgNotAllCarried = "this farcast carries FarCast's components without its %s, so it was not built whole: use a release farcast that carries them all"
+
 // What a farcast that carries no components lacks to build them.
 const (
-	msgInstallNoSource = "this farcast was built from source and carries no images of FarCast's parts, and there is no farcast checkout here to build them from; " +
-		"this run made nothing: run it from a checkout, or use a release farcast"
-	msgInstallNoGo = "this farcast was built from source and must compile FarCast's parts, and it found no Go here that it can use%s; " +
-		"this run made nothing: install Go, or use a release farcast"
+	msgInstallNoSource = "this farcast was built from source and carries no images of FarCast's parts, and there is no farcast checkout here to build them from" +
+		msgMadeNothing + ": run it from a checkout, or use a release farcast"
+	msgInstallNoGo = "this farcast was built from source and must compile FarCast's parts, and it found no Go here that it can use%s" +
+		msgMadeNothing + ": install Go, or use a release farcast"
+	// msgMadeNothing is in every refusal of a farcast that cannot make the
+	// parts. install --check, which never makes anything, leaves it out.
+	msgMadeNothing = "; this run made nothing"
 )
 
-// canMake refuses a farcast that cannot make FarCast's parts: one that
-// precheck refuses, or one that carries none and has no checkout or no Go to
-// build them with. A new install asks before it makes a key, since its plan
-// comes only once the setup is made and pasted.
-func (c wholeCommands) canMake(ctx context.Context) error {
+// Where this farcast has FarCast's own parts from (partsVerdict), as install
+// --check says it.
+const (
+	partsCarried      = "carried"       // it carries them, as a release does
+	partsNotRelease   = "not_release"   // it carries them, and precheck refuses them: one is missing, or they are not to be pushed
+	partsFromCheckout = "from_checkout" // it carries none, and there is a checkout here to compile them from
+	partsNoSource     = "no_source"     // it carries none, and there is no checkout here
+)
+
+// partsVerdict says whether this farcast can make FarCast's parts, as one of
+// the parts* words: with the checkout it would compile them from for
+// partsFromCheckout, and with the refusal for partsNotRelease and
+// partsNoSource. install --check gives the word, and a new install and every
+// plan of the whole refuse by the same rule. It reads this machine's files
+// alone and runs nothing, so whether there is a Go to compile with is
+// canMake's to say.
+func (c wholeCommands) partsVerdict() (verdict, checkout string, refusal error) {
 	d := &c.connect.fatlineDeployer
 	if d.carried.Embedded() {
-		return c.precheck()
+		if err := c.precheck(); err != nil {
+			return partsNotRelease, "", err
+		}
+		return partsCarried, "", nil
 	}
-	source, err := d.findSource("")
+	checkout, err := d.findSource("")
 	if err != nil {
-		return errors.New(msgInstallNoSource)
+		return partsNoSource, "", errors.New(msgInstallNoSource)
 	}
-	if _, err := d.findToolchain(ctx, os.Environ(), source); err != nil {
+	return partsFromCheckout, checkout, nil
+}
+
+// canMake refuses a farcast that cannot make FarCast's parts: one that
+// partsVerdict refuses, or one that must compile them and has no Go for it. A
+// new install asks before it makes a key, since its plan comes only once the
+// setup is made and pasted.
+func (c wholeCommands) canMake(ctx context.Context) error {
+	verdict, checkout, err := c.partsVerdict()
+	if err != nil || verdict != partsFromCheckout {
+		return err
+	}
+	if _, err := c.connect.findToolchain(ctx, os.Environ(), checkout); err != nil {
 		return fmt.Errorf(msgInstallNoGo, " ("+terminalText(err.Error())+")")
 	}
 	return nil
@@ -725,15 +779,13 @@ var podsMost = map[string]float64{
 	floorTechnoCore: tcdeploy.Replicas * pricing.PodMonthlyUSDNoBursting(tcdeploy.RequestCPUMilli, tcdeploy.RequestMemMiB),
 }
 
-// mostOf is the most that those of names that bill cost a month together,
-// rounded once from the amounts before rounding, as their sum is
-// (withStanding). A part that runs none of FarCast's Pods costs what it costs.
-func mostOf(names []string) int64 {
+// wholeMost is the most that the whole FarCast costs a month, whatever of it
+// is up already, rounded once from the amounts before rounding, as a plan's
+// own most is (withStanding). A part that runs none of FarCast's Pods costs
+// what it costs.
+func wholeMost() int64 {
 	sum := 0.0
 	for _, it := range floorFull(nil).Items {
-		if !slices.Contains(names, it.Name) {
-			continue
-		}
 		if most, ok := podsMost[it.Name]; ok {
 			sum += most
 		} else {
@@ -758,11 +810,7 @@ func wholeCost(meta *config.InstanceMetadata, missing []string) plan.CostFact {
 	var lines []standingLine
 	for _, it := range floor.Items {
 		if slices.Contains(missing, it.Name) {
-			line := worded[it.Name]
-			if most, ok := podsMost[it.Name]; ok {
-				line.MaxMonthCents = ptr(cents(most))
-			}
-			lines = append(lines, standingLine{it.MonthlyUSD, line})
+			lines = append(lines, standingLine{monthlyUSD: it.MonthlyUSD, mostUSD: podsMost[it.Name], unmetered: it.Unmetered, cost: worded[it.Name]})
 		}
 	}
 	return withStanding(floorCost(meta, floor), lines...)
@@ -937,11 +985,7 @@ func wholePartLines(b plan.Bound) []string {
 	cost := costOf(b)
 	price := map[string]string{partReader: "costs nothing"}
 	for _, line := range cost.Standing {
-		most := line.MonthCents
-		if line.MaxMonthCents != nil {
-			most = *line.MaxMonthCents
-		}
-		price[line.Name] = monthly(cost, line.MonthCents, most)
+		price[line.Name] = monthly(cost, line.MonthCents, line.MaxMonthCents)
 	}
 	var lines []string
 	for _, part := range wholeParts {
@@ -966,11 +1010,12 @@ func costOf(b plan.Bound) plan.CostFact {
 	return cost
 }
 
-// monthly is cents a month in cost's currency, and most where that is more.
-func monthly(cost plan.CostFact, cents, most int64) string {
+// monthly is cents a month in cost's currency, and most where there is one
+// that is more.
+func monthly(cost plan.CostFact, cents int64, most *int64) string {
 	s := money(cost.Currency, cents) + " a month"
-	if most > cents {
-		s += ", at most " + money(cost.Currency, most) + " a month"
+	if most != nil && *most > cents {
+		s += ", at most " + money(cost.Currency, *most) + " a month"
 	}
 	return s
 }
@@ -985,14 +1030,11 @@ const msgWholeEstimates = "These are estimates from published prices, not a bill
 // are estimates.
 func wholeCostLines(b plan.Bound) []string {
 	cost := costOf(b)
-	var parts, lines []string
-	for _, line := range cost.Standing {
-		parts = append(parts, line.Name)
+	var lines []string
+	if len(cost.Standing) < len(floorFull(nil).Items) {
+		lines = append(lines, "These parts together: "+monthly(cost, cost.StandingMonthCents, cost.StandingMaxMonthCents))
 	}
-	if len(parts) < len(floorFull(nil).Items) {
-		lines = append(lines, "These parts together: "+monthly(cost, cost.StandingMonthCents, mostOf(parts)))
-	}
-	lines = append(lines, "The whole FarCast, with no application on it: "+monthly(cost, cost.FloorMonthCents, mostOf(wholeParts)))
+	lines = append(lines, "The whole FarCast, with no application on it: "+monthly(cost, cost.FloorMonthCents, ptr(wholeMost())))
 	if elsewhere := regionCaveat(b.Target.Region); elsewhere != "" {
 		lines = append(lines, "These amounts are "+elsewhere)
 	}

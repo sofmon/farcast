@@ -117,7 +117,7 @@ struct CLISettingsTests {
         probe.links[given] = resolved
         probe.entries[resolved] = Fixture.directory
         let problems = settings.problems(probe: probe, bundlePath: given)
-        #expect(problems == [SettingsProblem(field: .farcast, message: "is inside FarCast.app")])
+        #expect(problems == [SettingsProblem(field: .farcast, reason: .insideTheApp)])
     }
 
     @Test("the bundle itself is inside it, though its path ends with a slash")
@@ -128,7 +128,7 @@ struct CLISettingsTests {
         probe.entries["/Applications/FarCast.app"] = Fixture.directory
         // As a bundle URL's path gives it.
         let problems = settings.problems(probe: probe, bundlePath: "/Applications/FarCast.app/")
-        #expect(problems == [SettingsProblem(field: .configDirectory, message: "is inside FarCast.app")])
+        #expect(problems == [SettingsProblem(field: .configDirectory, reason: .insideTheApp)])
         #expect(settings.problems(probe: probe, bundlePath: "/Applications/FarCast.application/").isEmpty)
     }
 
@@ -164,6 +164,43 @@ struct CLISettingsTests {
         probe.entries[Fixture.settings.configDirectory] = entry
         #expect(Self.problem(.configDirectory, Fixture.settings, probe) == message)
         #expect(Self.problem(.farcast, Fixture.settings, probe) == nil)
+    }
+
+    @Test("for an install a configuration directory may be one that is not there yet, in one that is and only its owner can write; Settings itself still refuses it")
+    func directoryMayBeNew() {
+        let directory = Fixture.settings.configDirectory, parent = "/Users/op/Library/Application Support"
+        func found(_ parentEntry: FileEntry?, at entry: FileEntry? = nil, links: [String: String] = [:]) -> [SettingsProblem] {
+            var probe = Fixture.probe()
+            probe.entries[directory] = entry
+            probe.entries[parent] = parentEntry
+            probe.links = links
+            // Without the word for it, one that is not there is refused, whatever it would stand in.
+            if entry == nil { #expect(Self.problem(.configDirectory, Fixture.settings, probe) == "is not a directory") }
+            return Fixture.settings.problems(probe: probe, bundlePath: Self.bundle, directoryMayBeNew: true)
+        }
+        #expect(found(Fixture.directory).isEmpty)
+        for (parentEntry, reason) in [
+            (nil, SettingsProblem.Reason.notADirectory), (Fixture.executable, .notADirectory), (.other, .notADirectory),
+            (.directory(worldWritable: true), .inAnOpenDirectory),
+        ] {
+            #expect(found(parentEntry) == [SettingsProblem(field: .configDirectory, reason: reason)], "\(String(describing: parentEntry))")
+        }
+        // Nor in the app by way of a link.
+        let inside = "\(Self.bundle)/Contents/Resources"
+        var probe = Fixture.probe()
+        probe.entries[directory] = nil
+        probe.links[parent] = inside
+        probe.entries[inside] = Fixture.directory
+        #expect(Fixture.settings.problems(probe: probe, bundlePath: Self.bundle, directoryMayBeNew: true) == [SettingsProblem(field: .configDirectory, reason: .insideTheApp)])
+
+        // One that is there is held to the rules it always was, and so is farcast.
+        #expect(found(Fixture.directory, at: Fixture.directory).isEmpty)
+        #expect(found(Fixture.directory, at: .directory(worldWritable: true)) == [SettingsProblem(field: .configDirectory, reason: .openDirectory)])
+        #expect(found(Fixture.directory, at: Fixture.executable) == [SettingsProblem(field: .configDirectory, reason: .notADirectory)])
+        #expect(CLISettings().problems(probe: FakeProbe(), bundlePath: Self.bundle, directoryMayBeNew: true).map(\.reason) == [.notSet, .notSet])
+        probe = Fixture.probe()
+        probe.entries[Fixture.settings.farcast] = nil
+        #expect(Fixture.settings.problems(probe: probe, bundlePath: Self.bundle, directoryMayBeNew: true) == [SettingsProblem(field: .farcast, reason: .missing)])
     }
 
     @Test("a blank form suggests the configuration directory and no farcast")

@@ -52,6 +52,9 @@ public struct ReleaseDocument: Sendable, Equatable {
     public var project: String
     /// Nil for a word this build does not know: nothing is said of it then.
     public var origin: ProjectOrigin?
+    /// The instance's install stopped before it asked for its cluster:
+    /// nothing was there to delete in the cloud, and nothing was deleted.
+    public var clusterWasNeverAsked: Bool
     /// How many stored objects went with the instance, for good.
     public var deletedObjects: Int
     public var keeper: Keeper?
@@ -69,13 +72,14 @@ public struct ReleaseDocument: Sendable, Equatable {
     public var teardown: Block?
 
     public init(
-        name: String, project: String, origin: ProjectOrigin?, deletedObjects: Int = 0, keeper: Keeper? = nil,
-        keepersElsewhere: [String] = [], logs: Logs? = nil, readerCommands: [String] = [], readerUnprintable: String? = nil,
+        name: String, project: String, origin: ProjectOrigin?, clusterWasNeverAsked: Bool = false, deletedObjects: Int = 0,
+        keeper: Keeper? = nil, keepersElsewhere: [String] = [], logs: Logs? = nil, readerCommands: [String] = [], readerUnprintable: String? = nil,
         teardown: Block? = nil
     ) {
         self.name = name
         self.project = project
         self.origin = origin
+        self.clusterWasNeverAsked = clusterWasNeverAsked
         self.deletedObjects = deletedObjects
         self.keeper = keeper
         self.keepersElsewhere = keepersElsewhere
@@ -96,7 +100,7 @@ extension CLIDocuments {
         guard wire.status == "released" else { throw refusal("farcast's release does not say that it is done") }
         return CLIStamped(stamp: CLIStamp(wire.farcast), document: ReleaseDocument(
             name: wire.name, project: wire.project, origin: projectOrigin(wire.projectOrigin),
-            deletedObjects: wire.deletedObjects ?? 0,
+            clusterWasNeverAsked: wire.clusterNeverAsked ?? false, deletedObjects: wire.deletedObjects ?? 0,
             keeper: wire.keeper.map { ReleaseDocument.Keeper(isWiped: $0.action == "wiped", reason: $0.reason) },
             keepersElsewhere: wire.keepersElsewhere ?? [],
             logs: wire.cloudLogs.map {
@@ -154,6 +158,7 @@ struct WireRelease: Decodable {
     let name: String
     let project: String
     let projectOrigin: String
+    let clusterNeverAsked: Bool?
     let deletedObjects: Int?
     let keeper: Keeper?
     let keepersElsewhere: [String]?
@@ -165,6 +170,7 @@ struct WireRelease: Decodable {
     enum CodingKeys: String, CodingKey {
         case farcast, name, project
         case projectOrigin = "project_origin"
+        case clusterNeverAsked = "cluster_never_asked"
         case deletedObjects = "deleted_objects"
         case keeper
         case keepersElsewhere = "keepers_elsewhere"

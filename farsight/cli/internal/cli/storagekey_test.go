@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1158,6 +1160,229 @@ func TestStorageKeyExportRefusesAnEmptyPassphrase(t *testing.T) {
 	if _, statErr := os.Stat(out); statErr == nil {
 		t.Error("nothing should have been written")
 	}
+}
+
+// failingFile is an export's file on a disk that fails: at the write, after it
+// kept half; at the write without saying so; at the sync; or at the close.
+// gone is a disk that is no longer there once the file is closed.
+type failingFile struct {
+	*os.File
+	at   string
+	gone bool
+}
+
+var errDisk = errors.New("no space left on device")
+
+func (f *failingFile) Write(p []byte) (int, error) {
+	switch f.at {
+	case "write":
+		n, _ := f.File.Write(p[:len(p)/2])
+		return n, &fs.PathError{Op: "write", Path: f.Name(), Err: errDisk}
+	case "short write":
+		return f.File.Write(p[:len(p)/2])
+	}
+	return f.File.Write(p)
+}
+
+func (f *failingFile) Sync() error {
+	if f.at == "sync" {
+		return errDisk
+	}
+	return f.File.Sync()
+}
+
+func (f *failingFile) Close() error {
+	err := f.File.Close()
+	if f.gone {
+		_ = os.Rename(f.Name(), f.Name()+".elsewhere")
+	}
+	if f.at == "close" {
+		return errDisk
+	}
+	return err
+}
+
+// exportOnto makes the next exports' files be f of the real one, for the rest
+// of the test or until the function it returns is called.
+func exportOnto(t *testing.T, f func(*os.File) wholeFile) (restore func()) {
+	t.Helper()
+	saved := createExport
+	restore = func() { createExport = saved }
+	t.Cleanup(restore)
+	createExport = func(path string) (wholeFile, error) {
+		made, err := saved(path)
+		if err != nil {
+			return nil, err
+		}
+		return f(made.(*os.File)), nil
+	}
+	return restore
+}
+
+// An export is reported as written only where all of it is on the disk: it may
+// be the one copy of the keys that outlives this Mac.
+// Where any step of the write fails there is an error, no result and no
+// warning that speaks of a copy, no file that could be taken for one, and the
+// same place takes the next export.
+func TestStorageKeyExportIsWrittenWhole(t *testing.T) {
+	for _, tc := range []struct {
+		at    string
+		cause error
+	}{{"write", errDisk}, {"short write", io.ErrShortWrite}, {"sync", errDisk}, {"close", errDisk}} {
+		t.Run(tc.at, func(t *testing.T) {
+			env, out, errb, _ := newKeyringEnv(t, output.ModeJSON)
+			path := filepath.Join(t.TempDir(), "prod-keys.enc")
+			restore := exportOnto(t, func(f *os.File) wholeFile { return &failingFile{File: f, at: tc.at} })
+			err := (&keyExportCommand{out: path, passphraseFile: passphraseFile(t, testPassphrase)}).
+				Run(context.Background(), env, []string{"prod"})
+			if want := fmt.Errorf(msgExportNotWhole, path, tc.cause).Error(); err == nil || err.Error() != want || !errors.Is(err, tc.cause) {
+				t.Errorf("the export = %v\nwant %s", err, want)
+			}
+			if out.Len() != 0 || errb.Len() != 0 {
+				t.Errorf("a copy that is not whole was spoken of: stdout %q, stderr %q", out, errb)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a file that is no copy was left there: %v", err)
+			}
+			restore()
+			exportKeyring(t, env, "prod", path, testPassphrase)
+			if err := importKeyring(t, env, "prod", path, testPassphrase); err != nil {
+				t.Errorf("the second export to the same place is no copy: %v", err)
+			}
+		})
+	}
+
+	// The name of the copy is synced after the file is written, and a fault of
+	// that is one of the write. A folder this farcast may not read, or a disk
+	// that syncs no directory, keeps no export from being made.
+	for _, tc := range []struct {
+		name  string
+		fault error
+		fails bool
+	}{{"the directory's sync", syscall.EIO, true}, {"the directory is gone", syscall.ENOENT, true}, {"no reading of the directory", syscall.EACCES, false},
+		{"a folder macOS keeps", syscall.EPERM, false}, {"no sync of a directory", syscall.EINVAL, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, out, _, _ := newKeyringEnv(t, output.ModeJSON)
+			path := filepath.Join(t.TempDir(), "prod-keys.enc")
+			var whole []byte
+			stop := config.ObserveSyncs(func(dir string) error {
+				if dir != filepath.Dir(path) {
+					t.Errorf("%s is synced; want the copy's own directory", dir)
+				}
+				whole, _ = os.ReadFile(path)
+				return &os.PathError{Op: "sync", Path: dir, Err: tc.fault}
+			})
+			defer stop()
+			err := (&keyExportCommand{out: path, passphraseFile: passphraseFile(t, testPassphrase)}).Run(context.Background(), env, []string{"prod"})
+			if _, bad := datasphere.ImportKeyring(whole, testPassphrase); bad != nil {
+				t.Errorf("when its directory is synced the copy is not whole: %v", bad)
+			}
+			_, left := os.Lstat(path)
+			if !tc.fails {
+				if err != nil || left != nil || out.Len() == 0 {
+					t.Errorf("the export = %v, its file %v, %d bytes printed; want a copy", err, left, out.Len())
+				}
+				return
+			}
+			if want := fmt.Errorf(msgExportNotWhole, path, tc.fault).Error(); err == nil || err.Error() != want || !errors.Is(left, fs.ErrNotExist) || out.Len() != 0 {
+				t.Errorf("the export = %v, its file %v, %d bytes printed\nwant %s", err, left, out.Len(), want)
+			}
+		})
+	}
+
+	// A disk that went away takes the half with it, so nothing can be said to
+	// be removed, and what may lie there is named for what it is.
+	t.Run("the disk is gone", func(t *testing.T) {
+		env, out, _, _ := newKeyringEnv(t, output.ModeJSON)
+		path := filepath.Join(t.TempDir(), "prod-keys.enc")
+		exportOnto(t, func(f *os.File) wholeFile { return &failingFile{File: f, at: "write", gone: true} })
+		err := (&keyExportCommand{out: path, passphraseFile: passphraseFile(t, testPassphrase)}).
+			Run(context.Background(), env, []string{"prod"})
+		if want := fmt.Errorf(msgExportLeft, path, errDisk, syscall.ENOENT, path).Error(); err == nil || err.Error() != want || !errors.Is(err, errDisk) {
+			t.Errorf("the export = %v\nwant %s", err, want)
+		}
+		if out.Len() != 0 {
+			t.Errorf("a result was printed: %q", out)
+		}
+		// What a stopped write leaves is refused, not merged in part.
+		if err := importKeyring(t, env, "prod", path+".elsewhere", testPassphrase); !errors.Is(err, datasphere.ErrExportInvalid) {
+			t.Errorf("half a copy imported = %v, want %v", err, datasphere.ErrExportInvalid)
+		}
+	})
+}
+
+// A passphrase on stdin is taken whole or refused, never cut: a copy under the
+// first 4096 bytes of it would open with nothing its owner has.
+func TestStorageKeyExportNeverCutsThePassphrase(t *testing.T) {
+	most := strings.Repeat("p", maxStdinPassphrase)
+	for _, tc := range []struct{ name, in, want string }{
+		{"the longest", most, most},
+		{"the longest and a line's end", most + "\r\n", most},
+		{"one byte more", most + "p", ""},
+		{"more after its line's end", most + "\n\n\nmore", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _, _, _ := newKeyringEnv(t, output.ModeJSON)
+			env.In = strings.NewReader(tc.in)
+			got, err := readPassphrase(env, "-")
+			if _, refused := errors.AsType[*usageError](err); got != tc.want || refused != (tc.want == "") {
+				t.Errorf("readPassphrase = %d bytes, %v; want %d bytes, or a usage error for none", len(got), err, len(tc.want))
+			}
+			if err != nil && strings.Contains(err.Error(), "ppp") {
+				t.Error("the refusal quotes the passphrase")
+			}
+		})
+	}
+	env, out, _, _ := newKeyringEnv(t, output.ModeJSON)
+	env.In = strings.NewReader(most + "p")
+	path := filepath.Join(t.TempDir(), "prod-keys.enc")
+	if err := (&keyExportCommand{out: path, passphraseFile: "-"}).Run(context.Background(), env, []string{"prod"}); err == nil || out.Len() != 0 {
+		t.Errorf("the export = %v, stdout %q; want a refusal and nothing printed", err, out)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused passphrase left a file: %v", err)
+	}
+}
+
+// TestStorageKeyExportVector is the export's result as the FarSight app reads
+// it, from the line the app runs: the passphrase on stdin, and the farcast
+// that was handed it named, as every document names it.
+func TestStorageKeyExportVector(t *testing.T) {
+	useVectorInstallStamp(t)
+	const place = "/Users/you/Documents/atlas-storage-keys.yaml"
+	dir := vectorConfigDir(t)
+	writeRecord(t, dir, vectorMeta())
+	vectorKeyring(t, dir)
+	saved, written := createExport, filepath.Join(t.TempDir(), "copy")
+	t.Cleanup(func() { createExport = saved })
+	createExport = func(path string) (wholeFile, error) {
+		if path != place {
+			t.Errorf("the copy goes to %q, want %q", path, place)
+		}
+		return saved(written)
+	}
+	// That directory is not this machine's, so it is not to be synced.
+	t.Cleanup(config.ObserveSyncs(func(dir string) error {
+		if dir != filepath.Dir(place) {
+			t.Errorf("%s is synced; want the copy's own directory", dir)
+		}
+		return errors.ErrUnsupported
+	}))
+	var out, errb bytes.Buffer
+	args := []string{"farcast", "--config", dir.Path(), "-o", "json", "storage", "key", "export", "--out", place, "--passphrase-file", "-", "--", "atlas"}
+	if code := run(context.Background(), args, strings.NewReader(testPassphrase), &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, printable(errb.String()+out.String()))
+	}
+	assertPerm(t, written, 0o600)
+	if copied, err := os.ReadFile(written); err != nil {
+		t.Error(err)
+	} else if _, err := datasphere.ImportKeyring(copied, testPassphrase); err != nil {
+		t.Errorf("the copy does not open: %v", err)
+	}
+	if strings.Contains(out.String()+errb.String(), testPassphrase) {
+		t.Error("the passphrase was printed")
+	}
+	checkVector(t, "storage", "key_export", out.Bytes())
 }
 
 // TestKeyImportCreatesAnAbsentKeyring covers the move-a-keyring-to-another-machine

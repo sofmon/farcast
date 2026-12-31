@@ -12,6 +12,13 @@ import AppKit
 /// given a folder, each state is drawn there too.
 @Suite("Install: the whole way") struct InstallWalkTests {
     nonisolated static let mac: Comment = "NSHostingView's window; an iOS test run has no window scene"
+    /// The Mac's window as it opens, a smaller one beside a browser, one too
+    /// narrow for the help beside the choices, and a phone's. Here and not in
+    /// `InstallHosted`, which iOS lacks, since a test names them as its
+    /// arguments there too.
+    nonisolated static let sizes = [
+        CGSize(width: 1440, height: 900), CGSize(width: 1100, height: 700), CGSize(width: 680, height: 860), CGSize(width: 393, height: 852),
+    ]
 
     @Test(
         "every step fits its window, from the first to FarSight's own map",
@@ -128,11 +135,13 @@ import AppKit
 
     /// Another setup under the pool's ID, and a cluster in an error state,
     /// are not mended by trying again: what is left is to remove them. The
-    /// first of the unfinished installs is such a cluster.
+    /// first of the unfinished installs is such a cluster, and the first of
+    /// those made elsewhere is one that this Mac cannot finish.
     static let ends: [InstallCourse: End] = Dictionary(uniqueKeysWithValues: InstallCourse.allCases.map { course in
         switch course {
         case .anotherSetup: (course, .removal(.abandon))
         case .createFails, .unfinishedInstalls: (course, .removal(.release))
+        case .madeElsewhere: (course, .removal(.explain(.anotherRoute)))
         default: (course, .ready)
         }
     })

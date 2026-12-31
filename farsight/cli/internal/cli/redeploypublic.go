@@ -596,7 +596,7 @@ func (w *publicWork) cost(meta *config.InstanceMetadata) (f plan.CostFact, there
 		default:
 			continue
 		}
-		lines = append(lines, standingLine{pricing.PodMonthlyUSD(int(c.CPUMilli), int(c.MemMiB)), c})
+		lines = append(lines, standingLine{monthlyUSD: pricing.PodMonthlyUSD(int(c.CPUMilli), int(c.MemMiB)), cost: c})
 	}
 	if lines == nil {
 		return f, false

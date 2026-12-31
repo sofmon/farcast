@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sofmon/farcast/datasphere"
 	"github.com/sofmon/farcast/farsight/cli/internal/config"
 )
 
@@ -169,6 +171,123 @@ func TestOpenWithoutAMintIsNotRefusedAtDeleting(t *testing.T) {
 			}
 			if errors.Is(err, ErrReleasing) || session.Store == nil || len(r.p.ensured) != 1 {
 				t.Errorf("a mint at %s: Store %t, ensured %d; want a Store and one ensure", status, session.Store != nil, len(r.p.ensured))
+			}
+		})
+	}
+}
+
+// A release can mark the record, or finish and remove it, while a mint is
+// under way: after Open read the record at running, and before the bucket is
+// made. The mint then ensures nothing, on a record with no bucket, with a name
+// no bucket was made under, and with a created one, and leaves the record as
+// the release left it. The release erases the keys to a bucket that it does
+// not know of, so what was put into one would be lost.
+func TestAMintMakesNoBucketOnceARecordIsBeingReleased(t *testing.T) {
+	const name = "farcast-prod-0badc0de"
+	for what, store := range map[string]*config.Storage{
+		"no bucket recorded": nil,
+		"a name recorded":    {Bucket: name, Location: "us-central1"},
+		"a created bucket":   ensuredBucket(name, ""),
+	} {
+		for _, gone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the record removed %t", what, gone), func(t *testing.T) {
+				r := newM3b10xRig(t, store)
+				if store != nil {
+					mintKeyring(t, r.dir, "prod")
+				}
+				var left []byte
+				r.atConfig = func() {
+					m3b13fix2Deleting(t, r.dir, config.InstanceDeleting, false)
+					if left = r.recordBytes(t); gone {
+						if err := r.dir.RemoveInstance("prod"); err != nil {
+							t.Fatal("the instance could not be removed")
+						}
+					}
+				}
+				session, err := r.open(context.Background(), m3b10xMint)
+				if want := map[bool]error{false: ErrReleasing, true: config.ErrNoInstanceRecord}[gone]; session != nil || !errors.Is(err, want) {
+					t.Errorf("the mint = %t, %q; want %q", session != nil, pathless(err), want)
+				}
+				if failed, ok := errors.AsType[*CreatedThenFailedError](err); ok != (store == nil) || ok && (!failed.KeyringMinted || failed.BucketCreated) {
+					t.Errorf("the mint said that it created something: %t; want the keyring alone, and only where there was none", ok)
+				}
+				if len(r.p.ensured) != 0 || len(r.p.validated) != 0 {
+					t.Errorf("the mint ensured %d buckets and validated %d; want none", len(r.p.ensured), len(r.p.validated))
+				}
+				if gone {
+					if exists, _ := r.dir.InstanceExists("prod"); exists {
+						t.Error("the mint made the instance's directory again")
+					}
+				} else if !bytes.Equal(r.recordBytes(t), left) {
+					t.Error("the mint changed the record that is being released")
+				}
+			})
+		}
+	}
+}
+
+// A bucket that was there already is asked for once more by every mint. A
+// release can delete it while that request is under way, which then makes it
+// anew under the same name, and erases the only keys to it. So nothing is
+// written into it either, whether the release is still at work or is done.
+func TestAMintWritesNothingIntoABucketMadeAnew(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record removed %t", gone), func(t *testing.T) {
+			r := newM3b10xRig(t, ensuredBucket("farcast-prod-0badc0de", ""))
+			mintKeyring(t, r.dir, "prod")
+			r.p.atEnsure = func() {
+				m3b13fix2Deleting(t, r.dir, config.InstanceDeleting, false)
+				if gone {
+					if err := r.dir.RemoveInstance("prod"); err != nil {
+						t.Fatal("the instance could not be removed")
+					}
+				}
+			}
+			session, err := r.open(context.Background(), m3b10xMint)
+			if want := map[bool]error{false: ErrReleasing, true: config.ErrNoInstanceRecord}[gone]; session != nil || !errors.Is(err, want) {
+				t.Errorf("the mint = %t, %q; want %q", session != nil, pathless(err), want)
+			}
+			if len(r.p.ensured) != 1 || len(r.p.validated) != 0 {
+				t.Errorf("the mint ensured %d buckets and validated %d; want one and none", len(r.p.ensured), len(r.p.validated))
+			}
+			if exists, _ := r.dir.InstanceExists("prod"); exists == gone {
+				t.Errorf("the instance's directory is there %t; want it as the release left it", exists)
+			}
+		})
+	}
+}
+
+// The same while the bucket is being made. Where the cloud made it, the record
+// names it as created, at the release's status, so that the release finds it,
+// and no session is opened that could write into it. Where the name was
+// another's, no second one is tried, and the record keeps no name that a save
+// put into it after the release's mark.
+func TestAMintWritesNothingOnceARecordIsBeingReleased(t *testing.T) {
+	for _, made := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the bucket was made %t", made), func(t *testing.T) {
+			r := newM3b10xRig(t, nil)
+			var asked string
+			r.p.atEnsure = func() {
+				asked = loadStorage(t, r.dir, "prod").Bucket
+				m3b13fix2Deleting(t, r.dir, config.InstanceDeleting, false)
+			}
+			if !made {
+				r.p.ensureErrs = []error{fmt.Errorf("%w: bucket is not ours", datasphere.ErrNotOwned)}
+			}
+			session, err := r.open(context.Background(), m3b10xMint)
+			failed := m3b10xFailed(t, "the mint", session, err, ErrReleasing.Error(), true, made)
+			if !errors.Is(err, ErrReleasing) {
+				t.Errorf("the mint = %q; want ErrReleasing", pathless(err))
+			}
+			if len(r.p.ensured) != 1 || len(r.p.validated) != 0 || made && failed.Bucket != asked {
+				t.Errorf("the mint ensured %d buckets, validated %d and says it made %q; want one, none and %q", len(r.p.ensured), len(r.p.validated), failed.Bucket, asked)
+			}
+			meta, lerr := r.dir.LoadInstanceMetadata("prod")
+			if lerr != nil {
+				t.Fatalf("the record could not be read back: %s", pathless(lerr))
+			}
+			if meta.Status != config.InstanceDeleting || meta.Storage == nil || meta.Storage.Bucket != asked || BucketCreated(meta) != made {
+				t.Errorf("the record is at %s and names %+v; want it at deleting, naming %q, created %t", meta.Status, meta.Storage, asked, made)
 			}
 		})
 	}

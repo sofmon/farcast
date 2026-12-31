@@ -29,7 +29,7 @@ public struct ProgressEvent: Sendable, Equatable {
     /// What a phase is about, where the phase does not say: a component of
     /// FarCast's, or the instance's reader. An install of a whole FarCast
     /// says it wherever more than one part has the phase.
-    public enum Part: Sendable, Equatable { case fatLine, shrike, technoCore, dataSphere, reader }
+    public enum Part: Sendable, Equatable, Hashable, CaseIterable { case fatLine, shrike, technoCore, dataSphere, reader }
 
     /// The command at work, as `reader grant`: `connect` and `kernel deploy`
     /// share phases.
@@ -39,6 +39,14 @@ public struct ProgressEvent: Sendable, Equatable {
     public var at: Date
     /// Nil where farcast does not say, or names one this build does not know.
     public var part: Part?
+
+    public init(command: String, phase: ProgressPhase, state: State, at: Date, part: Part? = nil) {
+        self.command = command
+        self.phase = phase
+        self.state = state
+        self.at = at
+        self.part = part
+    }
 }
 
 /// The phases of §5.8, each in the commands that have it.
@@ -61,6 +69,8 @@ public struct ProgressWarning: Sendable, Equatable {
         /// An abandon that could not remove all it was to: `left` says what.
         case filesLeft
         case anchorExpired, anchorExpiring, pendingStale
+        /// The certificates of an instance's private tunnel.
+        case tunnelExpired, tunnelExpiring
         /// farcast had words for stderr that it does not pass on.
         case other
         /// A warning farcast gave that this build has no words for.
@@ -70,15 +80,30 @@ public struct ProgressWarning: Sendable, Equatable {
     public var command: String
     public var code: Code
     public var at: Date
-    /// The three warnings about what this Mac holds name an instance, which
-    /// may be another than the run's, and its role or its pending entry's
-    /// kind. A name is raw text, drawn through `Display`.
+    /// The warnings about what this Mac holds, which every run gives, name
+    /// an instance, which may be another than the run's, and where it is
+    /// about one its role or its pending entry's kind. A name is raw text,
+    /// drawn through `Display`.
     public var instance: String?
     public var role: String?
     public var entry: String?
     public var left: String?
     /// The part an install of a whole FarCast was at, nil everywhere else.
     public var part: ProgressEvent.Part?
+
+    public init(
+        command: String, code: Code, at: Date, instance: String? = nil, role: String? = nil, entry: String? = nil,
+        left: String? = nil, part: ProgressEvent.Part? = nil
+    ) {
+        self.command = command
+        self.code = code
+        self.at = at
+        self.instance = instance
+        self.role = role
+        self.entry = entry
+        self.left = left
+        self.part = part
+    }
 }
 
 extension CLIDocuments {
@@ -178,6 +203,8 @@ extension CLIDocuments {
         case "files_left": .filesLeft
         case "anchor_expired": .anchorExpired
         case "anchor_expiring": .anchorExpiring
+        case "tunnel_expired": .tunnelExpired
+        case "tunnel_expiring": .tunnelExpiring
         case "pending_stale": .pendingStale
         case "other": .other
         default: .unknown(wire)

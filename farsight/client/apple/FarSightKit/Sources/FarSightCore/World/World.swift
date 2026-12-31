@@ -273,12 +273,14 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         case forbidden
         case clusterRejected
         /// `farcast install` stopped waiting for the cluster's create, which
-        /// may still finish. This and the next are `farcast install`'s: no
-        /// read of the map meets either.
+        /// may still finish. This and the next two are `farcast install`'s:
+        /// no read of the map meets one.
         case createUnfinished
-        /// A cluster of the install's name is there that install cannot
-        /// finish: in an error state, or not as install makes one.
+        /// The install's own cluster cannot be finished: it is in an error
+        /// state, or not as install makes one.
         case clusterFailed
+        /// A cluster of the install's name is there that it did not make.
+        case clusterForeign
         case documentUnreadable
         case rolloutStalled
         case planChanged
@@ -302,6 +304,10 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
         /// `farcast release` stopped: the bucket holds data, and its delete
         /// was not asked for. No read of the map meets it.
         case bucketHoldsData
+        /// Another farcast on this Mac is still at work on the instance, so
+        /// an install, an abandon or a release of it did nothing. No read of
+        /// the map meets it.
+        case runInProgress
         case timeout
         case `internal`
         case unknown
@@ -326,6 +332,7 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .clusterRejected: "cluster rejected"
             case .createUnfinished: "create unfinished"
             case .clusterFailed: "cluster failed"
+            case .clusterForeign: "another install's cluster"
             case .documentUnreadable: "document unreadable"
             case .rolloutStalled: "rollout stalled"
             case .planChanged: "plan changed"
@@ -336,6 +343,7 @@ public struct SectionProblem: Codable, Sendable, Equatable, Hashable {
             case .installState: "install at another step"
             case .pendingUnrecorded: "no record of the install"
             case .bucketHoldsData: "bucket holds data"
+            case .runInProgress: "run in progress"
             case .timeout: "timed out"
             case .internal: "internal error"
             case .unknown: "unknown error"

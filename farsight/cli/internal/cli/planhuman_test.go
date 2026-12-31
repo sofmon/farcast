@@ -133,7 +133,7 @@ func renderRows() []renderRow {
 		factRow("cost", plan.CostFact{Type: plan.TypeCost, Currency: "f-cur", Period: "f-period", LimitCents: 1234501,
 			Standing:           []plan.StandingCost{{Name: "f-line", What: "f-standing", Replicas: 7, CPUMilli: 251, MemMiB: 513, MonthCents: 2001, MaxMonthCents: i64(3009)}},
 			OneOff:             []plan.OneOffCost{{What: "f-oneoff", Jobs: 3, CPUMilli: 1501, MemMiB: 2049, DeadlineS: 901}},
-			StandingMonthCents: 6103, FloorMonthCents: 4507, BelowFloor: true, Pricing: plan.Pricing{Region: "f-region", AsOf: "f-asof"}},
+			StandingMonthCents: 6103, StandingMaxMonthCents: i64(7204), FloorMonthCents: 4507, BelowFloor: true, Pricing: plan.Pricing{Region: "f-region", AsOf: "f-asof"}},
 			map[string][]string{
 				"type":                       {"cost, against the cost limit"},
 				"currency":                   {"f-cur 12345.01"},
@@ -151,7 +151,8 @@ func renderRows() []renderRow {
 				"one_off[].cpu_milli":        {" at 1501m CPU"},
 				"one_off[].mem_mib":          {" and 2049 MiB, each"},
 				"one_off[].deadline_s":       {"each stopped after 901 s"},
-				"standing_month_cents":       {"  standing together: f-cur 61.03 a month\n"},
+				"standing_month_cents":       {"  standing together: f-cur 61.03 a month, "},
+				"standing_max_month_cents":   {"a month, at most f-cur 72.04 a month\n"},
 				"floor_month_cents":          {"floor is f-cur 45.07 a month"},
 				"below_floor":                {"; the cost limit is below it\n"},
 				"pricing.region":             {"prices: f-region as of"},

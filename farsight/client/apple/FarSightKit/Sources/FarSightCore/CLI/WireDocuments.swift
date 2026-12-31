@@ -55,10 +55,12 @@ struct WireListing: Decodable {
 }
 
 /// `instanceEntry`: only the name is required. An entry with an error
-/// carries its name and its error and nothing else. `reader` is one of a
-/// closed set of words (`CLIDocuments.readerState`); `identity`'s words are
-/// mapped by tables of their own. `missing` is absent from an older farcast,
-/// and is taken word for word.
+/// carries its name, `cluster_asked`, which is true then, `busy` and its error
+/// and nothing else. `reader` is one
+/// of a closed set of words (`CLIDocuments.readerState`); `identity`'s words
+/// are mapped by tables of their own. `missing` is absent from an older
+/// farcast, and is taken word for word; `cluster_asked` and `busy` are absent
+/// from an older one too.
 struct WireListingEntry: Decodable {
     let name: String
     let status: String?
@@ -68,6 +70,8 @@ struct WireListingEntry: Decodable {
     let missing: [String]?
     let reader: String?
     let identity: WireListingIdentity?
+    let clusterAsked: Bool?
+    let busy: Bool?
     let error: WireProblem?
 
     enum CodingKeys: String, CodingKey {
@@ -78,6 +82,8 @@ struct WireListingEntry: Decodable {
         case missing
         case reader
         case identity
+        case clusterAsked = "cluster_asked"
+        case busy
         case error
     }
 }
@@ -107,14 +113,16 @@ struct WireListingIdentity: Decodable {
 }
 
 /// `pendingEntry`: only the name is required. An entry with an error
-/// carries its name and its error and nothing else; `kind` and `state` are
-/// words mapped by tables (`CLIDocuments.pendingKind`, `pendingState`).
+/// carries its name, `busy` and its error and nothing else; `kind` and
+/// `state` are words mapped by tables (`CLIDocuments.pendingKind`,
+/// `pendingState`). `busy` is absent from an older farcast.
 struct WirePending: Decodable {
     let name: String
     let kind: String?
     let state: String?
     let since: Date?
     let stale: Bool?
+    let busy: Bool?
     let error: WireProblem?
 }
 

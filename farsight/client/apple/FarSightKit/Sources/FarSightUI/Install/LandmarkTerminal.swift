@@ -85,7 +85,7 @@ extension LandmarkTerminal {
     /// The setup's one question, its answer typed.
     static func question(_ setup: SetupDocument) -> LandmarkTerminal {
         let project = Display.name(setup.project)
-        let asks = Line(says: "\(GoogleWords.question(setup.origin)) (project \(project)) [y/N] ", types: "y")
+        let asks = Line(says: "\(CloudShellWords.question(setup.origin)) (project \(project)) [y/N] ", types: "y")
         return switch setup.origin {
         case .setup:
             LandmarkTerminal(
@@ -101,7 +101,7 @@ extension LandmarkTerminal {
     /// answered as the guide recommends.
     static func secondQuestion(_ setup: SetupDocument) -> LandmarkTerminal {
         LandmarkTerminal(
-            lines: [Line(says: "\(GoogleWords.secondQuestion) (project \(Display.name(setup.project))) [y/N] ", types: "n")],
+            lines: [Line(says: "\(CloudShellWords.secondQuestion) (project \(Display.name(setup.project))) [y/N] ", types: "n")],
             spoken: "it asks whether to go on past a Workload Identity count, and n is typed"
         )
     }
@@ -109,8 +109,8 @@ extension LandmarkTerminal {
     /// How the setup ends, the line to bring back marked.
     static let lineBack = LandmarkTerminal(
         lines: [
-            Line(says: "Setup complete."),
-            Line(says: GoogleWords.beforeTheLine),
+            Line(says: CloudShellWords.setupComplete),
+            Line(says: CloudShellWords.beforeTheLine),
             Line(says: "s1", isMarked: true, bars: 8),
         ],
         spoken: "it says Setup complete, asks for the next line to be pasted back, and prints that line, which begins with s1"
@@ -118,14 +118,14 @@ extension LandmarkTerminal {
 
     /// How a teardown ends, the two lines that decide marked.
     static let teardownEnd = LandmarkTerminal(
-        lines: [Line(says: "pool: deleted", isMarked: true), Line(says: "Teardown complete.", isMarked: true)],
+        lines: [Line(says: CloudShellWords.poolDeleted, isMarked: true), Line(says: CloudShellWords.teardownComplete, isMarked: true)],
         spoken: "it says pool: deleted, and at the end Teardown complete"
     )
 
     static func teardownQuestion(_ command: PlanCommand, project: String?) -> LandmarkTerminal {
         let named = project.map(Display.name) ?? "…"
         return LandmarkTerminal(
-            lines: [Line(says: "\(GoogleWords.teardownQuestion(command)) (project \(named)) [y/N] ", types: "y")],
+            lines: [Line(says: "\(CloudShellWords.teardownQuestion(command)) (project \(named)) [y/N] ", types: "y")],
             spoken: "it asks whether to remove the setup, and y is typed"
         )
     }

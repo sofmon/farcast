@@ -37,7 +37,10 @@ struct FarCastApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .windowManagerRole(.principal)
-        .commands { InstallPrototypeCommands() }
+        .commands {
+            InstallPrototypeCommands()
+            QuitCommands(app: connected)
+        }
         #endif
         #if os(macOS)
         // No smaller than a focused app can be drawn whole in.

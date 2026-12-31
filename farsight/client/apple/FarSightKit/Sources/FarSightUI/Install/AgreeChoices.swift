@@ -26,16 +26,19 @@ struct AgreeChoices: View {
             layout {
                 switch journey.state {
                 case .ready:
-                    InstallPane(depth: 1.2, alignment: .leading, fills: size != .phone) { copy }
+                    InstallPane(depth: 1.2, alignment: .leading, fills: size != .phone) { if journey.isFinished { copy } else { unfinished } }
                 case .working, .stopped:
                     InstallPane(depth: 1.2, alignment: .leading, fills: size != .phone) { progress }
                 case .asking, .question, .held:
                     InstallPane(depth: 1.2, padding: 12, alignment: .leading, fills: size != .phone) { terms }
                 }
-                InstallPane(depth: 1.8, alignment: isReady ? .center : .leading, fills: size != .phone) {
-                    if isReady { open } else { yes }
+                // What it would cost is no matter of one that is not there.
+                if !isUnderWay || !journey.isLost {
+                    InstallPane(depth: 1.8, alignment: isReady ? .center : .leading, fills: size != .phone) {
+                        if isReady { open } else { yes }
+                    }
+                    .frame(maxWidth: isWide ? 330 : size == .narrow ? 280 : .infinity)
                 }
-                .frame(maxWidth: isWide ? 330 : size == .narrow ? 280 : .infinity)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -85,7 +88,19 @@ struct AgreeChoices: View {
             }
         }
         .opacity(isComing ? 0.72 : 1)
-        .accessibilityValue(isUp ? "Up" : isNow ? "Coming up" : isComing ? journey.state == .working ? "To come" : "Not up" : journey.isLocked && part == .datasphere ? "Locked" : "")
+        .accessibilityValue(isUp ? "Up" : isNow ? "Coming up" : isComing ? journey.state == .working ? "To come" : "Not up" : ending(part))
+    }
+
+    /// How a part stands that is not up as the install is done.
+    private func ending(_ part: InstallPart) -> String {
+        guard journey.isReady else { return "" }
+        if journey.lacks(part) { return "Missing" }
+        guard part == .datasphere else { return "Starting" }
+        return switch journey.storage {
+        case .locked: "Locked"
+        case .unknown: journey.isLookingAtStorage ? "Being looked at" : "Not known"
+        case .starting, .open, nil: "Starting"
+        }
     }
 
     @ViewBuilder private func mark(_ isUp: Bool) -> some View {
@@ -125,7 +140,7 @@ struct AgreeChoices: View {
 
     private var yes: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let total = cost?.floorCents ?? floor?.totalCents {
+            if !journey.isLost, let total = cost?.floorCents ?? floor?.totalCents {
                 let layout = size == .phone ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 layout {
                     Text(verbatim: Format.dollars(total)).font(.system(size: size == .phone ? 30 : 38, weight: .semibold)).monospacedDigit()
@@ -146,11 +161,16 @@ struct AgreeChoices: View {
             case .held(let failure):
                 InstallFailureNotice(failure: failure).font(size == .phone ? .footnote : .body).fixedSize(horizontal: false, vertical: true)
                 if isWide { Spacer(minLength: 0) }
-                buttons {
-                    if failure.kind == .clusterFailed {
-                        Button { journey.remove() } label: { wide("Remove it…") }.hudButton(prominent: true)
-                    } else {
-                        Button { journey.model.send(.tryAgain) } label: { wide("Try again") }.hudButton(prominent: true)
+                if journey.isLost {
+                    Button { journey.notNow() } label: { wide("Back to the start") }.hudButton(prominent: true)
+                } else {
+                    buttons {
+                        if journey.isOnlyRemovable(failure) {
+                            Button { journey.remove() } label: { wide("Remove it…") }.hudButton(prominent: true)
+                        } else {
+                            Button { journey.model.send(.tryAgain) } label: { wide(journey.againName) }.hudButton(prominent: true)
+                                .disabled(journey.flow.running != nil)
+                        }
                     }
                 }
             case .working, .stopped, .ready:
@@ -179,7 +199,14 @@ struct AgreeChoices: View {
         // alone (ADR 0003). An install gone on with may have none yet.
         let makesOne = !journey.isGoingOn || cost?.standing.contains { $0.name == InstallPart.cluster.floorLine } == true
         let second = !makesOne ? "" : ", and about $73 more if this billing account already runs a cluster"
-        return "Before applications, storage and traffic\(second). \(room)\(elsewhere)"
+        return "Before applications, storage and traffic\(second). \(adds)\(room)\(elsewhere)"
+    }
+
+    /// What this yes adds to what is there, by farcast's own sum: the figure
+    /// above it is the whole FarCast's.
+    private var adds: String {
+        guard journey.isGoingOn, let cost, cost.standingCents != cost.floorCents else { return "" }
+        return cost.standingCents == 0 ? "This adds nothing to it. " : "This adds \(Format.dollars(cost.standingCents)) of it. "
     }
 
     private var elsewhere: String {
@@ -196,26 +223,40 @@ struct AgreeChoices: View {
             VStack(alignment: .leading, spacing: 12) {
                 InstallFailureNotice(failure: failure).font(size == .phone ? .callout : .title3)
                 HStack(spacing: 10) {
-                    if failure.kind != .clusterFailed { Button("Look again") { journey.model.send(.tryAgain) }.hudButton(prominent: true) }
-                    Button("Remove it…") { journey.remove() }.hudButton(prominent: failure.kind == .clusterFailed)
+                    if journey.isLost {
+                        Button("Back to the start") { journey.notNow() }.hudButton(prominent: true)
+                    } else {
+                        let isOver = journey.isOnlyRemovable(failure)
+                        if !isOver { Button("Look again") { journey.model.send(.tryAgain) }.hudButton(prominent: true) }
+                        if journey.mayRemove {
+                            Button("Remove it…") { journey.remove() }.hudButton(prominent: isOver)
+                        } else if !journey.flow.isAnotherAtWork {
+                            Button("Not now") { journey.notNow() }.hudButton()
+                        }
+                    }
                 }
                 .controlSize(.large)
+                // Until farcast has said what is there, neither way is known
+                // to be the right one.
+                .disabled(journey.flow.isLooking)
             }
         } else {
-            let phases = journey.flow.phases
-            let now = phases.first { if case .going = $0.state { true } else if case .waiting = $0.state { true } else { false } }
+            let count = InstallPart.allCases.count, up = journey.flow.up.count
             VStack(alignment: .leading, spacing: 14) {
-                Text(verbatim: now.map { InstallWords.doing($0.phase) } ?? journey.building.map { "Preparing \($0.name)" } ?? "Preparing the next part").font(.title2.weight(.semibold))
+                Text(verbatim: journey.flow.current.map(InstallWords.doing) ?? journey.building.map { "Preparing \($0.name)" } ?? "Preparing the next part").font(.title2.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 4) {
-                    ForEach(InstallPart.allCases) { part in
+                    // How many, and not which: farcast makes them in an order
+                    // of its own.
+                    ForEach(0..<count, id: \.self) { place in
                         Capsule()
-                            .fill(journey.flow.up.contains(part) ? palette.running : journey.building == part ? palette.focus : .white.opacity(0.14))
+                            .fill(place < up ? palette.running : place == up ? palette.focus : .white.opacity(0.14))
                             .frame(height: 6)
                     }
                 }
                 .accessibilityHidden(true)
-                Text(verbatim: "\(journey.flow.up.count) of \(InstallPart.allCases.count) parts are up").font(.title3).foregroundStyle(palette.secondaryText)
+                Text(verbatim: "\(up) of \(count) parts are up").font(.title3).foregroundStyle(palette.secondaryText)
+                if let since = journey.model.runningSince { NoWordNotice(since: since, lastWordAt: journey.flow.lastWordAt) }
             }
         }
     }
@@ -223,18 +264,38 @@ struct AgreeChoices: View {
     // MARK: - Done
 
     private var open: some View {
-        Button { withAnimation(.easeInOut(duration: 0.9)) { journey.enter() } } label: { wide("Open your FarCast") }
-            .hudButton(prominent: true)
-            .keyboardShortcut(.defaultAction)
-            .controlSize(.extraLarge)
+        Group {
+            if journey.isFinished {
+                Button { withAnimation(.easeInOut(duration: 0.9)) { journey.enter() } } label: { wide("Open your FarCast") }
+            } else {
+                Button { journey.model.send(.tryAgain) } label: { wide("Finish it") }
+            }
+        }
+        .hudButton(prominent: true)
+        .keyboardShortcut(.defaultAction)
+        .controlSize(.extraLarge)
+    }
+
+    /// What farcast says was not made, in the place of what is only worth
+    /// keeping of an install that is whole.
+    private var unfinished: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: "Not there yet").font(size == .phone ? .headline : .title3.weight(.semibold))
+            ForEach(InstallWords.missing(journey.flow.lacking), id: \.self) { name in
+                InstallNotice(.warning, CostWords.capitalised(name)).font(size == .phone ? .subheadline : .title3)
+            }
+        }
     }
 
     private var copy: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: "Keep a copy of the storage keys").font(size == .phone ? .headline : .title3.weight(.semibold))
-            Text(verbatim: journey.asksForCopy ? "Here FarCast would ask for a passphrase and where to put it. This prototype saves nothing." : "Without them, what you store cannot be read again.")
+            Text(verbatim: KeyCopyWords.title).font(size == .phone ? .headline : .title3.weight(.semibold))
+            Text(verbatim: journey.flow.isAnotherAtWork ? InstallWords.anotherAtWork : KeyCopyWords.short)
                 .font(size == .phone ? .subheadline : .title3).foregroundStyle(palette.secondaryText).fixedSize(horizontal: false, vertical: true)
-            Button("Save a copy…") { journey.asksForCopy = true }.hudButton().controlSize(.large)
+            Button(KeyCopyWords.open) { journey.openCopy() }
+                .hudButton()
+                .controlSize(.large)
+                .disabled(journey.flow.name.map(journey.flow.mayCopyKeys) != true)
         }
     }
 }

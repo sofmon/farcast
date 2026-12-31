@@ -49,6 +49,26 @@ func stopBefore(t *testing.T, step string) (clear func()) {
 	return clear
 }
 
+// resumed is ResumeAdoption of atlas, which CheckAdoption is asked about first:
+// it changes nothing, and it refuses, in the same words, what ResumeAdoption
+// then refuses, and nothing else. A release trusts it before it marks a record.
+func resumed(t *testing.T, d Dir) error {
+	t.Helper()
+	before := tree(t, string(d))
+	asked := d.CheckAdoption("atlas")
+	if !mapsEqual(before, tree(t, string(d))) {
+		t.Error("CheckAdoption changed the config dir")
+	}
+	err := d.ResumeAdoption("atlas")
+	switch refused := err != nil && !errors.Is(err, errInjected); {
+	case refused != (asked != nil):
+		t.Errorf("CheckAdoption = %v, and ResumeAdoption = %v", asked, err)
+	case refused && asked.Error() != err.Error():
+		t.Errorf("CheckAdoption says %q, and ResumeAdoption %q", asked, err)
+	}
+	return err
+}
+
 // verifiedEntry is a pending install of name that reached verified, with a
 // writer-capable device's keys in its identity/. It returns the anchors'
 // DER, reader first.
@@ -165,7 +185,7 @@ func TestAdoptPendingFailingAtEachStepThenResume(t *testing.T) {
 
 			if !wantRecord {
 				before := tree(t, string(d))
-				if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrNoInstanceRecord) {
+				if err := resumed(t, d); !errors.Is(err, ErrNoInstanceRecord) {
 					t.Errorf("ResumeAdoption with no record = %v; want ErrNoInstanceRecord", err)
 				}
 				if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -184,12 +204,12 @@ func TestAdoptPendingFailingAtEachStepThenResume(t *testing.T) {
 				if err := d.AdoptPending("atlas", adoptMeta("atlas")); err == nil {
 					t.Error("AdoptPending again over a record succeeded")
 				}
-				if err := d.ResumeAdoption("atlas"); err != nil {
+				if err := resumed(t, d); err != nil {
 					t.Fatalf("ResumeAdoption: %v", err)
 				}
 			}
 			handedOver(t, d, "atlas", anchors)
-			if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrNoPending) {
+			if err := resumed(t, d); !errors.Is(err, ErrNoPending) {
 				t.Errorf("ResumeAdoption of a finished hand-off = %v; want ErrNoPending", err)
 			}
 		})
@@ -224,7 +244,7 @@ func TestAdoptPendingFailingAtEachStepThenResume(t *testing.T) {
 			temps = append(temps, p)
 		}
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrNoInstanceRecord) || !strings.Contains(err.Error(), "adopting the entry again finishes it") {
+		if err := resumed(t, d); !errors.Is(err, ErrNoInstanceRecord) || !strings.Contains(err.Error(), "adopting the entry again finishes it") {
 			t.Errorf("ResumeAdoption with no record = %v; want ErrNoInstanceRecord", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -262,14 +282,14 @@ func TestAdoptPendingFailingAtEachStepThenResume(t *testing.T) {
 		}
 		clear = stopBefore(t, adoptRemove)
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, errInjected) {
+		if err := resumed(t, d); !errors.Is(err, errInjected) {
 			t.Fatalf("ResumeAdoption = %v; want the injected stop", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
 			t.Error("a stopped ResumeAdoption changed the config dir")
 		}
 		clear()
-		if err := d.ResumeAdoption("atlas"); err != nil {
+		if err := resumed(t, d); err != nil {
 			t.Fatalf("ResumeAdoption of an entry with no pending.yaml beside the record: %v", err)
 		}
 		handedOver(t, d, "atlas", anchors)
@@ -337,7 +357,7 @@ func TestResumeAdoptionOfAnEntryWithNoRecord(t *testing.T) {
 			d := pendingDir(t)
 			tc.setup(t, d)
 			before := tree(t, string(d))
-			err := d.ResumeAdoption("atlas")
+			err := resumed(t, d)
 			if !errors.Is(err, tc.want) || errors.Is(err, ErrNoPending) || !strings.Contains(err.Error(), tc.text) {
 				t.Errorf("ResumeAdoption = %v; want %v saying %q", err, tc.want, tc.text)
 			}
@@ -386,7 +406,7 @@ func TestResumeAdoptionOfARecordWithNoEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tree(t, string(d))
-			if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrNoPending) {
+			if err := resumed(t, d); !errors.Is(err, ErrNoPending) {
 				t.Errorf("ResumeAdoption with no pending entry = %v; want ErrNoPending", err)
 			}
 			if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -554,11 +574,11 @@ func TestResumeAdoptionIsResumable(t *testing.T) {
 				t.Fatal(err)
 			}
 			clear := stopBefore(t, step)
-			if err := d.ResumeAdoption("atlas"); !errors.Is(err, errInjected) {
+			if err := resumed(t, d); !errors.Is(err, errInjected) {
 				t.Fatalf("ResumeAdoption = %v; want the injected stop", err)
 			}
 			clear()
-			if err := d.ResumeAdoption("atlas"); err != nil {
+			if err := resumed(t, d); err != nil {
 				t.Fatal(err)
 			}
 			handedOver(t, d, "atlas", anchors)
@@ -616,14 +636,14 @@ func TestAdoptionCarriesTheProjectsOrigin(t *testing.T) {
 			}
 			setOrigin("")
 			before := tree(t, string(d))
-			if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrAdoptionMismatch) || !strings.Contains(err.Error(), "project_origin differs") {
+			if err := resumed(t, d); !errors.Is(err, ErrAdoptionMismatch) || !strings.Contains(err.Error(), "project_origin differs") {
 				t.Errorf("ResumeAdoption into a record without the mark = %v; want ErrAdoptionMismatch", err)
 			}
 			if after := tree(t, string(d)); !mapsEqual(before, after) {
 				t.Error("the refusal moved something")
 			}
 			setOrigin(ProjectFromSetup)
-			if err := d.ResumeAdoption("atlas"); err != nil {
+			if err := resumed(t, d); err != nil {
 				t.Fatal(err)
 			}
 			carried(t, d, anchors)
@@ -877,7 +897,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); err == nil || !strings.Contains(err.Error(), "is there already") {
+		if err := resumed(t, d); err == nil || !strings.Contains(err.Error(), "is there already") {
 			t.Errorf("ResumeAdoption with keys in both places = %v; want a refusal", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -897,7 +917,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrAdoptionMismatch) {
+		if err := resumed(t, d); !errors.Is(err, ErrAdoptionMismatch) {
 			t.Errorf("ResumeAdoption into another install's record = %v; want ErrAdoptionMismatch", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -917,7 +937,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrAdoptionMismatch) || !strings.Contains(err.Error(), "name differs") {
+		if err := resumed(t, d); !errors.Is(err, ErrAdoptionMismatch) || !strings.Contains(err.Error(), "name differs") {
 			t.Errorf("ResumeAdoption into a record naming another instance = %v; want ErrAdoptionMismatch", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -939,7 +959,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 			adoptFault.Store(nil)
 			editPending(func(p *Pending) { p.State = PendingCoordinatesReceived })(t, d)
 			before := tree(t, string(d))
-			if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrPendingUnverified) {
+			if err := resumed(t, d); !errors.Is(err, ErrPendingUnverified) {
 				t.Errorf("ResumeAdoption of an unverified entry = %v; want ErrPendingUnverified", err)
 			}
 			if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -966,7 +986,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 		adoptFault.Store(nil)
 		editPending(func(p *Pending) { p.State = PendingCoordinatesReceived })(t, d)
 		before := tree(t, string(d))
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrPendingUnverified) {
+		if err := resumed(t, d); !errors.Is(err, ErrPendingUnverified) {
 			t.Errorf("ResumeAdoption of an unverified entry = %v; want ErrPendingUnverified", err)
 		}
 		if after := tree(t, string(d)); !mapsEqual(before, after) {
@@ -985,7 +1005,7 @@ func TestAdoptPendingRefusals(t *testing.T) {
 		if err := d.SaveInstanceMetadata("atlas", m); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.ResumeAdoption("atlas"); !errors.Is(err, ErrNoIdentity) {
+		if err := resumed(t, d); !errors.Is(err, ErrNoIdentity) {
 			t.Errorf("ResumeAdoption into a record with no identity = %v; want ErrNoIdentity", err)
 		}
 	})

@@ -61,13 +61,16 @@ struct CopyBlock: View {
     let name: String
     let text: String
     var sha256: String? = nil
+    /// What is drawn of it, where that is not the text as it is. Its lines
+    /// are not farcast's to begin with, so they are broken to fit.
+    var shown: String? = nil
     var height: CGFloat = 160
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScrollView([.vertical, .horizontal]) {
-                Text(verbatim: text)
+            ScrollView(shown == nil ? [.vertical, .horizontal] : .vertical) {
+                Text(verbatim: shown ?? text)
                     .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .padding(10)
@@ -110,11 +113,27 @@ struct CopyButton: View {
     }
 }
 
+/// Says when farcast has been silent for long. It stops nothing: the run may
+/// still be at work, and nobody knows for how long.
+struct NoWordNotice: View {
+    let since: Date
+    let lastWordAt: Date?
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 10)) { timeline in
+            if let words = InstallWords.silence(from: lastWordAt ?? since, to: timeline.date) {
+                InstallNotice(.warning, words)
+            }
+        }
+    }
+}
+
 /// The steps of the run in progress, each ticked as it ends. It says how
 /// long has passed and never how much is left: nobody knows.
 struct PhaseList: View {
     let phases: [PhaseProgress]
     let since: Date?
+    let lastWordAt: Date?
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -123,10 +142,10 @@ struct PhaseList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     mark(phase.state).frame(width: 20)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: InstallWords.phase(phase.phase))
+                        Text(verbatim: InstallWords.phase(phase))
                             .foregroundStyle(phase.state == .toDo ? palette.secondaryText : palette.text)
-                        if case .waiting(_, let retryIn) = phase.state {
-                            Text(verbatim: "Not ready yet. Checking again in \(Plural.count(retryIn, "second", "seconds")).")
+                        if case .waiting(_, let retryIn, _) = phase.state {
+                            Text(verbatim: retryIn.map { "Not ready yet. Checking again in \(Plural.count($0, "second", "seconds"))." } ?? "Not ready yet. FarCast keeps waiting.")
                                 .font(.callout)
                                 .foregroundStyle(palette.secondaryText)
                         }
@@ -135,7 +154,7 @@ struct PhaseList: View {
                 .accessibilityElement(children: .ignore)
                 // In its label: a value given to such an element did not reach
                 // the accessibility tree of a hosted window.
-                .accessibilityLabel(Text(verbatim: "\(InstallWords.phase(phase.phase)), \(spoken(phase.state))"))
+                .accessibilityLabel(Text(verbatim: "\(InstallWords.phase(phase)), \(spoken(phase.state))"))
             }
             if let since {
                 TimelineView(.periodic(from: since, by: 1)) { timeline in
@@ -144,6 +163,7 @@ struct PhaseList: View {
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(palette.secondaryText)
                 }
+                NoWordNotice(since: since, lastWordAt: lastWordAt)
             }
         }
     }

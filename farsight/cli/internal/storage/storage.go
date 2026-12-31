@@ -204,6 +204,11 @@ func (e *CreatedThenFailedError) Unwrap() error { return e.Err }
 // ensured. Its text names no value; the cli tells it in its own words,
 // naming the instance (openStorageWriter). An open with no mint, release's
 // own among them, is not refused.
+//
+// A release can mark the record while Open is under way too, so the mint looks
+// again where it makes the bucket (ensureBucket). It is then under a
+// CreatedThenFailedError where the call had made the keyring by then, or the
+// bucket.
 var ErrReleasing = errors.New("storage: the instance is being released, so nothing is created for it")
 
 // Open resolves an instance's storage as opt.Role, with the provider opened
@@ -566,7 +571,25 @@ func ProviderFor(meta *config.InstanceMetadata) (string, error) {
 // ensureBucket records a bucket name before creating it, and converges a name
 // conflict by minting another — but only while the record is still just an
 // intent.
+//
+// It makes nothing for an instance that a release marked since Open read the
+// record (ErrReleasing). A release counts and deletes the bucket its record
+// names, and then erases the keys to it, so one made behind its back would
+// keep data that nothing can read. The two hold no common lock: the record is
+// what each leaves the other. So it is read from disk before anything is made,
+// and once the bucket is there: a release that began meanwhile may have deleted
+// the bucket, and this request made it anew under the same name.
 func ensureBucket(ctx context.Context, opt Options, meta *config.InstanceMetadata, provider datasphere.Provider, providerName string, session *Session) error {
+	if opt.Mint {
+		now, err := opt.Dir.LoadInstanceMetadata(opt.Instance)
+		if err != nil {
+			return fmt.Errorf("load instance %q: %w", opt.Instance, err)
+		}
+		if now.Status == config.InstanceDeleting {
+			return ErrReleasing
+		}
+	}
+
 	// An empty bucket name counts as no storage. mintAndRecord always sets
 	// both, so a half-written record should not exist — but treating it as
 	// present would hand every Store an empty bucket name and push the failure
@@ -616,6 +639,15 @@ func ensureBucket(ctx context.Context, opt Options, meta *config.InstanceMetadat
 				if saveErr := opt.Dir.SaveInstanceMetadata(opt.Instance, meta); saveErr != nil {
 					return fmt.Errorf("record the storage bucket for %q: %w", opt.Instance, saveErr)
 				}
+				// The bucket is there and the record names it, so the release
+				// finds it. Nothing is written into it.
+				if meta.Status == config.InstanceDeleting {
+					return ErrReleasing
+				}
+			} else if now, err := opt.Dir.LoadInstanceMetadata(opt.Instance); err != nil {
+				return fmt.Errorf("load instance %q: %w", opt.Instance, err)
+			} else if now.Status == config.InstanceDeleting {
+				return ErrReleasing
 			}
 			session.Bucket = bucket.Ref.Name
 			return nil
@@ -650,12 +682,14 @@ func ensureBucket(ctx context.Context, opt Options, meta *config.InstanceMetadat
 // mintAndRecord writes a freshly minted bucket name into local state BEFORE
 // anything creates it. The suffix exists nowhere else, so a bucket created
 // without this record would be billable storage nobody is watching under a
-// name nobody can reconstruct.
+// name nobody can reconstruct. Where the save meets a release's mark, the name
+// is taken back, since no bucket is made under it, and it is ErrReleasing.
 func mintAndRecord(opt Options, meta *config.InstanceMetadata, providerName string) error {
 	name, err := datasphere.MintBucketName(opt.Instance)
 	if err != nil {
 		return err
 	}
+	was := meta.Storage
 	meta.Storage = &config.Storage{
 		Bucket:     name,
 		Location:   meta.Region,
@@ -664,6 +698,11 @@ func mintAndRecord(opt Options, meta *config.InstanceMetadata, providerName stri
 	}
 	if err := opt.Dir.SaveInstanceMetadata(opt.Instance, meta); err != nil {
 		return fmt.Errorf("record the storage bucket for %q: %w", opt.Instance, err)
+	}
+	if meta.Status == config.InstanceDeleting {
+		meta.Storage = was
+		_ = opt.Dir.SaveInstanceMetadata(opt.Instance, meta) // a name that stays is one the release finds no bucket under
+		return ErrReleasing
 	}
 	return nil
 }

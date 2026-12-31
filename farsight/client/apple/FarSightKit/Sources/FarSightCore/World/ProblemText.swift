@@ -136,8 +136,8 @@ public enum ProblemText {
         case .pendingUnrecorded: "farcast install --name <instance> --abandon removes it, or --coordinates finishes it where the instance is listed too"
         // An install's own: its message says what to do, and nothing the map
         // reads meets one.
-        case .createUnfinished, .clusterFailed, .lineRefused, .setupMismatch, .nameTaken, .installPending, .installState,
-             .bucketHoldsData: nil
+        case .createUnfinished, .clusterFailed, .clusterForeign, .lineRefused, .setupMismatch, .nameTaken, .installPending,
+             .installState, .bucketHoldsData, .runInProgress: nil
         // Said by the routed remedy above, on every route.
         case .credentialExpired: nil
         case .recordUnreadable, .notFound, .tunnelUnreachable, .timeout, .internal, .unknown: nil

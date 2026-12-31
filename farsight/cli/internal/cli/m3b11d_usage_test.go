@@ -240,9 +240,9 @@ func TestM3b11UsageSaysWhoReads(t *testing.T) {
 			"--dry-run reads as the instance's reader alone and never opens the writer",
 		}},
 		{"release", []string{
-			"Otherwise it is read before the question as the instance's reader, where 'farcast reader grant' has verified it and granted it the bucket",
-			"With --yes, a recorded bucket's object count is read as the instance's writer before anything is deleted.",
-			"where no reader may, or the reader's count fails, it is read after the retyped name, as the writer, before anything is deleted",
+			"However release is answered, the writer counts a recorded bucket's objects after the answer and before anything is deleted.",
+			"Before the question the instance's reader counts them, where 'farcast reader grant' has verified it and granted it the bucket",
+			"where no reader may, or the reader's count fails, the question says that the bucket was not counted",
 		}},
 		{"storage", []string{
 			"ls, usage, cp's downloads and rm's listing read the bucket as the instance's reader, once 'farcast reader grant' has " +

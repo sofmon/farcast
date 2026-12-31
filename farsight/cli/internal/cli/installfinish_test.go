@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ import (
 // route, and each way it is finished; that nothing is asked for before the
 // consent, nor on a record another farcast moved on; that a "no" writes
 // nothing; and that a run whose instance is released meanwhile stops and says
-// so (B89). What its plan binds and is blocked for is in installplan_test.go,
+// so. What its plan binds and is blocked for is in installplan_test.go,
 // beside the other plans'. Failures name fields and counts, never a drawn
 // value, an email or the project's number.
 
@@ -80,7 +82,7 @@ func (r *planRig) recordBytes(t *testing.T) []byte {
 // begins, and at its open: where another farcast acts, or this one is killed.
 type hookedProvider struct {
 	*fakeProvider
-	atOpen, atCreate, atEnsure, atStatus func()
+	atOpen, atCreate, atEnsure, atStatus, atDelete func()
 	// atCreated runs once CreateCluster has its answer.
 	atCreated func()
 }
@@ -106,6 +108,11 @@ func (p *hookedProvider) EnsureRegistry(ctx context.Context, spec planck.Registr
 func (p *hookedProvider) ClusterStatus(ctx context.Context, ref planck.ClusterRef) (planck.ClusterStatus, error) {
 	hook(p.atStatus)
 	return p.fakeProvider.ClusterStatus(ctx, ref)
+}
+
+func (p *hookedProvider) DeleteCluster(ctx context.Context, ref planck.ClusterRef) error {
+	hook(p.atDelete)
+	return p.fakeProvider.DeleteCluster(ctx, ref)
 }
 
 // hooked is a planRig with no pending install whose provider runs hooks. It
@@ -273,11 +280,18 @@ func TestInstallFinishesWhatAnEarlierRunLeft(t *testing.T) {
 	}
 }
 
-// Two runs on one record: another farcast still waits for the create when a
-// second one takes the instance on. The second finishes it, the first comes
-// to its end after, and the record is one running instance's; and a first
-// that fails then does not undo it.
+// noRunLock is a system with no lock of a run, for the rest of the test.
+func noRunLock(t *testing.T) {
+	t.Helper()
+	setFor(t, &lockRun, func(config.Dir, string) (func(), error) { return func() {}, nil })
+}
+
+// Two runs on one record, on a system with no lock: another farcast still
+// waits for the create when a second one takes the instance on. The second
+// finishes it, the first comes to its end after, and the record is one running
+// instance's; and a first that fails then does not undo it.
 func TestInstallFinishesBesideTheRunThatStillWaits(t *testing.T) {
+	noRunLock(t)
 	for _, fails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the first fails %t", fails), func(t *testing.T) {
 			r, h := hooked(t)
@@ -533,7 +547,9 @@ func TestInstallFinishLooksAgainAfterTheAnswer(t *testing.T) {
 // provisioning is saved before the cluster is asked for, and where it cannot
 // be, nothing is: a directory that takes no write, a record another farcast
 // moved on after the last look, and one that is gone, under --confirm and
-// under --yes. The record is as it was found.
+// under --yes. So it is where the disk does not take the record's name, and
+// where the record is one that another farcast released or moved on, which a
+// save at the same status is merged onto.
 func TestInstallFinishRecordsItsCreateFirst(t *testing.T) {
 	m3b13bNotRoot(t)
 	moved := func(yes bool) (string, string) {
@@ -542,35 +558,54 @@ func TestInstallFinishRecordsItsCreateFirst(t *testing.T) {
 		}
 		return kindPlanChanged, fmt.Sprintf(msgPlanInstallChanged, "atlas")
 	}
+	readOnly := func(t *testing.T, r *planRig) {
+		t.Helper()
+		path := r.dir.InstancePath("atlas")
+		if err := os.Chmod(path, 0o500); err != nil {
+			t.Fatal("the directory could not be made read-only")
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	}
+	unsaid := func(why string) func(bool) (string, string) {
+		return func(bool) (string, string) {
+			return kindInternal, fmt.Sprintf(msgNotAsked, "atlas", why, fmt.Sprintf(createWayOnPlan, "atlas"), "atlas")
+		}
+	}
+	released := func(bool) (string, string) { return kindInternal, fmt.Sprintf(msgReleaseUnfinished, "atlas", "atlas") }
 	for _, row := range []struct {
 		name string
 		// then acts as the provider is opened, after the last look.
 		then   func(t *testing.T, r *planRig)
 		want   func(yes bool) (kind, message string)
 		status string
+		// from is the record's status before the run, "" for error.
+		from string
 	}{
-		{"no write", func(t *testing.T, r *planRig) {
-			path := r.dir.InstancePath("atlas")
-			if err := os.Chmod(path, 0o500); err != nil {
-				t.Fatal("the directory could not be made read-only")
-			}
-			t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
-		}, func(bool) (string, string) {
-			return kindInternal, fmt.Sprintf(msgNotProvisioning, "atlas", "permission denied", fmt.Sprintf(createWayOnPlan, "atlas"), "atlas")
-		}, config.InstanceError},
+		{"no write", readOnly, unsaid("permission denied"), config.InstanceError, ""},
 		{"moved on", func(t *testing.T, r *planRig) {
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceRunning })
-		}, moved, config.InstanceRunning},
+		}, moved, config.InstanceRunning, ""},
 		{"being released", func(t *testing.T, r *planRig) {
 			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
-		}, moved, config.InstanceDeleting},
-		{"gone", func(t *testing.T, r *planRig) { m3b14fix2Gone(t, r.dir) }, moved, "gone"},
+		}, moved, config.InstanceDeleting, ""},
+		{"gone", func(t *testing.T, r *planRig) { m3b14fix2Gone(t, r.dir) }, moved, "gone", ""},
+		{"no write, at provisioning", readOnly, unsaid("permission denied"), config.InstanceProvisioning, config.InstanceProvisioning},
+		{"no sync, at provisioning", func(t *testing.T, r *planRig) {
+			t.Cleanup(config.ObserveSyncs(func(string) error { return syscall.EIO }))
+		}, unsaid("the file system refused it"), config.InstanceProvisioning, config.InstanceProvisioning},
+		// Such a save is merged onto the other's, so what it left is looked at.
+		{"moved on, at provisioning", func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceRunning })
+		}, moved, config.InstanceRunning, config.InstanceProvisioning},
+		{"being released, at provisioning", func(t *testing.T, r *planRig) {
+			r.saveRecord(t, func(m *config.InstanceMetadata) { m.Status = config.InstanceDeleting })
+		}, released, config.InstanceDeleting, config.InstanceProvisioning},
 	} {
 		for _, yes := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, --yes %t", row.name, yes), func(t *testing.T) {
 				r, h := hooked(t)
 				r.e = pendingAtVerified(t, r.dir, "atlas", r.prov, config.RouteCertificate, r.fed)
-				r.unfinished(t, config.InstanceError)
+				r.unfinished(t, cmp.Or(row.from, config.InstanceError))
 				args := []string{"--coordinates", testProjectNumber, "--yes"}
 				if !yes {
 					_, digest := r.plan(t)
@@ -600,7 +635,7 @@ func TestInstallFinishRecordsItsCreateFirst(t *testing.T) {
 	}
 }
 
-// B89: an instance that is released while its cluster is made is not said to
+// An instance that is released while its cluster is made is not said to
 // be usable and is not saved again, on a first install and on a create gone
 // on with, whenever the release comes: as the cluster is made, as the
 // registry is ensured, as the cluster is asked how it is; marked, or done and
@@ -760,14 +795,15 @@ func TestInstallAskedForAClusterOfAReleasedInstance(t *testing.T) {
 // TestInstallNamesNoReleaseBesideAnotherInstallsCluster: a create refused by a
 // cluster whose nodes run as another account, or stopped while it waited for
 // one, does not send its reader to release, which would delete it: on a first
-// install, and on one gone on with on either route.
+// install, and on one gone on with on either route. So does a create refused by
+// any cluster that was there before it, of an install that never asked for one.
 func TestInstallNamesNoReleaseBesideAnotherInstallsCluster(t *testing.T) {
 	keeps := func(t *testing.T, r *planRig, code int, stdout, stderr, status string) {
 		t.Helper()
-		_, message := envelopeOf(t, stdout)
-		if code != 1 || !strings.Contains(message, "This install did not make that cluster and has not touched it") ||
+		kind, message := envelopeOf(t, stdout)
+		if code != 1 || kind != kindClusterForeign || !strings.Contains(message, "This install did not make that cluster and has not touched it") ||
 			!strings.Contains(message, "releasing it would delete that cluster") || strings.Contains(message, "'farcast release") {
-			t.Errorf("exit %d: %s", code, printable(message))
+			t.Errorf("exit %d, %s: %s; want cluster_foreign, and no way to release", code, kind, printable(message))
 		}
 		if got := m3b14fix2Status(t, r.dir); got != status {
 			t.Errorf("the record is at %s; want %s", got, status)
@@ -781,9 +817,6 @@ func TestInstallNamesNoReleaseBesideAnotherInstallsCluster(t *testing.T) {
 		r.fp.createWaits, r.fp.createErr = func() {}, fmt.Errorf("its nodes run as another account: %w", planck.ErrClusterForeign)
 		stdout, stderr, code := r.run(t, "--confirm", digest)
 		keeps(t, r, code, stdout, stderr, config.InstanceProvisioning)
-		if kind, _ := envelopeOf(t, stdout); kind != kindCreateUnfinished {
-			t.Errorf("the kind is %s; want create_unfinished", kind)
-		}
 	})
 	for name, setUp := range map[string]func(t *testing.T, r *planRig){
 		"a first install": func(t *testing.T, r *planRig) {
@@ -801,6 +834,22 @@ func TestInstallNamesNoReleaseBesideAnotherInstallsCluster(t *testing.T) {
 			r.fp.createErr = fmt.Errorf("its nodes run as another account: %w: %w", context.Canceled, planck.ErrClusterForeign)
 			stdout, stderr, code := r.run(t, "--coordinates", testProjectNumber, "--yes")
 			keeps(t, r, code, stdout, stderr, config.InstanceError)
+		})
+		t.Run(name+", beside one that names no account", func(t *testing.T) {
+			r := emptyPlanRig(t)
+			setUp(t, r)
+			r.fp.createErr = fmt.Errorf("its nodes name no account: %w", planck.ErrClusterFound)
+			stdout, stderr, code := r.run(t, "--coordinates", testProjectNumber, "--yes")
+			if name == "a first install" {
+				keeps(t, r, code, stdout, stderr, config.InstanceError)
+				return
+			}
+			// An earlier run asked for one, and this may be it: it may bill, and
+			// release is the way to end that.
+			if kind, message := envelopeOf(t, stdout); code != 1 || kind != kindInternal || strings.Contains(message, "did not make") ||
+				!strings.Contains(message, "its cluster may be there all the same, and bill") || !strings.Contains(message, "'farcast release atlas'") {
+				t.Errorf("exit %d, %s: %s; want its cluster, that may bill, and release", code, kind, printable(message))
+			}
 		})
 	}
 }

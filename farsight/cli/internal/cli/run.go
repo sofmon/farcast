@@ -1369,7 +1369,7 @@ func deployCost(meta *config.InstanceMetadata, floor instanceFloor, m parser.Man
 		_, door := public.doors[app.Name]
 		cpu, mem := appRequests(door)
 		// No Name: an application is no line of the instance's floor.
-		lines = append(lines, standingLine{appMonthlyUSD(door), plan.StandingCost{
+		lines = append(lines, standingLine{monthlyUSD: appMonthlyUSD(door), cost: plan.StandingCost{
 			What: app.Name, Replicas: appReplicas, CPUMilli: int64(cpu), MemMiB: int64(mem),
 		}})
 	}

@@ -66,8 +66,16 @@ public final class InstallJourney {
     /// The operator says there is nothing at the provider to take down, or
     /// no way to: the removal goes on without the teardown.
     var removesAnyway = false
-    /// The copy of the storage keys was asked for.
-    var asksForCopy = false
+    /// What is typed on the page that saves a copy of the storage keys: it
+    /// is the screen's alone, and gone as soon as it is handed over or the
+    /// page is left.
+    var passphrase = PassphraseEntry()
+    /// Asks the operator where a copy goes, under the name given unless they
+    /// choose another, and looks at what is there; nil where they chose none.
+    /// It is the app's, whose panel it is: with none, no place can be chosen.
+    @ObservationIgnored public var choosesPlace: ((_ suggested: String) async -> KeyCopyPlace?)?
+    /// The operator is being asked where.
+    private(set) var isChoosingPlace = false
     /// FarSight's own map, once the operator goes in.
     private(set) var world: WorldModel?
     var reduceMotion = false
@@ -83,6 +91,8 @@ public final class InstallJourney {
     @ObservationIgnored private var last: InstallScreen = .start
     @ObservationIgnored private var said: InstallFailure?
     @ObservationIgnored private var saidChanged = false
+    @ObservationIgnored private var saidCannot = false
+    @ObservationIgnored private var saidCopy: KeyCopy.Outcome?
     /// What VoiceOver was last told.
     @ObservationIgnored private(set) var spoken = ""
     /// The limit of the plan last agreed to: all there is of it for an
@@ -96,7 +106,12 @@ public final class InstallJourney {
 
     public init(model: InstallModel) {
         self.model = model
-        model.changed = { [weak self] in self?.soon() }
+        model.changed = { [weak self] in
+            guard let self else { return }
+            // At once, however the page of the copy came to be closed.
+            if flow.keyCopy == nil { forgetPassphrase() }
+            soon()
+        }
         model.restarted = { [weak self] in self?.reset() }
     }
 
@@ -119,10 +134,11 @@ public final class InstallJourney {
         isHelpOpen = false
         reading = nil
         pick = nil
-        asksForCopy = false
+        forgetPassphrase()
         wantsKeys = false
         said = nil
         saidChanged = false
+        saidCannot = false
         agreedLimitCents = nil
         leftProject = nil
         beginPaste()
@@ -144,34 +160,83 @@ public final class InstallJourney {
     /// Its keys are made: the choices before them stay as they are.
     var isFixed: Bool { flow.name != nil }
     var isReady: Bool { flow.screen == .ready }
-    /// The install is done, and its storage was not opened.
-    var isLocked: Bool { isReady && !flow.up.contains(.datasphere) }
+    /// How the storage of an install that is done stands; nil where it was
+    /// not made.
+    var storage: StorageState? { isReady && !lacks(.datasphere) ? flow.storage : nil }
+    /// The install is done, and its storage is locked or not known to be open.
+    var isStorageShut: Bool { storage.map { $0 != .open } ?? false }
+    /// FarCast reads in the cluster how the storage stands.
+    var isLookingAtStorage: Bool { if case .storage = flow.running { true } else { false } }
+    /// The parts but the storage that are made and did not answer yet.
+    var late: [InstallPart] { isReady ? InstallPart.allCases.filter { $0 != .datasphere && !flow.up.contains($0) && !lacks($0) } : [] }
+    /// farcast says that a part was not made at all, which is neither late
+    /// nor locked: the install is not finished.
+    func lacks(_ part: InstallPart) -> Bool { flow.lacking.contains(.part(part)) }
+    var isFinished: Bool { isReady && flow.lacking.isEmpty }
     /// An install began for it before, and may have made its cluster.
     var isGoingOn: Bool { flow.clusterMayExist || flow.up.contains(.cluster) }
+    /// It failed, and this device holds nothing of it any more: there is
+    /// nothing to try again, and the start shows what there is.
+    var isLost: Bool { flow.failure != nil && flow.isGone }
+    /// Google accepted the setup, and the check failed before it said so.
+    var wasAccepted: Bool {
+        flow.screen == .checking && flow.failure != nil && (flow.standing?.record != nil || flow.standing?.entry?.state == .verified)
+    }
     /// Whether a removal is on screen instead of a step.
     var isRemoving: Bool { InstallStep.of(flow.screen).isEmpty }
 
     var state: State {
-        if isReady { return .ready }
+        if isReady {
+            // It was there, and a look into it found that it is not any more.
+            if isLost, let failure = flow.failure { return .held(failure) }
+            return .ready
+        }
         let trouble = flow.failure ?? flow.plan?.blocks.first
         if flow.screen == .creating { return trouble.map { .stopped($0) } ?? .working }
         if let trouble { return .held(trouble) }
         return flow.canConfirm ? .question : .asking
     }
 
-    var building: InstallPart? { state == .working ? InstallPart.allCases.first { !flow.up.contains($0) } : nil }
+    /// No try gets past `failure`: only the removal is left.
+    func isOnlyRemovable(_ failure: InstallFailure) -> Bool { flow.isOnlyRemovable(failure) }
+
+    /// Whether a page of the install may offer its removal: not beside another
+    /// farcast, which may be what makes it or removes it, nor where a removal
+    /// would delete another install's cluster.
+    var mayRemove: Bool { !flow.isAnotherAtWork && !flow.wouldDeleteAnothers }
+
+    /// What `failure` means for the operator, and what to do.
+    func meaning(_ failure: InstallFailure) -> String {
+        if failure.kind == .clusterForeign { return saysAnothers }
+        return failure.kind == .runInProgress && !flow.isAnotherAtWork ? InstallWords.anotherWasAtWork : InstallWords.meaning(failure.kind)
+    }
+
+    /// Google holds another setup, which no try changes, and nobody else is at
+    /// work on this one.
+    private var isStuckAtGoogle: Bool { flow.failure?.kind == .setupMismatch && !flow.isAnotherAtWork }
+
+    /// The button for another go at what failed: beside another farcast it
+    /// only looks, and past another install's cluster no try gets.
+    var againName: String { flow.isAnotherAtWork || flow.wouldDeleteAnothers ? "Look again" : "Try again" }
+
+    var building: InstallPart? {
+        guard state == .working else { return nil }
+        if let making = flow.making, !flow.up.contains(making) { return making }
+        return InstallPart.allCases.first { !flow.up.contains($0) }
+    }
 
     /// What this device holds already, each with its way on.
     var held: [StartEntry] {
         guard flow.screen == .start, flow.isFarcastConfirmed else { return [] }
-        return flow.listing.map(StartEntry.all) ?? []
+        return flow.listing.map { StartEntry.all($0, isAnothers: flow.mayBeAnothers) } ?? []
     }
 
     /// The one of them picked: the first, until another is, or a new install.
+    /// One picked that is gone by the next look is picked no more.
     var entry: StartEntry? {
         switch pick {
         case .new: nil
-        case .held(let id): held.first { $0.id == id }
+        case .held(let id): held.first { $0.id == id } ?? held.first
         case nil: held.first
         }
     }
@@ -190,7 +255,7 @@ public final class InstallJourney {
 
     func isDone(_ step: InstallStep) -> Bool {
         switch step {
-        case .install: isReady
+        case .install: isFinished
         case .google: InstallStep.of(flow.screen).contains(.install)
         case .keys: isFixed
         case .removal: false
@@ -263,7 +328,7 @@ public final class InstallJourney {
     }
 
     /// A new install was begun beside something this device holds.
-    private var beganBeside: Bool { flow.screen == .before && flow.listing.map(StartEntry.all)?.isEmpty == false }
+    private var beganBeside: Bool { flow.screen == .before && flow.listing.map { StartEntry.all($0).isEmpty } == false }
 
     var canGoBack: Bool { step == .welcome ? beganBeside : isFixed || !flow.isBusy }
 
@@ -281,12 +346,14 @@ public final class InstallJourney {
             if step == .name { wantsKeys = true }
             return model.send(.tryAgain)
         }
+        // The same path once more, for a farcast put there meanwhile.
+        if flow.cannotInstall != nil { return model.send(.tryAgain) }
         // A step looked back at: on to the one after it.
         if step < reached, isFixed, let after = beside(step, 1) { return fly(to: after) }
         switch step {
         case .welcome:
             guard flow.isFarcastConfirmed else { return model.send(.checkFarcast) }
-            if let entry { return model.send(.goOn(entry.name)) }
+            if let entry { return model.send(entry.resume == .atWork ? .look : .goOn(entry.name)) }
             if flow.screen == .start { model.send(.startNew) }
             go(to: .cloud)
         case .cloud: go(to: .place)
@@ -301,31 +368,39 @@ public final class InstallJourney {
 
     var canGoOn: Bool {
         if trouble != nil { return step != .name || flow.offer == nil || flow.canGoAhead }
+        if flow.cannotInstall != nil { return flow.running == nil }
         if step < reached, isFixed { return true }
         // The offer holds nobody up before the step that shows it.
         guard flow.running == nil || step <= .cloud else { return false }
         let needs = flow.offer.map { flow.draft.needs(in: $0.catalogue) } ?? InstallDraft.Need.allCases
         return switch step {
-        case .welcome: !flow.isFarcastConfirmed ? flow.farcast != nil && flow.running == nil : flow.screen == .before || !held.isEmpty
+        case .welcome: !flow.isFarcastConfirmed ? flow.farcast != nil && flow.running == nil : flow.screen == .before || (!held.isEmpty && !isAsked)
         case .cloud: flow.draft.cloud?.isReady == true
         case .place: !needs.contains(.region) && !needs.contains(.acknowledgement)
         case .limit: !needs.contains(.cost)
         case .name, .keys: flow.canGoAhead
-        case .google: flow.screen == .checking ? flow.failure != nil && flow.failure?.kind != .setupMismatch : flow.canGoAhead
+        case .google: flow.screen == .checking ? flow.failure != nil && !isStuckAtGoogle : flow.canGoAhead
         case .install, .removal: false
         }
     }
 
+    /// farcast is being asked whether it can finish the install picked.
+    private var isAsked: Bool { flow.running == .offer && flow.askedFor != nil && flow.askedFor == entry?.name }
+
     /// The forward button's name; nil where the step has a yes of its own,
     /// or no way forward.
     var nextName: String? {
-        if trouble != nil { return "Try again" }
+        if trouble != nil { return isLost ? "Back to the start" : againName }
+        if flow.cannotInstall != nil { return "Try again" }
         if step < reached, isFixed { return "Next" }
         return switch step {
         case .welcome: !flow.isFarcastConfirmed ? "Check it" : entry?.action ?? "Start"
         case .cloud, .place, .limit, .name: "Next"
         case .keys: "Make the keys"
-        case .google: flow.failure?.kind == .setupMismatch ? nil : flow.screen == .checking && flow.failure != nil ? "Try again" : "Check it"
+        case .google:
+            if isStuckAtGoogle { nil } else if flow.screen == .checking, flow.failure != nil {
+                isLost ? "Back to the start" : wasAccepted && !flow.isAnotherAtWork ? "Go on" : againName
+            } else { "Check it" }
         case .install, .removal: nil
         }
     }
@@ -334,13 +409,18 @@ public final class InstallJourney {
     var hint: (text: String, isWorking: Bool)? {
         if let news { return (news, false) }
         if step < reached, isFixed { return nil }
+        if flow.isLooking { return ("Looking how far it got…", true) }
         if flow.running != nil {
             switch step {
             case .welcome where !flow.isFarcastConfirmed: return ("Asking it what this \(InstallWords.device) holds…", true)
+            case .welcome where flow.cannotInstall != nil: return ("Asking it once more…", true)
+            case .welcome where flow.running == .listing && entry?.resume == .atWork: return ("Looking whether it is done…", true)
+            case .welcome where isAsked: return ("Asking farcast whether it can finish this…", true)
             case .name: return ("Checking the name…", true)
             case .keys: return ("Making the keys on this \(InstallWords.device)…", true)
             case .google where flow.screen == .checking: return ("Asking Google…", true)
             case .install where state == .asking: return ("Asking Google what is there already…", true)
+            case .install where isLookingAtStorage: return ("Looking whether its storage is open…", true)
             case .cloud: break
             default: return nil
             }
@@ -366,9 +446,12 @@ public final class InstallJourney {
     private var news: String? {
         if step != .google, flow.screen == .checking, flow.failure != nil { return "The check with Google stopped. Go to Connect" }
         guard step != .install else { return nil }
+        if case .stopped = state, flow.isAnotherAtWork { return "Another farcast is at work on it. Go to Install" }
         if case .stopped = state { return "The install stopped. Go to Install" }
         if flow.screen == .cost, flow.note == .planChanged, flow.plan != nil { return "The plan changed, and nothing was done. Go to Install" }
-        return flow.screen == .ready ? "It is ready. Go to Install" : nil
+        guard isReady else { return nil }
+        if flow.isGone { return "\(Self.lost). Go to Install" }
+        return isFinished ? "It is ready. Go to Install" : "Not all of it was made. Go to Install"
     }
 
     private func fly(to next: InstallStep) {
@@ -404,6 +487,43 @@ public final class InstallJourney {
 
     // MARK: - Acts
 
+    /// Opens the page that saves a copy of the storage keys of `name`, or of
+    /// the FarCast on screen.
+    func openCopy(of name: String? = nil) {
+        guard let name = name ?? flow.name else { return }
+        model.send(.copyKeys(of: name))
+    }
+
+    /// Asks where the copy goes. An answer that comes after the page was left
+    /// is nobody's.
+    func choosePlace() {
+        guard let copy = flow.keyCopy, let choosesPlace, !isChoosingPlace, !flow.isBusy else { return }
+        isChoosingPlace = true
+        Task {
+            let place = await choosesPlace(KeyCopyPlace.suggestedName(for: copy.name))
+            isChoosingPlace = false
+            guard let place, flow.keyCopy?.name == copy.name else { return }
+            model.send(.placeCopy(place))
+        }
+    }
+
+    var canSaveCopy: Bool { flow.canSaveCopy && passphrase.state == .ready && !isChoosingPlace }
+
+    /// Hands the passphrase over and forgets it: whatever becomes of the
+    /// copy, the next one takes it typed again.
+    func saveCopy() {
+        guard canSaveCopy, let secret = passphrase.passphrase else { return }
+        forgetPassphrase()
+        model.saveCopy(lockedWith: secret)
+    }
+
+    func leaveCopy() {
+        forgetPassphrase()
+        model.send(.leaveCopy)
+    }
+
+    func forgetPassphrase() { passphrase = PassphraseEntry() }
+
     /// The one yes, which only a plan on screen takes.
     func agree() {
         guard flow.screen == .cost, flow.canConfirm else { return }
@@ -418,8 +538,7 @@ public final class InstallJourney {
     /// operator is asked, before anything does.
     func remove() {
         guard let name = flow.name ?? entry?.name else { return }
-        let isMade = flow.clusterMayExist || !flow.up.isEmpty || flow.listing?.instances.contains { $0.name == name } == true
-        model.send(isMade ? .release(name) : .remove(name))
+        model.send(flow.removal(of: name))
     }
 
     func enter() {
@@ -481,6 +600,10 @@ public final class InstallJourney {
         let isChanged = flow.note == .planChanged && flow.plan != nil
         if isChanged, !saidChanged { say(InstallWords.planChanged) }
         saidChanged = isChanged
+        if let why = flow.cannotInstall.flatMap(FarcastWords.why), !saidCannot { say("\(FarcastWords.cannotInstall). \(why)") }
+        saidCannot = flow.cannotInstall != nil
+        if let outcome = flow.keyCopy?.outcome, outcome != saidCopy { say(([KeyCopyWords.title(outcome)] + KeyCopyWords.text(outcome)).joined(separator: " ")) }
+        saidCopy = flow.keyCopy?.outcome
     }
 
     private func turn(from left: InstallScreen) {
@@ -521,11 +644,12 @@ public final class InstallJourney {
         let space = Instance.systemNamespace
         let system = AppGroup(id: "\(id)/\(space)", namespace: space, source: "", isSystem: true, apps: InstallPart.allCases.compactMap { part in
             part.role.map { role in
-                // One that is locked is not ready.
-                let isUp = flow.up.contains(part)
+                // One that is locked is not ready, and one that nothing was
+                // read of is not said to be either.
+                let isUp = flow.up.contains(part), isUnread = part == .datasphere && flow.storage == .unknown
                 return Application(
-                    id: SystemComponent.appID(role, in: id), name: part.name, role: part.brief, state: isUp ? .running : .starting, system: role,
-                    ready: isUp ? 1 : 0, desired: 1
+                    id: SystemComponent.appID(role, in: id), name: part.name, role: part.brief, state: isUp ? .running : isUnread ? .unknown : .starting, system: role,
+                    ready: isUnread ? nil : isUp ? 1 : 0, desired: isUnread ? nil : 1
                 )
             }
         })
@@ -548,7 +672,7 @@ public final class InstallJourney {
                     evidence: .observed, label: ""
                 ),
             ],
-            alerts: flow.up.contains(.datasphere) ? [] : [WorldAlert(
+            alerts: flow.storage != .locked ? [] : [WorldAlert(
                 id: "sealed", kind: .sealed, severity: .critical, title: "Storage is sealed", subject: .app(SystemComponent.appID(.storage, in: id))
             )],
             source: .fixture

@@ -202,6 +202,8 @@ func (r *lateRig) goes(t *testing.T, digest string) lateRun {
 	defer cancel()
 	r.cancel, r.gone, r.met = cancel, make(chan struct{}), nil
 	defer ownGoLogger()()
+	gone, restore := ownRunLock()
+	defer restore()
 	var out bytes.Buffer
 	stderr, ended := &lateLines{t: t, r: r, gone: r.gone}, make(chan int, 1)
 	go func() {
@@ -213,6 +215,7 @@ func (r *lateRig) goes(t *testing.T, digest string) lateRun {
 	case did.code = <-ended:
 		did.stdout = out.String()
 	case <-r.gone:
+		gone()
 		did.killed = true
 	}
 	r.points.Lock()
@@ -380,6 +383,7 @@ func (r *lateRig) ofTheRest(t *testing.T, b plan.Bound, stage lateStage) {
 		named = append(named, l.Name)
 	}
 	slices.Sort(named)
+	costAddsUp(t, "the next plan", costs[0])
 	if !slices.Equal(named, lines) || costs[0].StandingMonthCents != cents(sum) {
 		t.Errorf("the next plan costs %q, %d cents a month; want %q, %d", named, costs[0].StandingMonthCents, lines, cents(sum))
 	}

@@ -510,6 +510,38 @@ func TestDeleteBucketSurfacesARefusedRetentionReset(t *testing.T) {
 	}
 }
 
+// TestDeleteBucketOnlyIfEmpty: with OnlyIfEmpty no object is listed or
+// deleted, so Google alone decides, at the delete, whether the bucket is empty.
+// Its 409 is ErrBucketNotEmpty; no other failure is, and an absent bucket is
+// success as ever.
+func TestDeleteBucketOnlyIfEmpty(t *testing.T) {
+	ref := testRef()
+	ref.OnlyIfEmpty = true
+	for _, tc := range []struct {
+		name  string
+		reply *http.Response
+		want  error
+		fails bool
+	}{
+		{"empty", jsonReply(http.StatusNoContent, ``), nil, false},
+		{"gone meanwhile", errorReply(http.StatusNotFound, "NOT_FOUND", "The specified bucket does not exist."), nil, false},
+		{"holds an object", errorReply(http.StatusConflict, "CONFLICT", "The bucket you tried to delete is not empty."), datasphere.ErrBucketNotEmpty, true},
+		{"not allowed", errorReply(http.StatusForbidden, "PERMISSION_DENIED", "denied"), nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, fake := newTestProvider(t, jsonReply(http.StatusOK, ownedBucket("0")), tc.reply)
+			err := p.DeleteBucket(context.Background(), ref)
+			if (err != nil) != tc.fails || errors.Is(err, datasphere.ErrBucketNotEmpty) != (tc.want != nil) {
+				t.Errorf("err = %v; want a failure %t, ErrBucketNotEmpty %t", err, tc.fails, tc.want != nil)
+			}
+			want := []string{"GET /storage/v1/b/" + testBucket, "DELETE /storage/v1/b/" + testBucket}
+			if got := fake.trace(); !slices.Equal(got, want) {
+				t.Errorf("calls = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestDeleteBucketConflictIsNeverSuccess: GCS has no force-delete, so a 409
 // from buckets.delete means the bucket is not empty and still exists. Reading
 // it as "already gone" would clear the local record and leave billable storage

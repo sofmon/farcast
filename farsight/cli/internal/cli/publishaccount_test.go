@@ -458,7 +458,7 @@ func TestReleaseErasesTheAccountKeys(t *testing.T) {
 	dir := accountsDir(t)
 	erased := func() []string {
 		t.Helper()
-		items, err := releaseErases(dir, "atlas", &config.InstanceMetadata{Name: "atlas"}, nil)
+		items, err := releaseErases(dir, "atlas", &config.InstanceMetadata{Name: "atlas"}, releaseStep{})
 		if err != nil {
 			t.Fatal(err)
 		}

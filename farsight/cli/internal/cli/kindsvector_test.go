@@ -35,6 +35,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		"instances/unreadable.json":    true,
 		"instances/pending.json":       true, // ADR 0024 M3b.12
 		"instances/certificate.json":   true,
+		"instances/handoff.json":       true, // what was asked for, of what stopped
 		"version/version.json":         true, // TestVersionVector
 		"kinds/kinds.json":             true, // TestKindsVector
 		"world/error_not_found.json":   true, // TestWorldErrorVectors
@@ -42,6 +43,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		"plan/release_blocked.json":    true, // TestReleaseBlockedPlanVector
 		"coordinates/lines.json":       true, // TestM3b6LineVectors
 		"coordinates/joined.json":      true, // TestStdinAnswerVectors
+		"storage/key_export.json":      true, // TestStorageKeyExportVector
 	}
 	for _, name := range installVectorFiles { // TestInstall…Vectors, installvectors_test.go
 		produced["install/"+name+".json"] = true
@@ -55,6 +57,10 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 	for _, name := range abandonPlanVectorFiles { // TestInstallAbandonPlanVectors, installvectors_test.go
 		produced["plan/"+name+".json"] = true
 	}
+	produced["replay/line.txt"] = true       // TestReplayVectors, replayvectors_test.go
+	for _, name := range replayVectorFiles { // the same
+		produced["replay/"+name+".json"] = true
+	}
 	for _, name := range eventsVectorFiles { // events_test.go
 		produced["events/"+name+".txt"] = true
 	}
@@ -65,7 +71,7 @@ func TestEveryVectorFileIsProduced(t *testing.T) {
 		produced["plan/"+v.name+".json"] = true
 	}
 	found := map[string]bool{}
-	for _, dir := range []string{"world", "instances", "version", "kinds", "plan", "coordinates", "install", "events"} {
+	for _, dir := range []string{"world", "instances", "version", "kinds", "plan", "coordinates", "install", "events", "storage", "replay"} {
 		entries, err := os.ReadDir(filepath.Join("testdata", dir))
 		if err != nil {
 			t.Fatal(err)

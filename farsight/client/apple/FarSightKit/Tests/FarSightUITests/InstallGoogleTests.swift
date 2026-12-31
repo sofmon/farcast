@@ -55,20 +55,22 @@ import AppKit
         #expect(GoogleWords.refusedByFarcast(nil) == GoogleWords.refusedByFarcast(.line))
     }
 
+    /// CloudShellWordsTests holds what is quoted to farcast's own blocks.
     @Test("what Cloud Shell asks and prints is drawn in the setup's own words, for a new project and for one there was")
     func setupsOwnWords() {
         for setup in Self.setups {
-            let question = GoogleWords.question(setup.origin)
-            #expect(setup.block.contains(question), "the setup asks something else")
+            let question = CloudShellWords.question(setup.origin)
             let asked = LandmarkTerminal.question(setup).lines.filter { !$0.types.isEmpty }
             #expect(asked.count == 1 && asked.first?.types == "y")
             #expect(asked.first?.says.contains(question) == true && asked.first?.says.contains(setup.project) == true)
             // The rare one is answered with a no.
             #expect(LandmarkTerminal.secondQuestion(setup).lines.map(\.types) == ["n"])
         }
-        // CLIInstallDocumentsTests holds farcast's own blocks to these words;
-        // the setups here are practice ones.
-        #expect(GoogleWords.seen(.notAuthorized) == ("does not let Cloud Shell act for this account", true))
+        for trouble in BlockTrouble.allCases {
+            let seen = GoogleWords.seen(trouble)
+            #expect(seen.isPrinted == (trouble.quote != nil) && seen.text.hasPrefix(trouble.quote ?? seen.text), "\(trouble): \(seen.text)")
+        }
+        #expect(Set(BlockTrouble.allCases.map { GoogleWords.seen($0).text }).count == BlockTrouble.allCases.count, "two rows read alike")
         #expect(LandmarkTerminal.lineBack.lines.filter(\.isMarked).map(\.says) == [SetupLineKind.setup.tag], "another line is marked than the one to copy")
     }
 
@@ -79,10 +81,14 @@ import AppKit
                 let advice = GoogleWords.advice(trouble, origin)
                 let says = switch trouble.remedy {
                 case .pasteAgain: ["aste the same setup again"]
-                case .fixBilling: ["Set up billing", "paste the same setup again"]
+                case .fixBilling: ["billing", "paste the same setup again"]
+                case .seeConsole: ["Google's console", "paste the same setup again"]
+                case .askFirst: ["Ask ", "paste the same setup again", "emove this install"]
                 case .startOver: ["emove this install"]
                 }
                 #expect(says.allSatisfy(advice.contains), "\(trouble), \(origin): \(advice)")
+                // Nothing says to paste what no button there copies.
+                #expect(trouble.remedy != .startOver || !advice.contains("aste the same setup"), "\(trouble), \(origin): \(advice)")
             }
         }
     }
@@ -146,6 +152,22 @@ import AppKit
         #expect(bench.farcast.asked.allSatisfy { if case .verify = $0 { false } else { true } }, "looking about asked Google")
     }
 
+    @Test("the step that waits for the setup says that it can take a few minutes, in the words of the check that comes after it")
+    func setupTakesAWhile() async throws {
+        let bench = try await Bench.atGoogle(), journey = bench.journey
+        for number in 1...4 {
+            journey.at = number
+            #expect(!journey.help(.google).text.contains { $0.contains("minutes") }, "at \(number) nobody waits yet")
+        }
+        journey.at = 5
+        let words = "It can take a few minutes"
+        #expect(journey.help(.google).text.contains { $0.contains(words) && $0.contains("leave its page open") })
+        bench.model.edit { $0.pasted = (try? bench.lines[0]) ?? "" }
+        journey.next()
+        try #require(bench.model.flow.screen == .checking && bench.model.flow.running != nil)
+        #expect(journey.help(.google).text.contains { $0.contains(words) })
+    }
+
     @Test("in a narrow window a press on a step opens what it is about, a second closes it, and another step's takes its place")
     func helpOfAStep() async throws {
         let journey = try await Bench.atGoogle().journey
@@ -162,7 +184,8 @@ import AppKit
 
     @Test("a check that did not get through is tried again from what farcast kept, and never where Google holds another setup")
     func triesAgain() async throws {
-        // Where farcast says it is not that far, it kept no line.
+        // Where farcast lists that it has no line, the one in the box goes
+        // to it again.
         let kinds: [InstallFailure.Kind] = [.timeout, .installState, .credentialRefused, .credentialMissing, .forbidden, .internal, .setupMismatch]
         let bench = try await Bench.atGoogle(answers: kinds.map(Self.failed))
         let (model, journey) = (bench.model, bench.journey)
@@ -173,7 +196,8 @@ import AppKit
             journey.next()
             try await bench.settle()
             #expect(model.flow.failure?.kind == kind && model.flow.screen == .checking && journey.step == .google)
-            #expect(bench.farcast.asked.last == .verify(name: name, line: sent.last ?? nil), "\(kind)")
+            #expect(bench.farcast.checks.last == .verify(name: name, line: sent.last ?? nil), "\(kind)")
+            #expect(bench.farcast.asked.last == .listing, "\(kind)")
             sent.append(kind == .installState ? line : nil)
             // Either there is a way to say what Cloud Shell said, or the
             // help says that trying again changes nothing.
@@ -212,7 +236,7 @@ import AppKit
         for (failure, line) in zip(failures, [lines[1], lines[0], lines[0], lines[0]]) {
             if model.flow.screen == .google {
                 model.edit { $0.pasted = line }
-                #expect(Self.claims(said()) == [] && said().contains { $0.contains("nothing costs anything") }, "\(said())")
+                #expect(Self.claims(said()) == [] && said().contains { $0.contains("The check makes nothing, and costs nothing.") }, "\(said())")
             }
             journey.next()
             #expect(Self.claims(said()) == [], "while it checks")
@@ -257,7 +281,7 @@ import AppKit
     /// anything is the opposite.
     static func claims(_ said: [String]) -> [String] {
         said.filter { text in
-            let text = text.lowercased().replacing("nothing costs anything", with: "")
+            let text = text.lowercased().replacing("nothing costs anything", with: "").replacing("costs nothing", with: "")
             return ["bills", "costs", "was made", "were made", "is up", "is running", "is ready"].contains { text.contains($0) }
         }
     }
@@ -449,10 +473,12 @@ import AppKit
             try await hosted.press(seen.isPrinted ? "Cloud Shell says: \(seen.text)" : seen.text)
             let said = try hosted.labels()
             #expect(said.contains(GoogleWords.advice(trouble, setup.origin)), "\(trouble)")
-            let offered = Set(said).intersection([GoogleWords.copySetup, remove, InstallWords.open(.billing), GoogleWords.openCloudShell])
+            let offered = Set(said).intersection([GoogleWords.copySetup, remove, InstallWords.open(.billing), InstallWords.open(.projects), GoogleWords.openCloudShell])
             let expected: Set<String> = switch trouble.remedy {
             case .pasteAgain: [GoogleWords.copySetup, remove]
             case .fixBilling: [InstallWords.open(.billing), GoogleWords.copySetup]
+            case .seeConsole: [InstallWords.open(.projects), GoogleWords.copySetup, remove]
+            case .askFirst: [GoogleWords.copySetup, remove]
             case .startOver: [remove]
             }
             #expect(offered == expected, "\(trouble): \(offered)")
@@ -477,7 +503,7 @@ import AppKit
         bench.model.edit { $0.pasted = line }
         bench.farcast.hold(saying: [.began(.verifyTokens), .waiting(.verifyTokens, attempt: 3, retryIn: 15)])
         bench.journey.next()
-        for _ in 0..<2_000 where bench.model.flow.phases.first?.state != .waiting(attempt: 3, retryIn: 15) {
+        for _ in 0..<2_000 where bench.model.flow.phases.first?.state != .waiting(attempt: 3, retryIn: 15, until: nil) {
             try await Task.sleep(for: .milliseconds(5))
         }
         let during = try hosted.labels()
@@ -502,7 +528,7 @@ import AppKit
         #expect(bench.journey.reading == .troubles && bench.farcast.asked.count == checked)
         try await hosted.press("Close")
         try await hosted.press("Try again")
-        #expect(bench.farcast.asked.last == .verify(name: name, line: nil))
+        #expect(bench.farcast.checks.last == .verify(name: name, line: nil))
 
         let other = try hosted.labels()
         #expect(other.contains { $0.contains("Google holds another setup") } && Self.claims(other) == [])
@@ -512,9 +538,11 @@ import AppKit
         let asked = bench.farcast.asked.count
         try await hosted.press("Show the setup again")
         #expect(bench.model.flow.screen == .google && bench.model.flow.failure == nil && bench.farcast.asked.count == asked)
+        // farcast kept its line, so there is nothing to paste for a check.
+        #expect(try hosted.labels().contains(GoogleWords.keptLine) && hosted.isEnabled("Check it"))
         bench.model.edit { $0.pasted = line }
         try await hosted.press("Check it")
-        #expect(bench.farcast.asked.last == .verify(name: name, line: line))
+        #expect(bench.farcast.checks.last == .verify(name: name, line: line))
         try await hosted.press("Remove this install…")
         #expect(bench.farcast.asked.last == .plan(.abandon, name: name))
         #endif
@@ -685,12 +713,15 @@ extension InstallGoogleTests {
 
     /// The fixtures' farcast, which keeps what it is asked, and answers its
     /// next reads of the setup and its next checks as it was told to first.
+    /// As farcast does, it lists the line of a check that failed as kept.
     nonisolated final class Farcast: InstallRunner {
         private struct Kept {
             var asked: [InstallCommand] = []
             var answers: [InstallReply]
-            var says: [InstallEvent] = []
+            var says: [InstallProgress] = []
             var isHeld = false
+            /// Whose line it kept.
+            var lineOf: String?
         }
 
         private let fixtures: InstallFixtureRunner
@@ -702,9 +733,10 @@ extension InstallGoogleTests {
         }
 
         var asked: [InstallCommand] { kept.withLock { $0.asked } }
+        var checks: [InstallCommand] { asked.filter { if case .verify = $0 { true } else { false } } }
 
         /// The next check says `events` and stays at it until `release`.
-        func hold(saying events: [InstallEvent]) {
+        func hold(saying events: [InstallProgress]) {
             kept.withLock {
                 $0.says = events
                 $0.isHeld = true
@@ -713,19 +745,27 @@ extension InstallGoogleTests {
 
         func release() { kept.withLock { $0.isHeld = false } }
 
-        func run(_ command: InstallCommand, progress: @escaping @Sendable (InstallEvent) -> Void) async -> InstallReply {
+        func run(_ command: InstallCommand, secret: Passphrase?, progress: @escaping @Sendable (InstallProgress) -> Void) async -> InstallReply {
             kept.withLock { $0.asked.append(command) }
             let isAnswered = switch command {
             case .verify, .show: true
             default: false
             }
-            guard isAnswered else { return await fixtures.run(command, progress: progress) }
+            guard isAnswered else {
+                let reply = await fixtures.run(command, progress: progress)
+                guard case .listing(var listing) = reply, let name = kept.withLock({ $0.lineOf }) else { return reply }
+                for at in listing.pending.indices where listing.pending[at].name == name { listing.pending[at].state = .coordinatesReceived }
+                return .listing(listing)
+            }
             for event in kept.withLock({ $0.isHeld ? $0.says : [] }) { progress(event) }
             // A minute at the most, for a test that ended before it let go.
             for _ in 0..<12_000 where kept.withLock({ $0.isHeld }) { try? await Task.sleep(for: .milliseconds(5)) }
             let answer = kept.withLock { $0.answers.isEmpty ? nil : $0.answers.removeFirst() }
-            if let answer { return answer }
-            return await fixtures.run(command, progress: progress)
+            guard let answer else { return await fixtures.run(command, progress: progress) }
+            if case .verify(let name, _) = command, case .failed(let failure) = answer {
+                kept.withLock { $0.lineOf = [.installState, .lineRefused].contains(failure.kind) ? nil : name }
+            }
+            return answer
         }
     }
 }

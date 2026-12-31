@@ -40,7 +40,14 @@ its anchor is to its end (ok, expiring within 45 days, expired, or none where
 no role is on the certificate route). It also lists the pending installs and
 device adds on this machine, with their state and age, stale after 7 days,
 from each one's pending.yaml, never the keys beside it. With -o json it also
-names the parts of a whole FarCast that each record does not show up.
+names the parts of a whole FarCast that each record does not show up, and
+says of each whether its cluster may have been asked for: "cluster_asked" is
+false only where a release would say that none was.
+
+It says of each whether another farcast is at work on it now: an install, its
+abandon or a release under way in another window or in the FarSight app, or one
+that went on after its window was closed. Such a one finishes, and records what
+it did, and until then no second one begins beside it.
 
 It opens no credential, no kubeconfig, no CA key, no reader key, no
 device key and no keyring, and touches no network: whether a role's keys are
@@ -91,12 +98,28 @@ func (c *instancesCommand) Run(_ context.Context, env *Env, args []string) error
 	res := instancesResult{Schema: worldSchema, GeneratedAt: wireTime(now.UTC().Truncate(time.Second)), FarCast: c.stamp(),
 		Instances: make([]instanceEntry, 0, len(names)), Pending: make([]pendingEntry, 0, len(pending))}
 	for _, name := range names {
-		res.Instances = append(res.Instances, instanceEntryOf(env.ConfigDir, name, now))
+		var e instanceEntry
+		busy := busyDuring(env.ConfigDir, name, func() { e = instanceEntryOf(env.ConfigDir, name, now) })
+		e.Busy = busy
+		res.Instances = append(res.Instances, e)
 	}
 	for _, name := range pending {
-		res.Pending = append(res.Pending, pendingEntryOf(env.ConfigDir, name, now))
+		var e pendingEntry
+		busy := busyDuring(env.ConfigDir, name, func() { e = pendingEntryOf(env.ConfigDir, name, now) })
+		e.Busy = busy
+		res.Pending = append(res.Pending, e)
 	}
 	return env.Printer.Print(res)
+}
+
+// busyDuring reports whether a farcast was at work on name as read read its
+// files: before it or after it. One that ended in between would otherwise be
+// listed with its record as it was at work and as busy no more, which reads as
+// a run that died.
+func busyDuring(dir config.Dir, name string, read func()) bool {
+	before := dir.RunInProgress(name)
+	read()
+	return before || dir.RunInProgress(name)
 }
 
 // instanceEntryOf is one instance as its record states it, or why the
@@ -141,6 +164,8 @@ func instanceEntryOf(dir config.Dir, name string, now time.Time) instanceEntry {
 		Missing:  missingParts(meta),
 		Reader:   reader,
 		Identity: &identityEntry{Routes: routesOf(meta), Roles: held, Anchor: anchorGrade(meta, now)},
+
+		ClusterAsked: clusterAsked(dir, name, meta),
 	}
 	for _, k := range meta.Keepers {
 		if !k.Revoked {
@@ -301,8 +326,11 @@ func pendingError(name string, err error) error {
 
 // instancesResult is 'farcast instances -o json', schema 3 (ADR 0024
 // M3b.12): each instance with its identity, and the pending installs and
-// device adds. Project ids, project numbers, cluster names, endpoints,
-// addresses, drawn IDs and the reader's account itself are never in it.
+// device adds. A member that is added joins this schema, as missing, busy and
+// cluster_asked did: a reader passes over a member it does not know, and none
+// that was there changed its meaning. Project ids, project numbers, cluster names,
+// endpoints, addresses, drawn IDs and the reader's account itself are never in
+// it.
 type instancesResult struct {
 	Schema      int             `json:"schema"`
 	GeneratedAt wireTime        `json:"generated_at"`
@@ -315,23 +343,26 @@ type instancesResult struct {
 // when it began and whether it is stale; or its name and why its record
 // could not be read.
 type pendingEntry struct {
-	Name  string          `json:"name"`
-	Kind  string          `json:"kind"`
-	State string          `json:"state"`
-	Since wireTime        `json:"since"`
-	Stale bool            `json:"stale"`
+	Name  string   `json:"name"`
+	Kind  string   `json:"kind"`
+	State string   `json:"state"`
+	Since wireTime `json:"since"`
+	Stale bool     `json:"stale"`
+	// Busy is whether a farcast is at work on it now, as on an instance.
+	Busy  bool            `json:"busy"`
 	Error *sectionProblem `json:"error,omitempty"`
 }
 
-// MarshalJSON keeps an unreadable entry to its name and its error, as
-// instanceEntry's does.
+// MarshalJSON keeps an unreadable entry to its name, whether a farcast is at
+// work on it, and its error, as instanceEntry's does.
 func (e pendingEntry) MarshalJSON() ([]byte, error) {
 	type plain pendingEntry
 	if e.Error != nil {
 		return marshalJSON(struct {
 			Name  string          `json:"name"`
+			Busy  bool            `json:"busy"`
 			Error *sectionProblem `json:"error"`
-		}{e.Name, e.Error})
+		}{e.Name, e.Busy, e.Error})
 	}
 	return marshalJSON(plain(e))
 }
@@ -352,18 +383,31 @@ type instanceEntry struct {
 	Keepers      int              `json:"keepers"`
 	Reader       string           `json:"reader"`
 	Identity     *identityEntry   `json:"identity,omitempty"`
-	Error        *sectionProblem  `json:"error,omitempty"`
+	// ClusterAsked is whether its cluster may have been asked for, and so be
+	// there and bill. It is false only where a release says that none was
+	// (clusterAsked): the status does not tell, since one at provisioning or
+	// deleting may be of either sort.
+	ClusterAsked bool `json:"cluster_asked"`
+	// Busy is whether a farcast is at work on it now (config's RunInProgress):
+	// an install, or a release. It is told apart from the record, which looks
+	// the same while a run waits for Google and after one died.
+	Busy  bool            `json:"busy"`
+	Error *sectionProblem `json:"error,omitempty"`
 }
 
-// MarshalJSON keeps an unreadable entry to its name and its error: the
-// listing says nothing it did not read, and a zero is not a reading.
+// MarshalJSON keeps an unreadable entry to its name, whether a farcast is at
+// work on it, which its record does not say, and its error: the listing says
+// nothing it did not read, and a zero is not a reading. That its cluster may
+// have been asked for it does say, since nobody knows that none was.
 func (e instanceEntry) MarshalJSON() ([]byte, error) {
 	type plain instanceEntry
 	if e.Error != nil {
 		return marshalJSON(struct {
-			Name  string          `json:"name"`
-			Error *sectionProblem `json:"error"`
-		}{e.Name, e.Error})
+			Name         string          `json:"name"`
+			ClusterAsked bool            `json:"cluster_asked"`
+			Busy         bool            `json:"busy"`
+			Error        *sectionProblem `json:"error"`
+		}{e.Name, true, e.Busy, e.Error})
 	}
 	return marshalJSON(plain(e))
 }
@@ -399,7 +443,7 @@ func (r instancesResult) Human(w io.Writer) error {
 	fprintf(w, "%-18s %-12s %-22s %s\n", "NAME", "KIND", "STATE", "SINCE")
 	for _, p := range r.Pending {
 		if p.Error != nil {
-			fprintf(w, "%-18s %s: %s\n", terminalText(p.Name), p.Error.Kind, terminalText(p.Error.Message))
+			fprintf(w, "%-18s %s: %s%s\n", terminalText(p.Name), p.Error.Kind, terminalText(p.Error.Message), busyWords(p.Busy))
 			continue
 		}
 		since := time.Time(p.Since).UTC()
@@ -408,10 +452,19 @@ func (r instancesResult) Human(w io.Writer) error {
 		if p.Stale {
 			line += " · stale"
 		}
+		line += busyWords(p.Busy)
 		fprintf(w, "%-18s %-12s %-22s %s\n", terminalText(p.Name), terminalText(strings.ReplaceAll(p.Kind, "_", " ")),
 			terminalText(strings.ReplaceAll(p.State, "_", " ")), line)
 	}
 	return nil
+}
+
+// busyWords ends the line of a name that a farcast is at work on.
+func busyWords(busy bool) string {
+	if busy {
+		return " · a farcast is at work on it now"
+	}
+	return ""
 }
 
 // humanInstances is the instances' table: one row each, an unreadable one
@@ -428,7 +481,7 @@ func (r instancesResult) humanInstances(w io.Writer) {
 		"NAME", "STATUS", "REGION", "LIMIT", "FATLINE", "KERNEL", "STORAGE", "KEEPERS", "READER")
 	for _, e := range r.Instances {
 		if e.Error != nil {
-			fprintf(w, "%-18s %s: %s\n", terminalText(e.Name), e.Error.Kind, terminalText(e.Error.Message))
+			fprintf(w, "%-18s %s: %s%s\n", terminalText(e.Name), e.Error.Kind, terminalText(e.Error.Message), busyWords(e.Busy))
 			continue
 		}
 		limit := fmt.Sprintf("%s %.0f/%s", e.CostLimit.Currency, float64(e.CostLimit.Cents)/100, e.CostLimit.Period)
@@ -436,6 +489,7 @@ func (r instancesResult) humanInstances(w io.Writer) {
 		if e.Identity != nil && (e.Identity.Anchor == anchorExpiring || e.Identity.Anchor == anchorExpired) {
 			reader += " · anchor " + e.Identity.Anchor
 		}
+		reader += busyWords(e.Busy)
 		fprintf(w, "%-18s %-12s %-16s %-18s %-8s %-8s %-8s %-8d %s\n",
 			terminalText(e.Name), terminalText(e.Status), terminalText(e.Region), terminalText(limit),
 			yes(e.Components.FatLine), yes(e.Components.Kernel), yes(e.Components.Keyholder), e.Keepers,

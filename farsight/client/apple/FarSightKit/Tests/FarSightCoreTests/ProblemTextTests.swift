@@ -42,6 +42,7 @@ struct ProblemTextTests {
         .clusterRejected: "network not read · cluster rejected",
         .createUnfinished: "network not read · create unfinished",
         .clusterFailed: "network not read · cluster failed",
+        .clusterForeign: "network not read · another install's cluster",
         .documentUnreadable: "network not read · document unreadable",
         .rolloutStalled: "network not read · rollout stalled",
         .planChanged: "network not read · plan changed",
@@ -52,6 +53,7 @@ struct ProblemTextTests {
         .installState: "network not read · install at another step",
         .pendingUnrecorded: "network not read · no record of the install — farcast install --name <instance> --abandon removes it, or --coordinates finishes it where the instance is listed too",
         .bucketHoldsData: "network not read · bucket holds data",
+        .runInProgress: "network not read · run in progress",
         .timeout: "network not read · timed out",
         .internal: "network not read · internal error",
         .unknown: "network not read · no reason given",
@@ -60,7 +62,7 @@ struct ProblemTextTests {
     @Test("every kind, in a section, says what was not read, why, and the remedy where there is one")
     func everyKindInASection() {
         #expect(Set(Self.sectionSentences.keys) == Set(SectionProblem.Kind.allCases))
-        #expect(SectionProblem.Kind.allCases.count == 31)
+        #expect(SectionProblem.Kind.allCases.count == 33)
         for kind in SectionProblem.Kind.allCases {
             #expect(ProblemText.sentence(.network, kind) == Self.sectionSentences[kind], "\(kind)")
         }

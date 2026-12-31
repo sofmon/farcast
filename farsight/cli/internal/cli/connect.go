@@ -1009,8 +1009,8 @@ const (
 // (connectCostQuestion, msgConnectCostYes), so they say what the plan binds.
 func connectCost(meta *config.InstanceMetadata) plan.CostFact {
 	return withStanding(fullFloorCost(meta),
-		standingLine{pricing.CarrierMonthlyUSD, plan.StandingCost{Name: floorCarrier, What: costWhatCarrier, Replicas: 1}},
-		standingLine{fatlineMonthlyUSD, plan.StandingCost{Name: floorFatLine, What: costWhatFatLine, Replicas: deploy.DefaultReplicas,
+		standingLine{monthlyUSD: pricing.CarrierMonthlyUSD, cost: plan.StandingCost{Name: floorCarrier, What: costWhatCarrier, Replicas: 1}},
+		standingLine{monthlyUSD: fatlineMonthlyUSD, cost: plan.StandingCost{Name: floorFatLine, What: costWhatFatLine, Replicas: deploy.DefaultReplicas,
 			CPUMilli: int64(deploy.PodRequestCPUMilli), MemMiB: int64(deploy.PodRequestMemMiB)}})
 }
 
@@ -1024,8 +1024,8 @@ func fullFloorCost(meta *config.InstanceMetadata) plan.CostFact {
 // floorCost is a cost fact before the command's own workloads are added
 // (withStanding, which every one of them passes last): the instance's cost
 // limit, no standing and no one-off cost, the command's floor,
-// with whether the limit is below it (warnIfBelowFloor's condition, computed
-// without printing), and the rate card's region and date. run states its
+// with whether the limit is below it (belowFloor, which warnIfBelowFloor
+// warns by), and the rate card's region and date. run states its
 // floor as its review does, the instance as it stands with its applications
 // in it.
 func floorCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact {
@@ -1035,32 +1035,66 @@ func floorCost(meta *config.InstanceMetadata, floor instanceFloor) plan.CostFact
 		Standing:        []plan.StandingCost{},
 		OneOff:          []plan.OneOffCost{},
 		FloorMonthCents: cents(floor.Total),
-		BelowFloor:      meta.CostLimit.Amount > 0 && meta.CostLimit.Amount < floor.Total,
+		BelowFloor:      belowFloor(meta.CostLimit.Amount, floor),
 		Pricing:         plan.Pricing{Region: pricing.Region, AsOf: pricing.AsOf},
 	}
 }
 
 // standingLine is one standing workload of a cost fact and what it costs a
-// month before any rounding. withStanding writes its MonthCents.
+// month before any rounding. withStanding writes its MonthCents and its
+// MaxMonthCents.
 type standingLine struct {
 	monthlyUSD float64
-	cost       plan.StandingCost
+	// mostUSD is what it costs on a cluster without bursting support, or 0
+	// where the plan does not say.
+	mostUSD float64
+	// unmetered is a line that TechnoCore does not count (floorItem).
+	unmetered bool
+	cost      plan.StandingCost
 }
 
 // withStanding is the last step of every cost fact: f with lines as its
-// standing workloads, in order, and their sum. Each line is rounded on its
-// own and the sum once, from the amounts before rounding, as the floor's
-// total is: so lines that are the whole floor add up to the floor, and the
-// rounded lines can add up to a cent or so beside it.
+// standing workloads, in order, and their sum, rounded once from the amounts
+// before rounding. The lines add up to it, by the floor's own rule
+// (instanceFloor.lineCents), so lines that are the whole floor are the floor
+// line by line. Where a line has a most, so has the sum: every line at its
+// most, or as it is where it has none, and those add up too.
 func withStanding(f plan.CostFact, lines ...standingLine) plan.CostFact {
-	f.Standing = make([]plan.StandingCost, 0, len(lines))
-	sum := 0.0
+	var all instanceFloor
 	for _, l := range lines {
-		l.cost.MonthCents = cents(l.monthlyUSD)
-		f.Standing = append(f.Standing, l.cost)
-		sum += l.monthlyUSD
+		if l.unmetered {
+			all.addUnmetered(l.cost.Name, l.monthlyUSD, "")
+		} else {
+			all.add(l.cost.Name, l.monthlyUSD, "")
+		}
 	}
-	f.StandingMonthCents = cents(sum)
+	f.Standing = make([]plan.StandingCost, 0, len(lines))
+	mostSum, fixed := 0.0, int64(0) // fixed is the lines' that have no most
+	var most []float64
+	for i, month := range all.lineCents() {
+		line := lines[i].cost
+		line.MonthCents, line.MaxMonthCents = month, nil
+		f.Standing = append(f.Standing, line)
+		if lines[i].mostUSD > 0 {
+			most = append(most, lines[i].mostUSD)
+			mostSum += lines[i].mostUSD
+		} else {
+			fixed += month
+			mostSum += lines[i].monthlyUSD
+		}
+	}
+	f.StandingMonthCents, f.StandingMaxMonthCents = cents(all.Total), nil
+	if len(most) == 0 {
+		return f
+	}
+	f.StandingMaxMonthCents = ptr(cents(mostSum))
+	each := centsAddingUp(most, *f.StandingMaxMonthCents-fixed)
+	for i := range f.Standing {
+		if lines[i].mostUSD > 0 {
+			f.Standing[i].MaxMonthCents = ptr(each[0])
+			each = each[1:]
+		}
+	}
 	return f
 }
 
@@ -1071,7 +1105,7 @@ func connectCostQuestion(name string, f plan.CostFact) string {
 	return fmt.Sprintf("Connecting %q provisions a public mTLS load balancer (~$%s/month) and runs FatLine's %d replicas "+
 		"continuously (~$%s/month) — ~$%s/month standing, against the cost limit %s/%s.",
 		name, amount(carrier.MonthCents), fl.Replicas, amount(fl.MonthCents),
-		amount(carrier.MonthCents+fl.MonthCents), money(f.Currency, f.LimitCents), terminalText(f.Period))
+		amount(f.StandingMonthCents), money(f.Currency, f.LimitCents), terminalText(f.Period))
 }
 
 // confirmCost gates the billable load balancer, from the plan's cost fact.
